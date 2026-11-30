@@ -619,7 +619,14 @@ pub fn snapshot_open_list_constructors(block: &mut Block) -> Option<crate::local
         inventory, visited: Default::default(), regions: 0,
         pass: crate::local_producers::Pass { pass: "table_open_list_snapshots",
             rewrite_model: "private-prefix-snapshots-v1", introduced_locals: 0, ledger: Default::default() } };
-    state.block(block, None);
+    // A constructor passed to a call inside another's list keeps the outer one
+    // waiting: its own SETLIST comes first. Repeat until none is left to do.
+    loop {
+        let regions = state.regions;
+        state.visited.clear();
+        state.block(block, None);
+        if state.regions == regions { break; }
+    }
     (state.regions > 0).then_some(state.pass)
 }
 
@@ -697,10 +704,9 @@ impl OpenListSnapshots {
         let mut index = 0;
         while index < block.0.len() && self.regions < 64 {
             let Some(object) = table_constructor_local(&block.0[index]) else { index += 1; continue; };
-            if self.inventory.captured.contains(&object.stable_id()) { index += 1; continue; }
             let original = block.0[index].as_assign().unwrap().right[0].as_table().unwrap();
             let crate::TableShape::NewTable { hash, array } = original.2 else { index += 1; continue; };
-            let positional = original.0.iter().filter(|(key, _)| key.is_none()).count();
+            let mut positional = original.0.iter().filter(|(key, _)| key.is_none()).count();
             let mut keyed = original.0.len() - positional;
             if original.0.len() > 32 || keyed > hash as usize
                 || original.0.last().is_some_and(|(key, value)| key.is_none() && expands(value))
@@ -719,12 +725,23 @@ impl OpenListSnapshots {
             let initial_fields = original.0.len();
             let mut table = original.clone();
             let mut stores = Vec::new();
+            let mut lists = Vec::new();
             let mut endpoint = None;
             let mut proof = ConstructorMotion { object: object.stable_id(), dependencies: Default::default(), remaining: 4096 };
             for next in index + 1..block.0.len().min(index + 65) {
                 if let Statement::SetList(list) = &block.0[next] {
-                    if list.tail.is_some() && can_append_set_list(&table, list, &object) { endpoint = Some(next); }
-                    break;
+                    // Another table's items: nothing moves across its store
+                    // but the stores into this private one.
+                    if list.object_local != object
+                        && list.values.iter().chain(list.tail.iter()).all(|value| proof.value(value, 0)) { continue; }
+                    if !can_append_set_list(&table, list, &object) { break; }
+                    if list.tail.is_some() { endpoint = Some(next); break; }
+                    // Items flushed before a later key.
+                    if table.0.len() + list.values.len() > 32 || !list.values.iter().all(|value| proof.value(value, 0)) { break; }
+                    lists.push((next, table.0.len()..table.0.len() + list.values.len()));
+                    positional += list.values.len();
+                    table.0.extend(list.values.iter().cloned().map(|value| (None, single_value(value))));
+                    continue;
                 }
                 if let Some((key, value)) = block.0[next].as_assign()
                     .and_then(|assign| field_assignment_parts(assign, &object))
@@ -742,6 +759,8 @@ impl OpenListSnapshots {
                 } else if !proof.statement(&block.0[next], 0) { break; }
             }
             let Some(end) = endpoint else { index += 1; continue; };
+            // Checking keys in stores of their own would reorder flushed items.
+            if can_raise && !lists.is_empty() { index += 1; continue; }
             let list = block.0[end].as_set_list().unwrap();
             let tail = list.tail.as_ref().unwrap();
             // Retaining positional fields must reproduce the original static array allocation, not an earlier resize.
@@ -780,6 +799,10 @@ impl OpenListSnapshots {
                 }
                 replacements.push((position, prefix));
             }
+            for (position, fields) in lists {
+                replacements.push((position, self.snapshots(&mut table.0[fields], function)));
+            }
+            replacements.sort_by_key(|(position, _)| *position);
             let mut initializer = block.0[index].as_assign().unwrap().clone();
             initializer.right[0].as_table_mut().unwrap().0.clone_from_slice(&table.0[..initial_fields]);
             let mut final_store = initializer.clone();
