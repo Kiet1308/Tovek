@@ -27,7 +27,8 @@ pub struct Function {
     pub is_variadic: bool,
     graph: StableDiGraph<ast::Block, BlockEdge>,
     entry: Option<NodeIndex>,
-    block_pc_ranges: std::collections::HashMap<NodeIndex, BlockPcRange>,
+    /// Per node index.
+    block_pc_ranges: Vec<Option<BlockPcRange>>,
     /// Bytecode-type naming hints for the locals WRITTEN by lifted statements,
     /// keyed by `(block, statement index, index into values_written())`.  Filled
     /// by the lifter from the compiler's typed-register ranges and consumed
@@ -74,6 +75,30 @@ pub struct Function {
     /// nothing that the SSA inliner deleted and kept aside for the
     /// de-inliner (`ast::Function::orphans`).
     pub orphans: Vec<(RcLocal, ast::Closure)>,
+    /// Nothing branches and no register is captured by reference: the lifter
+    /// left out the empty entry block it gives any other function.
+    pub single_block: bool,
+    /// The versions the lifter wrote a single block in.
+    pub(crate) straight: Option<Box<crate::ssa::construct::straight::Straight>>,
+    /// The reads in statements, as SSA construction wrote them and
+    /// `structure_jumps` left them: what the SSA inliner starts with.
+    pub(crate) usages: Option<crate::ssa::inline::Usages>,
+    /// The reads the SSA inliner left, when it counted them exactly: for a
+    /// caller that changes nothing after it.
+    pub settled: Option<crate::ssa::inline::Usages>,
+    /// Per node index, what SSA construction would number for a value the lifter
+    /// moved to a later statement, and the statement it comes before: a read
+    /// of a register or upvalue the block has not read yet, or (`None`) the
+    /// version of the value's own register.
+    pub moved_versions: Vec<Vec<(usize, Option<RcLocal>)>>,
+    /// Per node index, how many temporaries the lifter moved into their reader.
+    pub moved_temporaries: Vec<usize>,
+    /// Luau inlined it elsewhere: its body keeps the shape of its copies,
+    /// whose arguments and results have registers of their own.
+    pub inlined_elsewhere: bool,
+    /// The registers closures capture by reference, none of which assigns
+    /// them: Luau captures so only a variable this function assigns again.
+    pub reassigned_captures: FxHashSet<RcLocal>,
 }
 
 impl Function {
@@ -90,7 +115,7 @@ impl Function {
             is_variadic: false,
             graph: StableDiGraph::new(),
             entry: None,
-            block_pc_ranges: std::collections::HashMap::new(),
+            block_pc_ranges: Vec::new(),
             local_type_hints: FxHashMap::default(),
             local_source_bindings: FxHashMap::default(),
             entry_source_bindings: FxHashMap::default(),
@@ -103,6 +128,14 @@ impl Function {
             globals: Default::default(),
             may_hold_closures: true,
             orphans: Vec::new(),
+            single_block: false,
+            straight: None,
+            usages: None,
+            settled: None,
+            moved_versions: Vec::new(),
+            moved_temporaries: Vec::new(),
+            inlined_elsewhere: false,
+            reassigned_captures: FxHashSet::default(),
         }
     }
 
@@ -142,6 +175,14 @@ impl Function {
             globals: self.globals.clone(),
             may_hold_closures: self.may_hold_closures,
             orphans: self.orphans.clone(),
+            single_block: self.single_block,
+            straight: self.straight.clone(),
+            usages: None,
+            settled: None,
+            moved_versions: self.moved_versions.clone(),
+            inlined_elsewhere: self.inlined_elsewhere,
+            reassigned_captures: self.reassigned_captures.clone(),
+            moved_temporaries: self.moved_temporaries.clone(),
         }
     }
 
@@ -190,19 +231,18 @@ impl Function {
 
     pub fn set_block_pc_range(&mut self, block: NodeIndex, start: usize, end: usize) {
         if self.has_block(block) {
-            self.block_pc_ranges
-                .insert(block, BlockPcRange { start, end });
+            if block.index() >= self.block_pc_ranges.len() { self.block_pc_ranges.resize(block.index() + 1, None); }
+            self.block_pc_ranges[block.index()] = Some(BlockPcRange { start, end });
         }
     }
 
     pub fn block_pc_range(&self, block: NodeIndex) -> Option<BlockPcRange> {
-        self.block_pc_ranges.get(&block).copied()
+        *self.block_pc_ranges.get(block.index())?
     }
 
     pub fn block_at_pc(&self, pc: usize) -> Option<NodeIndex> {
-        self.block_pc_ranges.iter().find_map(|(node, range)| {
-            (range.start == pc).then_some(*node)
-        })
+        self.block_pc_ranges.iter().position(|range| range.is_some_and(|range| range.start == pc))
+            .map(NodeIndex::new)
     }
 
     /// Build an immutable inverse index for a batch of provenance queries.
@@ -211,8 +251,8 @@ impl Function {
     pub fn block_start_pc_index(&self) -> FxHashMap<usize, NodeIndex> {
         let mut index = FxHashMap::with_capacity_and_hasher(
             self.block_pc_ranges.len(), Default::default());
-        for (&node, range) in &self.block_pc_ranges {
-            index.entry(range.start).or_insert(node);
+        for (node, range) in self.block_pc_ranges.iter().enumerate() {
+            if let Some(range) = range { index.entry(range.start).or_insert(NodeIndex::new(node)); }
         }
         index
     }
@@ -314,7 +354,8 @@ impl Function {
     }
 
     pub fn remove_block(&mut self, block: NodeIndex) -> Option<ast::Block> {
-        self.block_pc_ranges.remove(&block);
+        if let Some(range) = self.block_pc_ranges.get_mut(block.index()) { *range = None; }
+        if let Some(moved) = self.moved_temporaries.get_mut(block.index()) { *moved = 0; }
         self.graph.remove_node(block)
     }
 }

@@ -146,7 +146,8 @@ pub fn run_with_cache(
         Option<(u64, String)>,
     );
     let process_text = |w: &crate::decompile_core::Work, text: std::io::Result<Vec<u8>>, b64: &mut Vec<u8>,
-                        memo: Option<&crate::decompile_core::DuplicateMemo>| {
+                        memo: Option<&crate::decompile_core::DuplicateMemo>,
+                        writer: Option<&crate::decompile_core::OutputWriter>| {
             let text = match text {
                 Ok(text) => text,
                 Err(error) => return (Outcome::Fail(format!("read: {error}")), None, None, None, None),
@@ -154,18 +155,18 @@ pub fn run_with_cache(
             let digest = emit_upvalue_analysis.then(|| (text.len() as u64, sha256_hex(&text)));
             let (outcome, entry, unavailable, source) = crate::decompile_core::process_one_preloaded(
                 w, &text, key, b64, verbose, options,
-                emit_upvalue_analysis.then_some(analysis_root.as_path()), cache.as_ref(), memo,
+                emit_upvalue_analysis.then_some(analysis_root.as_path()), cache.as_ref(), memo, writer,
             );
             (outcome, entry, unavailable, source, digest)
         };
-    let process = |w: &crate::decompile_core::Work, b64: &mut Vec<u8>| {
-        process_text(w, std::fs::read(&w.input), b64, None)
+    let process = |w: &crate::decompile_core::Work, b64: &mut Vec<u8>, writer: Option<&crate::decompile_core::OutputWriter>| {
+        process_text(w, std::fs::read(&w.input), b64, None, writer)
     };
     // A cache that already holds artifacts mostly answers by file: keep that
     // I/O parallel per file, without a grouping pass reading and hashing
     // every input first (measured ~3% slower on a warm corpus).
     let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
-    let outcomes: Vec<Row> = if grouped {
+    let run = |writer: Option<&crate::decompile_core::OutputWriter>| -> Vec<Row> { if grouped {
         // Schedule each distinct payload/naming context independently, with
         // no cache or a cold one. Grouping by module hint alone serializes an
         // entire dump of unrelated ModuleScript.lua files. The per-group memo
@@ -188,22 +189,35 @@ pub fn run_with_cache(
             (std::sync::Mutex::new(keep.then_some(text)), payload)
         }).unzip();
         let groups = duplicate_groups(&work, &payloads);
-        let grouped = groups.par_iter().map_init(Vec::<u8>::new, |b64, group| {
+        let sizes = groups.iter().map(|group| payloads[group[0]].map_or(0, |(_, len)| len)).collect::<Vec<_>>();
+        let grouped = luau_lifter::par_by_size(&sizes, |at| {
+            let group = &groups[at];
+            let mut b64 = Vec::new();
             let memo = crate::decompile_core::DuplicateMemo::default();
             // Stats count each input: a shared artifact would carry none.
             let memo = (group.len() > 1 && !luau_lifter::stats::enabled()).then_some(&memo);
             group.iter().map(|&index| {
                 let text = texts[index].lock().unwrap().take()
                     .unwrap_or_else(|| std::fs::read(&work[index].input));
-                (index, process_text(&work[index], text, b64, memo))
+                (index, process_text(&work[index], text, &mut b64, memo, writer))
             }).collect::<Vec<_>>()
-        }).collect::<Vec<_>>();
+        });
         let mut ordered = (0..work.len()).map(|_| None).collect::<Vec<_>>();
         for (index, outcome) in grouped.into_iter().flatten() { ordered[index] = Some(outcome); }
         ordered.into_iter().map(Option::unwrap).collect()
     } else {
-        work.par_iter().map_init(Vec::<u8>::new, |b64, item| process(item, b64)).collect()
+        work.par_iter().map_init(Vec::<u8>::new, |b64, item| process(item, b64, writer)).collect()
+    } };
+    let (mut outcomes, mut unwritten) = if rayon::current_num_threads() > 1 {
+        crate::decompile_core::OutputWriter::scope(|writer| run(Some(writer)))
+    } else {
+        (run(None), Default::default())
     };
+    for (item, row) in work.iter().zip(&mut outcomes) {
+        if !unwritten.is_empty() && let Some(error) = unwritten.remove(&item.output) {
+            row.0 = Outcome::Fail(format!("write: {error}"));
+        }
+    }
 
     // Hash the bytes actually consumed by each worker, without a second read
     // or a race between hashing an input and later decompiling a changed file.

@@ -51,7 +51,18 @@ pub fn select_value(
     then_value: RValue,
     else_value: RValue,
 ) -> Option<RValue> {
-    select_value_assuming(condition, then_value, else_value, &|_| false)
+    select(condition, then_value, else_value, &|_| false, false)
+}
+
+/// [`select_value`], an `if` expression where only that compiles to a select:
+/// the compiler tests the value before an `or`, but for a constant, and just
+/// jumps past the other arm of an `if` expression.
+pub fn select_value_or_expression(
+    condition: &mut RValue,
+    then_value: RValue,
+    else_value: RValue,
+) -> Option<RValue> {
+    select(condition, then_value, else_value, &|_| false, true)
 }
 
 /// [`select_value`], taking the arms `assumed` holds as truthy: the
@@ -61,6 +72,16 @@ pub fn select_value_assuming(
     then_value: RValue,
     else_value: RValue,
     assumed: &dyn Fn(&RValue) -> bool,
+) -> Option<RValue> {
+    select(condition, then_value, else_value, assumed, false)
+}
+
+fn select(
+    condition: &mut RValue,
+    then_value: RValue,
+    else_value: RValue,
+    assumed: &dyn Fn(&RValue) -> bool,
+    expressions: bool,
 ) -> Option<RValue> {
     // An operand takes one value, so a one-result call arm (`return (f())`)
     // reads as the plain call a caller's copy of the same select holds.
@@ -132,6 +153,24 @@ pub fn select_value_assuming(
             return Some(Binary::new(then_value, else_value, BinaryOperation::And).reduce());
         }
     }
+    // `if c then b or k else k` is `c and b or k`, and `if c then k else b or
+    // k` is `not c and b or k`: the operands run in the same order, and
+    // whichever is falsy gives `k`. A boolean reads as a guard's.
+    let falls_back = |value: &RValue, fallback: &RValue| {
+        !matches!(fallback, RValue::Literal(Literal::Boolean(_)))
+            && matches!(value, RValue::Binary(Binary { operation: BinaryOperation::Or, right, .. }) if **right == *fallback)
+    };
+    let or_tail = if falls_back(&then_value, &else_value) {
+        Some((std::mem::replace(condition, Literal::Nil.into()), then_value.clone()))
+    } else if falls_back(&else_value, &then_value) {
+        Some((Unary::new(std::mem::replace(condition, Literal::Nil.into()), UnaryOperation::Not).into(), else_value.clone()))
+    } else {
+        None
+    };
+    if let Some((condition, RValue::Binary(Binary { left, right, .. }))) = or_tail {
+        let chosen = Binary::new(condition.reduce_condition(), *left, BinaryOperation::And);
+        return Some(Binary::new(chosen.into(), *right, BinaryOperation::Or).reduce());
+    }
     // TODO: for `v0 and v1 and v2` only the right operand v2 (and the whole
     // chain, handled above) is recognised as truthy; inner left operands are
     // intentionally not — `(a and b) and a or c` would not collapse and reads
@@ -150,6 +189,15 @@ pub fn select_value_assuming(
         }
         None => false,
     };
+    let tested = |value: &RValue| matches!(value, RValue::Table(_) | RValue::Closure(_));
+    if expressions && (tested(&then_value) || !then_truthy && tested(&else_value)) {
+        let condition = std::mem::replace(condition, Literal::Nil.into()).reduce_condition();
+        if matches!(then_value, RValue::Literal(Literal::Nil)) {
+            let condition = Unary::new(condition, UnaryOperation::Not).reduce_condition();
+            return Some(crate::IfExpression::new(condition, else_value, then_value).into());
+        }
+        return Some(crate::IfExpression::new(condition, then_value, else_value).into());
+    }
     // TODO: if condition is `and not else_value` or `not else_value` then truthy?
     let else_truthy = is_truthy(else_value.clone()).unwrap_or_else(|| assumed(&else_value));
     let cond = if !then_truthy && !else_truthy {
@@ -186,16 +234,6 @@ pub fn select_value_assuming(
         }
     };
 
-    // `c and (b or k) or k` is `c and b or k`: where `b` is falsy, both
-    // give `k` (`if c then return f() or 0 else return 0 end`).
-    if let RValue::Binary(Binary { operation: BinaryOperation::Or, right, .. }) = &then_value
-        && **right == else_value
-        && known_truthy(&else_value)
-        && crate::is_total_pure(&else_value)
-        && let RValue::Binary(Binary { left, .. }) = then_value
-    {
-        then_value = *left;
-    }
     Some(
         Binary::new(
             Binary::new(cond, then_value, BinaryOperation::And).into(),
@@ -217,6 +255,27 @@ mod tests {
 
     fn string(value: &str) -> RValue {
         RValue::Literal(Literal::String(value.as_bytes().to_vec()))
+    }
+
+    #[test]
+    fn a_table_chosen_without_a_test_is_an_if_expression() {
+        let select = |then_value: RValue, else_value: RValue| {
+            super::select_value_or_expression(&mut global("c"), then_value, else_value).unwrap().to_string()
+        };
+        let table = || RValue::Table(crate::Table::default());
+        assert_eq!(select(global("x"), table()), "if c then x else {}");
+        assert_eq!(select(table(), RValue::Literal(Literal::Nil)), "if c then {} else nil");
+        // Luau only jumps past a constant too.
+        assert_eq!(select(string("x"), global("y")), "c and \"x\" or y");
+        assert_eq!(select_value(&mut global("c"), table(), global("y")).unwrap().to_string(), "c and {} or y");
+    }
+
+    #[test]
+    fn an_or_with_the_other_arm_is_the_whole_select() {
+        let or = |left, right| -> RValue { Binary::new(left, right, BinaryOperation::Or).into() };
+        let select = |then_value, else_value| select_value(&mut global("c"), then_value, else_value).unwrap().to_string();
+        assert_eq!(select(or(global("b"), global("k")), global("k")), "c and b or k");
+        assert_eq!(select(global("k"), or(global("b"), global("k"))), "not c and b or k");
     }
 
     #[test]

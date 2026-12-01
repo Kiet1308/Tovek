@@ -6,7 +6,7 @@
 //! local/global or exhaust Luau's register budget. Loop control is summarized
 //! bottom-up; a nested loop's break/continue never belongs to its parent.
 
-use crate::{Block, Literal, RValue, Repeat, Statement, Traverse};
+use crate::{Block, Literal, RValue, Repeat, Statement};
 
 #[derive(Default, Clone, Copy)]
 struct Flow {
@@ -24,7 +24,7 @@ impl Flow {
 }
 
 pub fn cleanup_control_flow(block: &mut Block) {
-    cleanup_block(block, false);
+    crate::functions::each(block, |body, _| { cleanup_block(body, false); });
 }
 
 fn trivia(statement: &Statement) -> bool {
@@ -64,27 +64,16 @@ fn return_guard(statement: &Statement) -> Option<Statement> {
     }
 }
 
-fn cleanup_value(value: &mut RValue) {
-    if let RValue::Closure(closure) = value {
-        cleanup_block(&mut closure.function.lock().body, false);
-    } else {
-        value.visit_rvalues_mut(&mut |child| { cleanup_value(child); true });
-    }
-}
-
 fn cleanup_block(block: &mut Block, else_arm: bool) -> Flow {
     // Keep an existing elseif chain together. Its children are still visited.
     let elseif = else_arm && singleton_if(block);
     let mut flow = Flow::default();
-    let mut output = Vec::with_capacity(block.0.len());
     let last = block.0.iter().rposition(|statement| !trivia(statement));
-    for (index, mut statement) in std::mem::take(&mut block.0).into_iter().enumerate() {
-        crate::deinline::visit_stmt_rvalues_mut(&mut statement, &mut |value| {
-            cleanup_value(value);
-            true
-        });
-        let mut after_loop = None;
-        match &mut statement {
+    // Where this block changes: whether the statement there stays, and what
+    // comes after it.
+    let mut edits: Vec<(usize, bool, Vec<Statement>)> = Vec::new();
+    for (index, statement) in block.0.iter_mut().enumerate() {
+        match statement {
             Statement::If(branch) => {
                 let then_flow = cleanup_block(&mut branch.then_block.lock(), false);
                 let else_flow = cleanup_block(&mut branch.else_block.lock(), true);
@@ -100,14 +89,12 @@ fn cleanup_block(block: &mut Block, else_arm: bool) -> Flow {
                             && (Some(index) == last || !terminates(&otherwise))
                     };
                 if lift {
-                    let tail = std::mem::take(&mut branch.else_block.lock().0);
-                    output.push(statement);
-                    output.extend(tail);
-                    continue;
+                    edits.push((index, true, std::mem::take(&mut branch.else_block.lock().0)));
                 }
             }
             Statement::While(node) => {
                 let body_flow = cleanup_block(&mut node.block.lock(), false);
+                let mut after_loop = None;
                 flow.unstructured |= body_flow.unstructured;
                 if matches!(node.condition, RValue::Literal(Literal::Boolean(true)))
                     && !body_flow.unstructured
@@ -145,14 +132,7 @@ fn cleanup_block(block: &mut Block, else_arm: bool) -> Flow {
                             && body_flow.breaks == 1 && !declares_local(&body)
                         {
                             body.0.remove(end);
-                            // A chain of nested one-shot wrappers can pass
-                            // the same buffer outward without copying it at
-                            // every nesting level.
-                            if output.is_empty() {
-                                output = std::mem::take(&mut body.0);
-                            } else {
-                                output.extend(std::mem::take(&mut body.0));
-                            }
+                            edits.push((index, false, std::mem::take(&mut body.0)));
                             continue;
                         }
                         if break_guard(&body.0[end]) {
@@ -161,12 +141,12 @@ fn cleanup_block(block: &mut Block, else_arm: bool) -> Flow {
                             body.0.extend(branch.then_block.lock().0.iter().filter(|s| trivia(s)).cloned());
                             body.0.extend(branch.else_block.lock().0.iter().filter(|s| trivia(s)).cloned());
                             let replacement = Repeat::new(branch.condition, Block(std::mem::take(&mut body.0)));
-                            drop(body);
-                            output.push(replacement.into());
+                            edits.push((index, false, vec![replacement.into()]));
                             continue;
                         }
                     }
                 }
+                edits.extend(after_loop.map(|ret| (index, true, vec![ret])));
             }
             Statement::Repeat(node) => {
                 flow.unstructured |= cleanup_block(&mut node.block.lock(), false).unstructured;
@@ -182,10 +162,25 @@ fn cleanup_block(block: &mut Block, else_arm: bool) -> Flow {
             Statement::Goto(_) | Statement::Label(_) | Statement::Close(_) => flow.unstructured = true,
             _ => {}
         }
-        output.push(statement);
-        output.extend(after_loop);
     }
-    block.0 = output;
+    if !edits.is_empty() {
+        let mut edits = edits.into_iter().peekable();
+        let mut output = Vec::new();
+        for (index, statement) in std::mem::take(&mut block.0).into_iter().enumerate() {
+            let (kept, after) = edits.next_if(|edit| edit.0 == index).map_or((true, Vec::new()), |(_, kept, after)| (kept, after));
+            if kept {
+                output.push(statement);
+            }
+            // A chain of nested one-shot wrappers passes the same buffer
+            // outward without copying it at every nesting level.
+            if output.is_empty() {
+                output = after;
+            } else {
+                output.extend(after);
+            }
+        }
+        block.0 = output;
+    }
     flow
 }
 

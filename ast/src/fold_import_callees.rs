@@ -7,11 +7,26 @@
 use crate::{Block, LValue, RValue, RcLocal, Select, Statement, Traverse};
 
 pub fn fold_import_callees(body: &mut Block) {
+    // Every fold starts at an alias read once.
+    if !crate::functions::any(body, |body| holds_alias(&body.0)) {
+        return;
+    }
     let census = crate::deinline_safety::CaptureSafety::new(body);
     if census.dynamic_environment() {
         return;
     }
-    block(&mut body.0, &census, true, false);
+    crate::functions::each_inner_first(body, |body| { block(&mut body.0, &census, false, false); });
+}
+
+/// Whether [`block`] finds an alias to fold in one function's statements.
+fn holds_alias(stmts: &[Statement]) -> bool {
+    stmts.iter().enumerate().any(|(index, statement)| {
+        let mut found = import_alias(statement).is_some_and(|(alias, _)| {
+            crate::deinline::reads_once(&stmts[index + 1..], &alias) && !crate::deinline::block_writes_local(&stmts[index + 1..], &alias)
+        });
+        crate::functions::child_blocks(statement, &mut |child| found = found || holds_alias(&child.0));
+        found
+    })
 }
 
 /// Normalize only imports newly admitted by the caller's exact-number spelling
@@ -49,8 +64,8 @@ fn block(stmts: &mut Vec<Statement>, census: &crate::deinline_safety::CaptureSaf
     while i < stmts.len() {
         if let Some((alias, path)) = import_alias(&stmts[i])
             && (!literal_only || !alias.preserve_binding())
-            && crate::deinline::count_local_reads(&stmts[i + 1..], &alias) == 1
-            && !written(&stmts[i + 1..], &alias)
+            && crate::deinline::reads_once(&stmts[i + 1..], &alias)
+            && !crate::deinline::block_writes_local(&stmts[i + 1..], &alias)
             && if !literal_only && census.constant_import(&path) {
                 // Resolved once when the script loads, it names the same value at any later call.
                 stmts[i + 1..].iter_mut().any(|statement| name_callee(statement, &alias, &path))
@@ -86,12 +101,6 @@ fn import_alias(statement: &Statement) -> Option<(RcLocal, RValue)> {
         return None;
     };
     (assign.prefix && crate::deinline_safety::library_import(path)).then(|| (alias.clone(), path.clone()))
-}
-
-fn written(stmts: &[Statement], local: &RcLocal) -> bool {
-    let mut written = rustc_hash::FxHashSet::default();
-    crate::deinline::collect_written(stmts, &mut written);
-    written.contains(local)
 }
 
 /// Replaces the call of `alias` outside closures with a call of `path`;
@@ -164,6 +173,22 @@ mod tests {
         let value = Call::new(new.into(), vec![Literal::Number(1.0).into()]).into();
         let output = run(vec![declaration, Return::new(vec![value]).into()]);
         assert_eq!(output, "return Vector2.new(1)");
+    }
+
+    #[test]
+    fn a_second_read_ends_the_count_wherever_it_is() {
+        let (new, _) = alias("new");
+        let read: Statement = Return::new(vec![new.clone().into()]).into();
+        let function = Function { body: Block(vec![read.clone()]), ..Function::default() };
+        let closure = |upvalues| -> Statement {
+            let function = ByAddress(Arc::new(Mutex::new(function.clone())));
+            Return::new(vec![Closure { node_origin: Default::default(), function, upvalues }.into()]).into()
+        };
+        let nested = crate::If::new(new.clone().into(), Block(vec![read.clone()]), Block::default()).into();
+        for statements in [vec![], vec![read.clone()], vec![read.clone(), read], vec![nested], vec![closure(vec![])],
+            vec![closure(vec![crate::Upvalue::Ref(new.clone())])]] {
+            assert_eq!(crate::deinline::reads_once(&statements, &new), crate::deinline::count_local_reads(&statements, &new) == 1, "{statements:?}");
+        }
     }
 
     #[test]

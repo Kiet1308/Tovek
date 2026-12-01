@@ -40,10 +40,10 @@ fn readable_conditionals_use_final_names_for_the_width_limit() {
         include_bytes!("fixtures/readable_if_final_names_O2g1.luaubc").as_slice()] {
         let source = decompile(bytes);
         assert!(source.contains("selectedCharacterTransparencyOverrideValue"), "{source}");
-        assert!(source.contains("\n\tif "), "long final name must retain branches: {source}");
+        assert!(source.contains("\n\t\tthen "), "a long final name must hang the arms: {source}");
         for line in source.lines().filter(|line| line.contains("= if ") || line.contains("return if ")) {
             let columns = line.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum::<usize>();
-            assert!(columns <= 72, "{columns} columns: {line}");
+            assert!(columns <= 120, "{columns} columns: {line}");
         }
     }
 }

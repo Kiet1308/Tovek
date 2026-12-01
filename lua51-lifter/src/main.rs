@@ -94,7 +94,7 @@ fn decompile(prototype: &lua51_deserializer::Function<'_>, parallel: bool) -> an
             // Same deterministic disjoint ranges as the Luau pipeline. Rayon
             // workers can execute functions in any order without sharing IDs.
             ast::set_local_id_base(id_base + index as u64 * ID_STRIDE);
-            let (local_count, local_groups, upvalue_in_groups, upvalue_passed_groups) =
+            let (_, local_to_group, upvalue_in_groups, upvalue_passed_groups) =
                 cfg::ssa::construct(&mut function, &upvalues_in);
             let upvalue_to_group = upvalue_in_groups
                 .into_iter()
@@ -105,12 +105,6 @@ fn decompile(prototype: &lua51_deserializer::Function<'_>, parallel: bool) -> an
                 )
                 .flat_map(|(i, g)| g.into_iter().map(move |u| (u, i.clone())))
                 .collect::<IndexMap<_, _>>();
-            // TODO: do we even need this?
-            let local_to_group = local_groups
-                .into_iter()
-                .enumerate()
-                .flat_map(|(i, g)| g.into_iter().map(move |l| (l, i)))
-                .collect::<FxHashMap<_, _>>();
             // TODO: REFACTOR: some way to write a macro that states
             // if cfg::ssa::inline results in change then structure_jumps, structure_compound_conditionals,
             // structure_for_loops and remove_unnecessary_params must run again.
@@ -123,9 +117,7 @@ fn decompile(prototype: &lua51_deserializer::Function<'_>, parallel: bool) -> an
             while changed {
                 changed = false;
 
-                let dominators = dominator_cache.get_or_insert_with(||
-                    cfg::dominators::Dominators::new(function.graph(), function.entry().unwrap()));
-                let topology_changed = structure_jumps(&mut function, dominators);
+                let topology_changed = structure_jumps(&mut function, &mut dominator_cache);
                 changed |= topology_changed;
 
                 ssa::inline::inline(&mut function, &local_to_group, &upvalue_to_group);
@@ -149,7 +141,6 @@ fn decompile(prototype: &lua51_deserializer::Function<'_>, parallel: bool) -> an
                 &mut function,
                 upvalue_to_group,
                 upvalues_in.iter().cloned().collect(),
-                local_count,
             )
             .destruct();
 
@@ -170,7 +161,7 @@ fn decompile(prototype: &lua51_deserializer::Function<'_>, parallel: bool) -> an
             LocalDeclarer::default().declare_locals(
                 // TODO: why does block.clone() not work?
                 Arc::clone(&block),
-                &upvalues_in.iter().chain(params.iter()).cloned().collect(),
+                upvalues_in.iter().chain(&params),
             );
             hoist_locals_for_gotos(&mut block.lock());
 

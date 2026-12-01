@@ -1,7 +1,7 @@
 //! Optional folder cache. The executable, decoded bytes, key, every option,
 //! output naming context and analysis mode are part of the key. Output paths
 //! and export identities are applied afresh by decompile_core after each hit.
-use crate::decompile_core::{atomic_write_contained, atomic_write_contained_guarded, sha256_hex};
+use crate::decompile_core::{atomic_write_contained, publish_contained_guarded, sha256_hex};
 use luau_lifter::{DecompileArtifact, DecompileOptions};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -143,7 +143,8 @@ impl Cache {
             if !entry_name(&name) {
                 continue;
             }
-            let metadata = fs::symlink_metadata(item.path()).map_err(|e| e.to_string())?;
+            // Does not follow links, and on Windows opens no file.
+            let metadata = item.metadata().map_err(|e| e.to_string())?;
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return Err("cache entry is not a regular file".into());
             }
@@ -335,7 +336,7 @@ impl Cache {
         let size = bytes.len() as u64;
         let path = self.root.join(name);
         reject_link(&path).map_err(|e| e.to_string())?;
-        let mut inventory = atomic_write_contained_guarded(&self.root, &path, &bytes, true, || {
+        let mut inventory = publish_contained_guarded(&self.root, &path, &bytes, || {
             let mut inventory = self.inventory.lock();
             let old_size = inventory.records.get(name).map(|r| r.size).unwrap_or(0);
             let added = usize::from(!inventory.records.contains_key(name));

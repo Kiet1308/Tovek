@@ -1,0 +1,884 @@
+//! SSA versions as numbers: renaming, copy propagation and the removal of
+//! block parameters with one value decide everything on them, and a version
+//! gets its local only where something will name it. Ids follow the order of
+//! creation, named or not.
+use std::ops::Range;
+
+use ast::{FxIndexMap as IndexMap, LocalRw, RcLocal};
+use petgraph::{
+    stable_graph::{EdgeIndex, NodeIndex},
+    visit::{Dfs, EdgeRef, NodeIndexable, Walker},
+    Direction,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::{apply_local_map, mark_upvalues, remove_unnecessary_params, RegisterGroups, SealSchedule};
+use crate::{function::Function, ssa::inline::{Reads, Usages}};
+
+const NONE: u32 = u32::MAX;
+
+/// More (block, register) pairs than this are hashed.
+const DENSE_DEFINITIONS: usize = 1 << 20;
+
+/// The version each block last gave each register.
+struct Definitions {
+    registers: usize,
+    dense: Vec<u32>,
+    others: FxHashMap<(usize, usize), u32>,
+}
+
+impl Definitions {
+    fn new(blocks: usize, registers: usize) -> Self {
+        let registers = if blocks.saturating_mul(registers) <= DENSE_DEFINITIONS { registers } else { 0 };
+        Self { registers, dense: vec![NONE; blocks * registers], others: FxHashMap::default() }
+    }
+
+    fn get(&self, block: usize, register: usize) -> Option<u32> {
+        if register < self.registers {
+            Some(self.dense[block * self.registers + register]).filter(|&version| version != NONE)
+        } else {
+            self.others.get(&(block, register)).copied()
+        }
+    }
+
+    fn set(&mut self, block: usize, register: usize, version: u32) {
+        if register < self.registers {
+            self.dense[block * self.registers + register] = version;
+        } else {
+            self.others.insert((block, register), version);
+        }
+    }
+}
+
+struct Version {
+    register: usize,
+    local: Option<RcLocal>,
+    /// Loads nil.
+    nil: bool,
+    reads: u32,
+    /// Flows into a parameter.
+    joined: bool,
+    /// Decides a branch.
+    tested: bool,
+    /// Defined in an inlined copy of a function.
+    copied: bool,
+    /// Assigned a copy the output keeps.
+    assigned: bool,
+    /// The version it stands for; itself unless it copies another.
+    value: u32,
+}
+
+/// `left = right` between two locals.
+struct Copy {
+    block: usize,
+    statement: usize,
+    from: u32,
+    to: u32,
+}
+
+// based on "Simple and Efficient Construction of Static Single Assignment Form" (https://pp.info.uni-karlsruhe.de/uploads/publikationen/braun13cc.pdf)
+pub(super) struct Constructor<'a> {
+    pub function: &'a mut Function,
+    pub dfs: Vec<NodeIndex>,
+    /// The incoming edges of every block of `dfs`, and their sources in it.
+    incoming: Vec<(EdgeIndex, usize)>,
+    incoming_of: Vec<Range<usize>>,
+    sealed: Vec<bool>,
+    incomplete: Vec<Vec<u32>>,
+    /// Of every block: its parameters, and where their arguments start in
+    /// `arguments`, one per incoming edge.
+    parameters: Vec<Vec<(u32, usize)>>,
+    arguments: Vec<u32>,
+    /// Locals minted while lifting, numbered by id; any other follows them.
+    lifted: Range<u64>,
+    other_registers: FxHashMap<u64, usize>,
+    registers: Vec<Option<RcLocal>>,
+    /// Which incoming upvalue a register is.
+    upvalues: Vec<Option<usize>>,
+    upvalues_in: IndexMap<RcLocal, FxHashSet<RcLocal>>,
+    definitions: Definitions,
+    first_id: u64,
+    versions: Vec<Version>,
+    /// The versions every statement reads, then those it writes.
+    operands: Vec<u32>,
+    copies: Vec<Copy>,
+    /// Some closure captures by reference: an incoming upvalue, or a register.
+    captures_upvalue: bool,
+    captures_register: bool,
+    closes: bool,
+    original_parameters: Vec<RcLocal>,
+    /// Registers some statement loads nil into.
+    nil_loads: Vec<bool>,
+    assigned: Vec<Assigned>,
+    assignments: Vec<(RcLocal, RcLocal)>,
+}
+
+/// A version an assignment defines that may replace the value of a variable:
+/// its block, and the version of the register before it there if one is known.
+struct Assigned {
+    block: usize,
+    before: Option<u32>,
+    version: u32,
+}
+
+pub(super) type Constructed = (usize, RegisterGroups, Vec<(RcLocal, FxHashSet<RcLocal>)>, Vec<FxHashSet<RcLocal>>);
+
+impl<'a> Constructor<'a> {
+    pub fn new(function: &'a mut Function, upvalues_in: &[RcLocal]) -> Self {
+        let entry = function.entry().unwrap();
+        let dfs = Dfs::new(function.graph(), entry).iter(function.graph()).collect::<Vec<_>>();
+        let mut rank = vec![usize::MAX; function.graph().node_bound()];
+        for (index, node) in dfs.iter().enumerate() { rank[node.index()] = index; }
+        for node in function.blocks().map(|(node, _)| node).collect::<Vec<_>>() {
+            if rank[node.index()] == usize::MAX { function.remove_block(node); }
+        }
+        let mut incoming = Vec::with_capacity(function.graph().edge_count());
+        let incoming_of = dfs.iter().map(|&node| {
+            let start = incoming.len();
+            incoming.extend(function.graph().edges_directed(node, Direction::Incoming)
+                .map(|edge| (edge.id(), rank[edge.source().index()])));
+            start..incoming.len()
+        }).collect();
+        let lifted = function.lifted_ids.clone();
+        let registers = (lifted.end - lifted.start) as usize;
+        let mut this = Self {
+            sealed: vec![false; dfs.len()],
+            incomplete: vec![Vec::new(); dfs.len()],
+            parameters: vec![Vec::new(); dfs.len()],
+            arguments: Vec::new(),
+            lifted,
+            other_registers: FxHashMap::default(),
+            registers: vec![None; registers],
+            upvalues: vec![None; registers],
+            upvalues_in: IndexMap::with_capacity_and_hasher(upvalues_in.len(), Default::default()),
+            definitions: Definitions::new(dfs.len(), registers),
+            first_id: ast::current_local_id(),
+            versions: Vec::new(),
+            operands: Vec::new(),
+            copies: Vec::new(),
+            captures_upvalue: false,
+            captures_register: false,
+            closes: false,
+            original_parameters: function.parameters.clone(),
+            nil_loads: vec![false; registers],
+            assigned: Vec::new(),
+            assignments: Vec::new(),
+            function, dfs, incoming, incoming_of,
+        };
+        for upvalue in upvalues_in {
+            let register = this.register(upvalue);
+            this.upvalues[register] = Some(this.upvalues_in.insert_full(upvalue.clone(), FxHashSet::default()).0);
+        }
+        this
+    }
+
+    fn register(&mut self, local: &RcLocal) -> usize {
+        let id = local.stable_id();
+        let register = if self.lifted.contains(&id) {
+            (id - self.lifted.start) as usize
+        } else {
+            let next = self.registers.len();
+            *self.other_registers.entry(id).or_insert(next)
+        };
+        if register >= self.registers.len() {
+            self.registers.resize(register + 1, None);
+            self.upvalues.resize(register + 1, None);
+            self.nil_loads.resize(register + 1, false);
+        }
+        self.registers[register].get_or_insert_with(|| local.clone());
+        register
+    }
+
+    fn register_of(&self, local: &RcLocal) -> Option<usize> {
+        let id = local.stable_id();
+        if self.lifted.contains(&id) { Some((id - self.lifted.start) as usize) } else { self.other_registers.get(&id).copied() }
+    }
+
+    fn mint(&mut self, register: usize) -> u32 {
+        let version = self.versions.len() as u32;
+        self.versions.push(Version { register, local: None, nil: false, reads: 0, joined: false, tested: false, copied: false, assigned: false, value: version });
+        version
+    }
+
+    fn local(&mut self, version: u32) -> &RcLocal {
+        let id = self.first_id + u64::from(version);
+        self.versions[version as usize].local.get_or_insert_with(|| RcLocal::with_id(id))
+    }
+
+    /// The version of a local [`Self::local`] returned.
+    fn version(&self, local: &RcLocal) -> u32 {
+        (local.stable_id() - self.first_id) as u32
+    }
+
+    fn join_upvalue(&mut self, version: u32, register: usize) {
+        if let Some(upvalue) = self.upvalues[register] {
+            let local = self.local(version).clone();
+            self.upvalues_in[upvalue].insert(local);
+        }
+    }
+
+    fn phi(&mut self, block: usize, register: usize) -> u32 {
+        let version = self.mint(register);
+        if self.function.provenance.is_some() || !self.function.entry_source_bindings.is_empty()
+            || block == 0 || self.upvalues[register].is_some()
+        {
+            let local = self.local(version).clone();
+            let register_local = self.registers[register].clone().unwrap();
+            let node = self.dfs[block];
+            if block == 0 || self.upvalues[register].is_some() {
+                local.inherit_source_bindings(&register_local);
+            }
+            if let Some(binding) = self.function.entry_source_bindings.get(&(node, register_local.clone())) {
+                local.0.lock().add_source_binding(binding.clone());
+            }
+            if let Some(trace) = &mut self.function.provenance {
+                trace.definition(&local, &register_local, node, None, Vec::new());
+            }
+            self.join_upvalue(version, register);
+        }
+        version
+    }
+
+    fn definition(&mut self, block: usize, statement: usize, written: usize, register: usize) -> u32 {
+        let version = self.mint(register);
+        let site = (self.dfs[block], statement, written);
+        if !self.function.local_type_hints.is_empty()
+            && let Some(hint) = self.function.local_type_hints.remove(&site)
+        {
+            self.local(version).0.lock().1 = Some(hint);
+        }
+        if !self.function.local_source_bindings.is_empty()
+            && let Some(bindings) = self.function.local_source_bindings.remove(&site)
+        {
+            for binding in bindings { self.local(version).0.lock().add_source_binding(binding); }
+        }
+        if self.function.provenance.is_some() {
+            let local = self.local(version).clone();
+            let register = self.registers[register].clone().unwrap();
+            self.function.provenance.as_mut().unwrap()
+                .definition(&local, &register, site.0, Some((statement, written)), Vec::new());
+        }
+        self.join_upvalue(version, register);
+        self.definitions.set(block, register, version);
+        version
+    }
+
+    fn find(&mut self, block: usize, register: usize) -> u32 {
+        if let Some(version) = self.definitions.get(block, register) { return version; }
+        let version = if !self.sealed[block] {
+            // Incomplete CFG
+            let version = self.phi(block, register);
+            self.incomplete[block].push(version);
+            version
+        } else if self.incoming_of[block].len() == 1 {
+            self.find(self.incoming[self.incoming_of[block].start].1, register)
+        } else {
+            let version = self.phi(block, register);
+            self.definitions.set(block, register, version);
+            self.add_arguments(block, version);
+            version
+        };
+        self.definitions.set(block, register, version);
+        version
+    }
+
+    fn add_arguments(&mut self, block: usize, parameter: u32) {
+        let register = self.versions[parameter as usize].register;
+        let edges = self.incoming_of[block].clone();
+        let first = self.arguments.len();
+        self.arguments.resize(first + edges.len(), NONE);
+        self.parameters[block].push((parameter, first));
+        for (index, edge) in edges.enumerate() {
+            let argument = self.find(self.incoming[edge].1, register);
+            self.versions[argument as usize].joined = true;
+            self.arguments[first + index] = argument;
+            if self.function.provenance.is_some() {
+                let (parameter, argument) = (self.local(parameter).stable_id(), self.local(argument).stable_id());
+                if let Some(record) = self.function.provenance.as_mut().unwrap().definitions.get_mut(&parameter) {
+                    record.dependencies.push(argument);
+                    record.dependencies.sort_unstable();
+                    record.dependencies.dedup();
+                }
+            }
+        }
+    }
+
+    fn rename(&mut self) {
+        let _timer = ast::prof::Timer::new(&ast::prof::C_RENAME);
+        let _phase = ast::telemetry::Span::new("SSA_RENAME");
+        let seals = SealSchedule::new(&self.incoming, &self.incoming_of);
+        let mut moved_versions = std::mem::take(&mut self.function.moved_versions);
+        for block in 0..self.dfs.len() {
+            let node = self.dfs[block];
+            let mut moved = moved_versions.get_mut(node.index()).map(std::mem::take).unwrap_or_default().into_iter().peekable();
+            let statements = std::mem::take(&mut self.function.block_mut(node).unwrap().0);
+            for index in 0..=statements.len() {
+                while let Some((_, read)) = moved.next_if(|moved| moved.0 == index) {
+                    match read {
+                        Some(local) => {
+                            let register = self.register(&local);
+                            self.find(block, register);
+                        }
+                        None => { self.mint(usize::MAX); }
+                    }
+                }
+                let Some(statement) = statements.get(index) else { continue };
+                let target = statement.as_assign().and_then(|assign| match (&assign.left[..], &assign.right[..]) {
+                    ([ast::LValue::Local(target)], [value]) => Some((self.register(target), value)),
+                    _ => None,
+                });
+                let before = target.and_then(|(register, _)| self.definitions.get(block, register));
+                self.rename_statement(block, index, statement);
+                if let Some((register, value)) = target {
+                    let copied = statement.as_assign().is_some_and(|assign| self.function.globals.is_copied(assign.node_origin.1));
+                    let version = self.definitions.get(block, register).unwrap();
+                    let nil = matches!(value, ast::RValue::Literal(ast::Literal::Nil));
+                    self.versions[version as usize].copied = copied;
+                    if !copied && (self.nil_loads[register] && !nil || !self.function.reassigned_captures.is_empty()) {
+                        self.assigned.push(Assigned { block, before, version });
+                    }
+                    self.nil_loads[register] |= nil;
+                    self.versions[version as usize].nil = nil;
+                }
+            }
+            self.function.block_mut(node).unwrap().0 = statements;
+
+            let mut seal = seals.heads[block];
+            while seal != usize::MAX {
+                // Parameters are sealed in the order they were created.
+                for parameter in std::mem::take(&mut self.incomplete[seal]) {
+                    if self.upvalues[self.versions[parameter as usize].register].is_none() {
+                        self.add_arguments(seal, parameter);
+                    }
+                }
+                self.sealed[seal] = true;
+                seal = seals.next[seal];
+            }
+        }
+        // TODO: this is a bit meh, maybe don't use argument_map directly
+        let incomplete = std::mem::take(&mut self.incomplete[0]);
+        // A captured parameter's cell holds its entry value, read or not.
+        if !incomplete.is_empty() || self.captures_register {
+            for index in 0..self.function.parameters.len() {
+                let parameter = self.function.parameters[index].clone();
+                let register = self.register(&parameter);
+                let version = incomplete.iter().copied().find(|&version| self.versions[version as usize].register == register)
+                    .unwrap_or_else(|| self.mint(usize::MAX));
+                let new = self.local(version).clone();
+                new.inherit_source_bindings(&parameter);
+                self.function.parameters[index] = new;
+            }
+        }
+        assert!(self.incomplete.iter().all(Vec::is_empty));
+        ast::set_local_id_base(self.first_id + self.versions.len() as u64);
+    }
+
+    fn rename_statement(&mut self, block: usize, index: usize, statement: &ast::Statement) {
+        let mut closure = false;
+        match statement {
+            ast::Statement::Assign(assign) => {
+                for value in &assign.right {
+                    if let ast::RValue::Closure(value) = value {
+                        closure = assign.left.len() == 1 && assign.right.len() == 1 && assign.left[0].as_local().is_some();
+                        for upvalue in &value.upvalues {
+                            let ast::Upvalue::Ref(local) = upvalue else { continue };
+                            let register = self.register(local);
+                            *(if self.upvalues[register].is_some() { &mut self.captures_upvalue } else { &mut self.captures_register }) = true;
+                        }
+                    }
+                }
+            }
+            ast::Statement::Close(_) => self.closes = true,
+            _ => {}
+        }
+        // A closure may capture the variable it is assigned to.
+        let closure = if closure {
+            let mut version = NONE;
+            statement.visit_local_writes(&mut |local| {
+                let register = self.register(local);
+                version = self.definition(block, index, 0, register);
+                true
+            });
+            Some(version)
+        } else {
+            None
+        };
+        let first = self.operands.len();
+        statement.visit_local_reads(&mut |local| {
+            let register = self.register(local);
+            let version = self.find(block, register);
+            self.versions[version as usize].reads += 1;
+            self.versions[version as usize].tested |= matches!(statement, ast::Statement::If(_));
+            self.operands.push(version);
+            true
+        });
+        if let Some(version) = closure {
+            self.operands.push(version);
+            return;
+        }
+        let mut written = 0;
+        statement.visit_local_writes(&mut |local| {
+            let register = self.register(local);
+            let version = self.definition(block, index, written, register);
+            written += 1;
+            self.operands.push(version);
+            true
+        });
+        if let ast::Statement::Assign(assign) = statement
+            && let ([ast::LValue::Local(_)], [ast::RValue::Local(_)]) = (&assign.left[..], &assign.right[..])
+        {
+            let (to, from) = (self.operands[first], self.operands[first + 1]);
+            self.copies.push(Copy { block, statement: index, from, to });
+        }
+    }
+
+    /// Name every operand, parameter and argument after its value, and drop
+    /// the copies that are `gone`, in order of block and statement.
+    fn write(&mut self, gone: &[(usize, usize)], keep_closes: bool) {
+        let _timer = ast::prof::Timer::new(&ast::prof::C_APPLY_MAP);
+        let _phase = ast::telemetry::Span::new("SSA_CONSTRUCT_APPLY_MAP");
+        let operands = std::mem::take(&mut self.operands);
+        let mut next = operands.iter();
+        let mut gone = gone.iter().copied().peekable();
+        let mut reads = vec![Reads::default(); if keep_closes { 0 } else { self.versions.len() }];
+        for block in 0..self.dfs.len() {
+            let node = self.dfs[block];
+            let mut statements = std::mem::take(&mut self.function.block_mut(node).unwrap().0);
+            let mut dropped = false;
+            let mut at = 0;
+            for (index, statement) in statements.iter_mut().enumerate() {
+                if gone.next_if_eq(&(block, index)).is_some() {
+                    next.nth(1);
+                    *statement = ast::Empty {}.into();
+                    dropped = true;
+                    continue;
+                }
+                statement.visit_local_reads_mut(&mut |local| {
+                    let version = *next.next().unwrap();
+                    if let Some(reads) = reads.get_mut(version as usize) { reads.add(node, at); }
+                    *local = self.local(version).clone();
+                    true
+                });
+                at += usize::from(!matches!(statement, ast::Statement::Close(_)));
+                statement.visit_local_writes_mut(&mut |local| {
+                    *local = self.local(*next.next().unwrap()).clone();
+                    true
+                });
+            }
+            if dropped || (self.closes && !keep_closes) {
+                statements.retain(|statement| !matches!(statement, ast::Statement::Empty(_))
+                    && (keep_closes || !matches!(statement, ast::Statement::Close(_))));
+            }
+            self.function.block_mut(node).unwrap().0 = statements;
+
+            let parameters = std::mem::take(&mut self.parameters[block]);
+            for (index, edge) in self.incoming_of[block].clone().enumerate() {
+                let arguments = parameters.iter().map(|&(parameter, first)| {
+                    let argument = self.arguments[first + index];
+                    (self.local(parameter).clone(), self.local(argument).clone().into())
+                }).collect();
+                let edge = self.incoming[edge].0;
+                self.function.graph_mut().edge_weight_mut(edge).unwrap().arguments = arguments;
+            }
+            self.parameters[block] = parameters;
+        }
+        self.operands = operands;
+        self.function.usages = (!keep_closes).then(|| Usages::of(self.function, reads));
+    }
+
+    fn value(&self, mut version: u32) -> u32 {
+        while self.versions[version as usize].value != version { version = self.versions[version as usize].value; }
+        version
+    }
+
+    /// What [`apply_local_map`] does to the source evidence of the versions in
+    /// `renamed`, and to the sets of cell versions.
+    fn inherit(&mut self, renamed: &[u32], passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>) {
+        for &version in renamed {
+            if let Some(local) = self.versions[version as usize].local.clone() {
+                let value = self.value(version);
+                self.local(value).inherit_source_bindings(&local);
+            }
+        }
+        let mut upvalues_in = std::mem::take(&mut self.upvalues_in);
+        for group in upvalues_in.values_mut().chain(passed.values_mut().flat_map(|groups| groups.values_mut())) {
+            // Rebuilding a group may change its order, which reaches coalescing.
+            let stays = |local: &RcLocal| {
+                let version = self.version(local);
+                self.versions[version as usize].value == version
+            };
+            if group.len() <= 1 && group.iter().all(stays) { continue; }
+            *group = group.iter().map(|local| {
+                let value = self.value(self.version(local));
+                self.versions[value as usize].local.clone().unwrap()
+            }).collect();
+        }
+        self.upvalues_in = upvalues_in;
+    }
+
+    pub fn construct(mut self) -> Constructed {
+        let in_place = self.function.provenance.is_some() || !self.function.local_type_hints.is_empty();
+        self.rename();
+        let local_count = self.versions.len();
+        if self.captures_register || in_place { self.write(&[], true); }
+        if self.function.provenance.is_some() { super::record_provenance(self.function); }
+
+        let mut passed = FxHashMap::default();
+        // As before the first copy is propagated.
+        self.inherit(&[], &mut passed);
+        self.function.iteration_capture_proofs.clear();
+        self.function.iteration_capture_obligations.clear();
+        if self.captures_register {
+            let old_locals = self.versions.iter().filter(|version| version.register != usize::MAX)
+                .map(|version| (version.local.clone().unwrap(), self.registers[version.register].clone().unwrap()))
+                .collect();
+            passed = mark_upvalues(self.function, &self.dfs, &old_locals, &self.upvalues_in, &self.original_parameters);
+            if !self.function.inlined_elsewhere { self.join_parameter_cells(&mut passed); }
+        }
+        if self.function.inlined_elsewhere { self.assigned.clear(); }
+        let joins = if passed.is_empty() { FxHashSet::default() } else {
+            self.parameters.iter().flatten().map(|parameter| parameter.0).collect()
+        };
+        let replaced = std::mem::take(&mut self.assigned).into_iter()
+            .filter_map(|assigned| Some((assigned.version, self.replaced(&assigned, &passed, &joins)?)))
+            .collect::<Vec<_>>();
+        self.join_assigned_cells(&replaced, &mut passed);
+        if in_place {
+            if !self.captures_register { self.record_captured_upvalues(); }
+            return self.finish_in_place(local_count, passed);
+        }
+
+        let gone = self.propagate_copies(&passed, &replaced);
+        let copies = gone.iter().map(|&(_, from)| from).collect::<Vec<_>>();
+        self.inherit(&copies, &mut passed);
+        for argument in 0..self.arguments.len() { self.arguments[argument] = self.value(self.arguments[argument]); }
+        let removed = self.remove_parameters();
+        self.inherit(&removed, &mut passed);
+        for version in 0..self.versions.len() as u32 {
+            self.versions[version as usize].value = self.value(version);
+        }
+        if self.captures_register { self.map_capture_proofs(); }
+        for operand in &mut self.operands { *operand = self.versions[*operand as usize].value; }
+        for argument in &mut self.arguments { *argument = self.versions[*argument as usize].value; }
+        let gone = gone.into_iter().map(|(site, _)| site).collect::<Vec<_>>();
+        self.write(&gone, false);
+        for version in &self.versions {
+            if version.assigned { version.local.as_ref().unwrap().0.lock().4.assigned = true; }
+        }
+        if !self.captures_register { self.record_captured_upvalues(); }
+        let assignments = replaced.into_iter().flat_map(|(version, replaced)| replaced.into_iter().map(move |before| (version, before)))
+            .filter(|&(version, before)| {
+                let [value, before] = [version, before].map(|version| self.versions[version as usize].value);
+                value == version && value != before && self.versions[before as usize].register == self.versions[value as usize].register
+            })
+            .collect::<Vec<_>>();
+        self.assignments = assignments.into_iter().map(|(version, before)| {
+            let before = self.versions[before as usize].value;
+            let pair = (self.local(version).clone(), self.local(before).clone());
+            pair.0.0.lock().4.assigned = true;
+            pair.1.0.lock().4.assigned = true;
+            pair
+        }).collect();
+        self.finish(local_count, passed)
+    }
+
+    /// No loop variable is among the captures, so no certificate depends on
+    /// the registers or the closes.
+    fn record_captured_upvalues(&mut self) {
+        if self.captures_upvalue { crate::ssa::close_provenance::record(self.function, &FxHashMap::default()); }
+    }
+
+    fn finish(
+        self,
+        local_count: usize,
+        passed: FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+    ) -> Constructed {
+        (
+            local_count,
+            RegisterGroups {
+                first_id: self.first_id,
+                groups: self.versions.into_iter().map(|version| version.register).collect(),
+                assignments: self.assignments,
+            },
+            self.upvalues_in.into_iter().collect(),
+            passed.into_values().flat_map(|groups| groups.into_values()).collect(),
+        )
+    }
+
+    /// The versions `assigned` replaces, where it surely assigns the variable
+    /// that held them: one declared nil that nothing has read yet, or one a
+    /// closure holds by reference, which Luau does for a variable assigned
+    /// again, that nothing else assigns.
+    fn replaced(
+        &self,
+        assigned: &Assigned,
+        passed: &FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+        joins: &FxHashSet<u32>,
+    ) -> Option<Vec<u32>> {
+        let version = &self.versions[assigned.version as usize];
+        let found = self.before(assigned)?;
+        let declared = matches!(&found[..], &[before] if self.versions[before as usize].nil && self.versions[before as usize].reads == 0 && !self.versions[before as usize].joined);
+        let alone = || {
+            let (local, register) = (version.local.as_ref()?, self.registers[version.register].as_ref()?);
+            let cell = passed.get(register).filter(|_| self.function.reassigned_captures.contains(register))?
+                .values().find(|cell| cell.contains(local))?;
+            cell.iter().all(|member| member == local || joins.contains(&self.version(member))).then_some(())
+        };
+        (declared || alone().is_some()).then_some(found)
+    }
+
+    /// The versions the register held before `assigned`. `None` where some
+    /// path gives it no value: no variable lived there.
+    fn before(&self, assigned: &Assigned) -> Option<Vec<u32>> {
+        if let Some(before) = assigned.before { return Some(vec![before]); }
+        let register = self.versions[assigned.version as usize].register;
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![assigned.block];
+        let mut found = Vec::new();
+        while let Some(block) = pending.pop() {
+            let edges = &self.incoming[self.incoming_of[block].clone()];
+            // shortcut: 64 blocks, look further if a variable assigned far from its declaration matters.
+            if edges.is_empty() || seen.len() == 64 { return None; }
+            for &(_, from) in edges {
+                if !seen.insert(from) { continue; }
+                match self.definitions.get(from, register) {
+                    Some(version) => found.push(version),
+                    None => pending.push(from),
+                }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
+    }
+
+    /// Luau never reuses the register of a parameter: a closure that captures
+    /// one holds every value assigned to it.
+    fn join_parameter_cells(&self, passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>) {
+        for (parameter, entry) in self.original_parameters.iter().zip(&self.function.parameters) {
+            let Some(cells) = passed.get_mut(parameter) else { continue };
+            let Some(&opened) = cells.keys().min() else { continue };
+            let register = self.register_of(parameter);
+            // The entry value has no register of its own where nothing reads it.
+            *cells = FxHashMap::from_iter([(opened, self.versions.iter().filter(|version| Some(version.register) == register)
+                .filter_map(|version| version.local.clone()).chain([entry.clone()]).collect())]);
+        }
+    }
+
+    /// A closure that captures a variable holds every value assigned to it.
+    fn join_assigned_cells(
+        &self,
+        replaced: &[(u32, Vec<u32>)],
+        passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+    ) {
+        if passed.is_empty() { return; }
+        let arguments = self.parameters.iter().enumerate().flat_map(|(block, parameters)| {
+            let edges = self.incoming_of[block].len();
+            parameters.iter().map(move |&(parameter, first)| (parameter, first..first + edges))
+        }).collect::<FxHashMap<_, _>>();
+        // A cell nothing but a join gives its value was assigned before it.
+        let joined = passed.iter().filter(|(register, _)| !self.function.inlined_elsewhere && self.function.reassigned_captures.contains(*register))
+            .flat_map(|(_, cells)| cells.values())
+            .filter(|cell| cell.iter().all(|member| arguments.contains_key(&self.version(member))))
+            .flatten()
+            .map(|member| { let version = self.version(member); (version, vec![version]) })
+            .collect::<Vec<_>>();
+        for (version, replaced) in replaced.iter().chain(&joined) {
+            let register = self.versions[*version as usize].register;
+            let Some(cells) = passed.get_mut(self.registers[register].as_ref().unwrap()) else { continue };
+            let holder = |cells: &FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>, version: u32| {
+                let local = self.versions[version as usize].local.as_ref()?;
+                cells.iter().filter(|(_, cell)| cell.contains(local)).map(|(&opened, _)| opened).min()
+            };
+            let Some(opened) = holder(cells, *version) else { continue };
+            let mut pending = replaced.clone();
+            let mut seen = FxHashSet::default();
+            while let Some(before) = pending.pop() {
+                if !seen.insert(before) { continue; }
+                match holder(cells, before) {
+                    Some(holder) if holder == opened => {}
+                    Some(holder) => {
+                        let cell = cells.remove(&holder).unwrap();
+                        cells.get_mut(&opened).unwrap().extend(cell);
+                    }
+                    None => {}
+                }
+                cells.get_mut(&opened).unwrap().extend(self.versions[before as usize].local.clone());
+                if let Some(arguments) = arguments.get(&before) {
+                    pending.extend(&self.arguments[arguments.clone()]);
+                }
+            }
+        }
+    }
+
+    /// The versions that join a different one of their register in a parameter.
+    fn joined_versions(&self) -> FxHashSet<u32> {
+        let parameters = self.parameters.iter().zip(&self.incoming_of).flat_map(|(parameters, edges)| {
+            parameters.iter().map(|&(parameter, first)| (parameter, &self.arguments[first..first + edges.len()]))
+        }).collect::<Vec<_>>();
+        // What a parameter always is, if it only takes one value or itself.
+        let mut alike = FxHashMap::default();
+        loop {
+            let known = alike.len();
+            for &(parameter, arguments) in &parameters {
+                let mut values = arguments.iter().map(|argument| *alike.get(argument).unwrap_or(argument)).filter(|&value| value != parameter);
+                if let Some(value) = values.next() && values.all(|other| other == value) { alike.insert(parameter, value); }
+            }
+            if alike.len() == known { break; }
+        }
+        parameters.iter().filter(|(parameter, _)| !alike.contains_key(parameter))
+            .flat_map(|(_, arguments)| arguments.iter().copied()).collect()
+    }
+
+    /// The copies that became another name of their value: where they stand,
+    /// in order of block and statement, and what they define.
+    fn propagate_copies(
+        &mut self,
+        passed: &FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+        replaced: &[(u32, Vec<u32>)],
+    ) -> Vec<((usize, usize), u32)> {
+        let _timer = ast::prof::Timer::new(&ast::prof::C_PROPAGATE);
+        let _phase = ast::telemetry::Span::new("SSA_PROPAGATE_COPIES");
+        let cells = self.registers.iter().zip(&self.upvalues)
+            .map(|(register, upvalue)| upvalue.is_some()
+                || register.as_ref().is_some_and(|register| !passed.is_empty() && passed.contains_key(register)))
+            .collect::<Vec<_>>();
+        let mut copies = std::mem::take(&mut self.copies);
+        // A parameter keeps its register throughout: a copy into it is an
+        // assignment of the source.
+        let parameters = self.original_parameters.iter().filter(|_| !self.function.inlined_elsewhere)
+            .map(|parameter| self.register_of(parameter)).collect::<FxHashSet<_>>();
+        // A variable assigned again keeps its values apart from what they copy,
+        // as does one whose value joins another from a second variable.
+        let variables = replaced.iter().flat_map(|(version, replaced)| replaced.iter().chain([version])).copied().collect::<FxHashSet<_>>();
+        let cell = |version: u32| cells[self.versions[version as usize].register];
+        // `a or b` tests a copy of `a`.
+        let takes_over = |copy: &Copy| !self.function.inlined_elsewhere && self.versions[copy.from as usize].joined && !self.versions[copy.from as usize].tested
+            && self.versions[copy.to as usize].reads > 1 && !self.versions[copy.from as usize].copied
+            && !cell(copy.from) && !cell(copy.to);
+        let joined = if copies.iter().any(takes_over) { self.joined_versions() } else { FxHashSet::default() };
+        let mut assigned = Vec::new();
+        copies.retain(|copy| {
+            let assigns = parameters.contains(&Some(self.versions[copy.from as usize].register)) || variables.contains(&copy.from)
+                || takes_over(copy) && joined.contains(&copy.from);
+            if assigns { assigned.push(copy.from); }
+            !assigns && !variables.contains(&copy.to)
+        });
+        for version in assigned { self.versions[version as usize].assigned = true; }
+        copies.sort_unstable_by_key(|copy| (self.dfs[copy.block], copy.statement));
+        let mut gone = Vec::new();
+        for copy in copies {
+            let to = self.value(copy.to);
+            if !cells[self.versions[copy.from as usize].register] && !cells[self.versions[to as usize].register]
+                && self.compatible(copy.from, to)
+            {
+                self.versions[copy.from as usize].value = to;
+                gone.push(((copy.block, copy.statement), copy.from));
+            }
+        }
+        gone.sort_unstable();
+        gone
+    }
+
+    /// A version without a local has no source evidence.
+    fn compatible(&self, left: u32, right: u32) -> bool {
+        match (&self.versions[left as usize].local, &self.versions[right as usize].local) {
+            (Some(left), Some(right)) => left.source_bindings_compatible(right),
+            _ => true,
+        }
+    }
+
+    /// [`remove_unnecessary_params`] without cells: every argument is a local
+    /// and the edges of a block agree. A block is reached without passing it
+    /// first, so a parameter with one value never takes it from its own block.
+    fn remove_parameters(&mut self) -> Vec<u32> {
+        let _timer = ast::prof::Timer::new(&ast::prof::C_REMOVE_PARAMS);
+        let _phase = ast::telemetry::Span::new("SSA_CONSTRUCT_REMOVE_PARAMS");
+        let mut blocks = (0..self.dfs.len()).filter(|&block| !self.parameters[block].is_empty()).collect::<Vec<_>>();
+        blocks.sort_unstable_by_key(|&block| self.dfs[block]);
+        let mut removed = Vec::new();
+        for block in blocks {
+            let edges = self.incoming_of[block].len();
+            let mut parameters = std::mem::take(&mut self.parameters[block]);
+            let values = removed.len();
+            let mut value_of = Vec::new();
+            parameters.retain(|&(parameter, first)| {
+                let arguments = &self.arguments[first..first + edges];
+                if arguments.iter().any(|argument| *argument != arguments[0]) { return true; }
+                let value = self.value(arguments[0]);
+                if value != parameter {
+                    if !self.compatible(parameter, value) { return true; }
+                    removed.push(parameter);
+                    value_of.push(value);
+                }
+                false
+            });
+            for (&parameter, value) in removed[values..].iter().zip(value_of) {
+                self.versions[parameter as usize].value = value;
+            }
+            self.parameters[block] = parameters;
+        }
+        removed
+    }
+
+    fn map_capture_proofs(&mut self) {
+        let map = self.function.iteration_capture_proofs.keys().chain(self.function.iteration_capture_obligations.keys())
+            .filter_map(|local| {
+                let version = self.version(local);
+                let value = self.versions[version as usize].value;
+                (value != version).then(|| (local.clone(), self.versions[value as usize].local.clone().unwrap()))
+            }).collect::<FxHashMap<_, _>>();
+        crate::ssa::close_provenance::apply_local_map(self.function, &map);
+    }
+
+    /// Diagnostics record the maps, and which of two type hints a version
+    /// keeps depends on their order: rewrite the function after each step.
+    fn finish_in_place(
+        mut self,
+        local_count: usize,
+        mut passed: FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+    ) -> Constructed {
+        for block in self.function.blocks_mut() {
+            block.retain(|statement| !matches!(statement, ast::Statement::Close(_)));
+        }
+        let mut map = FxHashMap::default();
+        for node in self.function.graph().node_indices().collect::<Vec<_>>() {
+            let mut statements = std::mem::take(&mut self.function.block_mut(node).unwrap().0);
+            statements.retain(|statement| {
+                let Some((from, mut to)) = statement.as_assign()
+                    .filter(|assign| assign.left.len() == 1 && assign.right.len() == 1)
+                    .and_then(|assign| Some((assign.left[0].as_local()?, assign.right[0].as_local()?)))
+                else {
+                    return true;
+                };
+                while let Some(next) = map.get(to) { to = next; }
+                let cell = |local: &RcLocal| {
+                    let register = self.versions[self.version(local) as usize].register;
+                    self.upvalues[register].is_some() || passed.contains_key(self.registers[register].as_ref().unwrap())
+                };
+                if cell(from) || cell(to) || !from.source_bindings_compatible(to) { return true; }
+                map.insert(from.clone(), to.clone());
+                false
+            });
+            self.function.block_mut(node).unwrap().0 = statements;
+        }
+        self.apply(map, &mut passed);
+        let mut map = FxHashMap::default();
+        remove_unnecessary_params(self.function, &mut map, None, None);
+        self.apply(map, &mut passed);
+        self.finish(local_count, passed)
+    }
+
+    fn apply(
+        &mut self,
+        map: FxHashMap<RcLocal, RcLocal>,
+        passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+    ) {
+        for (from, to) in &map {
+            let (from, to) = (self.version(from), self.version(to));
+            self.versions[from as usize].value = to;
+        }
+        self.inherit(&[], passed);
+        apply_local_map(self.function, map);
+    }
+}

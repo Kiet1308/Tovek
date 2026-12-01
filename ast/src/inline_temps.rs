@@ -20,6 +20,41 @@ pub(crate) struct Usage {
     pub(crate) reads: usize,
     pub(crate) writes: usize,
     pub(crate) captured: bool,
+    /// Some `local` statement declares it.
+    pub(crate) declared: bool,
+}
+
+/// [`Usage`] by local, as [`collect_usage`] counts it.
+#[derive(Default)]
+pub(crate) struct Usages(FxHashMap<u64, (RcLocal, Usage)>);
+
+impl Usages {
+    fn at(&mut self, local: &RcLocal) -> &mut Usage {
+        &mut self.0.entry(local.stable_id()).or_insert_with(|| (local.clone(), Usage::default())).1
+    }
+
+    /// Counts a use of a local counted already.
+    fn known(&mut self, local: &RcLocal, count: impl FnOnce(&mut Usage)) {
+        if let Some((_, usage)) = self.0.get_mut(&local.stable_id()) {
+            count(usage);
+        }
+    }
+
+    pub(crate) fn get(&self, local: &RcLocal) -> Option<&Usage> {
+        self.0.get(&local.stable_id()).map(|(_, usage)| usage)
+    }
+
+    fn remove(&mut self, local: &RcLocal) {
+        self.0.remove(&local.stable_id());
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&RcLocal, &Usage)> {
+        self.0.values().map(|(local, usage)| (local, usage))
+    }
+
+    pub(crate) fn into_iter(self) -> impl Iterator<Item = (RcLocal, Usage)> {
+        self.0.into_values()
+    }
 }
 
 struct MotionFacts {
@@ -33,6 +68,110 @@ struct MotionFacts {
     callback_stable: FxHashSet<RcLocal>,
     numbers: FxHashSet<RcLocal>,
     rebuild_call_chains: bool,
+    uses: Option<SingleUses>,
+    /// Those of `uses` inlined: the only locals whose counts changed.
+    inlined: std::cell::RefCell<Vec<RcLocal>>,
+}
+
+/// The candidates the whole chunk declares, writes once and reads once, and
+/// the functions declaring them. A successful substitution moves its
+/// initializer exactly once: all *other* locals retain their counts.
+struct SingleUses {
+    locals: FxHashSet<RcLocal>,
+    functions: crate::functions::Marked,
+}
+
+impl SingleUses {
+    /// `None` where a function is created in two places: its locals count twice.
+    fn of(block: &Block, usage: &Usages, rebuild_call_chains: bool) -> Option<Self> {
+        if !crate::functions::unshared(block) {
+            return None;
+        }
+        let mut locals = FxHashSet::default();
+        let functions = crate::functions::marked(block, |body| {
+            let before = locals.len();
+            body.any_statement(&mut |statement| {
+                if let Some((local, replacement)) = candidate_decl(statement)
+                    && may_inline(local, replacement, rebuild_call_chains)
+                    && usage.get(local).is_some_and(|usage| usage.reads == 1 && usage.writes == 1 && !usage.captured)
+                {
+                    locals.insert(local.clone());
+                }
+                false
+            });
+            locals.len() > before
+        });
+        Some(Self { locals, functions })
+    }
+}
+
+/// Whether [`SingleUses::of`] may find one. A local no closure captures is
+/// used in its own function alone: only the functions declaring a candidate
+/// are counted, not the closures in them.
+fn may_hold_single_use(block: &Block) -> bool {
+    let mut usage = Usages::default();
+    let declaring = crate::functions::marked(block, |body| {
+        let mut declares = false;
+        body.any_statement(&mut |statement| {
+            if let Some((local, _)) = candidate_decl(statement).filter(|(local, replacement)| may_inline(local, replacement, false)) {
+                usage.at(local);
+                declares = true;
+            }
+            false
+        });
+        declares
+    });
+    let mut count = |body: &Block| {
+        body.any_statement(&mut |statement| {
+            crate::functions::values(statement, &mut |value| match value {
+                RValue::Local(local) => usage.known(local, |usage| usage.reads += 1),
+                RValue::Closure(closure) => for upvalue in &closure.upvalues {
+                    let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
+                    usage.known(local, |usage| usage.captured = true);
+                },
+                _ => {}
+            });
+            match statement {
+                Statement::SetList(list) => usage.known(&list.object_local, |usage| usage.reads += 1),
+                Statement::GenericForNext(next) => usage.known(&next.control, |usage| usage.reads += 1),
+                _ => {}
+            }
+            statement.visit_local_writes(&mut |local| {
+                usage.known(local, |usage| usage.writes += 1);
+                true
+            });
+            false
+        });
+    };
+    if declaring.body().own {
+        count(block);
+    }
+    crate::functions::any_function(block, |function, body| {
+        if declaring.get(&function.0).is_some_and(|mark| mark.own) {
+            count(&body.body);
+        }
+        false
+    });
+    usage.iter().any(|(_, usage)| usage.reads == 1 && usage.writes == 1 && !usage.captured)
+}
+
+/// Whether some declaration is one `inline_at` may take, were it read once.
+fn may_inline_any(block: &Block, rebuild_call_chains: bool) -> bool {
+    crate::functions::any(block, |body| body.any_statement(&mut |statement| candidate_decl(statement)
+        .is_some_and(|(local, replacement)| may_inline(local, replacement, rebuild_call_chains))))
+}
+
+/// What `inline_at` asks of a declaration alone, whatever reads it. Moving a
+/// value into a declaration never makes it one this refused.
+fn may_inline(local: &RcLocal, replacement: &RValue, rebuild_call_chains: bool) -> bool {
+    match replacement {
+        RValue::Table(_) => true,
+        RValue::Call(_) | RValue::MethodCall(_) | RValue::Index(_)
+        | RValue::Select(Select::Call(_) | Select::MethodCall(_)) => rebuild_call_chains,
+        RValue::Binary(_) => rebuild_call_chains && is_generated_temp(local),
+        RValue::Unary(_) if rebuild_call_chains && is_generated_temp(local) => true,
+        value => is_movable_single_value(value) && (is_generated_temp(local) || local.has_source_binding()),
+    }
 }
 
 impl MotionFacts {
@@ -75,7 +214,16 @@ pub fn inline_single_use_temps(block: &mut Block) -> bool {
     // closure in a sibling/enclosing scope, so the whole-program set is threaded
     // down (mirrors `eliminate_nil`). The existing `does_not_move_captured_*`
     // tests pin this captured-dependency protection.
-    let facts = collect_motion_facts(block, false);
+    if if crate::functions::unshared(block) { !may_hold_single_use(block) } else { !may_inline_any(block, false) } {
+        return false;
+    }
+    let usage = collect_usage(block);
+    let uses = SingleUses::of(block, &usage, false);
+    if uses.as_ref().is_some_and(|uses| uses.functions.is_empty()) {
+        return false;
+    }
+    let mut facts = motion_facts(block, &usage, false);
+    facts.uses = uses;
     inline_in_block(block, &facts)
 }
 
@@ -84,13 +232,29 @@ pub fn inline_single_use_temps(block: &mut Block) -> bool {
 /// compute them once instead of rescanning the whole function between every
 /// table-rebuild layer.
 pub fn rebuild_ui_expression_trees(block: &mut Block) -> bool {
-    let facts = collect_motion_facts(block, true);
+    let constructors = crate::functions::any(block, crate::rebuild_table_literals::declares_constructor);
+    if !constructors && !may_inline_any(block, true) {
+        return false;
+    }
+    let mut usage = collect_usage(block);
+    let mut uses = SingleUses::of(block, &usage, true);
+    if !constructors && uses.as_ref().is_some_and(|uses| uses.functions.is_empty()) {
+        return false;
+    }
+    let mut facts = motion_facts(block, &usage, true);
     let mut any_changed = false;
     loop {
         #[cfg(test)]
         chain_probe::record_round();
         let rebuilt = crate::rebuild_table_literals::rebuild_with_captured(block, &facts.captured, &facts.stable_captured);
+        if rebuilt {
+            usage = collect_usage(block);
+        }
+        facts.uses = if rebuilt || any_changed { SingleUses::of(block, &usage, true) } else { uses.take() };
         let inlined = inline_in_block(block, &facts);
+        for local in facts.inlined.take() {
+            usage.remove(&local);
+        }
         // A key folded from a temp can repeat a listed one; merged, the
         // constructor may absorb the stores that follow it.
         let merged = inlined && crate::rebuild_table_literals::merge_repeated_keys(block);
@@ -101,19 +265,32 @@ pub fn rebuild_ui_expression_trees(block: &mut Block) -> bool {
     }
 }
 
-/// Captured locals of `stmts` (and `parameters`, declared before them) whose
-/// every write precedes the first statement capturing them: `local scope; if
-/// c then scope = a else scope = b end; local function f() ... scope ... end`.
-/// Once captured such a cell never changes, so no call can change it, not
-/// even one resuming the declaring function suspended in a coroutine. The
-/// capturing statement itself may only install a closure (`f = function`).
-/// Needs a function tree without `goto`, which could repeat an earlier write.
+/// Those of the `captured` locals `stmts` (and `parameters`, before them)
+/// declare whose every write precedes the first statement capturing them:
+/// `local scope; if c then scope = a else scope = b end; local function f()
+/// ... scope ... end`. Once captured such a cell never changes, so no call can
+/// change it, not even one resuming the declaring function suspended in a
+/// coroutine. The capturing statement itself may only install a closure
+/// (`f = function`). Needs a function tree without `goto`, which could repeat
+/// an earlier write.
 fn settled_before_capture(
     stmts: &[Statement],
     parameters: &[RcLocal],
     captured: &FxHashSet<RcLocal>,
     out: &mut FxHashSet<RcLocal>,
 ) {
+    for statement in stmts {
+        crate::functions::child_blocks(statement, &mut |child| settled_before_capture(&child.0, &[], captured, out));
+    }
+    let declared = stmts.iter().filter_map(|statement| match statement {
+        Statement::Assign(assign) if assign.prefix => Some(assign.left.iter()),
+        _ => None,
+    });
+    let declared: Vec<&RcLocal> = parameters.iter().chain(declared.flatten().filter_map(LValue::as_local))
+        .filter(|local| captured.contains(local)).collect();
+    if declared.is_empty() {
+        return;
+    }
     // One pass: where each local is first captured and last written.
     let mut first_capture: FxHashMap<RcLocal, usize> = FxHashMap::default();
     let mut last_write: FxHashMap<RcLocal, usize> = FxHashMap::default();
@@ -125,7 +302,7 @@ fn settled_before_capture(
             }
         });
         crate::deinline::collect_written(std::slice::from_ref(statement), &mut written);
-        for local in written.drain() {
+        for local in written.drain().filter(|local| captured.contains(local)) {
             last_write.insert(local, index);
         }
     }
@@ -146,32 +323,7 @@ fn settled_before_capture(
                     })),
         }
     };
-    let declared = stmts.iter().filter_map(|statement| match statement {
-        Statement::Assign(assign) if assign.prefix => Some(assign.left.iter()),
-        _ => None,
-    });
-    for local in parameters.iter().chain(declared.flatten().filter_map(LValue::as_local)) {
-        if captured.contains(local) && settled(local) {
-            out.insert(local.clone());
-        }
-    }
-    for statement in stmts {
-        collect_closures_in_statement(statement, &mut |closure| {
-            let function = closure.function.lock();
-            settled_before_capture(&function.body.0, &function.parameters, captured, out);
-        });
-        match statement {
-            Statement::If(node) => {
-                settled_before_capture(&node.then_block.lock().0, &[], captured, out);
-                settled_before_capture(&node.else_block.lock().0, &[], captured, out);
-            }
-            Statement::While(node) => settled_before_capture(&node.block.lock().0, &[], captured, out),
-            Statement::Repeat(node) => settled_before_capture(&node.block.lock().0, &[], captured, out),
-            Statement::NumericFor(node) => settled_before_capture(&node.block.lock().0, &[], captured, out),
-            Statement::GenericFor(node) => settled_before_capture(&node.block.lock().0, &[], captured, out),
-            _ => {}
-        }
-    }
+    out.extend(declared.into_iter().filter(|local| settled(local)).cloned());
 }
 
 /// The locals closures created by `statement` capture, at any depth of its
@@ -197,122 +349,73 @@ fn statement_captures(statement: &Statement, visit: &mut impl FnMut(&RcLocal)) {
     }
 }
 
+#[cfg(test)]
 fn collect_motion_facts(block: &Block, rebuild_call_chains: bool) -> MotionFacts {
-    let usage = collect_usage(block);
-    let captured: FxHashSet<RcLocal> = usage
-        .iter()
-        .filter(|(_, usage)| usage.captured)
-        .map(|(local, _)| local.clone())
-        .collect();
+    motion_facts(block, &collect_usage(block), rebuild_call_chains)
+}
+
+fn motion_facts(block: &Block, usage: &Usages, rebuild_call_chains: bool) -> MotionFacts {
+    let goto = crate::functions::any(block, |body| body.any_statement(&mut |statement|
+        matches!(statement, Statement::Goto(_) | Statement::Label(_))));
+    let mut captured = FxHashSet::default();
     let mut stable_captured = FxHashSet::default();
-    collect_stable_declared_locals(block, &usage, &mut stable_captured, false);
+    for (local, usage) in usage.iter().filter(|(_, usage)| usage.captured) {
+        captured.insert(local.clone());
+        if usage.declared && usage.writes == 1 {
+            stable_captured.insert(local.clone());
+        }
+    }
+    if !captured.is_empty() {
+        crate::functions::each_creating(block, |body, _| recursive_functions(body, usage, goto, &mut stable_captured));
+    }
     let mut callback_stable = stable_captured.clone();
-    // Only declarative UI rebuilding moves calls past captured reads often
-    // enough to pay for the census.
-    if rebuild_call_chains
-        && captured.iter().any(|local| !stable_captured.contains(local))
-        && !crate::simplify_gotos::function_tree_has_goto_or_label(block)
-    {
-        settled_before_capture(&block.0, &[], &captured, &mut callback_stable);
+    if rebuild_call_chains {
+        let unsettled: FxHashSet<RcLocal> = captured.difference(&stable_captured).cloned().collect();
+        if !unsettled.is_empty() && !(goto && crate::simplify_gotos::function_tree_has_goto_or_label(block)) {
+            crate::functions::each_creating(block, |body, parameters|
+                settled_before_capture(&body.0, parameters, &unsettled, &mut callback_stable));
+        }
     }
     MotionFacts {
         captured,
         stable_captured,
         callback_stable,
-        numbers: if rebuild_call_chains { crate::numeric_facts::collect(block, &usage) }
+        numbers: if rebuild_call_chains { crate::numeric_facts::collect(block, usage) }
             else { FxHashSet::default() },
         rebuild_call_chains,
+        uses: None,
+        inlined: Default::default(),
     }
 }
 
-fn collect_stable_declared_locals(
-    block: &Block,
-    usage: &FxHashMap<RcLocal, Usage>,
-    stable: &mut FxHashSet<RcLocal>,
-    known_goto_free: bool,
-) {
-    // A recursive function has a nil predeclaration followed immediately by
-    // closure installation. There is no executed expression between the two
-    // writes, and constructing the closure does not run its body. With no
-    // further writes, every later read sees that installed function. Keep
-    // non-adjacent, conditional, loop-carried and reassigned cells unknown.
-    // A negative tree query proves the same fact for every descendant reached
-    // by that query. Propagate it instead of rescanning each ancestor subtree.
-    // Positive queries keep the original per-scope check and refusal behavior.
-    let goto_free = known_goto_free || {
-        #[cfg(test)]
-        STABLE_GOTO_QUERIES.with(|queries| queries.set(queries.get() + 1));
-        !crate::simplify_gotos::function_tree_has_goto_or_label(block)
-    };
-    if goto_free {
-        for pair in block.0.windows(2) {
-            let (Statement::Assign(decl), Statement::Assign(init)) = (&pair[0], &pair[1]) else { continue; };
-            if !decl.prefix || decl.parallel || decl.left.len() != 1
-                || !(decl.right.is_empty() || matches!(decl.right.as_slice(), [RValue::Literal(crate::Literal::Nil)]))
-                || init.prefix || init.parallel || init.left.len() != 1
-                || !matches!(init.right.as_slice(), [RValue::Closure(_)]) { continue; }
-            let LValue::Local(local) = &decl.left[0] else { continue; };
-            if init.left[0].as_local() == Some(local) && usage.get(local).is_some_and(|u| u.writes == 2) {
-                stable.insert(local.clone());
-            }
+/// A recursive function has a nil predeclaration followed immediately by
+/// closure installation. There is no executed expression between the two
+/// writes, and constructing the closure does not run its body. With no
+/// further writes, every later read sees that installed function. Keep
+/// non-adjacent, conditional, loop-carried and reassigned cells unknown.
+fn recursive_functions(block: &Block, usage: &Usages, chunk_has_goto: bool, stable: &mut FxHashSet<RcLocal>) {
+    for pair in block.0.windows(2) {
+        let (Statement::Assign(decl), Statement::Assign(init)) = (&pair[0], &pair[1]) else { continue; };
+        if !decl.prefix || decl.parallel || decl.left.len() != 1
+            || !(decl.right.is_empty() || matches!(decl.right.as_slice(), [RValue::Literal(crate::Literal::Nil)]))
+            || init.prefix || init.parallel || init.left.len() != 1
+            || !matches!(init.right.as_slice(), [RValue::Closure(_)]) { continue; }
+        let LValue::Local(local) = &decl.left[0] else { continue; };
+        if init.left[0].as_local() == Some(local) && usage.get(local).is_some_and(|u| u.captured && u.writes == 2)
+            && !(chunk_has_goto && crate::simplify_gotos::function_tree_has_goto_or_label(block))
+        {
+            stable.insert(local.clone());
         }
     }
     for statement in &block.0 {
-        if let Statement::Assign(assign) = statement
-            && assign.prefix
-        {
-            stable.extend(assign.left.iter().filter_map(|left| {
-                let LValue::Local(local) = left else {
-                    return None;
-                };
-                usage
-                    .get(local)
-                    .is_some_and(|usage| usage.writes == 1)
-                    .then(|| local.clone())
-            }));
-        }
-
-        let mut functions = Vec::new();
-        collect_closures_in_statement(statement, &mut |closure| {
-            functions.push(closure.function.clone())
-        });
-        for function in functions {
-            // The final-tree goto scanner intentionally ignores transient loop
-            // protocol expressions. Their closures need an independent query.
-            let inherited = goto_free && !matches!(statement, Statement::NumForInit(_)
-                | Statement::NumForNext(_) | Statement::GenericForInit(_) | Statement::GenericForNext(_));
-            collect_stable_declared_locals(&function.lock().body, usage, stable, inherited);
-        }
-
-        match statement {
-            Statement::If(node) => {
-                collect_stable_declared_locals(&node.then_block.lock(), usage, stable, goto_free);
-                collect_stable_declared_locals(&node.else_block.lock(), usage, stable, goto_free);
-            }
-            Statement::While(node) => {
-                collect_stable_declared_locals(&node.block.lock(), usage, stable, goto_free)
-            }
-            Statement::Repeat(node) => {
-                collect_stable_declared_locals(&node.block.lock(), usage, stable, goto_free)
-            }
-            Statement::NumericFor(node) => {
-                collect_stable_declared_locals(&node.block.lock(), usage, stable, goto_free)
-            }
-            Statement::GenericFor(node) => {
-                collect_stable_declared_locals(&node.block.lock(), usage, stable, goto_free)
-            }
-            _ => {}
-        }
+        crate::functions::child_blocks(statement, &mut |child| recursive_functions(child, usage, chunk_has_goto, stable));
     }
 }
-
-#[cfg(test)]
-thread_local! { static STABLE_GOTO_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 fn collect_stable_declared_locals_reference(
     block: &Block,
-    usage: &FxHashMap<RcLocal, Usage>,
+    usage: &Usages,
     stable: &mut FxHashSet<RcLocal>,
 ) {
     // A recursive function has a nil predeclaration followed immediately by
@@ -381,8 +484,25 @@ fn collect_stable_declared_locals_reference(
 
 /// `block` is the body of the chunk, whose function has no upvalues.
 fn inline_in_block(block: &mut Block, facts: &MotionFacts) -> bool {
+    if facts.uses.as_ref().is_some_and(|uses| uses.functions.is_empty()) {
+        return false;
+    }
+    if let Some(uses) = &facts.uses {
+        let mut changed = false;
+        uses.functions.each_inner_first(block, |body, upvalues| {
+            changed |= inline_in_block_with_usage(body, facts, &mut None, &upvalue_ids(upvalues));
+        });
+        return changed;
+    }
     let mut usage = if cfg!(feature = "reference-temp-census") { None } else { SubtreeUsage::new(block) };
     inline_in_block_with_usage(block, facts, &mut usage, &FxHashSet::default())
+}
+
+fn upvalue_ids(upvalues: &[crate::Upvalue]) -> FxHashSet<u64> {
+    upvalues.iter().map(|upvalue| {
+        let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
+        local.stable_id()
+    }).collect()
 }
 
 /// `upvalues`: the locals the function owning `block` reads as upvalues;
@@ -406,15 +526,18 @@ fn inline_current_block(block: &mut Block, facts: &MotionFacts) -> bool {
 fn inline_current_block_with_usage(block: &mut Block, facts: &MotionFacts, mut usage: Option<&mut SubtreeUsage>,
     upvalues: &FxHashSet<u64>) -> bool {
     // Descendant usage is irrelevant when this block cannot remove a binder.
-    if !block.iter().any(|statement| candidate_decl(statement)
-        .is_some_and(|(local, _)| !facts.captured.contains(local))) { return false; }
+    if !block.iter().any(|statement| candidate_decl(statement).is_some_and(|(local, _)| match &facts.uses {
+        Some(uses) => uses.locals.contains(local),
+        None => !facts.captured.contains(local),
+    })) { return false; }
     let scope = usage.as_ref().map(|usage| usage.scope(block));
-    let fallback = usage.is_none().then(|| collect_usage(block));
+    let fallback = (usage.is_none() && facts.uses.is_none()).then(|| collect_usage(block));
     let mut declarations = FxHashMap::default();
     for (index, statement) in block.iter().enumerate() {
         if let Some((local, _)) = candidate_decl(statement)
             && !facts.captured.contains(local)
             && match usage.as_deref_mut() {
+                _ if let Some(uses) = &facts.uses => uses.locals.contains(local),
                 Some(usage) => usage.single_use(scope.unwrap(), local),
                 None => fallback.as_ref().unwrap().get(local).is_some_and(|u| u.reads == 1 && u.writes == 1),
             }
@@ -460,6 +583,7 @@ fn inline_current_block_with_usage(block: &mut Block, facts: &MotionFacts, mut u
         }
         changed = true;
         if let Some(usage) = usage.as_deref_mut() { usage.remove(scope.unwrap(), &local); }
+        facts.inlined.borrow_mut().push(local.clone());
         removed[index] = true;
         block[index] = crate::Empty {}.into();
         motion.after_inline(block, index, use_index, &local, facts);
@@ -553,7 +677,8 @@ fn inline_nested_blocks(block: &mut Block, facts: &MotionFacts, usage: &mut Opti
 
 fn inline_nested_in_statement(statement: &mut Statement, facts: &MotionFacts, usage: &mut Option<SubtreeUsage>,
     upvalues: &FxHashSet<u64>) -> bool {
-    let closures_changed = inline_closures_in_statement(statement, facts, usage);
+    // With `uses`, `inline_in_block` reaches each function on its own.
+    let closures_changed = facts.uses.is_none() && inline_closures_in_statement(statement, facts, usage);
     let blocks_changed = match statement {
         Statement::If(r#if) => {
             // A shallow-cloned branch can share its body with the other arm.
@@ -575,11 +700,7 @@ fn inline_closures_in_statement(statement: &mut Statement, facts: &MotionFacts, 
     let mut functions = Vec::new();
     statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
         if let RValue::Closure(closure) = rvalue {
-            let upvalues = closure.upvalues.iter().map(|upvalue| {
-                let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
-                local.stable_id()
-            }).collect::<FxHashSet<_>>();
-            functions.push((closure.function.clone(), upvalues));
+            functions.push((closure.function.clone(), upvalue_ids(&closure.upvalues)));
         }
         None
     });
@@ -619,7 +740,11 @@ fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFa
     // Field aliases and scalar calls need the same evaluation-position
     // proof as curried callees. Recorded bindings stay protected.
     let ordered_alias = facts.rebuild_call_chains && !is_service_or_require_handle(&replacement) && matches!(&replacement,
-        RValue::Index(_) | RValue::Select(Select::Call(_) | Select::MethodCall(_)));
+        RValue::Index(_) | RValue::Select(Select::Call(_) | Select::MethodCall(_)))
+        // An item of a constructor's list, rebuilt as a call of one result.
+        || facts.rebuild_call_chains && matches!(&replacement, RValue::Call(call) if call.one_result)
+            && !crate::set_list::kept_apart(&block.0[use_index])
+            && is_list_item_use(&block.0[use_index], &local);
     // Operators may throw or dispatch metamethods. A generated snapshot
     // can still fold into its original evaluation position, using the same
     // motion and conditional proofs as call/field aliases below. Meaningful
@@ -640,7 +765,10 @@ fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFa
     let named_function = crate::assignment_preserves_function_name(&block.0[use_index], &local)
         || (matches!(&replacement, RValue::Closure(_))
             && crate::local::constructor_preserves_function_name(&block.0[use_index], &local));
-    if local.preserve_binding() && !named_function {
+    // What a comparison tested as a value is now: a helper's call.
+    let predicate = matches!(&replacement, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_))
+        && local.0.lock().4.assigned && !local.has_source_binding();
+    if local.preserve_binding() && !named_function && !predicate {
         crate::telemetry::count("inline_refused_source_binding", 1);
         return false;
     }
@@ -712,6 +840,21 @@ fn inline_once_full_rescan(block: &mut Block, facts: &MotionFacts) -> bool {
         if inline_at(block, index, use_index, facts, &mut motion, &FxHashSet::default()) { block.0.remove(index); return true; }
     }
     false
+}
+
+/// Whether `local` is a list item of a constructor of `statement`.
+fn is_list_item_use(statement: &Statement, local: &RcLocal) -> bool {
+    fn listed(value: &RValue, local: &RcLocal) -> bool {
+        matches!(value, RValue::Table(table)
+            if table.0.iter().any(|(key, item)| key.is_none() && matches!(item, RValue::Local(read) if read == local)))
+            || !value.visit_rvalues(&mut |child| !listed(child, local))
+    }
+    let mut found = match statement {
+        Statement::SetList(list) => list.values.iter().any(|value| matches!(value, RValue::Local(read) if read == local)),
+        _ => false,
+    };
+    for_each_inlineable_direct_rvalue(statement, &mut |value| found |= listed(value, local));
+    found
 }
 
 fn is_declarative_table_use(statement: &Statement, local: &RcLocal) -> bool {
@@ -831,6 +974,8 @@ fn is_named_field_store_use(statement: &Statement, local: &RcLocal) -> bool {
 /// the constructor instead); a callee or receiver, also through one of its
 /// fields, reads worse than the binding (`({ Init = function() ... end
 /// }).Init()`). A lookup stays (`({ Gold = "G", Exp = "E" })[kind]`).
+///
+/// `local` is read once in `statement`.
 pub fn forwards_table_into_prefix(replacement: &RValue, statement: &Statement, local: &RcLocal) -> bool {
     if !matches!(replacement, RValue::Table(_)) {
         return false;
@@ -838,16 +983,48 @@ pub fn forwards_table_into_prefix(replacement: &RValue, statement: &Statement, l
     let read = |value: &RValue| matches!(value, RValue::Local(read) if read == local);
     let called = |callee: &RValue| read(callee) || matches!(callee, RValue::Index(index) if read(&index.left));
     let mut found = match statement {
-        Statement::Call(call) => called(&call.value),
-        Statement::MethodCall(call) => read(&call.value),
+        Statement::Call(call) => called(&call.value).then_some(true),
+        Statement::MethodCall(call) => read(&call.value).then_some(true),
+        _ => None,
+    };
+    statement.visit_lvalues(&mut |left| {
+        if let LValue::Index(index) = left && found.is_none() {
+            found = if read(&index.left) { Some(true) } else { read_as_prefix(&index.left, local).or_else(|| read_as_prefix(&index.right, local)) };
+        }
+        found.is_none()
+    });
+    if found.is_none() {
+        statement.visit_rvalues(&mut |value| {
+            found = read_as_prefix(value, local);
+            found.is_none()
+        });
+    }
+    found == Some(true)
+}
+
+/// Where `value` reads `local`, whether as a callee or receiver, or the
+/// table of a callee ([`forwards_table_into_prefix`]). The values of a node
+/// are tested before any is entered: the parts of a large constructor fold
+/// into it one by one, and the read of the next is one of its own values.
+fn read_as_prefix(value: &RValue, local: &RcLocal) -> Option<bool> {
+    let read = |value: &RValue| matches!(value, RValue::Local(read) if read == local);
+    if read(value) {
+        return Some(false);
+    }
+    let prefix = match value {
+        RValue::Call(call) | RValue::Select(Select::Call(call)) => {
+            read(&call.value) || matches!(&*call.value, RValue::Index(index) if read(&index.left))
+        }
+        RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => read(&call.value),
         _ => false,
-    } || statement.lvalues().iter().any(|left| matches!(left, LValue::Index(index) if read(&index.left)));
-    statement.traverse_rvalues_ref(&mut |value| {
-        found |= match value {
-            RValue::Call(call) | RValue::Select(Select::Call(call)) => called(&call.value),
-            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => read(&call.value),
-            _ => false,
-        };
+    };
+    if prefix || !value.visit_rvalues(&mut |child| !read(child)) {
+        return Some(prefix);
+    }
+    let mut found = None;
+    value.visit_rvalues(&mut |child| {
+        found = read_as_prefix(child, local);
+        found.is_none()
     });
     found
 }
@@ -903,57 +1080,46 @@ fn replace_single_index_key_use(
     true
 }
 
-pub(crate) fn collect_usage(block: &Block) -> FxHashMap<RcLocal, Usage> {
-    let mut usage = FxHashMap::default();
+pub(crate) fn collect_usage(block: &Block) -> Usages {
+    let mut usage = Usages::default();
     collect_usage_in_block(block, &mut usage);
     usage
 }
 
-fn collect_usage_in_block(block: &Block, usage: &mut FxHashMap<RcLocal, Usage>) {
+fn collect_usage_in_block(block: &Block, usage: &mut Usages) {
     for statement in &block.0 {
         collect_usage_in_statement(statement, usage);
     }
 }
 
-pub(crate) fn collect_usage_in_statement(statement: &Statement, usage: &mut FxHashMap<RcLocal, Usage>) {
-    statement.visit_local_reads(&mut |local| {
-        usage.entry(local.clone()).or_default().reads += 1;
-        true
-    });
-    statement.visit_local_writes(&mut |local| {
-        usage.entry(local.clone()).or_default().writes += 1;
-        true
-    });
-
-    let mut functions = Vec::new();
-    collect_closures_in_statement(statement, &mut |closure| {
-        for upvalue in &closure.upvalues {
-            let local = match upvalue {
-                crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local) => local,
-            };
-            usage.entry(local.clone()).or_default().captured = true;
-        }
-        functions.push(closure.function.clone());
-    });
-    for function in functions {
-        collect_usage_in_block(&function.lock().body, usage);
-    }
-
-    match statement {
-        Statement::If(r#if) => {
-            collect_usage_in_block(&r#if.then_block.lock(), usage);
-            collect_usage_in_block(&r#if.else_block.lock(), usage);
-        }
-        Statement::While(r#while) => collect_usage_in_block(&r#while.block.lock(), usage),
-        Statement::Repeat(repeat) => collect_usage_in_block(&repeat.block.lock(), usage),
-        Statement::NumericFor(numeric_for) => {
-            collect_usage_in_block(&numeric_for.block.lock(), usage)
-        }
-        Statement::GenericFor(generic_for) => {
-            collect_usage_in_block(&generic_for.block.lock(), usage)
+pub(crate) fn collect_usage_in_statement(statement: &Statement, usage: &mut Usages) {
+    crate::functions::values(statement, &mut |value| match value {
+        RValue::Local(local) => usage.at(local).reads += 1,
+        RValue::Closure(closure) => {
+            for upvalue in &closure.upvalues {
+                let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
+                let entry = usage.at(local);
+                entry.reads += 1;
+                entry.captured = true;
+            }
+            collect_usage_in_block(&closure.function.lock().body, usage);
         }
         _ => {}
+    });
+    match statement {
+        // Reads that are no expressions.
+        Statement::SetList(list) => usage.at(&list.object_local).reads += 1,
+        Statement::GenericForNext(next) => usage.at(&next.control).reads += 1,
+        _ => {}
     }
+    let declares = matches!(statement, Statement::Assign(assign) if assign.prefix);
+    statement.visit_local_writes(&mut |local| {
+        let entry = usage.at(local);
+        entry.writes += 1;
+        entry.declared |= declares;
+        true
+    });
+    crate::functions::child_blocks(statement, &mut |block| collect_usage_in_block(block, usage));
 }
 
 #[cfg(test)]
@@ -1286,14 +1452,9 @@ fn for_each_method_call_rvalue_mut(method_call: &mut MethodCall, f: &mut impl Fn
 }
 
 pub(crate) fn is_generated_temp(local: &RcLocal) -> bool {
-    if local.preserve_binding() { return false; }
-    let Some(name) = local.0 .0.lock().0.clone() else {
-        return false;
-    };
-    name == "v"
-        || name
-            .strip_prefix('v')
-            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+    let local = local.0.lock();
+    !local.preserve_binding()
+        && local.0.as_deref().and_then(|name| name.strip_prefix('v')).is_some_and(|rest| rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
 pub(crate) fn is_movable_single_value(rvalue: &RValue) -> bool {
@@ -1770,7 +1931,7 @@ mod tests {
     }
 
     #[test]
-    fn inherited_goto_absence_matches_scope_queries_and_visits_once() {
+    fn recursive_functions_match_scope_queries() {
         std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
             for has_goto in [false, true] {
                 let mut block = Block::default();
@@ -1780,18 +1941,15 @@ mod tests {
                     let mut declaration = Assign::new(vec![helper.clone().into()], vec![]);
                     declaration.prefix = true;
                     let closure = RValue::Closure(Closure { node_origin: Default::default(),
-                        function: ByAddress(Arc::new(Mutex::new(Function::default()))), upvalues: vec![] });
+                        function: ByAddress(Arc::new(Mutex::new(Function::default()))), upvalues: vec![Upvalue::Ref(helper.clone())] });
                     block = Block(vec![declaration.into(), assign(helper.clone().into(), closure),
                         If::new(global("flag"), block, Block::default()).into()]);
                 }
                 let usage = super::collect_usage(&block);
                 let mut expected = Default::default();
                 super::collect_stable_declared_locals_reference(&block, &usage, &mut expected);
-                super::STABLE_GOTO_QUERIES.with(|queries| queries.set(0));
-                let mut actual = Default::default();
-                super::collect_stable_declared_locals(&block, &usage, &mut actual, false);
+                let actual = super::motion_facts(&block, &usage, false).stable_captured;
                 assert_eq!(actual, expected);
-                if !has_goto { assert_eq!(super::STABLE_GOTO_QUERIES.with(|queries| queries.get()), 1); }
             }
         }).unwrap().join().unwrap();
     }
@@ -1883,7 +2041,7 @@ mod tests {
         let captured = Default::default();
         let stable_captured = Default::default();
         let numbers = crate::numeric_facts::collect(&actual, &usage);
-        let facts = super::MotionFacts { captured, stable_captured, callback_stable: Default::default(), numbers, rebuild_call_chains: false };
+        let facts = super::MotionFacts { captured, stable_captured, callback_stable: Default::default(), numbers, rebuild_call_chains: false, uses: None, inlined: Default::default() };
         while super::inline_once_full_rescan(&mut expected, &facts) {}
         super::inline_current_block(&mut actual, &facts);
         assert_eq!(actual, expected);
@@ -1959,6 +2117,24 @@ mod tests {
 
     fn local_value(local: &RcLocal) -> RValue {
         RValue::Local(local.clone())
+    }
+
+    #[test]
+    fn a_table_is_found_where_it_would_be_called() {
+        let table = local("t");
+        let read = || RValue::from(table.clone());
+        let field = |base: RValue| RValue::from(Index::new(base, string("Init")));
+        let call = |callee: RValue, arguments: Vec<RValue>| RValue::from(crate::Call::new(callee, arguments));
+        let prefixes = |value: RValue| super::forwards_table_into_prefix(&Table::default().into(),
+            &assign(local("x").into(), Table::new(vec![(None, value), (Some(string("k")), number(1.0))]).into()), &table);
+        assert!(prefixes(call(global("f"), vec![call(field(read()), vec![])])));
+        assert!(prefixes(call(read(), vec![number(1.0)])));
+        assert!(prefixes(field(crate::MethodCall::new(read(), "m".into(), vec![]).into())));
+        assert!(!prefixes(call(global("f"), vec![read()])) && !prefixes(read()) && !prefixes(field(read())) && !prefixes(number(2.0)));
+        let store = assign(Index::new(read(), string("k")).into(), number(1.0));
+        assert!(super::forwards_table_into_prefix(&Table::default().into(), &store, &table));
+        let keyed = assign(Index::new(global("g"), call(field(read()), vec![])).into(), number(1.0));
+        assert!(super::forwards_table_into_prefix(&Table::default().into(), &keyed, &table));
     }
 
     fn declare(local: &RcLocal, value: RValue) -> crate::Statement {

@@ -1,5 +1,5 @@
 use crate::{
-    Literal, LocalRw, RValue, RcLocal, Reduce, SideEffects, Traverse, formatter::Formatter,
+    Literal, LocalRw, RValue, RcLocal, Reduce, SideEffects, Traverse, formatter::Formatter, LValue, Statement,
 };
 
 use std::{fmt, iter};
@@ -12,6 +12,43 @@ pub struct Table(pub Vec<(Option<RValue>, RValue)>, pub crate::node_origins::Ori
 
 impl Table {
     pub fn new(fields: Vec<(Option<RValue>, RValue)>) -> Self { Self(fields, Default::default(), Default::default()) }
+
+    /// What names the entry under `key` among the parts of the node's origin;
+    /// [`Self::item_tag`] names a list item.
+    pub fn key_tag(key: &RValue) -> Option<u32> {
+        fn hash(key: &RValue, seed: u32) -> Option<u32> {
+            let of = |bytes: &[u8]| Some(bytes.iter().fold(seed, |hash, byte| (hash ^ u32::from(*byte)).wrapping_mul(16777619)));
+            match key {
+                RValue::Literal(Literal::String(bytes)) => of(bytes),
+                RValue::Literal(Literal::Number(number)) => of(&number.to_bits().to_ne_bytes()),
+                RValue::Local(local) => of(&local.stable_id().to_ne_bytes()),
+                RValue::Global(global) => of(&global.0),
+                RValue::Index(index) => hash(&index.left, hash(&index.right, seed)?),
+                _ => None,
+            }
+        }
+        Some(hash(key, 2166136261)? >> 1)
+    }
+
+    pub fn item_tag(index: usize) -> u32 {
+        1 << 31 | index as u32
+    }
+
+    /// The store of the entry `tag` names was on `line`.
+    pub fn note_line(&mut self, tag: Option<u32>, line: Option<u32>) {
+        if let (Some(tag), Some(line), Some(first)) = (tag, line, self.1.1.first())
+            && (line > first || line == first && !self.1.parts().is_empty())
+        {
+            self.1.add_part(tag, line);
+        }
+    }
+
+    /// The items a SETLIST is about to add after `items` others.
+    pub fn note_list_lines(&mut self, items: usize, list: &crate::SetList) {
+        for &(index, line) in list.node_origin.parts() {
+            self.note_line(Some(Self::item_tag(items + index as usize)), Some(line));
+        }
+    }
 
     /// An explicit key that addresses the originally allocated array part.
     pub fn array_index(&self, key: &RValue) -> Option<usize> {
@@ -115,6 +152,53 @@ pub fn table_takes_another_key(table: &Table, key: &RValue) -> bool {
     u32::try_from(table.hash_keys() + 1).is_ok_and(|after| after <= capacity)
 }
 
+/// [`table_takes_another_key`] of a table `listed` counts the fields of, which
+/// only takes a walk of them where a template's values matter.
+pub fn table_takes_another_listed_key(table: &Table, listed: &ListedKeys, key: &RValue) -> bool {
+    let TableShape::NewTable { hash, .. } = table.2 else { return table_takes_another_key(table, key); };
+    debug_assert_eq!((listed.keyed, listed.array, listed.items), ListedKeys::counts(table));
+    let has_list = listed.items != 0;
+    if let Some(index) = table.array_index(key) {
+        let next = index == listed.items + listed.array + 1;
+        return (next && !has_list) || ((!has_list || next) && listed.keyed < hash as usize);
+    }
+    let hash_keys = if has_list { listed.keyed } else { listed.keyed - listed.array };
+    hash_keys < hash as usize
+}
+
+/// Whether the stores that follow `object = table` were stores in the source
+/// (`local M = {}; function M.f() ... end`): Luau makes a constructor of only
+/// identifier keys, up to 32, a DUPTABLE, so identifiers stored after an empty
+/// NEWTABLE are no constructor's. `["a b"]`, a computed key or a list may be,
+/// and so may more than 32 keys, which a record of functions rarely is.
+pub fn stores_record(table: &Table, object: &RcLocal, following: &[Statement]) -> bool {
+    let TableShape::NewTable { hash, array: 0 } = table.2 else { return false };
+    if !table.0.is_empty() {
+        return false;
+    }
+    let (mut keys, mut functions) = (0, 0);
+    // shortcut: a key past 256 statements is not seen, scan on if one matters.
+    for statement in following.iter().take(256) {
+        if let Statement::SetList(list) = statement && list.object_local == *object {
+            return false;
+        }
+        if let Statement::Assign(assign) = statement
+            && let ([LValue::Index(index)], [value]) = (assign.left.as_slice(), assign.right.as_slice())
+            && matches!(&*index.left, RValue::Local(local) if local == object)
+        {
+            match &*index.right {
+                RValue::Literal(Literal::String(key)) if Formatter::<String>::is_valid_name(key) => {}
+                _ => return false,
+            }
+            keys += 1;
+            functions += usize::from(matches!(value, RValue::Closure(_)));
+        } else if !statement.visit_local_reads(&mut |read| read != object) {
+            break;
+        }
+    }
+    keys != 0 && (hash <= 32 && keys <= 32 || 2 * functions > keys)
+}
+
 /// Replacing an earlier NEWTABLE value must not change whether its node can
 /// be reused by a later insertion. Templates already have every listed key.
 pub fn table_replaces_entry(table: &Table, position: usize, value: &RValue) -> bool {
@@ -162,6 +246,52 @@ impl fmt::Debug for Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_counts_answer_as_a_walk_of_the_table_does() {
+        let keys: [RValue; 6] = [
+            Literal::Number(1.0).into(), Literal::Number(2.0).into(), Literal::Number(9.0).into(),
+            Literal::String(b"a".to_vec()).into(), Literal::Nil.into(), RcLocal::default().into(),
+        ];
+        for shape in [TableShape::Unknown, TableShape::Template { keys: 2 }, TableShape::NewTable { hash: 0, array: 2 },
+            TableShape::NewTable { hash: 1, array: 0 }, TableShape::NewTable { hash: 3, array: 3 }]
+        {
+            for items in 0..3 {
+                let mut table = Table(vec![(None, Literal::Nil.into()); items], Default::default(), shape);
+                let mut listed = ListedKeys::new(&table);
+                for key in &keys {
+                    for next in &keys {
+                        assert_eq!(table_takes_another_listed_key(&table, &listed, next), table_takes_another_key(&table, next));
+                    }
+                    listed.add(&table, key);
+                    table.0.push((Some(key.clone()), Literal::Boolean(true).into()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn identifiers_stored_after_an_empty_table_are_stores() {
+        let object = RcLocal::default();
+        let store = |key: RValue, value: RValue| -> Statement {
+            crate::Assign::new(vec![crate::Index::new(object.clone().into(), key).into()], vec![value]).into()
+        };
+        let string = |key: &str| -> RValue { Literal::String(key.as_bytes().to_vec()).into() };
+        let number = || -> RValue { Literal::Number(1.0).into() };
+        let function = || -> RValue {
+            crate::Closure { node_origin: Default::default(), function: Default::default(), upvalues: Vec::new() }.into()
+        };
+        let empty = |hash| Table(Vec::new(), Default::default(), TableShape::NewTable { hash, array: 0 });
+        let stores = |hash, statements: &[Statement]| stores_record(&empty(hash), &object, statements);
+        let temporary: Statement = crate::Assign::new(vec![RcLocal::default().into()], vec![number()]).into();
+        assert!(stores(1, &[store(string("a"), number())]));
+        assert!(!stores(1, &[]));
+        assert!(!stores(2, &[store(string("a"), number()), temporary, store(string("111"), number())]));
+        assert!(!stores(1, &[store(number(), number())]));
+        assert!(!stores(64, &[store(string("a"), number())]));
+        assert!(stores(64, &[store(string("a"), function())]));
+        assert!(!stores_record(&Table::default(), &object, &[store(string("a"), number())]));
+    }
 
     fn table(shape: TableShape, values: Vec<RValue>) -> Table {
         Table(values.into_iter().enumerate().map(|(index, value)| {
@@ -292,23 +422,47 @@ pub fn is_inert_entry_value(value: &RValue) -> bool {
 /// never how a table is written. Hashes keep the check O(1) on long field runs,
 /// and a hit is confirmed against the entries.
 #[derive(Default)]
-pub struct ListedKeys(rustc_hash::FxHashSet<u64>);
+pub struct ListedKeys {
+    hashes: rustc_hash::FxHashSet<u64>,
+    /// The fields with a key, those of them in the allocated array part
+    /// ([`Table::array_index`]), and the list items.
+    keyed: usize,
+    array: usize,
+    items: usize,
+}
 
 impl ListedKeys {
     pub fn new(table: &Table) -> Self {
-        Self(table.0.iter().filter_map(|(key, _)| key.as_ref().and_then(literal_key_hash)).collect())
+        let (keyed, array, items) = Self::counts(table);
+        let hashes = table.0.iter().filter_map(|(key, _)| key.as_ref().and_then(literal_key_hash)).collect();
+        Self { hashes, keyed, array, items }
+    }
+
+    fn counts(table: &Table) -> (usize, usize, usize) {
+        let keyed = table.0.iter().filter(|(key, _)| key.is_some()).count();
+        let array = table.0.iter().filter(|(key, _)| key.as_ref().is_some_and(|key| table.array_index(key).is_some())).count();
+        (keyed, array, table.0.len() - keyed)
+    }
+
+    /// Whether no field has the literal key `key` (one that is not a string
+    /// or number may be listed).
+    pub fn excludes(&self, key: &RValue) -> bool {
+        literal_key_hash(key).is_some_and(|hash| !self.hashes.contains(&hash))
     }
 
     pub fn lists(&self, table: &Table, key: &RValue) -> bool {
         literal_key_hash(key).is_some_and(|hash| {
-            self.0.contains(&hash)
+            self.hashes.contains(&hash)
                 && table.0.iter().any(|(listed, _)| listed.as_ref().is_some_and(|listed| crate::same_table_key(listed, key)))
         })
     }
 
-    pub fn add(&mut self, key: &RValue) {
+    /// A field with key `key` was appended to `table`.
+    pub fn add(&mut self, table: &Table, key: &RValue) {
+        self.keyed += 1;
+        self.array += usize::from(table.array_index(key).is_some());
         if let Some(hash) = literal_key_hash(key) {
-            self.0.insert(hash);
+            self.hashes.insert(hash);
         }
     }
 }
@@ -378,7 +532,7 @@ impl Reduce for Table {
 }*/
 
 impl LocalRw for Table {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.0.iter().all(|(key, value)| {
             key.as_ref().is_none_or(|key| key.visit_local_reads(visit))
                 && value.visit_local_reads(visit)
@@ -389,7 +543,7 @@ impl LocalRw for Table {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.0.iter_mut().all(|(key, value)| {
             key.as_mut().is_none_or(|key| key.visit_local_reads_mut(visit))
                 && value.visit_local_reads_mut(visit)
@@ -402,13 +556,13 @@ impl LocalRw for Table {
 }
 
 impl Traverse for Table {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.0.iter().all(|(key, value)| {
             key.as_ref().is_none_or(|key| visit(key)) && visit(value)
         })
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.0.iter_mut().all(|(key, value)| {
             key.as_mut().is_none_or(|key| visit(key)) && visit(value)
         })
@@ -467,6 +621,7 @@ impl fmt::Display for Table {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_table(self)
     }

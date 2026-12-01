@@ -174,6 +174,9 @@ fn gather_usage_in(
             preparation_tests::REFERENCE_USAGE_VALUES.with(|count| count.set(count.get() + 1));
             match value {
                 Either::Right(RValue::Index(index)) => {
+                    if let RValue::Local(key) = &*index.right {
+                        usage.entry(local_ptr(key)).or_default().used_as_key = true;
+                    }
                     if let RValue::Local(local) = &*index.left {
                         let entry = usage.entry(local_ptr(local)).or_default();
                         match string_literal(&index.right) {
@@ -205,6 +208,9 @@ fn gather_usage_in(
                     }
                 }
                 Either::Left(crate::LValue::Index(index)) => {
+                    if let RValue::Local(key) = &*index.right {
+                        usage.entry(local_ptr(key)).or_default().used_as_key = true;
+                    }
                     if let RValue::Local(local) = &*index.left {
                         let entry = usage.entry(local_ptr(local)).or_default();
                         match string_literal(&index.right) {
@@ -459,7 +465,7 @@ pub(super) fn prepare(block: &Block, collect_evidence: bool) -> super::NamingPre
     super::NamingPreparation { create_element_aliases: old.create_element_aliases,
         collapse_candidates: old.collapse_candidates, class_signal_locals: old.class_signal_locals,
         field_aliases, callee_aliases, counts, identities, definitions,
-        invalid_definitions: FxHashSet::default() }
+        ..Default::default() }
 }
 
 pub(super) fn interprocedural_param_hints(namer: &mut Namer, block: &Block) {

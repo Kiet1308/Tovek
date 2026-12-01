@@ -1,219 +1,149 @@
-use std::collections::BTreeMap;
-
 use by_address::ByAddress;
-use crate::{FxIndexMap as IndexMap, FxIndexSet as IndexSet};
-use itertools::Itertools;
 use parking_lot::Mutex;
-use petgraph::{
-    prelude::{DiGraph, NodeIndex},
-    Direction,
-};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use triomphe::Arc;
 
-use crate::{Assign, Block, LocalRw, RcLocal, Statement};
+use crate::{Assign, Block, LValue, LocalRw, RcLocal, Statement, dense::{LocalIndex, LocalVec}};
 
-#[derive(Default)]
+/// A block, or the two arms of an `if` together, with the statement of its
+/// parent holding it.
+struct Scope {
+    block: Option<Arc<Mutex<Block>>>,
+    parent: usize,
+    statement: usize,
+    depth: usize,
+}
+
+/// The innermost scope of every use of a local met so far, and its first
+/// statement there using the local.
+struct Usage {
+    local: RcLocal,
+    scope: usize,
+    statement: usize,
+}
+
+/// Declares each local in the innermost block of all its uses, before the
+/// first statement there using it.
 pub struct LocalDeclarer {
-    graph: DiGraph<(Option<Arc<Mutex<Block>>>, usize), ()>,
-    local_usages: IndexMap<RcLocal, FxHashMap<NodeIndex, usize>>,
-    declarations: FxHashMap<ByAddress<Arc<Mutex<Block>>>, BTreeMap<usize, IndexSet<RcLocal>>>,
+    scopes: Vec<Scope>,
+    /// The scopes being visited, outermost first.
+    path: Vec<usize>,
+    /// By first use.
+    usages: Vec<Usage>,
+    /// Each local's place in `usages`, the first being 1; `IGNORED` for one
+    /// this pass does not declare here.
+    places: LocalVec<usize>,
+    index: LocalIndex,
 }
 
-/// The declaration graph is a lexical tree, including synthetic if nodes.
-/// Binary lifting gives both common scopes and their first child on a use path
-/// in O(log scopes), without general dominators or ancestor-vector intersections.
-struct ScopeAncestors {
-    depth: Vec<usize>,
-    jumps: Vec<Vec<NodeIndex>>,
-}
+const IGNORED: usize = usize::MAX;
 
-impl ScopeAncestors {
-    fn new(graph: &DiGraph<(Option<Arc<Mutex<Block>>>, usize), ()>, root: NodeIndex) -> Self {
-        let len = graph.node_count();
-        let levels = (usize::BITS - len.leading_zeros()) as usize;
-        let mut depth = vec![0; len];
-        let mut jumps = vec![vec![root; len]; levels];
-        // Parents are allocated before children by LocalDeclarer::visit.
-        for node in graph.node_indices() {
-            if node == root { continue; }
-            let parent = graph.neighbors_directed(node, Direction::Incoming).exactly_one().unwrap();
-            depth[node.index()] = depth[parent.index()] + 1;
-            jumps[0][node.index()] = parent;
-            for level in 1..levels {
-                jumps[level][node.index()] = jumps[level - 1][jumps[level - 1][node.index()].index()];
-            }
-        }
-        Self { depth, jumps }
-    }
-
-    fn lift(&self, mut node: NodeIndex, mut distance: usize) -> NodeIndex {
-        while distance != 0 {
-            let level = distance.trailing_zeros() as usize;
-            node = self.jumps[level][node.index()];
-            distance &= distance - 1;
-        }
-        node
-    }
-
-    fn common(&self, mut left: NodeIndex, mut right: NodeIndex) -> NodeIndex {
-        if self.depth[left.index()] > self.depth[right.index()] { std::mem::swap(&mut left, &mut right); }
-        right = self.lift(right, self.depth[right.index()] - self.depth[left.index()]);
-        if left == right { return left; }
-        for level in (0..self.jumps.len()).rev() {
-            if self.jumps[level][left.index()] != self.jumps[level][right.index()] {
-                left = self.jumps[level][left.index()];
-                right = self.jumps[level][right.index()];
-            }
-        }
-        self.jumps[0][left.index()]
-    }
-
-    fn child_of(&self, ancestor: NodeIndex, descendant: NodeIndex) -> NodeIndex {
-        self.lift(descendant, self.depth[descendant.index()] - self.depth[ancestor.index()] - 1)
+impl Default for LocalDeclarer {
+    /// Of locals with any ids.
+    fn default() -> Self {
+        Self::new(1 << 63)
     }
 }
 
 impl LocalDeclarer {
-    fn record_usage(
-        &mut self,
-        node: NodeIndex,
-        stat_index: usize,
-        local: &RcLocal,
-        locals_declared_by_scope: &FxHashSet<RcLocal>,
-    ) {
-        if locals_declared_by_scope.contains(local) {
-            return;
+    /// Of a function's locals, minted from the id `minted` on.
+    pub fn new(minted: u64) -> Self {
+        Self {
+            scopes: Vec::new(), path: Vec::new(), usages: Vec::new(), places: LocalVec::default(),
+            index: LocalIndex::new(0..0, minted),
         }
-        self.local_usages
-            .entry(local.clone())
-            .or_default()
-            .entry(node)
-            .and_modify(|old| *old = (*old).min(stat_index))
-            .or_insert(stat_index);
     }
 
-    fn visit(
-        &mut self,
-        block: Arc<Mutex<Block>>,
-        stat_index: usize,
-        locals_declared_by_scope: &FxHashSet<RcLocal>,
-    ) -> NodeIndex {
-        let node = self.graph.add_node((Some(block.clone()), stat_index));
-        for (stat_index, stat) in block.lock().iter().enumerate() {
-            stat.visit_local_reads(&mut |local| {
-                self.record_usage(node, stat_index, local, locals_declared_by_scope);
+    fn place(&mut self, local: &RcLocal) -> &mut usize {
+        self.places.get_mut(self.index.slot(local))
+    }
+
+    fn record_usage(&mut self, statement: usize, local: &RcLocal) {
+        match *self.place(local) {
+            IGNORED => {}
+            0 => {
+                let scope = *self.path.last().unwrap();
+                self.usages.push(Usage { local: local.clone(), scope, statement });
+                *self.place(local) = self.usages.len();
+            }
+            place => {
+                // Scopes are visited in order, so the first statement using
+                // the local stays the first at every scope it moves out to.
+                let usage = &mut self.usages[place - 1];
+                while self.path.get(self.scopes[usage.scope].depth) != Some(&usage.scope) {
+                    let scope = &self.scopes[usage.scope];
+                    (usage.scope, usage.statement) = (scope.parent, scope.statement);
+                }
+            }
+        }
+    }
+
+    fn enter(&mut self, block: Option<Arc<Mutex<Block>>>, statement: usize) {
+        let parent = self.path.last().copied().unwrap_or(0);
+        self.path.push(self.scopes.len());
+        self.scopes.push(Scope { block, parent, statement, depth: self.path.len() - 1 });
+    }
+
+    fn visit(&mut self, block: &Arc<Mutex<Block>>, statement: usize) {
+        self.enter(Some(block.clone()), statement);
+        for (index, statement) in block.lock().iter().enumerate() {
+            statement.visit_local_reads(&mut |local| {
+                self.record_usage(index, local);
                 true
             });
-
-            // for loops already declare their own locals.
-            if !matches!(stat, Statement::GenericFor(_) | Statement::NumericFor(_)) {
-                stat.visit_local_writes(&mut |local| {
-                    self.record_usage(node, stat_index, local, locals_declared_by_scope);
+            // Loop binders are declared by the source loop header. They are not
+            // assignments in the parent scope and must not be predeclared there.
+            if !matches!(statement, Statement::GenericFor(_) | Statement::NumericFor(_)) {
+                statement.visit_local_writes(&mut |local| {
+                    self.record_usage(index, local);
                     true
                 });
             }
-
-            match stat {
+            match statement {
                 Statement::If(r#if) => {
-                    let if_node = self.graph.add_node((None, stat_index));
-                    self.graph.add_edge(node, if_node, ());
-                    let then_node = self.visit(
-                        r#if.then_block.clone(),
-                        stat_index,
-                        locals_declared_by_scope,
-                    );
-                    self.graph.add_edge(if_node, then_node, ());
-                    let else_node = self.visit(
-                        r#if.else_block.clone(),
-                        stat_index,
-                        locals_declared_by_scope,
-                    );
-                    self.graph.add_edge(if_node, else_node, ());
+                    self.enter(None, index);
+                    self.visit(&r#if.then_block, index);
+                    self.visit(&r#if.else_block, index);
+                    self.path.pop();
                 }
-                Statement::While(r#while) => {
-                    let child =
-                        self.visit(r#while.block.clone(), stat_index, locals_declared_by_scope);
-                    self.graph.add_edge(node, child, ());
-                }
-                Statement::Repeat(repeat) => {
-                    let child =
-                        self.visit(r#repeat.block.clone(), stat_index, locals_declared_by_scope);
-                    self.graph.add_edge(node, child, ());
-                }
+                Statement::While(r#while) => self.visit(&r#while.block, index),
+                Statement::Repeat(repeat) => self.visit(&repeat.block, index),
                 Statement::NumericFor(numeric_for) => {
-                    let mut child_scope = locals_declared_by_scope.clone();
-                    child_scope.insert(numeric_for.counter.clone());
-                    let child = self.visit(r#numeric_for.block.clone(), stat_index, &child_scope);
-                    self.graph.add_edge(node, child, ());
+                    self.visit_loop(std::slice::from_ref(&numeric_for.counter), &numeric_for.block, index)
                 }
-                Statement::GenericFor(generic_for) => {
-                    let mut child_scope = locals_declared_by_scope.clone();
-                    child_scope.extend(generic_for.res_locals.iter().cloned());
-                    let child = self.visit(r#generic_for.block.clone(), stat_index, &child_scope);
-                    self.graph.add_edge(node, child, ());
-                }
+                Statement::GenericFor(generic_for) => self.visit_loop(&generic_for.res_locals, &generic_for.block, index),
                 _ => {}
             }
         }
-        node
+        self.path.pop();
     }
 
-    pub fn declare_locals(
+    fn visit_loop(&mut self, binders: &[RcLocal], block: &Arc<Mutex<Block>>, statement: usize) {
+        let outer = binders.iter().map(|local| std::mem::replace(self.place(local), IGNORED)).collect::<Vec<_>>();
+        self.visit(block, statement);
+        for (local, outer) in binders.iter().zip(outer).rev() {
+            *self.place(local) = outer;
+        }
+    }
+
+    pub fn declare_locals<'a>(
         mut self,
         root_block: Arc<Mutex<Block>>,
-        locals_to_ignore: &FxHashSet<RcLocal>,
+        locals_to_ignore: impl IntoIterator<Item = &'a RcLocal>,
     ) {
-        let root_node = self.visit(root_block, 0, &FxHashSet::default());
-        let ancestors = ScopeAncestors::new(&self.graph, root_node);
-        let local_usages = std::mem::take(&mut self.local_usages);
-        for (local, usages) in local_usages {
-            if locals_to_ignore.contains(&local) {
-                continue;
+        locals_to_ignore.into_iter().for_each(|local| *self.place(local) = IGNORED);
+        self.visit(&root_block, 0);
+        let mut declarations = FxHashMap::<_, Vec<_>>::default();
+        for Usage { local, mut scope, mut statement } in self.usages {
+            while self.scopes[scope].block.is_none() {
+                (scope, statement) = (self.scopes[scope].parent, self.scopes[scope].statement);
             }
-            let (mut node, mut first_stat_index) = if usages.len() == 1 {
-                usages.into_iter().next().unwrap()
-            } else {
-                let common_dominator = usages.keys().copied().reduce(|left, right| ancestors.common(left, right)).unwrap();
-                let first_stat_index = usages
-                    .iter()
-                    .map(|(&usage_node, &usage_stat_index)| {
-                        if usage_node == common_dominator { usage_stat_index }
-                        else { self.graph[ancestors.child_of(common_dominator, usage_node)].1 }
-                    })
-                    .min()
-                    .unwrap();
-                (common_dominator, first_stat_index)
-            };
-            while let (block, parent_stat_index) = self.graph.node_weight(node).unwrap()
-                && block.is_none()
-            {
-                let parent = self
-                    .graph
-                    .neighbors_directed(node, Direction::Incoming)
-                    .exactly_one()
-                    .unwrap();
-                (node, first_stat_index) = (parent, *parent_stat_index);
-            }
-            let block = self
-                .graph
-                .node_weight(node)
-                .unwrap()
-                .0
-                .as_ref()
-                .unwrap()
-                .clone();
-            self.declarations
-                .entry(block.into())
-                .or_default()
-                .entry(first_stat_index)
-                .or_default()
-                .insert(local);
+            let block = self.scopes[scope].block.as_ref().unwrap();
+            declarations.entry(ByAddress(block.clone())).or_default().push((statement, local));
         }
-
-        for (ByAddress(block), declarations) in self.declarations {
-            let mut block = block.lock();
-            apply_declarations(&mut block, declarations);
+        for (ByAddress(block), mut declarations) in declarations {
+            declarations.sort_by_key(|&(statement, _)| statement);
+            apply_declarations(&mut block.lock(), declarations);
         }
     }
 }
@@ -221,29 +151,33 @@ impl LocalDeclarer {
 /// Prefix decisions still run in descending original-statement order. Delay
 /// physical insertions until those decisions finish so each old statement is
 /// shifted at most once, even when many separate declarations are needed.
-fn apply_declarations(block: &mut Block, declarations: BTreeMap<usize, IndexSet<RcLocal>>) {
+fn apply_declarations(block: &mut Block, mut declarations: Vec<(usize, RcLocal)>) {
     let mut first = None;
     let mut rest = Vec::new();
-    for (stat_index, mut locals) in declarations.into_iter().rev() {
-        match &mut block[stat_index] {
-            Statement::Assign(assign)
-                if assign.left.iter().all(|l| l.as_local().is_some_and(|l| locals.contains(l))) =>
-            {
-                let left_locals = assign.left.iter().map(|l| l.as_local().unwrap()).collect_vec();
-                let reads_declared_local = assign.right.iter().any(|value| {
-                    !value.visit_local_reads(&mut |read| !left_locals.contains(&read))
-                });
-                if !reads_declared_local {
-                    locals.retain(|l| !left_locals.contains(&l));
-                    assign.prefix = true;
-                }
+    while let Some(&(index, _)) = declarations.last() {
+        let start = declarations.partition_point(|&(other, _)| other < index);
+        let locals = &declarations[start..];
+        let mut declared: &[LValue] = &[];
+        if let Statement::Assign(assign) = &mut block[index]
+            && assign.left.iter().all(|left| left.as_local().is_some_and(|left| locals.iter().any(|(_, local)| local == left)))
+        {
+            // A declaration's initializer cannot read the local it declares.
+            let reads_declared_local = assign.right.iter().any(|value| {
+                value.any_local_read(&mut |read| assign.left.iter().any(|left| left.as_local() == Some(read)))
+            });
+            if !reads_declared_local {
+                assign.prefix = true;
+                declared = &assign.left;
             }
-            _ => {}
         }
-        if !locals.is_empty() {
-            let mut declaration = Assign::new(locals.into_iter().map(|l| l.into()).collect_vec(), vec![]);
+        let left = declarations.drain(start..)
+            .map(|(_, local)| LValue::Local(local))
+            .filter(|local| !declared.contains(local))
+            .collect::<Vec<_>>();
+        if !left.is_empty() {
+            let mut declaration = Assign::new(left, vec![]);
             declaration.prefix = true;
-            let pending = (stat_index, declaration.into());
+            let pending = (index, declaration.into());
             if first.is_none() { first = Some(pending); }
             else { rest.push(pending); }
         }
@@ -342,14 +276,15 @@ mod tests {
                 statements.push(statement);
                 if random() % 3 != 0 {
                     let set: crate::FxIndexSet<_> = locals.iter().filter(|_| random() % 2 == 0).cloned().collect();
-                    declarations.insert(position, set);
+                    if !set.is_empty() { declarations.insert(position, set); }
                 }
             }
             let original = Block(statements);
             let mut expected = original.clone();
             let mut actual = original.clone();
             legacy_apply_declarations(&mut expected, declarations.clone());
-            super::apply_declarations(&mut actual, declarations);
+            super::apply_declarations(&mut actual, declarations.into_iter()
+                .flat_map(|(index, set)| set.into_iter().map(move |local| (index, local))).collect());
             assert_eq!(actual, expected, "seed {seed}");
             for (actual, expected) in actual.iter().zip(expected.iter()) {
                 let tags = |statement: &Statement| node_origins::statement(statement).and_then(|o| o.0.as_ref()).map(|d|
@@ -378,30 +313,69 @@ mod tests {
         }
     }
 
+    /// Random nested blocks of calls reading locals: a local's declaration
+    /// opens the statement its uses' paths first differ at.
     #[test]
-    fn lexical_lca_and_insertion_child_match_dominator_paths() {
-        use petgraph::{algo::dominators::simple_fast, graph::DiGraph};
-        for seed in 1..32u64 {
-            let mut random = seed;
-            let mut graph = DiGraph::new();
-            let root = graph.add_node((None, 0));
-            for index in 1..120 {
-                random ^= random << 13; random ^= random >> 7; random ^= random << 17;
-                let node = graph.add_node((None, index));
-                graph.add_edge(petgraph::graph::NodeIndex::new(random as usize % index), node, ());
-            }
-            let index = super::ScopeAncestors::new(&graph, root);
-            let legacy = simple_fast(&graph, root);
-            for left in graph.node_indices() {
-                for right in graph.node_indices() {
-                    let expected = legacy.dominators(left).unwrap().find(|candidate| legacy.dominators(right).unwrap().any(|other| other == *candidate)).unwrap();
-                    assert_eq!(index.common(left, right), expected);
-                    if expected != right {
-                        let path: Vec<_> = legacy.dominators(right).unwrap().collect();
-                        let position = path.iter().position(|&node| node == expected).unwrap();
-                        assert_eq!(index.child_of(expected, right), path[position - 1]);
+    fn declarations_sit_in_the_innermost_block_of_all_uses() {
+        // Each use's way down: the statement index in every block passed,
+        // and which child block of it comes next.
+        type Path = Vec<(usize, usize)>;
+        fn fill(random: &mut impl FnMut() -> usize, locals: &[RcLocal], depth: usize, path: &Path, uses: &mut Vec<Vec<Path>>) -> Block {
+            Block((0..1 + random() % 4).map(|index| {
+                let mut child = |arm| {
+                    let mut path = path.clone();
+                    path.push((index, arm));
+                    fill(random, locals, depth + 1, &path, uses)
+                };
+                let kind = if depth == 4 { 3 } else { 0 };
+                match if kind == 3 { 3 } else { depth + index } % 4 {
+                    0 => crate::If::new(number(1.0), child(0), child(1)).into(),
+                    1 => While::new(number(1.0), child(0)).into(),
+                    _ => {
+                        let at = random() % locals.len();
+                        let mut path = path.clone();
+                        path.push((index, 0));
+                        uses[at].push(path);
+                        print_local(&locals[at])
                     }
                 }
+            }).collect())
+        }
+        for seed in 1..128u64 {
+            let mut state = seed;
+            let mut random = || { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state as usize >> 7 };
+            let locals: Vec<_> = (0..5).map(|index| local(&format!("v{index}"))).collect();
+            let mut uses = vec![Vec::new(); locals.len()];
+            let body = fill(&mut random, &locals, 0, &Vec::new(), &mut uses);
+            let root = Arc::new(Mutex::new(body));
+            LocalDeclarer::default().declare_locals(root.clone(), &FxHashSet::default());
+            for (local, uses) in locals.iter().zip(&uses) {
+                let Some(first) = uses.first() else { continue };
+                // The blocks all uses share; two arms of one `if` share its
+                // statement only.
+                let shared = (0..first.len() - 1).take_while(|&level| uses.iter().all(|path|
+                    path.len() > level + 1 && path[level] == first[level])).count();
+                let mut block = root.clone();
+                for &(index, arm) in &first[..shared] {
+                    let next = {
+                        let statements = block.lock();
+                        let original = statements.iter()
+                            .filter(|statement| !matches!(statement, Statement::Assign(assign) if assign.prefix)).nth(index).unwrap();
+                        match original {
+                            Statement::If(node) => if arm == 0 { node.then_block.clone() } else { node.else_block.clone() },
+                            Statement::While(node) => node.block.clone(),
+                            _ => unreachable!(),
+                        }
+                    };
+                    block = next;
+                }
+                let statements = block.lock();
+                let mut before = 0;
+                let declared = statements.iter().position(|statement| match statement {
+                    Statement::Assign(assign) if assign.prefix => assign.left.contains(&LValue::Local(local.clone())),
+                    _ => { before += 1; false }
+                });
+                assert!(declared.is_some() && before == first[shared].0, "seed {seed}");
             }
         }
     }

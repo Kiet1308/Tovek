@@ -43,3 +43,53 @@ fn builtins_take_open_call_results() {
         assert!(source.contains(call), "{call} missing:\n{source}");
     }
 }
+
+/// "residual goto/label would be invalid Luau".
+#[test]
+fn loops_only_a_return_leaves() {
+    let source = decompile(include_bytes!("fixtures/loops_without_exit.luaubc"));
+    assert!(!source.contains("controlFlowState"), "{source}");
+    assert_eq!(source.matches("while true do").count(), 3, "{source}");
+    assert!(source.contains("\n\t\t\t\treturn v.name\n"), "{source}");
+}
+
+/// "residual goto/label would be invalid Luau".
+#[test]
+fn inlined_returns_out_of_loops_meet_other_paths() {
+    let source = decompile(include_bytes!("fixtures/inlined_loop_results.luaubc"));
+    assert!(!source.contains("controlFlowState"), "{source}");
+    assert!(source.contains("= first(item) -- inferred equivalent call\n\t\tfn("), "{source}");
+    assert!(source.contains("\tdropFirst()\n\tprint(\"dropped\")"), "{source}");
+}
+
+/// "an open SETLIST without a proved native constructor".
+#[test]
+fn list_items_with_loops_stay_constructors() {
+    let source = decompile(include_bytes!("fixtures/list_item_loops.luaubc"));
+    for list in ["{ \"type\", p, table.unpack(v) }", "{ total(list), (math.max(total(list2), 1)) }", "{ (tostring(check(p2))) }"] {
+        assert!(source.contains(list), "{list} missing:\n{source}");
+    }
+}
+
+/// "residual goto/label would be invalid Luau" past some length, a copy of
+/// the rest of the chain in both parts of each test before that.
+#[test]
+fn elseif_tests_with_inlined_calls_stay_a_chain() {
+    let source = decompile(include_bytes!("fixtures/elseif_inlined_tests.luaubc"));
+    assert_eq!(source.matches("\telseif v2 == ").count(), 14, "{source}");
+    assert_eq!(source.matches(" and peek() == ").count(), 15, "{source}");
+}
+
+/// A panic. Compiled at `-O1 -g1`.
+#[test]
+fn a_captured_parameter_nothing_reads() {
+    let source = decompile(include_bytes!("fixtures/captured_parameter_unread.luaubc"));
+    assert!(source.contains("(p)\n\tp = v.load()\n\treturn function()\n\t\treturn p, v.generation\n"), "{source}");
+}
+
+/// "residual goto/label would be invalid Luau". Compiled at `-O2 -g0`.
+#[test]
+fn a_captured_variable_is_not_the_loops_own() {
+    let source = decompile(include_bytes!("fixtures/captured_loop_value.luaubc"));
+    assert!(source.contains("\n\t\tlocal v\n\n\t\tif type(item) == \"number\" then\n\t\t\tv = item\n"), "{source}");
+}

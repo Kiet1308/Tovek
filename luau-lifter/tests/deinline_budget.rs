@@ -15,7 +15,7 @@ fn every_site_of_a_large_module_is_reconstructed() {
         .expect("fixture decompiles");
     let calls = source
         .lines()
-        .filter(|line| line.trim_start().starts_with("apply") && line.contains("(v)"))
+        .filter(|line| line.trim_start().starts_with("apply") && line.contains("(list["))
         .count();
     assert_eq!(calls, 300, "{source}");
 }

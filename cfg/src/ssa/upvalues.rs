@@ -176,7 +176,8 @@ mod tests {
             capture(versions[2].clone()),
         ]);
         let old_locals: FxHashMap<_, _> = versions.iter().cloned().map(|version| (version, register.clone())).collect();
-        let reference = UpvaluesOpen::new_reference(&function, &old_locals);
+        let mut reference = UpvaluesOpen::new_reference(&function, &old_locals);
+        reference.open.retain(|_, open| !open.is_empty());
         let result = UpvaluesOpen::new(&function, &old_locals);
         assert_eq!(result.open, reference.open);
         let labels: Vec<_> = [(left, 0), (right, 0), (join, 1)].into_iter().map(|(node, index)| {
@@ -221,7 +222,11 @@ mod tests {
                     function.graph_mut().add_edge(node, target, BlockEdge::default());
                 }
             }
-            let reference = UpvaluesOpen::new_reference(&function, &old_locals);
+            // SSA construction removes the blocks nothing reaches.
+            let reached = petgraph::visit::Walker::iter(petgraph::visit::Dfs::new(function.graph(), nodes[0]), function.graph()).collect::<Vec<_>>();
+            for node in nodes { if !reached.contains(&node) { function.remove_block(node); } }
+            let mut reference = UpvaluesOpen::new_reference(&function, &old_locals);
+            reference.open.retain(|_, open| !open.is_empty());
             let result = UpvaluesOpen::new(&function, &old_locals);
             assert_eq!(result.open, reference.open, "seed={seed}");
         }
@@ -361,12 +366,12 @@ impl<'a> UpvaluesOpen<'a> {
         type Open = FxHashMap<ast::RcLocal, usize>;
         let mut labels = OpenLabels::default();
         let mut ranges_by_node = FxHashMap::default();
-        let entry = function.entry().unwrap();
         let mut incoming: FxHashMap<NodeIndex, Open> = FxHashMap::default();
-        let mut work = VecDeque::from([entry]);
-        let mut queued = FxHashSet::from_iter([entry]);
-        let mut visited = FxHashSet::default();
-        incoming.insert(entry, Open::default());
+        // Nothing is open before a capture (and every block is reached).
+        let mut work = function.blocks()
+            .filter(|(_, block)| block.iter().any(|statement| ref_upvalues(statement).next().is_some()))
+            .map(|(node, _)| node).collect::<VecDeque<_>>();
+        let mut queued = work.iter().copied().collect::<FxHashSet<_>>();
 
         // A CLOSE at statement zero erases the entire incoming interval. Its
         // reaching sites never coexist in an output range, so merging them at
@@ -380,10 +385,9 @@ impl<'a> UpvaluesOpen<'a> {
             .collect();
         while let Some(node) = work.pop_front() {
             queued.remove(&node);
-            visited.insert(node);
             let block = function.block(node).unwrap();
             let end = block.len().saturating_sub(1);
-            let mut current = incoming[&node].clone();
+            let mut current = incoming.get(&node).cloned().unwrap_or_default();
             let mut ranges: FxHashMap<ast::RcLocal, RangeInclusiveMap<usize, usize>> =
                 FxHashMap::default();
             for (local, &label) in &current {
@@ -431,14 +435,13 @@ impl<'a> UpvaluesOpen<'a> {
                 // Only newly open registers need propagation. All previously
                 // emitted ranges and successor states retain label handles;
                 // unioning a late predecessor updates their cells transitively.
-                if (changed || !visited.contains(&successor)) && queued.insert(successor) {
+                if changed && queued.insert(successor) {
                     work.push_back(successor);
                 }
             }
         }
         drop(incoming);
         drop(killed_at_entry);
-        drop(visited);
         drop(queued);
         drop(work);
         labels.sites = FxHashMap::default();

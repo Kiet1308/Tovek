@@ -21,16 +21,28 @@ struct Facts {
 /// Refuse the entire tree if capture/control inspection is incomplete. The
 /// immutable capture set remains conservative as terminal statements disappear.
 pub fn reconstruct_terminal_returns(block: &mut Block) {
+    let marked = crate::functions::marked(block, holds_candidate);
+    if marked.is_empty() { return; }
     let mut facts = Facts::default();
     if !inspect_block(block, &mut facts, 0) { return; }
     let mut removed = FxHashSet::default();
     let mut budget = MAX_REWRITES;
-    rewrite_block(block, &facts, &mut removed, &mut budget, 0);
+    rewrite_block(block, &facts, &marked, &mut removed, &mut budget, 0);
     if removed.is_empty() { return; }
     let usage = crate::inline_temps::collect_usage(block);
     removed.retain(|local| usage.get(local).is_some_and(|u|
         u.reads == 0 && u.writes == 1 && !u.captured));
     remove_orphan_declarations(block, &removed);
+}
+
+/// Whether some block ends in a return `rewrite_block` may start with.
+fn holds_candidate(block: &Block) -> bool {
+    let mut found = (block.0.len() >= 2 && tail_local(block).is_some_and(|local| generated_result(&local)))
+        || guard_kind(block).is_some();
+    for statement in &block.0 {
+        visit_blocks(statement, &mut |child| found = found || holds_candidate(child));
+    }
+    found
 }
 
 fn inspect_block(block: &Block, facts: &mut Facts, depth: usize) -> bool {
@@ -90,8 +102,13 @@ fn eligible(local: &RcLocal, facts: &Facts) -> bool {
     // The lifter can invoke this pass on a child function by itself. An external
     // upvalue need not appear in any nested closure's capture list in that body.
     if !facts.declared.contains(local) || facts.captured.contains(local) || facts.parameters.contains(local) { return false; }
+    generated_result(local)
+}
+
+fn generated_result(local: &RcLocal) -> bool {
     let evidence = local.0.lock();
-    if !evidence.2.is_empty() || evidence.4.parameter { return false; }
+    // A result the source declares first is returned by name.
+    if !evidence.2.is_empty() || evidence.4.parameter || evidence.4.declared_nil || evidence.4.assigned { return false; }
     // A conditional result is a presentation role, not a recorded source name.
     // Never merge it into a parameter; remove only its terminal, unobserved write.
     evidence.4.conditional_result || evidence.0.as_deref().is_some_and(|name|
@@ -99,14 +116,17 @@ fn eligible(local: &RcLocal, facts: &Facts) -> bool {
             !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())))
 }
 
-fn rewrite_block(block: &mut Block, facts: &Facts, removed: &mut FxHashSet<RcLocal>,
+fn rewrite_block(block: &mut Block, facts: &Facts, marked: &crate::functions::Marked, removed: &mut FxHashSet<RcLocal>,
     budget: &mut usize, depth: usize)
 {
     if depth > MAX_DEPTH || *budget == 0 { return; }
     for statement in &block.0 {
-        crate::inline_temps::collect_closures_in_statement(statement, &mut |closure|
-            rewrite_block(&mut closure.function.lock().body, facts, removed, budget, depth + 1));
-        visit_blocks(statement, &mut |child| rewrite_block(child, facts, removed, budget, depth + 1));
+        crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
+            if marked.get(&closure.function.0).is_some() {
+                rewrite_block(&mut closure.function.lock().body, facts, marked, removed, budget, depth + 1);
+            }
+        });
+        visit_blocks(statement, &mut |child| rewrite_block(child, facts, marked, removed, budget, depth + 1));
     }
     // Every successful iteration removes syntax; the additional per-block cap
     // prevents long generated chains from consuming the whole function budget.
@@ -160,9 +180,11 @@ fn direct_return(block: &mut Block, facts: &Facts, removed: &mut FxHashSet<RcLoc
         *budget -= 1;
         return true;
     }
+    let Some(Statement::Return(ret)) = block.0.last() else { return false; };
+    let site = ret.site;
     let Statement::If(branch) = &block.0[index] else { return false; };
-    let (then_done, then_changed) = return_from_branch(&mut branch.then_block.lock(), &local, budget, depth + 1);
-    let (else_done, else_changed) = return_from_branch(&mut branch.else_block.lock(), &local, budget, depth + 1);
+    let (then_done, then_changed) = return_from_branch(&mut branch.then_block.lock(), &local, site, budget, depth + 1);
+    let (else_done, else_changed) = return_from_branch(&mut branch.else_block.lock(), &local, site, budget, depth + 1);
     if then_changed || else_changed { removed.insert(local); }
     if then_done && else_done {
         block.0.pop();
@@ -173,30 +195,30 @@ fn direct_return(block: &mut Block, facts: &Facts, removed: &mut FxHashSet<RcLoc
 
 /// Propagate a return only into branch tails. A loop, close, or any intervening
 /// statement stops propagation. Paths already returning keep their own arity.
-fn return_from_branch(block: &mut Block, local: &RcLocal, budget: &mut usize, depth: usize) -> (bool, bool) {
+fn return_from_branch(block: &mut Block, local: &RcLocal, site: crate::ReturnSite, budget: &mut usize, depth: usize) -> (bool, bool) {
     if depth > MAX_DEPTH || *budget == 0 { return (false, false); }
     let Some(last) = block.0.last() else { return (false, false); };
     if writes_result(last, local) {
         let value = take_assignment_value(block.0.pop().unwrap());
-        block.0.push(Return::new(vec![value]).into());
+        block.0.push(Return { site, ..Return::new(vec![value]) }.into());
         *budget -= 1;
         return (true, true);
     }
     match last {
         Statement::Return(_) => (true, false),
         Statement::If(branch) => {
-            let (a, x) = return_from_branch(&mut branch.then_block.lock(), local, budget, depth + 1);
-            let (b, y) = return_from_branch(&mut branch.else_block.lock(), local, budget, depth + 1);
+            let (a, x) = return_from_branch(&mut branch.then_block.lock(), local, site, budget, depth + 1);
+            let (b, y) = return_from_branch(&mut branch.else_block.lock(), local, site, budget, depth + 1);
             (a && b, x || y)
         }
         _ => (false, false),
     }
 }
 
-fn one_scalar_return(block: &Block) -> Option<&RValue> {
+fn one_scalar_return(block: &Block) -> Option<(&RValue, crate::ReturnSite)> {
     let [Statement::Return(ret)] = block.0.as_slice() else { return None; };
     let [value] = ret.values.as_slice() else { return None; };
-    (!matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_))).then_some(value)
+    (!matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_))).then_some((value, ret.site))
 }
 
 enum Chain { Condition, Not, And, Or, NotAnd, NotOr, LocalAnd, LocalOr }
@@ -248,9 +270,9 @@ fn compact_chain(condition: &RValue, yes: &RValue, no: &RValue) -> bool {
     write!(&mut Preview { remaining: 100 }, "{condition} {yes} {no}").is_ok()
 }
 
-fn take_return(block: &mut Block) -> RValue {
-    let Statement::Return(mut ret) = block.0.pop().unwrap() else { unreachable!() };
-    ret.values.remove(0)
+fn take_return(block: &mut Block) -> Return {
+    let Statement::Return(ret) = block.0.pop().unwrap() else { unreachable!() };
+    ret
 }
 
 fn build_chain(kind: Chain, condition: RValue, yes: RValue, no: RValue) -> RValue {
@@ -271,35 +293,43 @@ fn build_chain(kind: Chain, condition: RValue, yes: RValue, no: RValue) -> RValu
     }
 }
 
-fn fold_guard(block: &mut Block) -> bool {
+/// The chain the guard ending `block` is, and whether the other value returns
+/// after it.
+fn guard_kind(block: &Block) -> Option<(Chain, bool)> {
     let len = block.0.len();
-    if len == 0 { return false; }
+    if len == 0 { return None; }
     let (index, outer) = if matches!(block.0.last(), Some(Statement::Return(_))) && len >= 2 {
         (len - 2, true)
     } else { (len - 1, false) };
-    let Statement::If(branch) = &block.0[index] else { return false; };
+    let Statement::If(branch) = &block.0[index] else { return None; };
     let kind = {
         let then_block = branch.then_block.lock();
         let else_block = branch.else_block.lock();
-        let Some(yes) = one_scalar_return(&then_block) else { return false; };
-        let no = if outer && else_block.0.is_empty() {
+        let Some((yes, yes_site)) = one_scalar_return(&then_block) else { return None; };
+        let (no, no_site) = if outer && else_block.0.is_empty() {
             let Statement::Return(ret) = &block.0[len - 1] else { unreachable!() };
-            let [value] = ret.values.as_slice() else { return false; };
-            if matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_)) { return false; }
-            value
+            let [value] = ret.values.as_slice() else { return None; };
+            if matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_)) { return None; }
+            (value, ret.site)
         } else if !outer {
-            let Some(value) = one_scalar_return(&else_block) else { return false; };
-            value
-        } else { return false; };
-        let Some(kind) = chain_kind(&branch.condition, yes, no) else { return false; };
-        if !compact_chain(&branch.condition, yes, no) { return false; }
+            one_scalar_return(&else_block)?
+        } else { return None; };
+        // `return a and b` is one RETURN.
+        if yes_site.differs(no_site) { return None; }
+        let kind = chain_kind(&branch.condition, yes, no)?;
+        if !compact_chain(&branch.condition, yes, no) { return None; }
         kind
     };
+    Some((kind, outer))
+}
+
+fn fold_guard(block: &mut Block) -> bool {
+    let Some((kind, outer)) = guard_kind(block) else { return false; };
     let outer_value = outer.then(|| take_return(block));
     let Statement::If(branch) = block.0.pop().unwrap() else { unreachable!() };
-    let yes = take_return(&mut branch.then_block.lock());
-    let no = outer_value.unwrap_or_else(|| take_return(&mut branch.else_block.lock()));
-    let mut value = build_chain(kind, branch.condition, yes, no);
+    let Return { site, values: mut yes, .. } = take_return(&mut branch.then_block.lock());
+    let mut no = outer_value.unwrap_or_else(|| take_return(&mut branch.else_block.lock())).values;
+    let mut value = build_chain(kind, branch.condition, yes.remove(0), no.remove(0));
     // `local v = a; return v and b`, `v` read nowhere else: `return a and b`,
     // `a` still evaluated first.
     if let RValue::Binary(chain) = &mut value
@@ -315,7 +345,7 @@ fn fold_guard(block: &mut Block) -> bool {
         let Some(Statement::Assign(declaration)) = block.0.pop() else { unreachable!() };
         *chain.left = scalar(declaration.right.into_iter().next().unwrap());
     }
-    block.0.push(Return::new(vec![value]).into());
+    block.0.push(Return { site, ..Return::new(vec![value]) }.into());
     true
 }
 
@@ -503,7 +533,7 @@ mod tests {
         reconstruct_terminal_returns(&mut block);
         let output = block.to_string();
         assert!(output.contains("probe()\n\treturn (probe())"), "{output}");
-        assert!(output.starts_with("local v = nil"));
+        assert!(output.starts_with("local v\n"));
         assert!(output.ends_with("return v"));
         let mut blocked = Block(vec![assign(&v, call(), true), Call::new(Global(b"between".to_vec()).into(), vec![]).into(), ret(value(&v))]);
         let before = blocked.to_string();
@@ -526,7 +556,7 @@ mod tests {
         let mut block = Block(vec![assign(&v, Literal::Nil.into(), true),
             assign(&v, Index::new(value(&v), Literal::String(b"X".to_vec()).into()).into(), false), ret(value(&v))]);
         reconstruct_terminal_returns(&mut block);
-        assert_eq!(block.to_string(), "local v = nil\nreturn v.X");
+        assert_eq!(block.to_string(), "local v\nreturn v.X");
         let mut effectful = Block(vec![assign(&v, call(), true), assign(&v, Literal::Boolean(true).into(), false), ret(value(&v))]);
         reconstruct_terminal_returns(&mut effectful);
         assert_eq!(effectful.to_string(), "local v = probe()\nreturn true");

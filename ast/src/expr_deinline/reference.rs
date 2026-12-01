@@ -133,6 +133,7 @@ impl ExprTarget {
             locals: &self.locals,
             captures: None,
             fold: None,
+            statement: false,
         }
     }
 }

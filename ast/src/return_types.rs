@@ -94,33 +94,8 @@ fn annotation(block: &Block) -> Option<String> {
     Some(if types.len() == 1 { types[0].clone() } else { format!("({})", types.join(", ")) })
 }
 
-pub fn annotate(block: &mut Block) {
-    fn walk(block: &mut Block, seen: &mut rustc_hash::FxHashSet<usize>) {
-        for statement in &mut block.0 {
-            let mut functions = Vec::new();
-            crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
-                functions.push(closure.function.clone());
-            });
-            for function in functions {
-                if !seen.insert(triomphe::Arc::as_ptr(&function.0) as usize) { continue; }
-                let mut function = function.lock();
-                function.return_annotation = annotation(&function.body);
-                walk(&mut function.body, seen);
-            }
-            match statement {
-                Statement::If(branch) => {
-                    walk(&mut branch.then_block.lock(), seen);
-                    walk(&mut branch.else_block.lock(), seen);
-                }
-                Statement::While(node) => walk(&mut node.block.lock(), seen),
-                Statement::Repeat(node) => walk(&mut node.block.lock(), seen),
-                Statement::NumericFor(node) => walk(&mut node.block.lock(), seen),
-                Statement::GenericFor(node) => walk(&mut node.block.lock(), seen),
-                _ => {}
-            }
-        }
-    }
-    walk(block, &mut Default::default());
+pub fn annotate(block: &Block) {
+    crate::functions::each_function(block, |function| function.return_annotation = annotation(&function.body));
 }
 
 #[cfg(test)]

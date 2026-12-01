@@ -24,13 +24,15 @@
 //! function ending in `return` (no values) returns exactly the same zero values
 //! as one that simply runs off its end.
 
-use crate::{Block, RValue, Statement, Traverse};
+use crate::{Block, Statement};
 
 /// Entry point. Falling off the end of a chunk and `return` with zero values are
 /// equivalent, so the root tail is cleaned just like every nested function tail.
 pub fn cleanup_redundant_returns(block: &mut Block) {
-    clean_same_function_block(block);
-    strip_trailing_void_return(block);
+    crate::functions::each(block, |body, _| {
+        clean_same_function_block(body);
+        strip_trailing_void_return(body);
+    });
 }
 
 /// Recurse through control-flow blocks belonging to one function without
@@ -65,31 +67,6 @@ fn truncate_after_unconditional_transfer(block: &mut Block) {
 }
 
 fn clean_nested_in_statement(statement: &mut Statement) {
-    // 1. Closures defined directly in this statement's rvalues (assign RHS, call
-    //    arguments, table values, ...) are full function bodies of their own:
-    //    strip their tail and recurse. `post_traverse_rvalues` stops at the
-    //    closure boundary, so nested-in-nested closures are handled by the
-    //    recursive `cleanup_redundant_returns` call inside `clean_function_body`.
-    let mut functions = Vec::new();
-    crate::deinline::visit_stmt_rvalues_mut(statement, &mut |rvalue| {
-        rvalue.post_traverse_rvalues(&mut |nested| -> Option<()> {
-            if let RValue::Closure(closure) = nested {
-                functions.push(closure.function.clone());
-            }
-            None
-        });
-        if let RValue::Closure(closure) = rvalue {
-            functions.push(closure.function.clone());
-        }
-        true
-    });
-    for function in functions {
-        clean_function_body(&mut function.lock().body);
-    }
-
-    // 2. Nested control-flow blocks belong to the SAME function, so their tails
-    //    are NOT function tails — recurse to reach deeper closures, but never
-    //    strip a return there (phase 1: function-tail only).
     match statement {
         Statement::If(r#if) => {
             clean_same_function_block(&mut r#if.then_block.lock());
@@ -107,13 +84,6 @@ fn clean_nested_in_statement(statement: &mut Statement) {
     }
 }
 
-/// Clean one function/closure body: strip its trailing value-less return, then
-/// recurse to clean every closure nested within it.
-fn clean_function_body(body: &mut Block) {
-    clean_same_function_block(body);
-    strip_trailing_void_return(body);
-}
-
 fn strip_trailing_void_return(body: &mut Block) {
     strip_tail(body, true);
 }
@@ -128,14 +98,14 @@ fn strip_tail(block: &mut Block, may_empty: bool) {
     let Some(pos) = block.0.iter().rposition(|s| !matches!(s, Statement::Empty(_))) else {
         return;
     };
-    let real = block.0.iter().filter(|s| !matches!(s, Statement::Empty(_))).count();
     if matches!(&block.0[pos], Statement::Return(r) if r.values.is_empty()) {
-        if !may_empty && real == 1 {
+        if !may_empty && block.0[..pos].iter().all(|s| matches!(s, Statement::Empty(_))) {
             return;
         }
         block.0.remove(pos);
     }
     merge_tail_guards(block);
+    lift_after_written_return(block);
     if let Some(pos) = block.0.iter().rposition(|s| !matches!(s, Statement::Empty(_)))
         && let Statement::If(r#if) = &block.0[pos]
     {
@@ -149,10 +119,8 @@ fn strip_tail(block: &mut Block, may_empty: bool) {
 /// does a guard with no other statement.
 fn merge_tail_guards(block: &mut Block) {
     loop {
-        let real: Vec<usize> = (0..block.0.len())
-            .filter(|&i| !matches!(block.0[i], Statement::Empty(_)))
-            .collect();
-        let [.., guard_at, tail_at] = real[..] else { return };
+        let mut real = (0..block.0.len()).rev().filter(|&i| !matches!(block.0[i], Statement::Empty(_)));
+        let (Some(tail_at), Some(guard_at)) = (real.next(), real.next()) else { return };
         if !matches!(block.0[tail_at], Statement::If(_)) {
             return;
         }
@@ -160,21 +128,53 @@ fn merge_tail_guards(block: &mut Block) {
         if !guard.else_block.lock().0.is_empty() {
             return;
         }
-        let then = guard.then_block.lock().0.clone();
-        let mut body = then.iter().filter(|s| !matches!(s, Statement::Empty(_)));
-        let (Some(_), Some(Statement::Return(r))) = (body.next(), body.last()) else { return };
-        if !r.values.is_empty() {
-            return;
-        }
-        let condition = guard.condition.clone();
+        let then = {
+            let then = guard.then_block.lock();
+            let mut body = then.0.iter().filter(|s| !matches!(s, Statement::Empty(_)));
+            let (Some(_), Some(Statement::Return(r))) = (body.next(), body.last()) else { return };
+            if !r.values.is_empty() || crate::source_lines::ends_in_written_return(&then) {
+                return;
+            }
+            then.0.clone()
+        };
+        let (condition, origin) = (guard.condition.clone(), guard.node_origin.clone());
         let tail = block.0.remove(tail_at);
-        block.0[guard_at] = crate::If::new(condition, Block(then), Block(vec![tail])).into();
+        block.0[guard_at] = crate::If::new(condition, Block(then), Block(vec![tail])).from_branch(origin).into();
+    }
+}
+
+/// `if c then A else B return end` in tail position, whose return the source
+/// writes, is the guard `if not c then B return end A`; the same the other
+/// way around.
+fn lift_after_written_return(block: &mut Block) {
+    let Some(pos) = block.0.iter().rposition(|s| !matches!(s, Statement::Empty(_))) else { return };
+    let Statement::If(branch) = &mut block.0[pos] else { return };
+    let [then, otherwise] = [&branch.then_block, &branch.else_block].map(|arm| {
+        let arm = arm.lock();
+        (arm.0.is_empty(), crate::source_lines::ends_in_written_return(&arm))
+    });
+    if branch.is_scope() || then.0 || otherwise.0 || then.1 == otherwise.1 { return; }
+    if otherwise.1 {
+        std::mem::swap(&mut branch.then_block, &mut branch.else_block);
+        let condition = std::mem::replace(&mut branch.condition, crate::Literal::Nil.into());
+        branch.condition = crate::flatten_guards::negate(condition);
+    }
+    let lifted = std::mem::take(&mut branch.else_block.lock().0);
+    block.0.truncate(pos + 1);
+    block.0.extend(lifted);
+    strip_tail(block, false);
+}
+
+/// [`strip_tail`], unless the source writes the return.
+fn strip_arm(block: &mut Block, may_empty: bool) {
+    if !crate::source_lines::ends_in_written_return(block) {
+        strip_tail(block, may_empty);
     }
 }
 
 fn strip_if_arms(r#if: &crate::If) {
-    strip_tail(&mut r#if.then_block.lock(), false);
-    strip_tail(&mut r#if.else_block.lock(), true);
+    strip_arm(&mut r#if.then_block.lock(), false);
+    strip_arm(&mut r#if.else_block.lock(), true);
 }
 
 #[cfg(test)]

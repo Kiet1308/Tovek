@@ -17,6 +17,6 @@ fn a_placeholder_takes_the_value_stored_through_a_temp_key() {
         .expect("fixture decompiles");
     assert_eq!(source.matches("Velocity = ").count(), 1, "{source}");
     assert_eq!(source.matches("MaxSpeed = ").count(), 1, "{source}");
-    assert!(source.contains(", MaxSpeed = "), "{source}");
+    assert!(source.contains(",\n\t\tMaxSpeed = "), "{source}");
     assert!(!source.contains("= 0\n"), "{source}");
 }

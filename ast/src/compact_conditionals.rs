@@ -19,6 +19,7 @@
 
 use crate::{Block, LValue, Literal, LocalRw, RValue, RcLocal, Statement, Traverse};
 use crate::deinline_safety::CaptureSafety;
+use crate::functions::Marked;
 
 /// Longest one-line if-expression (condition and arms) this style writes.
 const MAX_WIDTH: usize = 90;
@@ -26,24 +27,46 @@ const MAX_WIDTH: usize = 90;
 const MAX_ARMS: usize = 4;
 
 pub fn compact_conditionals(block: &mut Block) {
-    rewrite(block, true, 0, None);
+    rewrite(block, true, 0, None, None);
 }
 
 /// Default presentation: two atomic arms in a value position, at most 72
 /// columns including the assignment/return and four columns per indent.
 pub fn readable_conditionals(block: &mut Block) {
-    let safety = CaptureSafety::captures(block);
-    rewrite(block, false, 0, Some(&safety));
+    // Only a select among the statements makes another.
+    let marked = crate::functions::marked(block, holds_select);
+    if marked.is_empty() {
+        return;
+    }
+    // A shared function is told by its owners.
+    crate::functions::unowned(block, |block| {
+        let safety = CaptureSafety::captures(block);
+        rewrite(block, false, 0, Some(&safety), Some(&marked));
+    });
 }
 
-fn rewrite(block: &mut Block, compact: bool, depth: usize, safety: Option<&CaptureSafety>) {
+/// Whether [`compact_block`] finds a select in one function's statements.
+fn holds_select(block: &Block) -> bool {
+    block.0.iter().enumerate().any(|(index, statement)| {
+        let mut found = matches!(statement, Statement::If(_)) && (returned_select(statement, block.0.get(index + 1)).is_some() || {
+            let declared = index.checked_sub(1).and_then(|previous| bare_declaration(&block.0[previous]));
+            let target = declared.clone().or_else(|| first_assigned_local(statement));
+            target.is_some_and(|target| select_value(statement, &target, declared.is_some(), 0, declared.is_some()).is_some())
+        });
+        crate::functions::child_blocks(statement, &mut |child| found = found || holds_select(child));
+        found
+    })
+}
+
+/// `marked`: the functions to rewrite; all of them unless given.
+fn rewrite(block: &mut Block, compact: bool, depth: usize, safety: Option<&CaptureSafety>, marked: Option<&Marked>) {
     for statement in &mut block.0 {
-        compact_nested(statement, compact, depth, safety);
+        compact_nested(statement, compact, depth, safety, marked);
     }
     compact_block(block, compact, depth, safety);
 }
 
-fn compact_nested(statement: &Statement, compact: bool, depth: usize, safety: Option<&CaptureSafety>) {
+fn compact_nested(statement: &Statement, compact: bool, depth: usize, safety: Option<&CaptureSafety>, marked: Option<&Marked>) {
     // shortcut: charge possible multiline groups even when they stay flat;
     // use the formatter's exact layout if these conservative skips matter.
     let value_depth = depth + usize::from(!compact && match statement {
@@ -52,14 +75,14 @@ fn compact_nested(statement: &Statement, compact: bool, depth: usize, safety: Op
         Statement::Return(ret) => ret.values.len() > 1,
         _ => false,
     });
-    statement.visit_rvalues(&mut |value| { compact_nested_value(value, compact, value_depth, safety); true });
+    statement.visit_rvalues(&mut |value| { compact_nested_value(value, compact, value_depth, safety, marked); true });
     statement.visit_lvalues(&mut |left| left.visit_rvalues(&mut |value| {
-        compact_nested_value(value, compact, value_depth, safety); true
+        compact_nested_value(value, compact, value_depth, safety, marked); true
     }));
     // Shared blocks can print at different depths, just like shared function bodies.
     let rewrite_child = |child: &triomphe::Arc<parking_lot::Mutex<Block>>| {
         if compact || triomphe::Arc::strong_count(child) == 1 {
-            rewrite(&mut child.lock(), compact, depth + 1, safety);
+            rewrite(&mut child.lock(), compact, depth + 1, safety, marked);
         }
     };
     match statement {
@@ -75,11 +98,12 @@ fn compact_nested(statement: &Statement, compact: bool, depth: usize, safety: Op
     }
 }
 
-fn compact_nested_value(value: &RValue, compact: bool, depth: usize, safety: Option<&CaptureSafety>) {
+fn compact_nested_value(value: &RValue, compact: bool, depth: usize, safety: Option<&CaptureSafety>, marked: Option<&Marked>) {
     if let RValue::Closure(closure) = value {
+        if marked.is_some_and(|marked| marked.get(&closure.function.0).is_none()) { return; }
         // shortcut: shared bodies keep statements; use a maximum-depth census if more compaction is needed.
         if !compact && triomphe::Arc::strong_count(&closure.function.0) > 1 { return; }
-        rewrite(&mut closure.function.lock().body, compact, depth + 1, safety);
+        rewrite(&mut closure.function.lock().body, compact, depth + 1, safety, marked);
         return;
     }
     let child_depth = depth + usize::from(!compact && match value {
@@ -90,7 +114,7 @@ fn compact_nested_value(value: &RValue, compact: bool, depth: usize, safety: Opt
         RValue::Binary(binary) => matches!(binary.operation, crate::BinaryOperation::And | crate::BinaryOperation::Or),
         _ => false,
     });
-    value.visit_rvalues(&mut |child| { compact_nested_value(child, compact, child_depth, safety); true });
+    value.visit_rvalues(&mut |child| { compact_nested_value(child, compact, child_depth, safety, marked); true });
 }
 
 fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<&CaptureSafety>) {
@@ -101,7 +125,7 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             continue;
         };
         if !compact && let Some((value, consumes_next)) = returned_select(&block.0[index], block.0.get(index + 1)) {
-            let replacement: Statement = crate::Return::new(vec![value]).into();
+            let replacement: Statement = value.into();
             if readable_width(&replacement, depth) {
                 block.0[index] = replacement;
                 if consumes_next { block.0.remove(index + 1); }
@@ -118,18 +142,24 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             index += 1;
             continue;
         }
+        // Luau loads the nil of a `local x`; where none is loaded, the source
+        // had an `if` expression.
+        let loads_nil = declared.as_ref().is_some_and(|local| local.0.lock().4.declared_nil
+            || !block.0[index - 1].as_assign().unwrap().right.is_empty());
+        if !compact && loads_nil { index += 1; continue; }
         let target = declared.clone().or_else(|| first_assigned_local(&block.0[index]));
         let Some(target) = target else {
             index += 1;
             continue;
         };
-        let Some(value) = select_value(&block.0[index], &target, declared.is_some(), 0, compact) else {
+        let Some(value) = select_value(&block.0[index], &target, declared.is_some(), 0, compact || declared.is_some()) else {
             index += 1;
             continue;
         };
         let mut assign = crate::Assign::new(vec![LValue::Local(target)], vec![value]);
         assign.prefix = declared.is_some();
         if if compact { !fits_one_line(&assign.right[0]) }
+            else if declared.is_some() { !lays_out(&assign.clone().into(), depth) }
             else { !readable_width(&assign.clone().into(), depth) }
         {
             index += 1;
@@ -198,7 +228,7 @@ fn arm_value(block: &Block, target: &RcLocal, into_declaration: bool, compact: b
         return None;
     }
     let value = &assign.right[0];
-    (if compact { !contains_multiline_literal(value) } else { atomic(value) }).then(|| value.clone())
+    (if compact { !contains_closure(value) } else { atomic(value) }).then(|| value.clone())
 }
 
 fn atomic(value: &RValue) -> bool {
@@ -209,12 +239,12 @@ fn atomic(value: &RValue) -> bool {
     }
 }
 
-fn returned_select(statement: &Statement, following: Option<&Statement>) -> Option<(RValue, bool)> {
+fn returned_select(statement: &Statement, following: Option<&Statement>) -> Option<(crate::Return, bool)> {
     let Statement::If(branch) = statement else { return None; };
     let arm = |block: &Block| {
         let [Statement::Return(ret)] = block.0.as_slice() else { return None; };
         let [value] = ret.values.as_slice() else { return None; };
-        atomic(value).then(|| value.clone())
+        atomic(value).then(|| ret.clone())
     };
     let yes = arm(&branch.then_block.lock())?;
     let otherwise = branch.else_block.lock();
@@ -222,9 +252,29 @@ fn returned_select(statement: &Statement, following: Option<&Statement>) -> Opti
         let Statement::Return(ret) = following? else { return None; };
         let [value] = ret.values.as_slice() else { return None; };
         if !atomic(value) { return None; }
-        (value.clone(), true)
+        (ret.clone(), true)
     } else { (arm(&otherwise)?, false) };
-    Some((crate::conditional_expressions::select_expression(branch.condition.clone(), yes, no), consumes_next))
+    // The arms of one `return if` load the same register.
+    if yes.site.differs(no.site) && yes.site.register != no.site.register { return None; }
+    // They share its line, or have one each below the condition's.
+    if let (Some(first), Some(second)) = (yes.node_origin.1.first(), no.node_origin.1.first())
+        && first != second && !(second == first + 1 && branch.node_origin.1.last().is_some_and(|line| line < first))
+    {
+        return None;
+    }
+    let (site, [yes, no]) = (yes.site, [yes, no].map(|mut ret| ret.values.remove(0)));
+    let value = crate::conditional_expressions::select_expression(branch.condition.clone(), yes, no);
+    Some((crate::Return { site, ..crate::Return::new(vec![value]) }, consumes_next))
+}
+
+/// One line, or one per keyword of the `if` expression.
+fn lays_out(statement: &Statement, depth: usize) -> bool {
+    let text = Block(vec![statement.clone()]).to_string();
+    text.lines().enumerate().all(|(index, line)| {
+        let line = line.trim_start();
+        line.chars().count() + (depth + index.min(1)) * 4 <= 120
+            && (index == 0 || ["then ", "elseif ", "else "].iter().any(|keyword| line.starts_with(keyword)))
+    })
 }
 
 fn readable_width(statement: &Statement, depth: usize) -> bool {
@@ -233,11 +283,10 @@ fn readable_width(statement: &Statement, depth: usize) -> bool {
     !text.contains('\n') && text.chars().count() + depth * 4 <= 72
 }
 
-fn contains_multiline_literal(value: &RValue) -> bool {
+fn contains_closure(value: &RValue) -> bool {
     match value {
         RValue::Closure(_) => true,
-        RValue::Table(table) if !table.0.is_empty() => true,
-        _ => !value.visit_rvalues(&mut |child| !contains_multiline_literal(child)),
+        _ => !value.visit_rvalues(&mut |child| !contains_closure(child)),
     }
 }
 
@@ -366,15 +415,20 @@ mod tests {
         let flag = local("flag");
         let mode = local("mode");
         let chain = || If::new(value(&flag), Block(vec![assign(&mode, string("a"))]),
-            Block(vec![assign(&mode, string(&"b".repeat(34)))])).into();
+            Block(vec![assign(&mode, string(&"b".repeat(107)))])).into();
         let mut root = Block(vec![declare(&mode), chain()]);
         super::readable_conditionals(&mut root);
-        assert!(root.to_string().chars().count() <= 72);
+        assert_eq!(root.to_string().lines().count(), 3);
         assert_eq!(root.0.len(), 1);
         let mut nested = Block(vec![declare(&mode), chain()]);
         let safety = super::CaptureSafety::captures(&nested);
-        super::rewrite(&mut nested, false, 2, Some(&safety));
+        super::rewrite(&mut nested, false, 2, Some(&safety), None);
         assert_eq!(nested.0.len(), 2, "indentation counts toward the line budget");
+        // The source declared it before the branches.
+        mode.0.lock().4.declared_nil = true;
+        let mut declared = Block(vec![declare(&mode), chain()]);
+        super::readable_conditionals(&mut declared);
+        assert_eq!(declared.0.len(), 2);
     }
 
     #[test]
@@ -490,7 +544,7 @@ mod tests {
             let mut block = Block(vec![declare(&mode), If::new(value(&mode),
                 Block(vec![assign(&mode, string("a"))]), Block(vec![assign(&mode, string("b"))])).into()]);
             let safety = (!compact).then(|| super::CaptureSafety::captures(&block));
-            super::rewrite(&mut block, compact, 0, safety.as_ref());
+            super::rewrite(&mut block, compact, 0, safety.as_ref(), None);
             assert_eq!(block.0.len(), 2, "folding would bind the condition to an outer mode");
         }
     }
@@ -526,7 +580,7 @@ mod tests {
         let mut block = Block(vec![declare(&mode), If::new(Global::from("flag").into(),
             Block(vec![assign(&mode, string("a"))]), Block(vec![assign(&mode, string("b"))])).into()]);
         let safety = super::CaptureSafety::exhausted_for_tests();
-        super::rewrite(&mut block, false, 0, Some(&safety));
+        super::rewrite(&mut block, false, 0, Some(&safety), None);
         assert_eq!(block.0.len(), 2);
         assert!(block.0[0].as_assign().unwrap().right.is_empty());
     }

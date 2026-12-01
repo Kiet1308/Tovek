@@ -130,7 +130,7 @@ struct ResultUse {
 
 struct Graph {
     options: Options,
-    nodes: BTreeMap<u64, Node>,
+    nodes: crate::FxIndexMap<u64, Node>,
     order: Vec<u64>,
     scopes: Vec<Option<usize>>,
     /// One preorder clock over statements, references and scope exits. Two
@@ -172,7 +172,7 @@ fn report_witness(emit: bool, build: impl FnOnce() -> String) -> String {
     if emit { build() } else { String::new() }
 }
 
-fn generated(name: &str) -> bool {
+pub(crate) fn generated(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some('p' | 'v')) && chars.all(|c| c.is_ascii_digit())
 }
@@ -387,7 +387,7 @@ fn guard_local(value: &RValue, depth: usize) -> Option<u64> {
 impl Graph {
     fn new(options: Options) -> Self {
         Self {
-            options, nodes: BTreeMap::new(), order: Vec::new(), scopes: vec![None],
+            options, nodes: Default::default(), order: Vec::new(), scopes: vec![None],
             clock: 0, scope_declarations: vec![Vec::new()], global_references: FxHashMap::default(),
             globals: BTreeSet::new(), copies: Vec::new(), functions: BTreeMap::new(),
             results: Vec::new(), reads: Vec::new(), joins: Vec::new(), calls: Vec::new(),
@@ -413,7 +413,8 @@ impl Graph {
 
     fn node(&mut self, local: &RcLocal) -> Option<&mut Node> {
         let id = local.stable_id();
-        if !self.nodes.contains_key(&id) {
+        let known = self.nodes.get_index_of(&id);
+        if known.is_none() {
             if self.nodes.len() >= self.options.binding_budget {
                 self.report.budget_exhausted = true;
                 return None;
@@ -491,18 +492,19 @@ impl Graph {
             );
             self.order.push(id);
         }
-        self.nodes.get_mut(&id)
+        let index = known.unwrap_or(self.nodes.len() - 1);
+        Some(&mut self.nodes[index])
     }
 
-    fn declare(&mut self, local: &RcLocal, scope: usize, kind: &'static str) {
-        if let Some(node) = self.node(local) {
-            if node.scope.is_some() {
-                node.ambiguous_owner = true;
-            }
-            node.scope = Some(scope);
-            node.kind = kind;
-            self.scope_declarations[scope].push(local.stable_id());
+    fn declare(&mut self, local: &RcLocal, scope: usize, kind: &'static str) -> Option<&mut Node> {
+        self.scope_declarations[scope].push(local.stable_id());
+        let node = self.node(local)?;
+        if node.scope.is_some() {
+            node.ambiguous_owner = true;
         }
+        node.scope = Some(scope);
+        node.kind = kind;
+        Some(node)
     }
 
     fn tick(&mut self) -> u32 {
@@ -758,8 +760,7 @@ impl Graph {
                         match left {
                             LValue::Local(local) => {
                                 let node = if assign.prefix {
-                                    self.declare(local, scope, "local");
-                                    self.node(local)
+                                    self.declare(local, scope, "local")
                                 } else {
                                     self.reference(local)
                                 };
@@ -1281,7 +1282,29 @@ impl Graph {
         }
     }
 
-    fn solve(mut self) -> Report {
+    /// The names other scripts give locals used like those no rule names.
+    fn propose_learned_names(&self, block: &Block, proposals: &mut BTreeMap<u64, String>) {
+        let wanted = self.nodes.iter().filter_map(|(&id, node)| {
+            let current = proposals.get(&id).map_or_else(|| base_name(node), String::as_str);
+            let what = match node.kind {
+                "parameter" => 'p',
+                "iteration" => 'i',
+                _ => 'l',
+            };
+            let what = if generated(current) { what }
+                else if crate::learned_names::WEAK.contains(&current) { what.to_ascii_uppercase() }
+                else { return None };
+            // A temporary nothing reads stays one.
+            let nameable = !node.source_protected && !node.ambiguous_owner && node.scope.is_some()
+                && (node.reads != 0 || node.kind != "local");
+            nameable.then_some((id, what))
+        }).collect();
+        for (id, name) in crate::learned_names::names(block, wanted) {
+            if name != base_name(&self.nodes[&id]) { proposals.insert(id, name.to_owned()); }
+        }
+    }
+
+    fn solve(mut self, block: &Block) -> Report {
         self.report.binding_count = self.nodes.len();
         self.report.scope_count = self.scopes.len();
         if !self.report.budget_exhausted {
@@ -1404,11 +1427,12 @@ impl Graph {
             if self.options.emit_report { statuses.insert(id, status); }
         }
         if !self.report.budget_exhausted {
+            self.propose_learned_names(block, &mut proposals);
             self.respell(&proposals, &mut statuses);
         }
         if self.options.emit_report {
             for id in self.order {
-                let node = self.nodes.remove(&id).unwrap();
+                let node = self.nodes.swap_remove(&id).unwrap();
                 let after = node.local.0.lock().0.clone().unwrap_or_default();
                 self.report.bindings.push(BindingReport {
                     id,
@@ -1594,7 +1618,7 @@ impl<'a> NameIndex<'a> {
     /// Index the bindings and globals whose names are `relevant`: the only
     /// names queries ask about.
     fn new(
-        nodes: &'a BTreeMap<u64, Node>, globals: &'a BTreeSet<String>, references: &'a FxHashMap<String, Vec<u32>>,
+        nodes: &'a crate::FxIndexMap<u64, Node>, globals: &'a BTreeSet<String>, references: &'a FxHashMap<String, Vec<u32>>,
         file_unique: bool, relevant: impl Fn(&str) -> bool,
     ) -> Self {
         let mut index = Self { file_unique, names: FxHashMap::default() };
@@ -1775,7 +1799,7 @@ pub fn refine_final_names(block: &Block, options: Options) -> Report {
     let mut graph = Graph::new(options);
     graph.block(block, 0, 0);
     graph.exit_scope(0);
-    graph.solve()
+    graph.solve(block)
 }
 
 #[cfg(test)]
@@ -1858,10 +1882,10 @@ mod tests {
         detailed.block(&block, 0, 0);
         assert!(source.nodes.values().all(|node| node.type_evidence.is_empty() && node.candidates.iter().all(|c| c.witness.is_empty())));
         assert!(!detailed.nodes[&input.stable_id()].type_evidence.is_empty());
-        let report = source.solve();
+        let report = source.solve(&Block::default());
         let names = (input.to_string(), output.to_string());
         input.0.lock().0 = Some("v0".into()); output.0.lock().0 = Some("v1".into());
-        let detailed_report = detailed.solve();
+        let detailed_report = detailed.solve(&Block::default());
         assert_eq!(names, (input.to_string(), output.to_string()));
         assert_eq!(report.renamed, detailed_report.renamed);
         assert_eq!(report.conflicts, detailed_report.conflicts);
@@ -2304,8 +2328,8 @@ mod tests {
         assert_eq!(components.to_string(), "components");
         assert_eq!(modules.to_string(), "modules");
         assert_eq!(defaults.to_string(), "defaults");
-        // No role; its counter compacts into the names given up.
-        assert_eq!(merged.to_string(), "v");
+        // No role: what `merge` usually gives.
+        assert_eq!(merged.to_string(), "merged");
     }
 
     #[test]

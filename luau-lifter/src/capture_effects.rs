@@ -21,7 +21,8 @@ impl CaptureEffects {
     pub fn build(chunk: &Chunk) -> Self {
         match analyze(chunk) {
             Ok((readonly, written)) => Self {
-                readonly,
+                // Moving reads on these certificates is proven for version 9.
+                readonly: if chunk.version == 9 { readonly } else { Vec::new() },
                 written,
                 refusal: None,
             },
@@ -66,7 +67,8 @@ fn compute(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
 type SlotTables = (Vec<Vec<bool>>, Vec<Vec<bool>>);
 
 fn analyze(chunk: &Chunk) -> Result<SlotTables, &'static str> {
-    if chunk.version != 9 {
+    // Every version decoded captures and assigns upvalues alike.
+    if !(4..=14).contains(&chunk.version) {
         return Err("unsupported bytecode version");
     }
     if chunk.functions.len() > 50_000 || chunk.main >= chunk.functions.len() {
@@ -352,8 +354,11 @@ mod tests {
     #[test]
     fn malformed_and_out_of_profile_input_never_produces_a_certificate() {
         let mut data = chain(0, false);
-        data.version = 10;
+        data.version = 15;
         assert!(CaptureEffects::build(&data).refusal.is_some());
+        data.version = 14;
+        assert!(CaptureEffects::build(&data).refusal.is_none());
+        assert!(CaptureEffects::build(&data).readonly.is_empty());
         data.version = 9;
         data.functions[0].instructions[1] = bc(OpCode::LOP_CAPTURE, 2, 4);
         assert!(CaptureEffects::build(&data).readonly.is_empty());

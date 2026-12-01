@@ -23,13 +23,12 @@
 //! v2.DependentCount -= 1                     (`counter` an upvalue here)
 //! ```
 
-use rustc_hash::FxHashMap;
 
-use crate::{inline_temps::Usage, BinaryOperation, Block, LValue, RValue, RcLocal, Statement, Upvalue};
+use crate::{inline_temps::Usages, BinaryOperation, Block, LValue, RValue, RcLocal, Statement, Upvalue};
 
 pub fn fold_compound_bases(block: &mut Block) {
     // The shape is rare; count usage only when some block contains it.
-    if has_shape(block) {
+    if crate::functions::any(block, has_shape) {
         let usage = crate::inline_temps::collect_usage(block);
         fold_block(block, &usage, &[]);
     }
@@ -38,11 +37,7 @@ pub fn fold_compound_bases(block: &mut Block) {
 fn has_shape(block: &Block) -> bool {
     block.0.windows(2).any(|pair| shape(&pair[0], &pair[1]).is_some())
         || block.0.iter().any(|statement| {
-            let mut found = false;
-            crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
-                found = found || has_shape(&closure.function.lock().body);
-            });
-            found || match statement {
+            match statement {
                 Statement::If(r#if) => has_shape(&r#if.then_block.lock()) || has_shape(&r#if.else_block.lock()),
                 Statement::While(r#while) => has_shape(&r#while.block.lock()),
                 Statement::Repeat(repeat) => has_shape(&repeat.block.lock()),
@@ -54,7 +49,7 @@ fn has_shape(block: &Block) -> bool {
 }
 
 /// `upvalues` are those of the function `block` belongs to.
-fn fold_block(block: &mut Block, usage: &FxHashMap<RcLocal, Usage>, upvalues: &[Upvalue]) {
+fn fold_block(block: &mut Block, usage: &Usages, upvalues: &[Upvalue]) {
     for statement in &mut block.0 {
         let mut functions = Vec::new();
         crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
@@ -97,7 +92,7 @@ fn fold_block(block: &mut Block, usage: &FxHashMap<RcLocal, Usage>, upvalues: &[
 /// A generated, uncaptured temporary written once and read exactly twice,
 /// in the shape of [`shape`]. A local base must be an upvalue of the function
 /// or captured by no closure.
-fn folds(declaration: &Statement, update: &Statement, usage: &FxHashMap<RcLocal, Usage>, upvalues: &[Upvalue]) -> bool {
+fn folds(declaration: &Statement, update: &Statement, usage: &Usages, upvalues: &[Upvalue]) -> bool {
     shape(declaration, update).is_some_and(|temporary| {
         usage.get(temporary).is_some_and(|usage| usage.reads == 2 && usage.writes == 1 && !usage.captured)
     }) && match declaration {

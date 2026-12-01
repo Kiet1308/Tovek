@@ -12,21 +12,26 @@ use crate::{deinline_safety::CaptureSafety, Block, Call, LValue, Literal, RValue
 /// builtins and a plain call without one was not recognized as a builtin.
 /// Run after callee/argument motion, before constant spelling (whose
 /// constructor calls stay foldable on purpose).
-pub fn preserve_builtin_calls(block: &mut Block, assume_standard_libraries: bool, input_fastcalls: bool) -> usize {
-    if assume_standard_libraries { return 0; }
+pub fn preserve_builtin_calls(block: &mut Block, census: &Census) -> usize {
+    if !census.groups { return 0; }
+    let state = |safety| State { safety, aliases: FxHashMap::default(), constants: FxHashSet::default(),
+        parameters: FxHashMap::default(), visited: FxHashSet::default(), changed: 0,
+        input_fastcalls: census.input_fastcalls, census };
+    // Writes only ever take an alias or a constant away: where no call would
+    // be grouped without any, none is.
+    let mut unwritten = state(None);
+    unwritten.block(block);
+    if unwritten.changed == 0 { return 0; }
     let safety = CaptureSafety::writes_for_read_timing(block);
-    let mut census = Census::default();
-    census.block(block);
-    census.finish();
-    let mut state = State { safety: &safety, aliases: FxHashMap::default(), constants: FxHashSet::default(),
-        parameters: FxHashMap::default(), visited: FxHashSet::default(), changed: 0, input_fastcalls, census };
+    let mut state = state(Some(&safety));
     state.block(block);
     state.changed
 }
 
-/// What the whole chunk shows before any call is judged.
+/// What the whole chunk shows before any call is judged, and to the passes
+/// right after this one.
 #[derive(Default)]
-struct Census {
+pub struct Census {
     /// Callee paths some call reaches through a FASTCALL: builtins of the
     /// input's compiler, including a configured vector constructor (`Vector3.new`).
     /// Whether the compiler folds it: only its vector constructor (builtin 54).
@@ -36,18 +41,55 @@ struct Census {
     /// call of that parameter (`math.abs(p)`) the input's copy still made.
     /// Each with whether only de-inlined calls pass one ([`State::parameters`]).
     functions: FxHashMap<u64, usize>,
-    calls: Vec<(u64, Vec<bool>, bool)>,
+    calls: Vec<(u64, usize, bool)>,
     literal_parameters: FxHashMap<usize, Vec<(usize, bool)>>,
     /// The functions of `functions`: only those Luau inlines, compiling the
     /// calls of their nested functions in the copy.
     declared: FxHashSet<usize>,
+    input_fastcalls: bool,
+    /// What [`State`] could hold where nothing is written, and the calls it
+    /// could group: most chunks have none, which [`Census::finish`] tells.
+    aliases: FxHashSet<u64>,
+    constants: FxHashMap<u64, Dependencies>,
+    parameters: FxHashMap<u64, (usize, usize)>,
+    groups: bool,
+    folds: Vec<Dependencies>,
+    /// The last names of the callees grouped where `fast_paths` has them, and
+    /// of `fast_paths`, hashed; `None` for one not spelled as a name.
+    callees: FxHashSet<Option<u64>>,
+    fast_names: FxHashSet<Option<u64>>,
+    /// Some value list ends as `untruncate_arguments` may rewrite.
+    pub(crate) truncates: bool,
+    /// The functions (by identity; `None`: the chunk) whose code, or that of
+    /// one inside, `reserve_unfolded_table_slots` has something to do in.
+    pub(crate) reserves: FxHashSet<Option<usize>>,
+    reserving: bool,
 }
 
+/// The parameters (function and index) that make a value constant where each
+/// is passed a literal.
+type Dependencies = Vec<(usize, usize)>;
+
 impl Census {
+    pub fn of(block: &Block, input_fastcalls: bool) -> Self {
+        let mut census = Self { input_fastcalls, ..Self::default() };
+        census.block(block);
+        if census.reserving {
+            census.reserves.insert(None);
+        }
+        census.groups = census.finish();
+        census
+    }
+
+    /// A list of values that spreads its last.
+    fn list(&mut self, values: &[RValue]) {
+        self.truncates |= matches!(values.last(), Some(RValue::Select(Select::Call(call))) if matches!(&*call.value, RValue::Local(_)));
+    }
+
     fn literal(value: &RValue) -> bool {
         match value {
             RValue::Literal(_) => true,
-            RValue::Unary(_) | RValue::Binary(_) => value.rvalues().into_iter().all(Self::literal),
+            RValue::Unary(_) | RValue::Binary(_) => value.visit_rvalues(&mut Self::literal),
             _ => false,
         }
     }
@@ -56,15 +98,93 @@ impl Census {
         if call.builtin_fastcall.is_some() && fast_builtin_shape(&call.value) {
             let vector = matches!(call.builtin_fastcall, Some((54, _)));
             *self.fast_paths.entry(call.value.to_string()).or_default() |= vector;
+            self.fast_names.insert(last_name(&call.value));
         }
         if let RValue::Local(local) = &*call.value {
-            self.calls.push((local.stable_id(), call.arguments.iter().map(Self::literal).collect(), call.is_inferred()));
+            let literal = call.arguments.iter().enumerate().filter(|(_, argument)| Self::literal(argument));
+            self.calls.extend(literal.map(|(index, _)| (local.stable_id(), index, call.is_inferred())));
+            self.truncates |= match call.arguments.last() {
+                Some(RValue::Select(_) | RValue::Literal(Literal::Nil)) => true,
+                Some(RValue::MethodCall(argument)) => argument.method == "format",
+                _ => false,
+            };
+        }
+        self.list(&call.arguments);
+        self.judge(call);
+    }
+
+    /// Whether [`State::call`] could group `call`, as far as is known here.
+    fn judge(&mut self, call: &Call) {
+        if call.group_callee || matches!(call.builtin_fastcall, Some((54, _))) { return; }
+        let gains = gains_fastcall(call, self.input_fastcalls);
+        let mut dependencies = Vec::new();
+        if !gains && (call.arguments.is_empty()
+            || !call.arguments.iter().all(|argument| self.constant(argument, &mut dependencies))) { return; }
+        let foldable = match &*call.value {
+            RValue::Global(global) if fast_builtin(None, &global.0) => Some(foldable_builtin(None, &global.0)),
+            RValue::Index(index) if self.library(&index.left) && fast_name(&index.right) => Some(true),
+            RValue::Local(local) if self.aliases.contains(&local.stable_id()) => Some(true),
+            _ => None,
+        };
+        match foldable {
+            Some(_) if gains => self.groups = true,
+            Some(true) => self.folds.push(dependencies),
+            Some(false) => {}
+            None => { self.callees.insert(last_name(&call.value)); }
+        }
+    }
+
+    /// As [`State::builtin`] on what may be a library.
+    fn library(&self, value: &RValue) -> bool {
+        match value {
+            RValue::Global(global) => LIBRARIES.contains(&global.0.as_slice()),
+            RValue::Local(local) => self.aliases.contains(&local.stable_id()),
+            RValue::Binary(binary) => binary.operation == crate::BinaryOperation::Or && self.library(&binary.left),
+            _ => false,
+        }
+    }
+
+    /// As [`State::constant`].
+    fn constant(&self, value: &RValue, dependencies: &mut Dependencies) -> bool {
+        match value {
+            RValue::Literal(_) => true,
+            RValue::Local(local) => {
+                let id = local.stable_id();
+                if let Some(constant) = self.constants.get(&id) {
+                    dependencies.extend(constant);
+                } else if let Some(parameter) = self.parameters.get(&id) {
+                    dependencies.push(*parameter);
+                } else {
+                    return false;
+                }
+                true
+            }
+            RValue::Unary(_) | RValue::Binary(_) => value.visit_rvalues(&mut |child| self.constant(child, dependencies)),
+            _ => false,
         }
     }
 
     fn value(&mut self, value: &RValue) {
         match value {
-            RValue::Closure(closure) => self.block(&closure.function.lock().body),
+            RValue::Closure(closure) => {
+                let function = closure.function.lock();
+                let identity = (&*closure.function.0 as *const _) as usize;
+                self.parameters.extend(function.parameters.iter().enumerate()
+                    .map(|(index, parameter)| (parameter.stable_id(), (identity, index))));
+                let outer = std::mem::take(&mut self.reserving);
+                self.block(&function.body);
+                if self.reserving {
+                    self.reserves.insert(Some(identity));
+                }
+                self.reserving |= outer;
+            }
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => self.list(&call.arguments),
+            RValue::Table(table) => {
+                self.reserving |= crate::rebuild_table_literals::table_needs_slots(table);
+                if let Some((None, last)) = table.0.last() {
+                    self.list(std::slice::from_ref(last));
+                }
+            }
             RValue::Call(call) | RValue::Select(Select::Call(call)) => self.call(call),
             _ => {}
         }
@@ -78,7 +198,30 @@ impl Census {
             {
                 self.functions.insert(local.stable_id(), (&*closure.function.0 as *const _) as usize);
             }
-            if let Statement::Call(call) = statement { self.call(call); }
+            if let Statement::Assign(assign) = statement {
+                for (left, right) in assign.left.iter().zip(&assign.right) {
+                    let LValue::Local(local) = left else { continue };
+                    if self.library(right) || match right {
+                        RValue::Global(global) => fast_builtin(None, &global.0),
+                        RValue::Index(index) => self.library(&index.left) && fast_name(&index.right),
+                        _ => false,
+                    } {
+                        self.aliases.insert(local.stable_id());
+                    }
+                    let mut dependencies = Vec::new();
+                    if assign.prefix && self.constant(right, &mut dependencies) {
+                        self.constants.insert(local.stable_id(), dependencies);
+                    }
+                }
+            }
+            self.reserving |= crate::rebuild_table_literals::needs_slots(statement);
+            match statement {
+                Statement::Call(call) => self.call(call),
+                Statement::MethodCall(call) => self.list(&call.arguments),
+                Statement::Return(ret) => self.list(&ret.values),
+                Statement::Assign(assign) if assign.left.len() > assign.right.len() => self.list(&assign.right),
+                _ => {}
+            }
             statement.visit_lvalues(&mut |left| left.visit_rvalues(&mut |value| { self.value(value); true }));
             statement.visit_rvalues(&mut |value| { self.value(value); true });
             match statement {
@@ -95,21 +238,61 @@ impl Census {
         }
     }
 
-    /// Index, per function identity, the parameters some call passes a literal.
-    fn finish(&mut self) {
+    /// Index, per function identity, the parameters some call passes a literal,
+    /// and tell whether some call may be grouped.
+    fn finish(&mut self) -> bool {
         let mut literal: FxHashMap<(usize, usize), bool> = FxHashMap::default();
-        for (callee, literals, inferred) in std::mem::take(&mut self.calls) {
+        for (callee, index, inferred) in std::mem::take(&mut self.calls) {
             if let Some(&identity) = self.functions.get(&callee) {
-                for index in literals.iter().enumerate().filter(|(_, literal)| **literal).map(|(index, _)| index) {
-                    *literal.entry((identity, index)).or_insert(inferred) &= inferred;
-                }
+                *literal.entry((identity, index)).or_insert(inferred) &= inferred;
             }
         }
+        let groups = self.groups
+            || self.folds.iter().any(|dependencies| dependencies.iter().all(|parameter| literal.contains_key(parameter)))
+            || if self.callees.contains(&None) || self.fast_names.contains(&None) {
+                !self.callees.is_empty() && !self.fast_names.is_empty()
+            } else {
+                !self.callees.is_disjoint(&self.fast_names)
+            };
         for ((identity, index), inferred_only) in literal {
             self.literal_parameters.entry(identity).or_default().push((index, inferred_only));
         }
         self.declared = self.functions.values().copied().collect();
+        groups
     }
+}
+
+/// The plain call would become a FASTCALL its input was not.
+fn gains_fastcall(call: &Call, input_fastcalls: bool) -> bool {
+    // Luau fast-calls `select` only as `select(n, ...)`.
+    let fast_select = !matches!(&*call.value, RValue::Global(global) if global.0 == b"select")
+        || matches!(call.arguments.as_slice(), [_, RValue::VarArg(_) | RValue::Select(Select::VarArg(_))]);
+    input_fastcalls && call.builtin_fastcall.is_none() && fast_select
+}
+
+/// The name a path ends in, hashed: equal paths end in equal names. `None`
+/// for another value, and for one not spelled as a name.
+fn last_name(value: &RValue) -> Option<u64> {
+    use std::hash::Hasher;
+    let hash = |name: &[u8]| crate::formatter::Formatter::<String>::is_valid_name(name).then(|| {
+        let mut hasher = rustc_hash::FxHasher::default();
+        hasher.write(name);
+        hasher.finish()
+    });
+    match value {
+        RValue::Global(global) => hash(&global.0),
+        RValue::Local(local) => hash(local.0.0.lock().0.as_deref()?.as_bytes()),
+        RValue::Index(index) => match &*index.right {
+            RValue::Literal(Literal::String(name)) => hash(name),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A key some library has a builtin under.
+fn fast_name(key: &RValue) -> bool {
+    matches!(key, RValue::Literal(Literal::String(name)) if LIBRARIES.iter().any(|library| fast_builtin(Some(library), name)))
 }
 
 /// A global or a constant-key field chain (`Vector3.new`), as a FASTCALL fallback loads.
@@ -175,7 +358,8 @@ enum Source { Literal, Parameter, Inferred }
 enum Builtin { Library(&'static [u8]), Function { foldable: bool } }
 
 struct State<'a> {
-    safety: &'a CaptureSafety,
+    /// `None`: as if nothing were written after its declaration, marking no call.
+    safety: Option<&'a CaptureSafety>,
     /// Locals bound once to a builtin or library (`local max = math.max`), which
     /// Luau resolves like the global path.
     aliases: FxHashMap<u64, Builtin>,
@@ -192,10 +376,14 @@ struct State<'a> {
     visited: FxHashSet<usize>,
     changed: usize,
     input_fastcalls: bool,
-    census: Census,
+    census: &'a Census,
 }
 
 impl State<'_> {
+    fn unwritten(&self, local: &crate::RcLocal) -> bool {
+        self.safety.is_none_or(|safety| safety.never_reassigned(local) || !safety.complete())
+    }
+
     fn builtin(&self, value: &RValue) -> Option<Builtin> {
         match value {
             RValue::Global(global) => {
@@ -244,15 +432,12 @@ impl State<'_> {
                 None => return,
             },
         };
-        // Luau fast-calls `select` only as `select(n, ...)`.
-        let fast_select = !matches!(&*call.value, RValue::Global(global) if global.0 == b"select")
-            || matches!(call.arguments.as_slice(), [_, RValue::VarArg(_) | RValue::Select(Select::VarArg(_))]);
-        let gains_fastcall = self.input_fastcalls && call.builtin_fastcall.is_none() && fast_select;
+        let gains_fastcall = gains_fastcall(call, self.input_fastcalls);
         let weakest = if crate::deinline::fold::specialization_folds(call) { Source::Parameter } else { Source::Inferred };
         let folds = foldable && !call.arguments.is_empty()
             && call.arguments.iter().all(|argument| self.constant(argument).is_some_and(|source| source <= weakest));
         if gains_fastcall || folds {
-            call.group_callee = true;
+            call.group_callee = self.safety.is_some();
             self.changed += 1;
         }
     }
@@ -268,7 +453,7 @@ impl State<'_> {
                 let mut function = closure.function.lock();
                 for &(index, inferred_only) in self.census.literal_parameters.get(&identity).into_iter().flatten() {
                     if let Some(parameter) = function.parameters.get(index)
-                        && (self.safety.never_reassigned(parameter) || !self.safety.complete())
+                        && self.unwritten(parameter)
                     {
                         self.parameters.insert(parameter.stable_id(), inferred_only);
                     }
@@ -290,7 +475,7 @@ impl State<'_> {
                 for (left, right) in assign.left.iter().zip(&assign.right) {
                     let LValue::Local(local) = left else { continue };
                     // An unproven census (exhausted budget) counts as constant: grouping is always exact.
-                    let unchanged = self.safety.never_reassigned(local) || !self.safety.complete();
+                    let unchanged = self.unwritten(local);
                     if let Some(builtin) = self.builtin(right) && unchanged {
                         self.aliases.insert(local.stable_id(), builtin);
                     }
@@ -326,6 +511,11 @@ impl State<'_> {
 mod tests {
     use super::*;
     use crate::{Assign, Global, Index, Local, RcLocal, Return};
+
+    fn preserve(body: &mut Block, input_fastcalls: bool) -> usize {
+        let census = Census::of(body, input_fastcalls);
+        preserve_builtin_calls(body, &census)
+    }
 
     fn local(name: &str) -> RcLocal { RcLocal::new(Local::new(Some(name.into()))) }
     fn number(n: f64) -> RValue { Literal::Number(n).into() }
@@ -363,14 +553,14 @@ mod tests {
                 Call::new(member("buffer", "readstring"), vec![value.clone().into(), number(0.0), number(4.0)]).into(),
             ]).into(),
         ]);
-        assert_eq!(preserve_builtin_calls(&mut body, false, true), 3);
+        assert_eq!(preserve(&mut body, true), 3);
         let output = body.to_string();
         for expected in ["(math.abs)(-17)", "(math.abs)(constant)", "math.abs(changed)", "math.sin(value)",
             "(type)(value)", "string.format(\"%d\", 1)", "math.random(1, 6)", "select(1, value)",
             "buffer.readstring(value, 0, 4)"] {
             assert!(output.contains(expected), "{expected} in {output}");
         }
-        assert_eq!(preserve_builtin_calls(&mut body, false, true), 0);
+        assert_eq!(preserve(&mut body, true), 0);
     }
 
     #[test]
@@ -389,7 +579,7 @@ mod tests {
                 Call::new(member("Vector3", "new"), vec![value.into()]).into(),
             ]).into(),
         ]);
-        assert_eq!(preserve_builtin_calls(&mut body, false, true), 2);
+        assert_eq!(preserve(&mut body, true), 2);
         let output = body.to_string();
         assert!(output.contains("return (math.abs)(p)"), "{output}");
         assert!(output.contains("Vector3.new(value), (Vector3.new)(value)"), "{output}");
@@ -425,7 +615,7 @@ mod tests {
                 Call::new(written.into(), vec![number(2.0)]).into(),
             ]).into(),
         ]);
-        assert_eq!(preserve_builtin_calls(&mut body, false, true), 2);
+        assert_eq!(preserve(&mut body, true), 2);
         let output = body.to_string();
         for expected in ["return (math.abs)(p)", "return math.pow(10, q)", "return math.abs(r)", "return (math.pow)(10, s)"] {
             assert!(output.contains(expected), "{expected} in {output}");
@@ -436,8 +626,7 @@ mod tests {
     fn plain_calls_of_a_chunk_without_fastcalls_stay_plain() {
         let value = local("value");
         let mut body = Block(vec![Return::new(vec![Call::new(Global::from("type").into(), vec![value.into()]).into()]).into()]);
-        assert_eq!(preserve_builtin_calls(&mut body, false, false), 0);
-        assert_eq!(preserve_builtin_calls(&mut body, true, true), 0);
+        assert_eq!(preserve(&mut body, false), 0);
         assert!(body.to_string().contains("type(value)"));
     }
 }

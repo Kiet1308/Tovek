@@ -11,19 +11,19 @@ pub enum PreOrPost {
 pub trait Traverse {
     /// Direct children only, in the same order as `lvalues` / `rvalues`.
     /// Return false from the callback to stop without allocating a child list.
-    fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a LValue) -> bool) -> bool {
+    fn visit_lvalues<'a, F: FnMut(&'a LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.lvalues().into_iter().all(visit)
     }
 
-    fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut LValue) -> bool) -> bool {
+    fn visit_lvalues_mut<'a, F: FnMut(&'a mut LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.lvalues_mut().into_iter().all(visit)
     }
 
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.rvalues().into_iter().all(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.rvalues_mut().into_iter().all(visit)
     }
 

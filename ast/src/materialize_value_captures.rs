@@ -36,7 +36,44 @@ use crate::{
 /// the closure itself, and only writes after the creating statement can need
 /// a snapshot: no AST shape could tell the two meanings of that statement apart.
 pub fn materialize_value_captures(block: &mut Block) {
-    materialize_in_block(block, &FxHashSet::default(), &[]);
+    if crate::functions::any_creating(block, |body, _| may_rewrite(body)) {
+        // A shared function is told by its owners.
+        crate::functions::unowned(block, |block| {
+            materialize_in_block(block, &FxHashSet::default(), &[]);
+        });
+    }
+}
+
+/// Whether a closure of this function captures by value a local the function
+/// writes other than by declaring it before, which every rewrite needs.
+/// `copied`: the locals captured so far; `stored`: those written.
+fn may_rewrite(body: &Block) -> bool {
+    fn scan(block: &Block, in_loop: bool, copied: &mut FxHashSet<u64>, stored: &mut FxHashSet<u64>) -> bool {
+        block.0.iter().any(|statement| {
+            let mut found = false;
+            crate::functions::closures(statement, &mut |closure| {
+                for upvalue in &closure.upvalues {
+                    if let Upvalue::Copy(local) = upvalue {
+                        found |= stored.contains(&local.stable_id());
+                        copied.insert(local.stable_id());
+                    }
+                }
+            });
+            let is_loop = matches!(statement, Statement::NumericFor(_) | Statement::GenericFor(_));
+            // `loop_mutated_set` takes the variables of a loop in a loop for stored.
+            let declares = is_loop && !in_loop || matches!(statement, Statement::Assign(assign) if assign.prefix);
+            found = found || !statement.visit_local_writes(&mut |local| {
+                if !declares {
+                    stored.insert(local.stable_id());
+                }
+                !copied.contains(&local.stable_id())
+            });
+            let in_loop = in_loop || is_loop || matches!(statement, Statement::While(_) | Statement::Repeat(_));
+            crate::functions::child_blocks(statement, &mut |child| found = found || scan(child, in_loop, copied, stored));
+            found
+        })
+    }
+    scan(body, false, &mut FxHashSet::default(), &mut FxHashSet::default())
 }
 
 /// `loop_mutated`: the locals the enclosing loops write, which a closure made

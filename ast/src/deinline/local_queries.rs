@@ -14,6 +14,41 @@ pub(super) fn reads(statements: &[Statement], local: &RcLocal) -> bool {
     })
 }
 
+/// Whether the closures in `value` read `local` in their bodies.
+pub(super) fn closure_reads(value: &RValue, local: &RcLocal) -> bool {
+    closures(value, local, reads)
+}
+
+/// The reads of `local`, no further than `limit`.
+pub(super) fn count_reads(statements: &[Statement], local: &RcLocal, limit: usize) -> usize {
+    fn count(statements: &[Statement], local: &RcLocal, limit: usize, found: &mut usize) -> bool {
+        statements.iter().any(|statement| {
+            statement.any_local_read(&mut |read| {
+                *found += usize::from(read == local);
+                *found >= limit
+            }) || match statement {
+                Statement::If(node) => {
+                    count(&node.then_block.lock().0, local, limit, found) || count(&node.else_block.lock().0, local, limit, found)
+                }
+                Statement::While(node) => count(&node.block.lock().0, local, limit, found),
+                Statement::Repeat(node) => count(&node.block.lock().0, local, limit, found),
+                Statement::NumericFor(node) => count(&node.block.lock().0, local, limit, found),
+                Statement::GenericFor(node) => count(&node.block.lock().0, local, limit, found),
+                _ => false,
+            } || !super::visit_stmt_rvalues(statement, &mut |value| !in_closures(value, local, limit, found))
+        })
+    }
+    fn in_closures(value: &RValue, local: &RcLocal, limit: usize, found: &mut usize) -> bool {
+        match value {
+            RValue::Closure(closure) => count(&closure.function.lock().body.0, local, limit, found),
+            _ => !value.visit_rvalues(&mut |child| !in_closures(child, local, limit, found)),
+        }
+    }
+    let mut found = 0;
+    count(statements, local, limit, &mut found);
+    found
+}
+
 pub(super) fn value_reads(value: &RValue, local: &RcLocal) -> bool {
     value.any_local_read(&mut |read| read == local) || closures(value, local, reads)
 }
@@ -117,7 +152,9 @@ mod tests {
                 let mut written = FxHashSet::default();
                 crate::deinline::collect_written(&case.0, &mut written);
                 for local in &locals {
-                    assert_eq!(reads(&case.0, local), crate::deinline::count_local_reads(&case.0, local) > 0);
+                    let all = crate::deinline::count_local_reads(&case.0, local);
+                    assert_eq!(reads(&case.0, local), all > 0);
+                    assert_eq!(count_reads(&case.0, local, 2), all.min(2));
                     assert_eq!(writes(&case.0, local), written.contains(local));
                 }
             }

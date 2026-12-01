@@ -127,6 +127,7 @@ fn dc_stmt(statement: &Statement) -> Statement {
         Statement::MethodCall(method_call) => Statement::MethodCall(dc_method_call(method_call)),
         Statement::Return(r#return) => Statement::Return(Return {
             node_origin: Default::default(),
+            site: r#return.site,
             values: r#return.values.iter().map(dc_rvalue).collect(),
         }),
         Statement::If(r#if) => Statement::If(If {
@@ -622,6 +623,16 @@ fn trailing_continue_only(cont: &[Statement]) -> bool {
     matches!(cont.last(), Some(Statement::Continue(_))) && !seq_needs_loop(&cont[..cont.len() - 1])
 }
 
+/// The value an assignment gives the local `next` branches on.
+fn constant_condition(statement: &Statement, next: &Statement) -> Option<bool> {
+    let (Statement::Assign(assign), Statement::If(branch)) = (statement, next) else { return None };
+    match (&assign.left[..], &assign.right[..], &branch.condition) {
+        ([LValue::Local(local)], [RValue::Literal(Literal::Boolean(value))], RValue::Local(condition))
+            if condition == local => Some(*value),
+        _ => None,
+    }
+}
+
 // Tail duplication can leave `x = <bool>` immediately followed by `if x then ...`,
 // where the condition is now constant. Replace such an `if` with the branch that
 // actually runs, dropping the dead one. Pure cleanup — the assignment is kept in
@@ -641,26 +652,14 @@ fn fold_constant_conditions(block: &mut Block) {
         }
     }
 
-    let mut out: Vec<Statement> = Vec::with_capacity(block.0.len());
-    let mut it = std::mem::take(&mut block.0).into_iter().peekable();
+    let Some(first) = block.0.windows(2).position(|pair| constant_condition(&pair[0], &pair[1]).is_some()) else {
+        return;
+    };
+    let mut it = block.0.split_off(first).into_iter().peekable();
+    let out = &mut block.0;
     while let Some(s) = it.next() {
         // Is `s` a `x = <bool>` whose value the next `if x` tests?
-        let taken: Option<bool> = match &s {
-            Statement::Assign(a) if a.left.len() == 1 && a.right.len() == 1 => {
-                match (a.left.first(), a.right.first()) {
-                    (Some(LValue::Local(x)), Some(RValue::Literal(Literal::Boolean(b)))) => {
-                        match it.peek() {
-                            Some(Statement::If(f)) if matches!(&f.condition, RValue::Local(y) if y == x) => {
-                                Some(*b)
-                            }
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
+        let taken = it.peek().and_then(|next| constant_condition(&s, next));
         out.push(s);
         let Some(b) = taken else { continue };
 
@@ -681,7 +680,6 @@ fn fold_constant_conditions(block: &mut Block) {
             out.extend(std::mem::take(&mut branch.lock().0));
         }
     }
-    block.0 = out;
 }
 
 fn collect_goto_targets(block: &Block, out: &mut FxHashSet<String>) {

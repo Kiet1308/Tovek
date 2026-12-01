@@ -46,18 +46,33 @@ type Linked = FxHashMap<ByAddress<Arc<Mutex<Function>>>, Vec<RcLocal>>;
 
 fn link_block(body: &mut Block, upvalues: &mut Inputs, locals: &FxHashMap<RcLocal, RcLocal>, linked: &mut Linked) {
     for statement in &mut body.0 {
+        // Statements reading a local that is no expression of theirs.
+        let apart = matches!(statement, Statement::SetList(_) | Statement::NumForInit(_) | Statement::NumForNext(_)
+            | Statement::GenericForInit(_) | Statement::GenericForNext(_));
         if !locals.is_empty() {
-            statement.visit_local_reads_mut(&mut |local| {
-                replace(local, locals);
-                true
-            });
+            if apart {
+                statement.visit_local_reads_mut(&mut |local| {
+                    replace(local, locals);
+                    true
+                });
+            }
             statement.visit_local_writes_mut(&mut |local| {
                 replace(local, locals);
                 true
             });
         }
+        let replaces = !locals.is_empty() && !apart;
         statement.traverse_rvalues(&mut |value| {
+            if let RValue::Local(local) = value && replaces {
+                replace(local, locals);
+            }
             if let RValue::Closure(closure) = value {
+                if replaces {
+                    for capture in &mut closure.upvalues {
+                        let (Upvalue::Copy(local) | Upvalue::Ref(local)) = capture;
+                        replace(local, locals);
+                    }
+                }
                 let captures = closure.upvalues.iter().map(|capture| {
                     let (Upvalue::Copy(local) | Upvalue::Ref(local)) = capture;
                     local.clone()

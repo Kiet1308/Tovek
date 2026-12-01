@@ -17,10 +17,10 @@ use crate::{
 const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
-    let root_upvalues = FxHashSet::default();
-    simplify_constants_in_tree(block, &root_upvalues);
-    rewrite_tail_loop_returns_in_tree(block);
-    remove_dead_discards_in_tree(block, &root_upvalues);
+    simplify_constants_in_tree(block);
+    crate::functions::each(block, |body, _| rewrite_tail_loop_returns(body));
+    crate::functions::marked(block, holds_dead_discard).each_inner_first(block, |body, upvalues|
+        remove_dead_discards_with_worklist(body, &upvalue_locals(upvalues)));
     recover_named_module_return(block, script_name);
 }
 
@@ -29,25 +29,48 @@ pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
 
 type ConstantState = FxHashMap<RcLocal, Literal>;
 
-fn simplify_constants_in_tree(block: &mut Block, function_upvalues: &FxHashSet<RcLocal>) {
-    for (function, upvalues) in closure_functions(block) {
-        simplify_constants_in_tree(&mut function.lock().body, &upvalues);
+fn simplify_constants_in_tree(block: &mut Block) {
+    // Where a function is created in two places, each makes its own facts.
+    let shared = !crate::functions::unshared(block);
+    let tracked = crate::functions::marked(block, |body|
+        constant_opportunities(body) == Some(true) && (shared || tracks_constants(body)));
+    if !shared {
+        crate::functions::each(block, |body, _| {
+            if constant_opportunities(body) != Some(true) {
+                crate::telemetry::count("cleanup_constant_functions_skipped", 1);
+            } else if !tracks_constants(body) {
+                crate::telemetry::count("cleanup_constant_functions_processed", 1);
+                simplify_constant_block(body, &FxHashSet::default(), &mut ConstantState::default());
+            }
+        });
     }
-    // Children must run first: a shared structured block can gain a boolean
-    // assignment while a child function is simplified.
-    if constant_opportunities(block) != Some(true) {
-        crate::telemetry::count("cleanup_constant_functions_skipped", 1);
-        return;
+    tracked.each_inner_first(block, |body, upvalues| {
+        crate::telemetry::count("cleanup_constant_functions_processed", 1);
+        let mut captured = upvalue_locals(upvalues);
+        crate::functions::captured(body, &mut captured);
+        simplify_constant_block(body, &captured, &mut ConstantState::default());
+    });
+}
+
+/// Whether some statement may tell a local's value. Without one the state
+/// stays empty, and which locals are captured is never asked.
+fn tracks_constants(block: &Block) -> bool {
+    use crate::BinaryOperation as Op;
+    // What `reduce` may leave a local or a literal.
+    fn atom(value: &RValue) -> bool {
+        matches!(value, RValue::Local(_) | RValue::Literal(_) | RValue::Unary(_) | RValue::Binary(_) | RValue::IfExpression(_))
     }
-    crate::telemetry::count("cleanup_constant_functions_processed", 1);
-    let mut captured = crate::inline_temps::collect_usage(block)
-        .into_iter()
-        .filter(|(_, usage)| usage.captured)
-        .map(|(local, _)| local)
-        .collect::<FxHashSet<_>>();
-    captured.extend(function_upvalues.iter().cloned());
-    let mut state = ConstantState::default();
-    simplify_constant_block(block, &captured, &mut state);
+    fn compares(value: &RValue) -> bool {
+        matches!(value, RValue::Binary(binary) if matches!(binary.operation, Op::Equal | Op::NotEqual)
+            && atom(&binary.left) && atom(&binary.right))
+            || !value.visit_rvalues(&mut |child| !compares(child))
+    }
+    block.any_statement(&mut |statement| match statement {
+        Statement::Assign(assign) => matches!(assign.left.as_slice(), [LValue::Local(_)])
+            && matches!(assign.right.as_slice(), [RValue::Literal(Literal::Boolean(_))]),
+        Statement::If(node) => compares(&node.condition),
+        _ => false,
+    })
 }
 
 fn simplify_constant_block(
@@ -127,20 +150,7 @@ fn simplify_constant_block(
         }
 
         if is_loop_statement(&block.0[index]) {
-            let written = statement_written_locals_deep(&block.0[index]);
-            // `while`/`repeat` conditions are re-evaluated across the back-edge.
-            // A constant entering the loop is not valid there when the body can
-            // write that local. Numeric/generic-for header expressions, by
-            // contrast, are evaluated once before the body and may use entry
-            // facts.
-            let mut header_state = state.clone();
-            if matches!(block.0[index], Statement::While(_) | Statement::Repeat(_)) {
-                for local in &written {
-                    header_state.remove(local);
-                }
-            }
-            changed |= rewrite_direct_statement_values(&mut block.0[index], &header_state);
-            for local in written {
+            for local in statement_written_locals_deep(&block.0[index]) {
                 state.remove(&local);
             }
             let mut loop_state = ConstantState::default();
@@ -163,7 +173,6 @@ fn simplify_constant_block(
             continue;
         }
 
-        changed |= rewrite_direct_statement_values(&mut block.0[index], state);
         update_state_after_statement(&block.0[index], captured, state);
         if matches!(
             block.0[index],
@@ -194,18 +203,6 @@ fn replace_constants(value: &mut RValue, state: &ConstantState) -> bool {
     let mut changed = false;
     value.visit_rvalues_mut(&mut |child| {
         changed |= replace_constants(child, state);
-        true
-    });
-    changed
-}
-
-fn rewrite_direct_statement_values(statement: &mut Statement, state: &ConstantState) -> bool {
-    if state.is_empty() {
-        return false;
-    }
-    let mut changed = false;
-    crate::deinline::visit_stmt_rvalues_mut(statement, &mut |value| {
-        changed |= replace_constants(value, state);
         true
     });
     changed
@@ -377,11 +374,41 @@ fn constant_opportunities(block: &Block) -> Option<bool> {
 // ---------------------------------------------------------------------------
 // 5.3 / 5.4: unused stores and redundant aliases
 
-fn remove_dead_discards_in_tree(block: &mut Block, function_upvalues: &FxHashSet<RcLocal>) {
-    for (function, upvalues) in closure_functions(block) {
-        remove_dead_discards_in_tree(&mut function.lock().body, &upvalues);
+fn upvalue_locals(upvalues: &[crate::Upvalue]) -> FxHashSet<RcLocal> {
+    upvalues.iter().map(|upvalue| match upvalue {
+        crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local) => local.clone(),
+    }).collect()
+}
+
+/// Whether some store looks dead in this function alone: the first one removed
+/// does, and an upvalue's store is refused later. A closure reads the locals
+/// it captures.
+fn holds_dead_discard(block: &Block) -> bool {
+    fn store(statement: &Statement) -> Option<&RcLocal> {
+        let Statement::Assign(assign) = statement else { return None };
+        match (assign.left.as_slice(), assign.right.as_slice()) {
+            ([LValue::Local(local)], []) => Some(local),
+            // Not disposable, whatever is in it.
+            (_, [RValue::Call(_) | RValue::MethodCall(_) | RValue::Index(_) | RValue::Global(_) | RValue::Closure(_)
+                | RValue::Table(_) | RValue::Select(crate::Select::Call(_) | crate::Select::MethodCall(_))]) => None,
+            ([LValue::Local(local)], [_]) => Some(local),
+            _ => None,
+        }
     }
-    remove_dead_discards_with_worklist(block, function_upvalues);
+    let mut unread = FxHashSet::default();
+    block.any_statement(&mut |statement| {
+        unread.extend(store(statement).map(RcLocal::stable_id));
+        false
+    });
+    let read = unread.is_empty() || block.any_statement(&mut |statement| {
+        statement.visit_local_reads(&mut |local| {
+            unread.remove(&local.stable_id());
+            true
+        });
+        unread.is_empty()
+    });
+    !read && block.any_statement(&mut |statement| store(statement).is_some_and(|local| unread.contains(&local.stable_id()))
+        && dead_store_candidate(statement, 0, &FxHashSet::default()).is_some())
 }
 
 fn collect_current_function_usage(block: &Block) -> FxHashMap<RcLocal, crate::inline_temps::Usage> {
@@ -695,24 +722,16 @@ fn contains_structural_definition(value: &RValue) -> bool {
 // ---------------------------------------------------------------------------
 // 5.9: a void return inside a function-tail loop is a break
 
-fn rewrite_tail_loop_returns_in_tree(block: &mut Block) {
-    for (function, _) in closure_functions(block) {
-        rewrite_tail_loop_returns_in_tree(&mut function.lock().body);
-    }
-    let runtime = block
-        .0
-        .iter()
-        .enumerate()
-        .filter(|(_, statement)| !matches!(statement, Statement::Comment(_) | Statement::Empty(_)))
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let loop_index = match runtime.as_slice() {
-        [.., index] if is_loop_statement(&block.0[*index]) => Some(*index),
-        [.., loop_index, return_index]
-            if is_loop_statement(&block.0[*loop_index])
-                && matches!(&block.0[*return_index], Statement::Return(ret) if ret.values.is_empty()) =>
+fn rewrite_tail_loop_returns(block: &mut Block) {
+    let mut runtime = (0..block.0.len()).rev()
+        .filter(|&index| !matches!(block.0[index], Statement::Comment(_) | Statement::Empty(_)));
+    let loop_index = match (runtime.next(), runtime.next()) {
+        (Some(index), _) if is_loop_statement(&block.0[index]) => Some(index),
+        (Some(return_index), Some(loop_index))
+            if is_loop_statement(&block.0[loop_index])
+                && matches!(&block.0[return_index], Statement::Return(ret) if ret.values.is_empty()) =>
         {
-            Some(*loop_index)
+            Some(loop_index)
         }
         _ => None,
     };
@@ -730,6 +749,11 @@ fn rewrite_tail_loop_returns_in_tree(block: &mut Block) {
 }
 
 fn replace_void_returns_with_break(block: &mut Block) {
+    // A jump out of the loop alone in its arm would be the condition's own:
+    // the RETURN there is a `return` of the source.
+    if let [Statement::Return(only)] = block.0.as_slice() && only.site.address != 0 {
+        return;
+    }
     for statement in &mut block.0 {
         if matches!(statement, Statement::Return(ret) if ret.values.is_empty()) {
             *statement = Statement::Break(Break {});
@@ -759,7 +783,7 @@ fn recover_named_module_return(block: &mut Block, script_name: Option<&str>) {
     }
     let table = match block.0.last() {
         Some(Statement::Return(return_)) => match return_.values.as_slice() {
-            [RValue::Table(table)] => table.clone(),
+            [RValue::Table(table)] => table,
             _ => return,
         },
         _ => return,
@@ -776,6 +800,7 @@ fn recover_named_module_return(block: &mut Block, script_name: Option<&str>) {
     {
         return;
     }
+    let table = table.clone();
 
     let mut reserved = FxHashSet::default();
     crate::rehoist_constants::collect_reserved_identifiers(block, &mut reserved);
@@ -848,53 +873,6 @@ fn count_declared_locals(block: &Block) -> usize {
                 }
         })
         .sum()
-}
-
-type FunctionRef = by_address::ByAddress<triomphe::Arc<parking_lot::Mutex<crate::Function>>>;
-type ClosureFunction = (FunctionRef, FxHashSet<RcLocal>);
-
-fn closure_functions(block: &Block) -> Vec<ClosureFunction> {
-    let mut functions = Vec::new();
-    collect_closure_functions(block, &mut functions);
-    functions
-}
-
-fn collect_closure_functions(block: &Block, functions: &mut Vec<ClosureFunction>) {
-    for statement in &block.0 {
-        crate::deinline::visit_stmt_rvalues(statement, &mut |value| {
-            collect_closures_in_value(value, functions);
-            true
-        });
-        match statement {
-            Statement::If(node) => {
-                collect_closure_functions(&node.then_block.lock(), functions);
-                collect_closure_functions(&node.else_block.lock(), functions);
-            }
-            Statement::While(node) => collect_closure_functions(&node.block.lock(), functions),
-            Statement::Repeat(node) => collect_closure_functions(&node.block.lock(), functions),
-            Statement::NumericFor(node) => collect_closure_functions(&node.block.lock(), functions),
-            Statement::GenericFor(node) => collect_closure_functions(&node.block.lock(), functions),
-            _ => {}
-        }
-    }
-}
-
-fn collect_closures_in_value(value: &RValue, functions: &mut Vec<ClosureFunction>) {
-    if let RValue::Closure(closure) = value {
-        let upvalues = closure
-            .upvalues
-            .iter()
-            .map(|upvalue| match upvalue {
-                crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local) => local.clone(),
-            })
-            .collect();
-        functions.push((closure.function.clone(), upvalues));
-        return;
-    }
-    value.visit_rvalues(&mut |child| {
-        collect_closures_in_value(child, functions);
-        true
-    });
 }
 
 #[cfg(test)]

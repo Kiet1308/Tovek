@@ -32,12 +32,18 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Block, Call, LValue, RValue, RcLocal, Select, Statement, Traverse};
 
-pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool) {
-    let mut writes = FxHashMap::default();
-    crate::expr_deinline::collect_write_counts(&body.0, &mut writes);
+/// `census`: what the chunk shows, where no standard library is assumed.
+pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool, census: Option<&crate::preserve_builtin_calls::Census>) {
+    if census.is_some_and(|census| !census.truncates) {
+        return;
+    }
+    let writes = crate::expr_deinline::chunk_write_counts(body);
     let mut parameters = FxHashMap::default();
     let mut one_valued = FxHashSet::default();
-    local_functions(&body.0, &writes, &mut parameters, &mut one_valued);
+    crate::functions::each_creating(body, |body, _| local_functions(&body.0, &writes, &mut parameters, &mut one_valued));
+    if parameters.is_empty() && one_valued.is_empty() && !standard_libraries {
+        return;
+    }
     let arity = |callee: &RValue| match callee {
         RValue::Local(local) => parameters.get(local).copied(),
         _ => None,
@@ -46,7 +52,7 @@ pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool) {
         (standard_libraries && !call.group_callee && call.builtin_fastcall.is_some_and(|(builtin, _)| one_result_builtin(builtin)))
             || matches!(call.value.as_ref(), RValue::Local(local) if one_valued.contains(local))
     };
-    block(&mut body.0, &arity, &one);
+    crate::functions::each(body, |body, _| block(&mut body.0, &arity, &one));
 }
 
 /// Luau's builtins (`LuauBuiltinFunction`) returning one value
@@ -78,10 +84,6 @@ fn local_functions(stmts: &[Statement], writes: &FxHashMap<RcLocal, usize>, out:
             }
         }
         for_each_block(statement, &mut |nested| local_functions(nested, writes, out, one_valued));
-        crate::deinline::visit_stmt_rvalues(statement, &mut |value| {
-            closures(value, &mut |body| local_functions(&body.0, writes, out, one_valued));
-            true
-        });
     }
 }
 
@@ -108,7 +110,6 @@ fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one
                     one_valued_last(std::slice::from_mut(last), one);
                 }
             }
-            RValue::Closure(closure) => block(&mut closure.function.0.lock().body.0, arity, one),
             _ => {}
         });
         for_each_block_mut(statement, &mut |nested| block(nested, arity, one));
@@ -182,17 +183,6 @@ fn for_each_block_mut(statement: &mut Statement, visit: &mut impl FnMut(&mut [St
     }
 }
 
-fn closures(value: &RValue, visit: &mut impl FnMut(&Block)) {
-    if let RValue::Closure(closure) = value {
-        visit(&closure.function.0.lock().body);
-        return;
-    }
-    value.visit_rvalues(&mut |child| {
-        closures(child, visit);
-        true
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,7 +234,8 @@ mod tests {
 
     fn run(mut statements: Vec<Statement>) -> String {
         let mut block = Block(std::mem::take(&mut statements));
-        untruncate_arguments(&mut block, false);
+        let census = crate::preserve_builtin_calls::Census::of(&block, false);
+        untruncate_arguments(&mut block, false, Some(&census));
         block.to_string()
     }
 

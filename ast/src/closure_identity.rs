@@ -99,7 +99,12 @@ impl LoadedConstants {
             crate::telemetry::count("closure_identity_repeated_loads", 1);
             return true;
         }
-        let copied = self.functions.iter().any(|function| Arc::strong_count(function) > 2);
+        let owned = std::cell::LazyCell::new(crate::functions::owned);
+        let copied = self.functions.iter().any(|function| match Arc::strong_count(function) {
+            0..=2 => false,
+            3 => !owned.contains(&Arc::as_ptr(function).addr()),
+            _ => true,
+        });
         crate::telemetry::count("closure_identity_copied_literals", u64::from(copied));
         copied
     }
@@ -122,7 +127,7 @@ impl LoadedConstants {
     pub fn share(self, block: &mut Block) {
         if self.may_repeat() {
             drop(self);
-            share_closure_constants(block);
+            crate::functions::unowned(block, share_closure_constants);
         } else {
             drop(self);
             #[cfg(debug_assertions)]

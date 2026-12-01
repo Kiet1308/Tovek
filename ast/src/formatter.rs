@@ -7,6 +7,7 @@ use itertools::Itertools;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
+use crate::source_lines::Start;
 use crate::{
     Assign, Binary, BinaryOperation, Block, Call, Closure, GenericFor, If, IfExpression, Index,
     LValue, Literal, LocalRw, MethodCall, NumericFor, RValue, RcLocal, Repeat, Return, Select,
@@ -95,12 +96,15 @@ pub enum IndentationMode {
 
 impl IndentationMode {
     pub fn display(&self, out: &mut impl fmt::Write, indentation_level: usize) -> fmt::Result {
-        let string = match self {
-            Self::Spaces(spaces) => Cow::Owned(" ".repeat(*spaces as usize)),
-            Self::Tab => Cow::Borrowed("\u{09}"),
+        const RUN: usize = 16;
+        let (run, mut left) = match self {
+            Self::Spaces(spaces) => ("                ", usize::from(*spaces) * indentation_level),
+            Self::Tab => ("\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t", indentation_level),
         };
-        for _ in 0..indentation_level {
-            out.write_str(&string)?;
+        while left > 0 {
+            let width = left.min(RUN);
+            out.write_str(&run[..width])?;
+            left -= width;
         }
         Ok(())
     }
@@ -707,7 +711,7 @@ mod tests {
                 indentation_level: 0, indentation_mode: IndentationMode::Tab,
                 output: &mut output, colon_method_calls: Default::default(),
                 position_query: None, closure_observer: None, emission_map: None,
-                layout_budget: None, compact_annotations: false, inferred_calls: Default::default(),
+                layout_budget: None, compact_annotations: false, next_line: None, inferred_calls: Default::default(),
             };
             FORMAT_WORK.set(FormatWork::default());
             assert!(formatter.try_format_interpolation(bytes, &arguments).is_none());
@@ -1141,7 +1145,7 @@ mod tests {
 
         assert_eq!(
             block.to_string(),
-            "return {\n\tValue = if flag then \"A\" else \"B\",\n\tPrinted = print(if flag then \"yes\" else \"no\")\n}"
+            "return {\n\tValue = if flag then \"A\" else \"B\",\n\tPrinted = print(if flag then \"yes\" else \"no\"),\n}"
         );
     }
 
@@ -1300,6 +1304,25 @@ end");
     }
 
     #[test]
+    fn a_nil_declaration_is_bare() {
+        let declare = |values| {
+            let mut assign = Assign::new(vec![local("a").into(), local("b").into()], values);
+            assign.prefix = true;
+            Block(vec![assign.into()]).to_string()
+        };
+        assert_eq!(declare(vec![Literal::Nil.into(), Literal::Nil.into()]), "local a, b");
+        assert_eq!(declare(vec![Literal::Nil.into()]), "local a, b");
+        assert_eq!(declare(vec![Literal::Nil.into(), Literal::Boolean(false).into()]), "local a, b = nil, false");
+        // Right after its declaration, the assignment is `local function`.
+        let mount = local("mount");
+        let mut declaration = Assign::new(vec![mount.clone().into()], vec![Literal::Nil.into()]);
+        declaration.prefix = true;
+        let closure = RValue::Closure(Closure { node_origin: Default::default(), function: Default::default(), upvalues: Vec::new() });
+        let block = Block(vec![declaration.into(), Assign::new(vec![mount.into()], vec![closure]).into()]);
+        assert!(block.to_string().starts_with("local function mount()"));
+    }
+
+    #[test]
     fn nested_block_statement_tails_do_not_rerender_their_bodies() {
         for depth in [8, 16, 32] {
             let mut block = Block(vec![Call::new(global("sink"), vec![]).into()]);
@@ -1355,7 +1378,7 @@ end");
             closure_call(Block(vec![MethodCall::new(unrelated.clone(), "run".into(), vec![]).into()])),
         ]);
         let owners = Arc::count(&first.0.0);
-        let context = collect_colon_method_calls(&block);
+        let context = colon_method_calls(&block);
         let index = context.0.as_ref().unwrap();
         assert_eq!(index["run"].len(), 1);
         assert!(index["run"].contains(&ReceiverKey::new(&receiver).unwrap()));
@@ -1501,7 +1524,7 @@ end");
         let mut formatter = super::Formatter { indentation_level: 0, indentation_mode: IndentationMode::Tab,
             output: &mut output, colon_method_calls: Default::default(), position_query: None, closure_observer: None,
             emission_map: Some(&mut exhausted), layout_budget: None, compact_annotations: true,
-            inferred_calls: Default::default() };
+            next_line: None, inferred_calls: Default::default() };
         formatter.format_comment(&crate::Comment::new(known.into())).unwrap();
         assert!(output.contains(known));
     }
@@ -1571,7 +1594,7 @@ end");
             let final_value = if truncate { "(two())" } else { "two()" };
             assert!(call.ends_with(&format!("\t{final_value}\n)")));
             assert!(returned.ends_with(&format!("\t{final_value}")));
-            assert!(array.ends_with(&format!("\t{final_value}\n}}")));
+            assert!(array.ends_with(&format!("\t{final_value},\n}}")));
         }
     }
 
@@ -1708,8 +1731,9 @@ pub(crate) fn format_arg_list(list: &[RValue]) -> String {
         layout_budget: None,
         compact_annotations: false,
         inferred_calls: Default::default(),
+        next_line: None,
     }
-    .format_arg_list(list, Arguments::Flat);
+    .format_arg_list(list, &Default::default(), Arguments::Flat);
     s
 }
 
@@ -1779,6 +1803,8 @@ pub struct Formatter<'a, W: fmt::Write> {
     pub(crate) compact_annotations: bool,
     /// Inferred calls per helper, for the definition lines; empty in previews.
     pub(crate) inferred_calls: InferredCalls,
+    /// The source line of what follows the value printing, where known.
+    pub(crate) next_line: Option<u32>,
 }
 
 #[cfg(test)]
@@ -1808,9 +1834,13 @@ struct FlatWidth {
 
 impl fmt::Write for FlatWidth {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        for character in text.chars() {
-            let width = if character == '\t' { 4 } else { 1 };
-            if character == '\n' || character == '\r' {
+        for byte in text.bytes() {
+            let width = match byte {
+                b'\t' => 4,
+                // Continuation bytes are of the character before them.
+                byte => usize::from(byte & 0xC0 != 0x80),
+            };
+            if byte == b'\n' || byte == b'\r' {
                 self.already_multiline = true;
                 return Err(fmt::Error);
             }
@@ -1880,12 +1910,13 @@ impl<W: fmt::Write> fmt::Write for PositionTrackingWriter<'_, W> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         self.inner.write_str(text)?;
         self.position.byte_offset += text.len();
-        for character in text.chars() {
-            if character == '\n' {
+        for byte in text.bytes() {
+            if byte == b'\n' {
                 self.position.line_one_based += 1;
                 self.position.column_one_based = 1;
             } else {
-                self.position.column_one_based += 1;
+                // Continuation bytes are of the character before them.
+                self.position.column_one_based += usize::from(byte & 0xC0 != 0x80);
             }
         }
         Ok(())
@@ -1943,6 +1974,7 @@ pub fn format_with_emission_map_options(
             layout_budget: None,
             compact_annotations,
             inferred_calls: InferredCalls::count(main),
+            next_line: None,
         };
         formatter.format_block_no_indent(main)?;
     }
@@ -1952,6 +1984,16 @@ pub fn format_with_emission_map_options(
 }
 
 fn collect_colon_method_calls(block: &Block) -> ColonMethodCalls {
+    // Only a method definition among this function's statements asks.
+    if !block.any_statement(&mut |statement| matches!(statement, Statement::Assign(assign)
+        if assign.right.iter().any(|value| matches!(value, RValue::Closure(_)))
+            && assign.left.iter().any(|left| matches!(left, LValue::Index(_))))) {
+        return ColonMethodCalls::default();
+    }
+    colon_method_calls(block)
+}
+
+fn colon_method_calls(block: &Block) -> ColonMethodCalls {
     let mut calls = MethodReceiverIndex::default();
     collect_colon_method_calls_in_block(block, &mut calls);
     ColonMethodCalls((!calls.is_empty()).then(|| Rc::new(calls)))
@@ -2036,6 +2078,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: InferredCalls::count(main),
+            next_line: None,
         };
         formatter.format_block_no_indent(main)
     }
@@ -2123,7 +2166,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     // keep comments attached to the statement they document: a leading
     // comment takes the blank line that statement would get, and nothing
     // separates it from the statement.
-    fn wants_blank_line(block: &Block, index: usize, cached: &mut Option<(usize, crate::source_lines::SourceLines)>) -> bool {
+    fn wants_blank_line(block: &Block, index: usize, start: &mut impl FnMut(usize) -> Option<u32>) -> bool {
         // A trailing comment sits on the line of the statement before it.
         let mut at = index - 1;
         while at > 0 && matches!(&block[at], Statement::Comment(comment) if comment.trailing) {
@@ -2133,22 +2176,32 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         if matches!(prev, Statement::Comment(_)) {
             return false;
         }
-        let next = block.iter().enumerate().skip(index).find(|(_, s)| !matches!(s, Statement::Comment(_)));
-        next.is_some_and(|(next_index, next)| {
-            let previous_lines = cached.filter(|(index, _)| *index == at)
-                .map_or_else(|| crate::source_lines::statement(prev), |(_, lines)| lines);
-            let next_lines = crate::source_lines::statement(next);
-            *cached = Some((next_index, next_lines));
-            next_lines.gap_after(previous_lines)
-                .unwrap_or_else(|| Self::is_block_statement(prev) || Self::is_block_statement(next))
+        let next = (index..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)));
+        next.is_some_and(|next| {
+            // A bare declaration with no line of its own stands above what
+            // the block goes on with.
+            let bare = |at: usize| matches!(&block[at], Statement::Assign(assign)
+                if Self::declares_nil(assign) && !assign.node_origin.1.known());
+            if bare(next) && next + 1 < block.len() && !bare(next + 1)
+                && let Some(blank) = crate::source_lines::blank_between(prev, start(next + 1), 1)
+            {
+                return blank;
+            }
+            crate::source_lines::blank_between(prev, start(next), 0)
+                .unwrap_or_else(|| Self::is_block_statement(prev) || Self::is_block_statement(&block[next]))
         })
     }
 
     fn format_block_no_indent(&mut self, block: &Block) -> fmt::Result {
         let mut next_non_comment = 0;
         let mut defined = None;
-        // Adjacent boundaries share one immutable statement's line census.
-        let mut cached_lines = None;
+        // The line a statement starts on, asked for while it and the one
+        // before print.
+        let mut known = (usize::MAX, None);
+        let mut start = |index: usize| {
+            if known.0 != index { known = (index, crate::source_lines::first_line(&block[index])); }
+            known.1
+        };
         for (i, statement) in block.iter().enumerate() {
             if defined == Some(i) {
                 continue;
@@ -2169,7 +2222,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             }
             if i != 0 {
                 writeln!(self.output)?;
-                if Self::wants_blank_line(block, i, &mut cached_lines) {
+                if Self::wants_blank_line(block, i, &mut start) {
                     writeln!(self.output)?;
                 }
             }
@@ -2179,12 +2232,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             let (i, statement) = if definition.is_some() { (i + 1, &block[i + 1]) } else { (i, statement) };
             // A block statement's header line carries its comment instead.
             let outer = self.inferred_calls.enter(!Self::has_header_line(statement) && self.inferred_calls.holds(statement));
+            let outer_next = self.next_line;
+            self.next_line = (i + 1..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)))
+                .map_or(outer_next.map(|line| line - 1), &mut start);
             if let Some(definition) = definition {
                 self.format_statement(&definition.into())?;
                 defined = Some(i);
             } else {
                 self.format_statement(statement)?;
             }
+            self.next_line = outer_next;
             if statement.as_comment().is_some() {
                 continue;
             }
@@ -2250,19 +2307,23 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         writeln!(self.output)
     }
 
+    /// Luau compiles `local x = nil` as `local x`, the usual spelling.
+    fn declares_nil(assign: &Assign) -> bool {
+        assign.prefix && assign.right.len() <= assign.left.len()
+            && assign.right.iter().all(|value| matches!(value, RValue::Literal(Literal::Nil)))
+    }
+
     /// A bare `local f` and right after it `f = function ... end`, as the one
     /// declaration `local function f` (whose body sees `f`).
     fn local_function_definition(block: &Block, index: usize) -> Option<Assign> {
         let Statement::Assign(declaration) = &block[index] else { return None };
-        let ([LValue::Local(local)], []) = (declaration.left.as_slice(), declaration.right.as_slice()) else {
-            return None;
-        };
+        let [LValue::Local(local)] = declaration.left.as_slice() else { return None };
         let Some(Statement::Assign(definition)) = block.0.get(index + 1) else { return None };
         let ([LValue::Local(target)], [RValue::Closure(_)]) = (definition.left.as_slice(), definition.right.as_slice())
         else {
             return None;
         };
-        if !declaration.prefix || definition.prefix || target != local || Self::is_callback_property(&definition.left[0]) {
+        if !Self::declares_nil(declaration) || definition.prefix || target != local || Self::is_callback_property(&definition.left[0]) {
             return None;
         }
         let mut definition = definition.clone();
@@ -2280,7 +2341,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     fn format_local(&mut self, local: &RcLocal, role: &'static str) -> fmt::Result {
         let start = self.current_position();
-        write!(self.output, "{}", local)?;
+        let named = match &local.0.0.lock().0 {
+            Some(name) => {
+                self.output.write_str(name)?;
+                true
+            }
+            None => false,
+        };
+        if !named {
+            write!(self.output, "{local}")?;
+        }
         if let (Some(start), Some(end), Some(map)) =
             (start, self.current_position(), self.emission_map.as_deref_mut())
         {
@@ -2384,8 +2454,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     pub(crate) fn format_table(&mut self, table: &Table) -> fmt::Result {
         let sequential_keys = Self::are_table_keys_sequential(table);
-        let should_format = self.table_spans_lines(table, sequential_keys);
-        self.format_table_as(table, sequential_keys, should_format)
+        let entries = crate::source_lines::entries(table);
+        let should_format = self.table_spans_lines(table, entries.as_ref(), sequential_keys);
+        self.format_table_as(table, entries, sequential_keys, should_format)
     }
 
     /// The entry whose key prints bracketed (`["Parent"] = ...`) so that a
@@ -2417,10 +2488,12 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     /// `should_format`: one entry per line.
-    fn format_table_as(&mut self, table: &Table, sequential_keys: bool, should_format: bool) -> fmt::Result {
+    fn format_table_as(&mut self, table: &Table, entries: Option<crate::source_lines::Entries>, sequential_keys: bool, should_format: bool) -> fmt::Result {
         let (padding, padding_key) = table.hash_padding().map_err(|_| fmt::Error)?;
         let bracketed = if sequential_keys || padding > 0 { None } else { Self::keeps_new_table_at(table) };
         let should_space = !table.0.is_empty();
+        let entries = entries.filter(|_| should_format);
+        let outer_next = self.next_line;
         write!(self.output, "{{")?;
         if should_format {
             self.line_break()?;
@@ -2438,12 +2511,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             if should_format { self.line_break()?; } else { write!(self.output, " ")?; }
         }
         for (index, (key, value)) in table.0.iter().enumerate() {
-            if should_format {
+            let start = entries.as_ref().map_or(Start::Line, |entries| entries.starts[index]);
+            if should_format && (index == 0 || start != Start::SameLine) {
                 self.indent()?;
             }
             let is_last = index + 1 == table.0.len();
+            self.next_line = if is_last { outer_next.map(|line| line - u32::from(should_format)) }
+                else { entries.as_ref().and_then(|entries| entries.lines[index + 1]) };
             if is_last && key.is_none() {
                 self.format_spread_tail(value)?;
+                if should_format { write!(self.output, ",")?; }
             } else {
                 if !sequential_keys {
                     if let Some(key) = key {
@@ -2476,12 +2553,23 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 if wrap {
                     write!(self.output, ")")?;
                 }
-                if !is_last {
+                if should_format || !is_last {
                     write!(self.output, ",")?;
-                    if should_format { self.line_break()?; } else { write!(self.output, " ")?; }
+                }
+                if !is_last {
+                    match entries.as_ref().map(|entries| entries.starts[index + 1]) {
+                        Some(Start::SameLine) => write!(self.output, " ")?,
+                        Some(Start::AfterBlank) => {
+                            self.line_break()?;
+                            self.line_break()?;
+                        }
+                        _ if should_format => self.line_break()?,
+                        _ => write!(self.output, " ")?,
+                    }
                 }
             }
         }
+        self.next_line = outer_next;
         self.indentation_level -= 1;
         if should_format {
             self.line_break()?;
@@ -2523,6 +2611,11 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     pub(crate) fn format_if_expression(&mut self, if_expression: &IfExpression) -> fmt::Result {
+        self.format_if_expression_parts(if_expression, false)
+    }
+
+    /// `hanging`: each `then`, `elseif` and `else` on a line of its own.
+    fn format_if_expression_parts(&mut self, if_expression: &IfExpression, hanging: bool) -> fmt::Result {
         fn format_part<W: fmt::Write>(
             formatter: &mut Formatter<'_, W>,
             value: &RValue,
@@ -2540,18 +2633,26 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             Ok(())
         }
 
+        let keyword = |formatter: &mut Self, keyword: &str| {
+            if !hanging {
+                return write!(formatter.output, " {keyword} ");
+            }
+            formatter.line_break()?;
+            formatter.indent()?;
+            write!(formatter.output, "{keyword} ")
+        };
         write!(self.output, "if ")?;
         let mut arm = if_expression;
         loop {
             format_part(self, &arm.condition)?;
-            write!(self.output, " then ")?;
+            keyword(self, "then")?;
             format_part(self, &arm.then_value)?;
             // A nested else arm is the `elseif` chain it parses back to.
             let RValue::IfExpression(next) = arm.else_value.as_ref() else { break };
-            write!(self.output, " elseif ")?;
+            keyword(self, "elseif")?;
             arm = next;
         }
-        write!(self.output, " else ")?;
+        keyword(self, "else")?;
         format_part(self, &arm.else_value)
     }
 
@@ -2596,6 +2697,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     fn format_closure_block(&mut self, block: &Block) -> fmt::Result {
+        let outer_next = self.next_line.take();
         self.indentation_level += 1;
         let previous_calls = std::mem::replace(
             &mut self.colon_method_calls,
@@ -2604,6 +2706,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         let result = self.format_block_no_indent(block);
         self.colon_method_calls = previous_calls;
         self.indentation_level -= 1;
+        self.next_line = outer_next;
         result
     }
 
@@ -2629,10 +2732,31 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, "function(")?;
         self.format_closure_parameters(closure)?;
         self.format_closure_parameter_end(closure)?;
-        self.format_closure_body(closure)?;
+        if self.closure_on_line(closure) { self.format_closure_line(closure)?; } else { self.format_closure_body(closure)?; }
         write!(self.output, "end")?;
         self.record_closure(closure, start, syntax_kind, display_name);
         Ok(())
+    }
+
+    /// The source has the function on one line, which fits.
+    fn closure_on_line(&self, closure: &Closure) -> bool {
+        crate::source_lines::function_on_line(closure)
+            && !self.inferred_calls.holds(&closure.function.lock().body[0])
+            && self.fits_line(|preview| preview.format_closure_line(closure))
+    }
+
+    /// ` statement `, a function's body on its header's line.
+    fn format_closure_line(&mut self, closure: &Closure) -> fmt::Result {
+        let function = closure.function.lock();
+        let previous_calls = std::mem::replace(
+            &mut self.colon_method_calls,
+            collect_colon_method_calls(&function.body),
+        );
+        write!(self.output, " ")?;
+        let result = self.format_statement_on_line(&function.body[0]);
+        self.colon_method_calls = previous_calls;
+        result?;
+        write!(self.output, " ")
     }
 
     fn format_named_function(
@@ -2986,22 +3110,31 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             RValue::Binary(binary) => self.format_binary(binary),
             RValue::Closure(closure) => self.format_closure(closure),
             RValue::IfExpression(if_expression) => self.format_if_expression(if_expression),
+            RValue::Literal(literal) => write!(self.output, "{literal}"),
+            RValue::Global(global) => write!(self.output, "{global}"),
             _ => write!(self.output, "{}", rvalue),
         }
     }
 
-    fn format_arg_list(&mut self, list: &[RValue], layout: Arguments) -> fmt::Result {
+    fn format_arg_list(&mut self, list: &[RValue], origin: &crate::node_origins::Origin, layout: Arguments) -> fmt::Result {
         let multiline = layout == Arguments::Lines;
+        let outer_next = self.next_line;
         if multiline {
             self.line_break()?;
             self.indentation_level += 1;
         }
         for (index, rvalue) in list.iter().enumerate() {
             if multiline { self.indent()?; }
+            self.next_line = match origin.parts().iter().find(|(part, _)| *part as usize == index + 1) {
+                // It may follow on the line this one ends on.
+                Some((_, line)) => Some(line + u32::from(!multiline)),
+                None if index + 1 == list.len() => outer_next.map(|line| line - u32::from(multiline)),
+                None => None,
+            };
             if index + 1 == list.len() && layout == Arguments::Hug && let RValue::Table(table) = rvalue {
                 // The constructor breaks after its `{`; the call around it does not.
                 let sequential_keys = Self::are_table_keys_sequential(table);
-                self.format_rvalue_with(rvalue, |formatter| formatter.format_table_as(table, sequential_keys, true))?;
+                self.format_rvalue_with(rvalue, |formatter| formatter.format_table_as(table, crate::source_lines::entries(table), sequential_keys, true))?;
             } else if index + 1 == list.len() {
                 self.format_spread_tail(rvalue)?;
             } else {
@@ -3010,6 +3143,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 if multiline { self.line_break()?; } else { write!(self.output, " ")?; }
             }
         }
+        self.next_line = outer_next;
         if multiline {
             self.indentation_level -= 1;
             self.line_break()?;
@@ -3029,16 +3163,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             return false;
         }
         // TODO: Consider adding "goto" to reserved keywords
-        const RESERVED_KEYWORDS: &[&str] = &[
-            "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
-            "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-        ];
-
-        let name_str = std::str::from_utf8(name).unwrap_or("");
-        if RESERVED_KEYWORDS.contains(&name_str) {
-            return false;
-        }
-        return true;
+        name.len() > 8 || !matches!(name, b"and" | b"break" | b"do" | b"else" | b"elseif" | b"end" | b"false" | b"for"
+            | b"function" | b"if" | b"in" | b"local" | b"nil" | b"not" | b"or" | b"repeat" | b"return" | b"then"
+            | b"true" | b"until" | b"while")
     }
 
     fn is_printable_string_char(c: char) -> bool {
@@ -3218,7 +3345,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     pub(crate) fn format_call(&mut self, call: &Call) -> fmt::Result {
-        let layout = self.argument_layout(&call.arguments, |preview, layout| preview.format_call_as(call, layout));
+        let layout = self.argument_layout(&call.arguments, &call.node_origin, |preview, layout| preview.format_call_as(call, layout));
         self.format_call_as(call, layout)
     }
 
@@ -3237,7 +3364,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         }
 
         write!(self.output, "(")?;
-        self.format_arg_list(&call.arguments, layout)?;
+        self.format_arg_list(&call.arguments, &call.node_origin, layout)?;
         write!(self.output, ")")?;
         if call.reconstruction_event != 0 {
             if let (Some(start), Some(end), Some(map)) =
@@ -3277,7 +3404,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             return Ok(());
         }
 
-        let layout = self.argument_layout(&method_call.arguments, |preview, layout| {
+        let layout = self.argument_layout(&method_call.arguments, &method_call.node_origin, |preview, layout| {
             preview.format_method_call_arguments(method_call, layout)
         });
         self.format_method_call_arguments(method_call, layout)
@@ -3294,11 +3421,19 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             write!(self.output, ")")?;
         }
 
+        let next_line = crate::source_lines::method_on_next_line(method_call);
+        if next_line {
+            self.line_break()?;
+            self.indentation_level += 1;
+            self.indent()?;
+        }
         write!(self.output, ":{}", method_call.method)?;
 
         write!(self.output, "(")?;
-        self.format_arg_list(&method_call.arguments, layout)?;
-        write!(self.output, ")")
+        self.format_arg_list(&method_call.arguments, &method_call.node_origin, layout)?;
+        write!(self.output, ")")?;
+        if next_line { self.indentation_level -= 1; }
+        Ok(())
     }
 
     /// Render an rvalue using the normal formatter path into a fresh `String`,
@@ -3319,6 +3454,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             layout_budget: self.layout_budget,
             compact_annotations: self.compact_annotations,
             inferred_calls: self.inferred_calls.detached(),
+            next_line: None,
         };
         sub.format_rvalue(rvalue).ok()?;
         Some(buffer)
@@ -3502,6 +3638,26 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     pub(crate) fn format_if(&mut self, r#if: &If) -> fmt::Result {
+        if !r#if.is_scope()
+            && crate::source_lines::branch_on_line(r#if)
+            && !self.inferred_calls.header_holds(r#if)
+            && !self.inferred_calls.holds(&r#if.then_block.lock()[0])
+            && self.fits_line(|preview| preview.format_if_line(r#if))
+        {
+            return self.format_if_line(r#if);
+        }
+        self.format_if_arms(r#if)
+    }
+
+    fn format_if_line(&mut self, r#if: &If) -> fmt::Result {
+        write!(self.output, "if ")?;
+        self.format_rvalue(&r#if.condition)?;
+        write!(self.output, " then ")?;
+        self.format_statement_on_line(&r#if.then_block.lock()[0])?;
+        write!(self.output, " end")
+    }
+
+    fn format_if_arms(&mut self, r#if: &If) -> fmt::Result {
         let outer = self.begin_header_site(r#if);
         if r#if.is_scope() {
             write!(self.output, "do")?;
@@ -3525,7 +3681,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             self.indent()?;
             if let Some(else_if) = else_block.iter().exactly_one().ok().and_then(|s| s.as_if()).filter(|r#if| !r#if.is_scope()) {
                 write!(self.output, "else")?;
-                return self.format_if(else_if);
+                return self.format_if_arms(else_if);
             }
             writeln!(self.output, "else")?;
             self.format_block(&else_block)?;
@@ -3632,14 +3788,13 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             }
         }
 
-        if !assign.right.is_empty() {
+        let bare = Self::declares_nil(assign);
+        if !bare {
             write!(self.output, " = ")?;
-        } else {
-            assert!(assign.prefix);
         }
 
         // TODO: REFACTOR: move to format_rvalue_list function
-        for (i, rvalue) in assign.right.iter().enumerate() {
+        for (i, rvalue) in assign.right.iter().enumerate().filter(|_| !bare) {
             if i != 0 {
                 write!(self.output, ", ")?;
             }
@@ -3794,6 +3949,10 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     fn format_statement(&mut self, statement: &Statement) -> fmt::Result {
         let start = self.emission_map.as_ref().and_then(|_| self.current_position());
         let result = self.format_statement_inner(statement);
+        self.record_statement(statement, start, result)
+    }
+
+    fn record_statement(&mut self, statement: &Statement, start: Option<SourcePosition>, result: fmt::Result) -> fmt::Result {
         if result.is_ok() {
             if let (Some(start), Some(end)) = (start, self.current_position()) {
                 if let Some(map) = self.emission_map.as_mut() {
@@ -3815,7 +3974,17 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             work.set(count);
         });
         self.indent()?;
+        self.format_statement_text(statement)
+    }
 
+    /// A statement that continues the current line.
+    fn format_statement_on_line(&mut self, statement: &Statement) -> fmt::Result {
+        let start = self.emission_map.as_ref().and_then(|_| self.current_position());
+        let result = self.format_statement_text(statement);
+        self.record_statement(statement, start, result)
+    }
+
+    fn format_statement_text(&mut self, statement: &Statement) -> fmt::Result {
         match statement {
             Statement::Assign(assign) => self.format_assign(assign),
             Statement::If(r#if) => self.format_if(r#if),

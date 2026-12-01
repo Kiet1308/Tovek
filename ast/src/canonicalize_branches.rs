@@ -5,18 +5,38 @@
 //! outer-loop break is its final statement becomes `repeat ... until`. It never
 //! negates or reduces a condition.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{
-    deinline::rvalue_exact_eq, flatten_guards::block_size, BinaryOperation, Block, Global, If,
+    deinline::rvalue_exact_eq, flatten_guards::block_size, functions::Marked, BinaryOperation, Block, Global, If,
     Index, LValue, Literal, NumericFor, RValue, RcLocal, Repeat, Statement,
     Traverse, Unary, UnaryOperation,
 };
 
 pub fn canonicalize_branches(block: &mut Block) {
     crate::factor_common_tails::unshare_blocks(block);
+    let marked = crate::functions::marked(block, holds_candidate);
+    if marked.is_empty() {
+        return;
+    }
     let facts = FunctionFacts::collect(block, &[], Vec::new());
-    canonicalize_block(block, &facts, 0);
+    canonicalize_block(block, &facts, 0, &marked, marked.body().inner);
+}
+
+/// Whether some block has the shape a rewrite of `canonicalize_block` starts with.
+fn holds_candidate(block: &Block) -> bool {
+    let equality = |statement: &Statement| matches!(statement, Statement::If(node)
+        if matches!(&node.condition, RValue::Binary(condition) if condition.operation == BinaryOperation::Equal));
+    let nested = |statement: &Statement| matches!(statement, Statement::If(outer)
+        if matches!(outer.then_block.lock().0.as_slice(), [Statement::If(_)]) && outer.else_block.lock().0.is_empty());
+    let mut found = block.0.windows(2).any(|pair| equality(&pair[0]) && equality(&pair[1]) || is_elseif(&pair[0], &pair[1]))
+        || block.0.iter().any(|statement| nested(statement)
+            || matches!(statement, Statement::While(node) if is_true(&node.condition)))
+        || holds_index_pair(block);
+    for statement in &block.0 {
+        crate::functions::child_blocks(statement, &mut |child| found = found || holds_candidate(child));
+    }
+    found
 }
 
 struct FunctionFacts {
@@ -78,19 +98,22 @@ fn collect_declared_locals(block: &Block, declared: &mut FxHashSet<RcLocal>) {
 
 /// `live`: the registers the function holds around `block` (its parameters,
 /// the locals enclosing blocks declare, enclosing loops' own registers).
-fn canonicalize_block(block: &mut Block, facts: &FunctionFacts, live: usize) {
+fn canonicalize_block(block: &mut Block, facts: &FunctionFacts, live: usize, marked: &Marked, inner: bool) {
     let mut live = live;
     for statement in &mut block.0 {
         let mut functions = Vec::new();
-        crate::deinline::visit_stmt_rvalues_mut(statement, &mut |value| {
-            collect_functions(value, &mut functions);
-            true
-        });
+        if inner {
+            crate::deinline::visit_stmt_rvalues_mut(statement, &mut |value| {
+                collect_functions(value, &mut functions);
+                true
+            });
+        }
         for (function, upvalues) in functions {
+            let Some(mark) = marked.get(&function.0) else { continue };
             let mut function = function.lock();
             let nested_facts = FunctionFacts::collect(&function.body, &function.parameters, upvalues);
             let parameters = function.parameters.len();
-            canonicalize_block(&mut function.body, &nested_facts, parameters);
+            canonicalize_block(&mut function.body, &nested_facts, parameters, marked, mark.inner);
         }
 
         // A numeric loop holds three hidden registers (and its counter, when
@@ -98,14 +121,15 @@ fn canonicalize_block(block: &mut Block, facts: &FunctionFacts, live: usize) {
         // two variables.
         match statement {
             Statement::If(node) => {
-                canonicalize_block(&mut node.then_block.lock(), facts, live);
-                canonicalize_block(&mut node.else_block.lock(), facts, live);
+                canonicalize_block(&mut node.then_block.lock(), facts, live, marked, inner);
+                canonicalize_block(&mut node.else_block.lock(), facts, live, marked, inner);
             }
-            Statement::While(node) => canonicalize_block(&mut node.block.lock(), facts, live),
-            Statement::Repeat(node) => canonicalize_block(&mut node.block.lock(), facts, live),
-            Statement::NumericFor(node) => canonicalize_block(&mut node.block.lock(), facts, live + 4),
+            Statement::While(node) => canonicalize_block(&mut node.block.lock(), facts, live, marked, inner),
+            Statement::Repeat(node) => canonicalize_block(&mut node.block.lock(), facts, live, marked, inner),
+            Statement::NumericFor(node) => canonicalize_block(&mut node.block.lock(), facts, live + 4, marked, inner),
             Statement::GenericFor(node) => {
-                canonicalize_block(&mut node.block.lock(), facts, live + 3 + node.res_locals.len().max(2))
+                let live = live + 3 + node.res_locals.len().max(2);
+                canonicalize_block(&mut node.block.lock(), facts, live, marked, inner)
             }
             Statement::Assign(assign) if assign.prefix => live += assign.left.len(),
             _ => {}
@@ -115,6 +139,7 @@ fn canonicalize_block(block: &mut Block, facts: &FunctionFacts, live: usize) {
     }
     recover_parent_walks(block, facts);
     reroll_two_index_blocks(block, live, &facts.upvalues);
+    chain_elseifs(&mut block.0);
     chain_adjacent_return_ifs(&mut block.0);
     merge_nested_conjunct_ifs(&mut block.0);
 }
@@ -282,10 +307,7 @@ fn reroll_two_index_blocks_impl<const PREFILTER: bool>(block: &mut Block, live: 
     // map nor the reserved-name census can affect any rewrite. This precheck
     // borrows syntax only and retains no local or shared-block owners.
     if PREFILTER {
-        let candidate = block.0.windows(4).any(|window| {
-            indexed_local_declaration(&window[0]).is_some_and(|(_, _, index)| index == 1)
-                && indexed_local_declaration(&window[2]).is_some_and(|(_, _, index)| index == 2)
-        });
+        let candidate = holds_index_pair(block);
         crate::telemetry::count(if candidate { "canonicalize_reroll_census_required" }
             else { "canonicalize_reroll_census_skipped" }, 1);
         if !candidate { return; }
@@ -335,10 +357,17 @@ fn reroll_two_index_blocks_impl<const PREFILTER: bool>(block: &mut Block, live: 
     }
 }
 
+fn holds_index_pair(block: &Block) -> bool {
+    block.0.windows(4).any(|window| {
+        indexed_local_declaration(&window[0]).is_some_and(|(_, _, index)| index == 1)
+            && indexed_local_declaration(&window[2]).is_some_and(|(_, _, index)| index == 2)
+    })
+}
+
 fn reroll_pair_candidate(
     block: &Block,
     index: usize,
-    usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>,
+    usage: &crate::inline_temps::Usages,
 ) -> Option<(RcLocal, RValue)> {
     let (first_local, first_base, first_index) = indexed_local_declaration(&block.0[index])?;
     let (second_local, second_base, second_index) = indexed_local_declaration(&block.0[index + 2])?;
@@ -399,7 +428,7 @@ fn indexed_local_declaration(statement: &Statement) -> Option<(&RcLocal, &RValue
 fn local_is_confined(
     region: &[Statement],
     local: &RcLocal,
-    usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>,
+    usage: &crate::inline_temps::Usages,
 ) -> bool {
     let Some(whole) = usage.get(local) else {
         return false;
@@ -467,6 +496,28 @@ fn contains_goto_or_label(block: &Block) -> bool {
     })
 }
 
+/// `if c then ... return end` and the `if` the source has as its `elseif`.
+fn is_elseif(first: &Statement, next: &Statement) -> bool {
+    let (Statement::If(guard), Statement::If(branch)) = (first, next) else { return false };
+    !guard.is_scope() && !branch.is_scope()
+        && guard.else_block.lock().is_empty()
+        && ends_in_return(&guard.then_block.lock())
+        && crate::source_lines::continues(first, next)
+        && !contains_goto_or_label(&guard.then_block.lock())
+        && !contains_goto_or_label(&branch.then_block.lock())
+        && !contains_goto_or_label(&branch.else_block.lock())
+}
+
+fn chain_elseifs(statements: &mut Vec<Statement>) {
+    for index in (1..statements.len()).rev() {
+        if is_elseif(&statements[index - 1], &statements[index]) {
+            let chained = statements.remove(index);
+            let Statement::If(guard) = &statements[index - 1] else { unreachable!() };
+            guard.else_block.lock().0.push(chained);
+        }
+    }
+}
+
 /// Adjacent `if scrutinee == CONST then ... return end` arms become one
 /// `if/elseif` chain. Requiring the same pure scrutinee and distinct literal
 /// constants prevents unrelated early-return guards from being nested merely
@@ -489,6 +540,7 @@ fn chain_adjacent_return_ifs(statements: &mut Vec<Statement>) {
                 || constants
                     .iter()
                     .any(|constant| rvalue_exact_eq(constant, &next_constant))
+                || crate::source_lines::ended_before(&statements[end - 1], &statements[end])
             {
                 break;
             }

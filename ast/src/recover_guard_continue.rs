@@ -50,7 +50,7 @@ use crate::{
     deinline::rvalue_exact_eq,
     expression_budget::guard_expression_cost as expression_cost,
     flatten_guards::{block_size, contains_goto_or_label, negate},
-    Binary, BinaryOperation, Block, Continue, If, RValue, Statement, Traverse, Unary,
+    Binary, BinaryOperation, Block, Continue, If, RValue, Statement, Unary,
     UnaryOperation,
 };
 
@@ -73,7 +73,7 @@ const MAX_MERGED_GUARD_COST: usize = 48;
 
 /// See module docs.
 pub fn recover_guard_continue(block: &mut Block) {
-    process_block(block, false);
+    crate::functions::each(block, |body, _| process_block(body, false));
 }
 
 /// Recurse into every nested structure to (a) process nested loops/closures and
@@ -91,12 +91,15 @@ fn process_block(block: &mut Block, is_loop_body: bool) {
 }
 
 fn descend_into(statement: &mut Statement) {
-    descend_closures(statement);
     match statement {
         // An `if` is not a loop body; recurse only to reach nested loops/closures.
         Statement::If(r#if) => {
             process_block(&mut r#if.then_block.lock(), false);
             process_block(&mut r#if.else_block.lock(), false);
+            if crate::source_lines::else_stands_first(r#if) {
+                std::mem::swap(&mut r#if.then_block, &mut r#if.else_block);
+                r#if.condition = negate(std::mem::replace(&mut r#if.condition, crate::Literal::Nil.into()));
+            }
         }
         Statement::While(r#while) => process_block(&mut r#while.block.lock(), true),
         Statement::NumericFor(numeric_for) => process_block(&mut numeric_for.block.lock(), true),
@@ -110,35 +113,13 @@ fn descend_into(statement: &mut Statement) {
     }
 }
 
-/// Closures are stitched back into the module body by `link_upvalues`, so this
-/// whole-module pass must descend into them explicitly. A closure boundary resets
-/// the loop context (a `continue` cannot cross a function boundary), which the
-/// fresh `recover_guard_continue` entry guarantees.
-///
-/// This reaches only closures embedded in the statement's *expressions* (e.g. an
-/// assignment RHS or call argument); `post_traverse_rvalues` stops at block
-/// boundaries (`Closure` has an empty `Traverse` impl). Closures sitting as
-/// *statements* inside nested blocks are reached by the structural recursion in
-/// `descend_into`/`process_block`, so the two mechanisms cover disjoint positions.
-fn descend_closures(statement: &mut Statement) {
-    let mut functions = Vec::new();
-    statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-        if let RValue::Closure(closure) = rvalue {
-            functions.push(closure.function.clone());
-        }
-        None
-    });
-    for function in functions {
-        recover_guard_continue(&mut function.lock().body);
-    }
-}
-
 /// Peel every trailing `if cond then BODY end` from a loop body into guard
 /// clauses. Only the *last* statement can ever be a guard (otherwise the
 /// introduced `continue` would skip the statements after it), so after each hoist
 /// we re-examine the newly exposed tail, collapsing a whole nested staircase.
 fn peel_trailing_guards(body: &mut Vec<Statement>) {
     loop {
+        let mut written = None;
         let fire = match body.last() {
             Some(Statement::If(r#if)) => {
                 if !r#if.else_block.lock().0.is_empty() {
@@ -154,7 +135,10 @@ fn peel_trailing_guards(body: &mut Vec<Statement>) {
                         && !matches!(then.0.last(), Some(Statement::Break(_) | Statement::Return(_)))
                         // never entangle with goto/label structure
                         && !contains_goto_or_label(&then.0)
-                        && heuristics_fire(&r#if.condition, &then.0)
+                        && {
+                            written = written_guards(r#if, &then);
+                            written.as_ref().map_or_else(|| heuristics_fire(&r#if.condition, &then.0), |guards| !guards.is_empty())
+                        }
                 }
             }
             _ => false,
@@ -172,8 +156,27 @@ fn peel_trailing_guards(body: &mut Vec<Statement>) {
             ..
         } = r#if;
         let body_stmts = std::mem::take(&mut then_block.lock().0);
-        body.extend(build_guards(condition));
-        body.extend(body_stmts);
+        let Some(written) = written else {
+            body.extend(build_guards(condition));
+            body.extend(body_stmts);
+            continue;
+        };
+        let mut conjuncts = Vec::new();
+        flatten_and(condition, &mut conjuncts);
+        let mut conjuncts = conjuncts.into_iter();
+        for count in written {
+            let disjunction = conjuncts.by_ref().take(count)
+                .map(|conjunct| strip_not(conjunct).unwrap_or_else(negate))
+                .reduce(|left, right| Binary::new(left, right, BinaryOperation::Or).into());
+            body.extend(disjunction.map(guard));
+        }
+        match conjuncts.reduce(|left, right| Binary::new(left, right, BinaryOperation::And).into()) {
+            Some(condition) => {
+                body.push(If::new(condition, Block(body_stmts), Block::default()).into());
+                return;
+            }
+            None => body.extend(body_stmts),
+        }
         // loop: the appended BODY tail may itself be a trailing guard
     }
 }
@@ -183,6 +186,9 @@ fn peel_trailing_guards(body: &mut Vec<Statement>) {
 /// left-to-right order, and `or` preserves the original conditional evaluation
 /// of every later predicate (including side effects).
 fn merge_adjacent_terminal_guards(body: &mut Vec<Statement>) {
+    if !body.windows(2).any(|pair| guards_have_same_terminal(&pair[0], &pair[1])) {
+        return;
+    }
     let input = std::mem::take(body);
     let mut output = Vec::with_capacity(input.len());
     let mut input = input.into_iter().peekable();
@@ -324,10 +330,11 @@ fn and_conjunct_count(value: &RValue) -> usize {
 }
 
 fn guards_have_same_terminal(left: &Statement, right: &Statement) -> bool {
+    let apart = crate::source_lines::ended_before(left, right);
     let (Statement::If(left), Statement::If(right)) = (left, right) else {
         return false;
     };
-    if !right.else_block.lock().0.is_empty() {
+    if apart || !right.else_block.lock().0.is_empty() {
         return false;
     }
 
@@ -337,7 +344,8 @@ fn guards_have_same_terminal(left: &Statement, right: &Statement) -> bool {
         ([Statement::Continue(_)], [Statement::Continue(_)])
         | ([Statement::Break(_)], [Statement::Break(_)]) => true,
         ([Statement::Return(left)], [Statement::Return(right)]) => {
-            left.values.len() == right.values.len()
+            !left.site.differs(right.site)
+                && left.values.len() == right.values.len()
                 && left
                     .values
                     .iter()
@@ -346,6 +354,31 @@ fn guards_have_same_terminal(left: &Statement, right: &Statement) -> bool {
         }
         _ => false,
     }
+}
+
+/// How many conjuncts each guard of the source tests, where the lines of the
+/// conjuncts and the body are known: a guard's `continue` and `end` take two
+/// lines before what follows it.
+fn written_guards(branch: &If, body: &Block) -> Option<Vec<usize>> {
+    let mut conjuncts = Vec::new();
+    flatten_and(branch.condition.clone(), &mut conjuncts);
+    let mut lines: Vec<_> = conjuncts.iter().map(crate::source_lines::value).collect();
+    if let [only] = &mut lines[..] {
+        *only = crate::source_lines::condition(branch);
+    } else if !lines[0].known() {
+        lines[0] = crate::source_lines::condition(branch);
+    }
+    let starts: Option<Vec<_>> = lines[1..].iter().map(|lines| lines.first())
+        .chain([body.first().and_then(crate::source_lines::first_line)]).collect();
+    let mut guards = Vec::new();
+    let mut tested = 0;
+    for (index, (lines, next)) in lines.iter().zip(starts?).enumerate() {
+        if lines.last()? + 2 < next {
+            guards.push(index + 1 - tested);
+            tested = index + 1;
+        }
+    }
+    Some(guards)
 }
 
 /// Refusal-by-default: fire only when the rewrite buys readability.

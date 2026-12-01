@@ -24,15 +24,14 @@
 //! right = v3
 //! ```
 
-use rustc_hash::FxHashMap;
 
-use crate::{inline_temps::Usage, Block, LValue, RValue, RcLocal, Statement};
+use crate::{inline_temps::Usages, Block, LValue, RValue, RcLocal, Statement};
 
 pub fn fold_tuple_copies(block: &mut Block) {
     // The shape is rare; count usage only when some block contains it.
-    if has_shape(block) {
+    if crate::functions::any(block, has_shape) {
         let usage = crate::inline_temps::collect_usage(block);
-        fold_block(block, &usage);
+        crate::functions::each(block, |body, _| fold_block(body, &usage));
     }
 }
 
@@ -40,11 +39,7 @@ fn has_shape(block: &Block) -> bool {
     block.0.windows(2).any(|pair| tuple_temporaries(&pair[0]).is_some_and(|temporaries| copied_from(&pair[1], &temporaries).is_some()))
         || block.0.windows(3).any(|triple| swap_shape(triple).is_some())
         || block.0.iter().any(|statement| {
-            let mut found = false;
-            crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
-                found = found || has_shape(&closure.function.lock().body);
-            });
-            found || match statement {
+            match statement {
                 Statement::If(r#if) => has_shape(&r#if.then_block.lock()) || has_shape(&r#if.else_block.lock()),
                 Statement::While(r#while) => has_shape(&r#while.block.lock()),
                 Statement::Repeat(repeat) => has_shape(&repeat.block.lock()),
@@ -55,15 +50,8 @@ fn has_shape(block: &Block) -> bool {
         })
 }
 
-fn fold_block(block: &mut Block, usage: &FxHashMap<RcLocal, Usage>) {
+fn fold_block(block: &mut Block, usage: &Usages) {
     for statement in &mut block.0 {
-        let mut functions = Vec::new();
-        crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
-            functions.push(closure.function.clone());
-        });
-        for function in functions {
-            fold_block(&mut function.lock().body, usage);
-        }
         match statement {
             Statement::If(r#if) => {
                 fold_block(&mut r#if.then_block.lock(), usage);
@@ -145,7 +133,7 @@ fn copied_from<'a>(statement: &'a Statement, temporaries: &[&RcLocal]) -> Option
 /// The targets, in declaration order, of a tuple declaration at `index` whose
 /// generated temporaries are each stored once into a distinct local by the
 /// statements right after it and read nowhere else.
-fn targets(stmts: &[Statement], index: usize, usage: &FxHashMap<RcLocal, Usage>) -> Option<Vec<RcLocal>> {
+fn targets(stmts: &[Statement], index: usize, usage: &Usages) -> Option<Vec<RcLocal>> {
     let temporaries = tuple_temporaries(&stmts[index])?;
     let copies = stmts.get(index + 1..=index + temporaries.len())?;
     let mut targets: Vec<Option<&RcLocal>> = vec![None; temporaries.len()];

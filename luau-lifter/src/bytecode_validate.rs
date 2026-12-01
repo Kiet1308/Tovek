@@ -173,6 +173,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
             return Err(format!("prototype {id}: empty instruction stream"));
         }
         let mut starts = vec![true; code.len()];
+        let (mut generic_loops, mut units) = (false, false);
         let mut pc = 0;
         while pc < code.len() {
             let op = match code[pc] {
@@ -180,6 +181,8 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                 | Instruction::AD { op_code, .. }
                 | Instruction::E { op_code, .. } => op_code,
             };
+            generic_loops |= matches!(op, LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORGLOOP);
+            units |= matches!(op, LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_CAPTURE | LOP_NAMECALL | LOP_NAMECALLUDATA);
             if op.has_aux() {
                 let slot = starts
                     .get_mut(pc + 1)
@@ -428,8 +431,8 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         }
         // Use the same long-jump trampoline rule as lifting before it builds
         // the generic-for provenance map, which requires one prep per step.
-        let mut paired = vec![false; code.len()];
-        for pc in (0..code.len()).filter(|pc| starts[*pc]) {
+        let mut paired = vec![false; if generic_loops { code.len() } else { 0 }];
+        for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
             if let Instruction::AD { op_code: LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, d, .. } = code[pc] {
                 let step = crate::lifter::loop_jump_target(code, pc, d);
                 match code.get(step) {
@@ -439,7 +442,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                 }
             }
         }
-        for pc in (0..code.len()).filter(|pc| starts[*pc]) {
+        for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
             if matches!(code[pc], Instruction::AD { op_code: LOP_FORGLOOP, .. }) && !paired[pc] {
                 return Err(format!("prototype {id}, pc {pc}: FORGLOOP without FORGPREP"));
             }
@@ -477,8 +480,8 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         }
         // The lifter reads a closure with its CAPTURE list, and NAMECALL with the
         // CALL that uses it, as single units. Compilers always emit them intact.
-        let mut captured = vec![false; code.len()];
-        for pc in (0..code.len()).filter(|pc| starts[*pc]) {
+        let mut captured = vec![false; if units { code.len() } else { 0 }];
+        for pc in (0..captured.len()).filter(|pc| starts[*pc]) {
             let error = |what: &str| format!("prototype {id}, pc {pc}: invalid {what}");
             match code[pc] {
                 Instruction::AD {

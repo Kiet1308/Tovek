@@ -11,6 +11,7 @@ use tuple::Map;
 
 use crate::{
     block::{BlockEdge, BranchType},
+    dominators::Dominators,
     function::Function,
 };
 
@@ -129,10 +130,13 @@ fn match_conditional_sequence(
     let block = function.block(node).unwrap();
     if let Some(r#if) = block.last().and_then(|s| s.as_if()) {
         let first_condition = &r#if.condition;
-        let test_pattern = |second_conditional, other, other_args: FxHashMap<&ast::RcLocal, &ast::RValue>| {
-            let second_conditional_successors = function.edges(second_conditional).collect_vec();
+        let test_pattern = |second_conditional, other, other_args: &[(ast::RcLocal, ast::RValue)]| {
             let second_block = function.block(second_conditional).unwrap();
-            if let Some(second_conditional_if) = second_block.last().and_then(|s| s.as_if()) {
+            if second_block.len() <= 2
+                && let Some(second_conditional_if) = second_block.last().and_then(|s| s.as_if())
+            {
+                let other_args = argument_refs(other_args);
+                let second_conditional_successors = function.edges(second_conditional).collect_vec();
                 if second_conditional_successors.len() == 2
                     && let Ok(edge_to_other) = second_conditional_successors
                         .iter()
@@ -191,9 +195,8 @@ fn match_conditional_sequence(
         let (then_edge, else_edge) = first_terminator;
         if function.predecessor_blocks(then_edge.target()).count() == 1
             && then_edge.weight().arguments.is_empty()
-            && let else_args = argument_refs(&else_edge.weight().arguments)
             && let Some((second_condition, assign)) =
-                test_pattern(then_edge.target(), else_edge.target(), else_args)
+                test_pattern(then_edge.target(), else_edge.target(), &else_edge.weight().arguments)
         {
             let second_terminator = function.conditional_edges(then_edge.target()).unwrap();
             if second_terminator.0.target() == else_edge.target() {
@@ -227,9 +230,8 @@ fn match_conditional_sequence(
             }
         } else if function.predecessor_blocks(else_edge.target()).count() == 1
             && else_edge.weight().arguments.is_empty()
-            && let then_args = argument_refs(&then_edge.weight().arguments)
             && let Some((second_condition, assign)) =
-                test_pattern(else_edge.target(), then_edge.target(), then_args)
+                test_pattern(else_edge.target(), then_edge.target(), &then_edge.weight().arguments)
         {
             let second_terminator = function.conditional_edges(else_edge.target()).unwrap();
             if first_terminator.0.target() == second_terminator.0.target() {
@@ -407,9 +409,13 @@ fn make_bool_conditional(
     then_value: ast::RValue,
     else_value: ast::RValue,
 ) -> Option<ast::RValue> {
+    // A helper and its copies keep one form until they are compared.
+    let copied = |value: &ast::RValue| function.globals.is_copied(ast::source_lines::value(value));
+    let compared = function.inlined_elsewhere || copied(&then_value) || copied(&else_value);
     let block = function.block_mut(node).unwrap();
     let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
-    ast::select_value(&mut r#if.condition, then_value, else_value)
+    let select = if compared { ast::select_value } else { ast::select_value_or_expression };
+    select(&mut r#if.condition, then_value, else_value)
 }
 
 /// The local a collapsed conditional's value is assigned to in its head. The
@@ -438,21 +444,6 @@ fn collapsed_value_local(
 // local a; if g then a = true else a = false end; return a -> return g and true or false
 // local a; if g then a = false else a = true end; return a -> return not g
 // local a; if g == 1 then a = true else a = false end; return a -> return g == 1
-/// A return value that, in tail/return position, can yield MORE than one value.
-/// Collapsing such an arm of a return-diamond through `and`/`or` (which adjust
-/// their operands to one value) would truncate it, changing semantics. Mirrors
-/// `ast::deinline::is_scalar_return_value` (negated), which is not reachable from
-/// the `cfg` crate.
-fn is_multret_tail(rv: &ast::RValue) -> bool {
-    matches!(
-        rv,
-        ast::RValue::Call(_)
-            | ast::RValue::MethodCall(_)
-            | ast::RValue::VarArg(_)
-            | ast::RValue::Select(_)
-    )
-}
-
 /// Collapses an `if` whose arms only choose the value of one phi into a
 /// select (`c and x or y`) bound to a local, which the edges pass to the phi.
 /// A captured version (`captured`) shares its cell with the other versions
@@ -465,9 +456,10 @@ fn structure_bool_conditional(
     node: NodeIndex,
     captured: &impl Fn(&ast::RcLocal) -> bool,
 ) -> bool {
-    let match_triangle = |assigner, next, next_args: FxHashMap<&ast::RcLocal, &ast::RValue>| {
+    let match_triangle = |assigner, next, next_args: &[(ast::RcLocal, ast::RValue)]| {
         if let Some(edge_to_next) = function.unconditional_edge(assigner)
             && edge_to_next.target() == next
+            && let next_args = argument_refs(next_args)
             && edge_to_next.weight().arguments.iter().all(|(p, _)| next_args.contains_key(p))
             && let Some(assign) = single_assign(function.block(assigner).unwrap())
             // TODO: allow multiple unused (excl. first) locals in left
@@ -504,6 +496,8 @@ fn structure_bool_conditional(
                 })
                 .exactly_one()
             {
+                // A variable the source assigns, not one value.
+                if res_local.0.lock().4.assigned { return false; }
                 let res_local = collapsed_value_local(function, res_local, then_edge.target(), &[node]);
                 let (then_edge, else_edge) = (then_edge.id(), else_edge.id());
                 // TODO: unnecessary clones
@@ -543,11 +537,12 @@ fn structure_bool_conditional(
                 .predecessor_blocks(then_edge.target())
                 .exactly_one()
                 .is_ok()
-            && let else_args = argument_refs(&else_edge.weight().arguments)
             && let Some((res_local, then_value, else_value)) =
-                match_triangle(then_edge.target(), else_edge.target(), else_args)
+                match_triangle(then_edge.target(), else_edge.target(), &else_edge.weight().arguments)
         {
             let then_block = then_edge.target();
+            // A variable the source assigns, not one value.
+            if res_local.0.lock().4.assigned { return false; }
             let res_local = collapsed_value_local(function, res_local, else_edge.target(), &[node, then_block]);
             let (then_edge, else_edge) = (
                 function.unconditional_edge(then_block).unwrap().id(),
@@ -587,11 +582,12 @@ fn structure_bool_conditional(
                 .predecessor_blocks(else_edge.target())
                 .exactly_one()
                 .is_ok()
-            && let then_args = argument_refs(&then_edge.weight().arguments)
             && let Some((res_local, else_value, then_value)) =
-                match_triangle(else_edge.target(), then_edge.target(), then_args)
+                match_triangle(else_edge.target(), then_edge.target(), &then_edge.weight().arguments)
         {
             let else_block = else_edge.target();
+            // A variable the source assigns, not one value.
+            if res_local.0.lock().4.assigned { return false; }
             let res_local = collapsed_value_local(function, res_local, then_edge.target(), &[node, else_block]);
             let (then_edge, else_edge) = (
                 then_edge.id(),
@@ -653,6 +649,8 @@ fn structure_bool_conditional(
             let else_value = else_assign.right[0].clone();
             let then_block = then_edge.target();
             let else_block = else_edge.target();
+            // A variable the source assigns, not one value.
+            if then_param.0.lock().4.assigned { return false; }
             let res_local = collapsed_value_local(function, then_param, then_next, &[node, then_block, else_block]);
             let (then_edge, else_edge) = (
                 function.unconditional_edge(then_block).unwrap().id(),
@@ -687,78 +685,6 @@ fn structure_bool_conditional(
                     pos,
                     ast::Assign::new(vec![res_local.into()], vec![res]).into(),
                 );
-                true
-            } else {
-                false
-            }
-        } else if let (then_target, else_target) = (then_edge.target(), else_edge.target())
-            && function
-                .predecessor_blocks(then_target)
-                .exactly_one()
-                .is_ok()
-            && function
-                .predecessor_blocks(else_target)
-                .exactly_one()
-                .is_ok()
-            && function.successor_blocks(then_target).next().is_none()
-            && function.successor_blocks(else_target).next().is_none()
-            && let Ok(ast::Statement::Return(ast::Return {
-                values: then_values,
-                ..
-            })) = function.block(then_target).unwrap().iter().exactly_one()
-            && let Ok(then_value) = then_values.iter().exactly_one()
-            && let Ok(ast::Statement::Return(ast::Return {
-                values: else_values,
-                ..
-            })) = function.block(else_target).unwrap().iter().exactly_one()
-            && let Ok(else_value) = else_values.iter().exactly_one()
-        {
-            // TODO: unnecessary clones
-            let then_value = then_value.clone();
-            let else_value = else_value.clone();
-
-            // Both arms are `return <single value>` and the collapsed result is
-            // pushed straight into a multret return position below
-            // (`block.push(Return::new(vec![res]))`). If either value is a multret
-            // tail (a call / method call / vararg / select), the `cond and then or
-            // else` form built by `make_bool_conditional` truncates it to ONE
-            // value, whereas the original `return tail` propagates ALL of its
-            // values (C7: `if flag then return a() end return b()` returned only
-            // a()'s first value). Refuse the collapse so the genuine
-            // `if c then return a() else return b() end` is preserved. A single-LHS
-            // *assignment* (the assign/triangle branches above) truncates anyway,
-            // so this guard is scoped to the return-diamond branch only.
-            if is_multret_tail(&then_value) || is_multret_tail(&else_value) {
-                return false;
-            }
-            // Two RETURNs are two source `return`s: `return c and a or b`
-            // compiles to one. Only `return true` / `return false` arms on a
-            // condition that is already a boolean fold, into the plain
-            // `return a == b`; other values keep the source's
-            // `if c then return a end return b`.
-            let condition_is_boolean = function
-                .block(node)
-                .and_then(|block| block.last())
-                .and_then(|statement| statement.as_if())
-                .is_some_and(|r#if| ast::is_boolean(&r#if.condition));
-            if !condition_is_boolean
-                || !matches!(
-                    (&then_value, &else_value),
-                    (
-                        ast::RValue::Literal(ast::Literal::Boolean(_)),
-                        ast::RValue::Literal(ast::Literal::Boolean(_))
-                    )
-                )
-            {
-                return false;
-            }
-
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value) {
-                function.remove_block(then_target);
-                function.remove_block(else_target);
-                let block = function.block_mut(node).unwrap();
-                block.pop();
-                block.push(ast::Return::new(vec![res]).into());
                 true
             } else {
                 false
@@ -837,6 +763,7 @@ fn try_remove_unnecessary_condition(function: &mut Function, node: NodeIndex) ->
         && then_edge.weight().arguments == else_edge.weight().arguments
     {
         let target = then_edge.target();
+        function.usages = None;
         // TODO: check if this works (+ restructuring/src/jump.rs)
         let cond = function
             .block_mut(node)
@@ -909,7 +836,7 @@ fn is_for_body_edge(function: &Function, before: NodeIndex, body: NodeIndex) -> 
 // TODO: STYLE: rename to merge_blocks or something
 /// Whether `node` joins a loop's own exit with an exit from inside its body
 /// (a `break`): one predecessor is a loop header dominating another.
-fn joins_loop_exits(function: &Function, dominators: &crate::dominators::Dominators, node: NodeIndex) -> bool {
+fn joins_loop_exits(function: &Function, dominators: &Dominators, node: NodeIndex) -> bool {
     let dominated_by = |node: NodeIndex, by: NodeIndex| {
         dominators.dominators(node).is_some_and(|mut chain| chain.any(|dominator| dominator == by))
     };
@@ -921,7 +848,16 @@ fn joins_loop_exits(function: &Function, dominators: &crate::dominators::Dominat
         })
 }
 
-pub fn structure_jumps(function: &mut Function, dominators: &crate::dominators::Dominators) -> bool {
+/// `dominators` are those of `function`; missing, they are computed when first
+/// asked for. Until then only the entry took in blocks it alone leads to, which
+/// leaves dominance between the other blocks as it was.
+pub fn structure_jumps(function: &mut Function, dominators: &mut Option<Dominators>) -> bool {
+    fn known<'a>(function: &Function, dominators: &'a mut Option<Dominators>) -> &'a Dominators {
+        dominators.get_or_insert_with(|| {
+            let _timer = ast::prof::Timer::new(&ast::prof::F_SIMPLE_FAST);
+            Dominators::new(function.graph(), function.entry().unwrap())
+        })
+    }
     let mut did_structure = false;
     for node in function.graph().node_indices().collect_vec() {
         // we call function.remove_block, that might've resulted in node being removed
@@ -940,10 +876,11 @@ pub fn structure_jumps(function: &mut Function, dominators: &crate::dominators::
             // `break` and the loop's own exit would carry them, which no
             // structure can place.
             let shared_transfer = !function.graph().edge_weight(jump_edge).unwrap().arguments.is_empty()
-                && joins_loop_exits(function, dominators, node);
+                && joins_loop_exits(function, known(function, dominators), node);
             if block.is_empty() && !shared_transfer {
                 let mut remove = true;
                 for pred in function.predecessor_blocks(node).collect_vec() {
+                    known(function, dominators);
                     // An empty block immediately after FORGLOOP/FORNLOOP is the
                     // compiler's unconditional-break body.  Collapsing it
                     // rewires the Then arm to the follow block and erases the
@@ -967,12 +904,14 @@ pub fn structure_jumps(function: &mut Function, dominators: &crate::dominators::
                 }
             }
             if function.predecessor_blocks(jump_target).count() == 1
-                && dominators
-                    .dominators(jump_target)
-                    .map(|mut d| d.contains(&node))
-                    .unwrap_or(false)
                 // TODO: remove args or smthn idk
                 && function.graph().edge_weight(jump_edge).unwrap().arguments.is_empty()
+                // The entry dominates whatever it leads to.
+                && (function.entry() == &Some(node)
+                    || known(function, dominators)
+                        .dominators(jump_target)
+                        .map(|mut d| d.contains(&node))
+                        .unwrap_or(false))
             {
                 // assert!(function.graph().edge_weight(jump_edge).unwrap().arguments.is_empty());
                 let edges = function.remove_edges(jump_target);
@@ -980,7 +919,10 @@ pub fn structure_jumps(function: &mut Function, dominators: &crate::dominators::
                 if &Some(jump_target) == function.entry() {
                     function.set_entry(node);
                 }
-                function.block_mut(node).unwrap().extend(body.0);
+                let block = function.block_mut(node).unwrap();
+                let offset = block.len();
+                if block.is_empty() { *block = body; } else { block.extend(body.0); }
+                if let Some(usages) = &mut function.usages { usages.merge(jump_target, node, offset); }
                 function.set_edges(node, edges);
                 did_structure = true;
             }

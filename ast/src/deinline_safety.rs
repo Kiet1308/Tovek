@@ -20,25 +20,28 @@ pub(crate) struct CaptureSafety {
     written_globals: FxHashSet<Vec<u8>>,
     /// The module names `getfenv` or `setfenv` (`_G.setfenv` too).
     dynamic_environment: bool,
+    /// A text reads `getfenv` or `setfenv`, whatever it is for.
+    environment_text: bool,
     /// How the module reaches `debug.info`, which reads call frames.
     frames: FrameReads,
     /// The locals each function reads as upvalues, by its identity.
-    upvalues: FxHashMap<usize, FxHashSet<u64>>,
+    upvalues: FxHashMap<usize, std::rc::Rc<FxHashSet<u64>>>,
     /// Shared function bodies whose closure occurrences disagree on incoming locals.
     ambiguous_upvalues: FxHashSet<usize>,
     /// Value captures read a snapshot, not a later value of the same SSA-coalesced local.
     copied_upvalues: FxHashMap<usize, FxHashSet<u64>>,
-    /// When each local is written and copied, in statement order (see [`Self::copies_unchanged`]).
-    copy_timing: FxHashMap<u64, CopyTiming>,
+    /// The walk's steps that tell when each local is written and copied, and
+    /// what they come to ([`Self::copy_timing`]).
+    events: Vec<Event>,
+    copy_timing: std::cell::OnceCell<FxHashMap<u64, CopyTiming>>,
     /// Each function's closure: the function creating it, the order of that
     /// statement, and the loops around it there ([`Self::copies_agree_at`]).
     created: FxHashMap<usize, (Option<usize>, u32, usize)>,
     /// The order of the statement being walked, counting from the module's first.
     order: u32,
     statement_order: u32,
-    /// The loops around it in its function: the loop statement's order, and
-    /// the locals declared outside it that it writes.
-    loops: Vec<(u32, Vec<u64>)>,
+    /// The loops around it in its function.
+    loops: usize,
     /// Who may run a function that assigns a cell (see [`Self::private_writers`]).
     calls: CallGraph,
     visited: FxHashSet<usize>,
@@ -48,6 +51,8 @@ pub(crate) struct CaptureSafety {
     read_timing: bool,
     /// The caller guarantees that numbers will not be respelled through libraries.
     literal_numbers: bool,
+    /// The constants out of the tree while copies are matched.
+    kept_constants: std::rc::Rc<crate::deinline::kept_constants::Kept>,
     exhausted: bool,
 }
 
@@ -66,6 +71,8 @@ struct FrameReads {
     /// Some `debug.info` call may hand out a function (`f`), which can then
     /// run without its name.
     functions: bool,
+    /// The calls of [`frame_scan`] loops.
+    scans: FxHashSet<usize>,
     /// The functions making such a call that one more frame below them may
     /// change ([`reads_beyond_caller`]), by identity.
     callers: FxHashSet<usize>,
@@ -78,23 +85,51 @@ struct FrameReads {
 /// tells whether code other than a named call may run a function.
 #[derive(Default)]
 struct CallGraph {
-    /// Reads of each local, and those calling it by name (`f(...)`).
-    reads: FxHashMap<u64, u32>,
-    callee_reads: FxHashMap<u64, u32>,
-    /// Per local, the argument positions (below 64) where a call of it the
-    /// de-inliners did not rebuild passes a literal.
-    literal_arguments: FxHashMap<u64, u64>,
+    /// The local of each read, and each call by a local's name (`f(...)`).
+    reads: Vec<u64>,
+    called: Vec<Called>,
+    counted: std::cell::OnceCell<Counted>,
     /// Each function's closure expressions, and the one local declarations
     /// bind them to (`local function f`), when every one of them does.
     closures: FxHashMap<usize, u32>,
     bound: FxHashMap<usize, (u32, Option<u64>)>,
-    /// The functions assigning each cell, and those calling each local.
+    /// The functions assigning each cell.
     writers: FxHashMap<u64, FxHashSet<usize>>,
+    private_writers: std::cell::RefCell<FxHashMap<u64, Option<std::rc::Rc<FxHashSet<u64>>>>>,
+}
+
+/// A call by a local's name, made in `owner`.
+struct Called {
+    callee: u64,
+    owner: Option<usize>,
+    /// The argument positions (below 64) where it passes a literal; none for
+    /// a call the de-inliners rebuilt.
+    literals: u64,
+}
+
+/// What [`CallGraph`] lists, by local: few censuses are asked.
+#[derive(Default)]
+struct Counted {
+    /// Reads of each local, and those calling it by name.
+    reads: FxHashMap<u64, u32>,
+    callee_reads: FxHashMap<u64, u32>,
+    literal_arguments: FxHashMap<u64, u64>,
+    /// The functions calling each local.
     callers: FxHashMap<u64, FxHashSet<usize>>,
     /// The function declaring each local (`None`: the chunk). A call it
     /// makes runs on its own activation's cells, never on another's.
     declared_in: FxHashMap<u64, Option<usize>>,
-    private_writers: std::cell::RefCell<FxHashMap<u64, Option<std::rc::Rc<FxHashSet<u64>>>>>,
+}
+
+/// A step of the walk, for [`CaptureSafety::copy_timing`].
+enum Event {
+    Declared { local: u64, owner: Option<usize>, parameter: bool },
+    Written { local: u64, owner: Option<usize>, order: u32 },
+    Captured { local: u64, owner: Option<usize>, order: u32 },
+    LoopStart(u32),
+    LoopEnd(u32),
+    FunctionStart,
+    FunctionEnd,
 }
 
 /// How much a census traversal records: [`SHAPE`] only its size, depth and
@@ -176,8 +211,9 @@ impl CaptureSafety {
             }
             let &(declarations, name) = calls.bound.get(&function)?;
             let name = name?;
-            let called_only = calls.reads.get(&name).copied().unwrap_or(0)
-                == calls.callee_reads.get(&name).copied().unwrap_or(0);
+            let counted = self.counted();
+            let called_only = counted.reads.get(&name).copied().unwrap_or(0)
+                == counted.callee_reads.get(&name).copied().unwrap_or(0);
             if declarations != calls.closures.get(&function).copied().unwrap_or(0)
                 || self.rebound.contains(&name)
                 || !called_only
@@ -185,7 +221,7 @@ impl CaptureSafety {
                 return None;
             }
             names.insert(name);
-            pending.extend(calls.callers.get(&name).into_iter().flatten().copied());
+            pending.extend(counted.callers.get(&name).into_iter().flatten().copied());
         }
         Some(names)
     }
@@ -205,7 +241,8 @@ impl CaptureSafety {
         if let Some(known) = calls.private_writers.borrow().get(&cell) {
             return known.clone();
         }
-        let home = calls.declared_in.get(&cell).copied().flatten();
+        let counted = self.counted();
+        let home = counted.declared_in.get(&cell).copied().flatten();
         let result = (|| {
             let mut functions: FxHashSet<usize> = calls.writers.get(&cell).cloned().unwrap_or_default();
             let mut pending: Vec<usize> = functions.iter().copied().collect();
@@ -213,8 +250,8 @@ impl CaptureSafety {
             while let Some(function) = pending.pop() {
                 let &(declarations, name) = calls.bound.get(&function)?;
                 let name = name?;
-                let called_only = calls.reads.get(&name).copied().unwrap_or(0)
-                    == calls.callee_reads.get(&name).copied().unwrap_or(0);
+                let called_only = counted.reads.get(&name).copied().unwrap_or(0)
+                    == counted.callee_reads.get(&name).copied().unwrap_or(0);
                 if declarations != calls.closures.get(&function).copied().unwrap_or(0)
                     || self.rebound.contains(&name)
                     || !called_only
@@ -222,7 +259,7 @@ impl CaptureSafety {
                     return None;
                 }
                 if names.insert(name) {
-                    for &caller in calls.callers.get(&name).into_iter().flatten() {
+                    for &caller in counted.callers.get(&name).into_iter().flatten() {
                         if Some(caller) != home && functions.insert(caller) {
                             pending.push(caller);
                         }
@@ -261,7 +298,7 @@ impl CaptureSafety {
     /// no write to them follows a closure capturing them ([`CopyTiming`]).
     pub(crate) fn copies_unchanged(&self, function: usize) -> bool {
         !self.exhausted && self.copied_upvalues.get(&function).is_none_or(|locals| locals.iter().all(|local| {
-            !self.assigned.contains(local) || self.copy_timing.get(local).is_some_and(|timing| {
+            !self.assigned.contains(local) || self.copy_timing().get(local).is_some_and(|timing| {
                 !timing.unordered && timing.last_write.is_none_or(|write| write < timing.first_capture)
             })
         }))
@@ -281,7 +318,7 @@ impl CaptureSafety {
             if !self.assigned.contains(local) {
                 return true;
             }
-            let Some(timing) = self.copy_timing.get(local).filter(|timing| !timing.unordered) else { return false };
+            let Some(timing) = self.copy_timing().get(local).filter(|timing| !timing.unordered) else { return false };
             if timing.last_write.is_none_or(|write| write < timing.first_capture) {
                 return true;
             }
@@ -313,46 +350,91 @@ impl CaptureSafety {
         None
     }
 
-    fn declare(&mut self, local: u64, owner: Option<usize>) {
-        let loop_depth = self.loops.len();
-        self.copy_timing.entry(local)
-            .and_modify(|timing| timing.unordered = true)
-            .or_insert(CopyTiming { owner, loop_depth, last_write: None, writes: Vec::new(), first_capture: u32::MAX, unordered: false });
+    fn counted(&self) -> &Counted {
+        self.calls.counted.get_or_init(|| {
+            let mut counted = Counted::default();
+            for &local in &self.calls.reads {
+                *counted.reads.entry(local).or_default() += 1;
+            }
+            for call in &self.calls.called {
+                *counted.callee_reads.entry(call.callee).or_default() += 1;
+                *counted.literal_arguments.entry(call.callee).or_default() |= call.literals;
+                if let Some(owner) = call.owner {
+                    counted.callers.entry(call.callee).or_default().insert(owner);
+                }
+            }
+            for event in &self.events {
+                if let Event::Declared { local, owner, parameter: false } = *event {
+                    counted.declared_in.insert(local, owner);
+                }
+            }
+            counted
+        })
     }
 
-    fn written(&mut self, local: u64, owner: Option<usize>, order: u32) {
-        let timing = self.copy_timing.entry(local).or_insert_with(CopyTiming::unordered);
-        if timing.owner != owner {
-            timing.unordered = true;
-        } else if let Some((_, written)) = self.loops.get_mut(timing.loop_depth) {
-            written.push(local);
-        } else {
-            timing.last_write = timing.last_write.max(Some(order));
-            timing.writes.push((order, order));
-        }
-    }
-
-    fn captured_at(&mut self, local: u64, owner: Option<usize>) {
-        let order = self.statement_order;
-        let timing = self.copy_timing.entry(local).or_insert_with(CopyTiming::unordered);
-        // A capture inside another function runs after its creator's own one.
-        if timing.owner == owner {
-            let order = self.loops.get(timing.loop_depth).map_or(order, |(start, _)| *start);
-            timing.first_capture = timing.first_capture.min(order);
-        }
+    /// When each local is written and copied, in statement order (see [`Self::copies_unchanged`]).
+    fn copy_timing(&self) -> &FxHashMap<u64, CopyTiming> {
+        self.copy_timing.get_or_init(|| {
+            let mut timings: FxHashMap<u64, CopyTiming> = FxHashMap::default();
+            // The loops around the event in its function: the loop statement's
+            // order, and the locals declared outside it that it writes.
+            let mut loops: Vec<(u32, Vec<u64>)> = Vec::new();
+            let mut around = Vec::new();
+            for event in &self.events {
+                match *event {
+                    Event::Declared { local, owner, .. } => {
+                        let loop_depth = loops.len();
+                        timings.entry(local)
+                            .and_modify(|timing| timing.unordered = true)
+                            .or_insert(CopyTiming { owner, loop_depth, last_write: None, writes: Vec::new(), first_capture: u32::MAX, unordered: false });
+                    }
+                    Event::Written { local, owner, order } => {
+                        let timing = timings.entry(local).or_insert_with(CopyTiming::unordered);
+                        if timing.owner != owner {
+                            timing.unordered = true;
+                        } else if let Some((_, written)) = loops.get_mut(timing.loop_depth) {
+                            written.push(local);
+                        } else {
+                            timing.last_write = timing.last_write.max(Some(order));
+                            timing.writes.push((order, order));
+                        }
+                    }
+                    Event::Captured { local, owner, order } => {
+                        let timing = timings.entry(local).or_insert_with(CopyTiming::unordered);
+                        // A capture inside another function runs after its creator's own one.
+                        if timing.owner == owner {
+                            let order = loops.get(timing.loop_depth).map_or(order, |(start, _)| *start);
+                            timing.first_capture = timing.first_capture.min(order);
+                        }
+                    }
+                    Event::LoopStart(order) => loops.push((order, Vec::new())),
+                    Event::LoopEnd(order) => {
+                        let (start, written) = loops.pop().expect("the loop's start");
+                        for local in written {
+                            if let Some(timing) = timings.get_mut(&local) {
+                                timing.last_write = timing.last_write.max(Some(order));
+                                timing.writes.push((start, order));
+                            }
+                        }
+                    }
+                    Event::FunctionStart => around.push(std::mem::take(&mut loops)),
+                    Event::FunctionEnd => loops = around.pop().expect("the function's start"),
+                }
+            }
+            timings
+        })
     }
 
     /// Walk a loop's body: its writes to locals declared outside it count at its end.
     fn loop_body<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &FxHashSet<u64>, owner: Option<usize>) {
-        if FACTS >= FULL { self.loops.push((self.statement_order, Vec::new())); }
+        if FACTS >= FULL {
+            self.events.push(Event::LoopStart(self.statement_order));
+            self.loops += 1;
+        }
         self.block::<FACTS, NODE_LIMIT>(statements, depth, upvalues, owner);
-        if FACTS >= FULL && let Some((start, written)) = self.loops.pop() {
-            for local in written {
-                if let Some(timing) = self.copy_timing.get_mut(&local) {
-                    timing.last_write = timing.last_write.max(Some(self.order));
-                    timing.writes.push((start, self.order));
-                }
-            }
+        if FACTS >= FULL {
+            self.loops -= 1;
+            self.events.push(Event::LoopEnd(self.order));
         }
     }
 
@@ -366,7 +448,7 @@ impl CaptureSafety {
     /// literal as argument `index` (an exhausted census may).
     pub(crate) fn literal_argument(&self, callee: &crate::RcLocal, index: usize) -> bool {
         self.exhausted || index >= 64
-            || self.calls.literal_arguments.get(&callee.stable_id()).is_some_and(|bits| bits & 1 << index != 0)
+            || self.counted().literal_arguments.get(&callee.stable_id()).is_some_and(|bits| bits & 1 << index != 0)
     }
 
     /// The full census saw each function body once. Required before using
@@ -431,8 +513,14 @@ impl CaptureSafety {
 
     /// A module that reads `getfenv`/`setfenv` can give a function its own
     /// globals, so the same code in a helper and in its caller may mean
-    /// different things. Luau neither inlines nor imports in such a module.
-    pub(crate) fn dynamic_environment(&self) -> bool { self.exhausted || self.dynamic_environment }
+    /// different things. Luau neither inlines nor imports in such a module:
+    /// where line info shows it inlined, a text of that name which is no key
+    /// (`countPlain(src, "getfenv")`) is no read of it.
+    pub(crate) fn dynamic_environment(&self) -> bool {
+        self.exhausted
+            || self.dynamic_environment
+            || (self.environment_text && crate::deinline::evidence::current().is_none_or(|copies| copies.shows_none()))
+    }
 
     /// A global path no code the script runs can change and whose read
     /// cannot raise, so it may be read at any point: a builtin global
@@ -475,6 +563,15 @@ impl CaptureSafety {
     }
 
     pub(crate) fn literal_numbers(&self) -> bool { self.literal_numbers }
+
+    pub(crate) fn with_kept_constants(mut self, kept: std::rc::Rc<crate::deinline::kept_constants::Kept>) -> Self {
+        self.kept_constants = kept;
+        self
+    }
+
+    pub(crate) fn kept_constant(&self, local: &crate::RcLocal) -> Option<&Literal> {
+        self.kept_constants.get(local)
+    }
 
     pub(crate) fn stable(&self, value: &RValue) -> bool {
         match value {
@@ -523,6 +620,9 @@ impl CaptureSafety {
     /// `upvalues`: the locals the function owning `statements` reads as
     /// upvalues; `owner`: its identity (`None`: the chunk).
     fn block<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &FxHashSet<u64>, owner: Option<usize>) {
+        if FACTS >= FULL {
+            self.frames.scans.extend((0..statements.len()).filter_map(|at| frame_scan(statements, at)));
+        }
         for statement in statements {
             if !self.spend::<NODE_LIMIT>(depth) { return; }
             // Check wide containers before Traverse allocates their root list.
@@ -550,8 +650,7 @@ impl CaptureSafety {
                     Statement::Assign(assign) if assign.prefix => {
                         for left in &assign.left {
                             if let LValue::Local(local) = left {
-                                self.calls.declared_in.insert(local.stable_id(), owner);
-                                self.declare(local.stable_id(), owner);
+                                self.events.push(Event::Declared { local: local.stable_id(), owner, parameter: false });
                             }
                         }
                         if let ([LValue::Local(name)], [RValue::Closure(closure)]) = (assign.left.as_slice(), assign.right.as_slice()) {
@@ -574,6 +673,7 @@ impl CaptureSafety {
                         }
                         // `math.foo = f` replaces a library member.
                         LValue::Index(index) => {
+                            self.dynamic_environment |= names_environment_function(&index.right);
                             let mut base = &*index.left;
                             while let RValue::Index(inner) = base {
                                 base = &inner.left;
@@ -590,7 +690,7 @@ impl CaptureSafety {
                             let self_capture = matches!(assign.right.as_slice(), [RValue::Closure(closure)]
                                 if assign.left.len() == 1 && closure.upvalues.iter().any(|capture|
                                     matches!(capture, Upvalue::Ref(captured) | Upvalue::Copy(captured) if captured == local)));
-                            self.written(local.stable_id(), owner, statement_order - u32::from(self_capture));
+                            self.events.push(Event::Written { local: local.stable_id(), owner, order: statement_order - u32::from(self_capture) });
                             if upvalues.contains(&local.stable_id()) {
                                 self.closure_written.insert(local.stable_id());
                                 if let Some(owner) = owner {
@@ -626,16 +726,12 @@ impl CaptureSafety {
     /// A call by a local's name, made in `owner`.
     fn call(&mut self, call: &crate::Call, owner: Option<usize>) {
         if let RValue::Local(callee) = call.value.as_ref() {
-            *self.calls.callee_reads.entry(callee.stable_id()).or_default() += 1;
-            if call.rebuilt.is_none() {
-                let literals = call.arguments.iter().take(64).enumerate()
+            let literals = if call.rebuilt.is_some() { 0 } else {
+                call.arguments.iter().take(64).enumerate()
                     .filter(|(_, argument)| matches!(argument, RValue::Literal(_)))
-                    .fold(0u64, |bits, (index, _)| bits | 1 << index);
-                *self.calls.literal_arguments.entry(callee.stable_id()).or_default() |= literals;
-            }
-            if let Some(owner) = owner {
-                self.calls.callers.entry(callee.stable_id()).or_default().insert(owner);
-            }
+                    .fold(0u64, |bits, (index, _)| bits | 1 << index)
+            };
+            self.calls.called.push(Called { callee: callee.stable_id(), owner, literals });
         }
     }
 
@@ -672,28 +768,48 @@ impl CaptureSafety {
 
     fn value_node<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, value: &RValue, depth: usize, owner: Option<usize>) {
         if !self.spend::<NODE_LIMIT>(depth) { return; }
-        let width = match value {
-            RValue::Table(s) => s.0.len().saturating_mul(2),
-            RValue::Call(s) | RValue::Select(crate::Select::Call(s)) => s.arguments.len(),
-            RValue::MethodCall(s) | RValue::Select(crate::Select::MethodCall(s)) => s.arguments.len(),
-            RValue::Closure(s) => s.upvalues.len(),
-            _ => 0,
-        };
-        if width > 200_000usize.saturating_sub(self.nodes) { self.exhausted = true; return; }
-        if FACTS >= FULL {
-            if names_environment_function(value) {
-                self.dynamic_environment = true;
+        match value {
+            RValue::Local(local) => if FACTS >= FULL { self.calls.reads.push(local.stable_id()) },
+            RValue::Global(_) => if FACTS >= FULL {
+                self.dynamic_environment |= names_environment_function(value);
+                self.frames.library += u32::from(is_debug_library(value));
+            },
+            RValue::Literal(Literal::String(bytes)) => {
+                if FACTS >= FULL {
+                    self.environment_text |= names_environment_function(value);
+                }
+                if !self.read_timing {
+                    self.literal_bytes = self.literal_bytes.saturating_add(bytes.len());
+                    if self.literal_bytes > 8 * 1024 * 1024 { self.exhausted = true; }
+                }
             }
-            match value {
-                RValue::Local(local) => *self.calls.reads.entry(local.stable_id()).or_default() += 1,
-                RValue::Call(call) | RValue::Select(crate::Select::Call(call)) => {
+            RValue::Index(index) => if FACTS >= FULL {
+                self.dynamic_environment |= names_environment_function(&index.right);
+                if is_debug_library(value) {
+                    self.frames.library += 1;
+                } else {
+                    match debug_member(value) {
+                        Some(Some(name)) => {
+                            self.frames.members += 1;
+                            self.frames.info += u32::from(name == b"info");
+                        }
+                        Some(None) => self.frames.computed = true,
+                        None => {}
+                    }
+                }
+            },
+            RValue::Call(call) | RValue::Select(crate::Select::Call(call)) => {
+                if !self.admits(call.arguments.len()) { return; }
+                if FACTS >= FULL {
                     self.call(call, owner);
+                    self.dynamic_environment |= matches!(call.value.as_ref(), RValue::Global(crate::Global(name)) if name.starts_with(b"raw"))
+                        && call.arguments.iter().any(names_environment_function);
                     if debug_member(&call.value) == Some(Some(b"info".as_slice())) {
                         self.frames.info_calls += 1;
                         if reads_frame_identity(call) {
                             self.frames.read = true;
                         }
-                        if reads_beyond_caller(call) {
+                        if reads_beyond_caller(call) && !self.frames.scans.contains(&(call as *const crate::Call as usize)) {
                             self.frames.callers.extend(owner);
                         }
                         // The options come last: `debug.info(level, options)`,
@@ -702,70 +818,74 @@ impl CaptureSafety {
                             Some(RValue::Literal(Literal::String(options))) if !options.contains(&b'f'));
                     }
                 }
-                _ if is_debug_library(value) => self.frames.library += 1,
-                RValue::Index(_) => match debug_member(value) {
-                    Some(Some(name)) => {
-                        self.frames.members += 1;
-                        self.frames.info += u32::from(name == b"info");
-                    }
-                    Some(None) => self.frames.computed = true,
-                    None => {}
-                },
-                _ => {}
+            }
+            RValue::MethodCall(call) | RValue::Select(crate::Select::MethodCall(call)) => { self.admits(call.arguments.len()); }
+            RValue::Table(table) => { self.admits(table.0.len().saturating_mul(2)); }
+            RValue::Closure(closure) => if self.admits(closure.upvalues.len()) {
+                self.closure::<FACTS, NODE_LIMIT>(closure, depth, owner);
+            },
+            _ => {}
+        }
+    }
+
+    /// Refuses a container of more than the nodes left, before its children
+    /// are listed.
+    fn admits(&mut self, width: usize) -> bool {
+        self.exhausted |= width > 200_000usize.saturating_sub(self.nodes);
+        !self.exhausted
+    }
+
+    fn closure<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, closure: &crate::Closure, depth: usize, owner: Option<usize>) {
+        let identity = triomphe::Arc::as_ptr(&closure.function.0) as usize;
+        if FACTS >= FULL {
+            *self.calls.closures.entry(identity).or_default() += 1;
+            self.created.entry(identity).or_insert((owner, self.statement_order, self.loops));
+        }
+        if FACTS >= CAPTURES {
+            let incoming = closure.upvalues.iter().map(|capture| {
+                let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
+                local.stable_id()
+            }).collect::<FxHashSet<_>>();
+            match self.upvalues.entry(identity) {
+                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(incoming.into()); }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if **entry.get() != incoming { self.ambiguous_upvalues.insert(identity); }
+                    std::rc::Rc::make_mut(entry.get_mut()).extend(incoming);
+                }
             }
         }
-        if !self.read_timing && let RValue::Literal(crate::Literal::String(bytes)) = value {
-            self.literal_bytes = self.literal_bytes.saturating_add(bytes.len());
-            if self.literal_bytes > 8 * 1024 * 1024 { self.exhausted = true; return; }
-        }
-        if let RValue::Closure(closure) = value {
-            let identity = triomphe::Arc::as_ptr(&closure.function.0) as usize;
-            if FACTS >= FULL {
-                *self.calls.closures.entry(identity).or_default() += 1;
-                self.created.entry(identity).or_insert((owner, self.statement_order, self.loops.len()));
-            }
+        for capture in &closure.upvalues {
+            if !self.spend::<NODE_LIMIT>(depth) { return; }
             if FACTS >= CAPTURES {
-                let incoming = closure.upvalues.iter().map(|capture| {
-                    let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
-                    local.stable_id()
-                }).collect::<FxHashSet<_>>();
-                match self.upvalues.entry(identity) {
-                    std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(incoming); }
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        if entry.get() != &incoming { self.ambiguous_upvalues.insert(identity); }
-                        entry.get_mut().extend(incoming);
-                    }
+                let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
+                self.captured.insert(local.stable_id());
+                if let Upvalue::Ref(local) = capture { self.references.insert(local.stable_id()); }
+            }
+            if FACTS >= FULL {
+                let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
+                if matches!(capture, Upvalue::Copy(_)) {
+                    self.copied_upvalues.entry(identity).or_default().insert(local.stable_id());
+                }
+                // A cell's closure may copy it into a nested one at any later time.
+                self.events.push(Event::Captured { local: local.stable_id(), owner, order: self.statement_order });
+            }
+        }
+        if self.visited.insert(identity) {
+            // Only the full census reads a function's upvalues (writes to them).
+            let upvalues = if FACTS >= FULL { self.upvalues[&identity].clone() } else { Default::default() };
+            let (loops, statement_order) = (std::mem::take(&mut self.loops), self.statement_order);
+            let function = closure.function.0.lock();
+            if FACTS >= FULL {
+                self.events.push(Event::FunctionStart);
+                for parameter in &function.parameters {
+                    self.events.push(Event::Declared { local: parameter.stable_id(), owner: Some(identity), parameter: true });
                 }
             }
-            for capture in &closure.upvalues {
-                if !self.spend::<NODE_LIMIT>(depth) { return; }
-                if FACTS >= CAPTURES {
-                    let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
-                    self.captured.insert(local.stable_id());
-                    if let Upvalue::Ref(local) = capture { self.references.insert(local.stable_id()); }
-                }
-                if FACTS >= FULL {
-                    let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
-                    if matches!(capture, Upvalue::Copy(_)) {
-                        self.copied_upvalues.entry(identity).or_default().insert(local.stable_id());
-                    }
-                    // A cell's closure may copy it into a nested one at any later time.
-                    self.captured_at(local.stable_id(), owner);
-                }
+            self.block::<FACTS, NODE_LIMIT>(&function.body.0, depth + 1, &upvalues, Some(identity));
+            if FACTS >= FULL {
+                self.events.push(Event::FunctionEnd);
             }
-            if self.visited.insert(identity) {
-                // Only the full census reads a function's upvalues (writes to them).
-                let upvalues = if FACTS >= FULL { self.upvalues[&identity].clone() } else { FxHashSet::default() };
-                let (loops, statement_order) = (std::mem::take(&mut self.loops), self.statement_order);
-                let function = closure.function.0.lock();
-                if FACTS >= FULL {
-                    for parameter in &function.parameters {
-                        self.declare(parameter.stable_id(), Some(identity));
-                    }
-                }
-                self.block::<FACTS, NODE_LIMIT>(&function.body.0, depth + 1, &upvalues, Some(identity));
-                (self.loops, self.statement_order) = (loops, statement_order);
-            }
+            (self.loops, self.statement_order) = (loops, statement_order);
         }
     }
 }
@@ -829,6 +949,54 @@ fn reads_beyond_caller(call: &crate::Call) -> bool {
         RValue::Literal(Literal::Number(level)),
         RValue::Literal(Literal::String(options)),
     ] if *level == 1.0 || (*level == 2.0 && options.iter().all(|option| matches!(option, b's' | b'l'))))
+}
+
+/// The call of `repeat level += 1 until debug.info(level, "s") ~=
+/// debug.info(1, "s")`, where `level` only tells `error` the frame to blame:
+/// the first one of another script. A frame a helper adds is this script's,
+/// so the loop passes it and finds the same frame.
+fn frame_scan(statements: &[Statement], at: usize) -> Option<usize> {
+    let block = match &statements[at] {
+        Statement::Repeat(scan) => &scan.block,
+        Statement::While(scan) if matches!(scan.condition, RValue::Literal(Literal::Boolean(true))) => &scan.block,
+        _ => return None,
+    };
+    let body = block.lock();
+    let (step, test) = match (&statements[at], body.as_slice()) {
+        (Statement::Repeat(scan), [Statement::Assign(step)]) => (step, &scan.condition),
+        (Statement::While(_), [Statement::Assign(step), Statement::If(exit)])
+            if matches!(exit.then_block.lock().as_slice(), [Statement::Break(_)]) && exit.else_block.lock().is_empty() =>
+        {
+            (step, &exit.condition)
+        }
+        _ => return None,
+    };
+    let RValue::Binary(test) = test else { return None };
+    let ([LValue::Local(level)], [RValue::Binary(next)]) = (step.left.as_slice(), step.right.as_slice()) else { return None };
+    let reads = |value: &RValue| matches!(value, RValue::Local(local) if local == level);
+    let one = |value: &RValue| matches!(value, RValue::Literal(Literal::Number(number)) if *number == 1.0);
+    let call = |value: &RValue, of: &dyn Fn(&RValue) -> bool| match value {
+        RValue::Call(call) | RValue::Select(crate::Select::Call(call))
+            if debug_member(&call.value) == Some(Some(b"info".as_slice()))
+                && matches!(call.arguments.as_slice(), [frame, RValue::Literal(Literal::String(options))] if of(frame) && options == b"s") =>
+        {
+            Some(call as *const crate::Call as usize)
+        }
+        _ => None,
+    };
+    let declared = |statement: &Statement| matches!(statement, Statement::Assign(assign)
+        if assign.prefix && matches!((assign.left.as_slice(), assign.right.as_slice()),
+            ([LValue::Local(local)], [RValue::Literal(Literal::Number(_))]) if local == level));
+    let blames = |statement: &Statement| matches!(statement, Statement::Call(call)
+        if matches!(call.value.as_ref(), RValue::Global(crate::Global(name)) if name == b"error")
+            && matches!(call.arguments.as_slice(), [message, blamed] if reads(blamed) && !crate::LocalRw::values_read(message).contains(&level)));
+    (test.operation == crate::BinaryOperation::NotEqual
+        && next.operation == crate::BinaryOperation::Add
+        && reads(&next.left) && one(&next.right)
+        && statements[..at].iter().any(declared)
+        && statements[at + 1..].iter().all(|statement| blames(statement) || crate::deinline::count_local_reads(std::slice::from_ref(statement), level) == 0)
+        && call(&test.right, &one).is_some())
+    .then(|| call(&test.left, &reads))?
 }
 
 /// Whether `value` calls `debug.info` reading which frames run, or
@@ -912,9 +1080,23 @@ pub struct ChunkGlobals {
     /// spells (patched bytecode only): source reaches it as
     /// `getfenv(1)["name"]`.
     pub unspellable: bool,
+    /// Luau sizes `local t = {}` from the stores that follow (from `-O1` on)
+    /// and no constructor of identifier keys this way (as in a function with
+    /// more constants than DUPTABLE reaches).
+    pub sized_by_stores: bool,
+    /// Whether a line is one of a function Luau inlined somewhere.
+    pub inlined_lines: Vec<bool>,
+    /// The line each prototype is defined on.
+    pub defined_on: Vec<u32>,
 }
 
 impl ChunkGlobals {
+    /// Whether code of a function Luau inlined nowhere comes from a copy of
+    /// one it did.
+    pub fn is_copied(&self, lines: crate::source_lines::SourceLines) -> bool {
+        lines.first().and_then(|line| self.inlined_lines.get(line as usize)).copied().unwrap_or(false)
+    }
+
     /// A library name with no recorded environment/root write in this chunk;
     /// this does not prove lookup purity or exclude replacement by outside code.
     pub fn fixed_library_import(&self, value: &RValue) -> bool {
@@ -1412,6 +1594,32 @@ mod tests {
         ] {
             assert!(census(vec![escaped]).call_frames_untracked());
         }
+    }
+
+    /// `level` blames the first frame of another script; printed, it counts
+    /// this one's.
+    #[test]
+    fn a_frame_scan_finds_one_frame_whatever_this_script_adds() {
+        let level = crate::RcLocal::default();
+        let info = |frame: RValue| -> RValue {
+            crate::Call::new(member(global("debug"), "info"), vec![frame, RValue::Literal(Literal::String(b"s".to_vec()))]).into()
+        };
+        let number = || RValue::Literal(Literal::Number(1.0));
+        let body = |user: &str| {
+            let mut declaration = crate::Assign::new(vec![level.clone().into()], vec![number()]);
+            declaration.prefix = true;
+            let step = crate::Assign::new(vec![level.clone().into()],
+                vec![crate::Binary::new(level.clone().into(), number(), crate::BinaryOperation::Add).into()]);
+            let test = crate::Binary::new(info(level.clone().into()), info(number()), crate::BinaryOperation::NotEqual);
+            let scan = crate::Repeat::new(test.into(), Block(vec![step.into()]));
+            let mut function = crate::Function::default();
+            function.body = Block(vec![declaration.into(), scan.into(),
+                crate::Call::new(global(user), vec![global("message"), level.clone().into()]).into()]);
+            let literal = crate::Closure { function: by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(function))), upvalues: vec![], node_origin: Default::default() };
+            Block(vec![crate::Call::new(global("run"), vec![literal.into()]).into()])
+        };
+        assert!(!CaptureSafety::new(&body("error")).call_frames_untracked());
+        assert!(CaptureSafety::new(&body("print")).call_frames_untracked());
     }
 
     /// One frame more keeps the running function's source and moves no

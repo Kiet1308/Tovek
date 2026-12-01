@@ -10,7 +10,7 @@
 //! unification, so forged or missing line info can only cost recall.
 //! Without line info (`-g0`) nothing here applies.
 
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -61,6 +61,8 @@ pub struct Copies {
     /// Per helper, the number constants its copies refer to anywhere, read
     /// off `copy_refs` by [`enter`].
     copy_numbers: FxHashMap<u32, FxHashSet<u64>>,
+    /// Some function of the tree was made since, of no prototype.
+    made_functions: Cell<bool>,
 }
 
 /// The fully folded copies of one helper producing one constant in one
@@ -142,6 +144,11 @@ impl Copies {
             .is_some_and(|numbers| numbers.iter().any(|bits| !own.contains(bits)))
     }
 
+    /// Whether line info shows no copy of any helper in any function.
+    pub(crate) fn shows_none(&self) -> bool {
+        self.present.is_empty() && !self.made_functions.get()
+    }
+
     /// Whether some function holds a copy of `helper`.
     pub fn inlined_anywhere(&self, helper: usize) -> bool {
         u32::try_from(helper).is_ok_and(|helper| self.inlined.contains(&helper))
@@ -159,6 +166,8 @@ pub(crate) struct Probed {
     /// The helper's fully folded copies there still literals
     /// ([`folded_left`]): copies no match can be.
     pub(crate) folded_left: u32,
+    /// Every match is code on the helper's own lines, which only a copy is.
+    pub(crate) by_lines: bool,
 }
 
 /// Whether `seen` matches and rebuilt calls are the copies of `helper` in
@@ -175,7 +184,8 @@ pub(crate) fn counts_agree(copies: &Copies, caller: usize, helper: usize, seen: 
 /// rebuilt there, are exactly its copies there: then each match is a copy
 /// and each copy a match. Any other count refuses them all (a copy the
 /// structurer cloned or merged, one that does not unify, code written like
-/// the helper by hand). A fully folded copy the constant ledger left a
+/// the helper by hand), unless each match is on the helper's own lines, which
+/// hand-written code is not. A fully folded copy the constant ledger left a
 /// literal is such a copy: no match can be it, so a match counted in its
 /// place is code written like the helper. Outermost first: a helper whose copies sit inside
 /// copies of another one admitted in the same function waits for a later
@@ -185,7 +195,11 @@ pub(crate) fn admitted(copies: &Copies, probed: &[Probed]) -> Vec<bool> {
         .iter()
         .map(|p| match (p.caller, p.helper) {
             (Some(caller), Some(helper)) => {
-                p.hits > 0 && p.folded_left == 0 && counts_agree(copies, caller, helper, p.hits + p.rebuilt)
+                let nested = copies.nested_copies.get(&(caller as u32, helper as u32)).copied().unwrap_or(0);
+                let shown = copies.copies(Some(caller), helper) + nested;
+                p.hits > 0
+                    && (p.folded_left == 0 && counts_agree(copies, caller, helper, p.hits + p.rebuilt)
+                        || p.by_lines && p.hits + p.rebuilt + p.folded_left as usize <= shown as usize)
             }
             _ => false,
         })
@@ -271,6 +285,11 @@ pub fn enter(copies: Option<Copies>) -> Scope {
     Scope(previous, ledger, PhantomData)
 }
 
+/// Records that a pass made a function, whose code line info says nothing of.
+pub(crate) fn record_made_function() {
+    STATE.with(|state| if let Some(copies) = &*state.borrow() { copies.made_functions.set(true); });
+}
+
 /// The census of the chunk being decompiled, if it has line info.
 pub(crate) fn current() -> Option<Rc<Copies>> {
     STATE.with(|state| state.borrow().clone())
@@ -313,14 +332,16 @@ mod tests {
         copies.copies.insert((1, 11), 1);
         copies.copies.insert((2, 10), 1);
         copies.nested.insert((1, 10, 11));
-        let probe = |caller, helper, hits, rebuilt| Probed { caller: Some(caller), helper: Some(helper), hits, rebuilt, folded_left: 0 };
+        let probe = |caller, helper, hits, rebuilt| Probed { caller: Some(caller), helper: Some(helper), hits, rebuilt, folded_left: 0, by_lines: false };
         let admitted = admitted(&copies, &[
             probe(1, 10, 1, 1),  // one match, one call rebuilt before: two copies
             probe(1, 11, 1, 0),  // inside copies of 10, admitted in this round: waits
             probe(2, 10, 2, 0),  // two matches, one copy: refused
-            Probed { caller: None, helper: Some(10), hits: 1, rebuilt: 0, folded_left: 0 },
+            Probed { caller: None, helper: Some(10), hits: 1, rebuilt: 0, folded_left: 0, by_lines: false },
+            Probed { by_lines: true, ..probe(1, 10, 1, 0) }, // one of two copies, on the helper's lines
+            Probed { by_lines: true, ..probe(2, 10, 2, 0) }, // more matches than copies
         ]);
-        assert_eq!(admitted, vec![true, false, false, false]);
+        assert_eq!(admitted, vec![true, false, false, false, true, false]);
     }
 
     /// `local a = addOne(5)` folded to `6`, `local b = y + 1` written by
@@ -336,7 +357,7 @@ mod tests {
         copies.constant_copies.insert((1, 7, six), ConstantCopies { outermost: 1, nested: 0 });
         let _scope = enter(Some(copies.clone()));
         assert_eq!(folded_left(&copies, Some(1), 7), 1);
-        let probe = Probed { caller: Some(1), helper: Some(7), hits: 1, rebuilt: 0, folded_left: folded_left(&copies, Some(1), 7) };
+        let probe = Probed { caller: Some(1), helper: Some(7), hits: 1, rebuilt: 0, folded_left: folded_left(&copies, Some(1), 7), by_lines: false };
         assert_eq!(admitted(&copies, &[probe]), vec![false]);
         // Rebuilt by the ledger, the copy is a call: none is left.
         record_ledger_rebuild(1, 7, six);

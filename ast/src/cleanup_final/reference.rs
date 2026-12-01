@@ -124,20 +124,7 @@ fn simplify_constant_block(
         }
 
         if is_loop_statement(&block.0[index]) {
-            let written = statement_written_locals_deep(&block.0[index]);
-            // `while`/`repeat` conditions are re-evaluated across the back-edge.
-            // A constant entering the loop is not valid there when the body can
-            // write that local. Numeric/generic-for header expressions, by
-            // contrast, are evaluated once before the body and may use entry
-            // facts.
-            let mut header_state = state.clone();
-            if matches!(block.0[index], Statement::While(_) | Statement::Repeat(_)) {
-                for local in &written {
-                    header_state.remove(local);
-                }
-            }
-            changed |= rewrite_direct_statement_values(&mut block.0[index], &header_state);
-            for local in written {
+            for local in statement_written_locals_deep(&block.0[index]) {
                 state.remove(&local);
             }
             let mut loop_state = ConstantState::default();
@@ -160,7 +147,6 @@ fn simplify_constant_block(
             continue;
         }
 
-        changed |= rewrite_direct_statement_values(&mut block.0[index], state);
         update_state_after_statement(&block.0[index], captured, state);
         if matches!(
             block.0[index],
@@ -189,14 +175,6 @@ fn replace_constants(value: &mut RValue, state: &ConstantState) -> bool {
         .into_iter()
         .fold(false, |changed, child| {
             replace_constants(child, state) | changed
-        })
-}
-
-fn rewrite_direct_statement_values(statement: &mut Statement, state: &ConstantState) -> bool {
-    crate::deinline::stmt_rvalues_mut(statement)
-        .into_iter()
-        .fold(false, |changed, value| {
-            replace_constants(value, state) | changed
         })
 }
 

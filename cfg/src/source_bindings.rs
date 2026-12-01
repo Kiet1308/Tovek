@@ -1,9 +1,110 @@
 //! Presentation constraints chosen while values are still SSA definitions.
 //! No graph, evaluation order, capture group or close proof is changed here.
 use ast::{LocalRw, RcLocal, Statement};
-use rustc_hash::FxHashSet;
+use petgraph::visit::{EdgeRef, IntoEdgeReferences};
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::function::Function;
+use crate::{function::Function, ssa::construct::RegisterGroups};
+
+/// Mark the values of the registers a dead nil load precedes
+/// ([`ast::local::BindingRoles::declared_nil`]).
+pub fn mark_declared_nils(function: &Function, registers: &RegisterGroups) {
+    let mut unread = FxHashMap::default();
+    let mut initial = FxHashSet::default();
+    for (node, block) in function.blocks() {
+        if let Some(Statement::If(branch)) = block.last() {
+            for statement in block.iter() {
+                if let Statement::Assign(assign) = statement
+                    && let ([ast::LValue::Local(local)], [value]) = (assign.left.as_slice(), assign.right.as_slice())
+                {
+                    match value {
+                        ast::RValue::Literal(ast::Literal::Nil) => { unread.insert(local.clone(), node); }
+                        // `a == b and c` loads a boolean first, `a or b` tests it.
+                        ast::RValue::Literal(ast::Literal::Boolean(_)) => {}
+                        _ if branch.condition.any_local_read(&mut |read| read == local) => {}
+                        _ if function.globals.is_copied(assign.node_origin.1) => {}
+                        _ => { initial.insert(local.clone()); }
+                    }
+                }
+            }
+        }
+    }
+    if unread.is_empty() && initial.is_empty() { return; }
+    // Joins of a value of the same register.
+    let joins = || function.graph().edge_weights().flat_map(|edge| &edge.arguments).filter_map(|(parameter, value)| {
+        let value = value.as_local()?;
+        (registers.get(parameter)? == registers.get(value)?).then_some((parameter, value))
+    });
+    // A nil loaded before the branches that keep it declares the result too:
+    // `if c then f() else nil` loads it in the arm.
+    let mut declared = joins().filter(|(_, value)| unread.contains_key(*value)).map(|(parameter, _)| parameter.clone())
+        .collect::<FxHashSet<_>>();
+    // So is a value evaluated before the branches that keep it.
+    if !function.inlined_elsewhere && joins().any(|(_, value)| initial.contains(value)) {
+        let alike = same_value_parameters(function);
+        // `a and b or c` tests a value it may give.
+        let chains = function.graph().edge_references().filter_map(|edge| {
+            let Some(Statement::If(branch)) = function.block(edge.source())?.last() else { return None };
+            edge.weight().arguments.iter().find(|(_, value)| *value == branch.condition).map(|(parameter, _)| parameter.clone())
+        }).collect::<FxHashSet<_>>();
+        for (parameter, value) in joins().filter(|(_, value)| initial.contains(*value)) {
+            if alike.contains_key(parameter) || chains.contains(parameter) { continue; }
+            parameter.0.lock().4.assigned = true;
+            value.0.lock().4.assigned = true;
+        }
+    }
+    if unread.is_empty() { return; }
+    let mut read = |local: &RcLocal| { unread.remove(local); true };
+    for (_, block) in function.blocks() {
+        block.iter().for_each(|statement| { statement.visit_local_reads(&mut read); });
+    }
+    for edge in function.graph().edge_weights() {
+        edge.arguments.iter().for_each(|(_, value)| { value.visit_local_reads(&mut read); });
+    }
+    for (local, node) in unread {
+        let Some(register) = registers.get(&local) else { continue };
+        let mut seen = FxHashSet::from_iter([node]);
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            for successor in function.successor_blocks(node) {
+                // shortcut: 64 blocks of branches, follow more if a longer chain matters.
+                if seen.len() == 64 || !seen.insert(successor) { continue; }
+                let joined = function.edges_to_block(successor).flat_map(|(_, edge)| &edge.arguments)
+                    .find(|(parameter, _)| registers.get(parameter) == Some(register));
+                match joined {
+                    Some((parameter, _)) => { declared.insert(parameter.clone()); }
+                    None => pending.push(successor),
+                }
+            }
+        }
+    }
+    let mut known = 0;
+    while known != declared.len() {
+        known = declared.len();
+        let joined = joins().filter(|(_, value)| declared.contains(*value)).map(|(parameter, _)| parameter.clone()).collect::<Vec<_>>();
+        declared.extend(joined);
+    }
+    for local in declared {
+        local.0.lock().4.declared_nil = true;
+    }
+}
+
+/// The block parameters every edge fills with one value or themselves.
+fn same_value_parameters(function: &Function) -> FxHashMap<RcLocal, RcLocal> {
+    let mut alike: FxHashMap<RcLocal, RcLocal> = FxHashMap::default();
+    loop {
+        let mut values: FxHashMap<&RcLocal, Option<&RcLocal>> = FxHashMap::default();
+        for (parameter, value) in function.graph().edge_weights().flat_map(|edge| &edge.arguments) {
+            let value = value.as_local().map(|value| alike.get(value).unwrap_or(value));
+            if value == Some(parameter) { continue; }
+            values.entry(parameter).and_modify(|known| if *known != value { *known = None }).or_insert(value);
+        }
+        let found = values.into_iter().filter_map(|(parameter, value)| Some((parameter.clone(), value?.clone())))
+            .collect::<FxHashMap<_, _>>();
+        if found.len() <= alike.len() { return alike; }
+        alike = found;
+    }
+}
 
 /// A selected value returned alongside a predicate derived from it deserves
 /// its own result binding. Keep the parameter spelling for the incoming value.
@@ -19,12 +120,21 @@ pub fn preserve_conditional_results(function: &Function, captured: &FxHashSet<Rc
         ast::telemetry::count("binding_preservation_no_branch", 1);
         return;
     }
-    let mut locals = std::collections::BTreeSet::new();
+    // So is a result no return hands on.
+    let returned = function.blocks().flat_map(|(_, block)| block.iter()).filter_map(Statement::as_return)
+        .flat_map(|ret| ret.values.iter().filter_map(|value| value.as_local())).map(RcLocal::stable_id)
+        .collect::<FxHashSet<_>>();
+    if returned.is_empty() { return; }
+    let (mut results, dropped) = crate::provenance::select_results(function, "binding_preservation");
+    results.retain(|result| returned.contains(&result.binding));
+    if dropped != 0 || results.is_empty() { return; }
+    let moved = function.moved_temporaries.iter().sum::<usize>();
+    let mut locals = FxHashSet::default();
     for (_, block) in function.blocks() {
         for statement in block.iter() {
             let mut collect = |local: &RcLocal| {
                 locals.insert(local.stable_id());
-                locals.len() <= 160
+                locals.len() + moved <= 160
             };
             if !statement.visit_local_reads(&mut collect) || !statement.visit_local_writes(&mut collect) {
                 return;
@@ -32,21 +142,14 @@ pub fn preserve_conditional_results(function: &Function, captured: &FxHashSet<Rc
         }
     }
     // Splitting can increase register pressure; retain headroom for the emitter.
-    if locals.len() > 160 { return; }
-    let (results, dropped) = crate::provenance::select_results(function, "binding_preservation");
-    if dropped != 0 || results.is_empty() { return; }
-    let mut observations = std::collections::BTreeMap::<u64, (usize, bool)>::new();
+    if locals.len() + moved > 160 { return; }
+    let mut reads = results.iter().map(|result| (result.binding, 0usize)).collect::<FxHashMap<_, _>>();
     for (_, block) in function.blocks() {
         for statement in block.iter() {
             statement.visit_local_reads(&mut |local| {
-                observations.entry(local.stable_id()).or_default().0 += 1;
+                if let Some(reads) = reads.get_mut(&local.stable_id()) { *reads += 1; }
                 true
             });
-            if let Statement::Return(ret) = statement {
-                for local in ret.values.iter().filter_map(|v| v.as_local()) {
-                    observations.entry(local.stable_id()).or_default().1 = true;
-                }
-            }
         }
     }
     for result in results {
@@ -58,8 +161,7 @@ pub fn preserve_conditional_results(function: &Function, captured: &FxHashSet<Rc
             || parameter.0.lock().4.parameter { continue; }
         // SSA identity makes observations in later dominated blocks refer to
         // this definition. A lone return or plain reassignment is insufficient.
-        let (reads, returned) = observations.get(&parameter.stable_id()).copied().unwrap_or_default();
-        if reads >= 2 && returned {
+        if reads[&result.binding] >= 2 {
             let mut local = parameter.0.lock();
             local.4.conditional_result = true;
             // Normalizing one optional argument (e.g. index = #items) keeps
@@ -77,6 +179,35 @@ mod reference;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `x = nil; if c then x = 1 else x = 2 end`, the nil read or not.
+    #[test]
+    fn a_dead_nil_before_the_branches_declares_their_result() {
+        for (nil, read) in [(true, false), (true, true), (false, false)] {
+            let mut function = Function::new(0);
+            let [branch, yes, no, join] = std::array::from_fn(|_| function.new_block());
+            function.set_entry(branch);
+            let [condition, loaded, first, second, result] = std::array::from_fn(|_| RcLocal::new(Local::new(None)));
+            let load = if nil { ast::Literal::Nil } else { ast::Literal::Boolean(false) };
+            function.block_mut(branch).unwrap().extend([
+                ast::Assign::new(vec![loaded.clone().into()], vec![load.into()]).into(),
+                If::new(condition.into(), Block::default(), Block::default()).into(),
+            ]);
+            if read {
+                function.block_mut(yes).unwrap().push(Return::new(vec![loaded.clone().into()]).into());
+            }
+            for (from, to, kind, value) in [(branch, yes, BranchType::Then, None), (branch, no, BranchType::Else, None),
+                (yes, join, BranchType::Unconditional, Some(&first)), (no, join, BranchType::Unconditional, Some(&second))] {
+                function.graph_mut().add_edge(from, to, BlockEdge {
+                    branch_type: kind,
+                    arguments: value.map(|value| (result.clone(), value.clone().into())).into_iter().collect(),
+                });
+            }
+            let registers = RegisterGroups::from_iter([&loaded, &first, &second, &result].map(|local| (local.clone(), 3)));
+            mark_declared_nils(&function, &registers);
+            assert_eq!(result.0.lock().4.declared_nil, nil && !read);
+        }
+    }
     use crate::block::{BlockEdge, BranchType};
     use ast::{Block, If, Local, Return};
 

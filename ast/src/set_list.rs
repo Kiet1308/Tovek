@@ -1,5 +1,42 @@
 use crate::{formatter, LocalRw, RValue, RcLocal, SideEffects, Traverse};
 
+/// Where the decompile on this thread rebuilds inlined calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Calls {
+    #[default]
+    Everywhere,
+    /// Not in list stores: a constructor whose items did not all fold into it
+    /// can still be one whose items are locals made before.
+    OutOfLists,
+    /// Nowhere.
+    Inlined,
+}
+
+thread_local! { static CALLS: std::cell::Cell<Calls> = const { std::cell::Cell::new(Calls::Everywhere) }; }
+
+/// Restores what [`keep_calls_apart`] changed.
+pub struct Apart(Calls);
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        CALLS.set(self.0);
+    }
+}
+
+/// Keeps rebuilt calls apart, until the result drops.
+pub fn keep_calls_apart(calls: Calls) -> Apart {
+    Apart(CALLS.replace(calls))
+}
+
+pub fn rebuilt_calls() -> Calls {
+    CALLS.get()
+}
+
+/// Whether rebuilt calls stay out of `statement`, a list store.
+pub(crate) fn kept_apart(statement: &crate::Statement) -> bool {
+    matches!(statement, crate::Statement::SetList(_)) && CALLS.get() != Calls::Everywhere
+}
+
 #[derive(Clone, PartialEq)]
 pub struct SetList {
     pub node_origin: crate::node_origins::Origin,
@@ -27,7 +64,7 @@ impl SetList {
 }
 
 impl LocalRw for SetList {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.object_local)
             && self.values.iter().all(|value| value.visit_local_reads(visit))
             && self.tail.as_ref().is_none_or(|value| value.visit_local_reads(visit))
@@ -37,7 +74,7 @@ impl LocalRw for SetList {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.object_local)
             && self.values.iter_mut().all(|value| value.visit_local_reads_mut(visit))
             && self.tail.as_mut().is_none_or(|value| value.visit_local_reads_mut(visit))
@@ -58,11 +95,11 @@ impl SideEffects for SetList {
 }
 
 impl Traverse for SetList {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.values.iter().chain(self.tail.iter()).all(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.values.iter_mut().chain(self.tail.iter_mut()).all(visit)
     }
 

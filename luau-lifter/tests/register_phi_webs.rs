@@ -40,6 +40,6 @@ fn a_rescan_timestamp_is_one_variable_with_one_copy() {
 fn a_clamped_parameter_is_reassigned_in_place() {
     let source = source();
     let clamp = &source[source.find("clamp").unwrap()..];
-    assert_eq!(local_copies(clamp), ["p = p2", "p = p3"], "{clamp}");
+    assert_eq!(local_copies(clamp), ["value = low", "value = high"], "{clamp}");
     assert!(!clamp.contains("else\n"), "{clamp}");
 }

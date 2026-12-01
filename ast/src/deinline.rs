@@ -22,10 +22,12 @@
 //! operators, node kinds) to match exactly.
 
 mod constant_copies;
+pub(crate) mod kept_constants;
 mod local_queries;
 pub mod evidence;
 pub(crate) mod fold;
 mod statement_values;
+mod text;
 pub(crate) use statement_values::{visit_stmt_rvalues, visit_stmt_rvalues_mut};
 
 use parking_lot::Mutex;
@@ -286,6 +288,8 @@ struct Target {
     /// of a constant argument away, so a copy may keep no trace of it; Tier B
     /// then tries `true` and `false` for it.
     truth_params: Vec<RcLocal>,
+    /// Those of them the pattern tests the type of ([`try_site_constant`]).
+    type_tested: std::cell::OnceCell<Vec<RcLocal>>,
     /// The [`Target::truth_params`] whose value is read too (`parent or
     /// root`, `if timeout then x.Value = timeout end`): an optional argument,
     /// left out rather than `false` where the copy says it was false.
@@ -293,6 +297,8 @@ struct Target {
     /// [`try_truth`]'s specializations of `pat`, built on first use: `None`
     /// where too little of the body is left.
     specializations: std::cell::RefCell<FxHashMap<(usize, InferredTruth), Option<std::rc::Rc<Vec<Statement>>>>>,
+    /// [`through_parameter_locals`], built on first use.
+    through: std::cell::OnceCell<Option<Vec<Statement>>>,
     /// A Value target with a path that falls off the end of the body instead
     /// of returning one value (`if c then return x end`). Exact only where the
     /// result is one nil-initialized local (`local r; if c then r = x end`):
@@ -407,9 +413,25 @@ struct Target {
 pub(crate) struct Evidence {
     copies: std::rc::Rc<evidence::Copies>,
     protos: std::cell::RefCell<FxHashMap<FnPtr, Option<usize>>>,
+    /// The helpers whose code each function's holds ([`evidence::Copies::present`]).
+    held: FxHashMap<usize, Vec<usize>>,
 }
 
 impl Evidence {
+    fn new(copies: std::rc::Rc<evidence::Copies>) -> Self {
+        let mut held: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
+        for &(caller, helper) in &copies.present {
+            held.entry(caller as usize).or_default().push(helper as usize);
+        }
+        Self { copies, protos: Default::default(), held }
+    }
+
+    /// The helpers whose code `function`'s holds; `None` where its prototype
+    /// is unknown.
+    fn held(&self, function: Option<FnPtr>) -> Option<&[usize]> {
+        Some(self.held.get(&self.caller(function)?).map_or(&[], Vec::as_slice))
+    }
+
     /// The prototype of `function` (`None`: the chunk's main one), once the
     /// scan entered it.
     fn caller(&self, function: Option<FnPtr>) -> Option<usize> {
@@ -493,6 +515,8 @@ pub(crate) struct Bindings {
     /// Those of them given `nil`: left out of the call when last, as a call
     /// leaves out an argument.
     left_out: Vec<RcLocal>,
+    /// Some code of the pattern stands for what Luau folded it into.
+    folded: bool,
 }
 
 impl Bindings {
@@ -526,6 +550,10 @@ pub(crate) struct MatchCtx<'a> {
     /// helpers its calls may fold through. `None`: a literal matches only
     /// the same literal.
     pub(crate) fold: Option<&'a fold::PureHelpers>,
+    /// The statement matcher's: a parameter may be bound to a function
+    /// literal, whose place it proves ([`finish_unified`]), and to the text
+    /// Luau folded it into ([`text`]).
+    pub(crate) statement: bool,
 }
 
 impl Target {
@@ -545,6 +573,7 @@ impl Target {
             locals: &self.locals,
             captures: Some(&self.captures),
             fold: self.fold.as_deref(),
+            statement: true,
         }
     }
 
@@ -590,6 +619,11 @@ impl Target {
         self.inferred.is_some()
     }
 
+    /// Whether the assignment phase is for it.
+    fn waits_for_assign_phase(&self) -> bool {
+        !self.evidence && (self.kind == TKind::Value || self.late())
+    }
+
     /// [`Target::free_cells`].
     fn free_cells(&self) -> &[RcLocal] {
         self.free_cells.get_or_init(|| {
@@ -623,10 +657,9 @@ struct Progress {
     /// `overwrite` the copy it starts with), so every active target is tried
     /// anew in these bodies, focused or not.
     revisit: FxHashSet<Option<FnPtr>>,
-    /// Each body's priority key per target
-    /// ([`crate::reconstruction_search::priority_keys`]), read once per
-    /// iteration however many blocks it has.
-    priorities: FxHashMap<Option<FnPtr>, Option<std::rc::Rc<Vec<bool>>>>,
+    /// What each target is in each body ([`BodyTargets`]), worked out once
+    /// per iteration however many blocks it has.
+    body_targets: FxHashMap<Option<FnPtr>, std::rc::Rc<BodyTargets>>,
     /// Where a target's own matcher found a site, by block, position and
     /// target ([`Rescan`]).
     found: FxHashSet<(usize, usize, usize)>,
@@ -650,12 +683,224 @@ struct Progress {
     /// The module's line evidence, where the scan records the prototype of
     /// each body it enters.
     lines: Option<std::rc::Rc<Evidence>>,
+    /// The targets by the prototype of their helper, and those without one.
+    by_proto: FxHashMap<usize, Vec<usize>>,
+    without_proto: Vec<usize>,
+    /// The functions with a target tried in them or in one they create; the
+    /// others are passed by. `None`: unknown.
+    loud: Option<crate::functions::Marked>,
+    /// The helpers line info shows in no function ([`SetAside`]).
+    aside: Option<std::rc::Rc<SetAside>>,
+    /// Some rewritten code creates a function.
+    moved_functions: bool,
+    /// A site was refused after the declarations in it may have been moved.
+    reordered: bool,
     /// In a probe: the matches of each evidence helper (by binder) in each
-    /// function body, with the helper's prototype.
-    probed: FxHashMap<(Option<FnPtr>, RcLocal), (usize, Option<usize>)>,
+    /// function body, with the helper's prototype and whether each is on the
+    /// helper's own lines.
+    probed: FxHashMap<(Option<FnPtr>, RcLocal), (usize, Option<usize>, bool)>,
     /// In a probe: the calls of each evidence helper already rebuilt in
     /// each function body.
     rebuilt: FxHashMap<(Option<FnPtr>, RcLocal), usize>,
+}
+
+impl Progress {
+    /// Counts a match of a probe.
+    fn probe(&mut self, function: Option<FnPtr>, hit: &Hit) {
+        let counted = self.probed.entry((function, hit.f_local.clone())).or_insert((0, hit.proto, true));
+        counted.0 += hit.shaped;
+        counted.2 &= hit.by_lines && hit.shaped == 1;
+    }
+
+    /// Whether line info shows no copy in `function`: no target has a role there.
+    fn none_shown(&self, function: Option<FnPtr>) -> bool {
+        self.without_proto.is_empty() && self.lines.as_ref().is_some_and(|lines| lines.held(function).is_some_and(<[usize]>::is_empty))
+    }
+}
+
+/// What one iteration does with a target in one function body.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    /// Tried at every position.
+    Tried,
+    /// Consulted only where a tried one matches.
+    Rival,
+    /// Cannot match: line info shows none of its code in the body, or the
+    /// round leaves it out.
+    Out,
+}
+
+/// The [`Role`] of each target in one function body, and its priority key
+/// ([`crate::reconstruction_search::priority_keys`]).
+struct BodyTargets {
+    roles: Vec<Role>,
+    keys: Option<Vec<bool>>,
+    any_tried: bool,
+}
+
+impl BodyTargets {
+    fn new(targets: &[Target], current_func: Option<FnPtr>, newly: &Progress) -> Self {
+        let revisit = newly.revisit.contains(&current_func);
+        // Evidence targets (E1) are tried only in evidence rounds, where they
+        // come first and every other target is a rival: in a probe, in every
+        // function holding copies of their helper; then only where the counts
+        // agreed, the other ones still rivals as in the probe.
+        let role = |target: &Target| match &newly.evidence {
+            EvidenceRound::Off if target.evidence => Role::Out,
+            EvidenceRound::Off if revisit || target.focused => Role::Tried,
+            EvidenceRound::Off => Role::Rival,
+            _ if !target.evidence => Role::Rival,
+            EvidenceRound::Probe if copies_here(target, current_func, newly) > 0 => Role::Tried,
+            EvidenceRound::Admit(admitted) if admitted.contains(&(current_func, target.f_local.clone())) => Role::Tried,
+            EvidenceRound::Admit(_) if copies_here(target, current_func, newly) > 0 => Role::Rival,
+            _ => Role::Out,
+        };
+        let mut roles = vec![Role::Out; targets.len()];
+        match newly.lines.as_ref().and_then(|lines| lines.held(current_func)) {
+            // Where line info shows none of the helper's code, a match
+            // is code written out, not a copy (honesty, part b).
+            Some(held) => {
+                for &i in held.iter().filter_map(|helper| newly.by_proto.get(helper)).flatten().chain(&newly.without_proto) {
+                    roles[i] = role(&targets[i]);
+                }
+            }
+            None => roles.iter_mut().zip(targets).for_each(|(known, target)| *known = role(target)),
+        }
+        let any_tried = roles.contains(&Role::Tried);
+        let keys = any_tried
+            .then(|| {
+                let tried: Vec<usize> = (0..targets.len()).filter(|&i| roles[i] == Role::Tried).collect();
+                let helpers: Vec<usize> = tried.iter().map(|&i| targets[i].func_ptr as usize).collect();
+                let known = crate::reconstruction_search::priority_keys(current_func.map(|p| p as usize), &helpers)?;
+                let mut keys = vec![false; targets.len()];
+                tried.iter().zip(known).for_each(|(&i, key)| keys[i] = key);
+                Some(keys)
+            })
+            .flatten();
+        Self { roles, keys, any_tried }
+    }
+
+    /// Those of one body, worked out once per iteration.
+    fn of(targets: &[Target], current_func: Option<FnPtr>, newly: &mut Progress) -> std::rc::Rc<Self> {
+        if let Some(body_targets) = newly.body_targets.get(&current_func) {
+            return body_targets.clone();
+        }
+        let body_targets = std::rc::Rc::new(Self::new(targets, current_func, newly));
+        newly.body_targets.insert(current_func, body_targets.clone());
+        body_targets
+    }
+
+    /// The targets of `active` to try, in `reconstruction_search::prioritize`
+    /// order (a stable partition by the body's keys), and their rivals.
+    fn prioritize(&self, active: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        let with = |role: Role| active.iter().copied().filter(move |&i| self.roles[i] == role);
+        let tried = match &self.keys {
+            Some(keys) => with(Role::Tried).filter(|&i| keys[i]).chain(with(Role::Tried).filter(|&i| !keys[i])).collect(),
+            None => with(Role::Tried).collect(),
+        };
+        (tried, with(Role::Rival).collect())
+    }
+}
+
+/// Where line info rules the targets out in one block before any matching:
+/// every window from a statement with lines on, past the block's last one
+/// with a target's lines, is [`written_elsewhere`].
+struct LineFilter {
+    /// Whether the statement or one inside it carries lines.
+    known: Vec<bool>,
+    /// One past the last statement with each target's lines.
+    end: Vec<usize>,
+    /// The lines of each statement outside its blocks, but those of one with
+    /// a rebuilt call.
+    heads: Vec<crate::source_lines::SourceLines>,
+}
+
+impl LineFilter {
+    fn new(stmts: &[Statement], targets: &[Target], body_targets: &BodyTargets) -> Self {
+        fn collect(node: &Statement, hulls: &mut Vec<crate::source_lines::SourceLines>) {
+            let lines = statement_lines(node);
+            if lines.known() {
+                hulls.push(lines);
+            }
+            for block in nested_blocks(node) {
+                for inner in &block.lock().0 {
+                    collect(inner, hulls);
+                }
+            }
+        }
+        let mut hulls = Vec::new();
+        let ends: Vec<usize> = stmts.iter().map(|node| { collect(node, &mut hulls); hulls.len() }).collect();
+        let known = ends.iter().scan(0, |start, &end| Some(std::mem::replace(start, end) < end)).collect();
+        let end = targets
+            .iter()
+            .zip(&body_targets.roles)
+            .map(|(target, &role)| {
+                if role == Role::Out || !target.own_lines.known() {
+                    return usize::MAX;
+                }
+                hulls
+                    .iter()
+                    .rposition(|lines| lines.overlaps(target.own_lines))
+                    .map_or(0, |at| ends.partition_point(|&end| end <= at) + 1)
+            })
+            .collect();
+        let heads = stmts.iter().map(|node| match node {
+            // The jump has the helper's line, an argument tested its caller's.
+            Statement::If(branch) if branch.node_origin.1.known() && !crate::source_lines::rebuilt(&branch.condition) =>
+                crate::source_lines::condition(branch),
+            Statement::Call(call) if call.is_inferred() => Default::default(),
+            // `local t = p or {}` of a table argument is that argument.
+            Statement::Assign(assign) if matches!(assign.right[..], [RValue::Table(_)]) => Default::default(),
+            // A loop's header carries only the lines of its operands.
+            _ if !crate::source_lines::compound(node) && node.visit_rvalues(&mut |value| !crate::source_lines::rebuilt(value)) => statement_lines(node),
+            _ => Default::default(),
+        }).collect();
+        Self { known, end, heads }
+    }
+
+    /// A copy opens with code on its helper's lines.
+    fn rules_out(&self, i: usize, target: usize, own_lines: crate::source_lines::SourceLines) -> bool {
+        self.known[i] && (i >= self.end[target] || self.heads[i].known() && own_lines.known() && !self.heads[i].overlaps(own_lines))
+    }
+}
+
+/// The lines `node` carries outside its blocks.
+fn statement_lines(node: &Statement) -> crate::source_lines::SourceLines {
+    if !crate::source_lines::compound(node) {
+        return crate::source_lines::statement(node);
+    }
+    let mut lines = crate::source_lines::SourceLines::default();
+    node.visit_rvalues(&mut |item| {
+        lines.merge(crate::source_lines::value(item));
+        true
+    });
+    lines
+}
+
+/// The copies of an evidence target's helper this round may count in a body.
+/// A fold variant only where its helper's copies there refer to number
+/// constants, which its equations need, or where a constant truth may decide
+/// a select of its pattern.
+fn copies_here(target: &Target, current_func: Option<FnPtr>, newly: &Progress) -> u32 {
+    match &newly.lines {
+        Some(lines) if target.fold.is_none()
+            || target.folds_truth
+            || target.proto.zip(lines.caller(current_func)).is_some_and(|(proto, caller)| lines.copies.constants_in_copies(Some(caller), proto)) =>
+        {
+            // A nested round tries a helper only where copies of it sit in
+            // others' copies: elsewhere the tree is as the last probe saw it.
+            match &newly.evidence_nested {
+                None => lines.copies(current_func, target.proto),
+                Some(pending) if lines.caller(current_func).zip(target.proto)
+                    .is_some_and(|(caller, helper)| pending.contains(&(caller as u32, helper as u32))) =>
+                {
+                    lines.copies_at_any_depth(current_func, target.proto)
+                }
+                Some(_) => 0,
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// The rounds in which helpers below the readability floor are matched
@@ -682,7 +927,7 @@ fn admitted_pairs(progress: &Progress) -> FxHashSet<(Option<FnPtr>, RcLocal)> {
     let pairs: Vec<_> = progress.probed.iter().collect();
     let counts: Vec<evidence::Probed> = pairs
         .iter()
-        .map(|&(key, &(hits, proto))| {
+        .map(|&(key, &(hits, proto, by_lines))| {
             let caller = lines.caller(key.0);
             evidence::Probed {
                 caller,
@@ -690,6 +935,7 @@ fn admitted_pairs(progress: &Progress) -> FxHashSet<(Option<FnPtr>, RcLocal)> {
                 hits,
                 rebuilt: progress.rebuilt.get(key).copied().unwrap_or(0),
                 folded_left: proto.map_or(0, |helper| evidence::folded_left(&lines.copies, caller, helper)),
+                by_lines,
             }
         })
         .collect();
@@ -858,21 +1104,24 @@ fn holds_rebuilt_call(stmts: &[Statement], callee: &RcLocal) -> bool {
 /// window whose nodes carry lines, none of them the helper's, is code
 /// written out (`a + (b - a) * t` beside a copy of `lerp`).
 fn written_elsewhere(window: &[Statement], helper: crate::source_lines::SourceLines) -> bool {
-    use crate::source_lines::{SourceLines, statement, value};
+    use crate::source_lines::SourceLines;
     // Whether a node of `stmts` carries the helper's lines; `known`: any lines.
     fn walk(stmts: &[Statement], helper: SourceLines, known: &mut bool) -> bool {
         stmts.iter().any(|node| {
-            let mut lines = statement(node);
-            node.visit_rvalues(&mut |item| {
-                lines.merge(value(item));
-                true
-            });
+            let lines = statement_lines(node);
             *known |= lines.known();
             lines.overlaps(helper) || nested_blocks(node).iter().any(|block| walk(&block.lock().0, helper, known))
         })
     }
     let mut known = false;
     helper.known() && !walk(window, helper, &mut known) && known
+}
+
+/// Whether line info shows every statement of `window` with lines, one at
+/// least, among the helper's own (`helper`).
+fn on_helper_lines(window: &[Statement], helper: crate::source_lines::SourceLines) -> bool {
+    let mut known = window.iter().map(statement_lines).filter(|lines| lines.known()).peekable();
+    known.peek().is_some() && known.all(|lines| lines.overlaps(helper))
 }
 
 /// The stores a helper's body opens with into a table parameter
@@ -883,47 +1132,7 @@ fn written_elsewhere(window: &[Statement], helper: crate::source_lines::SourceLi
 /// rebuilt, [`refold_entry_stores`] folds them back. The keys taken out of
 /// each table.
 fn unfold_helper_entry_stores(body: &mut Block) -> FxHashMap<RcLocal, FxHashSet<Vec<u8>>> {
-    fn each_block(stmts: &[Statement], visit: &mut impl FnMut(&[Statement])) {
-        visit(stmts);
-        for statement in stmts {
-            for block in nested_blocks(statement) {
-                each_block(&block.lock().0, visit);
-            }
-            statement.traverse_rvalues_ref(&mut |value| {
-                if let RValue::Closure(closure) = value {
-                    each_block(&closure.function.0.lock().body.0, visit);
-                }
-            });
-        }
-    }
-    let field_store = |statement: &Statement| match statement {
-        Statement::Assign(store) if !store.prefix && store.left.len() == 1 && store.right.len() == 1 => match &store.left[0] {
-            LValue::Index(index) => match (index.left.as_ref(), index.right.as_ref()) {
-                (RValue::Local(base), RValue::Literal(Literal::String(key))) => Some((base.clone(), key.clone())),
-                _ => None,
-            },
-            _ => None,
-        },
-        _ => None,
-    };
-    let mut keys: FxHashSet<Vec<u8>> = FxHashSet::default();
-    each_block(&body.0, &mut |stmts| {
-        for statement in stmts {
-            if let Statement::Assign(declaration) = statement
-                && declaration.prefix
-                && let [RValue::Closure(closure)] = declaration.right.as_slice()
-            {
-                let function = closure.function.0.lock();
-                let mut leading = function.body.0.iter().map_while(|statement| field_store(statement));
-                if let Some((base, key)) = leading.next()
-                    && function.parameters.contains(&base)
-                {
-                    keys.insert(key);
-                    keys.extend(leading.take_while(|(other, _)| *other == base).map(|(_, key)| key));
-                }
-            }
-        }
-    });
+    let keys = helper_entry_keys(body);
     let mut unfolded = FxHashMap::default();
     if keys.is_empty() {
         return unfolded;
@@ -962,6 +1171,40 @@ fn unfold_helper_entry_stores(body: &mut Block) -> FxHashMap<RcLocal, FxHashSet<
     }
     unfold(&mut body.0, &keys, &mut unfolded);
     unfolded
+}
+
+/// The fields helpers store into a parameter first thing.
+fn helper_entry_keys(body: &Block) -> FxHashSet<Vec<u8>> {
+    let field_store = |statement: &Statement| match statement {
+        Statement::Assign(store) if !store.prefix && store.left.len() == 1 && store.right.len() == 1 => match &store.left[0] {
+            LValue::Index(index) => match (index.left.as_ref(), index.right.as_ref()) {
+                (RValue::Local(base), RValue::Literal(Literal::String(key))) => Some((base.clone(), key.clone())),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut keys: FxHashSet<Vec<u8>> = FxHashSet::default();
+    crate::functions::each_creating(body, |body, _| {
+        body.any_statement(&mut |statement| {
+            if let Statement::Assign(declaration) = statement
+                && declaration.prefix
+                && let [RValue::Closure(closure)] = declaration.right.as_slice()
+            {
+                let function = closure.function.0.lock();
+                let mut leading = function.body.0.iter().map_while(|statement| field_store(statement));
+                if let Some((base, key)) = leading.next()
+                    && function.parameters.contains(&base)
+                {
+                    keys.insert(key);
+                    keys.extend(leading.take_while(|(other, _)| *other == base).map(|(_, key)| key));
+                }
+            }
+            false
+        });
+    });
+    keys
 }
 
 /// The stores [`unfold_helper_entry_stores`] took out of a constructor that
@@ -1045,7 +1288,12 @@ fn collect_orphans(body: &Block, chunk: &[(RcLocal, Closure)], nested: bool) -> 
                 if let RValue::Closure(closure) = value {
                     let function = closure.function.0.lock();
                     for (index, (binder, orphan)) in function.orphans.iter().enumerate() {
-                        if function.orphans[..index].iter().any(|(_, earlier)| twins(earlier, orphan)) {
+                        if function.orphans[..index].iter().any(|(_, earlier)| twins(earlier, orphan))
+                            || !captures_in_scope(orphan, &function.body.0, &|local| {
+                                function.parameters.contains(local)
+                                    || closure.upvalues.iter().any(|(Upvalue::Copy(outer) | Upvalue::Ref(outer))| outer == local)
+                            })
+                        {
                             continue;
                         }
                         out.push((
@@ -1078,7 +1326,9 @@ fn collect_orphans(body: &Block, chunk: &[(RcLocal, Closure)], nested: bool) -> 
     let mut found: Vec<(Orphan, Closure)> = chunk
         .iter()
         .enumerate()
-        .filter(|&(index, (_, closure))| !chunk[..index].iter().any(|(_, earlier)| twins(earlier, closure)))
+        .filter(|&(index, (_, closure))| {
+            !chunk[..index].iter().any(|(_, earlier)| twins(earlier, closure)) && captures_in_scope(closure, &body.0, &|_| false)
+        })
         .map(|(_, (binder, closure))| {
             let orphan = Orphan { binder: binder.clone(), function: closure.function.0.clone(), scope: None, scope_function: None, twin: 0 };
             (orphan, closure.clone())
@@ -1105,6 +1355,25 @@ fn collect_orphans(body: &Block, chunk: &[(RcLocal, Closure)], nested: bool) -> 
         });
     }
     found.into_iter().map(|(orphan, _)| orphan).collect()
+}
+
+/// Whether a kept-aside literal may be declared at the top level of `body`,
+/// its scope, before any statement of it that reads what it captures: each
+/// capture is the scope's own from the start (`given`) or declared at that
+/// level, and one captured by value is not written after.
+fn captures_in_scope(orphan: &Closure, body: &[Statement], given: &dyn Fn(&RcLocal) -> bool) -> bool {
+    orphan.upvalues.iter().all(|upvalue| {
+        let (Upvalue::Copy(local) | Upvalue::Ref(local)) = upvalue;
+        let declares = |statement: &&Statement| matches!(statement, Statement::Assign(assign)
+            if assign.prefix && assign.left.iter().any(|left| left.as_local() == Some(local)));
+        (given(local) || body.iter().any(|statement| declares(&statement)))
+            && (matches!(upvalue, Upvalue::Ref(_)) || {
+                let mut written = FxHashSet::default();
+                body.iter().filter(|statement| !declares(statement))
+                    .for_each(|statement| collect_written(std::slice::from_ref(statement), &mut written));
+                !written.contains(local)
+            })
+    })
 }
 
 /// Two literals one function kept aside alike: the same prototype with the
@@ -1235,20 +1504,19 @@ pub fn deinline_with_orphans(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal,
 /// before helper patterns and site windows are cached. A single-use closure
 /// snapshot can move to an adjacent argument only when all its captures stay fixed.
 fn normalize_stable_capture_snapshots(body: &mut Block, captures: &crate::deinline_safety::CaptureSafety) -> bool {
-    if !captures.unique_function_bodies() { return false; }
+    if !captures.unique_function_bodies() || !crate::functions::any(body, |body| stable_snapshot(&body.0, captures)) {
+        return false;
+    }
     let usage = crate::inline_temps::collect_usage(body);
     let mut aliases = FxHashMap::default();
     fn walk(body: &mut Block, captures: &crate::deinline_safety::CaptureSafety,
-        usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>, aliases: &mut FxHashMap<RcLocal, RcLocal>,
+        usage: &crate::inline_temps::Usages, aliases: &mut FxHashMap<RcLocal, RcLocal>,
         visited: &mut FxHashSet<FnPtr>) -> bool {
         body.0.retain(|statement| {
             let Statement::Assign(assign) = statement else { return true };
             let ([LValue::Local(snapshot)], [RValue::Local(source)]) =
                 (assign.left.as_slice(), assign.right.as_slice()) else { return true };
-            let named = snapshot.0.0.lock().0.is_some();
-            if !assign.prefix || assign.parallel || assign.compound || snapshot == source
-                || snapshot.preserve_binding()
-                || (named && !crate::inline_temps::is_generated_temp(snapshot))
+            if !snapshot_declaration(assign, snapshot, source)
                 || !captures.uncaptured(snapshot) || captures.uncaptured(source)
                 || !captures.never_reassigned(source)
                 || !usage.get(snapshot).is_some_and(|u| u.writes == 1 && u.reads == 1 && !u.captured)
@@ -1314,38 +1582,76 @@ fn normalize_stable_capture_snapshots(body: &mut Block, captures: &crate::deinli
 /// [`deinline_with_orphans`], where `nested` says whether a function of
 /// the chunk may hold orphans of its own (else none is looked for).
 pub fn deinline_orphans_in(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)>, nested: bool) {
-    while deinline_orphans_in_with_literal_numbers(body, chunk_orphans, nested, false) {}
+    while deinline_orphans_in_with_literal_numbers(body, chunk_orphans, nested, false).again {}
+}
+
+/// What one run of the de-inliner did.
+#[derive(Default)]
+pub struct Run {
+    /// A function literal kept aside went back into the tree: its body is
+    /// scanned as any function's on the next run, with the helpers in scope
+    /// where it now stands.
+    pub again: bool,
+    /// The tree is not what it was.
+    pub changed: bool,
 }
 
 /// `literal_numbers` requires number constants to retain their literal spelling,
 /// rather than becoming optional environment reads such as `math.pi`.
 ///
-/// Whether a function literal kept aside went back into the tree: its body
-/// is scanned as any function's on the next pass, with the helpers in scope
-/// where it now stands.
 pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)>,
-    nested: bool, literal_numbers: bool) -> bool {
+    nested: bool, literal_numbers: bool) -> Run {
     let orphans = if nested || !chunk_orphans.is_empty() { collect_orphans(body, chunk_orphans, nested) } else { Vec::new() };
     // What line info shows of the inlined copies (E1), if the chunk has any.
     let copies = evidence::current();
+    let tidy = Tidy::of(body, literal_numbers);
+    let shown = copies.as_ref().and_then(|copies| shown_helpers(body, chunk_orphans, copies));
+    // No helper of the module has a copy a target could match, and the
+    // rewrites that need none have no candidate.
+    if orphans.is_empty()
+        && !tidy.snapshots
+        && !tidy.imports
+        && let (Some(copies), Some(shown)) = (&copies, &shown)
+        && copies.constant_copies.is_empty()
+        && !crate::functions::any(body, |body| declares_any(body, shown))
+        && !(tidy.stores && !helper_entry_keys(body).is_empty())
+    {
+        crate::telemetry::count("skipped_without_targets", 1);
+        return Run::default();
+    }
     // Every rewrite needs a target; the module-wide censuses below are only
     // worth building when some helper passes the per-declaration gates.
     if !any_structural_target(body, copies.as_deref()) && orphans.is_empty() {
         crate::telemetry::count("skipped_without_targets", 1);
-        return false;
+        return Run::default();
     }
-    let census = |body: &Block| crate::deinline_safety::CaptureSafety::new(body).with_literal_numbers(literal_numbers);
+    let kept = std::rc::Rc::new(kept_constants::take(body));
+    let run = deinline_targets(body, chunk_orphans, orphans, copies, tidy, shown, literal_numbers, &kept);
+    kept_constants::restore(body, &kept);
+    run
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deinline_targets(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)>, orphans: Vec<Orphan>,
+    copies: Option<std::rc::Rc<evidence::Copies>>, tidy: Tidy, shown: Option<FxHashSet<usize>>, literal_numbers: bool,
+    kept: &std::rc::Rc<kept_constants::Kept>) -> Run {
+    let census = |body: &Block| crate::deinline_safety::CaptureSafety::new(body)
+        .with_literal_numbers(literal_numbers).with_kept_constants(kept.clone());
     let mut captures = census(body);
     if !captures.complete() || captures.dynamic_environment() || captures.call_frames_untracked() {
         crate::telemetry::count("skipped_without_targets", 1);
-        return false;
+        return Run::default();
     }
     // Detached orphan bodies are not part of this census's capture inventory.
+    let (mut normalized, mut folded) = (false, false);
     if orphans.is_empty() {
-        if normalize_stable_capture_snapshots(body, &captures) {
+        normalized = tidy.snapshots && normalize_stable_capture_snapshots(body, &captures);
+        if normalized {
+            crate::functions::refresh(body);
             captures = census(body);
         }
-        if crate::fold_import_callees::fold_literal_number_import_callees(body, &captures) {
+        folded = (normalized || tidy.imports) && crate::fold_import_callees::fold_literal_number_import_callees(body, &captures);
+        if folded {
             captures = census(body);
         }
     }
@@ -1363,23 +1669,32 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
     // no longer shows `f`'s body). Only their calls may move into a place
     // that takes every value (`return f()`); unknown arity keeps the local.
     let mut single_valued: FxHashSet<RcLocal> = FxHashSet::default();
-    each_closure_decl(&body.0, &mut |binder, function| {
+    let mut declarations: Vec<(RcLocal, Arc<Mutex<Function>>)> = Vec::new();
+    crate::functions::each_declared(body, |binder, function| {
         if returns_exactly_one(&function.lock().body.0) {
             single_valued.insert(binder.clone());
         }
+        declarations.push((binder.clone(), function.clone()));
     });
     for orphan in &orphans {
         if returns_exactly_one(&orphan.function.lock().body.0) {
             single_valued.insert(orphan.binder.clone());
         }
     }
+    let single_valued = std::rc::Rc::new(single_valued);
     let orphan_twins = std::rc::Rc::new(orphans.iter().map(|orphan| (orphan.binder.clone(), orphan.twin)).collect::<FxHashMap<_, _>>());
     // The entry budget census describes the unchanged first iteration too.
     // Later iterations rebuild it after rewriting; no mutable-tree facts are
     // retained across a revision, and this summary owns only numeric IDs.
     let mut initial_captures = Some(std::rc::Rc::new(captures));
     let search = std::rc::Rc::new(crate::deinline_safety::SearchBudget::default());
-    let lines = copies.map(|copies| std::rc::Rc::new(Evidence { copies, protos: Default::default() }));
+    let lines = copies.map(|copies| std::rc::Rc::new(Evidence::new(copies)));
+    if let Some(lines) = &lines {
+        crate::functions::any_function(body, |function, body| {
+            lines.protos.borrow_mut().insert(Arc::as_ptr(&function.0), body.bytecode_proto_id);
+            false
+        });
+    }
     // The evidence rounds (E1) have a budget of their own, so the targets
     // above the floor search as they would without line evidence.
     let evidence_search = std::rc::Rc::new(crate::deinline_safety::SearchBudget::default());
@@ -1398,19 +1713,18 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
     // removes statements, so the effective count can only drop — meaning the once-
     // map can over-refuse a pathological reassigned-then-inlined binder but can
     // NEVER wrongly admit one.
-    let mut write_counts: FxHashMap<RcLocal, usize> = FxHashMap::default();
+    let write_counts;
     {
         let _span = crate::telemetry::Span::new("D_WRITE_CENSUS");
-        crate::expr_deinline::collect_write_counts(&body.0, &mut write_counts);
+        write_counts = crate::expr_deinline::chunk_write_counts(body);
         crate::telemetry::count("bindings", write_counts.len() as u64);
     }
     // The module's pure helpers (plan E2), which fold variants' equations
     // may fold through: only with line evidence, which admits those.
-    let pure = lines.as_ref().map(|_| {
-        let mut declarations = Vec::new();
-        each_closure_decl(&body.0, &mut |binder, function| declarations.push((binder.clone(), function.clone())));
-        std::rc::Rc::new(fold::PureHelpers::of(&declarations, &write_counts))
-    });
+    let pure = lines.as_ref().map(|_| std::rc::Rc::new(fold::PureHelpers::of(&declarations, &write_counts)));
+    // Past this many the budget of helpers below may run out, which counts
+    // every accepted one.
+    let shown = shown.filter(|_| declarations.len() + orphans.len() <= HELPER_LIMIT);
     // What the previous iteration rewrote: it decides which targets can match
     // anew (`Target::focused`).
     let mut previous: Option<Progress> = None;
@@ -1436,7 +1750,11 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
     // since, and the targets of the last collection.
     let mut helper_cache = HelperCache::default();
     let mut last_targets: Option<Vec<Target>> = None;
-    for _ in 0..64 {
+    let mut aside = std::rc::Rc::new(SetAside::default());
+    let mut rounds = 64;
+    let mut reordered = false;
+    while rounds > 0 {
+        rounds -= 1;
         dprof::inc(&dprof::ITERATIONS, 1);
         crate::telemetry::count("iterations", 1);
         let targets = {
@@ -1468,7 +1786,9 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
                     if let Some(last) = last_targets.take() {
                         helper_cache.keep_targets(last);
                     }
-                    let mut targets = collect_targets(body, &write_counts, &single_valued, captures, lines.as_ref(), pure.as_ref(), &orphans, &mut helper_cache);
+                    let facts = HelperFacts { single_valued: single_valued.clone(), captures, lines: lines.clone(), pure: pure.clone() };
+                    let (mut targets, helpers) = collect_targets(body, &write_counts, &facts, shown.as_ref(), &orphans, &mut helper_cache);
+                    aside = std::rc::Rc::new(SetAside { helpers, facts: Some(facts), accepted: Default::default() });
                     crate::telemetry::count("accepted_targets", targets.len() as u64);
                     // The budget counts helpers: a value helper's discard
                     // variant shares its definition. Helpers line evidence
@@ -1486,11 +1806,11 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
                             })
                             .count()
                     };
-                    if helpers(false) > 256 {
+                    if helpers(false) > HELPER_LIMIT {
                         crate::telemetry::count("target_budget_exhausted", 1);
                         break;
                     }
-                    if helpers(true) > 256 {
+                    if helpers(true) > HELPER_LIMIT {
                         crate::telemetry::count("evidence_target_budget_exhausted", 1);
                         targets.retain(|target| !target.evidence);
                     }
@@ -1514,7 +1834,7 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
             }
             targets
         };
-        if targets.is_empty() {
+        if targets.is_empty() && (lines.as_ref().is_none_or(|lines| lines.copies.constant_copies.is_empty()) || !aside.any_accepted()) {
             break;
         }
         // f_local -> its targets' indices (a value helper and the variant
@@ -1534,13 +1854,23 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
             evidence_nested: evidence_nested.clone(),
             lines: lines.clone(),
             orphan_twins: orphan_twins.clone(),
+            aside: Some(aside.clone()),
             ..Progress::default()
         };
         for (index, target) in targets.iter().enumerate() {
             if let Some(scope) = target.orphan {
                 newly.orphan_scopes.entry(scope).or_default().push(index);
             }
+            match target.proto {
+                Some(proto) => newly.by_proto.entry(proto).or_default().push(index),
+                None => newly.without_proto.push(index),
+            }
         }
+        newly.loud = crate::functions::unshared(body).then(|| crate::functions::marked_functions(body, |function| {
+            let current_func = function.map(|(handle, _)| Arc::as_ptr(&handle.0));
+            function.is_some_and(|(_, function)| !function.orphans.is_empty())
+                || !newly.none_shown(current_func) && BodyTargets::of(&targets, current_func, &mut newly).any_tried
+        }));
         let chunk_orphans_active = newly.orphan_scopes.get(&None).cloned().unwrap_or_default();
         {
             let _span = crate::telemetry::Span::new("D_SCAN");
@@ -1550,22 +1880,25 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
                 (EvidenceRound::Off, true) => "D_SCAN_ASSIGN",
                 (EvidenceRound::Off, false) => "D_SCAN_PLAIN",
             });
-            deinline_block(
-                &mut body.0,
-                &targets,
-                &decl_map,
-                &chunk_orphans_active,
-                &[],
-                &Enclosing::function(&[]),
-                None,
-                true,
-                true,
-                false,
-                &mut newly,
-            );
+            if newly.loud.as_ref().is_none_or(|loud| !loud.is_empty()) {
+                deinline_block(
+                    &mut body.0,
+                    &targets,
+                    &decl_map,
+                    &chunk_orphans_active,
+                    &[],
+                    &Enclosing::function(&[]),
+                    None,
+                    true,
+                    true,
+                    false,
+                    &mut newly,
+                );
+            }
             scan_orphan_bodies(chunk_orphans, &targets, &decl_map, &chunk_orphans_active, &mut newly);
             crate::telemetry::count("converted_binders", newly.binders.len() as u64);
         }
+        reordered |= newly.reordered;
         // Fixed point is reached when an iteration rewrites NOTHING. `newly` gains a
         // binder on EVERY splice (`deinline_block` -> `newly.insert(hit.f_local)`),
         // so `newly.is_empty()` ⟺ zero sites rewritten this iteration ⟺ the AST is
@@ -1609,6 +1942,7 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
                     }
                     break;
                 }
+                late_assign_phase(&mut assign_phase, &mut rounds, &aside);
                 evidence_round = EvidenceRound::Admit(std::rc::Rc::new(admitted));
                 unchanged_targets = Some(targets);
                 previous = Some(newly);
@@ -1618,7 +1952,7 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
             _ => {}
         }
         if newly.binders.is_empty() {
-            if !assign_phase && targets.iter().any(|target| !target.evidence && (target.kind == TKind::Value || target.late())) {
+            if !assign_phase && targets.iter().any(Target::waits_for_assign_phase) {
                 assign_phase = true;
                 entering_assign_phase = true;
                 unchanged_targets = Some(targets);
@@ -1630,6 +1964,9 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
             // targets reading those helpers may then match.
             if !constant_copies_done && let Some(lines) = &lines {
                 constant_copies_done = true;
+                if !lines.copies.constant_copies.is_empty() && late_assign_phase(&mut assign_phase, &mut rounds, &aside) {
+                    newly.contested.clear();
+                }
                 let rebuilt = {
                     let _span = crate::telemetry::Span::new("D_CONSTANT_COPIES");
                     constant_copies::rebuild(body, &lines.copies, &write_counts)
@@ -1656,6 +1993,9 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
             break;
         }
         current_captures = None;
+        if newly.moved_functions {
+            crate::functions::refresh(body);
+        }
         converted.extend(newly.binders.iter().cloned());
         helper_cache.forget_rewritten(&newly.bodies);
         last_targets = Some(targets);
@@ -1666,6 +2006,9 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
         crate::reconstruction_stats::refuse_site("search_budget_exhausted");
     }
     let materialized = !orphans.is_empty() && materialize_orphans(body, chunk_orphans, &orphans, &converted);
+    if materialized {
+        crate::functions::refresh(body);
+    }
     if !unfolded.is_empty() {
         refold_entry_stores(&mut body.0, &unfolded);
     }
@@ -1676,12 +2019,17 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
             // The collapse reads the final tree's registers and stable values.
             let captures = current_captures
                 .unwrap_or_else(|| std::rc::Rc::new(census(body)));
-            let facts = Collapse { single_valued: &single_valued, captures: &captures, function: None };
-            collapse_value_results(&mut body.0, &facts, &FxHashSet::default());
+            let holders = crate::functions::unshared(body).then(|| crate::functions::marked(body, |body| body.any_statement(&mut |statement|
+                matches!(statement, Statement::Assign(assign) if value_call_decl(assign).is_some()))));
+            let facts = Collapse { single_valued: &single_valued, captures: &captures, function: None, holders: holders.as_ref() };
+            if holders.as_ref().is_none_or(|holders| !holders.is_empty()) {
+                collapse_value_results(&mut body.0, &facts, &FxHashSet::default());
+                crate::functions::refresh(body);
+            }
         }
     }
     dprof::dump();
-    materialized
+    Run { again: materialized, changed: normalized || folded || materialized || reordered || !unfolded.is_empty() || !converted.is_empty() }
 }
 
 // ===================================================================
@@ -1831,6 +2179,8 @@ struct Collapse<'a> {
     single_valued: &'a FxHashSet<RcLocal>,
     captures: &'a crate::deinline_safety::CaptureSafety,
     function: Option<usize>,
+    /// The functions with a call to collapse ([`value_call_decl`]); `None`: unknown.
+    holders: Option<&'a crate::functions::Marked>,
 }
 
 impl Collapse<'_> {
@@ -1873,6 +2223,9 @@ fn collapse_value_results(stmts: &mut Vec<Statement>, facts: &Collapse, live_out
         });
     }
 
+    if !stmts.iter().any(|statement| matches!(statement, Statement::Assign(assign) if value_call_decl(assign).is_some())) {
+        return;
+    }
     let taken = std::mem::take(stmts);
     let n = taken.len();
     // One linear pass recording, per local, the greatest top-level index that reads
@@ -1919,6 +2272,7 @@ fn collapse_value_results(stmts: &mut Vec<Statement>, facts: &Collapse, live_out
             && count_local_reads(std::slice::from_ref(next), &v) == 1
             && last_read.get(&v).is_none_or(|k| k <= covers)
             && !live_out.contains(&v)
+            && !crate::set_list::kept_apart(next)
             // `v`'s declaration is about to be removed, so `v` must not be
             // *written* anywhere we keep either — a later `v = ...` (e.g. inside
             // the collapsed `if`) would otherwise be left with no declaration.
@@ -1998,10 +2352,7 @@ fn collapse_use(s: &Statement, v: &RcLocal, call: &RValue, facts: &Collapse) -> 
         Statement::Return(r)
             if r.values.len() == 1 && is_v(&r.values[0]) && exactly_one =>
         {
-            Some(Statement::Return(Return {
-                node_origin: Default::default(),
-                values: vec![call.clone()],
-            }))
+            Some(Statement::Return(Return::new(vec![call.clone()])))
         }
         // A bare `Local`/`Global` target is always safe; an INDEXED target
         // (`t[k]`, `t.field`) only when its address reads the same before and
@@ -2142,80 +2493,12 @@ pub(crate) fn returns_exactly_one(body: &[Statement]) -> bool {
 }
 
 pub(crate) fn count_local_reads(stmts: &[Statement], v: &RcLocal) -> usize {
-    stmts
-        .iter()
-        .map(|s| {
-            let mut n = s.values_read().iter().filter(|r| **r == v).count();
-            match s {
-                Statement::If(f) => {
-                    n += count_local_reads(&f.then_block.lock().0, v);
-                    n += count_local_reads(&f.else_block.lock().0, v);
-                }
-                Statement::While(w) => n += count_local_reads(&w.block.lock().0, v),
-                Statement::Repeat(r) => n += count_local_reads(&r.block.lock().0, v),
-                Statement::NumericFor(nf) => n += count_local_reads(&nf.block.lock().0, v),
-                Statement::GenericFor(gf) => n += count_local_reads(&gf.block.lock().0, v),
-                _ => {}
-            }
-            visit_stmt_rvalues(s, &mut |rv| {
-                n += rvalue_closure_reads(rv, v);
-                true
-            });
-            n
-        })
-        .sum()
+    local_queries::count_reads(stmts, v, usize::MAX)
 }
 
-/// Reads of `v` captured inside closure bodies within `rv` (the non-closure reads
-/// are already counted via `values_read`).
-fn rvalue_closure_reads(rv: &RValue, v: &RcLocal) -> usize {
-    match rv {
-        RValue::Closure(c) => count_local_reads(&c.function.0.lock().body.0, v),
-        RValue::Call(c) => {
-            rvalue_closure_reads(&c.value, v)
-                + c.arguments
-                    .iter()
-                    .map(|a| rvalue_closure_reads(a, v))
-                    .sum::<usize>()
-        }
-        RValue::MethodCall(m) => {
-            rvalue_closure_reads(&m.value, v)
-                + m.arguments
-                    .iter()
-                    .map(|a| rvalue_closure_reads(a, v))
-                    .sum::<usize>()
-        }
-        RValue::Index(ix) => rvalue_closure_reads(&ix.left, v) + rvalue_closure_reads(&ix.right, v),
-        RValue::Unary(u) => rvalue_closure_reads(&u.value, v),
-        RValue::Binary(b) => rvalue_closure_reads(&b.left, v) + rvalue_closure_reads(&b.right, v),
-        RValue::Table(t) => t
-            .0
-            .iter()
-            .map(|(k, val)| {
-                k.as_ref().map_or(0, |k| rvalue_closure_reads(k, v)) + rvalue_closure_reads(val, v)
-            })
-            .sum(),
-        RValue::Select(Select::Call(c)) => {
-            rvalue_closure_reads(&c.value, v)
-                + c.arguments
-                    .iter()
-                    .map(|a| rvalue_closure_reads(a, v))
-                    .sum::<usize>()
-        }
-        RValue::Select(Select::MethodCall(m)) => {
-            rvalue_closure_reads(&m.value, v)
-                + m.arguments
-                    .iter()
-                    .map(|a| rvalue_closure_reads(a, v))
-                    .sum::<usize>()
-        }
-        RValue::IfExpression(e) => {
-            rvalue_closure_reads(&e.condition, v)
-                + rvalue_closure_reads(&e.then_value, v)
-                + rvalue_closure_reads(&e.else_value, v)
-        }
-        _ => 0,
-    }
+/// [`count_local_reads`] `== 1`, stopping at a second one.
+pub(crate) fn reads_once(stmts: &[Statement], v: &RcLocal) -> bool {
+    local_queries::count_reads(stmts, v, 2) == 1
 }
 
 // ---- Tail-liveness index --------------------------------------------------
@@ -2497,6 +2780,9 @@ fn collapse_in_closures(rv: &mut RValue, facts: &Collapse) {
     // it can never silently drop a new RValue variant — incl. `IfExpression`),
     // mirroring `expr_deinline::write_counts_in_closures`.
     if let RValue::Closure(c) = rv {
+        if facts.holders.is_some_and(|holders| !holders.holds(&c.function)) {
+            return;
+        }
         let inner = Collapse { function: Some(Arc::as_ptr(&c.function.0) as usize), ..*facts };
         collapse_value_results(&mut c.function.0.lock().body.0, &inner, &FxHashSet::default());
         return;
@@ -2666,7 +2952,9 @@ impl CanonCache {
             }
             _ => self.middle = None,
         }
-        self.last.clear();
+        if !self.last.is_empty() {
+            self.last.splice(start..start + removed, std::iter::repeat_n(None, added));
+        }
         self.nodes.truncate(start + 1);
         self.returns = None;
         self.kinds = None;
@@ -2894,6 +3182,8 @@ fn scan_orphan_bodies(
     active: &[usize],
     newly: &mut Progress,
 ) {
+    // The list of functions has none of these.
+    let loud = newly.loud.take();
     for (_, closure) in orphans {
         let fp = Arc::as_ptr(&closure.function.0);
         let active = function_scope(active, targets, fp, newly);
@@ -2916,6 +3206,7 @@ fn scan_orphan_bodies(
             newly,
         );
     }
+    newly.loud = loud;
 }
 
 /// The targets in scope in the body of function `fp`, nested where `active`
@@ -3148,7 +3439,7 @@ fn fold_select_temp(stmts: &mut Vec<Statement>) {
         return;
     }
     let folded = Binary::new(init.clone(), select.right.as_ref().clone(), select.operation).into();
-    stmts[ret_at] = Statement::Return(Return { node_origin: Default::default(), values: vec![folded] });
+    stmts[ret_at] = Statement::Return(Return::new(vec![folded]));
     stmts.remove(decl_at);
 }
 
@@ -3180,10 +3471,7 @@ fn fuse_return_diamond(stmts: &mut [Statement]) {
     };
     let mut condition = f.condition.clone();
     if let Some(value) = crate::select_value(&mut condition, then_value, else_value) {
-        *stmts.last_mut().unwrap() = Statement::Return(Return {
-            node_origin: Default::default(),
-            values: vec![value],
-        });
+        *stmts.last_mut().unwrap() = Statement::Return(Return::new(vec![value]));
     }
 }
 
@@ -3299,7 +3587,7 @@ fn unguard_owned(mut stmts: std::vec::IntoIter<Statement>) -> Vec<Statement> {
                     let cond = f.condition;
                     let folded = unguard_owned(stmts);
                     if let Some(x) = ret_val {
-                        early_prefix.push(Statement::Return(Return { node_origin: Default::default(), values: vec![x] }));
+                        early_prefix.push(Statement::Return(Return::new(vec![x])));
                     }
                     out.push(Statement::If(If::new(
                         negate_canon(cond),
@@ -3767,7 +4055,8 @@ fn fold_site_temps(t: &Target, cand: &[Statement]) -> Option<Vec<Statement>> {
         };
         if let Some((local, value)) = temp
             && matches!(out[k + 1], Statement::Assign(_) | Statement::Call(_) | Statement::MethodCall(_) | Statement::Return(_))
-            && count_local_reads(&out[k + 1..], &local) == 1
+            && reads_once(&out[k + 1..=k + 1], &local)
+            && !local_queries::reads(&out[k + 2..], &local)
             && crate::evaluation_order::can_sink(&out[k + 1], &local, &value, &|read| !t.captures.uncaptured(read))
         {
             let mut done = false;
@@ -3842,16 +4131,40 @@ fn guarded_tail(stmts: &[Statement], i: usize) -> Option<(Vec<Statement>, Return
 }
 
 /// A constructor of literal keys and `stable` values (`{}`, `{ minutes =
-/// minutes }`): made anywhere, it reads what is the same there and runs
-/// nothing, a fresh table no code holds yet. No list part: its items are
-/// stored by a `SETLIST` of their own.
-fn stable_table(value: &RValue, stable: &dyn Fn(&RValue) -> bool) -> bool {
+/// minutes }`, `{ 1, 2 }`): made anywhere, it reads what is the same there
+/// and runs nothing, a fresh table no code holds yet. `named`: the helper
+/// gives it a name, by which the caller may go on filling it: a `SETLIST`
+/// after the region would store the next list items into the call's result,
+/// so it holds none.
+fn stable_table(value: &RValue, named: bool, stable: &dyn Fn(&RValue) -> bool) -> bool {
     match value {
         RValue::Table(table) => table.0.iter().all(|(key, value)| {
-            matches!(key, Some(RValue::Literal(_))) && (stable(value) || stable_table(value, stable))
+            (matches!(key, Some(RValue::Literal(_))) || key.is_none() && !named)
+                && (stable(value) || stable_table(value, false, stable))
         }),
         _ => false,
     }
+}
+
+/// Whether `stmts` store `param` into a local or return it, as it is.
+fn names_parameter(stmts: &[Statement], param: &RcLocal) -> bool {
+    fn gives(value: &RValue, param: &RcLocal) -> bool {
+        match value {
+            RValue::Local(local) => local == param,
+            RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) => {
+                gives(&binary.left, param) || gives(&binary.right, param)
+            }
+            RValue::IfExpression(select) => gives(&select.then_value, param) || gives(&select.else_value, param),
+            _ => false,
+        }
+    }
+    stmts.iter().any(|statement| match statement {
+        Statement::Assign(assign) => {
+            assign.left.iter().any(|left| left.as_local().is_some()) && assign.right.iter().any(|value| gives(value, param))
+        }
+        Statement::Return(ret) => ret.values.iter().any(|value| gives(value, param)),
+        other => nested_blocks(other).iter().any(|block| names_parameter(&block.lock().0, param)),
+    })
 }
 
 /// The locals `local a, b` declares without values.
@@ -4072,7 +4385,12 @@ fn unify_stmt(t: &Target, p: &Statement, c: &Statement, b: &mut Bindings) -> Res
             ([pattern], [site]) if t.loop_exit_at.is_some() || b.loop_exits => unify_returned_value(&ctx, pattern, site, b),
             // A copy returning the helper's value from the caller: the same
             // value, taken the same way.
-            ([pattern], [site]) if b.returning => unify_rvalue(&ctx, pattern, site, b),
+            ([pattern], [site]) if b.returning => {
+                if t.pat.len() == 1 && returned_text(pattern, site) {
+                    return Err(());
+                }
+                unify_rvalue(&ctx, pattern, site, b)
+            }
             _ => Err(()),
         },
         (Statement::Break(_), Statement::Break(_)) => Ok(()),
@@ -4169,6 +4487,9 @@ fn unify_assignment(t: &Target, ctx: &MatchCtx, p: &Statement, ca: &Assign, pref
                 Some(_) => return Err(()), // two different result locals
                 None => b.result = Some(r.clone()),
             }
+            if t.pat.len() == 1 && returned_text(&pr.values[0], &ca.right[0]) {
+                return Err(());
+            }
             unify_returned_value(ctx, &pr.values[0], &ca.right[0], b)
         }
         _ => Err(()),
@@ -4190,6 +4511,12 @@ fn unify_returned_value(ctx: &MatchCtx, pattern: &RValue, site: &RValue, b: &mut
         | (RValue::Select(Select::MethodCall(x)), RValue::MethodCall(y)) => unify_method(ctx, x, y, b),
         (pattern, site) => unify_rvalue(ctx, pattern, site, b),
     }
+}
+
+/// Whether the site has a string where the helper returns text it makes: as
+/// the whole of a copy that is no copy to tell from any other string.
+fn returned_text(pattern: &RValue, site: &RValue) -> bool {
+    matches!(site, RValue::Literal(Literal::String(_))) && !matches!(pattern, RValue::Literal(_) | RValue::Local(_))
 }
 
 pub(crate) fn unify_lvalue(
@@ -4269,13 +4596,14 @@ pub(crate) fn unify_rvalue(
                 // once) would diverge from the region's per-use construction.
                 // Single-use params never reach here (they bind below).
                 return if rvalue_exact_eq(prev, c) && !is_identity_producing(c) {
+                    // Read for its value, the constant is no mere truth.
+                    b.truths.retain(|param| param != pl);
                     Ok(())
                 } else {
                     Err(())
                 };
             }
-            // closures as arguments are refused (identity matching is unsound)
-            if matches!(c, RValue::Closure(_)) {
+            if matches!(c, RValue::Closure(_)) && !ctx.statement {
                 return Err(());
             }
             // Argument hoist-safety (side effects / value stability) is enforced
@@ -4300,8 +4628,9 @@ pub(crate) fn unify_rvalue(
     // for a constant truth (`flag and A or B` as `B`; as `A or B` for a
     // truthy one). The parameter takes that truth, the site's arm the
     // pattern's.
-    if ctx.fold.is_some()
+    if (ctx.fold.is_some() || ctx.statement)
         && let Some((param, positive, then_arm, else_arm)) = parameter_select(p, ctx.params)
+        && (ctx.fold.is_some() || ![then_arm, else_arm].iter().any(|arm| matches!(arm, RValue::Local(local) if ctx.params.contains(local))))
         && !matches!(c, RValue::Binary(or) if or.operation == BinaryOperation::Or
             && matches!(or.left.as_ref(), RValue::Binary(and) if and.operation == BinaryOperation::And))
     {
@@ -4334,6 +4663,9 @@ pub(crate) fn unify_rvalue(
         *b = trial;
         return Ok(());
     }
+    if ctx.statement && let Some(unified) = unify_default(ctx, p, c, b) {
+        return unified;
+    }
     // A negation the copy gives as its truth (`not (a and b and not c)`
     // as `(not a or not b or c) and true or false`): both in one reduced
     // form, which keeps the truth and the order operands are read in.
@@ -4345,6 +4677,9 @@ pub(crate) fn unify_rvalue(
             return unify_rvalue(ctx, &truth.clone().reduce_condition(), &c.clone().reduce_condition(), b);
         }
         _ => {}
+    }
+    if ctx.statement && let Some(unified) = text::unify(ctx, p, c, b) {
+        return unified;
     }
     // A value computed from parameters only, where the site has a number:
     // Luau folded it for constant arguments (`1 - k` as 0.5). The site's
@@ -4400,12 +4735,23 @@ pub(crate) fn unify_rvalue(
         (RValue::Binary(a), RValue::Binary(d)) => {
             use BinaryOperation::*;
             let simple = |value: &RValue| matches!(value, RValue::Local(_) | RValue::Literal(_));
+            // A value reading nothing a call may change.
+            fn constant(ctx: &MatchCtx, value: &RValue) -> bool {
+                match value {
+                    RValue::Literal(_) => true,
+                    RValue::Local(local) => ctx.params.contains(local),
+                    RValue::Binary(binary) if matches!(binary.operation, And | Or) => constant(ctx, &binary.left) && constant(ctx, &binary.right),
+                    _ => false,
+                }
+            }
             if a.operation == d.operation {
                 unify_rvalue(ctx, &a.left, &d.left, b)?;
                 unify_rvalue(ctx, &a.right, &d.right, b)
             } else if matches!((a.operation, d.operation), (LessThan, GreaterThan) | (GreaterThan, LessThan)
                 | (LessThanOrEqual, GreaterThanOrEqual) | (GreaterThanOrEqual, LessThanOrEqual))
-                && [&a.left, &a.right, &d.left, &d.right].into_iter().all(|operand| simple(operand))
+                && ([&a.left, &a.right, &d.left, &d.right].into_iter().all(|operand| simple(operand))
+                    || ctx.statement && [&a.left, &a.right].into_iter().any(|operand| constant(ctx, operand))
+                        && [&d.left, &d.right].into_iter().any(|operand| matches!(operand.as_ref(), RValue::Literal(_))))
             {
                 // `a < b` is `b > a`: Luau compares the same operands, and
                 // reading locals and constants has no order.
@@ -4433,6 +4779,53 @@ pub(crate) fn unify_rvalue(
         (RValue::Select(a), RValue::Select(d)) => unify_select(ctx, a, d, b),
         _ => Err(()),
     }
+}
+
+/// `p or X` or `p and X`, whose constant argument Luau folded: the copy has
+/// the one operand its truth keeps (`key or "default"` for a call leaving
+/// `key` out, `"k1" `for one passing it).
+fn unify_default(ctx: &MatchCtx, p: &RValue, c: &RValue, b: &mut Bindings) -> Option<Result<(), ()>> {
+    let RValue::Binary(binary) = p else { return None };
+    let or = match binary.operation {
+        BinaryOperation::Or => true,
+        BinaryOperation::And => false,
+        _ => return None,
+    };
+    let RValue::Local(param) = binary.left.as_ref() else { return None };
+    // An operand that is a parameter takes any value.
+    let parameter = |value: &RValue| matches!(value, RValue::Local(local) if ctx.params.contains(local));
+    if !ctx.params.contains(param) || parameter(&binary.right) || matches!(c, RValue::Binary(site) if site.operation == binary.operation) {
+        return None;
+    }
+    let truthy = match b.params.get(param) {
+        Some(value @ RValue::Literal(_)) => Some(crate::select_value::known_truthy(value)),
+        Some(_) => return Some(Err(())),
+        None => None,
+    };
+    b.folded = true;
+    // The argument itself, then the other operand.
+    let itself = |b: &mut Bindings| match c {
+        RValue::Literal(_) if crate::select_value::known_truthy(c) == or => unify_rvalue(ctx, &binary.left, c, b),
+        _ => Err(()),
+    };
+    if truthy == Some(or) {
+        return Some(itself(b));
+    }
+    let mut trial = b.clone();
+    if unify_returned_value(ctx, &binary.right, c, &mut trial).is_ok() {
+        // The operand may read the parameter too (`p and f(p)`).
+        match trial.params.get(param) {
+            Some(value @ RValue::Literal(_)) if crate::select_value::known_truthy(value) != or => {}
+            Some(_) => return Some(Err(())),
+            None => {
+                trial.params.insert(param.clone(), RValue::Literal(if or { Literal::Nil } else { Literal::Boolean(true) }));
+                trial.truths.push(param.clone());
+            }
+        }
+        *b = trial;
+        return Some(Ok(()));
+    }
+    Some(if truthy.is_none() { itself(b) } else { Err(()) })
 }
 
 /// The number a site value is for a constant-fold equation
@@ -4517,12 +4910,13 @@ fn unify_closure(
             }
             _ => return Err(()),
         };
-        unify_rvalue(
-            ctx,
-            &RValue::Local(pattern_local.clone()),
-            &RValue::Local(candidate_local.clone()),
-            bindings,
-        )?;
+        let kept = |local| ctx.captures.and_then(|captures| captures.kept_constant(local));
+        let candidate = match (kept(pattern_local), kept(candidate_local)) {
+            (None, constant) => constant.map_or_else(|| candidate_local.clone().into(), |constant| constant.clone().into()),
+            (Some(pattern), Some(candidate)) if rvalue_exact_eq(&pattern.clone().into(), &candidate.clone().into()) => continue,
+            (Some(_), _) => return Err(()),
+        };
+        unify_rvalue(ctx, &RValue::Local(pattern_local.clone()), &candidate, bindings)?;
     }
     Ok(())
 }
@@ -4549,10 +4943,26 @@ pub(crate) fn unify_call(ctx: &MatchCtx, a: &Call, d: &Call, b: &mut Bindings) -
         return Err(());
     }
     unify_rvalue(ctx, &a.value, &d.value, b)?;
+    let only_calls = ctx.captures.is_some_and(|captures| captures.constant_import(&a.value)) && calls_its_callback(&a.value);
     for (x, y) in a.arguments.iter().zip(&d.arguments) {
-        unify_rvalue(ctx, x, y, b)?;
+        match (x, y) {
+            (RValue::Closure(x), RValue::Closure(y)) if only_calls => unify_closure(ctx, x, y, true, b)?,
+            _ => unify_rvalue(ctx, x, y, b)?,
+        }
     }
     Ok(())
+}
+
+/// Whether `value` is a builtin that only runs the functions it is given
+/// (`table.sort(t, f)`), so that no code sees which object it got.
+fn calls_its_callback(value: &RValue) -> bool {
+    match value {
+        RValue::Global(global) => matches!(global.0.as_slice(), b"pcall" | b"xpcall"),
+        RValue::Index(index) => matches!((index.left.as_ref(), index.right.as_ref()),
+            (RValue::Global(library), RValue::Literal(Literal::String(member))) if matches!((library.0.as_slice(), member.as_slice()),
+                (b"table", b"sort") | (b"string", b"gsub") | (b"task", b"spawn" | b"defer" | b"delay") | (b"coroutine", b"wrap"))),
+        _ => false,
+    }
 }
 
 fn unify_method(
@@ -4703,6 +5113,17 @@ fn call_exact_eq(av: &RValue, aa: &[RValue], bv: &RValue, ba: &[RValue]) -> bool
 /// whereas `f(arg)` constructs one and passes it to all of them (an identity
 /// divergence). The condition of an `if-expr` is evaluated once, so only the
 /// produced branch's identity matters.
+/// Whether a loop of `stmts` reads `local`, as often as it runs.
+fn reads_in_loop(stmts: &[Statement], local: &RcLocal) -> bool {
+    stmts.iter().any(|statement| match statement {
+        Statement::While(_) | Statement::Repeat(_) => block_reads_local(std::slice::from_ref(statement), local),
+        Statement::NumericFor(node) => block_reads_local(&node.block.lock().0, local),
+        Statement::GenericFor(node) => block_reads_local(&node.block.lock().0, local),
+        Statement::If(node) => reads_in_loop(&node.then_block.lock().0, local) || reads_in_loop(&node.else_block.lock().0, local),
+        _ => false,
+    })
+}
+
 fn is_identity_producing(rv: &RValue) -> bool {
     match rv {
         RValue::Table(_) | RValue::Closure(_) => true,
@@ -4768,6 +5189,12 @@ fn deinline_block(
     // runs A and then leaves the function, so a `return` inside A is a local exit
     // and the guard ⇄ nest canon (`unguard`) is sound there. `break`/`continue`
     // do NOT qualify (they leave the loop, not the function).
+    let body_targets = BodyTargets::of(targets, current_func, newly);
+    // Nothing is tried in this body: only its closures' bodies are scanned.
+    if !body_targets.any_tried {
+        scan_closures(stmts, targets, decl_map, outer_active, newly);
+        return;
+    }
     // Rewrites below this block and in it change what its windows hold.
     let splices_before = newly.splices;
     let mut child_tails = void_return_tails(stmts);
@@ -4890,100 +5317,16 @@ fn deinline_block(
     // rest only where one of those matches (two matches refuse the site). Both
     // depend only on this function and the active set: compute them when the
     // set grows, not at every position.
-    let revisit = newly.revisit.contains(&current_func);
-    let keys = newly
-        .priorities
-        .entry(current_func)
-        .or_insert_with(|| {
-            let helpers: Vec<usize> = targets.iter().map(|target| target.func_ptr as usize).collect();
-            crate::reconstruction_search::priority_keys(current_func.map(|p| p as usize), &helpers).map(std::rc::Rc::new)
-        })
-        .clone();
-    // Evidence targets (E1) are tried only in evidence rounds, where they
-    // come first and every other target is a rival: in a probe, in every
-    // function holding copies of their helper; then only where the counts
-    // agreed, the other ones still rivals as in the probe.
     let round = newly.evidence.clone();
     let lines = newly.lines.clone();
-    let nested = newly.evidence_nested.clone();
-    // A fold variant only where its helper's copies here refer to number
-    // constants, which its equations need, or where a constant truth may
-    // decide a select of its pattern.
-    let copies_here = |i: usize| match &lines {
-        Some(lines) if targets[i].fold.is_none()
-            || targets[i].folds_truth
-            || targets[i].proto.zip(lines.caller(current_func)).is_some_and(|(proto, caller)| lines.copies.constants_in_copies(Some(caller), proto)) =>
-        {
-            // A nested round tries a helper only where copies of it sit in
-            // others' copies: elsewhere the tree is as the last probe saw it.
-            match &nested {
-                None => lines.copies(current_func, targets[i].proto),
-                Some(pending) if lines.caller(current_func).zip(targets[i].proto)
-                    .is_some_and(|(caller, helper)| pending.contains(&(caller as u32, helper as u32))) =>
-                {
-                    lines.copies_at_any_depth(current_func, targets[i].proto)
-                }
-                Some(_) => 0,
-            }
-        }
-        _ => 0,
-    };
-    let admitted_here = |i: usize| match &round {
-        EvidenceRound::Admit(admitted) => admitted.contains(&(current_func, targets[i].f_local.clone())),
-        _ => false,
-    };
-    // An evidence round tries nothing in a function where no evidence
-    // target may be tried, whichever targets are active.
-    let tried_here = |i: usize| targets[i].evidence && match &round {
-        EvidenceRound::Off => false,
-        EvidenceRound::Probe => copies_here(i) > 0,
-        EvidenceRound::Admit(_) => admitted_here(i),
-    };
-    if !matches!(round, EvidenceRound::Off) && !(0..targets.len()).any(tried_here) {
-        return;
-    }
-    // `reconstruction_search::prioritize` of the focused targets: a stable
-    // partition by the body's keys.
-    let prioritize = |active: &[usize]| {
-        let (mut focused, rivals): (Vec<usize>, Vec<usize>) = match &round {
-            EvidenceRound::Off => active.iter().filter(|&&i| !targets[i].evidence).partition(|&&i| revisit || targets[i].focused),
-            EvidenceRound::Probe => {
-                let evidence: Vec<usize> = active.iter().copied().filter(|&i| targets[i].evidence && copies_here(i) > 0).collect();
-                if evidence.is_empty() {
-                    (Vec::new(), Vec::new())
-                } else {
-                    (evidence, active.iter().copied().filter(|&i| !targets[i].evidence).collect())
-                }
-            }
-            EvidenceRound::Admit(_) => {
-                let evidence: Vec<usize> = active.iter().copied().filter(|&i| targets[i].evidence && admitted_here(i)).collect();
-                if evidence.is_empty() {
-                    (Vec::new(), Vec::new())
-                } else {
-                    let rivals = active
-                        .iter()
-                        .copied()
-                        .filter(|&i| !targets[i].evidence || (!admitted_here(i) && copies_here(i) > 0))
-                        .collect();
-                    (evidence, rivals)
-                }
-            }
-        };
-        if let Some(keys) = &keys {
-            let (first, rest): (Vec<usize>, Vec<usize>) = focused.iter().partition(|&&i| keys[i]);
-            focused = first;
-            focused.extend(rest);
-        }
-        (focused, rivals)
-    };
-    let (mut ordered, mut rivals) = prioritize(&active);
+    let (mut ordered, mut rivals) = body_targets.prioritize(&active);
     if matches!(round, EvidenceRound::Probe) {
         // The calls of the evidence helpers tried here already rebuilt in
         // this block: the count oracle counts them with the matches.
         let binders: FxHashSet<RcLocal> = targets
             .iter()
             .enumerate()
-            .filter(|&(i, target)| target.evidence && copies_here(i) > 0)
+            .filter(|&(i, _)| body_targets.roles[i] == Role::Tried)
             .map(|(_, target)| target.f_local.clone())
             .collect();
         if !binders.is_empty() {
@@ -4992,9 +5335,7 @@ fn deinline_block(
     }
     // Whether line info shows copies in this function: only there may a
     // caller's declaration stand inside one.
-    let holds_copies = lines.as_ref().is_some_and(|lines| {
-        lines.caller(current_func).is_some_and(|caller| lines.copies.present.iter().any(|&(at, _)| at as usize == caller))
-    });
+    let holds_copies = lines.as_ref().is_some_and(|lines| lines.held(current_func).is_some_and(|held| !held.is_empty()));
     let mut i = 0;
     let mut anchor = 0;
     // Tail-liveness index, replacing the per-window O(N) `any_local_live` rescan
@@ -5008,7 +5349,18 @@ fn deinline_block(
     // `Rc` is fine; the whole `deinline` pass never runs inside the parallel
     // region.
     let mut canon_cache = CanonCache::default();
+    // Dropped wherever the block may have changed.
+    let mut filter: Option<LineFilter> = None;
     while i < stmts.len() {
+        // Nothing in scope is tried here, until a declaration below.
+        if ordered.is_empty() {
+            if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
+                active.extend(declared);
+                (ordered, rivals) = body_targets.prioritize(&active);
+            }
+            i += 1;
+            continue;
+        }
         // The first statement at or after `i` that is not `Empty`: a cursor
         // that only moves forward between splices.
         if anchor < i {
@@ -5024,6 +5376,7 @@ fn deinline_block(
             targets,
             &ordered,
             &rivals,
+            Some(filter.get_or_insert_with(|| LineFilter::new(stmts, targets, &body_targets))),
             newly,
             splices_before,
             current_func,
@@ -5081,6 +5434,7 @@ fn deinline_block(
                 targets,
                 &ordered,
                 &rivals,
+                None,
                 newly,
                 splices_before,
                 current_func,
@@ -5112,7 +5466,7 @@ fn deinline_block(
                     last_occ.index = None;
                     canon_cache.spliced(stmts, to, at + 1 - to, at + 1 - to);
                     if let Some(hit) = other {
-                        newly.probed.entry((current_func, hit.f_local.clone())).or_insert((0, hit.proto)).0 += hit.shaped;
+                        newly.probe(current_func, &hit);
                         i += hit.consume + 1;
                         continue;
                     }
@@ -5159,6 +5513,7 @@ fn deinline_block(
                 targets,
                 &ordered,
                 &rivals,
+                None,
                 newly,
                 splices_before,
                 current_func,
@@ -5187,7 +5542,7 @@ fn deinline_block(
                     last_occ.index = None;
                     canon_cache.spliced(stmts, to, i - to, i - to);
                     if let Some(hit) = other.filter(|hit| hit.absorbed > 0) {
-                        newly.probed.entry((current_func, hit.f_local.clone())).or_insert((0, hit.proto)).0 += hit.shaped;
+                        newly.probe(current_func, &hit);
                         probed_past = Some(hit.consume);
                         break;
                     }
@@ -5215,6 +5570,7 @@ fn deinline_block(
                     targets,
                     &ordered,
                     &rivals,
+                    None,
                     newly,
                     splices_before,
                     current_func,
@@ -5253,6 +5609,7 @@ fn deinline_block(
                     targets,
                     &ordered,
                     &rivals,
+                    None,
                     newly,
                     splices_before,
                     current_func,
@@ -5291,6 +5648,7 @@ fn deinline_block(
                 targets,
                 &ordered,
                 &rivals,
+                None,
                 newly,
                 splices_before,
                 current_func,
@@ -5314,12 +5672,13 @@ fn deinline_block(
         if let Some((hit, guard)) = found {
             if hit.evidence && matches!(round, EvidenceRound::Probe) {
                 // Counted, not rewritten: the oracle needs every count first.
-                newly.probed.entry((current_func, hit.f_local.clone())).or_insert((0, hit.proto)).0 += hit.shaped;
+                newly.probe(current_func, &hit);
                 // The statement a copy's value is embedded in may open
                 // another copy (`NormalizeAngle(a + NormalizeAngle(b - a) / 2)`).
                 i += if hit.mode == "site_embedded" { hit.consume - 1 } else { hit.consume }.max(1);
                 continue;
             }
+            filter = None;
             // Another copy may stand in the statement a rebuilt one stays in.
             let again = hit.evidence && hit.host.is_some() && matches!(round, EvidenceRound::Admit(_));
             let mut args = hit.args;
@@ -5355,7 +5714,7 @@ fn deinline_block(
             // prints the site comment wherever the call ends up.
             let mut replacement = vec![stmt];
             if let Some(ret) = hit.tail_ret {
-                replacement.push(Statement::Return(Return { node_origin: Default::default(), values: vec![ret] }));
+                replacement.push(Statement::Return(Return::new(vec![ret])));
             }
             if let Some(guard) = guard {
                 replacement = vec![If::new(guard, Block(replacement), Block::default()).into()];
@@ -5380,6 +5739,7 @@ fn deinline_block(
                 let mut declared = FxHashSet::default();
                 crate::literal_sharing::declared_locals(&replacement, &mut declared);
                 if !crate::literal_sharing::admit(current_func, &gone, &new, &declared) {
+                    newly.reordered = true;
                     if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
                         active.extend(declared);
                     }
@@ -5387,6 +5747,7 @@ fn deinline_block(
                     continue;
                 }
             }
+            newly.moved_functions = newly.moved_functions || block_has_closure(&stmts[start..start + removed]);
             stmts.splice(start..start + removed, replacement);
             if !hit.mode.is_empty() {
                 crate::telemetry::count(hit.mode, 1);
@@ -5405,7 +5766,7 @@ fn deinline_block(
             // activated; one reached here unmatched is in scope from here on.
             if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
                 active.extend(declared);
-                (ordered, rivals) = prioritize(&active);
+                (ordered, rivals) = body_targets.prioritize(&active);
             }
             i += 1;
         }
@@ -5491,6 +5852,38 @@ pub(crate) fn stmt_rvalues(s: &Statement) -> Vec<&RValue> {
     }
 }
 
+/// [`deinline_block`]'s recursion into the closures of a body none of whose
+/// positions is tried.
+fn scan_closures(
+    stmts: &mut [Statement],
+    targets: &[Target],
+    decl_map: &FxHashMap<RcLocal, std::ops::Range<usize>>,
+    outer_active: &[usize],
+    newly: &mut Progress,
+) {
+    let mut active = std::borrow::Cow::Borrowed(outer_active);
+    for s in stmts {
+        let blocks = match s {
+            Statement::If(f) => [Some(&f.then_block), Some(&f.else_block)],
+            Statement::While(w) => [Some(&w.block), None],
+            Statement::Repeat(r) => [Some(&r.block), None],
+            Statement::NumericFor(nf) => [Some(&nf.block), None],
+            Statement::GenericFor(gf) => [Some(&gf.block), None],
+            _ => [None, None],
+        };
+        for block in blocks.into_iter().flatten() {
+            scan_closures(&mut block.lock().0, targets, decl_map, &active, newly);
+        }
+        visit_stmt_rvalues_mut(s, &mut |rv| {
+            recurse_into_closures(rv, targets, decl_map, &active, newly);
+            true
+        });
+        if let Some(declared) = target_decl_index(s, decl_map, targets) {
+            active.to_mut().extend(declared);
+        }
+    }
+}
+
 fn recurse_into_closures(
     rv: &mut RValue,
     targets: &[Target],
@@ -5500,6 +5893,9 @@ fn recurse_into_closures(
 ) {
     match rv {
         RValue::Closure(c) => {
+            if newly.loud.as_ref().is_some_and(|loud| !loud.holds(&c.function)) {
+                return;
+            }
             let fp = Arc::as_ptr(&c.function.0);
             let active = function_scope(active, targets, fp, newly);
             let active = active.as_ref();
@@ -5511,7 +5907,7 @@ fn recurse_into_closures(
             // A body no target's pattern is may be one copy whole (`function
             // M.open(x) return activate("Open", x) end`): no helper can come
             // back into it as its call.
-            let pattern = targets.iter().any(|t| t.func_ptr == fp);
+            let pattern = targets.iter().any(|t| t.func_ptr == fp) || set_aside_body(fp, function, targets, newly);
             deinline_block(
                 &mut function.body.0,
                 targets,
@@ -5865,6 +6261,11 @@ struct Hit {
     shaped: usize,
     /// [`Target::read_arity`] of the helper.
     read_arity: usize,
+    /// The code the call stands for is on the helper's own lines.
+    by_lines: bool,
+    /// Where the value the call stands for is in its statement
+    /// ([`match_hosted_value`]), as it was matched; 0 for a whole window.
+    place: usize,
     /// Where `host` holds the call ([`match_embedded_value`]): every value
     /// it evaluates before the call is a literal, a constant import or a
     /// local no other code writes, so an argument's expression may move into
@@ -5894,6 +6295,8 @@ impl Hit {
             placeholder: None,
             mode: "",
             single_valued: t.single_valued,
+            place: 0,
+            by_lines: false,
             host_inert: false,
             partial: None,
             evidence: t.evidence,
@@ -5927,6 +6330,8 @@ fn try_match_at(
     ordered: &[usize],
     // The other targets in scope: consulted only where an `ordered` one matches.
     rivals: &[usize],
+    // What line info rules out, when the block is as it was read off.
+    filter: Option<&LineFilter>,
     // Receives the helpers of a site refused because two of them match
     // (`contested`) and where a target's own matcher found one (`found`).
     progress: &mut Progress,
@@ -5981,7 +6386,7 @@ fn try_match_at(
         if current_func == Some(t.func_ptr) {
             return Ok(None); // never match a function against its own definition body
         }
-        if t.pat.is_empty() {
+        if t.pat.is_empty() || (i == anchor && filter.is_some_and(|filter| filter.rules_out(i, ti, t.own_lines))) {
             return Ok(None);
         }
         // O(1) variant prefilter: the first non-`Empty` statement at `i` must share
@@ -6090,6 +6495,15 @@ fn try_match_at(
             !written_elsewhere(stmts.get(covered).unwrap_or_default(), t.own_lines)
         });
         let hit = hit.map(|hit| host_returned_cell(stmts, i, hit, t, current_func).unwrap_or_else(|hit| hit));
+        let hit = hit.map(|mut hit| {
+            if t.evidence && hit.host.is_none() {
+                hit.by_lines = on_helper_lines(stmts.get(i..i + hit.consume).unwrap_or_default(), t.own_lines);
+            }
+            // The copies of a function literal in one function share its
+            // constant's cache: all of them are calls, or none is.
+            hit.by_lines &= !block_has_closure(&t.pat);
+            hit
+        });
         // A wrapper's copy is a plain call of the local it wraps; one a
         // de-inliner rebuilt is no copy of it.
         let hit = hit.filter(|hit| {
@@ -6136,6 +6550,8 @@ fn try_match_at(
                 }
             }
             Some(best) if best.extent() > hit.extent() => {}
+            // Two values of one statement: each is rebuilt in its turn.
+            Some(best) if best.extent() == hit.extent() && best.place != 0 && hit.place != 0 && best.place != hit.place => {}
             Some(best) if best.extent() == hit.extent() => tied.push(hit.f_local),
             _ => {
                 tied.clear();
@@ -6799,15 +7215,24 @@ fn match_returned_value(
         }
         // Keep the original per-attempt charge above. Return-mode caching
         // must neither consume nor grant the ordinary window cache's fuel.
-        let canonical = if before.is_empty() {
-            canon_cache.returned(stmts, i)
-        } else {
-            Window::owned(canon_recurse(canon_top(window, true), true))
+        let mut real = window.iter().filter(|statement| !is_match_trivia(statement));
+        let built;
+        let canonical: &[Statement] = match (real.next(), real.next()) {
+            // Its own canon: a large returned table is not copied to compare it.
+            (Some(ret @ Statement::Return(_)), None) => std::slice::from_ref(ret),
+            _ => {
+                built = if before.is_empty() {
+                    canon_cache.returned(stmts, i)
+                } else {
+                    Window::owned(canon_recurse(canon_top(window, true), true))
+                };
+                &built
+            }
         };
-        if !charge_unify(t, &canonical) {
+        if !charge_unify(t, canonical) {
             return None;
         }
-        let u = match try_unify_seeded(t, &canonical, current_func, Bindings { returning: true, ..Bindings::default() }) {
+        let u = match try_unify_seeded(t, canonical, current_func, Bindings { returning: true, ..Bindings::default() }) {
             Some(u) => u,
             // A copy whose constant arguments Luau folded, its value
             // returned by the caller (`return compareNumbers(a, b, true)`
@@ -6815,7 +7240,7 @@ fn match_returned_value(
             // with its returns as stores into one result.
             None if before.is_empty() && may_specialize(t) => {
                 let result = RcLocal::default();
-                let stores = returns_as_stores(&canonical, &result)?;
+                let stores = returns_as_stores(canonical, &result)?;
                 let mut u = try_unify_specialized_site(t, &stores, current_func)?;
                 if u.result.as_ref() != Some(&result) {
                     return None;
@@ -7851,7 +8276,9 @@ fn match_embedded_value(
     site: &SitePrefix,
 ) -> Option<Hit> {
     let prefix = &stmts[i..d];
-    if t.falls_off || prefix.is_empty() || block_has_return(prefix) || (is_func_body_top && i == 0 && d + 1 == stmts.len()) {
+    if t.falls_off || prefix.is_empty() || block_has_return(prefix) || (is_func_body_top && i == 0 && d + 1 == stmts.len())
+        || crate::set_list::kept_apart(&stmts[d])
+    {
         return None;
     }
     // Only a value of the kind the pattern returns can match it. A helper
@@ -7872,7 +8299,6 @@ fn match_embedded_value(
     if canon_top_len_of(prefix.iter().chain(std::iter::once(&nil_store)), true) != t.pat.len() {
         return None;
     }
-    let mut host = stmts[d].clone();
     let mut found = None;
     let mut replaced = 0;
     // The call runs the helper's statements after every value `S` evaluated
@@ -7909,7 +8335,10 @@ fn match_embedded_value(
         // lookup can run an `__index` the prefix may change.
         Earlier::Value(value) => !t.captures.constant_import(value) && conflicts_with_lookup(),
     };
-    visit_leading_values(&mut host, &register, &mut |value, evaluated_before, spread| {
+    let mut offered = 0usize;
+    let mut call = None;
+    find_leading_value(&stmts[d], &register, &mut |value, evaluated_before, spread| {
+        offered += 1;
         if value_kind(value) != root || evaluated_before.iter().any(&changed_by_prefix) {
             return false;
         }
@@ -7947,16 +8376,25 @@ fn match_embedded_value(
             Earlier::Value(value @ RValue::Local(_)) => t.captures.stable_at(value, function),
             Earlier::Value(value) => t.captures.constant_import(value),
         });
-        *value = hosted_call(t, u.args.clone(), wrap);
+        call = Some(hosted_call(t, u.args.clone(), wrap));
         found = Some(u);
         true
     });
     let u = found?;
+    let mut host = stmts[d].clone();
+    let placeholder = RcLocal::default();
+    visit_leading_values(&mut host, &register, &mut |value, _, _| {
+        offered -= 1;
+        if offered == 0 { *value = RValue::Local(placeholder.clone()); }
+        offered == 0
+    });
     // The helper's locals are gone with the prefix: `S` may neither read nor
-    // write them anywhere, its nested blocks included.
+    // write them anywhere, its nested blocks included. The call itself reads
+    // those of written parameters ([`absorb_arguments`]).
     let mut host_locals = FxHashSet::default();
     collect_reads(std::slice::from_ref(&host), &mut host_locals);
     collect_written(std::slice::from_ref(&host), &mut host_locals);
+    fill_placeholder(&mut host, &placeholder, call.take().expect("the value taken"));
     if !host_locals.is_disjoint(&u.callee_locals) || tail_has_live(last_occ, stmts, i, d + 1, &u.callee_locals) {
         return None;
     }
@@ -8101,7 +8539,7 @@ fn match_hosted_value(
         None => specialized_host(t)?,
     };
     let statement = stmts.get(anchor)?;
-    if canon_cache.kinds(statement) & kind_bit(pattern) == 0 {
+    if canon_cache.kinds(statement) & kind_bit(pattern) == 0 || crate::set_list::kept_apart(statement) {
         return None;
     }
     let kind = value_kind(pattern);
@@ -8134,7 +8572,10 @@ fn match_hosted_value(
         if value_kind(value) != kind || (!t.assigns && whole == Some(value as *const RValue)) {
             return None;
         }
-        if !charge_unify(t, &[]) || !shaped(value) {
+        // Code on other lines than the helper's is no copy of it.
+        let elsewhere = crate::node_origins::value(value)
+            .is_some_and(|origin| origin.1.known() && t.own_lines.known() && !origin.1.overlaps(t.own_lines));
+        if elsewhere || !charge_unify(t, &[]) || !shaped(value) {
             return None;
         }
         let wrap = hosted_spread(t, pattern, value, spread)?;
@@ -8159,28 +8600,52 @@ fn match_hosted_value(
     // First the copy Lua evaluates first, which may take in the temps
     // before the statement.
     let mut found: Option<(Unified, bool, usize)> = None;
-    let mut host = statement.clone();
-    let whole = whole_store(&host);
+    let (mut place, mut by_lines) = (0, false);
+    let on_lines = |value: &RValue| crate::node_origins::value(value).is_some_and(|origin| origin.1.overlaps(t.own_lines));
+    let whole = whole_store(statement);
     let (mut leading, mut absorbs) = (false, false);
-    visit_leading_values(&mut host, &register, &mut |value, evaluated_before, spread| {
+    // The values offered up to the one taken: the statement is copied, all
+    // of a large table, only around a match.
+    let mut offered = 0usize;
+    find_leading_value(statement, &register, &mut |value, evaluated_before, spread| {
+        offered += 1;
         let Some(matched) = try_value(value, spread, whole) else { return false };
+        place = value as *const RValue as usize;
+        by_lines = on_lines(value);
         leading = true;
         absorbs = evaluated_before.iter().all(unchanged);
         found = Some(matched);
-        *value = RValue::Local(placeholder.clone());
         true
     });
     if found.is_none() {
-        host = statement.clone();
-        let whole = whole_store(&host);
-        visit_value_slots(&mut host, &mut |value, spread| {
-            let Some((u, wrap, nodes)) = try_value(value, spread, whole) else { return false };
-            *value = hosted_call(t, u.args.clone(), wrap);
-            found = Some((u, wrap, nodes));
-            true
+        offered = 0;
+        find_value_slot(statement, &mut |value, spread| {
+            offered += 1;
+            found = try_value(value, spread, whole);
+            place = value as *const RValue as usize;
+            by_lines = on_lines(value);
+            found.is_some()
         });
     }
     let (u, wrap, nodes) = found?;
+    let mut host = statement.clone();
+    let mut take = || {
+        offered -= 1;
+        offered == 0
+    };
+    if leading {
+        visit_leading_values(&mut host, &register, &mut |value, _, _| {
+            let taken = take();
+            if taken { *value = RValue::Local(placeholder.clone()); }
+            taken
+        });
+    } else {
+        visit_value_slots(&mut host, &mut |value, _| {
+            let taken = take();
+            if taken { *value = hosted_call(t, u.args.clone(), wrap); }
+            taken
+        });
+    }
     // Where a temp moved in could change what the statement read before
     // the copy, the call takes the arguments as they stand.
     if leading && !absorbs {
@@ -8188,7 +8653,7 @@ fn match_hosted_value(
     }
     let placeholder = (leading && absorbs).then_some((placeholder, wrap));
     let mode = if leading { "site_hosted_leading" } else { "site_hosted" };
-    Some(Hit { host: Some(host), placeholder, mode, partial: Some(nodes), ..Hit::call(t, anchor + 1 - i, u, Vec::new()) })
+    Some(Hit { host: Some(host), placeholder, mode, place, by_lines, partial: Some(nodes), ..Hit::call(t, anchor + 1 - i, u, Vec::new()) })
 }
 
 /// The uniform-cell return: a helper every leaf of which returns the outer
@@ -8358,202 +8823,224 @@ fn fill_placeholder(statement: &mut Statement, placeholder: &RcLocal, value: RVa
     debug_assert!(value.is_none(), "the placeholder was filled");
 }
 
-/// Every value Lua evaluates in `statement`, outermost first, offered to
-/// `visit` with how many results its place takes, until `visit` takes one.
-/// Function bodies are not entered: they run where they are called, and
-/// are scanned as functions of their own.
-fn visit_value_slots(statement: &mut Statement, visit: &mut impl FnMut(&mut RValue, Spread) -> bool) -> bool {
-    fn value(slot: &mut RValue, spread: Spread, visit: &mut impl FnMut(&mut RValue, Spread) -> bool) -> bool {
-        if visit(slot, spread) {
-            return true;
+/// The walks below over a statement, to change a value ([`visit_value_slots`],
+/// [`visit_leading_values`]) or only find one, in the same order.
+macro_rules! value_walks {
+    ($slots:ident, $leading:ident, $children:ident, $iter:ident, $as:ident $(, $mut:tt)?) => {
+    /// Every value Lua evaluates in `statement`, outermost first, offered to
+    /// `visit` with how many results its place takes, until `visit` takes one.
+    /// Function bodies are not entered: they run where they are called, and
+    /// are scanned as functions of their own.
+    fn $slots(statement: &$($mut)? Statement, visit: &mut impl FnMut(&$($mut)? RValue, Spread) -> bool) -> bool {
+        fn value(slot: &$($mut)? RValue, spread: Spread, visit: &mut impl FnMut(&$($mut)? RValue, Spread) -> bool) -> bool {
+            if visit(slot, spread) {
+                return true;
+            }
+            match slot {
+                RValue::Call(call) | RValue::Select(Select::Call(call)) => {
+                    value(&$($mut)? call.value, Spread::One, visit) || list(&$($mut)? call.arguments, Spread::Values, visit)
+                }
+                RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                    value(&$($mut)? call.value, Spread::One, visit) || list(&$($mut)? call.arguments, Spread::Values, visit)
+                }
+                RValue::Table(table) => {
+                    let last = table.0.len();
+                    table.0.$iter().enumerate().any(|(at, (key, item))| {
+                        let spread = if key.is_none() && at + 1 == last { Spread::Values } else { Spread::One };
+                        key.$as().is_some_and(|key| value(key, Spread::One, visit)) || value(item, spread, visit)
+                    })
+                }
+                RValue::Closure(_) => false,
+                other => {
+                    let mut taken = false;
+                    other.$children(&mut |child| {
+                        taken = value(child, Spread::One, visit);
+                        !taken
+                    });
+                    taken
+                }
+            }
         }
-        match slot {
-            RValue::Call(call) | RValue::Select(Select::Call(call)) => {
-                value(&mut call.value, Spread::One, visit) || list(&mut call.arguments, Spread::Values, visit)
+        fn list(values: &$($mut)? [RValue], last: Spread, visit: &mut impl FnMut(&$($mut)? RValue, Spread) -> bool) -> bool {
+            let count = values.len();
+            values.$iter().enumerate().any(|(at, slot)| value(slot, if at + 1 == count { last } else { Spread::One }, visit))
+        }
+        match statement {
+            Statement::Assign(assign) if !assign.parallel => {
+                let last = if assign.left.len() > assign.right.len() { Spread::Store } else { Spread::One };
+                assign.left.$iter().any(|left| match left {
+                    LValue::Index(index) => value(&$($mut)? index.left, Spread::One, visit) || value(&$($mut)? index.right, Spread::One, visit),
+                    _ => false,
+                }) || list(&$($mut)? assign.right, last, visit)
             }
-            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
-                value(&mut call.value, Spread::One, visit) || list(&mut call.arguments, Spread::Values, visit)
+            Statement::Call(call) => value(&$($mut)? call.value, Spread::One, visit) || list(&$($mut)? call.arguments, Spread::Values, visit),
+            Statement::MethodCall(call) => {
+                value(&$($mut)? call.value, Spread::One, visit) || list(&$($mut)? call.arguments, Spread::Values, visit)
             }
-            RValue::Table(table) => {
-                let last = table.0.len();
-                table.0.iter_mut().enumerate().any(|(at, (key, item))| {
-                    let spread = if key.is_none() && at + 1 == last { Spread::Values } else { Spread::One };
-                    key.as_mut().is_some_and(|key| value(key, Spread::One, visit)) || value(item, spread, visit)
-                })
+            Statement::Return(ret) => list(&$($mut)? ret.values, Spread::Values, visit),
+            Statement::If(branch) => value(&$($mut)? branch.condition, Spread::One, visit),
+            Statement::While(node) => value(&$($mut)? node.condition, Spread::One, visit),
+            Statement::NumericFor(node) => {
+                value(&$($mut)? node.initial, Spread::One, visit)
+                    || value(&$($mut)? node.limit, Spread::One, visit)
+                    || value(&$($mut)? node.step, Spread::One, visit)
             }
-            RValue::Closure(_) => false,
-            other => {
-                let mut taken = false;
-                other.visit_rvalues_mut(&mut |child| {
-                    taken = value(child, Spread::One, visit);
-                    !taken
-                });
-                taken
+            Statement::GenericFor(node) => list(&$($mut)? node.right, Spread::Store, visit),
+            // The list items of a constructor, the last as many as it gives.
+            Statement::SetList(node) => {
+                let last = if node.tail.is_none() { Spread::Values } else { Spread::One };
+                list(&$($mut)? node.values, last, visit)
+                    || node.tail.$as().is_some_and(|tail| value(tail, Spread::Values, visit))
             }
+            _ => false,
         }
     }
-    fn list(values: &mut [RValue], last: Spread, visit: &mut impl FnMut(&mut RValue, Spread) -> bool) -> bool {
-        let count = values.len();
-        values.iter_mut().enumerate().any(|(at, slot)| value(slot, if at + 1 == count { last } else { Spread::One }, visit))
-    }
-    match statement {
-        Statement::Assign(assign) if !assign.parallel => {
-            let last = if assign.left.len() > assign.right.len() { Spread::Store } else { Spread::One };
-            assign.left.iter_mut().any(|left| match left {
-                LValue::Index(index) => value(&mut index.left, Spread::One, visit) || value(&mut index.right, Spread::One, visit),
-                _ => false,
-            }) || list(&mut assign.right, last, visit)
-        }
-        Statement::Call(call) => value(&mut call.value, Spread::One, visit) || list(&mut call.arguments, Spread::Values, visit),
-        Statement::MethodCall(call) => {
-            value(&mut call.value, Spread::One, visit) || list(&mut call.arguments, Spread::Values, visit)
-        }
-        Statement::Return(ret) => list(&mut ret.values, Spread::Values, visit),
-        Statement::If(branch) => value(&mut branch.condition, Spread::One, visit),
-        Statement::While(node) => value(&mut node.condition, Spread::One, visit),
-        Statement::NumericFor(node) => {
-            value(&mut node.initial, Spread::One, visit)
-                || value(&mut node.limit, Spread::One, visit)
-                || value(&mut node.step, Spread::One, visit)
-        }
-        Statement::GenericFor(node) => list(&mut node.right, Spread::Store, visit),
-        _ => false,
-    }
-}
 
-/// Offers `visit` each value of `statement` that Lua evaluates on every path
-/// before anything observable happens in it, outermost first and in
-/// evaluation order, until `visit` takes one (and returns `true`). Local
-/// reads, literals and import paths are not observable; a store's address
-/// comes before the values it stores, except a `register` local, which the
-/// store reads when it runs. `visit` also gets the reads already evaluated at
-/// that point (`Earlier`).
-fn visit_leading_values(
-    statement: &mut Statement,
-    register: &dyn Fn(&RcLocal) -> bool,
-    visit: &mut impl FnMut(&mut RValue, &[Earlier], Spread) -> bool,
-) -> bool {
-    #[derive(PartialEq)]
-    enum Flow {
-        Taken,
-        Clear,
-        Blocked,
-    }
-    fn walk(
-        value: &mut RValue,
-        spread: Spread,
-        visit: &mut impl FnMut(&mut RValue, &[Earlier], Spread) -> bool,
-        before: &mut Vec<Earlier>,
-    ) -> Flow {
-        if visit(value, before, spread) {
-            return Flow::Taken;
+    /// Offers `visit` each value of `statement` that Lua evaluates on every path
+    /// before anything observable happens in it, outermost first and in
+    /// evaluation order, until `visit` takes one (and returns `true`). Local
+    /// reads, literals and import paths are not observable; a store's address
+    /// comes before the values it stores, except a `register` local, which the
+    /// store reads when it runs. `visit` also gets the reads already evaluated at
+    /// that point (`Earlier`).
+    fn $leading(
+        statement: &$($mut)? Statement,
+        register: &dyn Fn(&RcLocal) -> bool,
+        visit: &mut impl FnMut(&$($mut)? RValue, &[Earlier], Spread) -> bool,
+    ) -> bool {
+        #[derive(PartialEq)]
+        enum Flow {
+            Taken,
+            Clear,
+            Blocked,
         }
-        match value {
-            RValue::Literal(_) | RValue::Local(_) | RValue::Global(_) => {
-                before.push(Earlier::Value(value.clone()));
-                Flow::Clear
+        fn walk(
+            value: &$($mut)? RValue,
+            spread: Spread,
+            visit: &mut impl FnMut(&$($mut)? RValue, &[Earlier], Spread) -> bool,
+            before: &mut Vec<Earlier>,
+        ) -> Flow {
+            if visit(value, before, spread) {
+                return Flow::Taken;
             }
-            RValue::Index(index) if is_import_path(&index.left) && matches!(*index.right, RValue::Literal(_)) => {
-                before.push(Earlier::Value(value.clone()));
-                Flow::Clear
-            }
-            RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) => {
-                match walk(&mut binary.left, Spread::One, visit, before) {
-                    Flow::Taken => Flow::Taken,
-                    _ => Flow::Blocked,
+            match value {
+                RValue::Literal(_) | RValue::Local(_) | RValue::Global(_) => {
+                    before.push(Earlier::Value(value.clone()));
+                    Flow::Clear
                 }
-            }
-            RValue::IfExpression(select) => match walk(&mut select.condition, Spread::One, visit, before) {
-                Flow::Taken => Flow::Taken,
-                _ => Flow::Blocked,
-            },
-            RValue::Unary(unary) if unary.operation == UnaryOperation::Not => walk(&mut unary.value, Spread::One, visit, before),
-            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
-                match walk_method(&mut call.value, &mut call.arguments, visit, before) {
-                    Flow::Taken => Flow::Taken,
-                    _ => Flow::Blocked,
+                RValue::Index(index) if is_import_path(&index.left) && matches!(*index.right, RValue::Literal(_)) => {
+                    before.push(Earlier::Value(value.clone()));
+                    Flow::Clear
                 }
-            }
-            RValue::Call(call) | RValue::Select(Select::Call(call)) => {
-                match walk_call(&mut call.value, &mut call.arguments, visit, before) {
-                    Flow::Taken => Flow::Taken,
-                    _ => Flow::Blocked,
-                }
-            }
-            RValue::Select(_) | RValue::Index(_) | RValue::Binary(_) | RValue::Unary(_) => {
-                let mut flow = Flow::Clear;
-                value.visit_rvalues_mut(&mut |child| {
-                    flow = walk(child, Spread::One, visit, before);
-                    flow == Flow::Clear
-                });
-                if flow == Flow::Taken { Flow::Taken } else { Flow::Blocked }
-            }
-            _ => Flow::Blocked,
-        }
-    }
-    // A list whose last value stands at `last`, the others at `Spread::One`.
-    fn walk_all<'a>(
-        values: impl IntoIterator<Item = &'a mut RValue>,
-        last: Spread,
-        visit: &mut impl FnMut(&mut RValue, &[Earlier], Spread) -> bool,
-        before: &mut Vec<Earlier>,
-    ) -> Flow {
-        let mut values = values.into_iter().peekable();
-        while let Some(value) = values.next() {
-            let spread = if values.peek().is_none() { last } else { Spread::One };
-            match walk(value, spread, visit, before) {
-                Flow::Clear => {}
-                flow => return flow,
-            }
-        }
-        Flow::Clear
-    }
-    fn walk_call(
-        callee: &mut RValue,
-        arguments: &mut [RValue],
-        visit: &mut impl FnMut(&mut RValue, &[Earlier], Spread) -> bool,
-        before: &mut Vec<Earlier>,
-    ) -> Flow {
-        match walk(callee, Spread::One, visit, before) {
-            Flow::Clear => walk_all(arguments, Spread::Values, visit, before),
-            flow => flow,
-        }
-    }
-    fn walk_method(
-        receiver: &mut RValue,
-        arguments: &mut [RValue],
-        visit: &mut impl FnMut(&mut RValue, &[Earlier], Spread) -> bool,
-        before: &mut Vec<Earlier>,
-    ) -> Flow {
-        walk_call(receiver, arguments, visit, before)
-    }
-    let mut before = Vec::new();
-    let flow = match statement {
-        Statement::Assign(assign) if !assign.parallel => {
-            let last = if assign.left.len() > assign.right.len() { Spread::Store } else { Spread::One };
-            let mut addresses = Vec::new();
-            for lhs in &mut assign.left {
-                if let LValue::Index(index) = lhs {
-                    for address in [&mut *index.left, &mut *index.right] {
-                        if !matches!(address, RValue::Local(local) if register(local)) {
-                            addresses.push(address);
-                        }
+                RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) => {
+                    match walk(&$($mut)? binary.left, Spread::One, visit, before) {
+                        Flow::Taken => Flow::Taken,
+                        _ => Flow::Blocked,
                     }
                 }
+                RValue::IfExpression(select) => match walk(&$($mut)? select.condition, Spread::One, visit, before) {
+                    Flow::Taken => Flow::Taken,
+                    _ => Flow::Blocked,
+                },
+                RValue::Unary(unary) if unary.operation == UnaryOperation::Not => walk(&$($mut)? unary.value, Spread::One, visit, before),
+                RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                    match walk_method(&$($mut)? call.value, &$($mut)? call.arguments, visit, before) {
+                        Flow::Taken => Flow::Taken,
+                        _ => Flow::Blocked,
+                    }
+                }
+                RValue::Call(call) | RValue::Select(Select::Call(call)) => {
+                    match walk_call(&$($mut)? call.value, &$($mut)? call.arguments, visit, before) {
+                        Flow::Taken => Flow::Taken,
+                        _ => Flow::Blocked,
+                    }
+                }
+                RValue::Select(_) | RValue::Index(_) | RValue::Binary(_) | RValue::Unary(_) => {
+                    let mut flow = Flow::Clear;
+                    value.$children(&mut |child| {
+                        flow = walk(child, Spread::One, visit, before);
+                        flow == Flow::Clear
+                    });
+                    if flow == Flow::Taken { Flow::Taken } else { Flow::Blocked }
+                }
+                _ => Flow::Blocked,
             }
-            match walk_all(addresses, Spread::One, visit, &mut before) {
-                Flow::Clear => walk_all(&mut assign.right, last, visit, &mut before),
+        }
+        // A list whose last value stands at `last`, the others at `Spread::One`.
+        fn walk_all<'a>(
+            values: impl IntoIterator<Item = &'a $($mut)? RValue>,
+            last: Spread,
+            visit: &mut impl FnMut(&$($mut)? RValue, &[Earlier], Spread) -> bool,
+            before: &mut Vec<Earlier>,
+        ) -> Flow {
+            let mut values = values.into_iter().peekable();
+            while let Some(value) = values.next() {
+                let spread = if values.peek().is_none() { last } else { Spread::One };
+                match walk(value, spread, visit, before) {
+                    Flow::Clear => {}
+                    flow => return flow,
+                }
+            }
+            Flow::Clear
+        }
+        fn walk_call(
+            callee: &$($mut)? RValue,
+            arguments: &$($mut)? [RValue],
+            visit: &mut impl FnMut(&$($mut)? RValue, &[Earlier], Spread) -> bool,
+            before: &mut Vec<Earlier>,
+        ) -> Flow {
+            match walk(callee, Spread::One, visit, before) {
+                Flow::Clear => walk_all(arguments, Spread::Values, visit, before),
                 flow => flow,
             }
         }
-        Statement::Call(call) => walk_call(&mut call.value, &mut call.arguments, visit, &mut before),
-        Statement::MethodCall(call) => walk_method(&mut call.value, &mut call.arguments, visit, &mut before),
-        Statement::Return(ret) => walk_all(&mut ret.values, Spread::Values, visit, &mut before),
-        Statement::If(branch) => walk(&mut branch.condition, Spread::One, visit, &mut before),
-        _ => Flow::Blocked,
+        fn walk_method(
+            receiver: &$($mut)? RValue,
+            arguments: &$($mut)? [RValue],
+            visit: &mut impl FnMut(&$($mut)? RValue, &[Earlier], Spread) -> bool,
+            before: &mut Vec<Earlier>,
+        ) -> Flow {
+            walk_call(receiver, arguments, visit, before)
+        }
+        let mut before = Vec::new();
+        let flow = match statement {
+            Statement::Assign(assign) if !assign.parallel => {
+                let last = if assign.left.len() > assign.right.len() { Spread::Store } else { Spread::One };
+                let mut addresses = Vec::new();
+                for lhs in &$($mut)? assign.left {
+                    if let LValue::Index(index) = lhs {
+                        for address in [&$($mut)? *index.left, &$($mut)? *index.right] {
+                            if !matches!(address, RValue::Local(local) if register(local)) {
+                                addresses.push(address);
+                            }
+                        }
+                    }
+                }
+                match walk_all(addresses, Spread::One, visit, &mut before) {
+                    Flow::Clear => walk_all(&$($mut)? assign.right, last, visit, &mut before),
+                    flow => flow,
+                }
+            }
+            Statement::Call(call) => walk_call(&$($mut)? call.value, &$($mut)? call.arguments, visit, &mut before),
+            Statement::MethodCall(call) => walk_method(&$($mut)? call.value, &$($mut)? call.arguments, visit, &mut before),
+            Statement::Return(ret) => walk_all(&$($mut)? ret.values, Spread::Values, visit, &mut before),
+            Statement::If(branch) => walk(&$($mut)? branch.condition, Spread::One, visit, &mut before),
+            Statement::SetList(node) => {
+                let last = if node.tail.is_none() { Spread::Values } else { Spread::One };
+                match (walk_all(&$($mut)? node.values, last, visit, &mut before), node.tail.$as()) {
+                    (Flow::Clear, Some(tail)) => walk(tail, Spread::Values, visit, &mut before),
+                    (flow, _) => flow,
+                }
+            }
+            _ => Flow::Blocked,
+        };
+        flow == Flow::Taken
+    }
     };
-    flow == Flow::Taken
 }
+
+value_walks!(visit_value_slots, visit_leading_values, visit_rvalues_mut, iter_mut, as_mut, mut);
+value_walks!(find_value_slot, find_leading_value, visit_rvalues, iter, as_ref);
 
 /// The kind of a value, a call the same whether it gives one result
 /// (`x = f()`) or all of them (`return f()`): `Spread` tells them apart.
@@ -9028,7 +9515,7 @@ fn alias_leaf_block(stmts: &mut Vec<Statement>, r: &RcLocal, allow_merged: bool,
         || has_depth_zero_loop_control(&stmts[m + 1..], 0)
         || stmts[m + 1..]
             .iter()
-            .any(|s| stmt_rvalues(s).into_iter().any(|rv| rvalue_closure_reads(rv, r) > 0))
+            .any(|s| !visit_stmt_rvalues(s, &mut |rv| !local_queries::closure_reads(rv, r)))
     {
         return;
     }
@@ -9238,6 +9725,13 @@ fn finish_unified_reading(
     if let Err(reason) = resolve_equations(t, &mut b, current_func) {
         return reason.and_then(refused);
     }
+    // Only a copy says that Luau folded a constant here.
+    if (b.folded || !b.truths.is_empty())
+        && t.fold.is_none()
+        && t.lines.as_ref().is_none_or(|lines| lines.copies_at_any_depth(current_func, t.proto) == 0)
+    {
+        return refused("constant_outside_copies");
+    }
     // A false truth a select kept the arm of is the argument a reader
     // expects, as for an inferred one ([`falsy_argument`]).
     for param in &b.truths {
@@ -9350,8 +9844,24 @@ fn finish_unified_reading(
         if written.contains(&idx) {
             continue;
         }
-        let stable = |value: &RValue| t.captures.stable_at(value, current_func.map(|function| function as usize));
-        if !stable(a) && !stable_table(a, &stable) {
+        // A function literal the body reads once is made as well at the call:
+        // making it runs nothing, its copies are of locals no code changes
+        // meanwhile, and the cells it shares are the caller's own.
+        let register = |value: &RValue| t.captures.stable_at(value, current_func.map(|function| function as usize));
+        let stable = |value: &RValue| match value {
+            RValue::Closure(closure) => closure.upvalues.iter().all(|upvalue| match upvalue {
+                Upvalue::Copy(local) => register(&RValue::Local(local.clone())),
+                Upvalue::Ref(_) => true,
+            }),
+            value => register(value),
+        };
+        if is_identity_producing(a)
+            && (reads_in_loop(&t.pat, &t.param_order[idx])
+                || closures_capture_any(&[Return::new(vec![a.clone()]).into()], &b.locals.values().cloned().collect::<Vec<_>>()))
+        {
+            return refused("argument_made_in_region");
+        }
+        if !stable(a) && !(matches!(a, RValue::Table(_)) && stable_table(a, names_parameter(&t.pat, &t.param_order[idx]), &stable)) {
             unstable.push((&t.param_order[idx], matches!(a, RValue::Local(_))));
             first_moved.get_or_insert(idx);
         }
@@ -9359,14 +9869,29 @@ fn finish_unified_reading(
             return refused("argument_reads_region_write");
         }
     }
-    if !leading.admits(unstable) {
-        return refused("unstable_argument");
+    if !leading.admits(unstable.iter().copied()) {
+        // The body its constant arguments leave may read the others sooner
+        // (`eps or 1e-4`, evaluated before them, is a constant).
+        let constants: FxHashMap<RcLocal, RValue> =
+            b.params.iter().filter(|(_, value)| matches!(value, RValue::Literal(_))).map(|(p, v)| (p.clone(), v.clone())).collect();
+        let sooner = !constants.is_empty() && {
+            let mut reading = canon(&t.pat);
+            specialize_block(&mut reading, &constants);
+            t.leading_reads_of(&canon(&reading)).admits(unstable)
+        };
+        if !sooner {
+            return refused("unstable_argument");
+        }
     }
     // Each returned local is declared by the pattern, so the site's matching
     // declaration bound it. The caller's local outlives the region.
     let Some(returned) = t.returns.iter().map(|l| b.locals.get(l).cloned()).collect::<Option<Vec<_>>>() else {
         return refused("returned_local_unbound");
     };
+    // A closure of the copy holding a returned local shares the caller's.
+    if returned.iter().any(|local| !t.captures.never_reassigned(local)) && closures_capture_any(cwin, &returned) {
+        return refused("returned_local_shared");
+    }
     // A discard target's call hands back the written parameter every leaf
     // returns: the copy's local for it, which the call declares
     // ([`absorb_arguments`]).
@@ -9902,8 +10427,8 @@ fn concat_literal(value: &RValue) -> bool {
 
 fn specializable_leading_concat(stmts: &[Statement], params: &FxHashSet<RcLocal>,
     captures: &crate::deinline_safety::CaptureSafety) -> bool {
-    if !captures.unique_function_bodies() || captures.dynamic_environment() { return false; }
     let Some((local, RValue::Binary(binary), _)) = leading_scalar_snapshot(stmts) else { return false };
+    if !captures.unique_function_bodies() || captures.dynamic_environment() { return false; }
     let parameter = |value: &RValue| matches!(value, RValue::Local(read) if params.contains(read));
     binary.operation == BinaryOperation::Concat
         && [&*binary.left, &*binary.right].into_iter().all(|value| concat_literal(value) || parameter(value))
@@ -10262,14 +10787,14 @@ fn try_seeded_specialization(t: &Target, cwin: &[Statement], current_func: Optio
         seed = aligned;
     }
     if !complete_seed(&seed)
-        && let Some(through) = through_parameter_locals(t)
+        && let Some(through) = t.through.get_or_init(|| through_parameter_locals(t))
     {
         // Through them, a value of parameters alone meets a number of the
         // copy where the constants folded it (`math.pow(10, places)` as 100).
         let no_helpers = fold::PureHelpers::default();
         let helpers = t.fold.as_deref().unwrap_or(&no_helpers);
         let mut deep = Bindings::default();
-        seed_unify_block_in(&MatchCtx { fold: Some(helpers), ..t.ctx() }, &through, cwin, &mut deep);
+        seed_unify_block_in(&MatchCtx { fold: Some(helpers), ..t.ctx() }, through, cwin, &mut deep);
         if solve_seed_equations(t, &mut deep, helpers).is_some() && complete_seed(&deep) {
             seed = deep;
         }
@@ -10481,15 +11006,17 @@ fn try_site_constant(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>
             }
         }
     }
-    let tested: Vec<&RcLocal> = t
-        .truth_params
-        .iter()
-        .filter(|param| {
-            let mut found = false;
-            each_value(&t.pat, &mut |value| found |= type_tested_param(value) == Some(*param));
-            found
-        })
-        .collect();
+    let tested = t.type_tested.get_or_init(|| {
+        t.truth_params
+            .iter()
+            .filter(|param| {
+                let mut found = false;
+                each_value(&t.pat, &mut |value| found |= type_tested_param(value) == Some(*param));
+                found
+            })
+            .cloned()
+            .collect()
+    });
     if tested.is_empty() {
         return None;
     }
@@ -12032,7 +12559,7 @@ fn reads_local(value: &RValue, local: &RcLocal) -> bool {
     local_queries::value_reads(value, local)
 }
 
-fn block_writes_local(stmts: &[Statement], local: &RcLocal) -> bool {
+pub(crate) fn block_writes_local(stmts: &[Statement], local: &RcLocal) -> bool {
     local_queries::writes(stmts, local)
 }
 
@@ -12069,20 +12596,14 @@ fn has_loop_void_return(stmts: &[Statement], inside_loop: bool) -> bool {
 /// [`collect_targets`] that depend only on the helper itself (a necessary
 /// condition for any target).
 fn any_structural_target(body: &Block, copies: Option<&evidence::Copies>) -> bool {
-    let mut found = false;
-    each_closure_decl(&body.0, &mut |_, function| {
-        if found {
-            return;
-        }
-        let g = function.lock();
+    let structural = |g: &Function| {
         if g.is_variadic || body_unsafe(&g.body.0) {
-            return;
+            return false;
         }
         let (body, _) = pattern_body(&g.body.0, &g.parameters);
-        let Some((kind, falls_off)) = classify_returns(&body) else { return; };
-        let pattern = if falls_off { canon(&returning_nil(&body)) } else { canon(&body) };
+        let Some((kind, _, pattern)) = classify_returns(&body) else { return false };
         if pattern.is_empty() {
-            return;
+            return false;
         }
         let loop_exit = kind == TKind::Value && !value_leaf_shape(&pattern)
             && (loop_return_split(&pattern).is_some() || loop_exit_shape(&pattern));
@@ -12090,15 +12611,19 @@ fn any_structural_target(body: &Block, copies: Option<&evidence::Copies>) -> boo
         if anchor_score(&pattern, &g.parameters) + LOOP_EXIT_ANCHORS * usize::from(loop_exit) < 2
             && !g.bytecode_proto_id.is_some_and(|proto| copies.is_some_and(|copies| copies.inlined_anywhere(proto)))
         {
-            return;
+            return false;
         }
-        found = match kind {
+        match kind {
             TKind::Void => !block_has_return(&pattern)
                 || has_loop_void_return(&pattern, false),
             TKind::Value => value_leaf_shape(&pattern) || loop_exit,
-        };
-    });
-    found
+        }
+    };
+    crate::functions::any(body, |body| body.any_statement(&mut |statement| {
+        matches!(statement, Statement::Assign(assign) if assign.prefix
+            && matches!((assign.left.as_slice(), assign.right.as_slice()), ([LValue::Local(_)], [RValue::Closure(closure)])
+                if structural(&closure.function.lock())))
+    }))
 }
 
 /// The part of a helper's body its sites repeat, and the locals it returns
@@ -12135,9 +12660,6 @@ fn pattern_body<'a>(body: &'a [Statement], parameters: &[RcLocal]) -> (std::borr
 /// enough to repeat, and only where that makes every return a leaf.
 fn distributed_tail(body: &[Statement]) -> Option<Vec<Statement>> {
     const MAX_TAIL_NODES: usize = 64;
-    if value_leaf_shape(&canon(body)) {
-        return None;
-    }
     let at = body.iter().rposition(|statement| matches!(statement, Statement::If(f) if is_distributing_if(f)))?;
     let (head, rest) = body.split_at(at);
     let (branch, tail) = rest.split_first()?;
@@ -12146,6 +12668,7 @@ fn distributed_tail(body: &[Statement]) -> Option<Vec<Statement>> {
         || open_ends(tail) != Some(0)
         || block_has_return(head)
         || tail.iter().map(dbg_stmt_node_count).sum::<usize>() > MAX_TAIL_NODES
+        || value_leaf_shape(&canon(body))
     {
         return None;
     }
@@ -12445,16 +12968,13 @@ fn exit_result_loops(region: &[Statement], r: &RcLocal, tested: bool) -> Option<
 /// declared into a fresh result right there. Returns the body with those
 /// declarations in place of the `return`, and the results in order. A local
 /// result must be returned once and captured by no closure; a value before
-/// the last is cut to one, and the last must be one.
+/// the last is cut to one, and so is a last call where the site declares one
+/// local for it: the rebuilt call's results are as many.
 fn straight_tuple_return(body: &[Statement], parameters: &[RcLocal]) -> Option<(Vec<Statement>, Vec<RcLocal>)> {
     let (Statement::Return(ret), rest) = body.split_last()? else { return None };
     let (last, before) = ret.values.split_last()?;
-    // The last value gives one result: not a call, unless cut to one or a
-    // rebuilt call of a helper returning one (`return look,
-    // horizontalUnit(v)` once that copy is a call again).
     let one = is_scalar_return_value(last)
-        || matches!(last, RValue::Select(Select::Call(_) | Select::MethodCall(_)))
-        || matches!(last, RValue::Call(call) if call.one_result);
+        || matches!(last, RValue::Select(Select::Call(_) | Select::MethodCall(_)) | RValue::Call(_) | RValue::MethodCall(_));
     if before.is_empty() || block_has_return(rest) || !before.iter().all(is_truncatable_return_value) || !one {
         return None;
     }
@@ -12471,7 +12991,7 @@ fn straight_tuple_return(body: &[Statement], parameters: &[RcLocal]) -> Option<(
         // A shared result is never stored into, so later values may read it.
         let own = match value {
             RValue::Local(local)
-                if declared(local) && !results.contains(local) && !closures_capture_any(rest, std::slice::from_ref(local)) =>
+                if declared(local) && !results.contains(local) && !shares_cell(rest, local) =>
             {
                 Some(local.clone())
             }
@@ -12504,7 +13024,7 @@ fn straight_tuple_return(body: &[Statement], parameters: &[RcLocal]) -> Option<(
 /// result reads it and no closure captures it; otherwise a fresh local
 /// declared before its first store.
 fn branch_tuple_return(body: &[Statement], parameters: &[RcLocal]) -> Option<(Vec<Statement>, Vec<RcLocal>)> {
-    if !block_has_return(body) {
+    if !returns_tuples(body) {
         return None;
     }
     let tree = unguard_returns(body)?;
@@ -12676,6 +13196,18 @@ fn unguard_returns(stmts: &[Statement]) -> Option<Vec<Statement>> {
     None
 }
 
+/// Whether `stmts` return, and nowhere fewer than two values.
+fn returns_tuples(stmts: &[Statement]) -> bool {
+    fn fewer(stmts: &[Statement]) -> bool {
+        stmts.iter().any(|statement| match statement {
+            Statement::Return(ret) => ret.values.len() < 2,
+            Statement::If(f) => fewer(&f.then_block.lock().0) || fewer(&f.else_block.lock().0),
+            _ => false,
+        })
+    }
+    block_has_return(stmts) && !fewer(stmts)
+}
+
 fn statement_has_return(statement: &Statement) -> bool {
     block_has_return(std::slice::from_ref(statement))
 }
@@ -12721,16 +13253,15 @@ fn store_returns(stmts: &[Statement], results: &[RcLocal]) -> Vec<Statement> {
     out
 }
 
+/// The targets, and the helpers [`SetAside`]: those `shown` leaves out.
 fn collect_targets(
     body: &Block,
     write_counts: &FxHashMap<RcLocal, usize>,
-    single_valued: &FxHashSet<RcLocal>,
-    captures: std::rc::Rc<crate::deinline_safety::CaptureSafety>,
-    lines: Option<&std::rc::Rc<Evidence>>,
-    pure: Option<&std::rc::Rc<fold::PureHelpers>>,
+    facts: &HelperFacts,
+    shown: Option<&FxHashSet<usize>>,
     orphans: &[Orphan],
     cache: &mut HelperCache,
-) -> Vec<Target> {
+) -> (Vec<Target>, Vec<(RcLocal, Arc<Mutex<Function>>)>) {
     // P4: a write-once census (`write_counts`, computed once by the caller — see the
     // invariance note in `deinline`) replaces the old `Arc::count(&l) == 1` gate.
     // The refcount gate was both too STRICT (it dropped any helper that still has a
@@ -12746,10 +13277,14 @@ fn collect_targets(
     // (`expr_deinline::collect_expr_targets`); the census is shared (not copied) so
     // the two cannot drift.
     let mut decls: Vec<(RcLocal, Arc<Mutex<Function>>)> = Vec::new();
-    each_closure_decl(&body.0, &mut |l, fa| {
+    crate::functions::each_declared(body, |l, fa| {
         decls.push((l.clone(), fa.clone()));
     });
 
+    let mut aside = Vec::new();
+    let sets_aside = |func: &Arc<Mutex<Function>>| {
+        shown.is_some_and(|shown| func.lock().bytecode_proto_id.is_none_or(|proto| !shown.contains(&proto)))
+    };
     let mut targets = Vec::new();
     for (f_local, func) in decls {
         crate::telemetry::count("candidate_binders", 1);
@@ -12759,15 +13294,209 @@ fn collect_targets(
             deinline_reject!(RejectReason::TargetStillReferenced, f_local, "<binder>");
             continue;
         }
-        helper_targets(&f_local, &func, single_valued, &captures, lines, pure, None, &mut targets, cache);
+        if sets_aside(&func) {
+            aside.push((f_local, func));
+            continue;
+        }
+        helper_targets(&f_local, &func, facts, None, &mut targets, cache);
     }
     // Orphans: functions only ever called where Luau inlined them, their
     // dead declarations kept aside ([`Orphan`]).
     for orphan in orphans {
         crate::telemetry::count("candidate_binders", 1);
-        helper_targets(&orphan.binder, &orphan.function, single_valued, &captures, lines, pure, Some(orphan.scope), &mut targets, cache);
+        if sets_aside(&orphan.function) {
+            aside.push((orphan.binder.clone(), orphan.function.clone()));
+            continue;
+        }
+        helper_targets(&orphan.binder, &orphan.function, facts, Some(orphan.scope), &mut targets, cache);
     }
-    targets
+    (targets, aside)
+}
+
+/// The most helpers one run matches.
+const HELPER_LIMIT: usize = 256;
+
+/// What a helper's targets are worked out from, besides its function.
+struct HelperFacts {
+    single_valued: std::rc::Rc<FxHashSet<RcLocal>>,
+    captures: std::rc::Rc<crate::deinline_safety::CaptureSafety>,
+    lines: Option<std::rc::Rc<Evidence>>,
+    pure: Option<std::rc::Rc<fold::PureHelpers>>,
+}
+
+/// The helpers whose targets would be [`Role::Out`] in every function, line
+/// info showing their code in none. Being targets still keeps their own
+/// bodies from being taken for another helper's whole copy
+/// (`is_func_body_top`) and opens the assignment phase; only what asks for
+/// that works them out.
+#[derive(Default)]
+struct SetAside {
+    helpers: Vec<(RcLocal, Arc<Mutex<Function>>)>,
+    facts: Option<HelperFacts>,
+    /// [`set_aside_body`]'s answers, as one set outlives no rewrite.
+    accepted: std::cell::RefCell<FxHashMap<FnPtr, bool>>,
+}
+
+impl SetAside {
+    /// Whether one of them, its function locked as `g`, is a target.
+    fn accepts(&self, binder: &RcLocal, g: &Function) -> bool {
+        self.facts.as_ref().is_some_and(|facts| !facts.captures.reads_frames(&g.body.0) && helper_gate(binder, g, facts.lines.as_ref()).is_ok())
+    }
+
+    fn any_accepted(&self) -> bool {
+        self.helpers.iter().any(|(binder, func)| self.accepts(binder, &func.lock()))
+    }
+
+    fn any_waits_for_assign_phase(&self) -> bool {
+        self.helpers.iter().any(|(binder, func)| {
+            let g = func.lock();
+            self.facts.as_ref().is_some_and(|facts| !facts.captures.reads_frames(&g.body.0)
+                && analyze_helper(binder, func, &g, &facts.single_valued, &facts.captures, facts.lines.as_ref(), facts.pure.as_ref())
+                    .is_ok_and(|targets| targets.iter().any(Target::waits_for_assign_phase)))
+        })
+    }
+}
+
+/// Whether `function`, entered by the scan, is the body of a helper
+/// [`SetAside`] and some target may take all of it.
+fn set_aside_body(fp: FnPtr, function: &Function, targets: &[Target], newly: &mut Progress) -> bool {
+    let Some(aside) = newly.aside.clone() else { return false };
+    let Some((binder, _)) = aside.helpers.iter().find(|(_, func)| Arc::as_ptr(func) == fp) else { return false };
+    let body_targets = BodyTargets::of(targets, Some(fp), newly);
+    let takes_all = |target: &Target| newly.lines.as_ref().is_none_or(|lines| lines.copies(Some(fp), target.proto) == 0);
+    body_targets.any_tried
+        && targets.iter().zip(&body_targets.roles).any(|(target, &role)| role != Role::Out && takes_all(target))
+        && *aside.accepted.borrow_mut().entry(fp).or_insert_with(|| aside.accepts(binder, function))
+}
+
+/// Before code changes: the round the assignment phase of helpers
+/// [`SetAside`] alone would have taken, matching nothing. Whether it is one.
+fn late_assign_phase(assign_phase: &mut bool, rounds: &mut usize, aside: &SetAside) -> bool {
+    let late = !*assign_phase && aside.any_waits_for_assign_phase();
+    if late {
+        *assign_phase = true;
+        *rounds = rounds.saturating_sub(1);
+    }
+    late
+}
+
+/// The prototypes of the helpers line info shows a copy of, when it tells
+/// about every function: no target of another helper is tried anywhere.
+/// `None` also where refusals are recorded, which takes every helper.
+pub(crate) fn shown_helpers(body: &Block, chunk_orphans: &[(RcLocal, Closure)], copies: &evidence::Copies) -> Option<FxHashSet<usize>> {
+    fn orphans_known(orphans: &[(RcLocal, Closure)]) -> bool {
+        orphans.iter().all(|(_, orphan)| all_known(&orphan.function.0.lock()))
+    }
+    fn all_known(function: &Function) -> bool {
+        function.bytecode_proto_id.is_some()
+            && orphans_known(&function.orphans)
+            && !function.body.any_statement(&mut |statement| {
+                let mut unknown = false;
+                statement.traverse_rvalues_ref(&mut |value| {
+                    if let RValue::Closure(closure) = value {
+                        unknown |= !all_known(&closure.function.0.lock());
+                    }
+                });
+                unknown
+            })
+    }
+    if recorded()
+        || crate::functions::any_function(body, |_, function| function.bytecode_proto_id.is_none() || !orphans_known(&function.orphans))
+        || !orphans_known(chunk_orphans)
+    {
+        return None;
+    }
+    let mut shown: FxHashSet<u32> = copies.copies.keys().chain(&copies.present).chain(copies.nested_copies.keys()).map(|&(_, helper)| helper).collect();
+    shown.extend(copies.nested.iter().flat_map(|&(_, outer, inner)| [outer, inner]));
+    Some(shown.into_iter().map(|helper| helper as usize).collect())
+}
+
+/// Whether what the de-inliners refuse is recorded.
+pub(crate) fn recorded() -> bool {
+    crate::call_origins::active() || crate::reconstruction_stats::active()
+}
+
+/// Whether `body` declares one of `helpers` (`local f = function`).
+pub(crate) fn declares_any(body: &Block, helpers: &FxHashSet<usize>) -> bool {
+    !helpers.is_empty() && body.any_statement(&mut |statement| {
+        matches!(statement, Statement::Assign(assign) if assign.prefix
+            && matches!((assign.left.as_slice(), assign.right.as_slice()), ([LValue::Local(_)], [RValue::Closure(closure)])
+                if closure.function.lock().bytecode_proto_id.is_some_and(|proto| helpers.contains(&proto))))
+    })
+}
+
+/// The rewrites of a run that need no target, by what each cannot do without.
+#[derive(Default)]
+struct Tidy {
+    /// [`normalize_stable_capture_snapshots`].
+    snapshots: bool,
+    /// [`crate::fold_import_callees::fold_literal_number_import_callees`].
+    imports: bool,
+    /// [`refold_entry_stores`] taking in more than was taken out.
+    stores: bool,
+}
+
+impl Tidy {
+    fn of(body: &Block, literal_numbers: bool) -> Self {
+        let mut tidy = Self::default();
+        crate::functions::each_ref(body, |body| tidy.block(&body.0, literal_numbers));
+        tidy
+    }
+
+    fn block(&mut self, stmts: &[Statement], literal_numbers: bool) {
+        for (at, statement) in stmts.iter().enumerate() {
+            if let Statement::Assign(assign) = statement
+                && assign.prefix
+                && let ([LValue::Local(local)], [value]) = (assign.left.as_slice(), assign.right.as_slice())
+            {
+                match value {
+                    RValue::Local(source) => self.snapshots |= snapshot_declaration(assign, local, source),
+                    RValue::Closure(_) => self.snapshots |= leading_scalar_snapshot(&stmts[at..]).is_some(),
+                    RValue::Table(_) => {
+                        self.stores |= matches!(stmts.get(at + 1), Some(Statement::Assign(store)) if matches!(store.left.as_slice(),
+                            [LValue::Index(index)] if matches!(&*index.left, RValue::Local(base) if base == local)));
+                    }
+                    _ => {
+                        self.imports |= literal_numbers
+                            && crate::deinline_safety::library_import(value)
+                            && stmts[at + 1..].iter().find(|next| !matches!(next, Statement::Comment(_) | Statement::Empty(_)))
+                                .is_some_and(|next| next.any_local_read(&mut |read| read == local));
+                    }
+                }
+            }
+            crate::functions::child_blocks(statement, &mut |child| self.block(&child.0, literal_numbers));
+        }
+    }
+}
+
+/// Whether [`normalize_stable_capture_snapshots`] may change `stmts`, short of
+/// counting uses.
+fn stable_snapshot(stmts: &[Statement], captures: &crate::deinline_safety::CaptureSafety) -> bool {
+    stmts.iter().enumerate().any(|(at, statement)| {
+        let own = match statement {
+            Statement::Assign(assign) => match (assign.left.as_slice(), assign.right.as_slice()) {
+                ([LValue::Local(snapshot)], [RValue::Local(source)]) => {
+                    captures.uncaptured(snapshot) && !captures.uncaptured(source) && captures.never_reassigned(source)
+                        && snapshot_declaration(assign, snapshot, source)
+                }
+                ([LValue::Local(snapshot)], [RValue::Closure(_)]) => {
+                    captures.uncaptured(snapshot) && captures.never_reassigned(snapshot)
+                        && leading_scalar_snapshot(&stmts[at..]).is_some()
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        own || nested_blocks(statement).iter().any(|block| stable_snapshot(&block.lock().0, captures))
+    })
+}
+
+/// What a declaration of [`normalize_stable_capture_snapshots`] shows itself.
+fn snapshot_declaration(assign: &Assign, snapshot: &RcLocal, source: &RcLocal) -> bool {
+    let named = snapshot.0.0.lock().0.is_some();
+    !(!assign.prefix || assign.parallel || assign.compound || snapshot == source
+        || snapshot.preserve_binding()
+        || (named && !crate::inline_temps::is_generated_temp(snapshot)))
 }
 
 /// The targets of the helper `func` bound to `f_local`, if it passes the
@@ -12780,14 +13509,12 @@ fn collect_targets(
 fn helper_targets(
     f_local: &RcLocal,
     func: &Arc<Mutex<Function>>,
-    single_valued: &FxHashSet<RcLocal>,
-    captures: &std::rc::Rc<crate::deinline_safety::CaptureSafety>,
-    lines: Option<&std::rc::Rc<Evidence>>,
-    pure: Option<&std::rc::Rc<fold::PureHelpers>>,
+    facts: &HelperFacts,
     orphan: Option<Option<FnPtr>>,
     targets: &mut Vec<Target>,
     cache: &mut HelperCache,
 ) {
+    let HelperFacts { single_valued, captures, lines, pure } = facts;
     let g = func.lock();
     let key = (Arc::as_ptr(func), f_local.stable_id());
     let mut found = cache.targets.remove(&key);
@@ -12797,7 +13524,7 @@ fn helper_targets(
         entry => {
             let mut functions = vec![Arc::as_ptr(func)];
             functions_within(&g.body.0, &mut functions);
-            let analysis = analyze_helper(f_local, func, &g, single_valued, captures, lines, pure);
+            let analysis = analyze_helper(f_local, func, &g, single_valued, captures, lines.as_ref(), pure.as_ref());
             let (analysis, fresh) = match analysis {
                 Ok(fresh) => (HelperAnalysis::Accepted, Some(fresh)),
                 Err(refusal) => (refusal, None),
@@ -12951,19 +13678,23 @@ fn functions_within(stmts: &[Statement], out: &mut Vec<FnPtr>) {
     }
 }
 
-/// [`helper_targets`]' analysis of the helper `g` (`func`, bound to
-/// `f_local`): its targets, or why it is refused. It reads the capture
-/// facts for no gate.
-fn analyze_helper(
-    f_local: &RcLocal,
-    func: &Arc<Mutex<Function>>,
-    g: &Function,
-    single_valued: &FxHashSet<RcLocal>,
-    captures: &std::rc::Rc<crate::deinline_safety::CaptureSafety>,
-    lines: Option<&std::rc::Rc<Evidence>>,
-    pure: Option<&std::rc::Rc<fold::PureHelpers>>,
-) -> Result<Vec<Target>, HelperAnalysis> {
-    let f_local = f_local.clone();
+/// What a helper passing [`helper_gate`] is matched as.
+struct Gated<'a> {
+    body: std::borrow::Cow<'a, [Statement]>,
+    returns: Vec<RcLocal>,
+    kind: TKind,
+    falls_off: bool,
+    pat: Vec<Statement>,
+    cps_loop_return: bool,
+    loop_exit_at: Option<usize>,
+    /// Below the readability floor, so matched only where line info shows
+    /// its copies, all of them in a function or none (E1).
+    evidence: bool,
+    inlined: bool,
+}
+
+/// The gates of the helper `g`, or why it is refused. They read no capture facts.
+fn helper_gate<'a>(f_local: &RcLocal, g: &'a Function, lines: Option<&std::rc::Rc<Evidence>>) -> Result<Gated<'a>, HelperAnalysis> {
     // P5-A: drop the `g.name.is_none()` gate. `g.name` is only the bytecode
     // debugname — never consumed by emission (the call/marker use `f_local`,
     // line ~1377) nor the formatter; only this gate and a debug-trace string
@@ -12980,7 +13711,7 @@ fn analyze_helper(
         return Err(HelperAnalysis::Refused(RejectReason::UnsafeBody));
     }
     let (body, returns) = pattern_body(&g.body.0, &g.parameters);
-    let (kind, falls_off) = match classify_returns(&body) {
+    let (kind, falls_off, pat) = match classify_returns(&body) {
         Some(classified) => classified,
         None => {
             // multi-return / mixed / bare-vararg leaf / non-terminal value return
@@ -12990,7 +13721,6 @@ fn analyze_helper(
     if !crate::deinline_safety::CaptureSafety::helper_within_shape_budget(&g.body) {
         return Err(HelperAnalysis::RefusedLater(RejectReason::ShapeBudget));
     }
-    let pat = if falls_off { canon(&returning_nil(&body)) } else { canon(&body) };
     if pat.is_empty() {
         return Err(HelperAnalysis::RefusedLater(RejectReason::EmptyPattern));
     }
@@ -13034,14 +13764,28 @@ fn analyze_helper(
             cps_loop_return,
         );
     }
-    // Below the readability floor, a helper is matched only where line
-    // info shows its copies, all of them in a function or none (E1).
     let inlined = g.bytecode_proto_id.is_some_and(|proto| lines.is_some_and(|lines| lines.copies.inlined_anywhere(proto)));
     let exits_loop = loop_exit_at.is_some() || kind == TKind::Value && !value_leaf_shape(&pat);
     let evidence = anchor_score(&pat, &g.parameters) + LOOP_EXIT_ANCHORS * usize::from(exits_loop) < 2;
     if evidence && !inlined {
         return Err(HelperAnalysis::RefusedLater(RejectReason::LowAnchorScore));
     }
+    Ok(Gated { body, returns, kind, falls_off, pat, cps_loop_return, loop_exit_at, evidence, inlined })
+}
+
+/// [`helper_targets`]' analysis of the helper `g` (`func`, bound to
+/// `f_local`): its targets, or why it is refused.
+fn analyze_helper(
+    f_local: &RcLocal,
+    func: &Arc<Mutex<Function>>,
+    g: &Function,
+    single_valued: &FxHashSet<RcLocal>,
+    captures: &std::rc::Rc<crate::deinline_safety::CaptureSafety>,
+    lines: Option<&std::rc::Rc<Evidence>>,
+    pure: Option<&std::rc::Rc<fold::PureHelpers>>,
+) -> Result<Vec<Target>, HelperAnalysis> {
+    let f_local = f_local.clone();
+    let Gated { body, returns, kind, falls_off, pat, cps_loop_return, loop_exit_at, evidence, inlined } = helper_gate(&f_local, g, lines)?;
     // Written params (see `Target::written_params`) are matched as callee
     // locals: the site materialises them as `local L = ARG` copies, or
     // coalesced them into a dead caller local (`absorb_arguments`).
@@ -13475,8 +14219,10 @@ impl TargetCommon<'_> {
             specializable,
             specialized_floor,
             truth_params,
+            type_tested: Default::default(),
             optional_params,
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -13666,23 +14412,24 @@ fn discard_body(stmts: &[Statement]) -> Option<Vec<Statement>> {
 /// whose value returns are not all terminal leaves after canonicalization.
 /// With the flag `Target::falls_off`: a value function that may also return
 /// nothing is matched as [`returning_nil`] of its body.
-fn classify_returns(body: &[Statement]) -> Option<(TKind, bool)> {
+/// The canonical pattern comes with it.
+fn classify_returns(body: &[Statement]) -> Option<(TKind, bool, Vec<Statement>)> {
     let mut has_void = false;
     let mut has_value = false;
     if returns_bad(body, &mut has_void, &mut has_value) {
         return None;
     }
     if !has_value {
-        return Some((TKind::Void, false));
+        return Some((TKind::Void, false, canon(body)));
     }
     if !has_void {
         let pattern = canon(body);
         if value_leaf_shape(&pattern) || loop_return_split(&pattern).is_some() || loop_exit_shape(&pattern) {
-            return Some((TKind::Value, false));
+            return Some((TKind::Value, false, pattern));
         }
     }
     let filled = canon(&returning_nil(body));
-    (value_leaf_shape(&filled) || loop_return_split(&filled).is_some()).then_some((TKind::Value, true))
+    (value_leaf_shape(&filled) || loop_return_split(&filled).is_some()).then_some((TKind::Value, true, filled))
 }
 
 /// What a value return from inside a loop counts toward the anchor floor
@@ -13723,9 +14470,10 @@ fn loop_return_split(pattern: &[Statement]) -> Option<usize> {
 ///   parameters the body never writes, which hand back the arguments
 ///   (`return names, list` -> `local names = toNames(children)`);
 /// * no other `return`, so every call reaches this one;
-/// * no closure of the body captures the locals. A captured one is shared
-///   with the caller's code at the site, but a snapshot after a call, so a
-///   later write to it would be seen differently.
+/// * no closure of the body captures a local it writes later
+///   ([`shares_cell`]). A captured one is shared with the caller's code at
+///   the site, but a snapshot after a call, so a later write to it would be
+///   seen differently.
 fn local_tuple_return<'a>(body: &'a [Statement], parameters: &[RcLocal]) -> Option<(&'a [Statement], Vec<RcLocal>)> {
     let (Statement::Return(ret), rest) = body.split_last()? else {
         return None;
@@ -13764,10 +14512,31 @@ fn local_tuple_return<'a>(body: &'a [Statement], parameters: &[RcLocal]) -> Opti
                 if a.prefix && a.left.iter().any(|l| matches!(l, LValue::Local(x) if x == local)))
         })
     };
-    if !returned.iter().all(declared) || closures_capture_any(rest, &returned) {
+    if !returned.iter().all(declared) || returned.iter().any(|local| shares_cell(rest, local)) {
         return None;
     }
     Some((rest, returned))
+}
+
+/// Whether a closure of `body` captures its local `local`, which some code
+/// of it writes after its declaration: a site's closures would share the
+/// caller's local, where a call's keep the helper's. One written once reads
+/// alike ([`finish_unified`] checks the site's).
+fn shares_cell(body: &[Statement], local: &RcLocal) -> bool {
+    let declares = |statement: &Statement| matches!(statement, Statement::Assign(assign)
+        if assign.prefix && assign.left.iter().any(|left| left.as_local() == Some(local)));
+    closures_capture_any(body, std::slice::from_ref(local))
+        && body.iter().any(|statement| {
+            let mut written = FxHashSet::default();
+            if declares(statement) {
+                let Statement::Assign(assign) = statement else { unreachable!() };
+                // `local a, b = f(), function() a = 1 end` sees no `a`.
+                assign.right.iter().for_each(|value| collect_written_in_closures(value, &mut written));
+                return written.contains(local) || assign.right.is_empty();
+            }
+            collect_written(std::slice::from_ref(statement), &mut written);
+            written.contains(local)
+        })
 }
 
 /// Whether a closure created by `stmts` captures one of `locals`. A closure
@@ -14043,10 +14812,7 @@ pub(crate) fn body_unsafe(stmts: &[Statement]) -> bool {
         // bytecode prototype id. `unify_closure` additionally proves the ordered
         // capture modes and mapped upvalues. Synthetic/unknown closures remain
         // refused; structural identity guessing would be unsound.
-        if stmt_rvalues(s)
-            .iter()
-            .any(|rv| rvalue_has_unproven_closure(rv))
-        {
+        if !visit_stmt_rvalues(s, &mut |rv| !rvalue_has_unproven_closure(rv)) {
             return true;
         }
         match s {
@@ -14563,7 +15329,7 @@ mod tests {
                         let suffix: Vec<Statement> = stmts.split_off(i + 1);
                         let folded = unguard_reference(suffix);
                         if let Some(x) = ret_val {
-                            early_prefix.push(Statement::Return(Return { node_origin: Default::default(), values: vec![x] }));
+                            early_prefix.push(Statement::Return(Return::new(vec![x])));
                         }
                         out.push(Statement::If(If::new(
                             negate_canon(cond),
@@ -15000,8 +15766,8 @@ mod tests {
             fold::PureHelpers::of(&[(frames.clone(), function)], &counts)
         };
         assert!(helpers.get(&frames).is_some());
-        let with = MatchCtx { params: &params, locals: &locals, captures: None, fold: Some(&helpers) };
-        let without = MatchCtx { params: &params, locals: &locals, captures: None, fold: None };
+        let with = MatchCtx { params: &params, locals: &locals, captures: None, fold: Some(&helpers), statement: false };
+        let without = MatchCtx { params: &params, locals: &locals, captures: None, fold: None, statement: true };
         let one_minus_k = RValue::Binary(Binary::new(number(1.0), local_value(&k), BinaryOperation::Sub));
         let mut b = Bindings::default();
         assert!(unify_rvalue(&with, &one_minus_k, &number(0.5), &mut b).is_ok());
@@ -15111,8 +15877,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -15731,13 +16499,20 @@ mod tests {
             assign_local(&b, number(2.0), true),
             ret(vec![local_value(&a), local_value(&b)]),
         ]));
-        // A closure capturing `a` would share it with the caller's code.
+        // A closure capturing `a`, written after, would share it with the
+        // caller's code.
         let capturing = RValue::Closure(Closure {
             node_origin: Default::default(),
             function: ByAddress(Arc::new(Mutex::new(Function::default()))),
             upvalues: vec![Upvalue::Ref(a.clone())],
         });
         assert!(refused(vec![
+            assign_local(&a, number(1.0), true),
+            assign_local(&b, capturing.clone(), true),
+            assign_local(&a, number(3.0), false),
+            ret(vec![local_value(&b), local_value(&a)]),
+        ]));
+        assert!(!refused(vec![
             assign_local(&a, number(1.0), true),
             assign_local(&b, capturing, true),
             ret(vec![local_value(&b), local_value(&a)]),
@@ -15755,7 +16530,7 @@ mod tests {
             Block(vec![Statement::Return(Return::new(vec![]))]),
         ))];
         for body in [falls, void] {
-            assert!(matches!(classify_returns(&body), Some((TKind::Value, true))));
+            assert!(matches!(classify_returns(&body), Some((TKind::Value, true, _))));
             assert_eq!(
                 Block(returning_nil(&body)).to_string(),
                 "if c then\n\treturn \"a\"\nelse\n\treturn nil\nend"
@@ -15786,7 +16561,7 @@ mod tests {
         assert!(!value_leaf_shape(&pat));
         // Matched only where the copy leaves the loop through a flag
         // (`match_value_loop`), never as a plain value region.
-        assert!(matches!(classify_returns(&body), Some((TKind::Value, false))));
+        assert!(matches!(classify_returns(&body), Some((TKind::Value, false, _))));
         assert_eq!(loop_return_split(&pat), Some(0));
 
         // A `return` two loops deep leaves through two flags: refused.
@@ -15812,7 +16587,7 @@ mod tests {
 
         let pat = canon(&body);
         assert!(value_leaf_shape(&pat));
-        assert!(matches!(classify_returns(&body), Some((TKind::Value, false))));
+        assert!(matches!(classify_returns(&body), Some((TKind::Value, false, _))));
     }
 
     #[test]
@@ -15914,8 +16689,10 @@ mod tests {
             specializable: true,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -16015,8 +16792,10 @@ mod tests {
             specializable: true,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -16106,8 +16885,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -16212,8 +16993,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: true,
             loop_exit_at: None,
@@ -16437,7 +17220,7 @@ mod tests {
         ))];
         let pat = canon(&body);
         assert!(value_leaf_shape(&pat), "call leaf must be admissible");
-        assert!(matches!(classify_returns(&body), Some((TKind::Value, false))));
+        assert!(matches!(classify_returns(&body), Some((TKind::Value, false, _))));
     }
 
     /// P7-A boundary: a bare `...` (vararg) leaf is STILL refused — its multi-value
@@ -16576,8 +17359,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -16690,8 +17475,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -16866,8 +17653,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -16937,8 +17726,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -17415,7 +18206,7 @@ mod tests {
     fn call_matching_retains_native_paths_and_required_callee_grouping() {
         let params = FxHashSet::default();
         let locals = FxHashSet::default();
-        let ctx = MatchCtx { params: &params, locals: &locals, captures: None, fold: None };
+        let ctx = MatchCtx { params: &params, locals: &locals, captures: None, fold: None, statement: true };
         let call = |flags: u8| {
             let mut call = Call::new(Index::new(global("Vector3"), string("new")).into(), vec![number(1.0), number(2.0), number(3.0)]);
             call.builtin_fastcall = (flags & 1 != 0).then_some((54, 2));
@@ -17462,6 +18253,7 @@ mod tests {
             locals: &locals,
             captures: None,
             fold: None,
+            statement: true,
         };
 
         let mut b = Bindings::default();
@@ -17533,6 +18325,7 @@ mod tests {
             locals: &locals,
             captures: None,
             fold: None,
+            statement: true,
         };
         let mut bindings = Bindings::default();
 
@@ -17577,7 +18370,7 @@ mod tests {
         } else {
             crate::deinline_safety::CaptureSafety::exhausted_for_tests()
         };
-        collapse_use(s, v, call, &Collapse { single_valued, captures: &captures, function: None })
+        collapse_use(s, v, call, &Collapse { single_valued, captures: &captures, function: None, holders: None })
     }
 
     /// F2: an indexed-LHS value collapse is refused when it would reorder the
@@ -18285,8 +19078,10 @@ mod tests {
             specializable: false,
             specialized_floor: 0,
             truth_params: Vec::new(),
+            type_tested: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
+            through: Default::default(),
             falls_off: false,
             cps_loop_return: false,
             loop_exit_at: None,
@@ -18991,8 +19786,8 @@ mod tests {
             assign_local(&unit, call1(global("norm"), local_value(&x)), true),
             Statement::Return(Return::new(vec![local_value(&unit), call1(global("scale"), local_value(&unit))])),
         ];
-        // `scale(unit)` takes all its results last: no fixed arity.
-        assert!(straight_tuple_return(&body, std::slice::from_ref(&x)).is_none());
+        // `scale(unit)` gives the site's one local its first result.
+        assert!(straight_tuple_return(&body, std::slice::from_ref(&x)).is_some_and(|(lowered, results)| (lowered.len(), results.len()) == (2, 2)));
         let mut body = body;
         let Statement::Return(ret) = &mut body[1] else { unreachable!() };
         ret.values[1] = field(local_value(&unit), "k");
@@ -19072,6 +19867,57 @@ mod tests {
         deinline_with_orphans(&mut block, &mut aside);
         assert_eq!(block.to_string(), before);
         assert_eq!(aside.len(), 1);
+    }
+
+    #[test]
+    fn a_helper_is_tried_only_where_line_info_shows_its_code() {
+        // local scramble = function(v, key) if key then v = clamp(v, "hi") end; log(v) end
+        // local x, k = input, flag; <a copy of scramble>; other(function() <a copy> end)
+        let body = |value: &RcLocal, flag: &RcLocal| {
+            vec![
+                Statement::If(If::new(local_value(flag), Block(vec![assign_local(value, Call::new(global("clamp"), vec![local_value(value), string("hi")]).into(), false)]), Block::default())),
+                Statement::Call(global_call("log", vec![local_value(value)])),
+            ]
+        };
+        let function = |proto: Option<usize>, parameters: Vec<RcLocal>, body: Vec<Statement>| RValue::Closure(Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::new(Mutex::new(Function { bytecode_proto_id: proto, parameters, body: Block(body), ..Function::default() }))),
+            upvalues: Vec::new(),
+        });
+        let site = || {
+            let (x, k) = (local("x"), local("k"));
+            let mut site = vec![assign_local(&x, global("input"), true), assign_local(&k, global("flag"), true)];
+            site.extend(body(&x, &k));
+            site
+        };
+        let run = |present: Option<&[(u32, u32)]>, inner: Option<usize>| {
+            let (scramble, v, key) = (local("scramble"), local("v"), local("key"));
+            let helper = function(Some(9), vec![v.clone(), key.clone()], body(&v, &key));
+            let mut block = vec![assign_local(&scramble, helper, true)];
+            block.extend(site());
+            block.push(Statement::Call(global_call("other", vec![function(inner, Vec::new(), site())])));
+            let mut block = Block(block);
+            let _evidence = evidence::enter(present.map(|present| {
+                let mut copies = evidence::Copies::new(0);
+                copies.present.extend(present.iter().copied());
+                copies.copies.extend(present.iter().map(|&pair| (pair, 1)));
+                copies
+            }));
+            let before = block.to_string();
+            deinline(&mut block);
+            let output = block.to_string();
+            // Its definition aside.
+            (output.matches("scramble(").count() - 1, output == before)
+        };
+        assert_eq!(run(None, Some(4)), (2, false));
+        assert_eq!(run(Some(&[(0, 9), (4, 9)]), Some(4)), (2, false));
+        assert_eq!(run(Some(&[(4, 9)]), Some(4)), (1, false));
+        assert_eq!(run(Some(&[(0, 9)]), Some(4)), (1, false));
+        // Shown nowhere, or only as another helper's: the tree stays as it was.
+        assert_eq!(run(Some(&[]), Some(4)), (0, true));
+        assert_eq!(run(Some(&[(4, 3)]), Some(4)), (0, true));
+        // Line info says nothing of a function without a prototype.
+        assert_eq!(run(Some(&[]), None), (1, false));
     }
 
     #[test]
@@ -19170,7 +20016,7 @@ mod tests {
             census.copies.insert((caller, helper), count);
         }
         census.nested.extend(nested.iter().copied());
-        let lines = Evidence { copies: std::rc::Rc::new(census), protos: Default::default() };
+        let lines = Evidence::new(std::rc::Rc::new(census));
         for proto in 1..8usize {
             lines.protos.borrow_mut().insert(proto as FnPtr, Some(proto));
         }
@@ -19183,13 +20029,13 @@ mod tests {
         let mut progress = probe(&[(1, 10, 3), (2, 10, 2), (3, 11, 2), (0, 12, 1)], &[]);
         // Three matches for three copies: rebuilt. Three for two (a copy
         // written by hand): refused, all of them.
-        progress.probed.insert((Some(1 as FnPtr), f.clone()), (3, Some(10)));
-        progress.probed.insert((Some(2 as FnPtr), f.clone()), (3, Some(10)));
+        progress.probed.insert((Some(1 as FnPtr), f.clone()), (3, Some(10), false));
+        progress.probed.insert((Some(2 as FnPtr), f.clone()), (3, Some(10), false));
         // A call of the helper rebuilt before counts with the matches.
-        progress.probed.insert((Some(3 as FnPtr), g.clone()), (1, Some(11)));
+        progress.probed.insert((Some(3 as FnPtr), g.clone()), (1, Some(11), false));
         progress.rebuilt.insert((Some(3 as FnPtr), g.clone()), 1);
         // The chunk is the main prototype.
-        progress.probed.insert((None, h.clone()), (1, Some(12)));
+        progress.probed.insert((None, h.clone()), (1, Some(12), false));
         let admitted = admitted_pairs(&progress);
         assert!(admitted.contains(&(Some(1 as FnPtr), f.clone())));
         assert!(!admitted.contains(&(Some(2 as FnPtr), f)));
@@ -19201,8 +20047,8 @@ mod tests {
     fn a_helper_whose_copies_sit_inside_another_admitted_one_waits_for_it() {
         let (outer, inner) = (local("outer"), local("inner"));
         let mut progress = probe(&[(1, 10, 1), (1, 11, 1)], &[(1, 10, 11)]);
-        progress.probed.insert((Some(1 as FnPtr), outer.clone()), (1, Some(10)));
-        progress.probed.insert((Some(1 as FnPtr), inner.clone()), (1, Some(11)));
+        progress.probed.insert((Some(1 as FnPtr), outer.clone()), (1, Some(10), false));
+        progress.probed.insert((Some(1 as FnPtr), inner.clone()), (1, Some(11), false));
         let admitted = admitted_pairs(&progress);
         assert!(admitted.contains(&(Some(1 as FnPtr), outer)));
         assert!(!admitted.contains(&(Some(1 as FnPtr), inner)));
@@ -19246,7 +20092,7 @@ mod tests {
         let closure = |upvalue: Upvalue| Closure { node_origin: Default::default(), function: function.clone(), upvalues: vec![upvalue] };
         let (params, locals) = (FxHashSet::default(), FxHashSet::default());
         let unify = |captures: &crate::deinline_safety::CaptureSafety, pattern: Upvalue, site: Upvalue| {
-            let ctx = MatchCtx { params: &params, locals: &locals, captures: Some(captures), fold: None };
+            let ctx = MatchCtx { params: &params, locals: &locals, captures: Some(captures), fold: None, statement: true };
             unify_closure(&ctx, &closure(pattern), &closure(site), false, &mut Bindings::default()).is_ok()
         };
         // The helper's closure reaches it through its own upvalue, the copy

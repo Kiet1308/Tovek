@@ -1,11 +1,45 @@
 use std::cell::{OnceCell, RefCell};
 
-use ast::{LocalRw, RcLocal};
-use rustc_hash::FxHashMap;
+/// The blocks reading each local, ascending, with the last statement of each
+/// that does.
+#[derive(Debug, Default)]
+pub struct Uses {
+    starts: Vec<u32>,
+    entries: Vec<(u32, u32)>,
+}
 
-use petgraph::stable_graph::NodeIndex;
+impl Uses {
+    /// `reads` are `(local, block, last statement)`, each local's blocks
+    /// ascending.
+    pub fn new(locals: usize, reads: &[(u32, u32, u32)]) -> Self {
+        let mut starts = vec![0; locals + 1];
+        for &(local, ..) in reads {
+            starts[local as usize + 1] += 1;
+        }
+        for local in 0..locals {
+            starts[local + 1] += starts[local];
+        }
+        let mut next = starts.clone();
+        let mut entries = vec![(0, 0); reads.len()];
+        for &(local, block, statement) in reads {
+            let at = &mut next[local as usize];
+            entries[*at as usize] = (block, statement);
+            *at += 1;
+        }
+        Self { starts, entries }
+    }
 
-use crate::function::Function;
+    fn of(&self, local: u32) -> &[(u32, u32)] {
+        let local = local as usize;
+        &self.entries[self.starts[local] as usize..self.starts[local + 1] as usize]
+    }
+
+    /// The last statement of `block` reading `local`.
+    pub fn last(&self, local: u32, block: u32) -> Option<u32> {
+        let uses = self.of(local);
+        uses.binary_search_by_key(&block, |&(block, _)| block).ok().map(|index| uses[index].1)
+    }
+}
 
 /// SSA liveness with block parameters, per local on its first query:
 ///
@@ -19,102 +53,124 @@ use crate::function::Function;
 /// locals interference actually asks about. Precomputing every local is
 /// quadratic in a long function: each incoming upvalue read is an entry
 /// definition, live from the entry to its read.
+///
+/// Blocks and locals go by the numbers the facts give them.
 #[derive(Debug, Default)]
 pub struct Liveness {
-    ids: FxHashMap<u64, u32>,
-    slots: FxHashMap<NodeIndex, usize>,
-    predecessors: Vec<Vec<usize>>,
-    /// `(local, slot)` facts sorted by local: reads, writes, parameters and
-    /// the reads of the arguments a block passes to its successors.
-    uses: Vec<(u32, u32)>,
-    defs: Vec<(u32, u32)>,
-    params: Vec<(u32, u32)>,
-    arg_out: Vec<(u32, u32)>,
-    /// Per local, the ascending slots it is live into and out of.
-    rows: Vec<OnceCell<(Box<[u32]>, Box<[u32]>)>>,
+    uses: Uses,
+    facts: Facts,
+    /// Where each local is live in and out, once asked.
+    rows: Vec<OnceCell<Box<Row>>>,
     scratch: RefCell<Scratch>,
-    #[cfg(test)]
-    locals: Vec<RcLocal>,
 }
 
-/// Per slot, the last local (plus one) that defines it, is a parameter of it,
-/// or was found live into or out of it: no clearing between locals.
+type Row = (Box<[u32]>, Box<[u32]>);
+
+/// What a function's blocks write and pass on, per `(local, block)`.
+#[derive(Debug, Default)]
+pub struct Facts {
+    /// The one block writing each local, `u32::MAX` for none; any other is
+    /// in `rewritten`.
+    pub written: Vec<u32>,
+    pub rewritten: Vec<(u32, u32)>,
+    pub params: Vec<(u32, u32)>,
+    pub arguments: Vec<(u32, u32)>,
+    pub predecessors: Vec<Vec<u32>>,
+}
+
+/// Marks of the walk in progress: a block counts as marked when it holds the
+/// walk's number, so a walk never clears the last one's.
 #[derive(Debug, Default)]
 struct Scratch {
     defined: Vec<u32>,
     parameter: Vec<u32>,
     entered: Vec<u32>,
     exited: Vec<u32>,
-    work: Vec<usize>,
+    work: Vec<u32>,
 }
 
-/// The slots of `local`'s facts.
-fn facts(facts: &[(u32, u32)], local: u32) -> impl Iterator<Item = usize> + '_ {
+/// The blocks of `local`'s facts; `facts` is sorted.
+fn blocks_of(facts: &[(u32, u32)], local: u32) -> impl Iterator<Item = u32> + '_ {
     facts[facts.partition_point(|&(id, _)| id < local)..].iter()
         .take_while(move |&&(id, _)| id == local)
-        .map(|&(_, slot)| slot as usize)
+        .map(|&(_, block)| block)
 }
 
 impl Liveness {
-    /// No block was analysed (the terminal single-block fast path).
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-
-    pub fn live_in(&self, node: NodeIndex, local: &RcLocal) -> bool {
-        self.contains(node, local, |(live_in, _)| live_in)
-    }
-
-    pub fn live_out(&self, node: NodeIndex, local: &RcLocal) -> bool {
-        self.contains(node, local, |(_, live_out)| live_out)
-    }
-
-    fn contains(
-        &self,
-        node: NodeIndex,
-        local: &RcLocal,
-        row: impl FnOnce(&(Box<[u32]>, Box<[u32]>)) -> &[u32],
-    ) -> bool {
-        let (Some(&slot), Some(&id)) = (self.slots.get(&node), self.ids.get(&local.stable_id())) else {
-            return false;
+    pub fn new(uses: Uses, mut facts: Facts) -> Self {
+        facts.params.sort_unstable();
+        facts.arguments.sort_unstable();
+        let blocks = facts.predecessors.len();
+        let scratch = Scratch {
+            defined: vec![0; blocks],
+            parameter: vec![0; blocks],
+            entered: vec![0; blocks],
+            exited: vec![0; blocks],
+            work: Vec::new(),
         };
-        row(self.rows[id as usize].get_or_init(|| self.walk(id))).binary_search(&(slot as u32)).is_ok()
+        let rows = facts.written.iter().map(|_| OnceCell::new()).collect();
+        Self { uses, facts, rows, scratch: RefCell::new(scratch) }
     }
 
-    /// The blocks `local` is live into and out of: back from its reads to
-    /// its definitions, not past a block taking it as a parameter.
-    fn walk(&self, local: u32) -> (Box<[u32]>, Box<[u32]>) {
+    /// The last statement of `block` reading `local`.
+    pub fn last_use(&self, block: u32, local: u32) -> Option<u32> {
+        self.uses.last(local, block)
+    }
+
+    pub fn live_in(&self, block: u32, local: u32) -> bool {
+        self.row(local).0.binary_search(&block).is_ok()
+    }
+
+    pub fn live_out(&self, block: u32, local: u32) -> bool {
+        self.row(local).1.binary_search(&block).is_ok()
+    }
+
+    fn row(&self, local: u32) -> &Row {
+        self.rows[local as usize].get_or_init(|| Box::new(self.walk(local)))
+    }
+
+    /// The blocks `local` is live in and the blocks it is live out of. A block
+    /// is live out as soon as one edge or argument needs the local after it,
+    /// live in when it does not define it.
+    fn walk(&self, local: u32) -> Row {
         let mut scratch = self.scratch.borrow_mut();
         let Scratch { defined, parameter, entered, exited, work } = &mut *scratch;
         let mark = local + 1;
-        for slot in facts(&self.defs, local) {
-            defined[slot] = mark;
+        let written = self.facts.written[local as usize];
+        if written != u32::MAX {
+            defined[written as usize] = mark;
         }
-        for slot in facts(&self.params, local) {
-            parameter[slot] = mark;
+        for &(other, block) in &self.facts.rewritten {
+            if other == local {
+                defined[block as usize] = mark;
+            }
+        }
+        for block in blocks_of(&self.facts.params, local) {
+            parameter[block as usize] = mark;
         }
         let (mut live_in, mut live_out) = (Vec::new(), Vec::new());
-        for slot in facts(&self.arg_out, local) {
-            if exited[slot] != mark {
-                exited[slot] = mark;
-                live_out.push(slot as u32);
+        for block in blocks_of(&self.facts.arguments, local) {
+            if exited[block as usize] != mark {
+                exited[block as usize] = mark;
+                live_out.push(block);
             }
-            work.push(slot);
+            work.push(block);
         }
-        work.extend(facts(&self.uses, local));
-        while let Some(slot) = work.pop() {
-            if defined[slot] == mark || entered[slot] == mark {
+        work.extend(self.uses.of(local).iter().map(|&(block, _)| block));
+        while let Some(block) = work.pop() {
+            let at = block as usize;
+            if defined[at] == mark || entered[at] == mark {
                 continue;
             }
-            entered[slot] = mark;
-            live_in.push(slot as u32);
-            if parameter[slot] == mark {
+            entered[at] = mark;
+            live_in.push(block);
+            if parameter[at] == mark {
                 continue;
             }
-            for &predecessor in &self.predecessors[slot] {
-                if exited[predecessor] != mark {
-                    exited[predecessor] = mark;
-                    live_out.push(predecessor as u32);
+            for &predecessor in &self.facts.predecessors[at] {
+                if exited[predecessor as usize] != mark {
+                    exited[predecessor as usize] = mark;
+                    live_out.push(predecessor);
                 }
                 work.push(predecessor);
             }
@@ -123,90 +179,69 @@ impl Liveness {
         live_out.sort_unstable();
         (live_in.into(), live_out.into())
     }
-
-    pub fn calculate(function: &Function) -> Self {
-        let nodes = function.graph().node_indices().collect::<Vec<_>>();
-        let slots = nodes.iter().enumerate().map(|(slot, &node)| (node, slot)).collect::<FxHashMap<_, _>>();
-        let mut ids = FxHashMap::<u64, u32>::default();
-        #[cfg(test)]
-        let mut locals = Vec::new();
-        let mut id = |local: &RcLocal| {
-            let next = ids.len() as u32;
-            *ids.entry(local.stable_id()).or_insert_with(|| {
-                #[cfg(test)]
-                locals.push(local.clone());
-                next
-            })
-        };
-        let (mut uses, mut defs, mut params, mut arg_out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for (slot, &node) in nodes.iter().enumerate() {
-            let slot = slot as u32;
-            for statement in function.block(node).unwrap().iter() {
-                statement.visit_local_reads(&mut |local| {
-                    uses.push((id(local), slot));
-                    true
-                });
-                statement.visit_local_writes(&mut |local| {
-                    defs.push((id(local), slot));
-                    true
-                });
-            }
-            for (predecessor, edge) in function.edges_to_block(node) {
-                params.extend(edge.arguments.iter().map(|(parameter, _)| (id(parameter), slot)));
-                let predecessor = slots[&predecessor] as u32;
-                for (_, argument) in &edge.arguments {
-                    argument.visit_local_reads(&mut |local| {
-                        arg_out.push((id(local), predecessor));
-                        true
-                    });
-                }
-            }
-        }
-        for facts in [&mut uses, &mut defs, &mut params, &mut arg_out] {
-            facts.sort_unstable();
-            facts.dedup();
-        }
-        let predecessors = nodes.iter()
-            .map(|&node| function.predecessor_blocks(node).map(|previous| slots[&previous]).collect())
-            .collect();
-        let scratch = Scratch {
-            defined: vec![0; nodes.len()],
-            parameter: vec![0; nodes.len()],
-            entered: vec![0; nodes.len()],
-            exited: vec![0; nodes.len()],
-            work: Vec::new(),
-        };
-        Self {
-            rows: (0..ids.len()).map(|_| OnceCell::new()).collect(),
-            ids,
-            slots,
-            predecessors,
-            uses,
-            defs,
-            params,
-            arg_out,
-            scratch: RefCell::new(scratch),
-            #[cfg(test)]
-            locals,
-        }
-    }
-
-    #[cfg(test)]
-    fn live_in_set(&self, node: NodeIndex) -> rustc_hash::FxHashSet<RcLocal> {
-        self.locals.iter().filter(|local| self.live_in(node, local)).cloned().collect()
-    }
-
-    #[cfg(test)]
-    fn live_out_set(&self, node: NodeIndex) -> rustc_hash::FxHashSet<RcLocal> {
-        self.locals.iter().filter(|local| self.live_out(node, local)).cloned().collect()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustc_hash::FxHashSet;
+    use ast::{LocalRw, RcLocal};
+    use petgraph::stable_graph::NodeIndex;
+    use rustc_hash::{FxHashMap, FxHashSet};
     use crate::block::{BlockEdge, BranchType};
+    use crate::function::Function;
+
+    /// The facts of every block, reachable or not, numbered by node index.
+    struct Live(Liveness, Vec<RcLocal>);
+
+    impl Live {
+        fn calculate(function: &Function, locals: &[RcLocal]) -> Self {
+            let number = |local: &RcLocal| locals.iter().position(|other| other == local).unwrap() as u32;
+            let mut facts = Facts { written: vec![u32::MAX; locals.len()], ..Default::default() };
+            let mut reads = Vec::new();
+            for (node, block) in function.blocks() {
+                let at = node.index() as u32;
+                for (index, statement) in block.iter().enumerate() {
+                    statement.visit_local_reads(&mut |local| {
+                        reads.retain(|&(other, block, _)| (other, block) != (number(local), at));
+                        reads.push((number(local), at, index as u32));
+                        true
+                    });
+                    statement.visit_local_writes(&mut |local| {
+                        let written = std::mem::replace(&mut facts.written[number(local) as usize], at);
+                        if written != u32::MAX { facts.rewritten.push((number(local), written)); }
+                        true
+                    });
+                }
+                for (predecessor, edge) in function.edges_to_block(node) {
+                    for (param, argument) in &edge.arguments {
+                        facts.params.push((number(param), at));
+                        argument.visit_local_reads(&mut |local| {
+                            facts.arguments.push((number(local), predecessor.index() as u32));
+                            true
+                        });
+                    }
+                }
+                facts.predecessors.push(function.predecessor_blocks(node).map(|node| node.index() as u32).collect());
+            }
+            Self(Liveness::new(Uses::new(locals.len(), &reads), facts), locals.to_vec())
+        }
+
+        fn live_in(&self, node: NodeIndex, local: &RcLocal) -> bool {
+            self.0.live_in(node.index() as u32, self.1.iter().position(|other| other == local).unwrap() as u32)
+        }
+
+        fn live_out(&self, node: NodeIndex, local: &RcLocal) -> bool {
+            self.0.live_out(node.index() as u32, self.1.iter().position(|other| other == local).unwrap() as u32)
+        }
+
+        fn live_in_set(&self, node: NodeIndex) -> FxHashSet<RcLocal> {
+            self.1.iter().filter(|local| self.live_in(node, local)).cloned().collect()
+        }
+
+        fn live_out_set(&self, node: NodeIndex) -> FxHashSet<RcLocal> {
+            self.1.iter().filter(|local| self.live_out(node, local)).cloned().collect()
+        }
+    }
 
     /// Random graphs with loops, parallel edges and edge arguments: the walk
     /// per local gives the least fixed point of the equations above.
@@ -271,7 +306,7 @@ mod tests {
                     break;
                 }
             }
-            let liveness = Liveness::calculate(&function);
+            let liveness = Live::calculate(&function, &locals);
             for &node in &nodes {
                 for local in &locals {
                     assert_eq!(liveness.live_in(node, local), live_in[&node].contains(local), "seed {seed}");
@@ -309,7 +344,7 @@ mod tests {
             function.block_mut(exhausted).unwrap().push(ast::Return::new(vec![control.clone().into()]).into());
             function.block_mut(body).unwrap().push(ast::Return::new(vec![phi.clone().into(), control.clone().into()]).into());
 
-            let live = Liveness::calculate(&function);
+            let live = Live::calculate(&function, &[&generator, &state, &control, &result, &phi].map(Clone::clone));
             let inputs: FxHashSet<_> = [generator, state, control.clone()].into_iter().collect();
             assert_eq!(live.live_in_set(entry), inputs);
             assert_eq!(live.live_out_set(entry), inputs);

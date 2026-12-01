@@ -41,23 +41,24 @@ const MAX_NON_OPTIONAL_EXPRESSION_COST: usize = 80;
 /// branch RHS evaluation point except for expression-order details that are
 /// guarded below.
 pub fn reconstruct_conditional_expressions(block: &mut Block) {
-    if !foldable_anywhere(&block.0) {
-        return;
-    }
-    // Only captures are asked (`uncaptured`, `register_of`).
-    let safety = CaptureSafety::captures(block);
-    reconstruct_with_style(block, true, Scope { safety: &safety, function: None });
+    reconstruct_expressions(block, true);
 }
 
 /// Reconstruct only value-exact boolean short-circuit idioms. Branch values
 /// outside this subset stay as assignments; this never emits IfExpression.
 pub fn reconstruct_short_circuit_expressions(block: &mut Block) {
-    if !foldable_anywhere(&block.0) {
+    reconstruct_expressions(block, false);
+}
+
+fn reconstruct_expressions(block: &mut Block, allow_if_expression: bool) {
+    let marked = crate::functions::marked(block, |body| foldable_anywhere(&body.0, allow_if_expression));
+    if marked.is_empty() {
         return;
     }
     // Only captures are asked (`uncaptured`, `register_of`).
     let safety = CaptureSafety::captures(block);
-    reconstruct_with_style(block, false, Scope { safety: &safety, function: None });
+    let scope = Scope { safety: &safety, marked: &marked, inner: marked.body().inner, function: None };
+    reconstruct_with_style(block, allow_if_expression, scope);
 }
 
 /// `local v = a; if v then v = b end` is `local v = a and b`, and `if not v
@@ -67,6 +68,10 @@ pub fn reconstruct_short_circuit_expressions(block: &mut Block) {
 /// (`v = f(args)`) leaves it behind. `b` may not read `v`, which it would see
 /// before the store, nor make a closure.
 pub fn fold_self_guards(block: &mut Block) {
+    crate::functions::each(block, |body, _| fold_guards(body));
+}
+
+fn fold_guards(block: &mut Block) {
     let mut index = 0;
     while index + 1 < block.0.len() {
         if let Some(folded) = self_guard(&block.0[index], &block.0[index + 1]) {
@@ -77,25 +82,15 @@ pub fn fold_self_guards(block: &mut Block) {
         index += 1;
     }
     for statement in &mut block.0 {
-        let mut functions = Vec::new();
-        statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-            if let RValue::Closure(closure) = rvalue {
-                functions.push(closure.function.clone());
-            }
-            None
-        });
-        for function in functions {
-            fold_self_guards(&mut function.lock().body);
-        }
         match statement {
             Statement::If(r#if) => {
-                fold_self_guards(&mut r#if.then_block.lock());
-                fold_self_guards(&mut r#if.else_block.lock());
+                fold_guards(&mut r#if.then_block.lock());
+                fold_guards(&mut r#if.else_block.lock());
             }
-            Statement::While(node) => fold_self_guards(&mut node.block.lock()),
-            Statement::Repeat(node) => fold_self_guards(&mut node.block.lock()),
-            Statement::NumericFor(node) => fold_self_guards(&mut node.block.lock()),
-            Statement::GenericFor(node) => fold_self_guards(&mut node.block.lock()),
+            Statement::While(node) => fold_guards(&mut node.block.lock()),
+            Statement::Repeat(node) => fold_guards(&mut node.block.lock()),
+            Statement::NumericFor(node) => fold_guards(&mut node.block.lock()),
+            Statement::GenericFor(node) => fold_guards(&mut node.block.lock()),
             _ => {}
         }
     }
@@ -110,25 +105,18 @@ pub fn fold_self_guards(block: &mut Block) {
 /// again. Returned right after (`r = value; return r`), the value is
 /// returned itself where no closure holds `r`.
 pub fn fold_value_chains(body: &mut Block) {
-    let mut captured = rustc_hash::FxHashSet::default();
-    crate::synthesize_terminal_helpers::collect_captured_locals(&body.0, &mut captured);
-    fold_chains(body, &captured);
+    // Folding a chain makes no other: a body without one keeps its form.
+    crate::functions::each(body, |body, _| if body.any_statement(&mut |statement| value_chain(statement).is_some()) {
+        let mut captured = rustc_hash::FxHashSet::default();
+        crate::synthesize_terminal_helpers::collect_captured_locals(&body.0, &mut captured);
+        fold_chains(body, &captured);
+    });
 }
 
 fn fold_chains(block: &mut Block, captured: &rustc_hash::FxHashSet<RcLocal>) {
     let mut index = 0;
     while index < block.0.len() {
         let statement = &mut block.0[index];
-        let mut functions = Vec::new();
-        statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-            if let RValue::Closure(closure) = rvalue {
-                functions.push(closure.function.clone());
-            }
-            None
-        });
-        for function in functions {
-            fold_value_chains(&mut function.lock().body);
-        }
         match statement {
             Statement::If(r#if) => {
                 fold_chains(&mut r#if.then_block.lock(), captured);
@@ -241,38 +229,46 @@ fn self_guard(store: &Statement, guard: &Statement) -> Option<Statement> {
     Some(folded.into())
 }
 
-/// Whether some block, in the chunk or any function, declares a candidate
-/// right before an `if` assigning it in both branches: the only shape
-/// [`reconstruct_current_block`] rewrites, and only after asking the census.
-/// Without one, nothing changes and the census is not built. The walk visits
-/// every nested block and every function, a superset of the rewrite's.
-fn foldable_anywhere(statements: &[Statement]) -> bool {
+/// Whether some block of this function has statements [`reconstruct_at`]
+/// folds where the census lets it: the first fold of a function starts there.
+fn foldable_anywhere(statements: &[Statement], allow_if_expression: bool) -> bool {
     statements.iter().enumerate().any(|(index, statement)| {
-        if let Some(local) = candidate_decl(statement)
-            && let Some(Statement::If(r#if)) = statements.get(index + 1)
-            && branch_assignments(r#if, &local).is_some()
+        if let Some([branch, read]) = statements.get(index + 1..index + 3)
+            && foldable(statement, branch, read, allow_if_expression).is_some()
         {
             return true;
         }
-        let nested = match statement {
-            Statement::If(r#if) => {
-                foldable_anywhere(&r#if.then_block.lock().0) || foldable_anywhere(&r#if.else_block.lock().0)
-            }
-            Statement::While(node) => foldable_anywhere(&node.block.lock().0),
-            Statement::Repeat(node) => foldable_anywhere(&node.block.lock().0),
-            Statement::NumericFor(node) => foldable_anywhere(&node.block.lock().0),
-            Statement::GenericFor(node) => foldable_anywhere(&node.block.lock().0),
-            _ => false,
-        };
-        if nested {
-            return true;
-        }
-        let mut found = false;
-        collect_closures_in_statement(statement, &mut |closure| {
-            found = found || foldable_anywhere(&closure.function.lock().body.0);
-        });
-        found
+        let mut nested = false;
+        crate::functions::child_blocks(statement, &mut |child| nested = nested || foldable_anywhere(&child.0, allow_if_expression));
+        nested
     })
+}
+
+/// The local, and the condition and values its branch assigns it, of three
+/// statements that fold where the local is read once.
+fn foldable(declaration: &Statement, branch: &Statement, read: &Statement, allow_if_expression: bool)
+    -> Option<(RcLocal, RValue, RValue, RValue)> {
+    let Statement::If(branch) = branch else { return None };
+    let local = candidate_decl(declaration)?;
+    let (condition, then_value, else_value) = branch_assignments(branch, &local)?;
+    if contains_unsupported_value(&then_value) || contains_unsupported_value(&else_value) {
+        return None;
+    }
+
+    if replaceable_direct_rvalue_read_count(read, &local) != 1 {
+        return None;
+    }
+    let use_context = classify_replaceable_use(read, &local)?;
+    if !is_generated_temp(&local) && use_context != UseContext::IndexReceiver {
+        return None;
+    }
+    if !complexity_allowed(&condition, &then_value, &else_value) {
+        return None;
+    }
+    if !allow_if_expression {
+        short_circuit_shape(&condition, &then_value, &else_value)?;
+    }
+    Some((local, condition, then_value, else_value))
 }
 
 /// Where a block runs: the module's capture census and the function owning
@@ -281,6 +277,9 @@ fn foldable_anywhere(statements: &[Statement]) -> bool {
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     safety: &'a CaptureSafety,
+    /// The functions with something to fold, and whether this one creates any.
+    marked: &'a crate::functions::Marked,
+    inner: bool,
     function: Option<usize>,
 }
 
@@ -296,7 +295,9 @@ fn reconstruct_nested_blocks(block: &mut Block, allow_if_expression: bool, scope
 }
 
 fn reconstruct_nested_in_statement(statement: &mut Statement, allow_if_expression: bool, scope: Scope) {
-    reconstruct_closures_in_statement(statement, allow_if_expression, scope);
+    if scope.inner {
+        reconstruct_closures_in_statement(statement, allow_if_expression, scope);
+    }
     match statement {
         Statement::If(r#if) => {
             reconstruct_with_style(&mut r#if.then_block.lock(), allow_if_expression, scope);
@@ -317,13 +318,15 @@ fn reconstruct_nested_in_statement(statement: &mut Statement, allow_if_expressio
 fn reconstruct_closures_in_statement(statement: &mut Statement, allow_if_expression: bool, scope: Scope) {
     let mut functions = Vec::new();
     statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-        if let RValue::Closure(closure) = rvalue {
-            functions.push(closure.function.clone());
+        if let RValue::Closure(closure) = rvalue
+            && let Some(mark) = scope.marked.get(&closure.function.0)
+        {
+            functions.push((closure.function.clone(), mark.inner));
         }
         None
     });
-    for function in functions {
-        let scope = Scope { function: Some(triomphe::Arc::as_ptr(&function.0) as usize), ..scope };
+    for (function, inner) in functions {
+        let scope = Scope { function: Some(triomphe::Arc::as_ptr(&function.0) as usize), inner, ..scope };
         reconstruct_with_style(&mut function.lock().body, allow_if_expression, scope);
     }
 }
@@ -384,37 +387,15 @@ enum Fold {
 
 fn reconstruct_at(block: &mut Block, decl_index: usize, if_index: usize, use_index: usize,
     usage: &FxHashMap<RcLocal, Usage>, allow_if_expression: bool, scope: Scope) -> Fold {
-    let Some(local) = candidate_decl(&block.0[decl_index]) else {
+    let Some((local, condition, then_value, else_value)) =
+        foldable(&block.0[decl_index], &block.0[if_index], &block.0[use_index], allow_if_expression)
+    else {
         return Fold::None;
     };
-
     let Some(local_usage) = usage.get(&local) else {
         return Fold::None;
     };
     if local_usage.reads != 1 || local_usage.writes != 3 || local_usage.captured {
-        return Fold::None;
-    }
-
-    let Statement::If(r#if) = &block.0[if_index] else {
-        return Fold::None;
-    };
-    let Some((condition, then_value, else_value)) = branch_assignments(r#if, &local) else {
-        return Fold::None;
-    };
-    if contains_unsupported_value(&then_value) || contains_unsupported_value(&else_value) {
-        return Fold::None;
-    }
-
-    if replaceable_direct_rvalue_read_count(&block.0[use_index], &local) != 1 {
-        return Fold::None;
-    }
-    let Some(use_context) = classify_replaceable_use(&block.0[use_index], &local) else {
-        return Fold::None;
-    };
-    if !is_generated_temp(&local) && use_context != UseContext::IndexReceiver {
-        return Fold::None;
-    }
-    if !complexity_allowed(&condition, &then_value, &else_value) {
         return Fold::None;
     }
 
@@ -1597,7 +1578,7 @@ mod tests {
                 let mut rewrites = 0;
                 while super::reconstruct_once(&mut expected, allow_if_expression) { rewrites += 1; }
                 assert!(rewrites >= 2, "seed {seed}, allow if {allow_if_expression}: no successful pair");
-                { let safety = super::CaptureSafety::new(&actual); super::reconstruct_current_block(&mut actual, allow_if_expression, super::Scope { safety: &safety, function: None }); }
+                { let safety = super::CaptureSafety::new(&actual); super::reconstruct_current_block(&mut actual, allow_if_expression, super::Scope { safety: &safety, marked: &crate::functions::marked(&Block::default(), |_| false), inner: false, function: None }); }
                 assert!(actual.len() <= original_len - rewrites);
                 assert_eq!(actual.len(), expected.len());
                 assert_eq!(actual.to_string(), expected.to_string(), "seed {seed}, allow if {allow_if_expression}");
@@ -1633,7 +1614,7 @@ mod tests {
             assert_eq!(expected.len(), 1);
             assert!(!super::reconstruct_once(&mut expected, allow_if_expression));
             let mut actual = input();
-            { let safety = super::CaptureSafety::new(&actual); super::reconstruct_current_block(&mut actual, allow_if_expression, super::Scope { safety: &safety, function: None }); }
+            { let safety = super::CaptureSafety::new(&actual); super::reconstruct_current_block(&mut actual, allow_if_expression, super::Scope { safety: &safety, marked: &crate::functions::marked(&Block::default(), |_| false), inner: false, function: None }); }
             assert_eq!(actual.len(), 1);
             assert_eq!(actual.to_string(), expected.to_string());
         }
@@ -1649,7 +1630,7 @@ mod tests {
                     Block(vec![assign_local(&temp, Literal::Boolean(true).into())])).into(),
                 Call::new(global("consume"), vec![local_value(&temp)]).into()]);
             let use_statement = block[2].to_string();
-            { let safety = super::CaptureSafety::new(&block); super::reconstruct_current_block(&mut block, allow_if_expression, super::Scope { safety: &safety, function: None }); }
+            { let safety = super::CaptureSafety::new(&block); super::reconstruct_current_block(&mut block, allow_if_expression, super::Scope { safety: &safety, marked: &crate::functions::marked(&Block::default(), |_| false), inner: false, function: None }); }
             // `flag` stays before the lookup of `consume`: the value folds
             // into the declaration, not the use.
             assert_eq!(block.len(), 2);
@@ -1675,7 +1656,7 @@ mod tests {
                 Call::new(local_value(&local("consume")), vec![local_value(&temp)]).into()]);
             let original = block.to_string();
             assert!(!super::reconstruct_once(&mut block, allow_if_expression));
-            { let safety = super::CaptureSafety::new(&block); super::reconstruct_current_block(&mut block, allow_if_expression, super::Scope { safety: &safety, function: None }); }
+            { let safety = super::CaptureSafety::new(&block); super::reconstruct_current_block(&mut block, allow_if_expression, super::Scope { safety: &safety, marked: &crate::functions::marked(&Block::default(), |_| false), inner: false, function: None }); }
             assert_eq!(block.to_string(), original);
         }
     }
@@ -1700,7 +1681,7 @@ mod tests {
                     Call::new(local_value(&consume), vec![local_value(&temp)]).into(),
                     Return::new(vec![closure.into()]).into()]);
                 let use_statement = block[2].to_string();
-                { let safety = super::CaptureSafety::new(&block); super::reconstruct_current_block(&mut block, allow_if_expression, super::Scope { safety: &safety, function: None }); }
+                { let safety = super::CaptureSafety::new(&block); super::reconstruct_current_block(&mut block, allow_if_expression, super::Scope { safety: &safety, marked: &crate::functions::marked(&Block::default(), |_| false), inner: false, function: None }); }
                 assert_eq!(block.len(), 3);
                 assert_eq!(block[0].to_string(), "local v = not flag");
                 assert_eq!(block[1].to_string(), use_statement);

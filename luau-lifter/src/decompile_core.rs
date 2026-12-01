@@ -1118,14 +1118,27 @@ pub(crate) fn validate_analysis_root_for_write(analysis_root: &Path) -> Result<(
 /// hard link left in the output tree would carry the write into another file
 /// (an input, or another output), so it is replaced by a new file. A plain
 /// file only this path names is rewritten in place, and a new path costs one
-/// call, as a plain write does.
+/// call, as a plain write does. A file that already holds `bytes` is left as
+/// it is: reading it back is some thirty times cheaper than writing it.
 fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, Write};
+    let holds = |file: &mut std::fs::File| -> std::io::Result<bool> {
+        if file.metadata()?.len() != bytes.len() as u64 {
+            return Ok(false);
+        }
+        let mut written = Vec::with_capacity(bytes.len());
+        file.take(bytes.len() as u64 + 1).read_to_end(&mut written)?;
+        Ok(written == bytes)
+    };
     let create = || std::fs::OpenOptions::new().write(true).create_new(true).open(path);
     let mut file = match create() {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match open_unaliased(path) {
-            Some(file) => {
+            Some(mut file) => {
+                if holds(&mut file)? {
+                    return Ok(());
+                }
                 file.set_len(0)?;
+                file.rewind()?;
                 file
             }
             None => {
@@ -1138,6 +1151,55 @@ fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
+/// Threads writing the outputs of a folder run. The file system creates files
+/// nearly one at a time, so a worker writing its own output waits there for
+/// the others' instead of decompiling.
+pub(crate) struct OutputWriter<'a> {
+    jobs: std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>,
+    pending: &'a std::sync::atomic::AtomicUsize,
+}
+
+impl OutputWriter<'_> {
+    /// Output bytes waiting to be written; past them a worker writes its own.
+    const PENDING_LIMIT: usize = 64 << 20;
+
+    /// Run `work` with writer threads, and return its result with the outputs
+    /// that could not be written.
+    pub(crate) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, rustc_hash::FxHashMap<PathBuf, std::io::Error>) {
+        use std::sync::{Mutex, atomic::AtomicUsize, atomic::Ordering::Relaxed};
+        let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
+        let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(rustc_hash::FxHashMap::default()));
+        let result = std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    loop {
+                        let job = queue.lock().unwrap().recv();
+                        let Ok((path, bytes)) = job else { break };
+                        let written = write_fresh(&path, &bytes);
+                        pending.fetch_sub(bytes.len(), Relaxed);
+                        if let Err(error) = written {
+                            failed.lock().unwrap().insert(path, error);
+                        }
+                    }
+                });
+            }
+            // Dropped after `work`: the writers end with the last job.
+            let writer = OutputWriter { jobs, pending: &pending };
+            work(&writer)
+        });
+        (result, failed.into_inner().unwrap())
+    }
+
+    fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.pending.fetch_add(bytes.len(), Relaxed) > Self::PENDING_LIMIT {
+            self.pending.fetch_sub(bytes.len(), Relaxed);
+            return write_fresh(path, &bytes);
+        }
+        self.jobs.send((path.to_path_buf(), bytes)).map_err(std::io::Error::other)
+    }
+}
+
 /// The plain file at `path`, opened for writing without following a link,
 /// when no other name shares its contents.
 fn open_unaliased(path: &Path) -> Option<std::fs::File> {
@@ -1145,14 +1207,14 @@ fn open_unaliased(path: &Path) -> Option<std::fs::File> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let file = std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+        let file = std::fs::OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
         windows_contained_fs::is_unaliased_file(&file).then_some(file)
     }
     #[cfg(not(windows))]
     {
         use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::symlink_metadata(path).ok()?;
-        (metadata.is_file() && metadata.nlink() == 1).then(|| std::fs::OpenOptions::new().write(true).open(path).ok())?
+        (metadata.is_file() && metadata.nlink() == 1).then(|| std::fs::OpenOptions::new().read(true).write(true).open(path).ok())?
     }
 }
 
@@ -1349,9 +1411,10 @@ pub(crate) fn process_one_preloaded(
     w: &Work, text: &[u8], key: u8, b64: &mut Vec<u8>, verbose: bool,
     options: DecompileOptions, analysis_root: Option<&Path>,
     cache: Option<&crate::decompile_cache::Cache>, memo: Option<&DuplicateMemo>,
+    writer: Option<&OutputWriter>,
 ) -> (Outcome, Option<AnalysisManifestEntry>, Option<AnalysisUnavailable>, Option<GeneratedSourceRecord>) {
     let (outcome, _, entry, source_record) = decode_preloaded(
-        w, text, key, b64, true, false, verbose, options, analysis_root, cache, memo,
+        w, text, key, b64, true, false, verbose, options, analysis_root, cache, memo, writer,
     );
     if analysis_root.is_some() { finish_analysis(w, outcome, entry, source_record) }
     else { (outcome, None, None, None) }
@@ -1386,7 +1449,7 @@ fn decode_and_decompile(
         Err(e) => return (Outcome::Fail(format!("read: {e}")), None, None, None),
     };
 
-    decode_preloaded(w, &text, key, b64, write_skipped, capture, verbose, options, analysis_root, cache, None)
+    decode_preloaded(w, &text, key, b64, write_skipped, capture, verbose, options, analysis_root, cache, None, None)
 }
 
 /// Replicate `grep -v '^--' | tr -d ' \t\r\n'` for both the folder scheduler
@@ -1417,7 +1480,10 @@ fn decode_preloaded(
     analysis_root: Option<&Path>,
     cache: Option<&crate::decompile_cache::Cache>,
     memo: Option<&DuplicateMemo>,
+    writer: Option<&OutputWriter>,
 ) -> (Outcome, Option<String>, Option<AnalysisManifestEntry>, Option<GeneratedSourceRecord>) {
+    // Only an analysis run lists its sources.
+    let source_record = |bytes: &[u8]| analysis_root.map(|_| generated_source_record(w, bytes));
     compact_wrapper_payload(text, b64);
 
     if let Some(metadata) = w.volt_export.as_ref() {
@@ -1472,7 +1538,7 @@ fn decode_preloaded(
             Outcome::Skipped,
             None,
             None,
-            write_skipped.then(|| generated_source_record(w, b"")),
+            write_skipped.then(|| source_record(b"")).flatten(),
         );
     }
 
@@ -1503,7 +1569,7 @@ fn decode_preloaded(
             Outcome::Ok,
             captured,
             None,
-            Some(generated_source_record(w, &bytecode)),
+            source_record(&bytecode),
         );
     }
 
@@ -1545,6 +1611,7 @@ fn decode_preloaded(
         (source.into_bytes(), None)
     };
     source_bytes.push(b'\n');
+    let record = source_record(&source_bytes);
     let write_result = if analysis_root.is_some() || w.volt_export.is_some() {
         publish_contained(
             &w.output_root,
@@ -1552,6 +1619,8 @@ fn decode_preloaded(
             &source_bytes,
             w.volt_export.is_none(),
         )
+    } else if let Some(writer) = writer {
+        writer.write(&w.output, std::mem::take(&mut source_bytes))
     } else {
         write_fresh(&w.output, &source_bytes)
     };
@@ -1576,7 +1645,7 @@ fn decode_preloaded(
                         Outcome::Fail(format!("analysis sidecar: {error}")),
                         None,
                         None,
-                        Some(generated_source_record(w, &source_bytes)),
+                        record,
                     );
                 }
             }
@@ -1590,7 +1659,7 @@ fn decode_preloaded(
         Outcome::Ok,
         captured,
         analysis_entry,
-        Some(generated_source_record(w, &source_bytes)),
+        record,
     )
 }
 
@@ -1996,6 +2065,18 @@ pub(crate) fn atomic_write_contained_guarded<G>(
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
     atomic_write_contained_flushing(root, path, bytes, replace_existing, true, before_publish)
+}
+
+/// [`atomic_write_contained_guarded`] without flushing the file to disk first,
+/// for a cache entry: its reader checks its key and checksum, so one a power
+/// loss left short is only computed again.
+pub(crate) fn publish_contained_guarded<G>(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    before_publish: impl FnOnce() -> std::io::Result<G>,
+) -> std::io::Result<G> {
+    atomic_write_contained_flushing(root, path, bytes, true, false, before_publish)
 }
 
 fn atomic_write_contained_flushing<G>(
@@ -2916,6 +2997,31 @@ mod tests {
     }
 
     #[test]
+    fn outputs_are_written_only_where_they_differ() {
+        let temp = TestDir::new("write-fresh");
+        let path = temp.0.join("out.luau");
+        for bytes in [b"return 1\n".as_slice(), b"return 22\n", b"r\n"] {
+            write_fresh(&path, bytes).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        write_fresh(&path, b"r\n").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
+        write_fresh(&path, b"s\n").unwrap();
+        assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
+
+        let missing = temp.0.join("missing").join("out.luau");
+        let (done, failed) = OutputWriter::scope(|writer| {
+            writer.write(&path, b"t\n".to_vec()).unwrap();
+            writer.write(&missing, b"t\n".to_vec()).unwrap();
+            7
+        });
+        assert_eq!((done, failed.keys().collect::<Vec<_>>()), (7, vec![&missing]));
+        assert_eq!(std::fs::read(&path).unwrap(), b"t\n");
+    }
+
+    #[test]
     fn invalid_duplicate_wrappers_fail_before_reusing_a_valid_memo() {
         let temp = TestDir::new("invalid-duplicate-memo");
         let work = Work {
@@ -2933,7 +3039,7 @@ mod tests {
         // artifact already in the memo, and repeated failures remain isolated.
         for text in [b"YR==".as_slice(), b"-- duplicate\nY R==\n", b"YQ", b"bad!"] {
             let (outcome, entry, unavailable, source) = process_one_preloaded(
-                &work, text, 1, &mut scratch, false, DecompileOptions::default(), None, None, Some(&memo),
+                &work, text, 1, &mut scratch, false, DecompileOptions::default(), None, None, Some(&memo), None,
             );
             assert!(matches!(outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
             assert!(entry.is_none() && unavailable.is_none() && source.is_none());

@@ -59,18 +59,15 @@ use triomphe::Arc;
 
 use crate::{
     inline_temps::collect_usage, Assign, Block, LValue, Literal, LocalRw, RValue, RcLocal,
-    Statement, Traverse,
+    Statement,
 };
 
 /// Delete redundant `x = nil` stores throughout `block`, its nested blocks, and
 /// its closures. See the module docs for the soundness argument.
 pub fn eliminate_redundant_nil(block: &mut Block) {
     // Only a bare `x = nil` store can be deleted; skip the census without one.
-    if !block.any_statement_deep(&mut |statement| matches!(statement, Statement::Assign(assign)
-        if !assign.prefix && !assign.parallel && assign.left.len() == 1 && assign.right.len() == 1
-            && matches!(assign.left[0], LValue::Local(_))
-            && matches!(assign.right[0], RValue::Literal(Literal::Nil))))
-    {
+    crate::functions::each(block, |body, _| declare_initial_values(&mut body.0));
+    if !crate::functions::any(block, stores_nil) {
         return;
     }
     let usage = collect_usage(block);
@@ -79,8 +76,78 @@ pub fn eliminate_redundant_nil(block: &mut Block) {
         .filter(|(_, u)| u.captured)
         .map(|(local, _)| local)
         .collect();
-    let mut nil = FxHashSet::default();
-    walk(&mut block.0, &mut nil, &excluded);
+    crate::functions::each(block, |body, _| if stores_nil(body) {
+        walk(&mut body.0, &mut FxHashSet::default(), &excluded);
+    });
+}
+
+/// `local x; if c then x = nil else ... end` needs no store, nor does a
+/// constant loaded before the branches ([`crate::local::BindingRoles::initial`]):
+/// `local x = k; if c then ... end`. No closure holds `x` yet.
+fn declare_initial_values(statements: &mut [Statement]) {
+    for index in 0..statements.len() {
+        let (before, rest) = statements.split_at_mut(index);
+        crate::functions::child_blocks(&rest[0], &mut |child| declare_initial_values(&mut child.0));
+        let Statement::If(branch) = &rest[0] else { continue };
+        for arm in [&branch.then_block, &branch.else_block] {
+            let Some((local, value)) = stored_constant(&arm.lock()) else { continue };
+            let nil = matches!(value, Literal::Nil);
+            if !(nil || local.0.lock().4.initial) || crate::LocalRw::any_local_read(&branch.condition, &mut |read| read == &local) {
+                continue;
+            }
+            // shortcut: 8 statements back to the declaration, more if one is found further.
+            let declaration = before.iter_mut().rev().take(8).find(|statement| mentions(statement, &local));
+            let Some(Statement::Assign(declaration)) = declaration else { continue };
+            if !declaration.prefix || declaration.left.len() != 1 || !declaration.right.is_empty() || captures(&rest[0], &local) {
+                continue;
+            }
+            arm.lock().0.clear();
+            if !nil { declaration.right.push(value.into()); }
+            break;
+        }
+    }
+}
+
+/// `x = k`, all of `block`.
+fn stored_constant(block: &Block) -> Option<(RcLocal, Literal)> {
+    let [Statement::Assign(store)] = block.0.as_slice() else { return None };
+    match (store.left.as_slice(), store.right.as_slice()) {
+        ([LValue::Local(local)], [RValue::Literal(value)]) if !store.prefix && !store.parallel => Some((local.clone(), value.clone())),
+        _ => None,
+    }
+}
+
+fn mentions(statement: &Statement, local: &RcLocal) -> bool {
+    let mut found = crate::LocalRw::any_local_read(statement, &mut |read| read == local)
+        || crate::LocalRw::any_local_write(statement, &mut |written| written == local)
+        || captures(statement, local);
+    crate::functions::child_blocks(statement, &mut |child| found = found || child.0.iter().any(|statement| mentions(statement, local)));
+    found
+}
+
+/// Whether a closure in `statement`, at any depth, holds `local`, or a
+/// statement of its blocks mentions it.
+fn captures(statement: &Statement, local: &RcLocal) -> bool {
+    let mut found = false;
+    crate::functions::closures(statement, &mut |closure| {
+        found |= closure.upvalues.iter().any(|upvalue| {
+            let (crate::Upvalue::Copy(held) | crate::Upvalue::Ref(held)) = upvalue;
+            held == local
+        });
+    });
+    crate::functions::child_blocks(statement, &mut |child| {
+        let mut held = FxHashSet::default();
+        crate::functions::captured(child, &mut held);
+        found |= held.contains(local);
+    });
+    found
+}
+
+fn stores_nil(body: &Block) -> bool {
+    body.any_statement(&mut |statement| matches!(statement, Statement::Assign(assign)
+        if !assign.prefix && !assign.parallel && assign.left.len() == 1 && assign.right.len() == 1
+            && matches!(assign.left[0], LValue::Local(_))
+            && matches!(assign.right[0], RValue::Literal(Literal::Nil))))
 }
 
 /// Whether a statement list contains an unstructured jump at its own level.
@@ -88,25 +155,6 @@ fn contains_goto_or_label(statements: &[Statement]) -> bool {
     statements
         .iter()
         .any(|s| matches!(s, Statement::Goto(_) | Statement::Label(_)))
-}
-
-/// Recurse into every closure embedded directly in `statement`'s rvalues. Each
-/// closure body is an independent scope, analysed from an empty `nil` set.
-/// (`Closure`'s `Traverse` impl does not descend into its body, so a closure
-/// nested inside another closure is reached by that body's own walk — no
-/// double-processing.)
-fn clean_closures(statement: &mut Statement, excluded: &FxHashSet<RcLocal>) {
-    let mut functions = Vec::new();
-    statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-        if let RValue::Closure(closure) = rvalue {
-            functions.push(closure.function.clone());
-        }
-        None
-    });
-    for function in functions {
-        let mut nil = FxHashSet::default();
-        walk(&mut function.lock().body.0, &mut nil, excluded);
-    }
 }
 
 /// Collect every bare local written anywhere in `statements` (recursively,
@@ -260,7 +308,6 @@ fn walk(
         let mut written = FxHashSet::default();
         collect_written(statements, &mut written);
         for statement in statements.iter_mut() {
-            clean_closures(statement, excluded);
             clean_child_blocks(statement, excluded);
         }
         nil.retain(|local| !written.contains(local));
@@ -269,7 +316,6 @@ fn walk(
 
     let mut index = 0;
     while index < statements.len() {
-        clean_closures(&mut statements[index], excluded);
 
         // Decide deletion with a shared borrow that ends before the `remove`.
         let delete = matches!(
@@ -582,7 +628,7 @@ mod tests {
 
         eliminate_redundant_nil(&mut block);
 
-        assert_eq!(block.to_string(), "local x = nil\nprint(x)");
+        assert_eq!(block.to_string(), "local x\nprint(x)");
     }
 
     /// Regression for the `if`-arm-bail hole: a `then`-arm that reassigns `x`

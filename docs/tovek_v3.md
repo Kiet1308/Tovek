@@ -1,0 +1,103 @@
+# Tovek V3
+
+Nhánh `tovek-v3`, tách sau V2.7. Mục tiêu: rẻ hơn V2.7 nhiều lần và chất lượng output hơn ở mọi mặt.
+Số đo: Xeon E5-2680 v4 ×2 (56 luồng), máy có ~50% tải nền nên chỉ tin phép đo xen kẽ.
+
+## Kiến trúc
+
+Vẫn là dây chuyền bytecode → CFG → SSA → cấu trúc → các pass AST. Cái đổi là **pass chỉ chạy khi có việc**.
+Đo trước khi sửa: 78% thời gian các pass AST nằm ở những hàm pass đó không đổi gì; chỉ ~2% cặp (pass, hàm) đổi
+output.
+
+- `ast/src/functions.rs`: danh sách hàm của chunk, tìm một lần (`Chunk::of`). `marked` đánh dấu hàm thoả một điều
+  kiện cần rẻ; pass chỉ dựng census, map, dominator cho các hàm đó. Pass tạo hàm mới phải gọi `functions::refresh`;
+  pass đếm số chủ của một hàm phải chạy trong `functions::unowned`.
+- `luau-lifter/src/temporaries.rs`: giá trị chỉ dùng một lần đi thẳng vào nơi đọc lúc lift. Điều kiện phải khớp
+  vòng quét đầu của `cfg/src/ssa/inline.rs`; sửa một bên phải sửa bên kia.
+- `cfg/src/ssa/construct/versions.rs`: SSA đánh số phiên bản liên tiếp (`RegisterGroups`, `ast::dense`) thay cho
+  các map băm.
+- Các visitor (`visit_rvalues`, `visit_local_reads`…) là generic thay cho `dyn FnMut`.
+
+Riêng phần tăng tốc giữ output **giống hệt từng byte** trên 23.196 script (6 corpus).
+
+## Luật chất lượng mới
+
+| Mặt | Luật | Nơi |
+|---|---|---|
+| Cấu trúc | `{}` rồi gán key định danh: giữ dạng gán / `function M.f()`, vì Luau biên dịch hằng bảng thành DUPTABLE. Chỉ khi Luau đoán lại đúng kích thước bảng, nếu không thứ tự `pairs` đổi | `ast::stores_record`, `keeps_stores` |
+| Cấu trúc | Không có LOADNIL trước nhánh là `if`-expression; có LOADNIL (kể cả đã thành mã chết) là câu lệnh | `BindingRoles::declared_nil`, `compact_conditionals` |
+| Cấu trúc | Method theo lớp: component `:extend`, metatable có field chung | `recover_methods::Class` |
+| Định dạng | `local x = nil` in thành `local x`; `if`-expression dài xuống dòng theo `then`/`else` | `formatter` |
+| Tên | assert/error, `ClassName`, `load("Maid")`, `X.new()`, getter, `require("a/b")`, module trả về, `:extend("Tên")` | `name_locals` |
+| De-inline | Tham số hằng bị closure giữ (`initStat(player, "Level")`) | `deinline/kept_constants.rs` |
+
+### Dựa vào số dòng (`-g1`)
+
+Bytecode `-g1` ghi dòng của từng lệnh. V3 mang dòng đó qua mọi pass (`node_origins`, `Origin::parts`) và dùng nó làm bằng
+chứng. Không có dòng (`-g0`) thì các luật này tắt.
+
+| Mặt | Luật | Nơi |
+|---|---|---|
+| Định dạng | Dòng trống, bảng một dòng hay nhiều dòng, đối số và chuỗi method xuống dòng, `if`/hàm một dòng: theo mã gốc | `source_lines`, `formatter/layout.rs`, `luau-lifter/src/source_layout.rs` |
+| Biến | Giá trị tính ở dòng **trên** dòng của lệnh đọc nó là một `local`, không gộp vào biểu thức | `BindingRoles::declared`, `evaluated_above` (`cfg/src/ssa/inline.rs` và `temporaries.rs`, hai bên phải khớp) |
+| Cấu trúc | Hai lệnh RETURN là hai `return`; RETURN do nhảy tắt có dòng của lệnh trước nó, nên không phải `return` được viết | `ReturnSite`, `ends_in_written_return`, `flatten_guards::falls_off` |
+| Cấu trúc | `elseif` hay `end` + `if`: theo dòng `end` phải đứng | `source_lines::{continues, ended_before}` |
+| Cấu trúc | Guard `continue` chỉ có khi còn đủ hai dòng cho `continue` và `end` (trước đây bịa 317, mã gốc có 96, nay 122) | `recover_guard_continue::written_guards` |
+| Cấu trúc | Nhánh đứng trước trong mã gốc là nhánh `then` (`if not x … else …`) | `source_lines::else_stands_first` |
+| De-inline | Bản chép phải mở đầu bằng code trên dòng của helper; helper mà line info không thấy bản chép thì không thử | `deinline::LineFilter`, `deinline/evidence.rs` |
+
+### Khác
+
+- `ast/src/learned_names.tsv` (1.389 luật, ~32 KB): ngữ cảnh của biến → tên, học từ ~20.700 script mã nguồn mở; chỉ giữ tên
+  thấy ở từ 30 repo trở lên. Là bảng tra cứu, không có mô hình. Sinh lại bằng script ngoài repo, chưa đưa vào `scripts/`.
+- De-inline: danh sách hằng của bản chép, nhánh bị hằng cắt, chuỗi nội suy bị gộp, đối số là hàm, phần tử của danh sách.
+- Danh sách không khép lại được sau khi dựng lời gọi: thử lại với lời gọi để ngoài danh sách, rồi không dựng lời gọi nào
+  (`ast::set_list::Calls`), trước khi từ chối.
+
+## Kết quả so với V2.7
+
+CLI release, `decompile-folder`, đo xen kẽ, thời gian nhỏ nhất. A: 1.029 script lạ (19 repo). B: 3.400 script đã dùng để viết
+luật, bỏ `Region.lua` (V2.7 tốn 18,9 GB RAM cho file này).
+
+| | A | B |
+|---|---:|---:|
+| 1 luồng | ×1,86 | ×1,86 |
+| 8 luồng | ×2,16 | ×2,31 |
+| 28 luồng | ×1,49 | ×2,30 |
+| 56 luồng | ×1,13 | ×1,94 |
+
+A với nhiều luồng bị một file giữ lại: `ecr` mất 0,20 s (V2.7: 0,12 s) vì nay dựng lại được các lời gọi của nó (output 80 KB
+còn 64 KB). Binary 11,04 → 11,83 MB. RAM: 1 luồng 26,8 → 28,7 MB, 28 luồng 107,6 → 108,2 MB (A); file lớn nhất 71,3 → 64,0 MB.
+
+Chất lượng: biên dịch lại output rồi so với bytecode gốc; tên so với `-g2`. Sạch: 1.046 script của ~70 repo **không bao giờ dùng
+để viết luật hay học tên**.
+
+| | A: V2.7 | A: V3 | B: V2.7 | B: V3 | Sạch: V2.7 | Sạch: V3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Script bị từ chối | 3 | 0 | 14 | 0 | 6 | 0 |
+| File tương đương hoàn toàn | 66,8% | 84,6% | 73,0% | 86,4% | 46,6% | 66,6% |
+| Hàm khớp hoặc tương đương | 92,5% | 96,7% | 95,1% | 97,5% | 88,8% | 94,3% |
+| Hàm khớp từng lệnh | 79,6% | 89,1% | | 88,8% | 72,1% | 81,2% |
+| Lệnh khớp hoặc tương đương | 80,0% | 91,2% | 87,6% | 92,3% | 69,5% | 81,6% |
+| Lời gọi inline dựng lại | 69,9% | 91,9% | 81,0% | 87,8% | 76,9% | 85,2% |
+| Tên biến đúng (không biết tên file) | 32,5% | 36,6% | 23,3% | 34,3% | 24,9% | 28,5% |
+| Tên sinh chung chung (`v`, `p`, `k`) | 34,4% | 28,2% | 42,5% | 31,1% | 40,5% | 36,0% |
+| Giống mã gốc (token) | 0,916 | 0,944 | | 0,888 | 0,840 | 0,863 |
+| Dòng trống đúng chỗ (giữ / đúng) | 89,3 / 79,9% | 95,9 / 96,9% | | | | |
+
+Từ chối: 0 trên toàn bộ ~73.000 lượt (A, B, 5 biến thể `-O/-g`, 20.736 script huấn luyện và 3.138 script sạch, cả `-g1` lẫn `-g2`).
+
+Kiểm chứng hành vi (chạy bản gốc và bản decompile rồi so kết quả in ra): 531 fixture × `-O0/1/2` × `-g0/1` chỉ khác ở 6 lượt của một
+file driver vốn đã khác từ trước (412 lượt không in gì nên không so được); 300 chương trình fuzz × 6 thiết lập: 1.798/1.798 giống; fuzz xáo số dòng: 5 hạt giống,
+2.492 lượt mỗi hạt, chỉ khác ở driver đó; fuzz de-inline 1.000/1.000 giống. Fuzz danh sách (cố tình oái oăm): 25/1.500 bị từ chối (trước 64),
+không ca nào sai hành vi.
+
+Giới hạn: `return a` / `else return b` ở cuối hàm không để lại dòng `end` nào, nên `else` vẫn in thiếu (952 so với 1.288 của mã gốc trên A);
+tên biến bị giới hạn bởi thông tin: chỉ ~6% tên chung chung có tên thật xuất hiện trong ngữ cảnh.
+
+## ×5
+
+Không đạt và không thấy đường tới đó bằng các thuật toán hiện tại. Profile phẳng: 46% dựng hàm, 54% pass AST, không
+hàm nào tự chiếm quá ~5%. Cho phần dựng hàm miễn phí hoàn toàn cũng chỉ ra ~×3,6, nên ý tưởng "parse bytecode như
+ngôn ngữ" cho hàm không rẽ nhánh bị bỏ dựa trên profile, chưa làm prototype. Các hướng lớn đã đo riêng: đổi biểu
+diễn `RcLocal` 3%, allocator 0–3%, bộ đếm không atomic 6%, cache lạnh 5%. Xem `performance/dead_ends.md`.

@@ -421,7 +421,7 @@ mod tests {
         let call = Call::new(Global::from("wait").into(), vec![number(fraction(7.0, 60.0))]);
         assert_eq!(spelled(call.into()), "return wait(7 / 60)");
         let table = Table::new(vec![(None, number(third)), (Some(number(third)), number(third))]);
-        assert_eq!(spelled(table.into()), "return {\n\t1 / 3,\n\t[0.3333333333333333] = 1 / 3\n}");
+        assert_eq!(spelled(table.into()), "return {\n\t1 / 3,\n\t[0.3333333333333333] = 1 / 3,\n}");
         assert_eq!(spelled(Index::new(local(), number(third)).into()), "return x[0.3333333333333333]");
         let computed = Binary::new(local(), number(third), BinaryOperation::Mul);
         assert_eq!(spelled(Index::new(local(), computed.into()).into()), "return x[x * (1 / 3)]");

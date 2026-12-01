@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn certificate_survives_ssa_construction_and_destruction() {
         let (mut function, _, [_, _, _, header, _], origin) = fixture();
-        let (count, _, incoming, passed) = crate::ssa::construct(&mut function, &vec![]);
+        let (_, _, incoming, passed) = crate::ssa::construct(&mut function, &vec![]);
         assert!(incoming.is_empty());
         assert!(
             !function
@@ -476,7 +476,7 @@ mod tests {
                 group.into_iter().map(move |local| (local, root.clone()))
             })
             .collect();
-        crate::ssa::Destructor::new(&mut function, groups, FxHashSet::default(), count).destruct();
+        crate::ssa::Destructor::new(&mut function, groups, FxHashSet::default()).destruct();
         let next = function
             .block(header)
             .unwrap()

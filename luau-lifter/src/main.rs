@@ -274,7 +274,10 @@ fn main() {
         _ => {
             // The per-function workers and this file's own passes get the
             // decompile stack (a long `elseif` chain recurses once per arm).
-            let _ = luau_lifter::configure_thread_pool(0);
+            // Starting a thread per CPU takes longer than most scripts.
+            let size = std::env::args_os().nth(1).and_then(|file| std::fs::metadata(file).ok()).map_or(0, |file| file.len());
+            let threads = std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(8));
+            let _ = luau_lifter::configure_thread_pool(if size < 16 << 10 { 1 } else { threads });
             luau_lifter::with_decompile_stack(run_single_file);
         }
     }

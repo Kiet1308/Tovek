@@ -232,6 +232,16 @@ fn module_name_of(path: &RValue) -> Option<String> {
             RValue::Literal(Literal::String(key)) => std::str::from_utf8(key).ok()?,
             _ => return None,
         },
+        // `require("@pkg/React")`, `require("./Util/init.luau")`.
+        RValue::Literal(Literal::String(path)) => {
+            let mut parts = std::str::from_utf8(path).ok()?.rsplit('/')
+                .map(|part| part.strip_suffix(".luau").or_else(|| part.strip_suffix(".lua")).unwrap_or(part));
+            let name = parts.find(|part| *part != "init")?.trim_start_matches('@');
+            if name.contains('-') {
+                return script_module_hint(name);
+            }
+            return name.starts_with(|c: char| c.is_ascii_alphabetic()).then(|| sanitize_preserve(name))?;
+        }
         RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call))
             if call.method.starts_with("FindFirst") || call.method.starts_with("WaitFor") =>
         {
@@ -330,6 +340,8 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
                 return Some("typeName".to_string());
             }
             (None, "getmetatable") => return Some("metatable".to_string()),
+            // The value checked.
+            (None, "assert") => return arguments.first().and_then(rvalue_hint),
             (Some("coroutine"), "running" | "create" | "wrap")
             | (Some("task"), "spawn" | "defer" | "delay") => return Some("thread".to_string()),
             (Some("table"), "find") => return Some("index".to_string()),
@@ -588,12 +600,10 @@ pub(crate) fn strip_verb_prefix(name: &str) -> Option<&str> {
         "make",
         "normalize",
     ];
-    for verb in VERBS {
-        if let Some(rest) = name.strip_prefix(verb)
-            && rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        {
-            return noun_like(rest);
-        }
+    // No verb has an uppercase letter: one ends where the first is.
+    let (verb, rest) = name.split_at(name.find(|c: char| c.is_ascii_uppercase())?);
+    if VERBS.contains(&verb) {
+        return noun_like(rest);
     }
     None
 }
@@ -627,7 +637,8 @@ fn method_call_hint(method_call: &MethodCall) -> Option<String> {
     let method = method_call.method.as_str();
     // Lookups carrying the name as a string argument:
     // obj:GetService("Players"), obj:FindFirstChild("Humanoid"), obj:WaitForChild("Remote")
-    if method == "GetService"
+    // `Roact.Component:extend("Button")` declares the component `Button`.
+    if matches!(method, "GetService" | "extend")
         && let Some(RValue::Literal(Literal::String(arg))) = method_call.arguments.first()
     {
         return std::str::from_utf8(arg).ok().and_then(sanitize_pascal);
@@ -1014,11 +1025,11 @@ pub(crate) fn type_call_name(callee: &str) -> Option<String> {
 
 /// Lowercase-first copy of an identifier (`NextNumber` -> `nextNumber`).
 fn lower_first(name: &str) -> String {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) => first.to_ascii_lowercase().to_string() + chars.as_str(),
-        None => String::new(),
+    let mut name = name.to_string();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_lowercase();
     }
+    name
 }
 
 /// A transform verb whose call RESULT reads as a fixed noun: the past
@@ -1123,7 +1134,8 @@ fn is_action_verb(name: &str) -> bool {
         "mark", "unmark", "tag", "untag", "swap", "exchange", "replace", "assign", "reconcile",
         "render", "draw", "consume", "produce", "emit", "collect", "gather", "dump", "seek",
     ];
-    VERBS.contains(&name)
+    static SET: std::sync::LazyLock<FxHashSet<&str>> = std::sync::LazyLock::new(|| VERBS.iter().copied().collect());
+    SET.contains(name)
 }
 
 /// Verb prefixes stripped from a method name before its noun fallback
@@ -1138,15 +1150,9 @@ fn strip_method_verb_prefix(name: &str) -> Option<&str> {
         "measure", "sample", "allocate", "register", "compose", "new", "open", "acquire",
         "obtain", "retrieve", "wrap", "as",
     ];
-    for verb in VERBS {
-        if let Some(rest) = name.strip_prefix(verb)
-            && rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-            && !starts_with_connective(rest)
-        {
-            return Some(rest);
-        }
-    }
-    None
+    // No verb has an uppercase letter: one ends where the first is.
+    let (verb, rest) = name.split_at(name.find(|c: char| c.is_ascii_uppercase())?);
+    (VERBS.contains(&verb) && !starts_with_connective(rest)).then_some(rest)
 }
 
 // Query qualifiers describe how a result is found, not the result itself:
@@ -1500,6 +1506,16 @@ fn strip_script_suffixes(mut name: &str) -> &str {
     }
 }
 
+/// Whether a returned local of that value is the module.
+fn makes_module(value: &RValue) -> bool {
+    match value {
+        RValue::Table(_) => true,
+        RValue::Call(call) | RValue::Select(Select::Call(call)) =>
+            matches!(call.value.as_ref(), RValue::Global(global) if matches!(global.0.as_slice(), b"setmetatable" | b"newproxy")),
+        _ => false,
+    }
+}
+
 /// Complete script-name input to source naming; cache keys must use this same projection.
 pub fn script_module_hint(script_name: &str) -> Option<String> {
     let trimmed = script_name.trim();
@@ -1547,6 +1563,10 @@ pub fn script_module_hint(script_name: &str) -> Option<String> {
             first.to_ascii_uppercase().to_string() + chars.as_str()
         })
         .collect::<String>();
+    // `1`: a script of a series says what it is by its folder.
+    if compound.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     sanitize_pascal(&compound)
 }
 
@@ -1772,6 +1792,12 @@ fn singularize(name: &str) -> Option<String> {
 /// -> `module`, `zoneIdToZoneObj` -> `zoneObj`), or the noun a container
 /// word follows (`pointList` -> `point`).
 fn element_name(collection: &str) -> Option<String> {
+    // `CHANNEL_NAMES` -> `channelName`.
+    if is_constant_identifier(collection) {
+        let mut words = collection.split('_').filter(|word| !word.is_empty()).map(str::to_ascii_lowercase);
+        let name = words.next()? + &words.map(|word| capitalize_first(&word)).collect::<String>();
+        return sanitize(&name).and_then(|name| singularize(&name));
+    }
     if let Some(singular) = singularize(collection) {
         return Some(singular);
     }
@@ -1791,7 +1817,7 @@ fn element_name(collection: &str) -> Option<String> {
         let target = &base[at + 2..];
         return sanitize(&format!("{}{}", target[..1].to_ascii_lowercase(), &target[1..]));
     }
-    for suffix in ["List", "Array", "Map", "Dict", "Lookup", "Registry"] {
+    for suffix in ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table"] {
         if let Some(stem) = base.strip_suffix(suffix)
             && boundary(stem.len())
         {
@@ -1799,6 +1825,22 @@ fn element_name(collection: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The collection a getter hands out: `players` of `Players:GetPlayers()`.
+fn fetched_collection(value: &RValue) -> Option<String> {
+    let getter = match value {
+        RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => call.method.as_str(),
+        RValue::Call(call) | RValue::Select(Select::Call(call)) => static_callee(call)?.1,
+        RValue::Binary(binary) if binary.operation == BinaryOperation::Or => return fetched_collection(&binary.left),
+        _ => return None,
+    };
+    let name = ["GetAll", "getAll", "Get", "get"].iter().find_map(|prefix| getter.strip_prefix(prefix))?;
+    // `iterator_names` names those, as the context an `IsA` check can refine.
+    if matches!(name, "Children" | "Descendants") {
+        return None;
+    }
+    name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| lower_first(name))
 }
 
 /// A collection named for being one alone (`list`, `array2`): its element
@@ -2144,6 +2186,16 @@ struct LocalUsage {
     /// The same local was stored into two *different* fields — ambiguous, so the
     /// namer refuses rather than pick one (mirrors `typeof_conflict`).
     field_store_conflict: bool,
+    /// What argument checks on the local call it.
+    checked_as: Agreed,
+    /// The `ClassName` the table is given.
+    class_name: Agreed,
+    /// `setmetatable` gives it a metatable.
+    given_metatable: bool,
+    /// Indexes a table.
+    used_as_key: bool,
+    /// Every value assigned is the result of a call of a plain function.
+    call_results: u8,
     /// Used as the receiver of a string method (`local:gsub(...)`) — the local is
     /// a string (see [`STRING_METHODS`]).
     string_method_seen: bool,
@@ -2402,9 +2454,9 @@ fn keeps_assignment_role(local: &RcLocal, value: &RValue) -> bool {
 }
 
 fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, RValue>, usage: &mut FxHashMap<usize, LocalUsage>) {
-    usage.entry(local_ptr(local)).or_default().count_role_source = count_role_source(value, 0);
-    usage.entry(local_ptr(local)).or_default().size_role_source = size_role_source(value, 0);
     let entry = usage.entry(local_ptr(local)).or_default();
+    entry.count_role_source = count_role_source(value, 0);
+    entry.size_role_source = size_role_source(value, 0);
     if let RValue::Table(table) = value {
         for (key, value) in &table.0 {
             if let Some(key) = key { note_object_name(key, Some(value), entry); }
@@ -2414,6 +2466,9 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
         }
     }
     // An in-place arithmetic update retains the noun; this is no type/effect proof.
+    if matches!(value, RValue::Call(_) | RValue::Select(Select::Call(_))) {
+        entry.call_results = entry.call_results.saturating_add(1);
+    }
     if !matches!(value, RValue::Literal(Literal::Nil)) && !keeps_assignment_role(local, value) {
         entry.assignment_sources = entry.assignment_sources.saturating_add(1);
         match assignment_hint(value, aliases) {
@@ -2543,6 +2598,18 @@ fn note_call_usage(
     }
     if let RValue::Local(local) = &*call.value {
         usage.entry(local_ptr(local)).or_default().used_as_callee = true;
+    }
+    if global_name(&call.value) == Some("setmetatable")
+        && let Some(RValue::Local(table)) = call.arguments.first()
+    {
+        usage.entry(local_ptr(table)).or_default().given_metatable = true;
+    }
+    if global_name(&call.value) == Some("assert")
+        && let [condition, message] = call.arguments.as_slice()
+        && let Some(name) = string_literal(message).and_then(checked_name)
+        && let Some(local) = checked_local(condition)
+    {
+        usage.entry(local_ptr(local)).or_default().checked_as.note(Some(name));
     }
     if let RValue::Index(index) = callee
         && index_key(index) == Some("insert")
@@ -2933,7 +3000,88 @@ fn size_role_source(value: &RValue, depth: usize) -> Option<usize> {
     }
 }
 
+/// The one name every witness gives, if they agree.
+#[derive(Default, Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+enum Agreed {
+    #[default]
+    Unseen,
+    Name(String),
+    Conflict,
+}
+
+impl Agreed {
+    fn note(&mut self, name: Option<String>) {
+        *self = match (std::mem::take(self), name) {
+            (Self::Unseen, Some(name)) => Self::Name(name),
+            (Self::Name(seen), Some(name)) if seen == name => Self::Name(seen),
+            _ => Self::Conflict,
+        };
+    }
+
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Name(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+/// What a setter sets: `color` of `SetColor`.
+fn set_name(function: &str) -> Option<String> {
+    let name = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"))?;
+    (name.starts_with(|c: char| c.is_ascii_uppercase()) && crate::valid_source_name(name)).then(|| lower_first(name))
+}
+
+/// What an argument check says it checks: `serviceBag` of "No serviceBag",
+/// `player` of "Bad player".
+fn checked_name(message: &str) -> Option<String> {
+    let (complaint, name) = message.split_once(' ')?;
+    (matches!(complaint, "Bad" | "No" | "Missing" | "Invalid") && crate::valid_source_name(name)).then(|| lower_first(name))
+}
+
+/// The local an argument check tests: the only one among the operands and
+/// arguments of its condition.
+fn checked_local(condition: &RValue) -> Option<&RcLocal> {
+    fn visit<'a>(value: &'a RValue, found: &mut Option<&'a RcLocal>) -> bool {
+        match value {
+            RValue::Local(local) => found.replace(local).is_none_or(|previous| previous == local),
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => call.arguments.iter().all(|argument| visit(argument, found)),
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                visit(&call.value, found) && call.arguments.iter().all(|argument| visit(argument, found))
+            }
+            RValue::Unary(unary) => visit(&unary.value, found),
+            RValue::Binary(binary) => visit(&binary.left, found) && visit(&binary.right, found),
+            RValue::Index(index) => visit(&index.left, found) && visit(&index.right, found),
+            RValue::Literal(_) | RValue::Global(_) => true,
+            _ => false,
+        }
+    }
+    let mut found = None;
+    visit(condition, &mut found).then_some(found).flatten()
+}
+
+/// `local` of `assert(local, message)`, or the local itself.
+fn asserted_local(value: &RValue) -> Option<&RcLocal> {
+    match value {
+        RValue::Local(local) => Some(local),
+        RValue::Call(call) | RValue::Select(Select::Call(call)) if global_name(&call.value) == Some("assert") => {
+            call.arguments.first().and_then(RValue::as_local)
+        }
+        _ => None,
+    }
+}
+
+/// The name of a class or a module: `Maid`, `RxBinderUtils`.
+fn pascal_name(name: &str) -> Option<&str> {
+    (crate::valid_source_name(name) && name.len() >= 2 && name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name.contains(|c: char| c.is_ascii_lowercase())).then_some(name)
+}
+
 fn note_object_name(key: &RValue, value: Option<&RValue>, entry: &mut LocalUsage) {
+    if string_literal(key) == Some("ClassName") {
+        entry.class_name.note(value.and_then(string_literal).and_then(pascal_name).map(str::to_string));
+    }
     if string_literal(key) == Some("Name") {
         match value.and_then(string_literal).and_then(sanitize) {
             Some(name) => match &entry.object_name {
@@ -2964,7 +3112,7 @@ fn note_field_store(lvalue: &LValue, rvalue: Option<&RValue>, usage: &mut FxHash
     let Some(key) = string_literal(&index.right) else {
         return;
     };
-    let Some(RValue::Local(local)) = rvalue else {
+    let Some(local) = rvalue.and_then(asserted_local) else {
         return;
     };
     let entry = usage.entry(local_ptr(local)).or_default();
@@ -3096,11 +3244,16 @@ fn gather_usage_in(
             match value {
                 Either::Right(RValue::Closure(closure)) => functions.push(closure.function.clone()),
                 Either::Right(RValue::Index(index)) => {
+                    if let RValue::Local(key) = &*index.right {
+                        usage.entry(local_ptr(key)).or_default().used_as_key = true;
+                    }
                     if let RValue::Local(local) = &*index.left {
                         let entry = usage.entry(local_ptr(local)).or_default();
                         match string_literal(&index.right) {
                             Some(key) => {
-                                entry.string_fields_read.insert(key.to_string());
+                                if !entry.string_fields_read.contains(key) {
+                                    entry.string_fields_read.insert(key.to_string());
+                                }
                             }
                             None => {
                                 entry.dynamic_indexed = true;
@@ -3127,6 +3280,9 @@ fn gather_usage_in(
                     }
                 }
                 Either::Left(crate::LValue::Index(index)) => {
+                    if let RValue::Local(key) = &*index.right {
+                        usage.entry(local_ptr(key)).or_default().used_as_key = true;
+                    }
                     if let RValue::Local(local) = &*index.left {
                         let entry = usage.entry(local_ptr(local)).or_default();
                         match string_literal(&index.right) {
@@ -3381,12 +3537,23 @@ impl ParameterIdentity {
 }
 type FunctionDefinitions = FxHashMap<usize, Vec<ParameterIdentity>>;
 
+/// The parameters of each function stored under a field name; `None` for a
+/// name stored under twice.
+type Methods = FxHashMap<Vec<u8>, Option<Vec<ParameterIdentity>>>;
+
+fn define_method(methods: &mut Methods, key: &RValue, value: &RValue) {
+    if let (RValue::Literal(Literal::String(name)), RValue::Closure(closure)) = (key, value) {
+        let parameters = closure.function.lock().parameters.iter().map(ParameterIdentity::of).collect();
+        methods.entry(name.clone()).and_modify(|known| *known = None).or_insert(Some(parameters));
+    }
+}
+
 // Distinct historical selectors are deliberately kept distinct. The usage and
 // field-alias censuses enter every closure, store addresses included
 // (`t[function() x = 1 end] = v` reads and writes `x`), while definition
 // discovery excludes internal loop markers.
 #[derive(Clone, Copy)]
-struct PreparationDomains { usage: bool, definitions: bool }
+struct PreparationDomains { usage: bool, reads: bool, definitions: bool }
 
 /// One read-only occurrence walk for naming prerequisites. The explicit domains
 /// preserve historical selector differences; no fact survives this naming call.
@@ -3402,6 +3569,14 @@ struct NamingPreparation {
     identities: Option<FxHashMap<usize, u64>>,
     definitions: FunctionDefinitions,
     invalid_definitions: FxHashSet<usize>,
+    /// The statements creating closures, by address, which stay in place
+    /// while locals are named: few do, and nothing else is asked of the rest.
+    creating: Option<FxHashSet<usize>>,
+    /// Whether some call was rebuilt from inlined code.
+    rebuilt: Option<bool>,
+    /// Where each function is created in one place, as this walk meets it.
+    methods: Option<Methods>,
+    created: bool,
 }
 
 impl NamingPreparation {
@@ -3409,8 +3584,9 @@ impl NamingPreparation {
     fn collect(block: &Block) -> Self { Self::for_naming(block, false) }
 
     fn for_naming(block: &Block, collect_evidence: bool) -> Self {
-        let mut result = Self { identities: collect_evidence.then(FxHashMap::default), ..Self::default() };
-        result.block(block, PreparationDomains { usage: true, definitions: true });
+        let mut result = Self { identities: collect_evidence.then(FxHashMap::default), creating: Some(FxHashSet::default()),
+            rebuilt: Some(false), methods: crate::functions::unshared(block).then(Methods::default), ..Self::default() };
+        result.block(block, PreparationDomains { usage: true, reads: true, definitions: true });
         result.definitions.retain(|binder, _| !result.invalid_definitions.contains(binder));
         result.invalid_definitions = FxHashSet::default();
         result
@@ -3423,6 +3599,7 @@ impl NamingPreparation {
     }
 
     fn call(&mut self, call: &Call) {
+        if call.rebuilt.is_some() { self.rebuilt = Some(true); }
         if global_name(&call.value) == Some("setmetatable")
             && let Some(RValue::Local(meta)) = call.arguments.get(1) {
             self.class_signal_locals.insert(local_ptr(meta));
@@ -3437,11 +3614,15 @@ impl NamingPreparation {
         #[cfg(test)]
         preparation_tests::FUSED_EXPRESSIONS.with(|count| count.set(count.get() + 1));
         match value {
+            RValue::Local(local) if domains.usage && domains.reads => self.usage(local).reads += 1,
             RValue::Closure(closure) => {
+                self.created = true;
                 if domains.usage {
                     for upvalue in &closure.upvalues {
                         let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
-                        self.usage(local).captured = true;
+                        let usage = self.usage(local);
+                        usage.reads += usize::from(domains.reads);
+                        usage.captured = true;
                     }
                 }
                 // No deduplication: shared bodies contribute once per occurrence,
@@ -3450,6 +3631,11 @@ impl NamingPreparation {
             }
             RValue::Call(call) | RValue::Select(Select::Call(call)) => self.call(call),
             RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => self.method(call),
+            RValue::Table(table) => if let Some(methods) = &mut self.methods {
+                for (key, value) in &table.0 {
+                    if let Some(key) = key { define_method(methods, key, value); }
+                }
+            },
             _ => {}
         }
         value.visit_rvalues(&mut |child| { self.expression(child, domains); true });
@@ -3485,12 +3671,23 @@ impl NamingPreparation {
             }
         }
         for statement in block.iter() {
+            let marker = matches!(statement, Statement::NumForInit(_) | Statement::NumForNext(_)
+                | Statement::GenericForInit(_) | Statement::GenericForNext(_));
+            // The other statements read the locals in their expressions alone.
+            let reads = !marker && !matches!(statement, Statement::SetList(_));
             if domains.usage {
-                statement.visit_local_reads(&mut |local| { self.usage(local).reads += 1; true });
+                if !reads {
+                    statement.visit_local_reads(&mut |local| { self.usage(local).reads += 1; true });
+                }
                 statement.visit_local_writes(&mut |local| { self.usage(local).writes += 1; true });
             }
             if let Statement::Assign(assign) = statement {
                 if domains.definitions { self.definitions(assign); }
+                if let Some(methods) = &mut self.methods {
+                    for (left, right) in assign.left.iter().zip(&assign.right) {
+                        if let LValue::Index(index) = left { define_method(methods, &index.right, right); }
+                    }
+                }
                 if assign.prefix {
                     for (left, right) in assign.left.iter().zip(&assign.right) {
                         if domains.usage && let LValue::Local(local) = left && let Some(callee) = alias_callee(right) {
@@ -3512,9 +3709,8 @@ impl NamingPreparation {
                 Statement::MethodCall(call) => self.method(call),
                 _ => {}
             }
-            let marker = matches!(statement, Statement::NumForInit(_) | Statement::NumForNext(_)
-                | Statement::GenericForInit(_) | Statement::GenericForNext(_));
-            let rhs_domains = PreparationDomains { usage: domains.usage, definitions: domains.definitions && !marker };
+            let created = std::mem::take(&mut self.created);
+            let rhs_domains = PreparationDomains { usage: domains.usage, reads, definitions: domains.definitions && !marker };
             // This one marker's old alias/capture selector intentionally differs
             // from Traverse. Keep its counter/limit/step order, including aliases
             // overwritten by closure bodies in either operand.
@@ -3525,12 +3721,15 @@ impl NamingPreparation {
             } else {
                 statement.visit_rvalues(&mut |right| { self.expression(right, rhs_domains); true });
             }
-            let lhs_domains = PreparationDomains { usage: domains.usage,
+            let lhs_domains = PreparationDomains { usage: domains.usage, reads,
                 definitions: domains.definitions && matches!(statement, Statement::Assign(_)) };
             statement.visit_lvalues(&mut |left| {
                 left.visit_rvalues(&mut |value| { self.expression(value, lhs_domains); true });
                 true
             });
+            if std::mem::replace(&mut self.created, created) && let Some(creating) = &mut self.creating {
+                creating.insert(std::ptr::from_ref(statement).addr());
+            }
             match statement {
                 Statement::If(node) => {
                     self.block(&node.then_block.lock(), domains);
@@ -3569,6 +3768,8 @@ fn rewind_scope_suffixes(cursors: &mut FxHashMap<String, usize>, released: &str)
 }
 
 struct Namer {
+    /// [`NamingPreparation::creating`].
+    creating: Option<FxHashSet<usize>>,
     rename: bool,
     dont_reuse_var: bool,
     /// The global vector constants print through (`vector` or `Vector3`).
@@ -4371,7 +4572,7 @@ impl Namer {
             let name = match unwrap_iter_arg(rvalue, &self.callee_aliases) {
                 RValue::Local(local) => self.local_known_name(local),
                 RValue::Index(index) => index_key(index).map(str::to_string),
-                _ => None,
+                value => fetched_collection(value),
             };
             if let Some(name) = name
                 && let Some(singular) = element_name(&name)
@@ -4441,8 +4642,50 @@ impl Namer {
     /// last resort. All are `+lines`-safe: every movable RHS shape is gated on
     /// the local NOT being an inlinable temp; a call/index/binary RHS is never
     /// inlined by the AST temp pass, so naming it is unconditional.
+    /// `Maid` of `load("Maid")`, where `load` is itself the result of a call
+    /// (`require(script.Parent.loader).load(script)`): a module loader.
+    fn loaded_module_name(&self, value: &RValue) -> Option<String> {
+        let (RValue::Call(call) | RValue::Select(Select::Call(call))) = value else { return None };
+        let (RValue::Local(loader), [RValue::Literal(Literal::String(_))]) = (&*call.value, call.arguments.as_slice()) else {
+            return None;
+        };
+        let usage = self.usage.get(&local_ptr(loader))?;
+        (usage.call_results == 1 && usage.assignment_sources == 1)
+            .then(|| string_literal(&call.arguments[0]).and_then(pascal_name).map(str::to_string))?
+    }
+
+    /// `maid` of `Maid.new()`, the class a local named here by its own evidence.
+    fn constructed_name(&self, value: &RValue) -> Option<String> {
+        let (RValue::Call(call) | RValue::Select(Select::Call(call))) = value else { return None };
+        let RValue::Index(callee) = &*call.value else { return None };
+        let RValue::Local(class) = &*callee.left else { return None };
+        (index_key(callee) == Some("new")).then(|| self.hint_name(class).and_then(pascal_name).and_then(sanitize))?
+    }
+
+    /// A function stored in a field whose first parameter has private fields
+    /// is a method spelled with a dot.
+    fn receiver_hint(&mut self, function: &crate::Function) {
+        if let Some(receiver) = function.parameters.first()
+            && self.usage.get(&local_ptr(receiver)).is_some_and(|usage| usage.string_fields_read.iter()
+                .any(|key| key.strip_prefix('_').is_some_and(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))))
+        {
+            self.set_hint_str(receiver, "self", 57);
+        }
+    }
+
     fn declaration_fallback_hints(&mut self, local: &RcLocal, rvalue: &RValue) {
         let inlinable_temp = self.is_inlinable_temp(local);
+        let usage = self.usage.get(&local_ptr(local));
+        let class_name = usage.and_then(|usage| usage.class_name.name()).map(str::to_string);
+        if let Some(name) = class_name {
+            self.set_hint(local, name, 92);
+        }
+        if let Some(name) = self.loaded_module_name(rvalue) {
+            self.set_hint(local, name, 70);
+        }
+        if let Some(name) = self.constructed_name(rvalue) {
+            self.set_hint(local, name, 53);
+        }
         match rvalue {
             // `local v = setmetatable({}, Class)`: the constructed object. A
             // returned one is the idiomatic `self` of a constructor; otherwise
@@ -4638,6 +4881,90 @@ impl Namer {
         }
     }
 
+    /// What the calls in the chunk pass to the parameters of a method stored
+    /// under a name of its own (`Module.Init = function(self, bag)`), where
+    /// every call agrees.
+    fn method_param_hints(&mut self, block: &Block, methods: Option<Methods>) {
+        let mut methods = methods.unwrap_or_else(|| {
+            let mut methods = Methods::default();
+            crate::functions::each_ref(block, |body| {
+                body.any_statement(&mut |statement| {
+                    if let Statement::Assign(assign) = statement {
+                        for (left, right) in assign.left.iter().zip(&assign.right) {
+                            if let LValue::Index(index) = left { define_method(&mut methods, &index.right, right); }
+                        }
+                    }
+                    crate::functions::values(statement, &mut |value| if let RValue::Table(table) = value {
+                        for (key, value) in &table.0 {
+                            if let Some(key) = key { define_method(&mut methods, key, value); }
+                        }
+                    });
+                    false
+                });
+            });
+            methods
+        });
+        methods.retain(|_, parameters| parameters.as_ref().is_some_and(|parameters| !parameters.is_empty()));
+        if methods.is_empty() {
+            return;
+        }
+        // Per method, the name each parameter is passed under: `None` once
+        // two calls disagree or one shows none.
+        let mut passed = FxHashMap::<&[u8], Vec<Option<Hint>>>::default();
+        let mut call = |name: &[u8], receiver: usize, arguments: &[RValue]| {
+            let Some((name, Some(parameters))) = methods.get_key_value(name) else { return };
+            let names = (receiver..parameters.len()).map(|index| {
+                arguments.get(index - receiver).and_then(|argument| self.callsite_argument_name(argument))
+            });
+            let names = std::iter::repeat_n(None, receiver.min(parameters.len())).chain(names).collect::<Vec<_>>();
+            match passed.entry(name) {
+                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(names); }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    for (known, name) in entry.get_mut().iter_mut().zip(names) {
+                        if known.as_ref().map(|hint| (&hint.name, hint.role)) != name.as_ref().map(|hint| (&hint.name, hint.role)) {
+                            *known = None;
+                        }
+                    }
+                }
+            }
+        };
+        crate::functions::each_ref(block, |body| {
+            body.any_statement(&mut |statement| {
+                fn member(node: &Call) -> Option<&[u8]> {
+                    let RValue::Index(callee) = &*node.value else { return None };
+                    let RValue::Literal(Literal::String(name)) = &*callee.right else { return None };
+                    Some(name)
+                }
+                match statement {
+                    Statement::Call(node) => if let Some(name) = member(node) { call(name, 0, &node.arguments) },
+                    Statement::MethodCall(node) => call(node.method.as_bytes(), 1, &node.arguments),
+                    _ => {}
+                }
+                crate::functions::values(statement, &mut |value| match value {
+                    RValue::Call(node) | RValue::Select(Select::Call(node)) => if let Some(name) = member(node) {
+                        call(name, 0, &node.arguments)
+                    },
+                    RValue::MethodCall(node) | RValue::Select(Select::MethodCall(node)) => {
+                        call(node.method.as_bytes(), 1, &node.arguments)
+                    }
+                    _ => {}
+                });
+                false
+            });
+        });
+        let mut hints: Vec<_> = passed.into_iter()
+            .flat_map(|(name, hints)| methods[name].as_ref().unwrap().iter().copied().zip(hints))
+            .filter_map(|(parameter, hint)| Some((parameter, hint?)))
+            .collect();
+        hints.sort_unstable_by_key(|(parameter, _)| parameter.stable_id);
+        for (parameter, hint) in hints {
+            if let Some(evidence) = &mut self.evidence {
+                evidence.register(parameter.ptr, parameter.stable_id);
+            }
+            self.set_hint_ptr_with_role(parameter.ptr, hint.name, METHOD_NOUN_SCORE.min(hint.score), hint.role);
+        }
+    }
+
     fn apply_callsite_hint(&mut self, parameter: ParameterIdentity, hint: Hint) {
         if let Some(evidence) = &mut self.evidence {
             evidence.register(parameter.ptr, parameter.stable_id);
@@ -4746,6 +5073,8 @@ impl Namer {
         // A literal attribute key is a source identifier naming the value — same
         // shape as a field key, so it strips `_`/trailing digits and refuses
         // generic keys identically (shared helper).
+        let checked_name = usage.checked_as.name().map(str::to_string);
+        let used_as_key = usage.used_as_key && !usage.used_as_callee && usage.string_fields_read.is_empty() && !usage.dynamic_indexed;
         let attr_name = if usage.attr_key_conflict {
             None
         } else {
@@ -4760,6 +5089,7 @@ impl Namer {
             let callable_role = usage.used_as_callee && !usage.typeof_non_callable && !instance_shaped;
             if callable_role { self.set_hint_str(param, "callback", 37); }
             if let Some(name) = field_name { self.set_hint(param, name, 48); }
+            if let Some(name) = checked_name { self.set_hint(param, name, 49); }
             if let Some(name) = attr_name { self.set_hint(param, name, 47); }
             return;
         }
@@ -4871,6 +5201,9 @@ impl Namer {
 
         // The immutable `usage` borrow ends here; the `set_hint` calls take
         // `&mut self`. Scores arbitrate — order below is immaterial.
+        if used_as_key {
+            self.set_hint_str(param, "key", 18);
+        }
         if let Some(name) = list_name {
             self.set_hint_str(param, name, 39);
         }
@@ -4891,6 +5224,9 @@ impl Namer {
         }
         if let Some(name) = field_name {
             self.set_hint(param, name, 48);
+        }
+        if let Some(name) = checked_name {
+            self.set_hint(param, name, 49);
         }
         if let Some(name) = attr_name {
             self.set_hint(param, name, 47);
@@ -5159,8 +5495,8 @@ impl Namer {
             lock.4.name_tier = crate::NameTier::Source;
             return;
         }
-        if let Some(name) = lock.0.clone()
-            && is_constant_identifier(&name)
+        if lock.0.as_deref().is_some_and(is_constant_identifier)
+            && let Some(name) = lock.0.clone()
         {
             let spelled = self.unique(&name, scope, policy);
             lock.set_counted_name(spelled, &name);
@@ -5172,11 +5508,8 @@ impl Namer {
         // renaming them through the default path would degrade the rare fallback
         // to opaque `vN` state variables.  Preserve the readable base while still
         // applying normal collision handling across nested dispatchers/user names.
-        if let Some(name) = lock.0.clone()
-            && matches!(
-                name.as_str(),
-                "controlFlowState" | "controlFlowJumped" | "controlFlowExit"
-            )
+        if matches!(lock.0.as_deref(), Some("controlFlowState" | "controlFlowJumped" | "controlFlowExit"))
+            && let Some(name) = lock.0.clone()
         {
             let spelled = self.unique(&name, scope, policy);
             lock.set_counted_name(spelled, &name);
@@ -5259,7 +5592,9 @@ impl Namer {
                     Either::Right(RValue::Global(global)) | Either::Left(crate::LValue::Global(global)) => {
                         match std::str::from_utf8(&global.0) {
                             Ok(name) if crate::formatter::Formatter::<std::fmt::Formatter>::is_valid_name(&global.0) => {
-                                globals.push(name.to_string())
+                                if !self.reserved.contains(name) {
+                                    globals.push(name.to_string())
+                                }
                             }
                             // A name no identifier spells prints as
                             // `getfenv(1)["name"]`: that `getfenv` must
@@ -5283,6 +5618,13 @@ impl Namer {
                     | Either::Right(RValue::Select(Select::Call(call))) => {
                         self.comparator_hint(call);
                     }
+                    Either::Right(RValue::Table(table)) => {
+                        for (key, value) in &table.0 {
+                            if let (Some(RValue::Literal(Literal::String(_))), RValue::Closure(closure)) = (key, value) {
+                                self.receiver_hint(&closure.function.lock());
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 None
@@ -5303,7 +5645,10 @@ impl Namer {
                 // record-like parameter; do it at most once per function.
                 let mut renders_element = None;
                 for (index, param) in function.parameters.iter().enumerate() {
-                    if self.props_param_qualifies(param)
+                    let component = index == 0 && function.name.as_deref().and_then(pascal_name).is_some()
+                        && self.usage.get(&local_ptr(param)).is_some_and(|usage| !usage.string_fields_read.is_empty()
+                            && !usage.used_as_callee && !usage.field_written && !usage.custom_method_seen && !usage.instance_method_seen);
+                    if (component || self.props_param_qualifies(param))
                         && *renders_element.get_or_insert_with(|| {
                             uses_create_element(&function.body, &self.create_element_aliases)
                         })
@@ -5327,6 +5672,12 @@ impl Namer {
                     });
                 // What a function named for what it gives (`getScanRoots`)
                 // returns on every path, a local of its own: `scanRoots`.
+                if let Some(name) = function.name.as_deref().and_then(set_name)
+                    && let [value] | [_, value] = function.parameters.as_slice()
+                    && (function.parameters.len() == 1 || receiver_like)
+                {
+                    self.set_hint(value, name, 25);
+                }
                 if let Some(noun) = function.name.as_deref().and_then(helper_result_noun)
                     && let Some(returned) = only_returned_local(&function.body)
                     && !function.parameters.contains(&returned)
@@ -5358,6 +5709,11 @@ impl Namer {
                         }
                     }
 
+                    for (lvalue, rvalue) in assign.left.iter().zip(&assign.right) {
+                        if let (LValue::Index(_), RValue::Closure(closure)) = (lvalue, rvalue) {
+                            self.receiver_hint(&closure.function.lock());
+                        }
+                    }
                     for (index, lvalue) in assign.left.iter().enumerate() {
                         if let Some(local) = lvalue.as_local()
                             && let Some(rvalue) = assign.right.get(index)
@@ -5372,10 +5728,10 @@ impl Namer {
                                 // takes that field's name.
                                 self.callback_hint(local);
                             }
+                            if is_root && assign.prefix && makes_module(rvalue) {
+                                self.module_table_locals.insert(local_ptr(local));
+                            }
                             if let RValue::Table(table) = rvalue {
-                                if is_root && assign.prefix {
-                                    self.module_table_locals.insert(local_ptr(local));
-                                }
                                 if !conflict && let Some(hint) = table_collection_hint(table) {
                                     self.set_hint(local, hint, 90);
                                 }
@@ -5409,6 +5765,12 @@ impl Namer {
                                     && self.class_signal_locals.contains(&local_ptr(local))
                                 {
                                     self.set_hint_str(local, "class", 36);
+                                }
+                                // `local self = {}; setmetatable(self, Class); ...; return self`
+                                if !conflict && !is_root
+                                    && self.usage.get(&ptr).is_some_and(|usage| usage.given_metatable && usage.returned)
+                                {
+                                    self.set_hint_str(local, "self", 58);
                                 }
                             }
                             // RHS-derived naming must not fire on a
@@ -5597,12 +5959,14 @@ impl Namer {
         }
 
         if is_root
-            && let Some(module_hint) = self.module_hint.clone()
             && let Some(Statement::Return(ret)) = block.0.last()
             && let [RValue::Local(local)] = ret.values.as_slice()
             && self.module_table_locals.contains(&local_ptr(local))
         {
-            self.set_hint(local, module_hint, 100);
+            match self.module_hint.clone() {
+                Some(module_hint) => self.set_hint(local, module_hint, 100),
+                None => self.set_hint_str(local, "Module", 10),
+            }
         }
     }
 
@@ -5644,14 +6008,7 @@ impl Namer {
             // Closures appearing anywhere in this statement: their parameters are
             // scoped to the closure body only, so name them and apply the body in
             // a fresh scope, then release it for sibling closures to reuse.
-            let mut functions = Vec::new();
-            statement.post_traverse_values(&mut |value| -> Option<()> {
-                if let Either::Right(RValue::Closure(closure)) = value {
-                    functions.push(closure.function.clone());
-                }
-                None
-            });
-            for function in functions {
+            for function in created_functions(statement, self.creating.as_ref()) {
                 let mut function = function.lock();
                 let mut param_scope: Vec<String> = Vec::new();
                 for (index, param) in function.parameters.iter().enumerate() {
@@ -5879,6 +6236,21 @@ fn visit_calls_in_rvalue<P>(
     });
 }
 
+/// The functions `statement` creates; `creating`: the statements that do.
+fn created_functions(statement: &mut Statement, creating: Option<&FxHashSet<usize>>)
+    -> Vec<by_address::ByAddress<Arc<parking_lot::Mutex<crate::Function>>>> {
+    let mut functions = Vec::new();
+    if creating.is_none_or(|creating| creating.contains(&std::ptr::from_ref(statement).addr())) {
+        statement.post_traverse_values(&mut |value| -> Option<()> {
+            if let Either::Right(RValue::Closure(closure)) = value {
+                functions.push(closure.function.clone());
+            }
+            None
+        });
+    }
+    functions
+}
+
 fn current_name(local: &RcLocal) -> Option<String> {
     local.0 .0.lock().0.clone().filter(|name| name != "_")
 }
@@ -5971,16 +6343,18 @@ fn split_reused_loop_local(
     *local = new_local;
 }
 
-fn avoid_shadowing_in_function(function: &mut crate::Function, visible: &mut FxHashMap<String, usize>, undo: &mut Vec<(String, Option<usize>)>) {
+fn avoid_shadowing_in_function(function: &mut crate::Function, visible: &mut FxHashMap<String, usize>, undo: &mut Vec<(String, Option<usize>)>,
+    creating: Option<&FxHashSet<usize>>) {
     let checkpoint = undo.len();
     for parameter in &function.parameters {
         reserve_without_shadow(parameter, visible, undo);
     }
-    avoid_shadowing(&mut function.body, visible, undo);
+    avoid_shadowing(&mut function.body, visible, undo, creating);
     restore_visible_names(visible, undo, checkpoint);
 }
 
-fn avoid_shadowing(block: &mut Block, visible: &mut FxHashMap<String, usize>, undo: &mut Vec<(String, Option<usize>)>) {
+fn avoid_shadowing(block: &mut Block, visible: &mut FxHashMap<String, usize>, undo: &mut Vec<(String, Option<usize>)>,
+    creating: Option<&FxHashSet<usize>>) {
     let checkpoint = undo.len();
     for statement in &mut block.0 {
         if let Statement::Assign(assign) = &*statement
@@ -5993,32 +6367,25 @@ fn avoid_shadowing(block: &mut Block, visible: &mut FxHashMap<String, usize>, un
             }
         }
 
-        let mut functions = Vec::new();
-        statement.post_traverse_values(&mut |value| -> Option<()> {
-            if let Either::Right(RValue::Closure(closure)) = value {
-                functions.push(closure.function.clone());
-            }
-            None
-        });
-        for function in functions {
-            avoid_shadowing_in_function(&mut function.lock(), visible, undo);
+        for function in created_functions(statement, creating) {
+            avoid_shadowing_in_function(&mut function.lock(), visible, undo, creating);
         }
 
         match statement {
             Statement::If(r#if) => {
-                avoid_shadowing(&mut r#if.then_block.lock(), visible, undo);
-                avoid_shadowing(&mut r#if.else_block.lock(), visible, undo);
+                avoid_shadowing(&mut r#if.then_block.lock(), visible, undo, creating);
+                avoid_shadowing(&mut r#if.else_block.lock(), visible, undo, creating);
             }
             Statement::While(r#while) => {
-                avoid_shadowing(&mut r#while.block.lock(), visible, undo)
+                avoid_shadowing(&mut r#while.block.lock(), visible, undo, creating)
             }
-            Statement::Repeat(repeat) => avoid_shadowing(&mut repeat.block.lock(), visible, undo),
+            Statement::Repeat(repeat) => avoid_shadowing(&mut repeat.block.lock(), visible, undo, creating),
             Statement::NumericFor(numeric_for) => {
                 let loop_checkpoint = undo.len();
                 let mut body = numeric_for.block.lock();
                 split_reused_loop_local(&mut numeric_for.counter, &mut body, visible);
                 reserve_without_shadow(&numeric_for.counter, visible, undo);
-                avoid_shadowing(&mut body, visible, undo);
+                avoid_shadowing(&mut body, visible, undo, creating);
                 restore_visible_names(visible, undo, loop_checkpoint);
             }
             Statement::GenericFor(generic_for) => {
@@ -6028,7 +6395,7 @@ fn avoid_shadowing(block: &mut Block, visible: &mut FxHashMap<String, usize>, un
                     split_reused_loop_local(res_local, &mut body, visible);
                     reserve_without_shadow(res_local, visible, undo);
                 }
-                avoid_shadowing(&mut body, visible, undo);
+                avoid_shadowing(&mut body, visible, undo, creating);
                 restore_visible_names(visible, undo, loop_checkpoint);
             }
             _ => {}
@@ -6079,10 +6446,10 @@ fn name_locals_impl<const REFERENCE: bool>(
     #[cfg(not(test))]
     let preparation = NamingPreparation::for_naming(block, collect_evidence);
     let NamingPreparation { create_element_aliases, collapse_candidates, class_signal_locals,
-        field_aliases, mut callee_aliases, counts, identities, definitions, invalid_definitions: _ } = preparation;
+        field_aliases, mut callee_aliases, counts, identities, definitions, creating, rebuilt, methods, .. } = preparation;
     // An alias written again may call anything.
     callee_aliases.retain(|ptr, _| counts.get(ptr).is_some_and(|usage| usage.writes == 1));
-    let mut usage = FxHashMap::default();
+    let mut usage = FxHashMap::with_capacity_and_hasher(counts.len(), Default::default());
     #[cfg(test)]
     if REFERENCE { reference::gather_usage(block, false, &create_element_aliases, &callee_aliases, &mut usage); }
     else { gather_usage(block, false, &create_element_aliases, &field_aliases, &callee_aliases, &mut usage); }
@@ -6139,26 +6506,31 @@ fn name_locals_impl<const REFERENCE: bool>(
         collapse_candidates,
         class_signal_locals,
         root_spellings: FxHashMap::default(),
+        creating,
     };
     namer.collect(block, true);
     namer.usage_based_hints();
     // A parameter named after the helper it is passed to can in turn name the
     // parameters it is passed to (`_writeFrame(instance, ...)`).
     namer.evidence_rule = "parameter_of_argument";
-    namer.argument_hints_from_parameters(block, &definitions);
+    // Only the calls rebuilt name their arguments so.
+    if rebuilt != Some(false) {
+        namer.argument_hints_from_parameters(block, &definitions);
+    }
     namer.evidence_rule = "resolved_call_consensus";
     #[cfg(test)]
     if REFERENCE { reference::interprocedural_param_hints(&mut namer, block); }
     else { namer.interprocedural_param_hints(block, &definitions); }
     #[cfg(not(test))]
     namer.interprocedural_param_hints(block, &definitions);
+    namer.method_param_hints(block, methods);
     // Definitions were collected while syntax was unchanged and contain only
     // numeric identities. No analysis owner reaches unused detection.
     drop(definitions);
     namer.evidence_rule = "declaration_and_type_hint";
     namer.apply(block, true);
     if rename {
-        avoid_shadowing(block, &mut FxHashMap::default(), &mut Vec::new());
+        avoid_shadowing(block, &mut FxHashMap::default(), &mut Vec::new(), namer.creating.as_ref());
     }
     namer.evidence.take().map(|evidence| evidence.finish(|ptr| {
         namer.hints.get(&ptr).map(|hint| (hint.name.clone(), hint.score))
@@ -7556,6 +7928,21 @@ mod tests {
     }
 
     #[test]
+    fn a_returned_table_is_the_module_and_a_component_has_its_name() {
+        for (script, value, expected) in [
+            (Some("Gamepad.luau"), Call::new(global("setmetatable"), vec![crate::Table::default().into(), global("Base")]).into(), "Gamepad"),
+            (Some("3.luau"), crate::Table::default().into(), "Module"),
+            (None, RValue::from(crate::Table::default()), "Module"),
+            (None, MethodCall::new(global("Component"), "extend".to_string(), vec![string("Tooltip")]).into(), "Tooltip"),
+        ] {
+            let module = RcLocal::default();
+            let mut block = Block(vec![declare(&module, value), Return::new(vec![RValue::Local(module.clone())]).into()]);
+            name_locals_with_script_name(&mut block, true, script);
+            assert_eq!(name_of(&module), expected);
+        }
+    }
+
+    #[test]
     fn module_script_name_uses_dot_path_parent_for_init_modules() {
         let module = RcLocal::default();
         let mut block = Block(vec![
@@ -8890,7 +9277,7 @@ mod tests {
     #[test]
     fn element_names_of_collections() {
         for (collection, element) in [("parts", "part"), ("modulesByName", "module"), ("zoneIdToZoneObj", "zoneObj"),
-            ("pointList", "point"), ("partsList", "part"), ("questArray", "quest"), ("dtorMap", "dtor")]
+            ("pointList", "point"), ("partsList", "part"), ("questArray", "quest"), ("dtorMap", "dtor"), ("CHANNEL_NAMES", "channelName")]
         {
             assert_eq!(super::element_name(collection).as_deref(), Some(element), "{collection}");
         }
@@ -11545,6 +11932,67 @@ mod tests {
         let mut block = Block(vec![declare(&v, len()), use_local(&v)]);
         name_locals(&mut block, true);
         assert_eq!(name_of(&v), "v");
+    }
+
+    /// Argument checks, checked fields, a key and a setter name parameters; a
+    /// dotted method's receiver is `self`.
+    #[test]
+    fn checks_fields_and_setters_name_parameters() {
+        let check = |condition: RValue, message: &str| Statement::Call(Call::new(global("assert"), vec![condition, string(message)]));
+        let [receiver, bag, player, key, color] = std::array::from_fn(|_| RcLocal::default());
+        let is_player = Call::new(member(global("Players"), "isPlayer"), vec![player.clone().into()]);
+        let checked = Call::new(global("assert"), vec![bag.clone().into(), string("No bag here")]);
+        let mut method = Function::default();
+        method.parameters = vec![receiver.clone(), bag.clone(), player.clone(), key.clone()];
+        method.body = Block(vec![
+            declare(&RcLocal::default(), member(receiver.clone().into(), "_maid")),
+            keyed_assign(&receiver, string("_serviceBag"), Select::Call(checked).into()),
+            check(Select::Call(is_player).into(), "Bad player"),
+            declare(&RcLocal::default(), Index::new(global("cache"), key.clone().into()).into()),
+        ]);
+        let mut setter = Function::default();
+        setter.name = Some("SetColor".into());
+        setter.parameters = vec![color.clone()];
+        setter.body = Block(vec![use_local(&color)]);
+        let f = RcLocal::default();
+        let store = Assign::new(vec![LValue::Index(Index::new(global("M"), string("Init")))], vec![closure_of(method)]);
+        let mut block = Block(vec![store.into(), declare(&f, closure_of(setter)), use_local(&f)]);
+        name_locals(&mut block, true);
+        assert_eq!([&receiver, &bag, &player, &key, &color].map(name_of), ["self", "serviceBag", "player", "key", "color"]);
+        // Checks that disagree, a message that names nothing, two locals in one condition.
+        let [twice, message, left, right] = std::array::from_fn(|_| RcLocal::default());
+        let both = Binary::new(left.clone().into(), right.clone().into(), BinaryOperation::And);
+        name_param_fn(vec![twice.clone(), message.clone(), left.clone(), right.clone()], vec![
+            check(twice.clone().into(), "No first"), check(twice.clone().into(), "No second"),
+            check(message.clone().into(), "Bad thing was passed"), check(both.into(), "Bad pair"),
+        ]);
+        assert_eq!([&twice, &message, &left, &right].map(name_of), ["p", "p2", "p3", "p4"]);
+    }
+
+    /// Modules a loader returns carry the names asked for, what their classes
+    /// make follows, and a class table is named by its `ClassName`.
+    #[test]
+    fn loaded_modules_and_classes_carry_their_names() {
+        let [load, maid, made, plain, part, class] = std::array::from_fn(|_| RcLocal::default());
+        let call = |callee: RValue, arguments: Vec<RValue>| RValue::Call(Call::new(callee, arguments));
+        let mut block = Block(vec![
+            declare(&load, call(member(global("loader"), "load"), vec![global("script")])),
+            declare(&maid, call(load.clone().into(), vec![string("Maid")])),
+            declare(&made, call(member(maid.clone().into(), "new"), vec![])),
+            declare(&plain, RValue::Closure(match closure_of(Function::default()) { RValue::Closure(closure) => closure, _ => unreachable!() })),
+            declare(&part, call(plain.clone().into(), vec![string("Widget")])),
+            declare(&class, Table::new(vec![]).into()),
+            keyed_assign(&class, string("ClassName"), string("CameraState")),
+        ]);
+        for local in [&load, &maid, &made, &plain, &part, &class] {
+            block.0.extend([use_local(local), use_local(local)]);
+        }
+        name_locals(&mut block, true);
+        assert_eq!([&maid, &made, &class].map(name_of), ["Maid", "maid", "CameraState"]);
+        assert_ne!(name_of(&part), "Widget");
+        for (path, name) in [("@pkg/React", "React"), ("./Util/init.luau", "Util"), ("@pkg/@jsdotlua/luau-polyfill", "LuauPolyfill")] {
+            assert_eq!(super::module_name_of(&string(path)).as_deref(), Some(name));
+        }
     }
 
     /// The documented roles of `workspace:Raycast(origin, direction, params)`.

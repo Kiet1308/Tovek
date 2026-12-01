@@ -137,7 +137,7 @@ fn diamond(
 /// Destructs `function`, asserting it computes what it did for every input.
 fn destruct_preserving(mut function: Function, inputs: &[Vec<Value>]) -> Function {
     let before = inputs.iter().map(|input| evaluate(&function, input)).collect::<Vec<_>>();
-    Destructor::new(&mut function, IndexMap::default(), FxHashSet::default(), 32).destruct();
+    Destructor::new(&mut function, IndexMap::default(), FxHashSet::default()).destruct();
     let after = inputs.iter().map(|input| evaluate(&function, input)).collect::<Vec<_>>();
     assert_eq!(before, after, "destruct changed what the function returns:\n{:?}", function);
     function
@@ -319,9 +319,9 @@ fn reference_captures_are_not_value_captures() {
             Assign::new(vec![d.clone().into()], vec![closure(vec![upvalue])]).into(),
             Return::new(vec![d.into()]).into(),
         ]);
-        let mut destructor = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default(), 4);
-        destructor.build_def_use();
-        assert_eq!(destructor.value_captures.contains(&(p.stable_id(), 0, 0)), by_value);
+        let mut destructor = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
+        destructor.build_def_use(true);
+        assert_eq!(destructor.value_captures.contains(&(destructor.locals.find(&p).unwrap(), 0, 0)), by_value);
         assert_eq!(destructor.value_captures.len(), usize::from(by_value));
     }
 }

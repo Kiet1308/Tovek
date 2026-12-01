@@ -126,7 +126,6 @@ dependencies = [
  "itoa",
  "nohash-hasher",
  "parking_lot",
- "petgraph",
  "rustc-hash",
  "ryu",
  "serde",

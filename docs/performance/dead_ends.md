@@ -35,6 +35,8 @@ Quy tắc:
 | Thay mọi bảng băm bằng mảng | ~10%, chỉ trong pha đổi tên SSA; giữ làm hạ tầng | v3_engine.md §7 |
 | Compact `RValue` (enum nhỏ hơn) | Thời gian chậm hơn 1,30% | [2026-09-27-followup.md](2026-09-27-followup.md), mục Compact RValue |
 | Early SSA sealing | Loại: đổi output và xung đột với guard provenance | 2026-09-27-followup.md, mục Early SSA sealing |
+| Allocator riêng: free list theo lớp kích thước, thread-local, inline được, đặt trước mimalloc | 1 luồng 15,8 → 17,0 s và 16,4 → 16,8 s; script lớn nhất chậm hơn ~30% | corpus 3.401 script công khai, 2026-11-30 |
+| Refcount và khóa không atomic ở mọi nơi (bản vá `triomphe`, `parking_lot`), cận trên | ~6% (15,6 → 14,7 s); cùng allocator riêng không thêm gì | như trên |
 | Chuyển sang compact IR sớm (W13) | Loại trước khi làm: số đo giảm statement lấy ở giai đoạn sau, không áp dụng được | 2026-09-27-followup.md, W13 |
 | Băm local theo phạm vi / thêm finalizer (W14) | Chỉ có mô hình đếm thao tác, không đo được speedup | 2026-09-27-followup.md, W14 |
 
@@ -51,6 +53,7 @@ Quy tắc:
 | Bỏ pass, chấp nhận output thay đổi (ablation từng pass) | Chỉ `inline_single_use_temps` riêng là thừa (~3%); không merge | v3_engine.md §9 |
 | Index theo key cho việc gộp field vào constructor ở tầng SSA (`cfg/src/ssa/inline.rs`) | Không đo được lợi ích: template DUPTABLE tối đa 32 key, các workload table chạy cả pipeline không đổi; lại trùng logic với `PlaceholderEntries` | review PR #6, 2026-10-04 |
 | Deinline, lượt vào pha gán: bỏ qua matcher thường ở mọi chỗ mà lượt trước (không đổi gì) đã thử và không thấy site | Sai output (2 file, `HitboxFunctions`): trong cùng lượt, một store được dựng lại ở khối con làm đổi cửa sổ của khối cha, nên matcher thường của cha lại khớp. Chỉ bỏ qua được khi chưa có splice nào trong khối hay khối con của nó, và pattern không chứa closure (`Rescan`) | m2a-perf, 2026-10-09 |
+| Deinline: giới hạn khoảng cách tới dòng của helper (8 câu) trong `LineFilter`, ngoài phần chứng minh được | 0%: dải dòng của helper quá rộng để loại thêm vị trí nào | corpus 3.401 script công khai, 2026-11-30 |
 | Deinline: gác cửa sổ của target có thể specialize bằng câu đầu của pattern thường | Không hợp lệ, không đo: specialization thay tham số rồi `reduce()` gập biểu thức (`x = p + 1` với `p = 2` thành `x = 3`), nên câu đầu không unify với pattern thường vẫn có thể khớp. Gác câu đầu (`head_refused`) chỉ dùng cho target không specialize được | m2a-perf, 2026-10-09 |
 
 ### Public V2.7, 27/10/2026: chia sẻ thêm một lượt decode source lines
@@ -87,6 +90,7 @@ So với `b798e5b`, thăm dò 7 samples: 1t +5,8%, 4t -0,7%. Xác nhận 51 samp
 |---|---|---|
 | `codegen-units=1`, `target-cpu=v3/native`, thin LTO, `debug=false` | <3%, trong nhiễu | nghiên cứu độ trễ một script, 2026-06 |
 | PGO | W7: 5,11% / 3,48%, dưới ngưỡng 10% đặt trước. Đo lại: 0–2%, kể cả khi train trên chính bộ đo | 2026-09-27-followup.md W7; v3_engine.md §9 |
+| PGO trên Xeon E5-2680 v4 (front-end yếu hơn máy đo cũ), train trên chính corpus | 0–2%: 13,92/13,68/13,67 s → 13,69/13,53/13,98 s | corpus 3.401 script công khai, 2026-11-30 |
 | `panic = "abort"` | Cấm: mỗi hàm được cô lập bằng `catch_unwind` | `luau-lifter/src/lib.rs` |
 | Binaryen cho worker wasm | 2,5–3% ở các lượt lặp, chậm hơn ở lượt đầu; giữ `--no-opt` | 2026-09-27-followup.md, mục Worker |
 
@@ -96,6 +100,7 @@ So với `b798e5b`, thăm dò 7 samples: 1t +5,8%, 4t -0,7%. Xác nhận 51 samp
 |---|---|---|
 | Cache theo hàm (proto) | 12,5% proto nhưng chỉ 4,1% số lệnh trùng giữa các script; trung vị mỗi file 0%. Cache nguyên file (đã có) mới có ích | v3_engine.md §9 |
 | Song song theo closure trong pipeline AST | Không làm được: `name_locals` cần tập tên dành trước của cả chương trình | nghiên cứu độ trễ một script, 2026-06 |
+| Worker rảnh giúp hàm của script đang chạy (`rayon::yield_now`) trước khi nhận script mới | 56 luồng chậm hơn ~12% (0,77 → 0,87 s): script đang chờ `join` lại đi làm hộ script khác, đuôi tuần tự của nó trễ theo | corpus 3.401 script công khai, 2026-11-30 |
 | Gom payload trùng (đọc + băm trước mọi input) cả khi cache đã có dữ liệu | Cache ấm chậm hơn ~3% (median 0,630 → 0,648 s, 24 luồng). Chỉ gom khi không có cache hoặc cache rỗng; cache lạnh nhờ vậy nhanh hơn ~8% | PR #6, 2026-10-04 |
 
 ## 5. Ghi file

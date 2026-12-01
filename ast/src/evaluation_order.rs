@@ -226,13 +226,13 @@ pub(crate) fn reads_first(value: &RValue, local: &RcLocal, register: bool, body:
             late_operands_read_first(&late_operands(value).unwrap(), true, local, register, body)
         }
         // A constructor's SETTABLE reads a register key after the field's value.
-        RValue::Table(table) if register => {
+        RValue::Table(table) => {
             let first = table.0.iter().find_map(|(key, item)| match key {
-                Some(RValue::Local(read)) if read == local => reads_first(item, local, register, body).or(Some(true)),
+                Some(RValue::Local(read)) if register && read == local => reads_first(item, local, register, body).or(Some(true)),
                 Some(key) => reads_first(key, local, register, body).or_else(|| reads_first(item, local, register, body)),
                 None => reads_first(item, local, register, body),
             });
-            first.or(Some(false))
+            first.or((!makes_table(table)).then_some(false))
         }
         _ => {
             let mut first = None;
@@ -490,10 +490,10 @@ fn leading_reads(value: &RValue, params: &dyn Fn(&RcLocal) -> bool, register: bo
         _ if late_operands(value).is_some() => {
             late_operands_leading_reads(&late_operands(value).unwrap(), true, params, register, body, reads)
         }
-        RValue::Table(table) if register => {
+        RValue::Table(table) => {
             for (key, item) in &table.0 {
                 let clear = match key {
-                    Some(RValue::Local(read)) if params(read) => {
+                    Some(RValue::Local(read)) if register && params(read) => {
                         leading_reads(item, params, register, body, reads) && {
                             reads.push(read.clone());
                             body.unchanged(key.as_ref().unwrap())
@@ -507,7 +507,7 @@ fn leading_reads(value: &RValue, params: &dyn Fn(&RcLocal) -> bool, register: bo
                     return false;
                 }
             }
-            false
+            makes_table(table)
         }
         _ => {
             value.visit_rvalues(&mut |child| leading_reads(child, params, register, body, reads));
@@ -614,6 +614,12 @@ fn block_leading_reads(stmts: &[Statement], params: &dyn Fn(&RcLocal) -> bool, r
             return;
         }
     }
+}
+
+/// Whether storing a constructor's entries runs nothing and cannot raise: a
+/// fresh table no code holds yet, literal keys.
+fn makes_table(table: &crate::Table) -> bool {
+    table.0.iter().all(|(key, _)| matches!(key, None | Some(RValue::Literal(crate::Literal::String(_) | crate::Literal::Boolean(_)))))
 }
 
 fn is_import_path(value: &RValue) -> bool {

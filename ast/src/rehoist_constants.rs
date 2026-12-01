@@ -88,6 +88,14 @@ impl CandidateKey {
 /// Hoist repeated literals with matching roles in the module and closure scopes.
 /// Returns the number of declarations inserted.
 pub fn rehoist_constants(body: &mut Block) -> usize {
+    let repeats = crate::functions::any(body, |body| {
+        let mut counts = FxHashMap::default();
+        count_block(&body.0, &mut counts);
+        counts.values().any(|&count| count >= MIN_OCCURRENCES)
+    });
+    if !repeats && !crate::functions::any(body, shares_blocks) {
+        return 0;
+    }
     // Register estimation recursively examines values. Refuse an oversized
     // tree before either analysis or mutation, using the shared emitter budget.
     if crate::lower_conditionals::validate_local_rewrite_tree(body).is_err() {
@@ -95,6 +103,19 @@ pub fn rehoist_constants(body: &mut Block) -> usize {
     }
     crate::factor_common_tails::unshare_blocks(body);
     rehoist_scope_tree(body, &[])
+}
+
+/// Whether `unshare_blocks` changes this function.
+fn shares_blocks(body: &Block) -> bool {
+    use triomphe::Arc;
+    body.any_statement(&mut |statement| match statement {
+        Statement::If(node) => Arc::strong_count(&node.then_block) > 1 || Arc::strong_count(&node.else_block) > 1,
+        Statement::While(node) => Arc::strong_count(&node.block) > 1,
+        Statement::Repeat(node) => Arc::strong_count(&node.block) > 1,
+        Statement::NumericFor(node) => Arc::strong_count(&node.block) > 1,
+        Statement::GenericFor(node) => Arc::strong_count(&node.block) > 1,
+        _ => false,
+    })
 }
 
 fn rehoist_scope_tree(

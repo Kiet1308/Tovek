@@ -1,6 +1,7 @@
 //! Input line/PC hints prioritize helper candidates. They never authorize a
 //! rewrite, eliminate a rival, or establish the PC of an original source call.
-use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, marker::PhantomData, rc::Rc};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 pub const PC_LIMIT: usize = 200_000;
@@ -89,8 +90,8 @@ pub struct Region {
 }
 #[derive(Default)]
 struct State {
-    functions: BTreeMap<usize, usize>,
-    pairs: BTreeSet<(usize, usize)>,
+    functions: FxHashMap<usize, usize>,
+    pairs: FxHashSet<(usize, usize)>,
     regions: Vec<Region>,
     truncated: bool,
     pending_lines: Option<Vec<Vec<Option<u32>>>>,
@@ -165,7 +166,8 @@ impl State {
     fn build_with_counters<const TRACE: bool>(&mut self, lines: &[Vec<Option<u32>>]) {
         let mut owner_lines = 0u64;
         let mut owner_duplicate_skips = 0u64;
-        let mut owners: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+        // Each line's prototypes, both ascending.
+        let mut owners: Vec<(u32, usize)> = Vec::new();
         for (proto, pcs) in lines.iter().enumerate() {
             let mut previous = None;
             for &line in pcs.iter().flatten().filter(|&&line| line != 0) {
@@ -175,28 +177,34 @@ impl State {
                     continue;
                 }
                 previous = Some(line);
-                let entry = owners.entry(line).or_default();
-                if entry.len() <= OWNERS_PER_LINE {
-                    // Prototypes arrive in ascending order, including repeated
-                    // nonconsecutive lines. Preserve the seventeenth-owner sentinel.
-                    if entry.last() == Some(&proto) {
-                        if TRACE { owner_duplicate_skips += 1; }
-                    } else { entry.insert(proto); }
-                }
+                owners.push((line, proto));
             }
         }
+        let listed = owners.len();
+        owners.sort();
+        owners.dedup();
+        if TRACE { owner_duplicate_skips += (listed - owners.len()) as u64; }
+        // Each helper's last region, and the caller it is in.
+        let mut last = vec![(usize::MAX, 0); lines.len()];
         'callers: for (caller, pcs) in lines.iter().enumerate() {
-            let mut last: BTreeMap<usize, usize> = BTreeMap::new();
-            for (pc, line) in pcs.iter().enumerate() {
-                let Some(helpers) = line.and_then(|line| owners.get(&line)) else { continue; };
-                if helpers.len() > OWNERS_PER_LINE { continue; }
-                for &helper in helpers {
+            let mut known: (Option<u32>, &[(u32, usize)]) = (None, &[]);
+            for (pc, &line) in pcs.iter().enumerate() {
+                let Some(line) = line else { continue };
+                if known.0 != Some(line) {
+                    let start = owners.partition_point(|&(other, _)| other < line);
+                    let end = start + owners[start..].iter().take_while(|&&(other, _)| other == line).count();
+                    known = (Some(line), &owners[start..end]);
+                }
+                if known.1.len() > OWNERS_PER_LINE { continue; }
+                for &(_, helper) in known.1 {
                     if caller == helper { continue; }
-                    if let Some(region) = last.get(&helper).map(|&i| &mut self.regions[i]) {
-                        if region.end_pc_exclusive == pc { region.end_pc_exclusive += 1; continue; }
+                    let (at, region) = last[helper];
+                    if at == caller && self.regions[region].end_pc_exclusive == pc {
+                        self.regions[region].end_pc_exclusive += 1;
+                        continue;
                     }
                     if self.regions.len() >= REGION_LIMIT { self.truncated = true; break 'callers; }
-                    last.insert(helper, self.regions.len());
+                    last[helper] = (caller, self.regions.len());
                     self.pairs.insert((caller, helper));
                     self.regions.push(Region { caller_prototype: caller, helper_prototype: helper, start_pc: pc, end_pc_exclusive: pc + 1 });
                 }

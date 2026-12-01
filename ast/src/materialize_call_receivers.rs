@@ -10,13 +10,17 @@
 
 use rustc_hash::FxHashSet;
 
-use crate::{Assign, Block, LValue, Literal, RValue, RcLocal, Select, Statement, Traverse};
+use crate::{Assign, Block, LValue, Literal, RValue, RcLocal, Select, Statement};
 
 const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn materialize_call_assignment_receivers(block: &mut Block) {
-    let mut context = FunctionContext::new(block, 0);
-    materialize_block(block, &mut context);
+    crate::functions::each(block, |body, parameters| {
+        if body.any_statement(&mut |statement| receiver_call(statement).is_some()) {
+            let mut context = FunctionContext::new(body, parameters.len());
+            materialize_block(body, &mut context);
+        }
+    });
 }
 
 struct FunctionContext {
@@ -26,16 +30,12 @@ struct FunctionContext {
 
 impl FunctionContext {
     /// Only a receiver rewrite mints a local, and rewriting never creates a
-    /// receiver call in the same function. The name snapshot precedes nested
-    /// closure rewrites, so it is taken eagerly, but only when it can be used.
+    /// receiver call in the same function. The name snapshot precedes the
+    /// rewrites of the functions below.
     fn new(block: &mut Block, parameter_count: usize) -> Self {
         let mut reserved = FxHashSet::default();
-        let mut local_headroom = 0;
-        if block.any_statement(&mut |statement| receiver_call(statement).is_some()) {
-            crate::rehoist_constants::collect_reserved_identifiers(block, &mut reserved);
-            let declared = count_declared_locals(block);
-            local_headroom = MAX_ACTIVE_LOCALS.saturating_sub(parameter_count + declared);
-        }
+        crate::rehoist_constants::collect_reserved_identifiers(block, &mut reserved);
+        let local_headroom = MAX_ACTIVE_LOCALS.saturating_sub(parameter_count + count_declared_locals(block));
         Self { local_headroom, reserved }
     }
 
@@ -103,20 +103,6 @@ fn materialize_block(block: &mut Block, context: &mut FunctionContext) {
 }
 
 fn materialize_nested_in_statement(statement: &mut Statement, context: &mut FunctionContext) {
-    let mut functions = Vec::new();
-    statement.post_traverse_rvalues(&mut |value| -> Option<()> {
-        if let RValue::Closure(closure) = value {
-            functions.push(closure.function.clone());
-        }
-        None
-    });
-    for function in functions {
-        let mut function = function.lock();
-        let parameter_count = function.parameters.len();
-        let mut nested_context = FunctionContext::new(&mut function.body, parameter_count);
-        materialize_block(&mut function.body, &mut nested_context);
-    }
-
     match statement {
         Statement::If(node) => {
             materialize_block(&mut node.then_block.lock(), context);

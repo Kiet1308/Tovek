@@ -131,11 +131,11 @@ has_side_effects!(Call);
 // }
 
 impl Traverse for Call {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.value) && self.arguments.iter().all(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.value) && self.arguments.iter_mut().all(visit)
     }
 
@@ -153,7 +153,7 @@ impl Traverse for Call {
 }
 
 impl LocalRw for Call {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.value.visit_local_reads(visit)
             && self.arguments.iter().all(|value| value.visit_local_reads(visit))
     }
@@ -162,7 +162,7 @@ impl LocalRw for Call {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.value.visit_local_reads_mut(visit)
             && self.arguments.iter_mut().all(|value| value.visit_local_reads_mut(visit))
     }
@@ -185,6 +185,7 @@ impl fmt::Display for Call {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_call(self)
     }
@@ -214,11 +215,11 @@ impl MethodCall {
 has_side_effects!(MethodCall);
 
 impl Traverse for MethodCall {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.value) && self.arguments.iter().all(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.value) && self.arguments.iter_mut().all(visit)
     }
 
@@ -236,7 +237,7 @@ impl Traverse for MethodCall {
 }
 
 impl LocalRw for MethodCall {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.value.visit_local_reads(visit)
             && self.arguments.iter().all(|value| value.visit_local_reads(visit))
     }
@@ -245,7 +246,7 @@ impl LocalRw for MethodCall {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.value.visit_local_reads_mut(visit)
             && self.arguments.iter_mut().all(|value| value.visit_local_reads_mut(visit))
     }
@@ -268,6 +269,7 @@ impl fmt::Display for MethodCall {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_method_call(self)
     }

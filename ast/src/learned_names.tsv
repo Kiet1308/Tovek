@@ -1,0 +1,1389 @@
+I gfw handlers 1	handler	47
+I gfw listeners 1	listener	40
+I gfw threads 1	thread	68
+L a assert 1	err	40
+L a cos 0	angle	57
+L a sin 0	angle	57
+L ap math.cos 0	angle	57
+L ap math.sin 0	angle	57
+L ica pcall JSONDecode#1	decoded	40
+L ica pcall fn#1	err	42
+L ica pcall fromHex#1	color	41
+L ica pcall list#1	names	47
+L ica pcall tostring#1	text	51
+L ica pcall value#1	err	63
+L m Connect 	event	42
+L r Err 	Result	76
+L r Ok 	Result	68
+L r StatusCode 	response	41
+L r StatusMessage 	response	42
+L r Success 	response	40
+L r new 	Instance	54
+L r statusCode 	response	43
+L w passed 	report	42
+P a splitPath 0	path	74
+P a status 0	thread	44
+P ap process.exec 1	args	41
+P cb indexes#1 0	value	52
+P cb new#0 0	resolve	80
+P cbp MessageOut:Connect#0 0	message	46
+P cbp OnServerEvent:Connect#0 0	player	69
+P cbp Promise.new#0 0	resolve	93
+P fn Button 0	props	45
+P fn Construct 0	class	42
+P fn Lerp 0	other	53
+P fn Serialize 0	value	57
+P fn SetCallback 0	Callback	59
+P fn Transform 0	text	42
+P fn __eq 1	other	40
+P fn basename 0	path	74
+P fn beforeEach 0	fn	57
+P fn clamp01 0	x	50
+P fn deepClone 0	value	52
+P fn deepFreeze 0	value	44
+P fn event 2	cx	49
+P fn fromHex 0	hex	62
+P fn fromString 0	str	44
+P fn init 1	args	45
+P fn item 0	index	47
+P fn normalizePath 0	path	80
+P fn splitPath 0	path	66
+P fn under 0	path	57
+P fn wait 0	seconds	43
+P fn write 2	value	54
+P fnl basename 0/1	path	74
+P fnl box 1/3	size	45
+P fnl button 0/1	props	62
+P fnl child 0/2	parent	46
+P fnl child 0/3	parent	67
+P fnl clamp01 0/1	x	44
+P fnl digit 0/1	char	41
+P fnl dump 0/1	channel	46
+P fnl duration 0/1	text	40
+P fnl each 0/1	fn	54
+P fnl extension 0/1	path	43
+P fnl file 0/1	path	64
+P fnl freeze 0/1	value	40
+P fnl init 0/3	cx	40
+P fnl init 1/3	args	47
+P fnl key 1/3	key	45
+P fnl luminance 0/1	color	45
+P fnl newlines 0/1	str	50
+P fnl path 0/1	path	53
+P fnl rgb 0/3	red	53
+P fnl rich 0/1	text	47
+P fnl route 0/1	url	51
+P fnl snapshot 0/2	value	42
+P fnl some 0/2	tbl	50
+P fnl under 0/2	path	41
+P fnl until 0/2	predicate	54
+P fnl version 1/3	from	42
+P fnl wait 0/1	seconds	48
+P fnl write 2/3	value	46
+P fnw absolute 0	path	57
+P fnw await 1	timeout	41
+P fnw basename 0	path	74
+P fnw began 0	input	66
+P fnw brightness 0	color	42
+P fnw chars 0	text	47
+P fnw clamp01 0	x	44
+P fnw generic 0	node	40
+P fnw less 1	expected	42
+P fnw luminance 0	color	45
+P fnw newlines 0	str	50
+P fnw partition 0	array	41
+P fnw path 0	path	42
+P fnw reference 0	node	40
+P fnw rich 0	text	42
+P fnw toast 0	cx	41
+P fnw until 0	predicate	43
+P fnw visit 0	node	41
+P fnw where 1	predicate	75
+P m FireServer 	remote	41
+P m GetRankInGroup 	player	60
+P m GetState 	humanoid	51
+P m Kick 	player	51
+P m Value 	scope	80
+P m command 	cx	58
+P m connect 	event	57
+P m copy 	cx	54
+P m entity 	world	71
+P m exit 	cx	66
+P m fail 	call	48
+P m frame 	cx	63
+P m new_block 	cx	89
+P m open 	cx	75
+P m query 	world	65
+P m render 	cx	82
+P m toast 	cx	78
+P m wait 	call	47
+P opn == sub()	prefix	40
+P opn or clock	clock	60
+P r AnchorPoint 	props	49
+P r AutomaticSize 	props	41
+P r Back 	value	49
+P r Connect 	event	62
+P r CornerRadius 	props	47
+P r Disabled 	props	43
+P r Elasticity 	value	40
+P r Envelope 	value	41
+P r Executor 	context	44
+P r Family 	value	41
+P r Interpolation 	value	42
+P r KeyCode 	input	49
+P r Label 	props	43
+P r Layer 	props	45
+P r LayoutOrder 	props	65
+P r OnChange 	props	47
+P r OnClick 	props	74
+P r Padding 	props	64
+P r Placeholder 	props	48
+P r RootPart 	humanoid	43
+P r Rows 	props	57
+P r Selected 	props	64
+P r Step 	props	59
+P r TextColor3 	props	51
+P r TextXAlignment 	props	56
+P r UserId 	player	47
+P r UserInputState 	input	62
+P r UserInputType 	input	61
+P r ViewportSize 	camera	58
+P r ZIndex 	props	54
+P r access 	node	75
+P r agents 	cx	43
+P r alt 	key	72
+P r attributes 	node	41
+P r canvas 	cx	52
+P r colon 	node	65
+P r condition 	node	56
+P r connect 	event	48
+P r controls 	props	47
+P r ctrl 	key	75
+P r elseifs 	node	48
+P r equals 	node	65
+P r export 	node	56
+P r expression 	node	62
+P r expressions 	node	57
+P r func 	node	64
+P r genericPacks 	node	57
+P r generics 	node	62
+P r layout 	cx	60
+P r meta 	key	61
+P r operand 	node	60
+P r operator 	node	42
+P r parameters 	node	72
+P r prev 	node	42
+P r session 	cx	72
+P r shift 	key	65
+P r stdout 	result	44
+P r subscribe 	props	44
+P r types 	node	59
+P r userIds 	params	42
+P r vararg 	node	56
+P r variable 	node	69
+P r variables 	node	68
+P st data t	data	66
+P st key t	key	45
+P st player t	player	62
+P st value 	value	52
+P w CFrame 	part	54
+i a cancel 0	thread	40
+i a char 0	code	26
+i a copyDeep 0	value	59
+i a deepCopy 0	value	34
+i a equal 0	value	34
+i a getmetatable 0	state	29
+i a match 0	line	26
+i a match 1	pattern	31
+i a max 1	value	27
+i a min 1	value	33
+i a new 2	z	29
+i a on 0	name	65
+i a readFile 0	file	32
+i a resume 0	thread	54
+i a status 0	thread	35
+i a typeof 0	value	26
+i a walk 0	child	26
+i ap coroutine.resume 0	thread	54
+i ap coroutine.status 0	thread	38
+i ap fs.readFile 0	file	35
+i ap math.max 1	value	27
+i ap math.min 1	value	33
+i ap string.match 0	line	26
+i ap string.match 1	pattern	33
+i ap task.cancel 0	thread	40
+i ap to.equal 0	value	38
+i ap utf8.char 0	code	28
+i gfw a 1	value	35
+i gfw c 1	child	40
+i gfw children 1	child	33
+i gfw codes() 1	code	31
+i gfw config 1	value	34
+i gfw dir 1	file	33
+i gfw dir() 1	entry	26
+i gfw directory 1	entry	47
+i gfw directory() 1	entry	54
+i gfw entries() 1	entry	60
+i gfw env 1	value	34
+i gfw files() 1	file	28
+i gfw graphemes() 1	last	28
+i gfw ids 1	id	28
+i gfw lines() 1	line	73
+i gfw listfiles() 1	file	42
+i gfw log 1	entry	37
+i gfw metadata 1	value	41
+i gfw names() 1	name	75
+i gfw page() 1	item	27
+i gfw radius 1	part	42
+i gfw required 1	field	51
+i gfw rows() 1	row	41
+i gfw self 1	value	25
+i gfw state 1	state	26
+i gfw tagged 1	instance	31
+i gfw theme 1	value	35
+i gfw threads 1	thread	36
+i m find 	line	28
+i opn == Name	name	33
+i opn == None	value	41
+i opn == id	id	55
+i r CFrame 	part	45
+i r Connected 	connection	67
+i r KeyCode 	input	30
+i r Rank 	group	30
+i r UserId 	player	26
+i r expected 	case	47
+i r item 	entry	28
+i st value t	value	43
+i w Anchored 	part	39
+i w Enabled 	effect	29
+l a assert 1	err	29
+l a atan2 0	dy	28
+l a atan2 1	dx	33
+l a byte 1	i	31
+l a card 1	body	29
+l a col 0	children	49
+l a column 1	children	30
+l a concat 1	separator	27
+l a diff 0	old	39
+l a event 0	state	35
+l a fail 0	message	36
+l a formatValue 0	value	32
+l a frexp 0	value	33
+l a fromMatrix 0	pos	32
+l a init 0	cx	44
+l a isDir 0	path	26
+l a key 2	cx	42
+l a literal 0	value	57
+l a node 2	children	32
+l a noise 0	x	27
+l a readFile 0	path	33
+l a readstring 0	buf	27
+l a readstring 1	start	30
+l a resume 0	thread	46
+l a setfenv 1	env	44
+l a spawn 0	thread	27
+l a status 0	thread	43
+l a title 0	state	40
+l a tonumber 1	base	56
+l a traceback 1	message	32
+l a unmount 0	tree	28
+l a unpack 2	length	28
+l a untrack 0	items	25
+l a values 0	items	25
+l a writefile 0	path	35
+l ap CFrame.fromMatrix 0	pos	35
+l ap CFrame.new 1	y	33
+l ap CFrame.new 2	z	46
+l ap ColorSequenceKeypoint.new 1	color	53
+l ap Font.new 1	weight	37
+l ap NumberRange.new 0	min	54
+l ap NumberRange.new 1	max	73
+l ap NumberSequenceKeypoint.new 1	value	45
+l ap Ray.new 0	origin	28
+l ap Region3.new 0	min	44
+l ap UDim.new 0	scale	36
+l ap Vector2.new 0	x	25
+l ap Vector2.new 1	y	25
+l ap Vector3.new 0	x	25
+l ap buffer.readstring 0	buf	30
+l ap buffer.readstring 1	start	37
+l ap buffer.readstring 2	len	25
+l ap coroutine.resume 0	thread	46
+l ap coroutine.status 0	thread	48
+l ap debug.traceback 1	message	32
+l ap fs.close 0	handle	39
+l ap fs.isDir 0	path	30
+l ap fs.readFile 0	path	29
+l ap json.decode 0	text	34
+l ap math.atan2 0	dy	30
+l ap math.atan2 1	dx	35
+l ap math.frexp 0	value	33
+l ap string.byte 1	i	38
+l ap table.concat 1	separator	32
+l ap task.spawn 0	thread	31
+l ap ui.col 0	children	49
+l ap ui.column 1	children	30
+l ap ui.node 2	children	39
+l ic acos 	angle	29
+l ic basename 	name	46
+l ic byte =	byte	27
+l ic canonicalize =	resolved	50
+l ic createElement =	element	26
+l ic create_node 	node	61
+l ic defer 	thread	32
+l ic exec 	result	48
+l ic exec =	result	42
+l ic execute 	result	41
+l ic find =#0	start	29
+l ic formatValue 	value	47
+l ic getfenv 	env	29
+l ic getinfo 	info	46
+l ic info #1	line	35
+l ic info #2	name	38
+l ic loadstring 	fn	26
+l ic loadstring #1	err	30
+l ic merge 	merged	48
+l ic open #1	err	33
+l ic parse #1	err	29
+l ic parseArgs 	args	41
+l ic readstring =	text	28
+l ic request 	response	30
+l ic resume #0	ok	49
+l ic resume #1	err	27
+l ic run 	result	26
+l ic save 	saved	26
+l ic sign 	sign	25
+l ic splitPath 	segments	65
+l ic status 	status	49
+l ic useBinding #0	binding	34
+l ic validate #0	ok	30
+l ic validate #1	err	34
+l ic wait 	dt	40
+l ic xpcall 	ok	41
+l ic yield #0	ok	36
+l ica assert open()	file	70
+l ica bxor band()	ch	32
+l ica callback k#1	newValue	27
+l ica clamp X	x	26
+l ica cloneref HttpService	HttpService	70
+l ica cloneref Players	Players	68
+l ica cloneref RunService	RunService	70
+l ica cloneref UserInputService	UserInputService	57
+l ica create callback=	thread	62
+l ica create yielder=	thread	56
+l ica gsub item	value	31
+l ica gsub text	text	27
+l ica len buf	len	27
+l ica len item	len	32
+l ica match info()	path	57
+l ica new self	connection	34
+l ica pack pcall()	results	30
+l ica pack pcall()=	result	38
+l ica readstring buf=	text	31
+l ica remove threads	thread	31
+l ica resume thread#0	ok	48
+l ica resume thread#1	err	28
+l ica reverse gsub()	out	57
+l ica split path	parts	42
+l ica tostring result	message	28
+l ica useContext context	context	31
+l im GetBoundingBox #1	size	45
+l im GetComponents #1	y	59
+l im GetComponents #2	z	59
+l im GetPlayerByUserId =	player	58
+l im RequestAsync =	response	42
+l im ToAxisAngle #1	angle	68
+l im ToEulerAnglesXYZ #1	ry	45
+l im await 	success	30
+l im await #0	success	51
+l im awaitStatus #0	status	88
+l im awaitStatus #1	result	66
+l im collect 	tbl	39
+l im onChange 	disconnect	37
+l im onChange =	disconnect	40
+l im pane =	info	53
+l im run 	results	51
+l im tab_of =	tab	42
+l m Create 	TweenService	50
+l m DisconnectAll 	signal	40
+l m Fire 	signal	30
+l m GenerateGUID 	HttpService	45
+l m GetAsync 	store	54
+l m GetEnumItems 	enum	47
+l m JSONDecode 	HttpService	54
+l m JSONEncode 	HttpService	46
+l m Once 	signal	38
+l m SetAsync 	store	32
+l m Wait 	signal	31
+l m getValue 	binding	39
+l m kill 	child	36
+l m write 	file	26
+l opn * axisAngle	angle	75
+l opn + height	top	45
+l opn - min	value	34
+l opn == game	current	28
+l opn == id	id	36
+l opn == lower()	lower	29
+l opn ~= game	current	52
+l opn ~= peek()	value	35
+l opn ~= sub()	prefix	35
+l r Body 	response	39
+l r Coins 	data	48
+l r Completed 	tween	28
+l r Connected 	item	26
+l r CurrentCamera 	Workspace	33
+l r Ended 	sound	28
+l r Heartbeat 	RunService	34
+l r LocalPlayer 	Players	39
+l r Normal 	result	25
+l r RenderStepped 	RunService	53
+l r Stats 	data	26
+l r StatusCode 	response	56
+l r Success 	response	25
+l r Superclass 	class	28
+l r _fn 	item	66
+l r _next 	item	31
+l r code 	result	29
+l r exitcode 	result	49
+l r failed 	results	25
+l r failureCount 	results	72
+l r ms 	timer	26
+l r ok 	result	38
+l r passed 	results	27
+l r prefix 	options	25
+l r results 	result	38
+l r row 	record	36
+l r seed 	opts	28
+l r stderr 	result	42
+l r stdin 	child	28
+l r stdout 	result	49
+l st Data t	data	34
+l st Index t	index	79
+l st Key t	key	50
+l st TextColor3 t	color	34
+l st Value t	value	33
+l st _head 	node	50
+l st data t	data	41
+l st head 	entry	58
+l st id t	id	42
+l st index t	index	33
+l st key 	key	43
+l st key t	key	66
+l st next 	entry	32
+l st result t	result	44
+l st value t	value	31
+l st x t	x	50
+l st y t	y	48
+l st z t	z	44
+l w Anchored 	part	36
+l w CanCollide 	part	32
+l w Connected 	connection	41
+l w Disconnect 	connection	36
+l w FindFirstChild 	methods	33
+l w GetAttribute 	methods	29
+l w GetChildren 	methods	33
+l w Material 	part	30
+l w __call 	meta	38
+l w _next 	prev	49
+l w actions 	props	29
+l w failed 	results	26
+l w passed 	results	33
+l w render 	cx	34
+l w row 	record	35
+l w toast 	cx	58
+p a Fire 0	player	41
+p a Observer 0	scope	67
+p a Value 0	scope	53
+p a abs 0	value	26
+p a assert 1	message	32
+p a atan2 0	y	57
+p a atan2 1	x	57
+p a bor 1	flag	27
+p a byte 1	i	30
+p a codes 0	text	33
+p a concat 1	sep	35
+p a copy 2	value	35
+p a cos 0	angle	33
+p a deepEqual 1	expected	61
+p a delay 0	seconds	36
+p a encode 1	value	41
+p a error 1	level	35
+p a exists 0	path	38
+p a exit 0	code	55
+p a formatValue 0	value	50
+p a frexp 0	value	56
+p a fromHSV 2	value	36
+p a fromScale 0	value	26
+p a get 1	key	34
+p a getmetatable 0	value	34
+p a gsub 0	str	31
+p a hash 2	seed	32
+p a isDir 0	path	37
+p a isFile 0	path	48
+p a isInteger 0	value	34
+p a key 1	key	46
+p a len 0	value	26
+p a listDirectory 0	dir	30
+p a loadstring 0	source	28
+p a lookAt 0	from	57
+p a lookAt 1	to	53
+p a metadata 0	path	47
+p a mount 1	target	50
+p a open 0	path	30
+p a rawget 1	key	36
+p a rawset 1	key	29
+p a rawset 2	value	37
+p a readDir 0	dir	41
+p a readFile 0	path	50
+p a register 0	name	39
+p a reject 0	err	34
+p a remove 0	path	28
+p a remove 1	index	52
+p a removeDir 0	path	29
+p a render 0	state	28
+p a request 0	url	32
+p a resume 0	thread	35
+p a set 1	value	31
+p a set 2	value	41
+p a setfenv 1	env	78
+p a show 0	expected	41
+p a sin 0	angle	31
+p a span 0	text	26
+p a spawn 0	command	28
+p a table 0	value	41
+p a timer 0	ms	54
+p a toBe 0	expected	32
+p a toHSV 0	color	46
+p a traceback 0	err	51
+p a traceback 1	level	57
+p a trim 0	value	33
+p a unpack 2	count	32
+p a visit 0	root	37
+p a warn 1	err	30
+p a warn 2	err	35
+p a write 2	value	34
+p a writeDir 0	path	33
+p a writeFile 0	path	55
+p a writeFile 1	contents	48
+p a writeStringToFile 1	contents	43
+p ap CFrame.lookAt 0	from	63
+p ap CFrame.lookAt 1	to	53
+p ap Color3.fromHSV 2	value	36
+p ap Color3.toHSV 0	color	46
+p ap Promise.reject 0	err	43
+p ap Random.new 0	seed	82
+p ap UDim.new 0	scale	39
+p ap UDim2.fromScale 0	value	26
+p ap Vector2.new 0	x	51
+p ap Vector2.new 1	y	54
+p ap Vector3.new 0	x	32
+p ap Vector3.new 1	y	28
+p ap bit32.bor 1	flag	27
+p ap buffer.copy 2	value	45
+p ap buffer.len 0	value	48
+p ap debug.info 0	value	27
+p ap debug.traceback 0	err	50
+p ap debug.traceback 1	level	57
+p ap expect().toBe 0	expected	35
+p ap fs.exists 0	path	35
+p ap fs.isDir 0	path	37
+p ap fs.isFile 0	path	47
+p ap fs.listDirectory 0	dir	30
+p ap fs.metadata 0	path	55
+p ap fs.open 0	path	60
+p ap fs.readDir 0	dir	42
+p ap fs.readFile 0	path	50
+p ap fs.removeDir 0	path	32
+p ap fs.type 0	path	32
+p ap fs.writeDir 0	path	35
+p ap fs.writeFile 0	path	56
+p ap fs.writeFile 1	contents	40
+p ap fs.writeStringToFile 1	contents	43
+p ap math.abs 0	value	29
+p ap math.cos 0	angle	37
+p ap math.frexp 0	value	56
+p ap math.sin 0	angle	34
+p ap net.request 0	url	42
+p ap os.date 1	at	29
+p ap path.join 0	dir	34
+p ap process.exit 0	code	62
+p ap process.run 1	opts	45
+p ap process.spawn 0	command	53
+p ap serde.decode 1	text	28
+p ap serde.encode 1	value	55
+p ap string.find 2	pos	31
+p ap string.sub 1	i	25
+p ap table.concat 1	sep	29
+p ap table.create 0	count	25
+p ap table.move 1	start	26
+p ap table.remove 1	index	59
+p ap table.unpack 2	count	39
+p ap task.wait 0	seconds	39
+p ap tern.timer 0	ms	66
+p ap ui.span 0	label	25
+p ap utf8.codes 0	text	33
+p cb BindActionAtPriority#1 1	state	46
+p cb BindActionAtPriority#1 2	input	51
+p cb BindToRenderStep#2 0	dt	50
+p cb Connect#1 0	input	29
+p cb On#0 0	player	37
+p cb RegisterHook#1 0	context	67
+p cb SubscribeAsync#1 0	message	34
+p cb andThen#1 0	err	26
+p cb catch#0 0	err	48
+p cb changed#1 0	size	26
+p cb indexes#1 1	key	32
+p cb link#0 0	link	70
+p cb listen#0 0	data	50
+p cb listen#0 1	player	65
+p cb map#0 0	value	28
+p cb map#1 1	index	56
+p cb new#0 0	resolve	32
+p cb next#0 0	item	43
+p cb next#0 1	err	54
+p cb on#1 1	cx	55
+p cb onChange#0 0	newValue	52
+p cb pcall#3 0	result	45
+p cb reduce#1 1	value	37
+p cb timer#1 0	cx	56
+p cb xpcall#1 0	err	51
+p cbp Chatted:Connect#0 0	msg	36
+p cbp Completed:Connect#0 0	state	43
+p cbp Completed:Once#0 0	state	36
+p cbp ContextActionService:BindActionAtPriority#1 1	state	46
+p cbp ContextActionService:BindActionAtPriority#1 2	input	51
+p cbp Error:Connect#0 0	message	50
+p cbp MessageOut:Connect#0 0	message	46
+p cbp MessagingService:SubscribeAsync#1 0	message	44
+p cbp MouseButton1Down:Connect#0 0	x	60
+p cbp MouseButton1Down:Connect#0 1	y	60
+p cbp MouseMoved:Connect#0 0	x	65
+p cbp MouseMoved:Connect#0 1	y	65
+p cbp OnServerEvent:Connect#0 0	player	70
+p cbp Promise.new#0 0	resolve	63
+p cbp PromptGamePassPurchaseFinished:Connect#0 0	player	70
+p cbp RunService:BindToRenderStep#2 0	dt	46
+p cbp StateChanged:Connect#0 1	new	32
+p cbp TouchMoved:Connect#0 0	input	47
+p cbp andThen():catch#0 0	err	54
+p cbp dataStore:UpdateAsync#1 0	old	47
+p cbp pick():next#0 0	item	70
+p cbp process.run#2 1	cx	53
+p cbp route.link#0 0	link	70
+p cbp tern.on#1 1	cx	86
+p cbp tern.timer#1 0	cx	61
+p fn BrickColor 0	value	44
+p fn ColorSequenceKeypoint 0	value	46
+p fn Connect 1	fn	30
+p fn Contains 0	value	37
+p fn DateTime 0	value	31
+p fn Encode 0	data	26
+p fn Enum 0	value	30
+p fn EnumItem 0	value	31
+p fn Error 0	message	40
+p fn FindFirstAncestor 1	name	71
+p fn FindFirstChild 1	name	61
+p fn Fire 1	Value	32
+p fn FireAll 0	Value	60
+p fn FireClient 1	player	42
+p fn GetAsync 0	key	32
+p fn GetAsync 1	options	28
+p fn GetPlayerByUserId 1	userId	63
+p fn GetService 1	name	64
+p fn InputBegan 0	input	39
+p fn IsA 0	className	60
+p fn IsA 1	className	50
+p fn JSONDecode 1	text	40
+p fn JSONEncode 1	value	45
+p fn Lerp 1	alpha	27
+p fn NumberRange 0	value	35
+p fn OnServerInvoke 0	player	60
+p fn Push 1	value	57
+p fn Ray 0	value	31
+p fn Region3int16 0	value	42
+p fn Send 0	data	28
+p fn Set 1	value	30
+p fn SetAsync 1	value	53
+p fn SetAsync 2	value	42
+p fn SetAttribute 1	value	65
+p fn SetAttribute 2	value	63
+p fn SetProperty 1	value	54
+p fn SetValue 1	value	53
+p fn UpdateAsync 0	key	53
+p fn Validate 0	value	26
+p fn Value 0	value	47
+p fn Warn 0	message	44
+p fn Wrap 0	value	29
+p fn __concat 1	other	28
+p fn __eq 1	other	40
+p fn __index 1	key	44
+p fn __newindex 1	key	30
+p fn __newindex 2	value	50
+p fn advance 0	seconds	39
+p fn age 0	seconds	36
+p fn alloc 0	len	43
+p fn bench 0	name	34
+p fn boolean 0	value	43
+p fn clamp 0	value	29
+p fn clamp 1	low	26
+p fn clamp 2	high	29
+p fn clip 1	max	59
+p fn concat 1	sep	41
+p fn configure 0	options	43
+p fn connect 1	callback	39
+p fn contains 1	value	31
+p fn convert 0	value	55
+p fn debug 0	message	47
+p fn defer 0	callback	37
+p fn describe 0	name	37
+p fn diff 2	separator	31
+p fn display 0	token	27
+p fn duration 0	ms	33
+p fn ensureDir 0	path	60
+p fn enum 0	enum	25
+p fn error 0	message	31
+p fn event 0	state	37
+p fn event 2	cx	58
+p fn exhaustiveMatch 0	value	75
+p fn exists 0	path	88
+p fn exit 0	code	29
+p fn fail 0	message	53
+p fn flatten 1	depth	41
+p fn format 0	value	38
+p fn formatTime 0	seconds	37
+p fn fullName 0	name	42
+p fn handler 0	req	36
+p fn hash 0	x	48
+p fn hash 1	y	65
+p fn indexOf 1	id	34
+p fn info 0	msg	31
+p fn init 1	args	29
+p fn init 2	saved	47
+p fn insert 1	value	35
+p fn inspect 0	value	34
+p fn inspect 1	options	37
+p fn int 0	lo	33
+p fn is 0	value	40
+p fn isDir 0	path	62
+p fn isFile 0	path	55
+p fn it 0	name	60
+p fn jsonEncode 0	value	53
+p fn key 1	key	38
+p fn key 2	cx	42
+p fn list 0	path	29
+p fn metadata 0	path	50
+p fn move 1	delta	26
+p fn next 0	state	53
+p fn next 1	arg	28
+p fn noise 0	x	40
+p fn ok 0	value	30
+p fn on 1	fn	54
+p fn onInputBegan 0	input	41
+p fn onPlayerAdded 0	player	37
+p fn onPlayerRemoving 0	player	80
+p fn plural 1	word	65
+p fn poll 0	cx	26
+p fn post 0	state	37
+p fn push 1	value	32
+p fn px 0	x	33
+p fn readFile 0	path	76
+p fn record 1	value	25
+p fn rect 0	x	31
+p fn rect 1	y	37
+p fn remove 0	path	26
+p fn replace 1	text	33
+p fn request 2	body	27
+p fn section 1	children	32
+p fn set 0	value	25
+p fn set 1	value	46
+p fn set 2	value	49
+p fn setProperty 2	value	67
+p fn slice 2	to	28
+p fn split 1	sep	37
+p fn step 0	dt	28
+p fn story 0	props	49
+p fn take 2	amount	29
+p fn test 0	name	47
+p fn text 3	color	31
+p fn tick 0	dt	36
+p fn timer 0	ms	44
+p fn title 0	state	36
+p fn toBe 0	expected	83
+p fn toBeGreaterThan 0	expected	42
+p fn toBeLessThan 0	expected	42
+p fn toEqual 0	expected	76
+p fn toThrow 0	pattern	37
+p fn toast 1	level	41
+p fn toast 2	text	44
+p fn typeof 0	value	48
+p fn updateAsync 0	key	50
+p fn visit 1	depth	38
+p fn wait 0	seconds	45
+p fn waitFor 1	seconds	47
+p fn warn 0	message	36
+p fn with 0	node	30
+p fn write 2	value	50
+p fn writeFile 0	path	35
+p fn writeFile 1	contents	54
+p fnl a 0/1	className	25
+p fnl a 1/2	className	37
+p fnl added 0/1	player	28
+p fnl advance 0/1	seconds	35
+p fnl age 0/1	seconds	40
+p fnl alias 0/1	alias	37
+p fnl alias 1/2	alias	41
+p fnl alloc 0/1	len	41
+p fnl ancestor 1/2	name	62
+p fnl apply 1/4	scope	41
+p fnl apply 2/4	value	41
+p fnl assert 0/2	condition	34
+p fnl assert 1/2	msg	28
+p fnl async 0/4	key	27
+p fnl async 1/4	value	29
+p fnl async 3/4	options	25
+p fnl at 1/3	x	27
+p fnl at 2/3	y	27
+p fnl attribute 1/2	value	33
+p fnl attribute 2/3	value	46
+p fnl be 0/1	expected	77
+p fnl began 0/1	input	54
+p fnl began 0/2	input	46
+p fnl bold 0/1	text	34
+p fnl boolean 0/1	value	44
+p fnl box 1/3	size	39
+p fnl buffer 0/1	value	25
+p fnl button 0/1	props	26
+p fnl character 0/1	character	36
+p fnl character 1/2	character	33
+p fnl child 0/1	name	34
+p fnl civil 0/3	y	58
+p fnl clean 0/1	value	42
+p fnl client 1/3	player	40
+p fnl clip 1/2	max	59
+p fnl clock 0/1	seconds	27
+p fnl code 0/1	code	29
+p fnl compile 0/2	source	37
+p fnl configure 0/1	options	33
+p fnl connect 1/2	callback	35
+p fnl contains 0/1	value	30
+p fnl contains 1/2	value	26
+p fnl convert 0/2	value	62
+p fnl copy 0/3	from	39
+p fnl copy 1/3	to	28
+p fnl corner 1/2	radius	25
+p fnl date 0/1	value	25
+p fnl debug 0/1	message	30
+p fnl decode 0/1	text	26
+p fnl defer 0/1	callback	33
+p fnl delay 0/2	seconds	28
+p fnl delta 0/1	delta	45
+p fnl describe 0/2	name	47
+p fnl diff 0/3	old	27
+p fnl diff 1/3	new	25
+p fnl diff 2/3	separator	37
+p fnl dir 0/1	path	53
+p fnl directory 0/1	path	37
+p fnl display 0/1	token	42
+p fnl drag 0/1	input	29
+p fnl duration 0/1	seconds	30
+p fnl element 0/1	element	40
+p fnl encode 0/2	value	43
+p fnl ended 0/1	input	61
+p fnl entry 0/1	entry	28
+p fnl eq 0/3	actual	35
+p fnl eq 1/3	expected	33
+p fnl equal 0/1	expected	69
+p fnl equal 0/3	actual	45
+p fnl equal 1/3	expected	45
+p fnl error 0/1	message	28
+p fnl event 0/3	state	25
+p fnl except 1/2	Value	37
+p fnl exists 0/1	path	74
+p fnl exit 0/1	code	31
+p fnl fail 0/1	message	71
+p fnl fail 0/3	state	42
+p fnl failed 1/2	err	25
+p fnl file 0/1	path	45
+p fnl file 0/2	path	33
+p fnl files 0/2	dir	25
+p fnl find 0/2	node	28
+p fnl finish 1/2	err	25
+p fnl finite 0/1	value	25
+p fnl fixture 0/1	name	48
+p fnl flag 0/1	flag	41
+p fnl focus 0/2	state	26
+p fnl folder 0/1	path	33
+p fnl format 0/1	value	30
+p fnl frames 0/1	count	39
+p fnl gen 0/2	state	50
+p fnl hash 0/2	x	40
+p fnl hash 0/3	x	47
+p fnl hash 1/2	y	49
+p fnl hash 1/3	y	47
+p fnl host 0/1	cx	33
+p fnl impulse 0/1	velocity	56
+p fnl in 1/3	lo	33
+p fnl in 2/3	hi	34
+p fnl index 1/2	key	32
+p fnl init 2/3	saved	36
+p fnl input 0/1	input	40
+p fnl insert 1/2	value	33
+p fnl insert 1/3	value	31
+p fnl inspect 0/1	value	37
+p fnl inspect 1/2	options	31
+p fnl instance 0/1	value	25
+p fnl int 0/2	lo	29
+p fnl int 1/3	lo	25
+p fnl int 2/3	hi	32
+p fnl integer 0/1	value	50
+p fnl invoke 0/1	player	26
+p fnl invoke 0/2	player	43
+p fnl invoke 0/3	player	25
+p fnl is 0/1	value	36
+p fnl it 0/2	name	63
+p fnl jsondecode 1/2	text	40
+p fnl jsonencode 1/2	value	45
+p fnl key 1/3	key	40
+p fnl key 1/4	key	36
+p fnl keypoint 0/1	value	53
+p fnl lerp 1/2	alpha	46
+p fnl lighten 1/2	amount	47
+p fnl limit 0/2	count	42
+p fnl line 2/5	color	41
+p fnl listener 1/3	event	42
+p fnl local 0/1	node	30
+p fnl match 0/1	value	26
+p fnl max 0/1	max	41
+p fnl message 0/1	message	27
+p fnl metadata 0/1	path	31
+p fnl min 0/1	min	41
+p fnl mode 0/1	mode	29
+p fnl move 1/2	delta	33
+p fnl named 1/2	name	63
+p fnl near 0/4	actual	62
+p fnl near 1/4	expected	50
+p fnl newindex 0/2	index	48
+p fnl newindex 1/2	value	25
+p fnl newindex 1/3	key	31
+p fnl newindex 2/3	value	48
+p fnl next 0/1	state	31
+p fnl next 0/2	state	49
+p fnl next 1/2	arg	28
+p fnl nil 0/2	value	32
+p fnl node 0/1	node	32
+p fnl number 0/1	value	25
+p fnl ok 0/1	value	41
+p fnl on 1/2	fn	29
+p fnl option 1/2	value	28
+p fnl options 0/1	options	49
+p fnl ownership 0/2	player	36
+p fnl pad 1/2	width	25
+p fnl parent 0/1	instance	25
+p fnl part 0/1	part	32
+p fnl part 0/2	part	26
+p fnl pixel 1/2	y	50
+p fnl player 0/1	player	38
+p fnl plural 1/2	word	75
+p fnl point 0/3	x	27
+p fnl point 1/3	y	25
+p fnl point 2/4	color	29
+p fnl pop 0/1	queue	50
+p fnl position 0/2	x	25
+p fnl prop 1/2	value	25
+p fnl property 0/2	instance	28
+p fnl property 0/3	instance	48
+p fnl property 1/2	value	34
+p fnl property 2/3	value	53
+p fnl props 0/1	props	50
+p fnl push 1/2	value	48
+p fnl px 0/2	x	42
+p fnl radius 1/2	radius	36
+p fnl range 0/1	value	25
+p fnl raycast 0/3	origin	37
+p fnl raycast 1/3	direction	33
+p fnl rect 0/3	pos	35
+p fnl rect 0/4	x	34
+p fnl rect 1/4	y	33
+p fnl reduce 2/3	initialValue	25
+p fnl reference 0/1	node	30
+p fnl region3int16 0/1	value	34
+p fnl remove 0/3	world	37
+p fnl removed 0/1	callback	27
+p fnl removing 0/1	player	67
+p fnl request 2/3	body	29
+p fnl rng 0/1	seed	77
+p fnl root 0/2	root	31
+p fnl round 0/2	number	27
+p fnl rule 0/2	label	37
+p fnl running 0/1	speed	39
+p fnl scope 0/1	scope	28
+p fnl serialize 0/1	value	32
+p fnl service 1/2	name	39
+p fnl set 0/1	value	26
+p fnl set 1/2	value	42
+p fnl set 2/3	value	40
+p fnl set 3/4	value	25
+p fnl setting 1/2	value	46
+p fnl shade 1/2	amount	37
+p fnl side 0/1	side	47
+p fnl skip 0/1	delta	33
+p fnl sphere 2/4	color	25
+p fnl split 1/2	sep	38
+p fnl step 0/1	dt	30
+p fnl store 0/2	name	35
+p fnl story 0/1	props	45
+p fnl tag 0/1	tag	29
+p fnl tag 1/2	tag	25
+p fnl take 2/3	amount	33
+p fnl task 0/1	task	35
+p fnl teleport 2/3	options	27
+p fnl test 0/2	name	40
+p fnl test 0/3	name	29
+p fnl than 0/1	expected	48
+p fnl throw 0/1	pattern	31
+p fnl tick 0/1	dt	50
+p fnl timer 0/2	ms	46
+p fnl title 0/1	state	27
+p fnl toast 2/4	text	57
+p fnl token 0/2	token	25
+p fnl traceback 0/1	err	32
+p fnl transform 0/1	text	34
+p fnl typeof 0/1	value	47
+p fnl udim 0/1	value	27
+p fnl udim 0/2	scale	30
+p fnl udim 1/2	offset	27
+p fnl udim 1/3	scale	28
+p fnl udim 2/3	offset	30
+p fnl udim2 0/1	value	26
+p fnl userdata 0/1	value	37
+p fnl validate 0/1	value	37
+p fnl value 0/1	value	33
+p fnl value 0/4	value	26
+p fnl var 0/1	var	36
+p fnl variable 2/3	value	32
+p fnl vector 0/2	value	41
+p fnl vector2 0/1	value	25
+p fnl velocity 1/2	velocity	39
+p fnl version 0/3	file	33
+p fnl version 1/2	version	40
+p fnl version 2/3	to	34
+p fnl view 0/2	state	25
+p fnl visit 1/2	depth	30
+p fnl wait 0/1	seconds	45
+p fnl warn 0/1	message	43
+p fnl warn 0/2	message	36
+p fnl world 0/2	location	42
+p fnl wrapper 0/1	props	34
+p fnl write 1/2	value	33
+p fnl write 2/3	value	43
+p fnl zero 0/1	value	39
+p fnw a 1	className	36
+p fnw advance 0	seconds	25
+p fnw age 0	seconds	33
+p fnw alias 1	alias	25
+p fnw alloc 0	len	29
+p fnw angle 2	axis	26
+p fnw archetype 0	world	48
+p fnw arrow 0	from	36
+p fnw arrow 1	to	40
+p fnw assert 2	label	25
+p fnw assign 2	value	31
+p fnw attribute 2	value	48
+p fnw be 0	expected	49
+p fnw began 0	input	55
+p fnw bench 0	name	40
+p fnw benchmark 0	name	37
+p fnw boolean 0	value	39
+p fnw brick 0	value	27
+p fnw button1 0	x	32
+p fnw capture 1	options	27
+p fnw choice 0	state	45
+p fnw chunks 1	size	65
+p fnw civil 0	y	48
+p fnw clip 1	max	31
+p fnw condition 0	condition	30
+p fnw configure 0	options	30
+p fnw connect 1	callback	26
+p fnw constant 0	value	26
+p fnw convert 0	value	29
+p fnw cwd 0	cx	37
+p fnw damage 1	amount	25
+p fnw days 0	y	33
+p fnw debug 0	message	26
+p fnw deep 2	path	39
+p fnw deliver 0	message	26
+p fnw describe 0	name	28
+p fnw dir 0	path	45
+p fnw directory 0	path	26
+p fnw duration 0	seconds	27
+p fnw element 0	element	27
+p fnw ended 0	input	56
+p fnw enum 3	default	32
+p fnw equal 0	expected	25
+p fnw except 1	Value	31
+p fnw exhaustive 0	value	75
+p fnw exists 0	path	67
+p fnw exit 1	code	27
+p fnw fade 2	duration	27
+p fnw fail 0	message	44
+p fnw false 0	value	40
+p fnw fbm 0	x	51
+p fnw fbm 1	y	50
+p fnw file 0	path	30
+p fnw finite 0	value	29
+p fnw fixture 0	name	35
+p fnw flatten 1	depth	29
+p fnw focused 0	cx	33
+p fnw frames 0	count	27
+p fnw generic 0	node	31
+p fnw greater 0	expected	32
+p fnw ground 1	radius	31
+p fnw hash 1	y	37
+p fnw humanoid 0	humanoid	31
+p fnw impulse 0	velocity	36
+p fnw includes 1	value	41
+p fnw info 2	direction	25
+p fnw init 2	saved	25
+p fnw input 0	input	39
+p fnw insert 1	value	26
+p fnw inside 2	y	32
+p fnw int 2	hi	28
+p fnw invoke 0	player	30
+p fnw it 0	name	49
+p fnw json 0	value	25
+p fnw jsondecode 1	text	40
+p fnw jsonencode 1	value	45
+p fnw keypoint 0	value	37
+p fnw last 2	from	29
+p fnw leap 0	y	60
+p fnw lighten 1	amount	47
+p fnw median 0	values	42
+p fnw min 0	min	27
+p fnw named 1	name	49
+p fnw near 0	actual	25
+p fnw near 1	expected	26
+p fnw negative 0	value	40
+p fnw newindex 1	key	29
+p fnw newindex 2	value	48
+p fnw noise 0	x	38
+p fnw noise 1	y	35
+p fnw nth 0	y	57
+p fnw ok 0	value	30
+p fnw optional 0	value	25
+p fnw options 0	options	29
+p fnw owned 0	player	27
+p fnw ownership 0	player	42
+p fnw pane 0	cx	31
+p fnw part 0	part	27
+p fnw percent 0	value	26
+p fnw pixel 0	x	43
+p fnw pixel 1	y	42
+p fnw plane 0	x	28
+p fnw player 0	player	39
+p fnw plural 1	word	56
+p fnw pointer 0	input	27
+p fnw pos 0	pos	30
+p fnw positions 0	size	37
+p fnw positive 0	value	40
+p fnw precision 0	value	37
+p fnw product 0	player	33
+p fnw prompt 0	player	28
+p fnw property 0	instance	32
+p fnw property 2	value	45
+p fnw props 0	props	37
+p fnw publish 2	data	27
+p fnw purchase 0	player	41
+p fnw px 0	x	25
+p fnw quote 0	value	27
+p fnw raycast 0	origin	27
+p fnw raycast 1	direction	25
+p fnw reactive 0	value	36
+p fnw region3int16 0	value	31
+p fnw registry 1	registry	27
+p fnw reliable 0	id	47
+p fnw removing 0	player	61
+p fnw reverse 2	count	42
+p fnw rng 0	seed	77
+p fnw rule 0	rule	25
+p fnw running 0	speed	37
+p fnw sample 2	y	27
+p fnw sanitize 0	value	26
+p fnw scaled 0	value	34
+p fnw seconds 0	seconds	25
+p fnw server 0	player	26
+p fnw service 1	name	25
+p fnw set 2	value	30
+p fnw setting 0	key	25
+p fnw setting 1	value	37
+p fnw shade 1	amount	30
+p fnw sphere 1	radius	28
+p fnw stat 2	value	43
+p fnw story 0	props	34
+p fnw story 1	props	30
+p fnw than 0	expected	37
+p fnw timeout 1	seconds	32
+p fnw toast 0	text	26
+p fnw toast 1	level	35
+p fnw toast 2	text	44
+p fnw touch 0	input	26
+p fnw traceback 0	message	34
+p fnw trip 0	value	25
+p fnw typeof 0	value	43
+p fnw udim 2	offset	27
+p fnw unreliable 0	id	29
+p fnw unreliable 2	data	31
+p fnw unsafe 0	instance	37
+p fnw user 1	userId	35
+p fnw userdata 0	value	25
+p fnw variadic 0	node	53
+p fnw verbose 0	message	50
+p fnw version 1	version	36
+p fnw visit 0	node	27
+p fnw wait 2	timeout	37
+p fnw warn 0	message	30
+p fnw weak 0	initialValue	34
+p fnw wheel 2	input	47
+p fnw world 0	world	30
+p fnw write 2	value	26
+p ic callback =	value	28
+p m Lerp 	color	27
+p m ToHSV 	color	35
+p m ToHex 	color	26
+p opn * Offset	scale	34
+p opn * one	radius	25
+p opn * speed	dt	50
+p opn * velocity	dt	46
+p opn + clock	delta	48
+p opn + clock()	seconds	38
+p opn + cursor	bytes	55
+p opn + now	seconds	38
+p opn - X	x	33
+p opn - Y	y	38
+p opn - floor()	x	31
+p opn - x	x	28
+p opn - y	y	26
+p opn < X	x	57
+p opn < Y	y	57
+p opn < item	value	27
+p opn <= X	x	42
+p opn <= Y	y	44
+p opn == Begin	state	46
+p opn == Change	state	33
+p opn == Character	character	39
+p opn == ClassName	className	56
+p opn == Completed	status	25
+p opn == Id	id	25
+p opn == Jumping	state	50
+p opn == LocalPlayer	player	34
+p opn == Name	name	53
+p opn == Text	text	29
+p opn == UserId	userId	52
+p opn == Value	value	43
+p opn == floor()	value	33
+p opn == game	instance	55
+p opn == id	id	58
+p opn == instance	instance	29
+p opn == item	value	27
+p opn == key	key	42
+p opn == kind	kind	67
+p opn == name	name	71
+p opn == path	path	70
+p opn == player	player	37
+p opn == tag	tag	45
+p opn == typeName	typeName	37
+p opn or Name	name	47
+p opn or Normal	style	37
+p opn or Regular	weight	37
+p opn or color	color	39
+p opn or len()	length	33
+p opn or name	name	42
+p opn ~= LocalPlayer	player	47
+p opn ~= Name	name	32
+p opn ~= id	id	42
+p opn ~= item	value	32
+p opn ~= key	key	44
+p opn ~= name	name	39
+p opn ~= player	player	30
+p opn ~= token	token	36
+p opn ~= value	expected	25
+p r CharacterAdded 	player	37
+p r DisplayName 	player	47
+p r EnumType 	value	47
+p r Executor 	context	61
+p r IsA 	value	42
+p r KeyCode 	input	70
+p r Max 	value	29
+p r Min 	value	29
+p r Number 	value	50
+p r Offset 	value	25
+p r Position 	input	33
+p r Sent 	message	42
+p r Team 	player	39
+p r TextSource 	message	68
+p r Time 	value	27
+p r UnixTimestamp 	value	28
+p r Uri 	content	29
+p r UserId 	player	58
+p r UserInputState 	input	75
+p r UserInputType 	input	67
+p r agents 	cx	49
+p r c 	node	42
+p r case 	test	62
+p r coins 	data	48
+p r cols 	cx	43
+p r condition 	node	25
+p r controls 	props	75
+p r cx 	state	33
+p r env 	ctx	28
+p r force 	opts	42
+p r func 	node	34
+p r head 	queue	30
+p r headers 	request	33
+p r hosts 	cx	65
+p r layout 	cx	48
+p r local 	node	26
+p r message 	err	33
+p r method 	request	30
+p r ok 	result	56
+p r page 	state	29
+p r phase 	state	37
+p r query 	request	29
+p r session 	cx	86
+p r statements 	block	46
+p r stderr 	result	29
+p r stdout 	result	36
+p r timed_out 	result	41
+p r timeout 	options	44
+p r types 	node	54
+p r url 	link	33
+p r variables 	node	30
+p st Data 	data	39
+p st Data t	data	68
+p st Index t	index	62
+p st Key 	key	46
+p st Key t	key	53
+p st Name t	className	33
+p st Value 	value	28
+p st Value t	value	45
+p st X t	x	69
+p st Y t	y	62
+p st _value 	value	37
+p st _value t	initialValue	37
+p st data 	data	53
+p st data t	data	72
+p st index t	index	61
+p st key 	key	64
+p st key t	key	83
+p st name t	name	41
+p st p t	props	31
+p st result t	result	50
+p st type t	type	29
+p st value 	value	51
+p st value t	value	59
+p st x t	x	67
+p st y t	y	74
+p w Anchored 	part	60
+p w CFrame 	part	37
+p w error 	state	45
+p w head 	queue	52
+p w p 	node	62

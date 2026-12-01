@@ -125,13 +125,14 @@ impl fmt::Display for Closure {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_closure(self)
     }
 }
 
 impl LocalRw for Closure {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.upvalues.iter().all(|upvalue| match upvalue {
             Upvalue::Copy(local) | Upvalue::Ref(local) => visit(local),
         })
@@ -141,7 +142,7 @@ impl LocalRw for Closure {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.upvalues.iter_mut().all(|upvalue| match upvalue {
             Upvalue::Copy(local) | Upvalue::Ref(local) => visit(local),
         })

@@ -3,7 +3,9 @@ mod instruction;
 mod lifter;
 mod metadata_index;
 mod op_code;
+mod source_layout;
 mod source_recovery;
+mod temporaries;
 mod value_provenance;
 mod capture_effects;
 mod bytecode_validate;
@@ -14,7 +16,7 @@ pub mod stats;
 pub mod upvalue_analysis;
 
 use ast::{
-    LocalRw, Traverse,
+    Traverse,
     flatten_guards::flatten_guards,
     local_declarations::LocalDeclarer,
     name_locals::{NameLocalOptions, name_locals_with_evidence},
@@ -194,6 +196,9 @@ fn chunk_globals(chunk: &deserializer::chunk::Chunk) -> ast::ChunkGlobals {
         }
     }
     ast::ChunkGlobals {
+        inlined_lines: Vec::new(),
+        defined_on: chunk.functions.iter().map(|function| u32::try_from(function.line_defined).unwrap_or(u32::MAX)).collect(),
+        sized_by_stores: chunk.functions.iter().any(|function| function.instructions.iter().any(emitted_from_o1)),
         dynamic_environment: chunk.string_table.iter().any(|string| *string == b"getfenv" || *string == b"setfenv"),
         written,
         unspellable,
@@ -584,6 +589,42 @@ pub fn configure_thread_pool(threads: usize) -> Result<(), rayon::ThreadPoolBuil
     builder.build_global()
 }
 
+/// The instructions from which a script's functions are decompiled in parallel.
+const PARALLEL_INSTRUCTIONS: usize = 1024;
+
+/// `work` on every index of `sizes`, and its results in index order. The
+/// largest start first: a script is mostly serial code, and one left to the
+/// end of a run keeps every other worker waiting for it. The smallest go with
+/// them, as many as keep the results coming evenly, since the writing of their
+/// outputs is serial too.
+#[doc(hidden)]
+pub fn par_by_size<R: Send>(sizes: &[usize], work: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let mut by_size = (0..sizes.len()).collect::<std::collections::VecDeque<_>>();
+    by_size.make_contiguous().sort_by_key(|&index| std::cmp::Reverse(sizes[index]));
+    let total = sizes.iter().sum::<usize>().max(1) as f64;
+    let mut order = Vec::with_capacity(sizes.len());
+    let mut started = 0usize;
+    while !by_size.is_empty() {
+        let behind = (order.len() as f64) * total < (started as f64) * sizes.len() as f64;
+        let index = if behind { by_size.pop_back() } else { by_size.pop_front() }.expect("not empty");
+        started += sizes[index];
+        order.push(index);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = Mutex::new((0..sizes.len()).map(|_| None).collect::<Vec<Option<R>>>());
+    rayon::scope(|scope| {
+        for _ in 0..rayon::current_num_threads().min(sizes.len()) {
+            scope.spawn(|_| {
+                while let Some(&index) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let result = work(index);
+                    results.lock()[index] = Some(result);
+                }
+            });
+        }
+    });
+    results.into_inner().into_iter().map(|result| result.expect("every index ran")).collect()
+}
+
 /// Run `work` on a thread with a [`DECOMPILE_STACK_BYTES`] stack and return
 /// its result (a panic in `work` resumes in the caller).
 pub fn with_decompile_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
@@ -758,7 +799,9 @@ fn try_decompile_bytecode_internal(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut sharing = Default::default();
         let mut options = options;
+        let mut calls = Default::default();
         loop {
+            let _calls = ast::set_list::keep_calls_apart(calls);
             // Returning from an attempt drops its AST, analyses and thread-local
             // scopes before the next one starts. Recursive retries kept all of
             // that state alive until the final attempt finished.
@@ -766,6 +809,7 @@ fn try_decompile_bytecode_internal(
                 DecompileAttempt::Complete(artifact) => return Ok(artifact),
                 DecompileAttempt::Retry(next) => sharing = next,
                 DecompileAttempt::RetryCompact => options.compact_style = true,
+                DecompileAttempt::RetryCalls(next) => calls = next,
             }
         }
     }))
@@ -780,6 +824,8 @@ enum DecompileAttempt {
     /// Locals sharing all the storage they may still need more than Luau
     /// allows: write branches as `if` expressions, which declare none.
     RetryCompact,
+    /// A list constructor did not become one again: rebuild fewer calls.
+    RetryCalls(ast::set_list::Calls),
 }
 
 /// `sharing`: which locals share storage before the passes that fold them
@@ -824,7 +870,7 @@ fn decompile_bytecode_internal(
             validate_source_spellings(&chunk).map_err(DecompileFailure::message)?;
             bytecode_validate::validate(&chunk).map_err(DecompileFailure::message)?;
             bytecode_validate::admit_open_call_order(&chunk).map_err(DecompileFailure::message)?;
-            if std::env::var_os("MEDAL_DUMP_TYPES").is_some() {
+            if ast::env_flag!("MEDAL_DUMP_TYPES") {
                 debug_dump_types(&chunk);
             }
             let raw_upvalue_analysis =
@@ -832,6 +878,7 @@ fn decompile_bytecode_internal(
             let setup_timer = prof::Timer::new(&prof::SETUP);
             // Which prototypes Luau inlined somewhere, read off line info.
             let mut inlined_prototypes = vec![false; chunk.functions.len()];
+            let mut inlined_lines = Vec::new();
             // The inlined copies of each helper in each function, read off
             // line info (`ast::deinline::evidence`): none without it.
             let mut inlined_copies = None;
@@ -841,11 +888,14 @@ fn decompile_bytecode_internal(
                     ast::reconstruction_search::enter_single_prototype(chunk.functions[0].instructions.len())
                 } else {
                     let lines: Vec<Vec<Option<u32>>> = chunk.functions.iter().map(upvalue_analysis::decode_source_lines).collect();
-                    inlined_prototypes = reconstruction_candidates::inlined_prototypes(&chunk.functions, &lines);
+                    (inlined_prototypes, inlined_lines) = reconstruction_candidates::inlined_prototypes(&chunk.functions, &lines);
                     inlined_copies = {
                         let _span = ast::telemetry::Span::new("DESER_INLINED_COPIES");
                         reconstruction_candidates::inlined_copies(&chunk.functions, &lines, chunk.main)
                     };
+                    for &(_, helper) in inlined_copies.iter().flat_map(|copies| copies.copies.keys()) {
+                        if let Some(slot) = inlined_prototypes.get_mut(helper as usize) { *slot = true; }
+                    }
                     if ast::env_flag!("MEDAL_TRACE_COPIES") && let Some(copies) = &inlined_copies {
                         let mut rows: Vec<_> = copies.copies.iter().collect();
                         rows.sort();
@@ -860,21 +910,23 @@ fn decompile_bytecode_internal(
             // function that line info shows holds no inlined copy and that Luau
             // inlined nowhere: a copy and its helper must keep one shape to
             // unify. Without line info that is unknown, so nothing changes.
+            let mut held_copies = vec![false; chunk.functions.len()];
+            for &(caller, _) in inlined_copies.iter().flat_map(|copies| &copies.present) {
+                if let Some(slot) = held_copies.get_mut(caller as usize) { *slot = true; }
+            }
             let self_updates: Vec<bool> = match &inlined_copies {
-                Some(copies) => {
-                    let mut holds = vec![false; chunk.functions.len()];
-                    for &(caller, _) in &copies.present {
-                        if let Some(slot) = holds.get_mut(caller as usize) { *slot = true; }
-                    }
-                    (0..chunk.functions.len()).map(|proto| !holds[proto] && !inlined_prototypes[proto]).collect()
-                }
+                Some(_) => (0..chunk.functions.len()).map(|proto| !held_copies[proto] && !inlined_prototypes[proto]).collect(),
                 // A lone prototype has no helper to have inlined.
                 None if chunk.functions.len() == 1 => vec![true],
                 None => vec![false; chunk.functions.len()],
             };
+            let lines_known = inlined_copies.is_some() || chunk.functions.len() == 1;
             let _inlined_copies = ast::deinline::evidence::enter(inlined_copies);
             let capture_effects = capture_effects::CaptureEffects::build(&chunk);
-            let globals = std::sync::Arc::new(chunk_globals(&chunk));
+            let mut globals = ast::ChunkGlobals { inlined_lines, ..chunk_globals(&chunk) };
+            // Too many registers with every local the lines show kept apart.
+            if sharing > ast::coalesce_locals::Sharing::Deferred { globals.defined_on.fill(u32::MAX); }
+            let globals = std::sync::Arc::new(globals);
             let vector_spelling = vector_spelling(&globals, encode_key == 203);
             // A global no identifier spells is written `getfenv(1)["name"]`,
             // which needs the standard `getfenv` reading the environment the
@@ -889,6 +941,7 @@ fn decompile_bytecode_internal(
             ast::telemetry::count("capture_readonly_slots", capture_effects.readonly.iter()
                 .flatten().filter(|&&readonly| readonly).count() as u64);
             ast::telemetry::count("capture_readonly_refused", u64::from(capture_effects.refusal.is_some()));
+            const ID_STRIDE: u64 = 1 << 40;
             let mut lifted = Vec::new();
             let root_function_id = emit_upvalue_analysis.then(|| format!("root:p{}", chunk.main));
             let root_function = Arc::<Mutex<ast::Function>>::default();
@@ -931,10 +984,16 @@ fn decompile_bytecode_internal(
                     static_function_id,
                     &typed_locals,
                     emit_upvalue_analysis && options.emit_binding_provenance,
+                    Some((lifted.len() as u64 + 1) * ID_STRIDE),
                 );
                 function.lifted_ids = lifted_start..ast::current_local_id();
                 function.globals = globals.clone();
+                if chunk.functions[func_id].constants.len() > i16::MAX as usize {
+                    std::sync::Arc::make_mut(&mut function.globals).sized_by_stores = false;
+                }
                 function.may_hold_closures = !child_functions.is_empty();
+                // Unknown without line info.
+                function.inlined_elsewhere = inlined_prototypes[func_id] || !lines_known;
                 lifted.push((ast_func, function, upvalues));
                 // The whole-program decompile order determines the monotonic
                 // local-id assignment and thus the generated local names, so it
@@ -956,21 +1015,18 @@ fn decompile_bytecode_internal(
             }
 
             let main = Arc::clone(&lifted.first().unwrap().0);
-            // Lifting (above) minted ids in `[0, id_base)`. Give each function a
+            // Lifting (above) minted ids below the stride. Each function has a
             // disjoint, stride-spaced id range keyed by its position in the
             // deterministic lift order, so the ids it mints are independent of
-            // scheduling once the loop is parallelized. STRIDE ≫ any plausible
-            // per-function local count, and the first base equals the lifting
-            // high-water mark, so the ranges never overlap each other or lifting.
-            // The output does NOT depend on the absolute id values (only on the
-            // per-function creation ORDER, which is thread-independent) — verified
-            // byte-identical to the serial path — so no post-merge renumber is
-            // needed; the strided bases alone make the whole pipeline deterministic.
+            // scheduling once the loop is parallelized, and lifting can number a
+            // single block's versions. STRIDE is far above any plausible
+            // per-function local count. The output does NOT depend on the absolute
+            // id values (only on the per-function creation ORDER, which is
+            // thread-independent), so no post-merge renumber is needed.
             drop(deser_timer);
             drop(profile_deser);
-            let id_base = ast::current_local_id();
             let func_count = lifted.len() as u64;
-            const ID_STRIDE: u64 = 1 << 40;
+            assert!(ast::current_local_id() < ID_STRIDE);
             let par_timer = prof::Timer::new(&prof::PAR_LOOP_WALL);
             let profile_parallel = ast::telemetry::Span::new("PAR_LOOP_WALL");
             // Decompile every function in parallel. Each function is independent
@@ -983,10 +1039,7 @@ fn decompile_bytecode_internal(
             // Collect into an index-ordered Vec first so the result is
             // deterministic regardless of completion order, then build the map.
             use rayon::prelude::*;
-            let decompiled = lifted
-                .into_par_iter()
-                .enumerate()
-                .map(|(func_idx, (ast_function, function, upvalues_in))| {
+            let decompile_one = |(func_idx, (ast_function, function, upvalues_in)): (usize, (Arc<Mutex<ast::Function>>, Function, Vec<ast::RcLocal>))| {
                     use std::{fmt::Write, panic};
 
                     // LOAD-BEARING for both single and batch determinism: every
@@ -998,9 +1051,10 @@ fn decompile_bytecode_internal(
                     // including, under `decompile_batch`, functions from a *different*
                     // script. Do not introduce id minting above this line or move the
                     // serial tail into a rayon region without an equivalent re-base.
-                    ast::set_local_id_base(id_base + func_idx as u64 * ID_STRIDE);
+                    ast::set_local_id_base((func_idx as u64 + 1) * ID_STRIDE);
                     let function_id = function.id;
                     let live_self_updates = self_updates.get(function_id).copied().unwrap_or(false);
+                    let holds_copies = held_copies.get(function_id).copied().unwrap_or(false);
                     let readonly_upvalues = capture_effects.readonly.get(function_id)
                         .map(Vec::as_slice).unwrap_or(&[]);
                     let written_slots = capture_effects.refusal.is_none().then_some(capture_effects.written.as_slice());
@@ -1030,6 +1084,7 @@ fn decompile_bytecode_internal(
                             written_slots,
                             sharing,
                             live_self_updates,
+                            holds_copies,
                         )
                     });
 
@@ -1081,8 +1136,15 @@ fn decompile_bytecode_internal(
                             )
                         }
                     }
-                })
-                .collect::<Vec<_>>();
+                };
+            // Handing functions to other workers costs more than a small
+            // script's take.
+            let parallel = chunk.functions.iter().map(|function| function.instructions.len()).sum::<usize>() >= PARALLEL_INSTRUCTIONS;
+            let decompiled: Vec<_> = if parallel {
+                lifted.into_par_iter().enumerate().map(decompile_one).collect()
+            } else {
+                lifted.into_iter().enumerate().map(decompile_one).collect()
+            };
             drop(par_timer);
             drop(profile_parallel);
             let mut function_diagnostics = Vec::new();
@@ -1104,7 +1166,7 @@ fn decompile_bytecode_internal(
             // gets a deterministic id. Today those are all NAMED locals whose
             // rendering is id-independent, but this keeps determinism structural
             // rather than incidental.
-            ast::set_local_id_base(id_base + func_count * ID_STRIDE);
+            ast::set_local_id_base((func_count + 1) * ID_STRIDE);
 
             let main = ByAddress(main);
             upvalues.remove(&main);
@@ -1138,7 +1200,9 @@ fn decompile_bytecode_internal(
             drop(upvalues);
             // Opt-in, read-only stage snapshots for output-quality investigation.
             // Formatting has no emission observer here and never assigns names.
-            let dump_stages = std::env::var("MEDAL_DUMP_AST_STAGES").ok();
+            static DUMP_STAGES: std::sync::LazyLock<Option<String>> =
+                std::sync::LazyLock::new(|| std::env::var("MEDAL_DUMP_AST_STAGES").ok());
+            let dump_stages = &*DUMP_STAGES;
             let dump_stage = |stage: &str, body: &ast::Block| {
                 if dump_stages.as_deref().is_some_and(|selection|
                     selection == "all" || selection.split(',').any(|selected| selected.trim() == stage))
@@ -1148,6 +1212,9 @@ fn decompile_bytecode_internal(
                 }
             };
             dump_stage("linked", &body);
+            // The passes below reach every function through this list, made
+            // anew where one adds functions and dropped where one counts owners.
+            let functions = ast::functions::Chunk::of(&body);
             // `r = c and x or d and y or r` from the jumps Luau compiles it
             // to, before the de-inliners compare helpers with their copies.
             ast::conditional_expressions::fold_value_chains(&mut body);
@@ -1155,7 +1222,7 @@ fn decompile_bytecode_internal(
             // early returns.  This is the structured cross-jumping half of P1:
             // exact common tails are shared before the statement de-inliner tries
             // to recover helper calls from the now-compact regions.
-            if std::env::var_os("MEDAL_DUMP_PRE_DEINLINE").is_some() {
+            if ast::env_flag!("MEDAL_DUMP_PRE_DEINLINE") {
                 eprintln!(
                     "---- PRE-DEINLINE {} ----
 {body}
@@ -1163,22 +1230,38 @@ fn decompile_bytecode_internal(
                     script_name.unwrap_or("?")
                 );
             }
+            // Whether cross-jumping the tree as it stands changes nothing.
+            let mut settled;
             {
                 let _t = crate::prof::Timer::new(&crate::prof::S_FACTOR_INITIAL);
                 let span = ast::telemetry::Span::ast("S_FACTOR_INITIAL", &body, true);
                 let changed = ast::factor_common_tails::factor_common_tails(&mut body);
                 ast::telemetry::count("changed_calls", u64::from(changed));
                 span.finish_ast(&body, true);
+                if changed {
+                    ast::functions::refresh(&body);
+                }
+                settled = !changed;
             }
             loop {
                 ast::telemetry::count("deinline_factor_iterations", 1);
-                {
+                let mut rewritten = false;
+                if ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined {
                     let _t = crate::prof::Timer::new(&crate::prof::S_DEINLINE);
                     let span = ast::telemetry::Span::ast("S_DEINLINE", &body, true);
                     // A literal kept aside back in the tree is scanned again.
-                    while ast::deinline::deinline_orphans_in_with_literal_numbers(&mut body, &mut chunk_orphans,
-                        nested_orphans, !options.assume_standard_libraries) {}
+                    loop {
+                        let run = ast::deinline::deinline_orphans_in_with_literal_numbers(&mut body, &mut chunk_orphans,
+                            nested_orphans, !options.assume_standard_libraries);
+                        rewritten |= run.changed;
+                        if !run.again {
+                            break;
+                        }
+                    }
                     span.finish_ast(&body, true);
+                }
+                if settled && !rewritten {
+                    break;
                 }
                 // Replacing an inlined region by a call can make formerly
                 // different branch tails identical. Cross-jump those fresh
@@ -1194,6 +1277,8 @@ fn decompile_bytecode_internal(
                 if !changed {
                     break;
                 }
+                settled = false;
+                ast::functions::refresh(&body);
             }
             {
                 // The function-name folds the SSA inliner left for the
@@ -1202,6 +1287,7 @@ fn decompile_bytecode_internal(
                 let _span = ast::telemetry::Span::new("S_FOLD_FUNCTION_NAMES");
                 if named_store_folds {
                     ast::fold_function_names::fold_function_names(&mut body);
+                    ast::functions::refresh(&body);
                 }
             }
             dump_stage("statement_deinline", &body);
@@ -1210,7 +1296,9 @@ fn decompile_bytecode_internal(
             // running de-inline again was measured byte-identical on the corpus.
             if !options.no_synth_helpers {
                 ptime!(S_SYNTH_HELPERS);
-                ast::synthesize_terminal_helpers::synthesize_terminal_helpers(&mut body);
+                if ast::synthesize_terminal_helpers::synthesize_terminal_helpers(&mut body) > 0 {
+                    ast::functions::refresh(&body);
+                }
             }
             {
                 ptime!(S_CLEANUP_RETURNS);
@@ -1245,10 +1333,11 @@ fn decompile_bytecode_internal(
             }
             if options.synthesize_arithmetic_loops {
                 ptime!(S_REROLL_ARITHMETIC);
-                ast::reroll_arithmetic::reroll_arithmetic(&mut body);
+                ast::functions::unowned(&mut body, |body| { ast::reroll_arithmetic::reroll_arithmetic(body); });
             }
             // `x, y = f()` before naming sees the call's results land in `x, y`.
             ast::fold_tuple_copies::fold_tuple_copies(&mut body);
+            let functions = functions.owning_no_locals();
             let legacy_naming = {
                 ptime!(S_NAME_LOCALS);
                 name_locals_with_evidence(
@@ -1272,6 +1361,7 @@ fn decompile_bytecode_internal(
                 ptime!(S_RECOVER_METHODS);
                 ast::recover_methods::recover_methods(&mut body);
             }
+            let functions = functions.unwrap_or_else(|| ast::functions::Chunk::of(&body));
             // `local v = a; if v then v = f(x) end`, left by a call rebuilt in
             // the branch, as `local v = a and f(x)` before temps fold.
             ast::conditional_expressions::fold_self_guards(&mut body);
@@ -1373,6 +1463,7 @@ fn decompile_bytecode_internal(
                 ast::terminal_returns::reconstruct_terminal_returns(&mut body);
                 dump_stage("terminal_returns", &body);
                 ast::canonicalize_branches::canonicalize_branches(&mut body);
+                ast::one_pass_loops::unwrap_one_pass_loops(&mut body);
                 ast::normalize_conditions::normalize_for_statement_output(
                     &mut body,
                     options.assume_no_nan,
@@ -1408,7 +1499,10 @@ fn decompile_bytecode_internal(
             // as a hard chunk-level invariant (including every nested closure): a
             // future unsupported CFG shape must be reported as a decompile error,
             // never silently returned as invalid Luau.
-            if ast::simplify_gotos::function_tree_has_residual_control(&body) {
+            let residual = ast::functions::any(&body, |body| body.any_statement(&mut |statement| matches!(statement,
+                ast::Statement::Goto(_) | ast::Statement::Label(_) | ast::Statement::NumForInit(_) | ast::Statement::NumForNext(_)
+                | ast::Statement::GenericForInit(_) | ast::Statement::GenericForNext(_))));
+            if residual && ast::simplify_gotos::function_tree_has_residual_control(&body) {
                 if function_diagnostics.is_empty() {
                     function_diagnostics.push(DecompileDiagnostic {
                         stage: "final_invariant".to_string(),
@@ -1456,7 +1550,11 @@ fn decompile_bytecode_internal(
                 matches!(instruction, instruction::Instruction::BC { op_code: op_code::OpCode::LOP_FASTCALL
                     | op_code::OpCode::LOP_FASTCALL1 | op_code::OpCode::LOP_FASTCALL2
                     | op_code::OpCode::LOP_FASTCALL2K | op_code::OpCode::LOP_FASTCALL3, .. })));
-            ast::preserve_builtin_calls::preserve_builtin_calls(&mut body, options.assume_standard_libraries, input_fastcalls);
+            let mut census = (!options.assume_standard_libraries)
+                .then(|| ast::preserve_builtin_calls::Census::of(&body, input_fastcalls));
+            if let Some(census) = &census {
+                ast::preserve_builtin_calls::preserve_builtin_calls(&mut body, census);
+            }
             // Repeating decimals as the fractions the compiler folded. Every
             // pass before this one sees the raw literals, as the de-inliner's
             // constant-folded argument recovery (E2) will need.
@@ -1476,6 +1574,7 @@ fn decompile_bytecode_internal(
                 matches!(constant, deserializer::constant::Constant::Vector(..)
                     | deserializer::constant::Constant::VectorD(..))
             })) {
+                census = None;
                 if let Some(pass) = ast::materialize_vectors::spell_vectors(&mut body, vector_spelling)
                     .map_err(DecompileFailure::message)?
                 {
@@ -1490,17 +1589,18 @@ fn decompile_bytecode_internal(
             }
             if options.compact_style {
                 let _span = ast::telemetry::Span::new("S_COMPACT_CONDITIONALS");
+                census = None;
                 ast::compact_conditionals::compact_conditionals(&mut body);
             }
             // A closure the bytecode makes anew stays new where the output
             // would share it (`fresh_closures`).
             if fresh_copies > 0 || may_print_shared_fresh_closures(&chunk, !folded_slots.is_empty()) {
                 let _span = ast::telemetry::Span::new("S_FRESH_CLOSURES");
+                census = None;
                 ast::fresh_closures::keep_fresh_closures(&mut body);
             }
-            ast::forward_declarations::bare_forward_declarations(&mut body);
             ast::compound_bases::fold_compound_bases(&mut body);
-            ast::untruncate_arguments::untruncate_arguments(&mut body, options.assume_standard_libraries);
+            ast::untruncate_arguments::untruncate_arguments(&mut body, options.assume_standard_libraries, census.as_ref());
             // Preserve unfinished array stores and the original hash allocation.
             // An AUX word reading as an allocation only costs the walk.
             let mut table_open_list_snapshots = None;
@@ -1508,7 +1608,7 @@ fn decompile_bytecode_internal(
                 matches!(instruction, instruction::Instruction::BC { op_code: op_code::OpCode::LOP_SETLIST | op_code::OpCode::LOP_NEWTABLE, .. })
             })) {
                 let _span = ast::telemetry::Span::new("S_RESERVE_TABLE_SLOTS");
-                let reservation = ast::rebuild_table_literals::reserve_unfolded_table_slots(&mut body);
+                let reservation = ast::rebuild_table_literals::reserve_unfolded_table_slots(&mut body, census.as_ref());
                 if reservation == Err(ast::rebuild_table_literals::OPEN_LIST_TAIL) {
                     if let Some(pass) = ast::rebuild_table_literals::snapshot_open_list_constructors(&mut body) {
                         if emit_upvalue_analysis {
@@ -1519,15 +1619,21 @@ fn decompile_bytecode_internal(
                         }
                         if options.emit_binding_provenance { local_producers.push(pass); }
                     }
-                    ast::rebuild_table_literals::reserve_unfolded_table_slots(&mut body)
-                        .map_err(DecompileFailure::message)?;
+                    if let Err(refusal) = ast::rebuild_table_literals::reserve_unfolded_table_slots(&mut body, None) {
+                        use ast::set_list::Calls;
+                        return match ast::set_list::rebuilt_calls() {
+                            Calls::Everywhere => Ok(DecompileAttempt::RetryCalls(Calls::OutOfLists)),
+                            Calls::OutOfLists => Ok(DecompileAttempt::RetryCalls(Calls::Inlined)),
+                            Calls::Inlined => Err(DecompileFailure::message(refusal)),
+                        };
+                    }
                 } else if reservation == Err(ast::rebuild_table_literals::LARGE_ALLOCATION)
                     && !globals.dynamic_environment
                     && !globals.unspellable
                     && !globals.written.contains(b"table".as_slice())
                 {
                     ast::rebuild_table_literals::create_large_allocations(&mut body);
-                    ast::rebuild_table_literals::reserve_unfolded_table_slots(&mut body)
+                    ast::rebuild_table_literals::reserve_unfolded_table_slots(&mut body, None)
                         .map_err(DecompileFailure::message)?;
                 } else {
                     reservation.map_err(DecompileFailure::message)?;
@@ -1590,13 +1696,17 @@ fn decompile_bytecode_internal(
                 let _span = ast::telemetry::Span::new("S_RETURN_TYPES");
                 ast::return_types::annotate(&mut body);
             }
+            drop(functions);
             let (out, source_occurrences, emission_map) = {
                 ptime!(S_FORMAT);
                 if emit_upvalue_analysis {
                     ast::formatter::format_with_emission_map_options(&body, Default::default(), options.emit_binding_provenance, options.compact_annotations)
                         .map_err(|_| DecompileFailure::message("formatting failed"))?
                 } else {
-                    (body.to_string(), Vec::new(), Default::default())
+                    let mut out = String::new();
+                    ast::formatter::Formatter::format(&body, &mut out, Default::default())
+                        .expect("a Display implementation returned an error unexpectedly");
+                    (out, Vec::new(), Default::default())
                 }
             };
             if stats::enabled() {
@@ -1668,7 +1778,9 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
         // The function each register was last loaded with in straight-line
         // code: the generator a generic loop is prepared over.
         let mut generators = [Generator::Unknown; 256];
-        let targets = jump_targets(&function.instructions);
+        let prepares = function.instructions.iter().any(|instruction| matches!(instruction,
+            Instruction::AD { op_code: OpCode::LOP_FORGPREP_NEXT | OpCode::LOP_FORGPREP_INEXT, .. }));
+        let targets = if prepares { jump_targets(&function.instructions) } else { Vec::new() };
         let mut pc = 0;
         while let Some(instruction) = function.instructions.get(pc) {
             let (Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. }) =
@@ -1676,7 +1788,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
             let at = pc;
             pc += if op_code.has_aux() { 2 } else { 1 };
             let pc = at;
-            if targets[pc] {
+            if prepares && targets[pc] {
                 generators = [Generator::Unknown; 256];
             }
             match *instruction {
@@ -1760,7 +1872,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
                 }
                 _ => {}
             }
-            track_generators(&mut generators, instruction);
+            if prepares { track_generators(&mut generators, instruction); }
         }
         let spelled = function.constants.iter().all(|constant| match *constant {
             Constant::Number(value) => spelled_nan(value),
@@ -1955,8 +2067,8 @@ pub fn decompile_batch_with_options(
         return items.par_iter().map(decompile).collect();
     }
     let (representatives, slots, mut remaining) = batch_layout(items);
-    let mut results = representatives.par_iter().map(|&index| Some(decompile(&items[index])))
-        .collect::<Vec<_>>();
+    let sizes = representatives.iter().map(|&index| items[index].bytecode.len()).collect::<Vec<_>>();
+    let mut results = par_by_size(&sizes, |at| Some(decompile(&items[representatives[at]])));
     slots.into_iter().map(|slot| {
         remaining[slot] -= 1;
         if remaining[slot] == 0 { results[slot].take().unwrap() }
@@ -2298,17 +2410,22 @@ fn terminal_cleanup_block(function: &Function) -> Option<petgraph::stable_graph:
 }
 
 /// False is the original round/budget schedule, retained as an independent
-/// test oracle. Specialization skips only topology/phi passes proved inert;
-/// the SSA inliner still executes at its original point exactly once.
+/// test oracle. Specialization skips only passes proved inert: topology/phi
+/// passes on a terminal block, and any pass on what it last left unchanged.
 fn cleanup_ssa<const SPECIALIZE: bool>(
     function: &mut Function,
-    local_to_group: &FxHashMap<ast::RcLocal, usize>,
+    local_to_group: &ssa::construct::RegisterGroups,
     cells: &mut CellGroups,
     incoming_upvalue_ids: &FxHashSet<u64>,
     mut rounds_left: usize,
 ) -> bool {
     let mut changed = true;
     let mut dominator_cache = None;
+    // Inlining again would change nothing, nor would any other pass that has
+    // run since: what it left is what the last one saw.
+    let mut settled = false;
+    // As if its empty entry block had just been merged into it.
+    let mut merged = function.single_block;
     while changed {
         if rounds_left == 0 {
             return false;
@@ -2321,27 +2438,36 @@ fn cleanup_ssa<const SPECIALIZE: bool>(
             SSA_CLEANUP_TERMINAL_ADMISSIONS.with(|count| count.set(count.get() + 1));
             ast::telemetry::count("ssa_cleanup_terminal_statements",
                 function.blocks().next().unwrap().1.len() as u64);
-            ptime!(F_SSA_INLINE);
-            ssa::inline::inline_with_readonly_captures(function, local_to_group,
-                cells.upvalue_to_group, cells.readonly_ids, Some(incoming_upvalue_ids));
+            for _ in 0..1 + usize::from(merged) {
+                if settled { break; }
+                ptime!(F_SSA_INLINE);
+                settled = ssa::inline::inline_with_readonly_captures(function, local_to_group,
+                    cells.upvalue_to_group, cells.readonly_ids, Some(incoming_upvalue_ids));
+            }
             return true;
         }
 
-        let dominators = dominator_cache.get_or_insert_with(|| {
-            ptime!(F_SIMPLE_FAST);
-            cfg::dominators::Dominators::new(function.graph(), function.entry().unwrap())
-        });
+        let nodes = function.graph().node_count();
         let topology_changed = {
             ptime!(F_STRUCTURE_JUMPS);
-            structure_jumps(function, dominators)
+            structure_jumps(function, &mut dominator_cache) | std::mem::take(&mut merged)
         };
         changed |= topology_changed;
+        if SPECIALIZE && settled && !topology_changed && function.graph().node_count() == nodes {
+            return true;
+        }
 
         {
             ptime!(F_SSA_INLINE);
-            ssa::inline::inline_with_readonly_captures(function, local_to_group,
+            settled = ssa::inline::inline_with_readonly_captures(function, local_to_group,
                 cells.upvalue_to_group, cells.readonly_ids, Some(incoming_upvalue_ids));
         }
+        function.settled = None;
+        if SPECIALIZE && terminal_cleanup_block(function).is_some() {
+            continue;
+        }
+        // A pass that mints locals on every run may not skip one.
+        let minted = ast::current_local_id();
 
         let sc = {
             ptime!(F_STRUCTURE_CONDS);
@@ -2371,6 +2497,7 @@ fn cleanup_ssa<const SPECIALIZE: bool>(
             changed = true;
             cells.adopt_replacements(&local_map);
         }
+        settled &= !sc.changed && !rp && local_map.is_empty() && ast::current_local_id() == minted;
         {
             ptime!(F_APPLY_MAP);
             ssa::construct::apply_local_map(function, local_map);
@@ -2449,6 +2576,27 @@ fn unwritten_cells(
     passed_roots
 }
 
+/// See [`Function::reassigned_captures`]; `written_slots` as for
+/// [`unwritten_cells`].
+fn reassigned_captures(function: &Function, written_slots: &[Vec<bool>]) -> FxHashSet<ast::RcLocal> {
+    let (mut captured, mut written) = (FxHashSet::default(), FxHashSet::default());
+    for (_, block) in function.blocks() {
+        for statement in block.iter() {
+            statement.traverse_rvalues_ref(&mut |value| {
+                let ast::RValue::Closure(closure) = value else { return };
+                let prototype = closure.function.0.lock().bytecode_proto_id;
+                for (slot, upvalue) in closure.upvalues.iter().enumerate() {
+                    let ast::Upvalue::Ref(local) = upvalue else { continue };
+                    let assigned = prototype.and_then(|prototype| written_slots.get(prototype)?.get(slot).copied());
+                    if assigned.unwrap_or(true) { written.insert(local.clone()) } else { captured.insert(local.clone()) };
+                }
+            });
+        }
+    }
+    captured.retain(|local| !written.contains(local));
+    captured
+}
+
 #[cfg(test)]
 mod ssa_cleanup_tests;
 
@@ -2470,15 +2618,19 @@ fn decompile_function(
     sharing: ast::coalesce_locals::Sharing,
     // In-place updates may print as one variable (`offset += 1`).
     live_self_updates: bool,
+    holds_copies: bool,
 ) -> (
     ByAddress<Arc<Mutex<ast::Function>>>,
     Vec<ast::RcLocal>,
     Option<DecompileDiagnostic>,
     Option<Box<cfg::provenance::FunctionTrace>>,
 ) {
-    let function_identity = format!("p{}", function.id);
-    function.minted_ids = ast::current_local_id();
-    let (local_count, local_groups, upvalue_in_groups, upvalue_passed_groups) = {
+    let function_id = function.id;
+    let minted_ids = ast::current_local_id();
+    if function.may_hold_closures && let Some(written_slots) = written_slots {
+        function.reassigned_captures = reassigned_captures(&function, written_slots);
+    }
+    let (_, local_to_group, upvalue_in_groups, upvalue_passed_groups) = {
         ptime!(F_SSA_CONSTRUCT);
         cfg::ssa::construct(&mut function, &upvalues_in)
     };
@@ -2505,24 +2657,19 @@ fn decompile_function(
         .map(ast::RcLocal::stable_id).collect::<FxHashSet<_>>();
     // Every other local, including a cell passed to a child closure, is a
     // register of this function.
-    let incoming_upvalue_ids = upvalue_in_groups.iter()
-        .flat_map(|(root, group)| std::iter::once(root).chain(group.iter()))
-        .map(ast::RcLocal::stable_id).collect::<FxHashSet<_>>();
-    let mut protected_upvalue_locals = upvalue_in_groups
-        .iter()
-        .flat_map(|(root, group)| std::iter::once(root).chain(group.iter()))
-        .chain(upvalue_passed_groups.iter().flat_map(|group| group.iter()))
-        .chain(passed_group_roots.iter())
-        .cloned()
-        .collect::<FxHashSet<_>>();
-    let mut local_capture_bindings = upvalue_passed_groups
-        .iter()
-        .flat_map(|group| group.iter())
-        .chain(passed_group_roots.iter())
-        .cloned()
-        .collect::<FxHashSet<_>>();
+    let incoming = || upvalue_in_groups.iter()
+        .flat_map(|(root, group)| std::iter::once(root).chain(group.iter()));
+    let passed = || upvalue_passed_groups.iter().flat_map(|group| group.iter()).chain(&passed_group_roots);
+    let incoming_count = upvalue_in_groups.iter().map(|(_, group)| group.len() + 1).sum::<usize>();
+    let cell_count = incoming_count + upvalue_passed_groups.iter().map(|group| group.len() + 1).sum::<usize>();
+    let mut incoming_upvalue_ids = FxHashSet::with_capacity_and_hasher(incoming_count, Default::default());
+    incoming_upvalue_ids.extend(incoming().map(ast::RcLocal::stable_id));
+    let mut protected_upvalue_locals = FxHashSet::with_capacity_and_hasher(cell_count, Default::default());
+    protected_upvalue_locals.extend(incoming().chain(passed()).cloned());
+    let mut local_capture_bindings = passed().cloned().collect::<FxHashSet<_>>();
     let passed_roots = passed_group_roots.iter().cloned().collect::<FxHashSet<_>>();
-    let mut upvalue_to_group = upvalue_in_groups
+    let mut upvalue_to_group = IndexMap::with_capacity_and_hasher(cell_count, Default::default());
+    upvalue_to_group.extend(upvalue_in_groups
         .into_iter()
         .chain(
             upvalue_passed_groups
@@ -2530,20 +2677,14 @@ fn decompile_function(
                 .zip(passed_group_roots)
                 .map(|(group, root)| (root, group)),
         )
-        .flat_map(|(i, g)| g.into_iter().map(move |u| (u, i.clone())))
-        .collect::<IndexMap<_, _>>();
+        .flat_map(|(i, g)| g.into_iter().map(move |u| (u, i.clone()))));
     // The SSA inliner still treats these as cells: this function writes
     // them, and every version is one variable once destructed.
     let unwritten_cells = unwritten_cells(&function, &upvalue_to_group, passed_roots, written_slots);
-    // TODO: do we even need this?
-    let local_to_group = local_groups
-        .into_iter()
-        .enumerate()
-        .flat_map(|(i, g)| g.into_iter().map(move |l| (l, i)))
-        .collect::<FxHashMap<_, _>>();
     {
         ptime!(F_PRESERVE);
         cfg::source_bindings::preserve_conditional_results(&function, &protected_upvalue_locals);
+        cfg::source_bindings::mark_declared_nils(&function, &local_to_group);
     }
     // TODO: REFACTOR: some way to write a macro that states
     // if cfg::ssa::inline results in change then structure_jumps, structure_compound_conditionals,
@@ -2574,7 +2715,7 @@ fn decompile_function(
         ast_function.lock().body = unsupported_structuring_sentinel();
         return (ByAddress(ast_function), upvalues_in, Some(DecompileDiagnostic {
             stage: "ssa_cleanup".into(), code: "rewrite_budget_exhausted".into(),
-            function: function_identity, message: "CFG simplification exceeded its size-derived iteration budget".into(),
+            function: format!("p{function_id}"), message: "CFG simplification exceeded its size-derived iteration budget".into(),
         }), function.provenance.take());
     }
     // Values that took a passed cell's place in cleanup are its versions too.
@@ -2600,7 +2741,6 @@ fn decompile_function(
             &mut function,
             upvalue_to_group,
             upvalues_in.iter().cloned().collect(),
-            local_count,
         )
         .with_register_groups(&local_to_group)
         .with_unwritten_cells(&unwritten_cells)
@@ -2634,19 +2774,18 @@ fn decompile_function(
     // the per-function allocator before building the fallback so failed
     // speculation cannot perturb fallback names or local identity ordering.
     let source_like_id_base = ast::current_local_id();
-    let source_like_protected_locals = upvalues_in
-        .iter()
-        .chain(fallback_source.as_ref().unwrap().parameters.iter())
-        .chain(protected_upvalue_locals.iter())
-        .cloned()
-        .collect::<FxHashSet<_>>();
+    let mut source_like_protected_locals = protected_upvalue_locals;
+    source_like_protected_locals.extend(
+        upvalues_in.iter().chain(&fallback_source.as_ref().unwrap().parameters).cloned(),
+    );
     let params;
     let is_variadic = fallback_source.as_ref().unwrap().is_variadic;
     let mut fallback_function = None;
     let mut used_certified_dispatcher = false;
     // A straight-line function is its own structure. Without a trace (whose
     // node origins record clones) its statements move out of the CFG instead
-    // of being cloned; such a block can never need the control-flow fallback.
+    // of being cloned, as do most of any function's when source-like
+    // structuring succeeds: its result can never need the control-flow fallback.
     let terminal_block = if trace.is_none() {
         restructure::take_terminal_single_block(fallback_source.as_mut().unwrap())
     } else { None };
@@ -2655,6 +2794,10 @@ fn decompile_function(
         ptime!(F_RESTRUCTURE);
         let source_like_attempt = match terminal_block {
             Some(block) => restructure::StructureAttempt::Structured(block),
+            None if trace.is_none() => restructure::lift_source_like_attempt_moving_with_ignored_locals(
+                fallback_source.as_mut().unwrap(),
+                &source_like_protected_locals,
+            ),
             None => restructure::lift_source_like_attempt_borrowed_with_ignored_locals(
                 fallback_source.as_ref().unwrap(),
                 &source_like_protected_locals,
@@ -2697,7 +2840,8 @@ fn decompile_function(
             }
         }
     };
-    {
+    // A straight-line block has no jump or branch for these passes to change.
+    if !took_terminal_block {
         ptime!(F_SIMPLIFY_GOTOS);
         simplify_gotos(&mut lifted);
     }
@@ -2705,7 +2849,7 @@ fn decompile_function(
     // Otherwise their shared SSA identities force branch-private temporaries
     // into a common ancestor, and late factoring leaves those declarations
     // stranded outside the helper bodies the de-inliner should recognize.
-    {
+    if !took_terminal_block {
         ptime!(F_FACTOR_TAILS);
         ast::factor_common_tails::factor_function_tails(&mut lifted, &source_like_protected_locals);
     }
@@ -2717,13 +2861,21 @@ fn decompile_function(
     // Exhaustion adapters were already placed from CFG edge ownership.
     // Neither nil-seed history nor a ForOrigin alone would prove their
     // ordering in a later AST rewrite.
-    ast::coalesce_locals::coalesce_generated_locals_in_function(
-        &mut lifted, &source_like_protected_locals, &params, &upvalues_in, sharing,
-    );
+    // Every local of the body but the parameters and incoming upvalues was
+    // minted for this function: too few of them cannot pass the limit.
+    let minted = ast::current_local_id().saturating_sub(minted_ids) as usize;
+    let apart = sharing == ast::coalesce_locals::Sharing::Apart;
+    if !(apart && holds_copies)
+        && (sharing > ast::coalesce_locals::Sharing::Deferred || minted + params.len() > ast::coalesce_locals::LOCAL_LIMIT) {
+        ast::coalesce_locals::coalesce_generated_locals_in_function(
+            &mut lifted, &source_like_protected_locals, &params, &upvalues_in, sharing,
+        );
+    }
     drop(coalesce_timer);
     let checks_timer = prof::Timer::new(&prof::F_CHECKS);
-    let residual = ast::simplify_gotos::block_has_goto_or_label(&lifted)
-        || ast::simplify_gotos::block_has_unlowered_control(&lifted);
+    let mut residual = !took_terminal_block
+        && (ast::simplify_gotos::block_has_goto_or_label(&lifted)
+            || ast::simplify_gotos::block_has_unlowered_control(&lifted));
     drop(checks_timer);
     if residual {
         let locals_to_ignore = upvalues_in.iter().chain(params.iter()).cloned().collect();
@@ -2733,8 +2885,9 @@ fn decompile_function(
         }
         let fallback_function = fallback_function
             .or_else(|| fallback_source.take().map(|function| function.deep_clone()));
-        if control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl || took_terminal_block {
-            debug_assert!(!took_terminal_block, "a straight-line block has no residual control flow");
+        let moved = used_source_like && trace.is_none();
+        if control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl || moved {
+            debug_assert!(!moved, "a structured function has no residual control flow");
             lifted = unsupported_structuring_sentinel();
         } else if let Some(fallback) = fallback_function.and_then(|function| {
             used_certified_dispatcher = true;
@@ -2759,37 +2912,39 @@ fn decompile_function(
         // caller asked for proof that no synthetic control was needed, and
         // this function did not have that proof at the structuring boundary.
         lifted = unsupported_structuring_sentinel();
+        residual = true;
     }
-    {
+    if !took_terminal_block {
         ptime!(F_FLATTEN_GUARDS);
         flatten_guards(&mut lifted);
     }
     let block = Arc::new(lifted.into());
     {
         ptime!(F_DECLARE_LOCALS);
-        LocalDeclarer::default().declare_locals(
+        LocalDeclarer::new(minted_ids).declare_locals(
             // TODO: why does block.clone() not work?
             Arc::clone(&block),
-            &upvalues_in.iter().chain(params.iter()).cloned().collect(),
+            upvalues_in.iter().chain(&params),
         );
     }
-    {
-        ptime!(F_HOIST);
-        hoist_locals_for_gotos(&mut block.lock());
-    }
-    // General irreducible Relooper fallback runs after LocalDeclarer: its state
-    // transitions cross synthetic loop iterations, so declarations live across
-    // those transitions must already be known and can be hoisted outside exactly
-    // that local dispatcher (without guessing parameters/upvalues).
-    // A dispatcher introduced for an inner region can expose a now-local
-    // direct-label set in its parent. Iterate to a fixed point so one pass
-    // does not leave a validly lowerable residual label behind.
-    while ast::simplify_gotos::structure_irreducible_dispatchers(&mut block.lock()) != 0 {}
+    // Nested functions are lowered, and diagnosed, on their own.
+    let diagnostic = if residual {
+        {
+            ptime!(F_HOIST);
+            hoist_locals_for_gotos(&mut block.lock());
+        }
+        // General irreducible Relooper fallback runs after LocalDeclarer: its state
+        // transitions cross synthetic loop iterations, so declarations live across
+        // those transitions must already be known and can be hoisted outside exactly
+        // that local dispatcher (without guessing parameters/upvalues).
+        // A dispatcher introduced for an inner region can expose a now-local
+        // direct-label set in its parent. Iterate to a fixed point so one pass
+        // does not leave a validly lowerable residual label behind.
+        while ast::simplify_gotos::structure_irreducible_dispatchers(&mut block.lock()) != 0 {}
 
-    // Capture a typed reason at the function boundary. The final chunk-level
-    // invariant still decides success/failure, but this preserves which
-    // function and which proof stage produced the residual control flow.
-    let diagnostic = {
+        // Capture a typed reason at the function boundary. The final chunk-level
+        // invariant still decides success/failure, but this preserves which
+        // function and which proof stage produced the residual control flow.
         let body = block.lock();
         ast::simplify_gotos::function_tree_has_residual_control(&body)
         .then(|| DecompileDiagnostic {
@@ -2798,7 +2953,7 @@ fn decompile_function(
                 .as_ref()
                 .map(|(code, _)| code.clone())
                 .unwrap_or_else(|| "residual_control_flow".to_string()),
-            function: function_identity,
+            function: format!("p{function_id}"),
             message: source_like_rejection
                 .map(|(_, message)| message)
                 .unwrap_or_else(|| {
@@ -2806,6 +2961,8 @@ fn decompile_function(
                         .to_string()
                 }),
         })
+    } else {
+        None
     };
 
     {
@@ -4209,6 +4366,16 @@ mod v11_fixtures {
     }
 
     #[test]
+    fn results_by_size_keep_index_order() {
+        for sizes in [vec![], vec![0], vec![0, 0, 0], vec![5, 900, 1, 40, 40, 3, 0, 2, 7]] {
+            let started = parking_lot::Mutex::new(Vec::new());
+            let results = crate::par_by_size(&sizes, |index| { started.lock().push(index); index * 2 });
+            assert_eq!(results, (0..sizes.len()).map(|index| index * 2).collect::<Vec<_>>());
+            assert_eq!(started.lock().len(), sizes.len());
+        }
+    }
+
+    #[test]
     fn batch_empty_is_empty() {
         assert!(super::decompile_batch(&[]).is_empty());
     }
@@ -4261,6 +4428,15 @@ mod correctness_regressions {
             "-- Roblox could not compile this script:\n-- first\n--\n-- second\n-- third"
         );
         assert_eq!(decompile(b"\0"), "-- Roblox could not compile this script");
+    }
+
+    /// Diagnostics trace every lifted statement, so nothing moves while lifting.
+    #[test]
+    fn moving_temporaries_while_lifting_changes_no_source() {
+        let bytecode = BASE64_STANDARD.decode(NESTED_LOOP_UPVALUE_REBIND).unwrap();
+        let options = super::DecompileOptions { emit_binding_provenance: true, ..Default::default() };
+        let traced = super::try_decompile_bytecode_artifact_with_options(&bytecode, 1, None, options).unwrap();
+        assert_eq!(super::try_decompile_bytecode_with_script_name(&bytecode, 1, None).unwrap(), traced.source);
     }
 
     #[test]

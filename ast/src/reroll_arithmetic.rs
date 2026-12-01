@@ -1,9 +1,8 @@
 //! Synthesize a finite numeric loop from an exact ordered accumulation.
 //! This is equivalence-based presentation, not evidence of a unique source loop.
 
-use rustc_hash::FxHashMap;
 
-use crate::inline_temps::{collect_closures_in_statement, collect_usage, Usage};
+use crate::inline_temps::{collect_closures_in_statement, collect_usage, Usages};
 use crate::{
     Assign, Binary, BinaryOperation, Block, Comment, LValue, Literal, Local, NumericFor, RValue,
     RcLocal, Return, Statement, Traverse,
@@ -55,7 +54,7 @@ fn protect_expressions(value: &RValue, protected: &mut [bool; MAX_ITERATIONS + 1
 
 fn walk(
     body: &mut Block,
-    usage: &FxHashMap<RcLocal, Usage>,
+    usage: &Usages,
     protected: &[bool; MAX_ITERATIONS + 1],
     remaining: &mut usize,
 ) {
@@ -107,7 +106,7 @@ fn declaration(statement: &Statement) -> Option<(&RcLocal, &RValue)> {
     Some((local, &assign.right[0]))
 }
 
-fn private_once(local: &RcLocal, usage: &FxHashMap<RcLocal, Usage>) -> bool {
+fn private_once(local: &RcLocal, usage: &Usages) -> bool {
     usage
         .get(local)
         .is_some_and(|u| u.writes == 1 && !u.captured)
@@ -169,7 +168,7 @@ fn expression(value: &RValue) -> Option<(Term, usize)> {
     Some((first, terms.len()))
 }
 
-fn candidate(stmts: &[Statement], usage: &FxHashMap<RcLocal, Usage>) -> Option<Candidate> {
+fn candidate(stmts: &[Statement], usage: &Usages) -> Option<Candidate> {
     if let Statement::Return(ret) = &stmts[0] {
         if ret.values.len() != 1 {
             return None;

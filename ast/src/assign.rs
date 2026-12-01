@@ -43,19 +43,19 @@ impl Assign {
 }
 
 impl Traverse for Assign {
-    fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::LValue) -> bool) -> bool {
+    fn visit_lvalues<'a, F: FnMut(&'a crate::LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.left.iter().all(visit)
     }
 
-    fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::LValue) -> bool) -> bool {
+    fn visit_lvalues_mut<'a, F: FnMut(&'a mut crate::LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.left.iter_mut().all(visit)
     }
 
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.right.iter().all(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.right.iter_mut().all(visit)
     }
 
@@ -83,7 +83,7 @@ impl SideEffects for Assign {
 }
 
 impl LocalRw for Assign {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.left.iter().all(|value| value.visit_local_reads(visit))
             && self.right.iter().all(|value| value.visit_local_reads(visit))
     }
@@ -92,7 +92,7 @@ impl LocalRw for Assign {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.left.iter_mut().all(|value| value.visit_local_reads_mut(visit))
             && self.right.iter_mut().all(|value| value.visit_local_reads_mut(visit))
     }
@@ -101,11 +101,11 @@ impl LocalRw for Assign {
         crate::local::collect_reads_mut(self)
     }
 
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.left.iter().all(|value| value.visit_local_writes(visit))
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.left.iter_mut().all(|value| value.visit_local_writes_mut(visit))
     }
 
@@ -134,6 +134,7 @@ impl fmt::Display for Assign {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_assign(self)
     }

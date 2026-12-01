@@ -3,9 +3,9 @@
 //! nested blocks and closure bodies deliberately remain outside this selector.
 use crate::{LValue, RValue, Statement, Traverse};
 
-pub(crate) fn visit_stmt_rvalues<'a>(
+pub(crate) fn visit_stmt_rvalues<'a, F: FnMut(&'a RValue) -> bool + ?Sized>(
     statement: &'a Statement,
-    visit: &mut dyn FnMut(&'a RValue) -> bool,
+    visit: &mut F,
 ) -> bool {
     match statement {
         Statement::Assign(assign) => {
@@ -28,9 +28,9 @@ pub(crate) fn visit_stmt_rvalues<'a>(
     }
 }
 
-pub(crate) fn visit_stmt_rvalues_mut<'a>(
+pub(crate) fn visit_stmt_rvalues_mut<'a, F: FnMut(&'a mut RValue) -> bool + ?Sized>(
     statement: &'a mut Statement,
-    visit: &mut dyn FnMut(&'a mut RValue) -> bool,
+    visit: &mut F,
 ) -> bool {
     match statement {
         Statement::Assign(assign) => {

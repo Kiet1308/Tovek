@@ -1,51 +1,142 @@
-use crate::function::Function;
+use crate::{function::Function, ssa::construct::RegisterGroups};
 use ast::{LocalRw, Reduce, SideEffects, Traverse};
 use ast::FxIndexMap as IndexMap;
-use itertools::{Either, Itertools};
-use petgraph::visit::EdgeRef;
-use rustc_hash::{FxHashMap, FxHashSet};
+use petgraph::{stable_graph::NodeIndex, visit::EdgeRef};
+use rustc_hash::FxHashSet;
 
-mod facts;
+#[cfg(test)]
+mod reference;
 mod schedule;
 
-/// How many times each local is read, in dense slots (see [`ast::dense`]).
+/// How many times a local is read, and one place that reads it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Reads {
+    count: u32,
+    node: u32,
+    /// A statement of `node`, or `ARGUMENT` + a position among the arguments
+    /// of its outgoing edges.
+    at: u32,
+}
+
+impl Reads {
+    pub fn add(&mut self, node: NodeIndex, at: usize) {
+        *self = Self { count: self.count + 1, node: node.index() as u32, at: at as u32 };
+    }
+}
+
+const ARGUMENT: u32 = 1 << 31;
+
+/// The reads of each local, in dense slots (see [`ast::dense`]).
 /// A local that is never read counts zero.
-#[derive(Default)]
-pub(crate) struct Usages {
+#[derive(Debug, Clone, Default)]
+pub struct Usages {
     index: ast::dense::LocalIndex,
-    counts: ast::dense::LocalVec<usize>,
+    reads: ast::dense::LocalVec<Reads>,
+    /// A read left the function and is still counted.
+    inexact: bool,
+    /// The blocks merged since the reads were counted.
+    merged: Vec<(u32, u32, u32)>,
 }
 
 impl Usages {
-    fn census(function: &Function) -> Self {
-        let mut usages = Self { index: function.local_index(), counts: ast::dense::LocalVec::new(0) };
-        for node in function.graph().node_indices() {
-            let mut record = |read: &ast::RcLocal| {
-                *usages.counts.get_mut(usages.index.slot(read)) += 1;
-                true
-            };
-            for statement in function.block(node).unwrap().iter() {
-                statement.visit_local_reads(&mut record);
+    /// The reads in statements of every version of `function`, the first
+    /// minted first.
+    pub(crate) fn of(function: &Function, reads: Vec<Reads>) -> Self {
+        Self { index: function.local_index(), reads: ast::dense::LocalVec::of_minted(reads), ..Self::default() }
+    }
+
+    /// How many reads of `local` there are.
+    pub(crate) fn reads(&self, local: &ast::RcLocal) -> u32 {
+        self.get(local).count
+    }
+
+    /// The statements of `from` now follow the first `offset` of `to`.
+    pub fn merge(&mut self, from: NodeIndex, to: NodeIndex, offset: usize) {
+        self.merged.push((from.index() as u32, to.index() as u32, offset as u32));
+    }
+
+    /// Place what was counted before blocks merged, and count the arguments.
+    fn complete(&mut self, function: &Function) {
+        if !self.merged.is_empty() {
+            let nodes = self.merged.iter().map(|merge| merge.0.max(merge.1)).max().unwrap() as usize + 1;
+            let mut place = (0..nodes as u32).map(|node| (node, 0)).collect::<Vec<_>>();
+            for (from, to, offset) in std::mem::take(&mut self.merged).into_iter().rev() {
+                place[from as usize] = (place[to as usize].0, place[to as usize].1 + offset);
             }
-            for edge in function.edges(node) {
-                for (_, argument) in &edge.weight().arguments {
-                    argument.visit_local_reads(&mut record);
+            for reads in self.reads.minted_mut() {
+                if let Some(&(node, offset)) = place.get(reads.node as usize) {
+                    reads.node = node;
+                    reads.at += offset;
                 }
             }
+        }
+        for node in function.graph().node_indices() {
+            self.locate_arguments(function, node, 1);
+        }
+    }
+
+    fn census(function: &Function) -> Self {
+        let mut usages = Self { index: function.local_index(), ..Self::default() };
+        // Most versions are read: one allocation instead of growing to the last
+        // (a hand-built function has no id segment of its own).
+        let minted = ast::current_local_id().saturating_sub(function.minted_ids);
+        if (1..1 << 20).contains(&minted) {
+            usages.reads.get_mut(ast::dense::Slot::Minted(minted as u32 - 1));
+        }
+        for node in function.graph().node_indices() {
+            usages.locate(function, node, 1);
         }
         usages
     }
 
+
+    /// Record where `node` reads each local, adding `count` per read.
+    fn locate(&mut self, function: &Function, node: NodeIndex, count: u32) {
+        let Self { index, reads, .. } = self;
+        let mut record = |local: &ast::RcLocal, at: usize| {
+            let reads = reads.get_mut(index.slot(local));
+            *reads = Reads { count: reads.count + count, node: node.index() as u32, at: at as u32 };
+            true
+        };
+        for (at, statement) in function.block(node).unwrap().iter().enumerate() {
+            statement.visit_local_reads(&mut |local| record(local, at));
+        }
+        self.locate_arguments(function, node, count);
+    }
+
+    fn locate_arguments(&mut self, function: &Function, node: NodeIndex, count: u32) {
+        let Self { index, reads, .. } = self;
+        for (at, (_, argument)) in function.edges(node).flat_map(|edge| &edge.weight().arguments).enumerate() {
+            argument.visit_local_reads(&mut |local| {
+                let reads = reads.get_mut(index.slot(local));
+                *reads = Reads { count: reads.count + count, node: node.index() as u32, at: ARGUMENT | at as u32 };
+                true
+            });
+        }
+    }
+
+    /// Record again where `node` reads the locals it defines, after statements
+    /// moved. A read that is gone still counts, but has no place.
+    fn relocate(&mut self, function: &Function, node: NodeIndex) {
+        for statement in function.block(node).unwrap().iter() {
+            statement.visit_local_writes(&mut |local| {
+                let reads = self.reads.get_mut(self.index.slot(local));
+                if reads.node == node.index() as u32 { reads.node = u32::MAX; }
+                true
+            });
+        }
+        self.locate(function, node, 0);
+    }
+
     #[inline]
-    fn get(&self, local: &ast::RcLocal) -> usize {
-        self.index.find(local).map_or(0, |slot| *self.counts.get(slot))
+    fn get(&self, local: &ast::RcLocal) -> Reads {
+        self.index.find(local).map_or(Reads::default(), |slot| *self.reads.get(slot))
     }
 
     /// Remove one read; false when the count was already zero.
     #[inline]
     fn decrement(&mut self, local: &ast::RcLocal) -> bool {
-        let slot = self.index.slot(local);
-        let count = self.counts.get_mut(slot);
+        let count = &mut self.reads.get_mut(self.index.slot(local)).count;
         let previous = *count;
         *count = previous.saturating_sub(1);
         *count != previous
@@ -53,44 +144,35 @@ impl Usages {
 
     #[cfg(test)]
     fn counts(&self) -> Vec<usize> {
-        self.counts.values().copied().collect()
+        self.reads.values().map(|reads| reads.count as usize).collect()
+    }
+
+    /// How often each local is read, and where one read once is.
+    #[cfg(debug_assertions)]
+    fn places(&self) -> Vec<(u32, Option<(u32, u32)>)> {
+        let mut places = self.reads.values()
+            .map(|reads| (reads.count, (reads.count == 1).then_some((reads.node, reads.at)))).collect::<Vec<_>>();
+        while places.last().is_some_and(|place| place.0 == 0) { places.pop(); }
+        places
     }
 }
 
-/// Candidate definitions cannot move during one block visit: successful
-/// substitution only empties a producer or rewrites a consumer's expressions.
-/// Remember the first assignment that could produce each local, including
-/// multi-destination result packs. An obsolete entry after emptying is merely
-/// conservative. This also preserves behavior for hand-built, non-SSA blocks
-/// containing more than one definition of the same local.
-struct ProducerIndex(FxHashMap<u64, usize>);
-
-impl ProducerIndex {
-    fn new(block: &ast::Block) -> Self {
-        let mut definitions = FxHashMap::default();
-        for (index, statement) in block.iter().enumerate() {
-            if let ast::Statement::Assign(assign) = statement
-                && assign.right.len() == 1
-            {
-                for local in assign.left.iter().filter_map(|left| left.as_local()) {
-                    definitions.entry(local.stable_id()).or_insert(index);
-                }
-            }
-        }
-        Self(definitions)
-    }
-
-    fn first(&self, reads: &[Option<ast::RcLocal>], before: usize) -> Option<usize> {
-        #[cfg(test)]
-        if tests::REFERENCE_SCAN.with(std::cell::Cell::get) {
-            return (before != 0).then_some(0);
-        }
-        reads.iter().flatten()
-            .filter_map(|local| self.0.get(&local.stable_id()).copied())
-            .filter(|&index| index < before)
-            .min()
-    }
+/// A definition that can move into the only read of its local.
+struct Move {
+    consumer: u32,
+    producer: u32,
+    local: u64,
 }
+
+/// The producer of a [`Move`] that has been made or is refused for good, or
+/// is refused while a function keeps its name.
+const DONE: u32 = u32::MAX;
+const NAMED: u32 = DONE - 1;
+
+/// What stepping over a statement rules out for moves past it.
+const CROSSING_KNOWN: u8 = 1;
+const CROSSING_EFFECT: u8 = 2;
+const CROSSING_CELL_READ: u8 = 4;
 
 /// Relational reversal changes both operand positions and the operator, leaving
 /// the VM's ordered comparison intact. Equality has no reversed operator: its
@@ -165,61 +247,38 @@ fn is_import_path(rvalue: &ast::RValue) -> bool {
     }
 }
 
-/// Every node of the import-path callees of `Call`s lifted from a FASTCALL or
+/// Every node of an import-path callee of a `Call` lifted from a FASTCALL or
 /// FASTPCALL fallback. The bytecode fetches such a callee after evaluating the
 /// arguments, so no part of it is an ordering barrier for them.
-fn late_global_callees(statement: &ast::Statement) -> Vec<*const ast::RValue> {
-    fn mark(call: &ast::Call, out: &mut Vec<*const ast::RValue>) {
-        if !call.callee_after_arguments || !is_import_path(&call.value) {
-            return;
-        }
-        let mut node = call.value.as_ref();
-        loop {
-            out.push(node as *const _);
-            let ast::RValue::Index(index) = node else { break };
-            out.push(index.right.as_ref() as *const _);
-            node = index.left.as_ref();
-        }
+fn mark_late_callee(call: &ast::Call, out: &mut Vec<*const ast::RValue>) {
+    if !call.callee_after_arguments || !is_import_path(&call.value) {
+        return;
     }
-    fn visit(rvalue: &ast::RValue, out: &mut Vec<*const ast::RValue>) {
-        if let ast::RValue::Call(call) | ast::RValue::Select(ast::Select::Call(call)) = rvalue {
-            mark(call, out);
-        }
-        rvalue.visit_rvalues(&mut |child| { visit(child, out); true });
+    let mut node = call.value.as_ref();
+    loop {
+        out.push(node as *const _);
+        let ast::RValue::Index(index) = node else { break };
+        out.push(index.right.as_ref() as *const _);
+        node = index.left.as_ref();
     }
-    let mut out = Vec::new();
-    if let ast::Statement::Call(call) = statement {
-        mark(call, &mut out);
-    }
-    statement.visit_rvalues(&mut |rvalue| { visit(rvalue, &mut out); true });
-    out
 }
 
-/// Returns whether `read` occurs in a subexpression that may not be evaluated
-/// on every execution of `rvalue`. A side-effecting definition cannot be moved
-/// into such a position: `local x = effect(); return flag and x` must not become
-/// `return flag and effect()`, which skips the call when `flag` is false.
-fn local_is_conditionally_evaluated(
-    rvalue: &ast::RValue,
-    read: &ast::RcLocal,
-    conditional: bool,
-) -> bool {
+/// Whether `rvalue` itself may skip evaluating the operand holding `read`.
+/// A side-effecting definition cannot be moved into such a position: `local x
+/// = effect(); return flag and x` must not become `return flag and effect()`,
+/// which skips the call when `flag` is false.
+fn evaluates_conditionally(rvalue: &ast::RValue, read: &ast::RcLocal) -> bool {
     match rvalue {
-        ast::RValue::Local(local) => conditional && local == read,
         ast::RValue::Binary(binary)
             if matches!(binary.operation, ast::BinaryOperation::And | ast::BinaryOperation::Or) =>
         {
-            local_is_conditionally_evaluated(&binary.left, read, conditional)
-                || local_is_conditionally_evaluated(&binary.right, read, true)
+            rvalue_reads_local(&binary.right, read)
         }
         ast::RValue::IfExpression(if_expression) => {
-            local_is_conditionally_evaluated(&if_expression.condition, read, conditional)
-                || local_is_conditionally_evaluated(&if_expression.then_value, read, true)
-                || local_is_conditionally_evaluated(&if_expression.else_value, read, true)
+            rvalue_reads_local(&if_expression.then_value, read)
+                || rvalue_reads_local(&if_expression.else_value, read)
         }
-        _ => !rvalue.visit_rvalues(&mut |child| {
-            !local_is_conditionally_evaluated(child, read, conditional)
-        }),
+        _ => false,
     }
 }
 
@@ -305,635 +364,724 @@ fn is_service_or_require_handle(rvalue: &ast::RValue) -> bool {
     ast::inline_temps::is_service_or_require_handle(rvalue)
 }
 
-struct TraverseSelf<'a, T: Traverse>(&'a mut T);
+/// Putting `value` in the place of the only read of `read`.
+struct Substitution<'a> {
+    read: &'a ast::RcLocal,
+    value: Option<ast::RValue>,
+    has_side_effects: bool,
+    may_write_capture: bool,
+    upvalue_to_group: &'a IndexMap<ast::RcLocal, ast::RcLocal>,
+    readonly_capture_ids: &'a FxHashSet<u64>,
+    incoming_upvalue_ids: Option<&'a FxHashSet<u64>>,
+    in_lvalue: bool,
+    /// Values the VM fetches only when their operation runs, after the
+    /// value's position has been evaluated (see `late_register_read`,
+    /// `mark_late_callee`).
+    late: Vec<*const ast::RValue>,
+}
 
-impl<'a> Traverse for TraverseSelf<'a, ast::RValue> {
-    fn visit_rvalues<'b>(&'b self, visit: &mut dyn FnMut(&'b ast::RValue) -> bool) -> bool {
-        visit(self.0)
+impl Substitution<'_> {
+    /// Whether the value is in place; otherwise nothing changed.
+    fn in_statement(&mut self, statement: &mut ast::Statement) -> bool {
+        // A FASTPCALL callee is an import fetched after the arguments
+        // (`Call::callee_after_arguments`), so an argument definition does not
+        // move across it.
+        if let ast::Statement::Call(call) = &*statement { mark_late_callee(call, &mut self.late); }
+        let mut placed = None;
+        statement.visit_lvalues_mut(&mut |lvalue| {
+            // A store into a register local's field (`t.k = v`,
+            // `t[k] = v`) reads `t` and `k` when SETTABLE runs,
+            // after every value the statement assigns.
+            if self.may_write_capture
+                && let Some(incoming) = self.incoming_upvalue_ids
+                && let ast::LValue::Index(index) = &*lvalue
+            {
+                for operand in [index.left.as_ref(), index.right.as_ref()] {
+                    if matches!(operand, ast::RValue::Local(local) if !incoming.contains(&local.stable_id())) {
+                        self.late.push(operand as *const ast::RValue);
+                    }
+                }
+            }
+            self.in_lvalue = true;
+            lvalue.visit_rvalues_mut(&mut |rvalue| { placed = self.in_rvalue(rvalue); placed.is_none() });
+            self.in_lvalue = false;
+            placed.is_none()
+        });
+        if placed.is_none() {
+            statement.visit_rvalues_mut(&mut |rvalue| { placed = self.in_rvalue(rvalue); placed.is_none() });
+        }
+        placed == Some(true)
     }
 
-    fn visit_rvalues_mut<'b>(&'b mut self, visit: &mut dyn FnMut(&'b mut ast::RValue) -> bool) -> bool {
-        visit(self.0)
-    }
-
-    fn rvalues_mut(&mut self) -> Vec<&mut ast::RValue> {
-        vec![self.0]
-    }
-
-    fn rvalues(&self) -> Vec<&ast::RValue> {
-        vec![self.0]
+    /// In evaluation order: `Some(false)` at the first value the new one may
+    /// not be evaluated after.
+    fn in_rvalue(&mut self, rvalue: &mut ast::RValue) -> Option<bool> {
+        if let ast::RValue::Local(local) = &*rvalue
+            && local == self.read
+        {
+            ast::node_origins::inlined(self.value.as_mut().unwrap());
+            *rvalue = self.value.take().unwrap();
+            // success!
+            return Some(true);
+        }
+        if self.has_side_effects && !self.in_lvalue {
+            if evaluates_conditionally(rvalue, self.read) { return Some(false); }
+            if let ast::RValue::Call(call) | ast::RValue::Select(ast::Select::Call(call)) = &*rvalue {
+                mark_late_callee(call, &mut self.late);
+            }
+        }
+        if let ast::RValue::Binary(ast::Binary { left, right, operation, .. }) = rvalue
+            && can_reverse_comparison(*operation, self.value.as_ref().unwrap())
+            && let ast::RValue::Local(local) = right.as_ref()
+            && local == self.read
+            && left.has_side_effects()
+        {
+            ast::node_origins::inlined(self.value.as_mut().unwrap());
+            *right = std::mem::replace(left, Box::new(self.value.take().unwrap()));
+            *operation = match *operation {
+                // Equality reaches this path only with a
+                // primitive literal, excluding __eq.
+                ast::BinaryOperation::Equal => ast::BinaryOperation::Equal,
+                ast::BinaryOperation::NotEqual => ast::BinaryOperation::NotEqual,
+                ast::BinaryOperation::LessThanOrEqual => ast::BinaryOperation::GreaterThanOrEqual,
+                ast::BinaryOperation::GreaterThanOrEqual => ast::BinaryOperation::LessThanOrEqual,
+                ast::BinaryOperation::LessThan => ast::BinaryOperation::GreaterThan,
+                ast::BinaryOperation::GreaterThan => ast::BinaryOperation::LessThan,
+                _ => unreachable!(),
+            };
+            return Some(true);
+        }
+        if self.may_write_capture
+            && let Some(incoming) = self.incoming_upvalue_ids
+            && let Some(operand) = late_register_read(rvalue, incoming)
+        {
+            self.late.push(operand as *const ast::RValue);
+        }
+        let mut placed = None;
+        rvalue.visit_rvalues_mut(&mut |child| { placed = self.in_rvalue(child); placed.is_none() });
+        if placed.is_none()
+            && self.has_side_effects
+            && (rvalue_blocks_reorder(rvalue)
+                || self.may_write_capture
+                    && ast::effects::intrinsic(rvalue, &|local| self.upvalue_to_group.contains_key(local)
+                        && !self.readonly_capture_ids.contains(&local.stable_id()))
+                        .contains(ast::effects::Effects::CAPTURE_READ))
+            && !self.late.contains(&(rvalue as *const ast::RValue))
+        {
+            // failure :(
+            return Some(false);
+        }
+        placed
     }
 }
 
 struct Inliner<'a> {
     function: &'a mut Function,
-    local_to_group: &'a FxHashMap<ast::RcLocal, usize>,
+    local_to_group: &'a RegisterGroups,
     upvalue_to_group: &'a IndexMap<ast::RcLocal, ast::RcLocal>,
     local_usages: &'a mut Usages,
     readonly_capture_ids: &'a FxHashSet<u64>,
     incoming_upvalue_ids: Option<&'a FxHashSet<u64>>,
+    globals: std::sync::Arc<ast::ChunkGlobals>,
+    trace_origins: bool,
+    origin_events: Vec<crate::provenance::InlineEvent>,
+    omitted_inline_events: usize,
 }
 
 impl<'a> Inliner<'a> {
     fn new(
         function: &'a mut Function,
-        local_to_group: &'a FxHashMap<ast::RcLocal, usize>,
+        local_to_group: &'a RegisterGroups,
         upvalue_to_group: &'a IndexMap<ast::RcLocal, ast::RcLocal>,
         local_usages: &'a mut Usages,
         readonly_capture_ids: &'a FxHashSet<u64>,
         incoming_upvalue_ids: Option<&'a FxHashSet<u64>>,
     ) -> Self {
         Self {
+            globals: function.globals.clone(),
+            trace_origins: function.provenance.is_some(),
             function,
             local_to_group,
             upvalue_to_group,
             local_usages,
             readonly_capture_ids,
             incoming_upvalue_ids,
+            origin_events: Vec::new(),
+            omitted_inline_events: 0,
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn try_inline(
-        traversible: &mut impl Traverse,
-        read: &ast::RcLocal,
-        new_rvalue: &mut Option<ast::RValue>,
-        new_rvalue_has_side_effects: bool,
-        upvalue_to_group: &IndexMap<ast::RcLocal, ast::RcLocal>,
-        readonly_capture_ids: &FxHashSet<u64>,
-        incoming_upvalue_ids: Option<&FxHashSet<u64>>,
-        late_callees: &[*const ast::RValue],
-    ) -> bool {
-        let candidate_may_write_capture = new_rvalue_has_side_effects
-            && ast::effects::may_write_capture(new_rvalue.as_ref().unwrap());
-        // Register reads the VM performs only when their operation runs, after
-        // the candidate's position has been evaluated (see `late_register_read`).
-        let mut late_reads: Vec<*const ast::RValue> = Vec::new();
-        if new_rvalue_has_side_effects
-            && !traversible.visit_rvalues(&mut |rvalue| {
-                !local_is_conditionally_evaluated(rvalue, read, false)
-            })
-        {
-            return false;
-        }
-        traversible
-            .traverse_values(&mut |p, v| {
-                match p {
-                    ast::PreOrPost::Pre => {
-                        // A store into a register local's field (`t.k = v`,
-                        // `t[k] = v`) reads `t` and `k` when SETTABLE runs,
-                        // after every value the statement assigns.
-                        if candidate_may_write_capture
-                            && let Some(incoming) = incoming_upvalue_ids
-                            && let Either::Left(ast::LValue::Index(index)) = &v
-                        {
-                            for operand in [index.left.as_ref(), index.right.as_ref()] {
-                                if matches!(operand, ast::RValue::Local(local) if !incoming.contains(&local.stable_id())) {
-                                    late_reads.push(operand as *const ast::RValue);
-                                }
-                            }
-                        }
-                        if let Either::Right(rvalue) = v {
-                            match rvalue {
-                                ast::RValue::Binary(ast::Binary {
-                                    left,
-                                    right,
-                                    operation,
-                                    ..
-                                }) if can_reverse_comparison(*operation, new_rvalue.as_ref().unwrap())
-                                    && left.has_side_effects()
-                                    && let ast::RValue::Local(local) = right.as_ref()
-                                    && local == read =>
-                                {
-                                    ast::node_origins::inlined(new_rvalue.as_mut().unwrap());
-                                    *right = std::mem::replace(
-                                        left,
-                                        Box::new(new_rvalue.take().unwrap()),
-                                    );
-                                    *operation = match *operation {
-                                        // Equality reaches this path only with a
-                                        // primitive literal, excluding __eq.
-                                        ast::BinaryOperation::Equal => ast::BinaryOperation::Equal,
-                                        ast::BinaryOperation::NotEqual => {
-                                            ast::BinaryOperation::NotEqual
-                                        }
-                                        ast::BinaryOperation::LessThanOrEqual => {
-                                            ast::BinaryOperation::GreaterThanOrEqual
-                                        }
-                                        ast::BinaryOperation::GreaterThanOrEqual => {
-                                            ast::BinaryOperation::LessThanOrEqual
-                                        }
-                                        ast::BinaryOperation::LessThan => {
-                                            ast::BinaryOperation::GreaterThan
-                                        }
-                                        ast::BinaryOperation::GreaterThan => {
-                                            ast::BinaryOperation::LessThan
-                                        }
-                                        _ => unreachable!(),
-                                    };
-                                    return Some(true);
-                                }
-                                _ => {}
-                            }
-                            if candidate_may_write_capture
-                                && let Some(incoming) = incoming_upvalue_ids
-                                && let Some(operand) = late_register_read(rvalue, incoming)
-                            {
-                                late_reads.push(operand as *const ast::RValue);
-                            }
-                        }
-                    }
-                    ast::PreOrPost::Post => {
-                        if let Either::Right(rvalue) = v {
-                            match rvalue {
-                                ast::RValue::Local(local) if local == read => {
-                                    ast::node_origins::inlined(new_rvalue.as_mut().unwrap());
-                                    *rvalue = new_rvalue.take().unwrap();
-                                    // success!
-                                    return Some(true);
-                                }
-                                _ => {}
-                            }
-                            if new_rvalue_has_side_effects
-                                && !late_callees.contains(&(rvalue as *const ast::RValue))
-                                && !late_reads.contains(&(rvalue as *const ast::RValue))
-                                && (rvalue_blocks_reorder(rvalue)
-                                    || (candidate_may_write_capture
-                                        && ast::effects::intrinsic(rvalue, &|local| upvalue_to_group.contains_key(local)
-                                            && !readonly_capture_ids.contains(&local.stable_id()))
-                                            .contains(ast::effects::Effects::CAPTURE_READ)))
-                            {
-                                // failure :(
-                                return Some(false);
-                            }
-                        }
-                    }
-                }
-                // keep searching
-                None
-            })
-            .unwrap_or(false)
-    }
-
-    // TODO: dont clone rvalues
     // TODO: REFACTOR: move to ssa module?
-    // TODO: inline into block arguments
-    fn inline_rvalues(self, schedule: &mut schedule::Schedule) {
-        let mut origin_events = Vec::new();
-        let mut omitted_inline_events = 0;
-        let trace_origins = self.function.provenance.is_some();
-        let mut fact_statistics = facts::Statistics::default();
+    /// Returns whether another sweep might find more to move: it would look at
+    /// a block again that this one changed, with a move left to make.
+    fn inline_rvalues(mut self, schedule: &mut schedule::Schedule) -> bool {
+        #[cfg(test)]
+        if tests::REFERENCE_SCAN.with(std::cell::Cell::get) {
+            self.inline_rvalues_by_scanning(schedule);
+            return true;
+        }
+        let mut open = false;
+        let mut moves = Vec::new();
+        let mut crossing = Vec::new();
         for node_index in 0..schedule.nodes.len() {
             let node = schedule.nodes[node_index];
-            if !schedule.visit(node, self.function.block(node).unwrap().len()) { continue; }
-            let globals = self.function.globals.clone();
-            let block = self.function.block_mut(node).unwrap();
-            let mut facts = facts::Cache::new(
-                block.len(), self.local_to_group, self.upvalue_to_group, self.readonly_capture_ids);
-            let producers = ProducerIndex::new(block);
-
-            // TODO: rename values_read to locals_read
-            let mut stat_to_values_read = Vec::with_capacity(block.len());
-            for stat in &block.0 {
-                stat_to_values_read.push(eligible_reads(stat, |local| {
-                    self.local_usages.get(local) == 1 && !self.upvalue_to_group.contains_key(local)
-                        && (!local.preserve_binding() || ast::assignment_preserves_function_name(stat, local))
-                }));
-            }
-
-            // visit all statements that read at least one local with only one usage,
-            // this is the statement we will inline into
-            // then seek backwards from the previous statement to the start of the block
-            // until we find a statement that assigns to a single-use local that
-            // is used in the statement we are inlining into.
-            // TODO: push multiple use local assignments forward to their first use
-            let mut index = 0;
-            'w: while index < block.len() {
-                let Some(first_producer) = producers.first(&stat_to_values_read[index], index) else {
-                    index += 1;
-                    continue;
+            let statements = self.function.block(node).unwrap().len();
+            if !schedule.visit(node, statements) { continue; }
+            if schedule.statistics.sweeps > 1 { self.local_usages.relocate(self.function, node); }
+            let idle_pack = self.collect_moves(node, &mut moves);
+            if moves.is_empty() { continue; }
+            crossing.clear();
+            crossing.resize(statements, 0);
+            let mut changed = false;
+            for moves in moves.chunk_by_mut(|a, b| a.consumer == b.consumer) {
+                changed |= if moves[0].consumer < ARGUMENT {
+                    self.inline_into_statement(node, moves, &mut crossing)
+                } else {
+                    self.inline_into_argument(node, moves)
                 };
-                let mut groups_written = FxHashSet::default();
-                let mut allow_side_effects = true;
-                // A candidate that may write a captured cell must not move
-                // below a stepped-over read of such a cell: `local r = f()`
-                // before `x = x + g(r)` would read `x` before `f` runs.
-                let mut crossed_capture_read = false;
-                for stat_index in (first_producer..index).rev() {
-                    let mut values_read = stat_to_values_read[index]
-                        .iter_mut()
-                        .filter(|l| l.is_some())
-                        .peekable();
-                    if values_read.peek().is_none() {
-                        index += 1;
-                        continue 'w;
-                    }
-                    // we cant inline across upvalue writes because an inlining candidate with side effects,
-                    // for ex. a non-local function call, might access the upvalue
-                    let statement_facts = facts.get(stat_index, &block[stat_index]);
-                    if statement_facts.writes_upvalue {
-                        allow_side_effects = false;
-                    }
-
-                    /*
-                    -- we dont want to inline `tostring(a)` into `print(b)`
-                    local print = print
-                    local a = 1
-                    while true do
-                        local b = tostring(a)
-                        a = 1
-                        print(b)
-                    end
-                    */
-                    if statement_facts.read_groups.iter()
-                        .any(|g| groups_written.contains(g))
-                    {
-                        // We are stepping OVER this statement without inlining it
-                        // (it reads a group written by a later statement). If it has
-                        // an observable effect, any still-earlier side-effecting def
-                        // we go on to inline would hop PAST it and reorder effects
-                        // (C9: `c1=A(); m=B(a); … return c1+m` inlined A() past B()).
-                        // Close the side-effect window here, exactly as the
-                        // fall-through path at the bottom of the loop does.
-                        allow_side_effects &= !statement_facts.observable;
-                        crossed_capture_read |= statement_facts.reads_capture;
-                        continue;
-                    }
-
-                    if let ast::Statement::Assign(assign) = &block[stat_index]
-                        && let Ok(new_rvalue) = assign.right.iter().exactly_one()
-                    {
-                        let new_rvalue_has_side_effects = statement_facts.single_rhs_observable.unwrap();
-                        if (!new_rvalue_has_side_effects || allow_side_effects)
-                            && !(crossed_capture_read && new_rvalue_has_side_effects
-                                && may_write_capture_when_moved(new_rvalue, &globals))
-                            && !is_service_or_require_handle(new_rvalue)
-                            && !new_rvalue.nests_deeper_than(ast::MAX_INLINED_DEPTH)
-                            && !matches!(new_rvalue, ast::RValue::Closure(c)
-                                if c.function.lock().retain_for_reconstruction)
-                        {
-                            if let Ok(ast::LValue::Local(local)) = &assign.left.iter().exactly_one()
-                                && !ast::inline_temps::forwards_table_into_prefix(new_rvalue, &block[index], local)
-                                && !forwards_call_into_generalized_iteration(new_rvalue, &block[index], local)
-                                && !forwards_cell_into_late_read(new_rvalue, &block[index], local, |cell| {
-                                    self.upvalue_to_group.contains_key(cell)
-                                        && !self.readonly_capture_ids.contains(&cell.stable_id())
-                                        && self.incoming_upvalue_ids.is_none_or(|ids| !ids.contains(&cell.stable_id()))
-                                })
-                                && let Some(read) = stat_to_values_read[index]
-                                    .iter_mut()
-                                    .find(|l| l.as_ref() == Some(local))
-                            {
-                                let mut new_rvalue = Some(
-                                    block[stat_index]
-                                        .as_assign_mut()
-                                        .unwrap()
-                                        .right
-                                        .pop()
-                                        .unwrap(),
-                                );
-                                // A FASTPCALL callee is an import fetched after the
-                                // arguments (`Call::callee_after_arguments`), so an
-                                // argument definition does not move across it.
-                                let late_callees = late_global_callees(&block[index]);
-                                // A function moving into the store of its own
-                                // name (`M.F = F`, `function M.F`) that line info
-                                // shows Luau inlined: the move is proven on a copy
-                                // and both statements stay, as the statement
-                                // de-inliner may still rebuild calls of `F`;
-                                // `ast::fold_function_names` makes it where none
-                                // was. `MEDAL_SSA_NAME_FOLD` (diagnostic) folds
-                                // here as before.
-                                let named_store = !ast::env_flag!("MEDAL_SSA_NAME_FOLD")
-                                    && read.as_ref().unwrap().preserve_binding()
-                                    && matches!(&new_rvalue, Some(ast::RValue::Closure(closure))
-                                        if closure.function.lock().inlined_by_compiler);
-                                let inlined = if named_store {
-                                    let mut probe = block[index].clone();
-                                    let mut moved = new_rvalue.clone();
-                                    if Self::try_inline(
-                                        &mut probe,
-                                        read.as_ref().unwrap(),
-                                        &mut moved,
-                                        new_rvalue_has_side_effects,
-                                        self.upvalue_to_group,
-                                        self.readonly_capture_ids,
-                                        self.incoming_upvalue_ids,
-                                        &late_callees,
-                                    ) && let Some(ast::RValue::Closure(closure)) = &new_rvalue
-                                    {
-                                        closure.function.lock().named_store_fold = true;
-                                    }
-                                    false
-                                } else {
-                                    Self::try_inline(
-                                        &mut block[index],
-                                        read.as_ref().unwrap(),
-                                        &mut new_rvalue,
-                                        new_rvalue_has_side_effects,
-                                        self.upvalue_to_group,
-                                        self.readonly_capture_ids,
-                                        self.incoming_upvalue_ids,
-                                        &late_callees,
-                                    )
-                                };
-                                if inlined {
-                                    assert!(new_rvalue.is_none());
-                                    schedule.changed(node);
-
-                                    // TODO: PERF: this is probably inefficient
-                                    reduce_statement_roots(&mut block[index]);
-
-                                    // TODO: PERF: remove `local_usages[l] == 1` filter in stat_to_values_read
-                                    // and use stat_to_values_read here
-                                    block[stat_index].visit_local_reads(&mut |local| {
-                                        if self.local_usages.decrement(local) { schedule.usage_changed(local); }
-                                        true
-                                    });
-                                    // we dont need to update local usages because tracking usages for a local
-                                    // with no declarations serves no purpose
-                                    block[stat_index] = ast::Empty {}.into();
-                                    if trace_origins && origin_events.len() < crate::provenance::RECORD_LIMIT {
-                                        origin_events.push(crate::provenance::InlineEvent {
-                                            phase: "ssa_inline", producer: read.as_ref().unwrap().stable_id(),
-                                            consumer_bindings: block[index].values_written()
-                                                .into_iter().map(ast::RcLocal::stable_id).collect(),
-                                            site_kind: "statement",
-                                        });
-                                    } else if trace_origins { omitted_inline_events += 1; }
-                                    *read = None;
-                                    facts.invalidate(stat_index);
-                                    facts.invalidate(index);
-                                    continue 'w;
-                                } else {
-                                    block[stat_index]
-                                        .as_assign_mut()
-                                        .unwrap()
-                                        .right
-                                        .push(new_rvalue.unwrap());
-                                }
-                            } else if let Some(generic_for_init) =
-                                block[index].as_generic_for_init()
-                                // The pack fills the init's trailing slots (`next,
-                                // t:GetChildren()` packs state and control); the
-                                // leading values stay where they are.
-                                && !assign.left.is_empty()
-                                && generic_for_init.0.right.len() >= assign.left.len()
-                                && generic_for_init.0.right[generic_for_init.0.right.len() - assign.left.len()..]
-                                    .iter()
-                                    .zip(&assign.left)
-                                    .all(|(r, l)| r.as_local().is_some_and(|r| Some(r) == l.as_local()))
-                                && assign.left.iter().all(|l| {
-                                    l.as_local().is_some_and(|l| {
-                                        stat_to_values_read[index]
-                                            .iter_mut()
-                                            .any(|r| r.as_ref() == Some(l))
-                                    })
-                                })
-                            {
-                                let start_index =
-                                    generic_for_init.0.right.len() - assign.left.len();
-                                // The leading values are now evaluated before the
-                                // pack: none may run code or read a cell it may write.
-                                let has_leading_side_effects = || {
-                                    generic_for_init.0.right.iter().take(start_index).any(|expr| {
-                                        ast::is_observable(expr)
-                                            || expr.any_local_read(&mut |local| {
-                                                self.upvalue_to_group.contains_key(local)
-                                                    && !self.readonly_capture_ids.contains(&local.stable_id())
-                                            })
-                                    })
-                                };
-
-                                if !new_rvalue_has_side_effects || !has_leading_side_effects() {
-                                    schedule.changed(node);
-                                    let new_rvalue = block[stat_index]
-                                        .as_assign_mut()
-                                        .unwrap()
-                                        .right
-                                        .pop()
-                                        .unwrap();
-
-                                    let generic_for_init =
-                                        block[index].as_generic_for_init_mut().unwrap();
-                                    let old_locals = generic_for_init
-                                        .0
-                                        .right
-                                        .drain(start_index..)
-                                        .map(|r| r.as_local().unwrap().clone())
-                                        .collect_vec();
-                                    generic_for_init.0.right.push(new_rvalue);
-
-                                    // TODO: PERF: remove `local_usages[l] == 1` filter in stat_to_values_read
-                                    // and use stat_to_values_read here
-                                    block[stat_index].visit_local_reads(&mut |local| {
-                                        if self.local_usages.decrement(local) { schedule.usage_changed(local); }
-                                        true
-                                    });
-                                    // we dont need to update local usages because tracking usages for a local
-                                    // with no declarations serves no purpose
-                                    block[stat_index] = ast::Empty {}.into();
-                                    for old_local in old_locals {
-                                        if trace_origins && origin_events.len() < crate::provenance::RECORD_LIMIT {
-                                            origin_events.push(crate::provenance::InlineEvent {
-                                                phase: "ssa_inline", producer: old_local.stable_id(),
-                                                consumer_bindings: Vec::new(), site_kind: "generic_for_pack",
-                                            });
-                                        } else if trace_origins { omitted_inline_events += 1; }
-                                        *stat_to_values_read[index]
-                                            .iter_mut()
-                                            .find(|l| l.as_ref() == Some(&old_local))
-                                            .unwrap() = None;
-                                    }
-                                    facts.invalidate(stat_index);
-                                    facts.invalidate(index);
-                                    continue 'w;
-                                }
-                            }
-                        }
-                    }
-                    groups_written.extend(statement_facts.write_groups.iter().copied());
-                    allow_side_effects &= !statement_facts.observable;
-                    crossed_capture_read |= statement_facts.reads_capture;
-                }
-                index += 1;
             }
-            // we cant inline anything with side effects or anything that depends on other params
-            // because block params are executed in parallel.
-            for edge in self.function.edges(node).map(|e| e.id()).collect_vec() {
-                // TODO: rename values_read to locals_read
-                let mut arg_to_values_read = self
-                    .function
-                    .graph()
-                    .edge_weight(edge)
-                    .unwrap()
-                    .arguments
-                    .iter()
-                    .map(|(_, argument)| eligible_reads(argument, |local| {
-                        self.local_usages.get(local) == 1 && !self.upvalue_to_group.contains_key(local)
-                    }))
-                    .collect_vec();
-
-                let mut index = 0;
-                'w: while index < arg_to_values_read.len() {
-                    let end = self.function.block(node).unwrap().len();
-                    let Some(first_producer) = producers.first(&arg_to_values_read[index], end) else {
-                        index += 1;
-                        continue;
-                    };
-                    let mut groups_written = FxHashSet::default();
-                    for stat_index in (first_producer..end).rev() {
-                        let mut values_read = arg_to_values_read[index]
-                            .iter_mut()
-                            .filter(|l| l.is_some())
-                            .peekable();
-                        if values_read.peek().is_none() {
-                            index += 1;
-                            continue 'w;
-                        }
-                        let block = self.function.block_mut(node).unwrap();
-                        // we cant inline across upvalue writes because an inlining candidate with side effects,
-                        // for ex. a non-local function call, might access the upvalue
-                        let statement_facts = facts.get(stat_index, &block[stat_index]);
-                        if statement_facts.writes_upvalue {
-                            index += 1;
-                            continue 'w;
-                        }
-
-                        /*
-                        -- we dont want to inline `tostring(a)` into `print(b)`
-                        local print = print
-                        local a = 1
-                        while true do
-                            local b = tostring(a)
-                            a = 1
-                            print(b)
-                        end
-                        */
-                        if statement_facts.read_groups.iter()
-                            .any(|g| groups_written.contains(g))
-                        {
-                            continue;
-                        }
-
-                        if let ast::Statement::Assign(assign) = &block[stat_index]
-                            && assign.right.len() == 1
-                        {
-                            let new_rvalue_has_side_effects = statement_facts.single_rhs_observable.unwrap();
-                            if !new_rvalue_has_side_effects
-                                && let Ok(ast::LValue::Local(local)) =
-                                    &assign.left.iter().exactly_one()
-                                && !local.preserve_binding()
-                                && let Some(read) = arg_to_values_read[index]
-                                    .iter_mut()
-                                    .find(|l| l.as_ref() == Some(local))
-                            {
-                                let mut new_rvalue = Some(
-                                    block[stat_index]
-                                        .as_assign_mut()
-                                        .unwrap()
-                                        .right
-                                        .pop()
-                                        .unwrap(),
-                                );
-                                if Self::try_inline(
-                                    &mut TraverseSelf(
-                                        &mut self
-                                            .function
-                                            .graph_mut()
-                                            .edge_weight_mut(edge)
-                                            .unwrap()
-                                            .arguments[index]
-                                            .1,
-                                    ),
-                                    read.as_ref().unwrap(),
-                                    &mut new_rvalue,
-                                    new_rvalue_has_side_effects,
-                                    self.upvalue_to_group,
-                                    self.readonly_capture_ids,
-                                    None,
-                                    &[],
-                                ) {
-                                    assert!(new_rvalue.is_none());
-                                    schedule.changed(node);
-                                    let block = self.function.block_mut(node).unwrap();
-
-                                    // TODO: PERF: remove `local_usages[l] == 1` filter in stat_to_values_read
-                                    // and use stat_to_values_read here
-                                    block[stat_index].visit_local_reads(&mut |local| {
-                                        if self.local_usages.decrement(local) { schedule.usage_changed(local); }
-                                        true
-                                    });
-                                    // we dont need to update local usages because tracking usages for a local
-                                    // with no declarations serves no purpose
-
-                                    block[stat_index] = ast::Empty {}.into();
-                                    if trace_origins && origin_events.len() < crate::provenance::RECORD_LIMIT {
-                                        origin_events.push(crate::provenance::InlineEvent {
-                                            phase: "ssa_inline", producer: read.as_ref().unwrap().stable_id(),
-                                            consumer_bindings: vec![self.function.graph().edge_weight(edge).unwrap().arguments[index].0.stable_id()],
-                                            site_kind: "phi_argument",
-                                        });
-                                    } else if trace_origins { omitted_inline_events += 1; }
-                                    *read = None;
-                                    facts.invalidate(stat_index);
-                                    continue 'w;
-                                } else {
-                                    let block = self.function.block_mut(node).unwrap();
-
-                                    block[stat_index]
-                                        .as_assign_mut()
-                                        .unwrap()
-                                        .right
-                                        .push(new_rvalue.unwrap());
-                                }
-                            }
-                        }
-                        groups_written.extend(statement_facts.write_groups.iter().copied());
-                    }
-                    index += 1;
-                }
+            if changed {
+                schedule.changed(node);
+                open |= idle_pack || moves.iter().any(|candidate| candidate.producer != DONE);
             }
-            fact_statistics.add(facts.statistics());
         }
-        fact_statistics.record();
         if let Some(trace) = &mut self.function.provenance {
-            trace.dropped_records += omitted_inline_events;
-            for event in origin_events { trace.inline_event(event); }
+            trace.dropped_records += self.omitted_inline_events;
+            for event in self.origin_events { trace.inline_event(event); }
         }
+        open
+    }
+
+    /// The definitions in `node` whose only read is in a later statement of
+    /// the block or on an edge out of it: by consumer, nearest producer first.
+    /// Returns whether a result pack is read by a statement that cannot take
+    /// it; one that can may take that statement's value.
+    fn collect_moves(&self, node: NodeIndex, moves: &mut Vec<Move>) -> bool {
+        moves.clear();
+        let mut idle_pack = false;
+        let block = self.function.block(node).unwrap();
+        for (producer, statement) in block.iter().enumerate() {
+            let ast::Statement::Assign(assign) = statement else { continue };
+            if assign.right.len() != 1 { continue; }
+            let Some(ast::LValue::Local(local)) = assign.left.first() else { continue };
+            let reads = self.local_usages.get(local);
+            if reads.count != 1 || reads.node != node.index() as u32 || reads.at as usize <= producer
+                || self.upvalue_to_group.contains_key(local)
+            {
+                continue;
+            }
+            // Only generic iteration takes a whole result pack.
+            if assign.left.len() > 1 {
+                if reads.at >= ARGUMENT { continue; }
+                if block[reads.at as usize].as_generic_for_init().is_none() {
+                    idle_pack = true;
+                    continue;
+                }
+            }
+            if moves.is_empty() { moves.reserve(block.len() - producer); }
+            moves.push(Move { consumer: reads.at, producer: producer as u32, local: local.stable_id() });
+        }
+        moves.sort_unstable_by_key(|candidate| (candidate.consumer, std::cmp::Reverse(candidate.producer)));
+        idle_pack
+    }
+
+    /// Substitute from the nearest producer back to the furthest. Producers
+    /// are emptied, never moved, and consumers change only here, so what a
+    /// statement before the consumer rules out (`crossing`) stays known.
+    fn inline_into_statement(&mut self, node: NodeIndex, moves: &mut [Move], crossing: &mut [u8]) -> bool {
+        let Self { function, local_to_group, upvalue_to_group, readonly_capture_ids, incoming_upvalue_ids, globals, .. } = self;
+        let index = moves[0].consumer as usize;
+        let joined = function.block(node).unwrap()[index].as_assign().and_then(|assign| assign.left[0].as_local())
+            .is_some_and(|target| function.unconditional_edge(node).is_some_and(|edge|
+                edge.weight().arguments.iter().any(|(_, value)| value.as_local() == Some(target))));
+        let keeps_predicates = !function.inlined_elsewhere;
+        let defined_on = globals.defined_on.get(function.id).copied();
+        let block = function.block_mut(node).unwrap();
+        let alone = joined && index + 1 == block.len() && block[..index].iter().filter(|statement| statement.as_empty().is_none()).count() == 1;
+        for candidate in moves.iter_mut() {
+            if let [ast::LValue::Local(local)] = &block[candidate.producer as usize].as_assign().unwrap().left[..]
+                && local.preserve_binding()
+                && !ast::assignment_preserves_function_name(&block[index], local)
+            {
+                let names = &local.0.lock().2;
+                let function = !names.is_empty()
+                    && names.iter().all(|name| matches!(name.origin, ast::BindingOrigin::Function { .. }));
+                candidate.producer = if function { NAMED } else { DONE };
+            }
+            // A statement evaluates its operands on its own lines: one from a
+            // line above was a variable's.
+            if keeps_predicates
+                && candidate.producer < NAMED
+                && let producer = block[candidate.producer as usize].as_assign().unwrap()
+                && let [ast::LValue::Local(local)] = &producer.left[..]
+                && evaluated_above(producer, &block[index], local, block.get(index + 1))
+                && !globals.is_copied(producer.node_origin.1)
+                // A copy of a function above comes with its lines.
+                && block[..candidate.producer as usize].iter().rev()
+                    .find_map(|before| ast::node_origins::statement(before)?.1.first())
+                    .max(defined_on)
+                    .is_none_or(|before| producer.node_origin.1.first().is_some_and(|line| before <= line))
+            {
+                local.0.lock().4.declared = true;
+                candidate.producer = DONE;
+            }
+            // Luau jumps on a comparison: one tested as a value was a variable's.
+            if let ast::Statement::If(branch) = &block[index]
+                && keeps_predicates
+                && candidate.producer < NAMED
+                && let ast::Assign { left, right, .. } = block[candidate.producer as usize].as_assign().unwrap()
+                && let [ast::LValue::Local(local)] = &left[..]
+                && is_predicate(&right[0])
+                && !globals.is_copied(ast::source_lines::value(&right[0]))
+                && tests(&branch.condition, local)
+            {
+                local.0.lock().4.assigned = true;
+                candidate.producer = DONE;
+            }
+        }
+        let cell = |local: &ast::RcLocal| upvalue_to_group.contains_key(local);
+        let mutable_cell = |local: &ast::RcLocal| cell(local) && !readonly_capture_ids.contains(&local.stable_id());
+        let mut changed = false;
+        // Every statement from here to the consumer is empty.
+        let mut clear = index;
+        'again: loop {
+            // Whether a move was refused for what the consumer looks like now.
+            let mut refused = false;
+            let mut crossed = clear;
+            let mut allow_side_effects = true;
+            // A candidate that may write a captured cell must not move
+            // below a stepped-over read of such a cell: `local r = f()`
+            // before `x = x + g(r)` would read `x` before `f` runs.
+            let mut crossed_capture_read = false;
+            for candidate in 0..moves.len() {
+                if moves[candidate].producer >= NAMED { continue; }
+                let producer = moves[candidate].producer as usize;
+                while clear > producer + 1 && block[clear - 1].as_empty().is_some() { clear -= 1; }
+                if clear > producer + 1 && crosses_group_write(&block[producer..clear], local_to_group) {
+                    continue;
+                }
+                let assign = block[producer].as_assign().unwrap();
+                let new_rvalue = &assign.right[0];
+                let new_rvalue_has_side_effects = ast::is_observable(new_rvalue)
+                    || !upvalue_to_group.is_empty() && new_rvalue.any_local_read(&mut |local| cell(local));
+                if new_rvalue_has_side_effects {
+                    crossed = crossed.min(clear);
+                    while crossed > producer + 1 && allow_side_effects {
+                        crossed -= 1;
+                        if crossing[crossed] == 0 {
+                            crossing[crossed] = CROSSING_KNOWN | what_crossing_rules_out(&block[crossed], cell, mutable_cell);
+                        }
+                        allow_side_effects = crossing[crossed] & CROSSING_EFFECT == 0;
+                        crossed_capture_read |= crossing[crossed] & CROSSING_CELL_READ != 0;
+                    }
+                    if !allow_side_effects
+                        || crossed_capture_read && may_write_capture_when_moved(new_rvalue, &self.globals)
+                    {
+                        continue;
+                    }
+                }
+                // Kept a local of the source, but for an operand of `a or require(b).c`.
+                if is_service_or_require_handle(new_rvalue) && !alone {
+                    moves[candidate].producer = DONE;
+                    continue;
+                }
+                if new_rvalue.nests_deeper_than(ast::MAX_INLINED_DEPTH)
+                    || matches!(new_rvalue, ast::RValue::Closure(c) if c.function.lock().retain_for_reconstruction)
+                {
+                    continue;
+                }
+                if let [ast::LValue::Local(read)] = &assign.left[..]
+                    && !ast::inline_temps::forwards_table_into_prefix(new_rvalue, &block[index], read)
+                    && !forwards_call_into_generalized_iteration(new_rvalue, &block[index], read)
+                    && !forwards_cell_into_late_read(new_rvalue, &block[index], read, |cell| {
+                        mutable_cell(cell)
+                            && incoming_upvalue_ids.is_none_or(|ids| !ids.contains(&cell.stable_id()))
+                    })
+                {
+                    // A function moving into the store of its own
+                    // name (`M.F = F`, `function M.F`) that line info
+                    // shows Luau inlined: the move is proven on a copy
+                    // and both statements stay, as the statement
+                    // de-inliner may still rebuild calls of `F`;
+                    // `ast::fold_function_names` makes it where none
+                    // was. `MEDAL_SSA_NAME_FOLD` (diagnostic) folds
+                    // here as before.
+                    let named_store = matches!(new_rvalue, ast::RValue::Closure(closure)
+                            if closure.function.lock().inlined_by_compiler)
+                        && read.preserve_binding()
+                        && !ast::env_flag!("MEDAL_SSA_NAME_FOLD");
+                    let (before, consumer) = block.split_at_mut(index);
+                    let consumer = &mut consumer[0];
+                    let ast::Assign { left, right, .. } = before[producer].as_assign_mut().unwrap();
+                    let read = left[0].as_local().unwrap();
+                    let local = read.stable_id();
+                    let new_rvalue = right.pop().unwrap();
+                    let mut substitution = Substitution {
+                        read,
+                        has_side_effects: new_rvalue_has_side_effects,
+                        may_write_capture: new_rvalue_has_side_effects && ast::effects::may_write_capture(&new_rvalue),
+                        value: Some(new_rvalue),
+                        upvalue_to_group,
+                        readonly_capture_ids,
+                        incoming_upvalue_ids: *incoming_upvalue_ids,
+                        in_lvalue: false,
+                        late: Vec::new(),
+                    };
+                    if named_store {
+                        let moved = substitution.value.clone();
+                        let new_rvalue = std::mem::replace(&mut substitution.value, moved);
+                        if substitution.in_statement(&mut consumer.clone())
+                            && let Some(ast::RValue::Closure(closure)) = &new_rvalue
+                        {
+                            closure.function.lock().named_store_fold = true;
+                        }
+                        substitution.value = new_rvalue;
+                    } else if substitution.in_statement(consumer) {
+                        // TODO: PERF: this is probably inefficient
+                        self.local_usages.inexact |= reduce_statement_roots(consumer);
+                        if self.trace_origins {
+                            let consumer_bindings = consumer.values_written().into_iter().map(ast::RcLocal::stable_id).collect();
+                            record_event(&mut self.origin_events, &mut self.omitted_inline_events, crate::provenance::InlineEvent {
+                                phase: "ssa_inline", producer: local, consumer_bindings, site_kind: "statement",
+                            });
+                        }
+                        // we dont need to update local usages because tracking usages for a local
+                        // with no declarations serves no purpose
+                        before[producer] = ast::Empty {}.into();
+                        crossing[producer] = CROSSING_KNOWN;
+                        finish_moves(moves, local);
+                        changed = true;
+                        if refused { continue 'again; }
+                        continue;
+                    }
+                    right.extend(substitution.value);
+                } else if let Some(generic_for_init) = block[index].as_generic_for_init()
+                    // The pack fills the init's trailing slots (`next,
+                    // t:GetChildren()` packs state and control); the
+                    // leading values stay where they are.
+                    && generic_for_init.0.right.len() >= assign.left.len()
+                    && let start_index = generic_for_init.0.right.len() - assign.left.len()
+                    && generic_for_init.0.right[start_index..].iter().zip(&assign.left)
+                        .all(|(r, l)| r.as_local().is_some_and(|r| Some(r) == l.as_local()))
+                    && assign.left.iter().all(|l| l.as_local().is_some_and(|l| {
+                        let reads = self.local_usages.get(l);
+                        reads.count == 1 && (reads.node, reads.at) == (node.index() as u32, index as u32)
+                            && !cell(l) && !l.preserve_binding()
+                    }))
+                    // The leading values are now evaluated before the
+                    // pack: none may run code or read a cell it may write.
+                    && !(new_rvalue_has_side_effects && generic_for_init.0.right[..start_index].iter().any(|expr| {
+                        ast::is_observable(expr) || expr.any_local_read(&mut |local| mutable_cell(local))
+                    }))
+                {
+                    let mut pack = std::mem::replace(&mut block[producer], ast::Empty {}.into()).into_assign().unwrap();
+                    crossing[producer] = CROSSING_KNOWN;
+                    let init = &mut block[index].as_generic_for_init_mut().unwrap().0.right;
+                    init.truncate(start_index);
+                    init.push(pack.right.pop().unwrap());
+                    for local in &pack.left {
+                        let local = local.as_local().unwrap().stable_id();
+                        if self.trace_origins {
+                            record_event(&mut self.origin_events, &mut self.omitted_inline_events, crate::provenance::InlineEvent {
+                                phase: "ssa_inline", producer: local, consumer_bindings: Vec::new(), site_kind: "generic_for_pack",
+                            });
+                        }
+                        finish_moves(moves, local);
+                    }
+                    changed = true;
+                    if refused { continue 'again; }
+                    continue;
+                }
+                refused = true;
+            }
+            return changed;
+        }
+    }
+
+    /// Nothing with side effects and nothing that depends on other params
+    /// moves into block arguments, because params are assigned in parallel.
+    fn inline_into_argument(&mut self, node: NodeIndex, moves: &mut [Move]) -> bool {
+        let Self { function, local_to_group, upvalue_to_group, readonly_capture_ids, .. } = self;
+        let mut position = (moves[0].consumer - ARGUMENT) as usize;
+        let edge = function.edges(node).find(|edge| {
+            let here = position < edge.weight().arguments.len();
+            if !here { position -= edge.weight().arguments.len(); }
+            here
+        }).unwrap().id();
+        let branches = function.edges(node).nth(1).is_some();
+        let mut changed = false;
+        let mut clear = function.block(node).unwrap().len();
+        for candidate in 0..moves.len() {
+            if moves[candidate].producer == DONE { continue; }
+            let producer = moves[candidate].producer as usize;
+            let block = function.block_mut(node).unwrap();
+            while clear > producer + 1 && block[clear - 1].as_empty().is_some() { clear -= 1; }
+            let crossed = &block[producer + 1..clear];
+            // A candidate must not move below a write of a cell it may read.
+            if !upvalue_to_group.is_empty()
+                && crossed.iter().any(|statement| statement.any_local_write(&mut |local| upvalue_to_group.contains_key(local)))
+            {
+                break;
+            }
+            if !crossed.is_empty() && crosses_group_write(&block[producer..clear], local_to_group) {
+                continue;
+            }
+            let assign = block[producer].as_assign_mut().unwrap();
+            let read = assign.left[0].as_local().unwrap().clone();
+            if ast::is_observable(&assign.right[0])
+                || assign.right[0].any_local_read(&mut |local| upvalue_to_group.contains_key(local))
+                || read.preserve_binding()
+            {
+                continue;
+            }
+            let mut substitution = Substitution {
+                read: &read,
+                value: assign.right.pop(),
+                has_side_effects: false,
+                may_write_capture: false,
+                upvalue_to_group,
+                readonly_capture_ids,
+                incoming_upvalue_ids: None,
+                in_lvalue: false,
+                late: Vec::new(),
+            };
+            let argument = &mut function.graph_mut().edge_weight_mut(edge).unwrap().arguments[position];
+            let parameter = argument.0.stable_id();
+            let inlined = substitution.in_rvalue(&mut argument.1) == Some(true);
+            if inlined && branches && matches!(argument.1, ast::RValue::Literal(_))
+                && local_to_group.get(&argument.0).is_some_and(|group| local_to_group.get(&read) == Some(group))
+            {
+                argument.0.0.lock().4.initial = true;
+            }
+            let new_rvalue = substitution.value;
+            let block = function.block_mut(node).unwrap();
+            if inlined {
+                block[producer] = ast::Empty {}.into();
+                if self.trace_origins {
+                    record_event(&mut self.origin_events, &mut self.omitted_inline_events, crate::provenance::InlineEvent {
+                        phase: "ssa_inline", producer: read.stable_id(), consumer_bindings: vec![parameter], site_kind: "phi_argument",
+                    });
+                }
+                finish_moves(moves, read.stable_id());
+                changed = true;
+            } else {
+                block[producer].as_assign_mut().unwrap().right.push(new_rvalue.unwrap());
+            }
+        }
+        changed
+    }
+}
+
+fn is_predicate(value: &ast::RValue) -> bool {
+    match value {
+        ast::RValue::Unary(unary) => unary.operation == ast::UnaryOperation::Not,
+        ast::RValue::Binary(binary) => binary.operation.is_comparator(),
+        _ => false,
+    }
+}
+
+/// Whether `condition` takes the truth of `local`.
+fn tests(condition: &ast::RValue, local: &ast::RcLocal) -> bool {
+    match condition {
+        ast::RValue::Local(read) => read == local,
+        ast::RValue::Unary(unary) => unary.operation == ast::UnaryOperation::Not && tests(&unary.value, local),
+        ast::RValue::Binary(binary) => matches!(binary.operation, ast::BinaryOperation::And | ast::BinaryOperation::Or)
+            && (tests(&binary.left, local) || tests(&binary.right, local)),
+        _ => false,
+    }
+}
+
+/// Whether `producer` ends above the line what reads its `local` in
+/// `consumer` starts on. `next`: the statement after `consumer`.
+fn evaluated_above(producer: &ast::Assign, consumer: &ast::Statement, local: &ast::RcLocal, next: Option<&ast::Statement>) -> bool {
+    use ast::{RValue, Select, Statement};
+    let value = &producer.right[0];
+    if matches!(value, RValue::Literal(_) | RValue::Local(_) | RValue::VarArg(_) | RValue::Select(Select::VarArg(_))) { return false; }
+    let below = |end: u32| ast::node_origins::statement(consumer).and_then(|origin| origin.1.last()).is_some_and(|last| end < last);
+    if !producer.node_origin.1.last().is_some_and(below) { return false; }
+    let mut lines = ast::source_lines::value(value);
+    lines.merge(producer.node_origin.1);
+    let Some(mut end) = lines.last() else { return false };
+    // The result of a call that ends below a function it takes, called there.
+    if matches!(value, RValue::Call(call) | RValue::Select(Select::Call(call)) if matches!(call.arguments.last(), Some(RValue::Closure(_))))
+        && matches!(reading(consumer, local), Some(RValue::Call(call) | RValue::Select(Select::Call(call))) if call.value.as_local() == Some(local))
+    {
+        end += 1;
+    }
+    if !below(end) { return false; }
+    let table = matches!(value, RValue::Table(_));
+    match reading(consumer, local) {
+        // An operator goes on over lines; a comparison seldom does.
+        Some(RValue::Binary(binary)) if !table => match consumer {
+            Statement::If(_) => binary.operation.is_comparator(),
+            // Not above the line what takes its result starts on.
+            Statement::Assign(assign) if !matches!(binary.operation, ast::BinaryOperation::And | ast::BinaryOperation::Or) =>
+                assign.left[0].as_local().zip(next)
+                .is_some_and(|(result, next)| read_on(next, result, reading(next, result)).is_some_and(|start| end < start)),
+            _ => false,
+        },
+        reader => {
+            // No instruction carries the end of a table.
+            if table && !matches!((reader, consumer), (Some(RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_) | RValue::Table(_)), _)
+                | (None, Statement::Call(_) | Statement::MethodCall(_)))
+                && !matches!((reader, consumer), (None, Statement::Assign(assign)) if assign.left[0].as_index().is_some())
+            {
+                return false;
+            }
+            read_on(consumer, local, reader).is_some_and(|start| end < start)
+        }
+    }
+}
+
+/// The line the read of `local` in `statement`, by the expression `reader` or
+/// else by the statement itself, starts on.
+fn read_on(statement: &ast::Statement, local: &ast::RcLocal, reader: Option<&ast::RValue>) -> Option<u32> {
+    use ast::{RValue, Select, Statement};
+    // A method call may follow the call it is of.
+    let chained = |call: &ast::MethodCall| call.value.as_local() == Some(local) && ast::source_lines::is_chained(call);
+    let origin = match reader {
+        Some(RValue::Binary(_) | RValue::IfExpression(_)) => return None,
+        Some(RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call))) if chained(call) => return None,
+        Some(reader) => ast::node_origins::value(reader)?,
+        None => match statement {
+            Statement::MethodCall(call) if chained(call) => return None,
+            Statement::Return(ret) if ret.values.len() > 1 => return None,
+            Statement::Call(_) | Statement::MethodCall(_) | Statement::Return(_) | Statement::If(_) | Statement::Assign(_) =>
+                ast::node_origins::statement(statement)?,
+            _ => return None,
+        },
+    };
+    origin.1.first()
+}
+
+/// The expression in `statement` that reads `local` itself.
+fn reading<'a>(statement: &'a ast::Statement, local: &ast::RcLocal) -> Option<&'a ast::RValue> {
+    let mut reader = None;
+    let mut visit = |value: &'a ast::RValue| {
+        if value.as_local() != Some(local) { reader = read_in(value, local); }
+        reader.is_none()
+    };
+    if statement.visit_rvalues(&mut visit) {
+        statement.visit_lvalues(&mut |left| left.visit_rvalues(&mut visit));
+    }
+    reader
+}
+
+/// The expression in `value` that reads `local` itself.
+fn read_in<'a>(value: &'a ast::RValue, local: &ast::RcLocal) -> Option<&'a ast::RValue> {
+    let mut found = None;
+    value.visit_rvalues(&mut |child| {
+        found = if child.as_local() == Some(local) { Some(value) } else { read_in(child, local) };
+        found.is_none()
+    });
+    found
+}
+
+fn record_event(
+    events: &mut Vec<crate::provenance::InlineEvent>,
+    omitted: &mut usize,
+    event: crate::provenance::InlineEvent,
+) {
+    if events.len() < crate::provenance::RECORD_LIMIT { events.push(event); } else { *omitted += 1; }
+}
+
+/// The read of `local` is gone: no other definition of it can move there.
+fn finish_moves(moves: &mut [Move], local: u64) {
+    for candidate in moves.iter_mut().filter(|candidate| candidate.local == local) {
+        candidate.producer = DONE;
+    }
+}
+
+/// What stepping over `statement` rules out. We cant move a side effect across
+/// an upvalue write because it, for ex. a non-local function call, might
+/// access the upvalue.
+fn what_crossing_rules_out(
+    statement: &ast::Statement,
+    cell: impl Fn(&ast::RcLocal) -> bool,
+    mutable_cell: impl Fn(&ast::RcLocal) -> bool,
+) -> u8 {
+    if ast::statement_is_observable(statement) || statement.any_local_write(&mut |local| cell(local)) {
+        CROSSING_EFFECT
+    } else if statement.any_local_read(&mut |local| mutable_cell(local)) {
+        CROSSING_CELL_READ
+    } else {
+        0
+    }
+}
+
+/// Whether the first of `statements` reads a register one of the others writes
+/// (its group): moved below them, it would read what they wrote.
+///
+/// -- we dont want to inline `tostring(a)` into `print(b)`
+/// local print = print
+/// local a = 1
+/// while true do
+///     local b = tostring(a)
+///     a = 1
+///     print(b)
+/// end
+fn crosses_group_write(statements: &[ast::Statement], local_to_group: &RegisterGroups) -> bool {
+    let (producer, crossed) = statements.split_first().unwrap();
+    let group = |local: &ast::RcLocal| local_to_group.get(local);
+    if !producer.any_local_read(&mut |read| group(read).is_some_and(|read| {
+        crossed.iter().any(|statement| statement.any_local_write(&mut |written| group(written) == Some(read)))
+    })) {
+        return false;
+    }
+    let mut written = FxHashSet::<usize>::default();
+    for statement in crossed.iter().rev() {
+        // The writes of a statement that itself reads a register written below
+        // it do not count.
+        if !statement.any_local_read(&mut |local| group(local).is_some_and(|group| written.contains(group))) {
+            statement.visit_local_writes(&mut |local| {
+                written.extend(group(local));
+                true
+            });
+        }
+    }
+    producer.any_local_read(&mut |local| group(local).is_some_and(|group| written.contains(group)))
+}
+
+/// Whether `reduce` may return anything but `value` itself.
+fn may_reduce(value: &ast::RValue) -> bool {
+    match value {
+        ast::RValue::Unary(_) | ast::RValue::IfExpression(_) => true,
+        ast::RValue::Binary(binary) => match binary.operation {
+            ast::BinaryOperation::And | ast::BinaryOperation::Or => true,
+            ast::BinaryOperation::Concat if matches!(*binary.left, ast::RValue::Literal(_)) => true,
+            _ => may_reduce(&binary.left) || may_reduce(&binary.right),
+        },
+        _ => false,
     }
 }
 
 /// Reduce exactly the same direct expression roots after each substitution.
 /// Replacing one root cannot change the surrounding statement's root slots;
 /// neither sibling reductions nor successive reductions may be skipped.
-fn reduce_statement_roots(statement: &mut ast::Statement) {
+/// Returns whether a local is read less often than before.
+fn reduce_statement_roots(statement: &mut ast::Statement) -> bool {
+    let reads = |value: &ast::RValue| {
+        let mut reads = 0usize;
+        value.visit_local_reads(&mut |_| { reads += 1; true });
+        reads
+    };
+    let mut dropped = false;
     #[cfg(test)]
     if tests::REFERENCE_SCHEDULE.with(std::cell::Cell::get) {
         for value in statement.rvalues_mut() {
             *value = std::mem::replace(value, ast::Literal::Nil.into()).reduce();
         }
-        return;
+        return true;
     }
     statement.visit_rvalues_mut(&mut |value| {
-        *value = std::mem::replace(value, ast::Literal::Nil.into()).reduce();
+        if may_reduce(value) {
+            let before = reads(value);
+            *value = std::mem::replace(value, ast::Literal::Nil.into()).reduce();
+            dropped |= reads(value) != before;
+        }
         true
     });
-}
-
-/// Keep the old per-statement/edge eligibility snapshot and duplicate operand
-/// order, while collecting only the retained handles. The mutable inliner
-/// later marks consumed slots with None without admitting newly exposed reads.
-fn eligible_reads(value: &impl LocalRw, mut eligible: impl FnMut(&ast::RcLocal) -> bool) -> Vec<Option<ast::RcLocal>> {
-    let mut reads = Vec::new();
-    value.visit_local_reads(&mut |local| {
-        if eligible(local) { reads.push(Some(local.clone())); }
-        true
-    });
-    #[cfg(test)]
-    assert_eq!(reads, value.values_read().into_iter().filter(|local| eligible(local))
-        .cloned().map(Some).collect::<Vec<_>>());
-    reads
+    dropped
 }
 
 fn rvalue_reads_local(rvalue: &ast::RValue, local: &ast::RcLocal) -> bool {
@@ -1062,6 +1210,7 @@ fn fold_table_constructor_field_assignments(
     block: &mut ast::Block,
     local_usages: &mut Usages,
     upvalue_to_group: &IndexMap<ast::RcLocal, ast::RcLocal>,
+    sized_by_stores: bool,
     usage_changed: &mut impl FnMut(&ast::RcLocal),
 ) -> bool {
     let mut changed = false;
@@ -1074,6 +1223,13 @@ fn fold_table_constructor_field_assignments(
         // A callback may observe the table through this cell before a later
         // field value is evaluated. Folding would postpone the cell assignment.
         if upvalue_to_group.contains_key(&object_local) {
+            i += 1;
+            continue;
+        }
+        let table = block[i].as_assign().unwrap().right[0].as_table().unwrap();
+        if (sized_by_stores || matches!(table.2, ast::TableShape::NewTable { hash: 0, .. }))
+            && ast::stores_record(table, &object_local, &block[i + 1..])
+        {
             i += 1;
             continue;
         }
@@ -1115,9 +1271,14 @@ fn fold_table_constructor_field_assignments(
             // is written.
             // The last listed entry for the key's slot is the one the store
             // overwrites (`{[0] = 0, [-0] = 10}` keeps 10 in slot 0).
-            let slot = match table.0[..initial_len.min(table.0.len())]
+            let initial = &table.0[..initial_len.min(table.0.len())];
+            // Long constructors look the key up before comparing it with each.
+            let unlisted = initial.len() > 16
+                && listed.get_or_insert_with(|| ast::ListedKeys::new(table)).excludes(key);
+            let slot = match (!unlisted).then(|| initial
                 .iter()
-                .rposition(|(k, _)| k.as_ref().is_some_and(|k| ast::same_table_key(k, key)))
+                .rposition(|(k, _)| k.as_ref().is_some_and(|k| ast::same_table_key(k, key))))
+                .flatten()
             {
                 // A `nil` slot does not keep a `[0]` key under `[-0]`.
                 Some(p) if !ast::keeps_listed_key(table.0[p].0.as_ref(), &table.0[p].1, key) => break,
@@ -1140,7 +1301,7 @@ fn fold_table_constructor_field_assignments(
                 }
                 Some(_) => break,
                 _ if listed.get_or_insert_with(|| ast::ListedKeys::new(table)).lists(table, key) => break,
-                _ if !ast::table_takes_another_key(table, key) => break,
+                _ if !ast::table_takes_another_listed_key(table, listed.as_ref().unwrap(), key) => break,
                 _ => FieldSlot::Append,
             };
 
@@ -1148,6 +1309,7 @@ fn fold_table_constructor_field_assignments(
             let field_assign = std::mem::replace(&mut block[i], ast::Empty {}.into())
                 .into_assign()
                 .unwrap();
+            let line = field_assign.node_origin.1.first();
             let new_key = Box::into_inner(
                 field_assign
                     .left
@@ -1162,6 +1324,7 @@ fn fold_table_constructor_field_assignments(
             let table = block[table_index].as_assign_mut().unwrap().right[0]
                 .as_table_mut()
                 .unwrap();
+            table.note_line(ast::Table::key_tag(&new_key), line);
             match slot {
                 FieldSlot::Replace(p) => {
                     decrement_rvalue_usages(local_usages, &table.0[p].1, usage_changed);
@@ -1175,7 +1338,7 @@ fn fold_table_constructor_field_assignments(
                 }
                 FieldSlot::Append => {
                     if let Some(listed) = &mut listed {
-                        listed.add(&new_key);
+                        listed.add(table, &new_key);
                     }
                     table.0.push((Some(new_key), new_value));
                 }
@@ -1190,15 +1353,17 @@ fn fold_table_constructor_field_assignments(
 
 pub fn inline(
     function: &mut Function,
-    local_to_group: &FxHashMap<ast::RcLocal, usize>,
+    local_to_group: &RegisterGroups,
     upvalue_to_group: &IndexMap<ast::RcLocal, ast::RcLocal>,
 ) {
     inline_with_readonly_captures(function, local_to_group, upvalue_to_group, &FxHashSet::default(), None);
+    function.settled = None;
 }
 
 /// `readonly_capture_ids` must come from immutable input-cell evidence mapped
 /// through this SSA construction's incoming groups. Names/types are not proof;
 /// absent evidence uses `inline` and protects every captured destination read.
+/// Returns whether doing it again would change nothing.
 ///
 /// `incoming_upvalue_ids` lists every SSA version of this function's incoming
 /// upvalues; every other local lives in a register. With it, the inliner uses
@@ -1206,25 +1371,34 @@ pub fn inline(
 /// captured read an ordering barrier.
 pub fn inline_with_readonly_captures(
     function: &mut Function,
-    local_to_group: &FxHashMap<ast::RcLocal, usize>,
+    local_to_group: &RegisterGroups,
     upvalue_to_group: &IndexMap<ast::RcLocal, ast::RcLocal>,
     readonly_capture_ids: &FxHashSet<u64>,
     incoming_upvalue_ids: Option<&FxHashSet<u64>>,
-) {
+) -> bool {
     let census_timer = ast::prof::Timer::new(&ast::prof::I_CENSUS);
-    let mut local_usages = Usages::census(function);
+    let mut local_usages = match function.usages.take() {
+        Some(mut usages) => {
+            usages.complete(function);
+            #[cfg(debug_assertions)]
+            assert_eq!(usages.places(), Usages::census(function).places());
+            usages
+        }
+        None => Usages::census(function),
+    };
     drop(census_timer);
     #[cfg(not(test))]
     let dirty_scheduling = !cfg!(feature = "reference-inline-sweeps");
     #[cfg(test)]
     let dirty_scheduling = !tests::REFERENCE_SCHEDULE.with(std::cell::Cell::get);
     let mut schedule = schedule::Schedule::new(function, dirty_scheduling);
+    let mut open = false;
     let mut changed = true;
     while changed {
         changed = false;
         schedule.begin_sweep();
         let inline_timer = ast::prof::Timer::new(&ast::prof::I_INLINE);
-        Inliner::new(
+        open = Inliner::new(
             function,
             local_to_group,
             upvalue_to_group,
@@ -1241,6 +1415,12 @@ pub fn inline_with_readonly_captures(
         for node_index in 0..schedule.nodes.len() {
             let node = schedule.nodes[node_index];
             let block = function.block_mut(node).unwrap();
+            // we check block.ast.len() elsewhere and do `i - ` here and elsewhere so we need to get rid of empty statements
+            // TODO: fix ^
+            let old_len = block.len();
+            block.retain(|s| s.as_empty().is_none());
+            if block.len() != old_len { schedule.changed(node); }
+            let mut emptied = false;
             for stat_index in 0..block.len() {
                 if let ast::Statement::Assign(assign) = &block[stat_index]
                     && assign.left.len() == 1
@@ -1249,8 +1429,10 @@ pub fn inline_with_readonly_captures(
                 {
                     let rvalue = &assign.right[0];
                     // TODO: REFACTOR: is_some_and
-                    if !upvalue_to_group.contains_key(local)
-                        && local_usages.get(local) == 0
+                    if local_usages.get(local).count == 0
+                        && !upvalue_to_group.contains_key(local)
+                        // The declaration of a variable assigned below.
+                        && !(matches!(rvalue, ast::RValue::Literal(ast::Literal::Nil)) && local.0.lock().4.assigned)
                     {
                         if rvalue.has_side_effects() {
                             // TODO: PERF: dont clone
@@ -1310,7 +1492,9 @@ pub fn inline_with_readonly_captures(
                                 {
                                     orphans.push((local.clone(), closure.clone()));
                                 }
+                                local_usages.inexact |= rvalue.any_local_read(&mut |_| true);
                                 block[stat_index] = ast::Empty {}.into();
+                                emptied = true;
                                 changed = true;
                                 schedule.changed(node);
                             }
@@ -1318,25 +1502,23 @@ pub fn inline_with_readonly_captures(
                     }
                 }
             }
+            if emptied { block.retain(|s| s.as_empty().is_none()); }
         }
 
         function.orphans.extend(orphans);
         drop(dead_timer);
         let _tables_timer = ast::prof::Timer::new(&ast::prof::I_TABLES);
+        let sized_by_stores = function.globals.sized_by_stores;
         for node_index in 0..schedule.nodes.len() {
             let node = schedule.nodes[node_index];
             let block = function.block_mut(node).unwrap();
-            // we check block.ast.len() elsewhere and do `i - ` here and elsewhere so we need to get rid of empty statements
-            // TODO: fix ^
-            let old_len = block.len();
-            block.retain(|s| s.as_empty().is_none());
-            if block.len() != old_len { schedule.changed(node); }
 
             // `t = {} t.a = 1` -> `t = { a = 1 }`
             let folded = fold_table_constructor_field_assignments(
                 block,
                 &mut local_usages,
                 upvalue_to_group,
+                sized_by_stores,
                 &mut |local| schedule.usage_changed(local),
             );
             if folded {
@@ -1393,6 +1575,7 @@ pub fn inline_with_readonly_captures(
                         schedule.usage_changed(&set_list.object_local);
                         let assign = block.get_mut(i - 1).unwrap().as_assign_mut().unwrap();
                         let table = assign.right[0].as_table_mut().unwrap();
+                        table.note_list_lines(table.0.iter().filter(|(key, _)| key.is_none()).count(), &set_list);
                         for value in set_list.values {
                             table.0.push((None, value));
                         }
@@ -1414,11 +1597,10 @@ pub fn inline_with_readonly_captures(
     schedule.record();
     #[cfg(test)]
     tests::SCHEDULE_STATISTICS.with(|statistics| statistics.set(schedule.statistics));
-    // we check block.ast.len() elsewhere and do `i - ` here and elsewhere so we need to get rid of empty statements
-    // TODO: fix ^
-    for block in function.blocks_mut() {
-        block.retain(|s| s.as_empty().is_none());
-    }
+    // The last sweep folded nothing, so no statement is empty.
+    let settled = !open && !local_usages.inexact;
+    function.settled = settled.then_some(local_usages);
+    settled
 }
 
 #[cfg(test)]
@@ -1480,7 +1662,7 @@ mod tests {
 
     fn run_scheduled(
         function: &mut Function,
-        groups: &FxHashMap<RcLocal, usize>,
+        groups: &RegisterGroups,
         captures: &IndexMap<RcLocal, RcLocal>,
         reference: bool,
     ) -> (Vec<Sweep>, super::schedule::Statistics) {
@@ -1511,10 +1693,10 @@ mod tests {
         fn drop(&mut self) { REFERENCE_SCAN.with(|flag| flag.set(false)); }
     }
     use super::{
-        fold_table_constructor_field_assignments, inline, local_is_conditionally_evaluated,
+        evaluates_conditionally, fold_table_constructor_field_assignments, inline,
         rvalue_blocks_reorder,
     };
-    use crate::function::Function;
+    use crate::{function::Function, ssa::construct::RegisterGroups};
     use ast::{
         Assign, Binary, Block, Global, Index, LValue, Literal, Local, RValue, RcLocal, Return,
         Statement, Table, LocalRw,
@@ -1576,8 +1758,24 @@ mod tests {
         block[0].as_assign().unwrap().right[0].as_table().unwrap()
     }
 
+    /// At `-O0` no store sizes a table: one with a hash part was a constructor.
+    #[test]
+    fn a_sized_table_folds_where_stores_size_none() {
+        for (sized_by_stores, hash, folds) in [(true, 1, false), (false, 1, true), (false, 0, false), (true, 0, false)] {
+            let object = RcLocal::default();
+            let mut block = Block(vec![
+                Assign::new(vec![object.clone().into()],
+                    vec![Table(Vec::new(), Default::default(), ast::TableShape::NewTable { hash, array: 0 }).into()]).into(),
+                Assign::new(vec![ast::Index::new(object.clone().into(), ast::Literal::String(b"a".to_vec()).into()).into()],
+                    vec![ast::Literal::Number(1.0).into()]).into(),
+            ]);
+            assert_eq!(fold_table_constructor_field_assignments(&mut block, &mut super::Usages::default(),
+                &IndexMap::default(), sized_by_stores, &mut |_| {}), folds, "{sized_by_stores} {hash}");
+        }
+    }
+
     fn fold_fields(block: &mut Block) -> bool {
-        fold_table_constructor_field_assignments(block, &mut super::Usages::default(), &IndexMap::default(), &mut |_| {})
+        fold_table_constructor_field_assignments(block, &mut super::Usages::default(), &IndexMap::default(), true, &mut |_| {})
     }
 
     fn inline_block(block: Block) -> Block {
@@ -1586,7 +1784,7 @@ mod tests {
         *function.block_mut(entry).unwrap() = block;
         function.set_entry(entry);
 
-        inline(&mut function, &FxHashMap::default(), &IndexMap::default());
+        inline(&mut function, &RegisterGroups::default(), &IndexMap::default());
 
         function.block(entry).unwrap().clone()
     }
@@ -1605,8 +1803,8 @@ mod tests {
             vec![RcLocal::default().into()], vec![number(1.0)],
         ).into());
         let mut reference = function.clone();
-        let (actual, statistics) = run_scheduled(&mut function, &FxHashMap::default(), &IndexMap::default(), false);
-        let (expected, legacy) = run_scheduled(&mut reference, &FxHashMap::default(), &IndexMap::default(), true);
+        let (actual, statistics) = run_scheduled(&mut function, &RegisterGroups::default(), &IndexMap::default(), false);
+        let (expected, legacy) = run_scheduled(&mut reference, &RegisterGroups::default(), &IndexMap::default(), true);
         assert_eq!(actual, expected);
         assert_eq!(statistics.sweeps, 2, "only the dead assignment requests another sweep");
         assert_eq!(statistics.sweeps, legacy.sweeps);
@@ -1627,8 +1825,8 @@ mod tests {
             table_decl(&table), field_assign(&table, string("value"), number(1.0)), return_local(&table),
         ]);
         let mut reference = function.clone();
-        let (actual, statistics) = run_scheduled(&mut function, &FxHashMap::default(), &IndexMap::default(), false);
-        let (expected, legacy) = run_scheduled(&mut reference, &FxHashMap::default(), &IndexMap::default(), true);
+        let (actual, statistics) = run_scheduled(&mut function, &RegisterGroups::default(), &IndexMap::default(), false);
+        let (expected, legacy) = run_scheduled(&mut reference, &RegisterGroups::default(), &IndexMap::default(), true);
         assert_eq!(actual, expected);
         assert_eq!(statistics.sweeps, 2, "the last inline move must not start a third sweep");
         assert_eq!(statistics.sweeps, legacy.sweeps);
@@ -1661,8 +1859,8 @@ mod tests {
                 ]);
                 function.block_mut(nodes[1]).unwrap().push(ast::Call::new(global("untouched"), Vec::new()).into());
                 let mut reference = function.clone();
-                let (actual, _) = run_scheduled(&mut function, &FxHashMap::default(), &IndexMap::default(), false);
-                let (expected, _) = run_scheduled(&mut reference, &FxHashMap::default(), &IndexMap::default(), true);
+                let (actual, _) = run_scheduled(&mut function, &RegisterGroups::default(), &IndexMap::default(), false);
+                let (expected, _) = run_scheduled(&mut reference, &RegisterGroups::default(), &IndexMap::default(), true);
                 assert_eq!(actual, expected, "edge_use={edge_use}, changed_first={changed_first}");
                 assert!(function.block(candidate).unwrap().iter().all(|statement| statement.as_assign().is_none()));
             }
@@ -1813,22 +2011,136 @@ mod tests {
     }
 
     #[test]
-    fn indexed_scan_stays_local_for_long_effect_barrier_blocks() {
+    fn moves_match_the_full_scan_and_a_settled_function_stays() {
+        let mut settled_functions = 0;
+        for seed in 0..2_000usize {
+            ast::reset_local_ids();
+            let random = std::cell::Cell::new(seed + 1);
+            let next = || {
+                random.set(random.get().wrapping_mul(1664525).wrapping_add(1013904223));
+                random.get() >> 8
+            };
+            let mut function = Function::new(0);
+            let entry = function.new_block();
+            let exit = function.new_block();
+            function.set_entry(entry);
+            let mut locals: Vec<_> = (0..3).map(|_| RcLocal::default()).collect();
+            function.parameters = locals.clone();
+            let mut unread = Vec::new();
+            for _ in 0..4 + next() % 14 {
+                // Mostly the values of the last definitions, as a stack machine reads them.
+                let mut read = || match next() % 5 {
+                    0 => locals[next() % locals.len()].clone(),
+                    _ => unread.pop().unwrap_or_else(|| locals[0].clone()),
+                };
+                let right: RValue = match next() % 13 {
+                    0 => number(0.0),
+                    1 => global("g"),
+                    2 => read().into(),
+                    3 => ast::Call::new(read().into(), vec![read().into()]).into(),
+                    4 => ast::Select::Call(ast::Call::new(global("f"), vec![read().into(), read().into()])).into(),
+                    5 => Index::new(read().into(), read().into()).into(),
+                    6 => Binary::new(read().into(), read().into(), ast::BinaryOperation::LessThan).into(),
+                    7 => Binary::new(read().into(), boolean(true), ast::BinaryOperation::Equal).into(),
+                    8 => Binary::new(read().into(), read().into(), ast::BinaryOperation::And).into(),
+                    9 => ast::Unary::new(read().into(), ast::UnaryOperation::Not).into(),
+                    10 => RValue::Table(Table::new(vec![(None, read().into()), (None, read().into())])),
+                    11 => ast::Closure {
+                        node_origin: Default::default(), function: Default::default(),
+                        upvalues: vec![ast::Upvalue::Copy(read())],
+                    }.into(),
+                    _ => ast::IfExpression::new(read().into(), read().into(), read().into()).into(),
+                };
+                let statement = match right {
+                    RValue::Call(call) if next() % 3 == 0 => Statement::Call(call),
+                    right if next() % 6 == 0 => Assign::new(
+                        vec![Index::new(read().into(), read().into()).into()], vec![right]).into(),
+                    right if next() % 9 == 0 => ast::GenericForInit(
+                        Assign::new((0..3).map(|_| RcLocal::default().into()).collect(),
+                            vec![right, read().into(), read().into()]), None).into(),
+                    right => {
+                        let packed = matches!(right, RValue::Call(_)) && next() % 2 == 0;
+                        let targets: Vec<_> = (0..if packed { 3 } else { 1 }).map(|_| RcLocal::default()).collect();
+                        if next() % 8 == 0 {
+                            targets[0].0.lock().add_source_binding(ast::SourceBinding {
+                                origin: ast::BindingOrigin::Function { prototype: 0 }, name: "g".into(),
+                            });
+                        }
+                        locals.extend(targets.iter().cloned());
+                        unread.extend(targets.iter().rev().cloned());
+                        Assign::new(targets.into_iter().map(LValue::Local).collect(), vec![right]).into()
+                    }
+                };
+                function.block_mut(entry).unwrap().push(statement);
+            }
+            let params = [RcLocal::default(), RcLocal::default()];
+            let arguments = params.iter().map(|param| (param.clone(),
+                unread.pop().unwrap_or_else(|| locals[next() % locals.len()].clone()).into())).collect();
+            function.set_edges(entry, vec![(exit, crate::block::BlockEdge { arguments, ..Default::default() })]);
+            function.block_mut(exit).unwrap().push(Return::new(params.into_iter().map(RValue::from).collect()).into());
+            let groups = locals.iter().enumerate().map(|(index, local)| (local.clone(), index % 7)).collect();
+            let captures: IndexMap<_, _> = locals.iter().enumerate().filter(|(index, _)| index % 11 == seed % 17)
+                .map(|(_, local)| (local.clone(), local.clone())).collect();
+            let readonly = captures.keys().take(seed % 2).map(RcLocal::stable_id).collect();
+            let incoming = captures.keys().skip(seed % 3).map(RcLocal::stable_id).collect();
+            let run = |function: &mut Function| super::inline_with_readonly_captures(
+                function, &groups, &captures, &readonly, Some(&incoming));
+            let outcome = |function: &Function| function.blocks().map(|(node, block)| (block.clone(),
+                function.edges(node).map(|edge| edge.weight().arguments.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+            let mut reference = function.clone();
+            let settled = run(&mut function);
+            {
+                let _reference = ReferenceScan::enter();
+                run(&mut reference);
+            }
+            let actual = outcome(&function);
+            assert_eq!(actual, outcome(&reference), "seed={seed}");
+            if settled {
+                settled_functions += 1;
+                run(&mut function);
+                assert_eq!(outcome(&function), actual, "seed={seed}");
+            }
+        }
+        assert!((200..1_800).contains(&settled_functions), "{settled_functions} of 2000");
+    }
+
+    #[test]
+    fn a_refused_move_is_made_once_another_changes_its_consumer() {
+        let [flag, value, a, b, c, copy]: [RcLocal; 6] = std::array::from_fn(|_| RcLocal::default());
+        let call = || ast::Call::new(global("f"), Vec::new());
+        // `flag and value` evaluates `value` conditionally until `flag` is known.
+        let block = inline_block(Block(vec![
+            Assign::new(vec![flag.clone().into()], vec![boolean(true)]).into(),
+            Assign::new(vec![value.clone().into()], vec![call().into()]).into(),
+            Return::new(vec![Binary::new(flag.into(), value.into(), ast::BinaryOperation::And).into()]).into(),
+        ]));
+        assert_eq!(block, Block(vec![Return::new(vec![call().into()]).into()]));
+
+        // The pack fits the loop only after `copy` has moved there.
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        function.set_entry(entry);
+        function.block_mut(entry).unwrap().extend([
+            Assign::new(vec![a.clone().into(), b.clone().into(), c.clone().into()], vec![call().into()]).into(),
+            Assign::new(vec![copy.clone().into()], vec![a.into()]).into(),
+            ast::GenericForInit::new(copy, b, c).into(),
+        ]);
+        let mut run = || super::inline_with_readonly_captures(
+            &mut function, &RegisterGroups::default(), &IndexMap::default(), &Default::default(), None);
+        assert!(!run());
+        assert!(run());
+        assert_eq!(function.block(entry).unwrap()[0].as_generic_for_init().unwrap().0.right, [call().into()]);
+    }
+
+    #[test]
+    fn long_effect_barrier_blocks_keep_their_order() {
         let mut block = Block::default();
-        let mut reads = Vec::new();
         for _ in 0..6_000 {
             let value = RcLocal::default();
             block.push(Assign::new(vec![value.clone().into()], vec![ast::Call::new(global("f"), vec![]).into()]).into());
             block.push(ast::Call::new(global("g"), vec![]).into());
             block.push(ast::Call::new(global("h"), vec![value.clone().into()]).into());
-            reads.push(value);
         }
-        let producers = super::ProducerIndex::new(&block);
-        let scans: usize = reads.iter().enumerate().map(|(index, local)| {
-            let consumer = 3 * index + 2;
-            consumer - producers.first(&[Some(local.clone())], consumer).unwrap()
-        }).sum();
-        assert_eq!(scans, 12_000, "two barriers per consumer, independent of prefix length");
         let output = inline_block(block);
         assert_eq!(output.len(), 18_000, "all effectful statements retain their order");
     }
@@ -1889,7 +2201,7 @@ mod tests {
             ]);
             function.set_entry(entry);
             let captures = if captured { IndexMap::from_iter([(callee.clone(), callee)]) } else { IndexMap::default() };
-            inline(&mut function, &FxHashMap::default(), &captures);
+            inline(&mut function, &RegisterGroups::default(), &captures);
             let result = function.block_mut(entry).unwrap();
             remove_empty(result);
             assert_eq!(result.len(), if captured { 2 } else { 1 });
@@ -1932,7 +2244,7 @@ mod tests {
             } else {
                 rustc_hash::FxHashSet::default()
             };
-            super::inline_with_readonly_captures(&mut function, &FxHashMap::default(), &captures,
+            super::inline_with_readonly_captures(&mut function, &RegisterGroups::default(), &captures,
                 &Default::default(), Some(&incoming_ids));
             let block = function.block_mut(entry).unwrap();
             remove_empty(block);
@@ -1988,7 +2300,7 @@ mod tests {
             } else {
                 rustc_hash::FxHashSet::default()
             };
-            super::inline_with_readonly_captures(&mut function, &FxHashMap::default(), &captures,
+            super::inline_with_readonly_captures(&mut function, &RegisterGroups::default(), &captures,
                 &Default::default(), Some(&incoming_ids));
             let block = function.block_mut(entry).unwrap();
             remove_empty(block);
@@ -2009,7 +2321,7 @@ mod tests {
         ]);
         function.set_entry(entry);
         let captures = IndexMap::from_iter([(callee.clone(), callee), (captured_value.clone(), captured_value)]);
-        inline(&mut function, &FxHashMap::default(), &captures);
+        inline(&mut function, &RegisterGroups::default(), &captures);
         let result = function.block_mut(entry).unwrap();
         remove_empty(result);
         assert_eq!(result.len(), 1);
@@ -2055,6 +2367,7 @@ mod tests {
             &mut captured,
             &mut super::Usages::default(),
             &protected,
+            true,
             &mut |_| {},
         ));
         assert_eq!(captured.to_string(), before);
@@ -2307,8 +2620,8 @@ mod tests {
             local_value(&value),
             ast::BinaryOperation::And,
         ));
-        assert!(local_is_conditionally_evaluated(&expression, &value, false));
-        assert!(!local_is_conditionally_evaluated(&expression, &flag, false));
+        assert!(evaluates_conditionally(&expression, &value));
+        assert!(!evaluates_conditionally(&expression, &flag));
     }
 }
 

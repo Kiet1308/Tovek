@@ -82,6 +82,10 @@ impl<T: Clone> LocalVec<T> {
         Self { lifted: Vec::new(), minted: Vec::new(), others: Vec::new(), fill }
     }
 
+    pub fn of_minted(minted: Vec<T>) -> Self where T: Default {
+        Self { minted, ..Self::new(T::default()) }
+    }
+
     fn part(&self, slot: Slot) -> (&Vec<T>, usize) {
         match slot {
             Slot::Lifted(index) => (&self.lifted, index as usize),
@@ -107,6 +111,10 @@ impl<T: Clone> LocalVec<T> {
             values.resize(index + 1, self.fill.clone());
         }
         &mut values[index]
+    }
+
+    pub fn minted_mut(&mut self) -> &mut [T] {
+        &mut self.minted
     }
 
     /// Every stored value, in slot order (lifted, minted, others).

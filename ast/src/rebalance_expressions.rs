@@ -8,16 +8,23 @@
 use rustc_hash::FxHashSet;
 
 use crate::{
-    Assign, Binary, BinaryOperation, Block, If, LValue, Literal, LocalRw, RValue, RcLocal,
-    Statement, Traverse, UnaryOperation,
+    functions::Marked, Assign, Binary, BinaryOperation, Block, If, LValue, Literal, LocalRw, RValue,
+    RcLocal, Statement, Traverse, UnaryOperation,
 };
 
 const MIN_CONCAT_OPERATORS: usize = 4;
 const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn rebalance_expressions(block: &mut Block) {
+    // Every rewrite starts at one of these statements.
+    let marked = crate::functions::marked(block, |body| body.any_statement(&mut |statement|
+        conditional_assignment_parts(statement).is_some() || return_concat_parts_spine(statement)
+            || matches!(statement, Statement::Assign(assign) if matches!(assign.right.as_slice(), [value] if long_concat_spine(value)))));
+    if marked.is_empty() {
+        return;
+    }
     let mut context = FunctionContext::new(block, 0);
-    rebalance_block(block, &mut context);
+    rebalance_block(block, &mut context, &marked, marked.body().inner);
 }
 
 struct FunctionContext {
@@ -80,31 +87,34 @@ fn count_declared_locals(block: &Block) -> usize {
         .sum()
 }
 
-fn rebalance_block(block: &mut Block, context: &mut FunctionContext) {
+fn rebalance_block(block: &mut Block, context: &mut FunctionContext, marked: &Marked, inner: bool) {
     for statement in &mut block.0 {
         let mut functions = Vec::new();
-        statement.post_traverse_rvalues(&mut |value| -> Option<()> {
-            if let RValue::Closure(closure) = value {
-                functions.push(closure.function.clone());
-            }
-            None
-        });
+        if inner {
+            statement.post_traverse_rvalues(&mut |value| -> Option<()> {
+                if let RValue::Closure(closure) = value {
+                    functions.push(closure.function.clone());
+                }
+                None
+            });
+        }
         for function in functions {
+            let Some(mark) = marked.get(&function.0) else { continue };
             let mut function = function.lock();
             let parameter_count = function.parameters.len();
             let mut nested_context = FunctionContext::new(&mut function.body, parameter_count);
-            rebalance_block(&mut function.body, &mut nested_context);
+            rebalance_block(&mut function.body, &mut nested_context, marked, mark.inner);
         }
 
         match statement {
             Statement::If(node) => {
-                rebalance_block(&mut node.then_block.lock(), context);
-                rebalance_block(&mut node.else_block.lock(), context);
+                rebalance_block(&mut node.then_block.lock(), context, marked, inner);
+                rebalance_block(&mut node.else_block.lock(), context, marked, inner);
             }
-            Statement::While(node) => rebalance_block(&mut node.block.lock(), context),
-            Statement::Repeat(node) => rebalance_block(&mut node.block.lock(), context),
-            Statement::NumericFor(node) => rebalance_block(&mut node.block.lock(), context),
-            Statement::GenericFor(node) => rebalance_block(&mut node.block.lock(), context),
+            Statement::While(node) => rebalance_block(&mut node.block.lock(), context, marked, inner),
+            Statement::Repeat(node) => rebalance_block(&mut node.block.lock(), context, marked, inner),
+            Statement::NumericFor(node) => rebalance_block(&mut node.block.lock(), context, marked, inner),
+            Statement::GenericFor(node) => rebalance_block(&mut node.block.lock(), context, marked, inner),
             _ => {}
         }
     }

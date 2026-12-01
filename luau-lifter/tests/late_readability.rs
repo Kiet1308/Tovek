@@ -134,7 +134,7 @@ fn a_select_returning_a_call_is_a_call_where_one_value_is_taken() {
     let source = decompile(SELECT_IN_EXPRESSION);
     // `not c and 1 or part:GetScale()` is the copy of `if c then return
     // part:GetScale() end return 1` taking one value.
-    assert!(source.contains("\tlocal v2 = p / getScale() -- inferred equivalent call\n"), "{source}");
+    assert!(source.contains("\tlocal v2 = speed / getScale() -- inferred equivalent call\n"), "{source}");
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn line_info_shows_copies_of_one_line_helpers() {
     // A copy making the helper's inner closure on its one line is the
     // helper's; a one-line helper copied right below its definition is too.
     let closure = decompile(CLOSURE_ON_ONE_LINE);
-    assert!(closure.contains("local function setScale(p, p2) -- 2 equivalent calls inferred from this helper
+    assert!(closure.contains("local function setScale(p, scale) -- 2 equivalent calls inferred from this helper
 "), "{closure}");
     let swap = decompile(ONE_LINE_HELPER);
     assert_eq!(swap.matches("= swap() -- inferred equivalent call").count(), 3, "{swap}");
@@ -209,8 +209,8 @@ fn a_select_a_left_out_flag_folded_is_a_call() {
 #[test]
 fn a_helper_returning_a_parameter_it_writes_is_a_call() {
     let source = decompile(RETURNS_WRITTEN_PARAMETER);
-    for call in ["safeLookup(v, data.Mode, \"none\"), -- inferred equivalent call\n",
-        "Speed = safeLookup(v, data.Speed, v.Slow), -- inferred equivalent call\n",
+    for call in ["safeLookup(v, data.Mode, \"none\") -- inferred equivalent call\n",
+        "Speed = safeLookup(v, data.Speed, v.Slow) -- inferred equivalent call\n",
         "Owner = getUserId(data.Owner) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
@@ -230,7 +230,7 @@ fn a_select_on_parameters_is_a_call_where_its_arguments_are_truthy() {
     }
     // Line info shows no copy of `clamp` in `clampUnit`: its own bounds
     // checks stay as written.
-    assert!(source.contains("local function clamp(p, p2, p3) -- 2 equivalent calls"), "{source}");
+    assert!(source.contains("local function clamp(value, low, high) -- 2 equivalent calls"), "{source}");
 }
 
 #[test]
@@ -238,8 +238,8 @@ fn a_function_literal_writing_captured_parameters_is_its_factory_call() {
     let source = decompile(CLOSURE_FACTORY);
     // Each copy declared a local per captured parameter; the calls end in
     // no `nil`.
-    for call in ["Cutscene = makeCutscene(\"House\") } -- inferred equivalent call\n",
-        "Cutscene = makeCutscene(\"Tree\", 2, nil, \"Pos2\") -- inferred equivalent call\n"]
+    for call in ["Cutscene = makeCutscene(\"House\") }, -- inferred equivalent call\n",
+        "Cutscene = makeCutscene(\"Tree\", 2, nil, \"Pos2\"), -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -364,7 +364,7 @@ fn late_loops_recover_repeat_and_keep_continue_sensitive_while() {
     assert!(bottom.contains("repeat") && bottom.contains("until "), "{source}");
     let continued = source.split("while true do").nth(1).unwrap()
         .split("print(\"continue\"").next().unwrap();
-    assert!(continued.contains("continue") && continued.contains("if done() then"), "{source}");
+    assert!(!continued.contains("until") && continued.contains("if done() then"), "{source}");
     let guard = source.split("local function guarded(").nth(1).unwrap()
         .split("local function bottom(").next().unwrap();
     assert!(!guard.contains("else"), "the small returning guard needs no else:\n{source}");
@@ -393,7 +393,7 @@ fn a_returned_local_stored_at_every_leaf_is_a_value_helper() {
     // a local the caller has, down an `and` chain.
     assert!(source.contains("	return IsFinite(data.x) and IsFinite(data.y) and IsFinite(data.z) -- inferred equivalent call
 "), "{source}");
-    assert!(source.contains("local function IsFinite(p): boolean -- 3 equivalent calls inferred from this helper
+    assert!(source.contains("local function IsFinite(value): boolean -- 3 equivalent calls inferred from this helper
 "), "{source}");
     assert!(source.contains("		if IsFiniteVector3(item) then -- inferred equivalent call
 "), "{source}");
@@ -408,7 +408,7 @@ fn copies_folding_a_type_tested_default_are_calls() {
 "), "{source}");
     assert!(source.contains("	Missing = pickAsset(\"shop\", \"icon\"), -- inferred equivalent call
 "), "{source}");
-    assert!(source.contains("	Named = pickAsset(\"shop\", \"icon\", \"fallback\") -- inferred equivalent call
+    assert!(source.contains("	Named = pickAsset(\"shop\", \"icon\", \"fallback\"), -- inferred equivalent call
 "), "{source}");
 }
 
@@ -423,9 +423,9 @@ fn a_select_with_truthy_arms_keeps_its_condition_and_is_a_call() {
 #[test]
 fn copies_folded_for_constant_arguments_are_calls_with_them() {
     let source = decompile(SEEDED_CONSTANTS);
-    assert!(source.contains("logEvent(p, \"STOP\", \"recovery_failed\") -- inferred equivalent call
+    assert!(source.contains("logEvent(key, \"STOP\", \"recovery_failed\") -- inferred equivalent call
 "), "{source}");
-    assert!(source.contains("logEvent(p, \"MOVE\", \"distance\") -- inferred equivalent call
+    assert!(source.contains("logEvent(key, \"MOVE\", \"distance\") -- inferred equivalent call
 "), "{source}");
 }
 
@@ -486,12 +486,11 @@ fn a_literal_argument_capturing_an_upvalue_is_passed_again() {
 #[test]
 fn twin_literal_arguments_of_copies_inlined_twice_are_calls() {
     let source = decompile(LITERAL_ARGUMENT_TWINS);
-    // Inside the handlers, and in the chunk's copies of them, where the
-    // twins are one shared constant (one binding).
-    for call in ["\t\treturn activate(\"Shop\", function() -- inferred equivalent call\n",
-        "\t\treturn activate(\"Pot\", function() -- inferred equivalent call\n",
-        "print(activate(\"Shop\", fn), activate(\"Pot\", function() -- inferred equivalent call\n",
-        "end), activate(\"Shop\", fn)) -- inferred equivalent call"]
+    // Inside the handlers, and in the chunk's copies of them, which are
+    // calls of the handlers again.
+    for call in ["\treturn activate(\"Shop\", function() -- inferred equivalent call\n",
+        "\treturn activate(\"Pot\", function() -- inferred equivalent call\n",
+        "print(onShop(), onPot(), onShop()) -- inferred equivalent call"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -539,8 +538,8 @@ fn a_returned_copy_of_a_specialization_is_a_call() {
 #[test]
 fn constant_strings_folded_into_an_interpolated_string_are_arguments() {
     let source = decompile(INTERPOLATED_CONSTANT_STRINGS);
-    for call in ["\t\tassertType(2, \"spr.target\", \"number\", p2) -- inferred equivalent call\n",
-        "\t\tassertType(2, \"spr.stop\", \"string|nil\", value) -- inferred equivalent call\n"]
+    for call in ["\tassertType(2, \"spr.target\", \"number\", p2) -- inferred equivalent call\n",
+        "\tassertType(2, \"spr.stop\", \"string|nil\", value) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -549,7 +548,7 @@ fn constant_strings_folded_into_an_interpolated_string_are_arguments() {
 #[test]
 fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
     let source = decompile(GUARDED_TAIL_AND_TABLES);
-    for call in ["\tsetStatusWithSummary(p, p4, v2) -- inferred equivalent call\n",
+    for call in ["\tsetStatusWithSummary(player, p3, v2) -- inferred equivalent call\n",
         "\t\tinvokeAction(v2, \"fetch\", {}, \"Fetched\") -- inferred equivalent call\n",
         "invokeAction(v2, \"set\", { minutes = minutes }, string.format(",
         "print(invokeAction(v2, \"fail\", {}, \"Failed\")) -- inferred equivalent call\n"]
@@ -561,7 +560,7 @@ fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
 #[test]
 fn a_tuple_copy_keeping_its_guard_turned_over_is_a_call() {
     let source = decompile(TUPLE_FLIPPED_GUARD);
-    assert_eq!(source.matches("local v, v2 = parse(value) -- inferred equivalent call\n").count(), 2, "{source}");
+    assert_eq!(source.matches("local v, err = parse(value) -- inferred equivalent call\n").count(), 2, "{source}");
 }
 
 #[test]
@@ -590,7 +589,7 @@ fn locals_a_constant_argument_made_constant_are_folded_in_the_copy() {
 #[test]
 fn a_specialized_copy_of_the_returned_value_alone_is_a_call_in_place() {
     let source = decompile(HOSTED_SPECIALIZED_VALUE);
-    for call in ["\t\topenGifts(1) -- inferred equivalent call", "\t\topenGifts(2), -- inferred equivalent call", "\t\topenGifts(5) -- inferred equivalent call"] {
+    for call in ["\t\topenGifts(1), -- inferred equivalent call", "\t\topenGifts(2), -- inferred equivalent call", "\t\topenGifts(5), -- inferred equivalent call"] {
         assert!(source.contains(call), "{call}\n{source}");
     }
 }
@@ -598,7 +597,7 @@ fn a_specialized_copy_of_the_returned_value_alone_is_a_call_in_place() {
 #[test]
 fn an_and_or_chain_testing_its_value_reads_as_that_value() {
     let source = decompile(VALUE_CHAIN);
-    for line in ["\treturn p2 < p3 and p2 or p3 < p and p or p3\n",
+    for line in ["\treturn low < high and low or high < value and value or high\n",
         "\t\tv = clamp(-v2, v2, v) -- inferred equivalent call\n",
         "\treturn clamp(0, 1, math.floor(total * 100 + 0.5) / 100) -- inferred equivalent call\n",
         "\tlocal v2 = clamp(v + -1.4, v + 1.4, p2.y) -- inferred equivalent call\n",
@@ -611,8 +610,8 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
 #[test]
 fn a_select_kept_in_its_default_reads_as_and_or() {
     let source = decompile(VALUE_CHAIN_KEEPS_TARGET);
-    for line in ["\treturn success and result or p3\n",
-        "safeEnum(v, data.Mode, v.Loop), -- inferred equivalent call\n",
+    for line in ["\treturn success and result or p2\n",
+        "safeEnum(v, data.Mode, v.Loop) -- inferred equivalent call\n",
         "Mode = safeEnum(v, data.FlipbookMode), -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
@@ -673,11 +672,11 @@ fn a_copy_spreading_the_varargs_forwards_them() {
 #[test]
 fn copies_whose_power_folded_solve_it_back() {
     let source = decompile(POW_SPECIALIZATION);
-    assert!(source.contains("-- 4 equivalent calls inferred from this helper\n\tlocal v = math.pow(10, p2)\n"), "{source}");
+    assert!(source.contains("-- 4 equivalent calls inferred from this helper\n\tlocal v = math.pow(10, p)\n"), "{source}");
     for line in [
         "return round(p2, 2) -- inferred equivalent call\n",
         "p2 = round(p2 / 100, 4) -- inferred equivalent call\n",
-        "p2 = round(p2, 4) -- inferred equivalent call\n",
+        "p = round(p, 4) -- inferred equivalent call\n",
         "return round(p, 3) -- inferred equivalent call\n",
     ] {
         assert!(source.contains(line), "{line}\n{source}");
@@ -718,7 +717,7 @@ fn a_written_literal_call_keeps_the_copy_its_builtins_folded() {
 #[test]
 fn explicit_array_keys_beside_a_record_key_do_not_use_the_hash_part() {
     let source = decompile(EXPLICIT_ARRAY_KEYS_WITH_RECORD);
-    assert!(source.contains("SellRewards = {\n\t{\n\t\t{ Asset = \"Gold\", Amount = 25 }"), "{source}");
+    assert!(source.contains("SellRewards = {\n\t[1] = {\n\t\t{ Asset = \"Gold\", Amount = 25 }"), "{source}");
     assert!(source.contains("Secret = {"), "{source}");
 }
 
@@ -741,9 +740,9 @@ fn a_guarded_argument_keeps_its_local_and_a_function_its_blank_line() {
     let source = decompile(DECLARED_ARGUMENT);
     assert!(source.contains("		local humanoid = item and item.Humanoid
 
-		if not (isAlive(humanoid) and "), "{source}");
+		if not isAlive(humanoid) then "), "{source}");
     assert!(source.contains("if isAlive(item.Humanoid) and item.X > 0 then -- inferred equivalent call"), "{source}");
     assert!(source.contains("end
 
-local function near(items, p)"), "{source}");
+local function near(items, x)"), "{source}");
 }

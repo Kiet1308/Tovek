@@ -28,7 +28,11 @@ pub fn factor_common_tails(body: &mut Block) -> bool {
         unshare_blocks(body);
     }
     let _span = crate::telemetry::Span::new("TAIL_SCAN");
-    factor_block::<true>(&mut body.0, Some(Tail::Return), FactorMode::WholeChunk)
+    let mut changed = false;
+    crate::functions::each_inner_first(body, |body| {
+        changed |= factor_block::<true>(&mut body.0, Some(Tail::Return), FactorMode::WholeChunk);
+    });
+    changed
 }
 
 /// Factor only this function's structured blocks. The parallel lifter calls
@@ -37,7 +41,7 @@ pub fn factor_common_tails(body: &mut Block) -> bool {
 pub fn factor_function_tails(body: &mut Block, protected: &FxHashSet<crate::RcLocal>) -> bool {
     {
         let _span = crate::telemetry::Span::new("TAIL_UNSHARE_FUNCTION");
-        unshare_blocks_impl(body, false);
+        unshare_in_function(body);
     }
     let _span = crate::telemetry::Span::new("TAIL_SCAN_FUNCTION");
     factor_block::<true>(
@@ -78,41 +82,35 @@ impl Tail {
 /// rewrites. Luau inlining can leave shallow-cloned statements sharing these
 /// Arcs; truncating one arm while it is shared would silently mutate siblings.
 pub(crate) fn unshare_blocks(body: &mut Block) {
-    unshare_blocks_impl(body, true);
+    crate::functions::each(body, |body, _| unshare_in_function(body));
 }
 
-fn unshare_blocks_impl(body: &mut Block, include_closures: bool) {
+fn unshare_in_function(body: &mut Block) {
     for statement in &mut body.0 {
         match statement {
             Statement::If(node) => {
                 ensure_unique(&mut node.then_block);
                 ensure_unique(&mut node.else_block);
-                unshare_blocks_impl(&mut node.then_block.lock(), include_closures);
-                unshare_blocks_impl(&mut node.else_block.lock(), include_closures);
+                unshare_in_function(&mut node.then_block.lock());
+                unshare_in_function(&mut node.else_block.lock());
             }
             Statement::While(node) => {
                 ensure_unique(&mut node.block);
-                unshare_blocks_impl(&mut node.block.lock(), include_closures);
+                unshare_in_function(&mut node.block.lock());
             }
             Statement::Repeat(node) => {
                 ensure_unique(&mut node.block);
-                unshare_blocks_impl(&mut node.block.lock(), include_closures);
+                unshare_in_function(&mut node.block.lock());
             }
             Statement::NumericFor(node) => {
                 ensure_unique(&mut node.block);
-                unshare_blocks_impl(&mut node.block.lock(), include_closures);
+                unshare_in_function(&mut node.block.lock());
             }
             Statement::GenericFor(node) => {
                 ensure_unique(&mut node.block);
-                unshare_blocks_impl(&mut node.block.lock(), include_closures);
+                unshare_in_function(&mut node.block.lock());
             }
             _ => {}
-        }
-        if include_closures {
-            crate::deinline::visit_stmt_rvalues_mut(statement, &mut |value| {
-                unshare_rvalue(value);
-                true
-            });
         }
     }
 }
@@ -122,17 +120,6 @@ fn ensure_unique(block: &mut Arc<Mutex<Block>>) {
         let clone = crate::simplify_gotos::dc_block(&block.lock());
         *block = Arc::new(Mutex::new(clone));
     }
-}
-
-fn unshare_rvalue(value: &mut RValue) {
-    if let RValue::Closure(closure) = value {
-        unshare_blocks(&mut closure.function.0.lock().body);
-        return;
-    }
-    value.visit_rvalues_mut(&mut |child| {
-        unshare_rvalue(child);
-        true
-    });
 }
 
 // The false specialization is exercised by differential tests as the original
@@ -184,7 +171,7 @@ fn factor_block<const DIRTY_ONLY: bool>(stmts: &mut Vec<Statement>, tail: Option
 /// `tail` is the tail context of `stmt`'s own position: `Some` only when `stmt`
 /// is the last statement of a tail block (so its `if` arms are tail blocks too).
 fn factor_children<const DIRTY_ONLY: bool>(stmt: &mut Statement, tail: Option<Tail>, mode: FactorMode<'_>) -> bool {
-    let mut changed = match stmt {
+    match stmt {
         Statement::If(node) => {
             factor_block::<DIRTY_ONLY>(&mut node.then_block.lock().0, tail, mode)
                 | factor_block::<DIRTY_ONLY>(&mut node.else_block.lock().0, tail, mode)
@@ -200,34 +187,7 @@ fn factor_children<const DIRTY_ONLY: bool>(stmt: &mut Statement, tail: Option<Ta
             factor_block::<DIRTY_ONLY>(&mut node.block.lock().0, Some(Tail::Continue), mode)
         }
         _ => false,
-    };
-
-    // Closure bodies can occur in any expression position, including conditions,
-    // table fields and call arguments.  `Traverse` keeps this exhaustive when a
-    // new expression form is added.
-    if matches!(mode, FactorMode::WholeChunk) {
-        crate::deinline::visit_stmt_rvalues_mut(stmt, &mut |value| {
-            changed |= factor_in_rvalue::<DIRTY_ONLY>(value);
-            true
-        });
     }
-    changed
-}
-
-fn factor_in_rvalue<const DIRTY_ONLY: bool>(value: &mut RValue) -> bool {
-    if let RValue::Closure(closure) = value {
-        return factor_block::<DIRTY_ONLY>(
-            &mut closure.function.0.lock().body.0,
-            Some(Tail::Return),
-            FactorMode::WholeChunk,
-        );
-    }
-    let mut changed = false;
-    value.visit_rvalues_mut(&mut |child| {
-        changed |= factor_in_rvalue::<DIRTY_ONLY>(child);
-        true
-    });
-    changed
 }
 
 #[derive(Clone, Debug)]
@@ -304,6 +264,7 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         if let Some(terminator) = tail
             && at + 1 == stmts.len()
             && should_factor_tail(&else_block.0, mode)
+            && !(else_block.len() == 1 && crate::source_lines::ends_in_written_return(&then_block))
             && let Some(leaves) = find_leaf_hoist(&then_block.0, &else_block.0)
         {
             return Some(Action::HoistLeafTails {
@@ -317,8 +278,12 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         // second adjacent copy by first merging the arm tails.
         let parent = &stmts[at + 1..];
         if !parent.is_empty() {
-            let then_count = terminal_parent_overlap(&then_block.0, parent);
-            let else_count = terminal_parent_overlap(&else_block.0, parent);
+            let overlap = |arm: &Block| match terminal_parent_overlap(&arm.0, parent) {
+                1 if crate::source_lines::ends_in_written_return(arm) => 0,
+                count => count,
+            };
+            let then_count = overlap(&then_block);
+            let else_count = overlap(&else_block);
             if (then_count > 0 || else_count > 0)
                 && should_factor_tail(&parent[..then_count.max(else_count)], mode)
             {
@@ -331,7 +296,8 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         }
 
         let common = common_suffix_len(&then_block.0, &else_block.0);
-        if common > 0 && should_factor_tail(&then_block.0[then_block.len() - common..], mode) {
+        let written = common == 1 && [&then_block, &else_block].iter().any(|arm| crate::source_lines::ends_in_written_return(arm));
+        if common > 0 && !written && should_factor_tail(&then_block.0[then_block.len() - common..], mode) {
             let then_prefix = &then_block.0[..then_block.0.len() - common];
             let else_prefix = &else_block.0[..else_block.0.len() - common];
             // A local declared before the shared tail is branch-scoped.  Moving
@@ -707,6 +673,7 @@ pub(crate) fn block_alpha_bindings_with_locals(
         locals: &locals,
         captures: None,
         fold: None,
+        statement: false,
     };
     let mut bindings = Bindings::default();
     alpha_block(pattern, candidate, &ctx, &mut bindings).then_some(bindings)
@@ -1184,7 +1151,7 @@ mod tests {
     }
 
     fn assert_same_fixed_point(mut body: Block, tail: Option<Tail>, mode: FactorMode<'_>) {
-        unshare_blocks_impl(&mut body, matches!(mode, FactorMode::WholeChunk));
+        unshare_blocks(&mut body);
         let mut reference = crate::simplify_gotos::dc_block(&body);
         let expected_changed = factor_block::<false>(&mut reference.0, tail, mode);
         let actual_changed = factor_block::<true>(&mut body.0, tail, mode);

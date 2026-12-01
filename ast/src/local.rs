@@ -56,6 +56,16 @@ pub struct BindingRoles {
     pub name_tier: NameTier,
     pub parameter: bool,
     pub conditional_result: bool,
+    /// Luau loaded a nil nothing reads before the branches that store into
+    /// it: the source declared it there, an `if` expression loads none.
+    pub declared_nil: bool,
+    /// A variable the source declares and assigns later, as its register or
+    /// a capture shows.
+    pub assigned: bool,
+    /// A variable the source declares on a line above the one reading it.
+    pub declared: bool,
+    /// Holds a constant loaded before the branches that keep it.
+    pub initial: bool,
     pub separate_from_parameter: bool,
     /// When the namer had to count past a taken name, the byte length of the
     /// base it counted from (`part` of `part2`, `bit32` of `bit32_2`); 0
@@ -205,6 +215,11 @@ impl Local {
     /// An unnamed local carrying a bytecode-type naming hint.
     pub fn with_type_hint(hint: String) -> Self {
         Self(None, Some(hint), Vec::new(), None, BindingRoles::default())
+    }
+
+    /// See [`RcLocal::preserve_binding`].
+    pub fn preserve_binding(&self) -> bool {
+        !self.2.is_empty() || self.4.conditional_result || self.4.assigned || self.4.declared
     }
 
     /// The bytecode-type naming hint, if any.
@@ -402,6 +417,12 @@ impl RcLocal {
         Self(ByAddress(Arc::new(Mutex::new(local))), next_local_id())
     }
 
+    /// An unnamed local with an id the caller reserved by advancing
+    /// [`set_local_id_base`] past it.
+    pub fn with_id(id: u64) -> Self {
+        Self(ByAddress(Arc::new(Mutex::new(Local::default()))), id)
+    }
+
     /// Deterministic identity within one decompilation artifact.
     pub fn stable_id(&self) -> u64 {
         self.1
@@ -412,8 +433,7 @@ impl RcLocal {
     }
 
     pub fn preserve_binding(&self) -> bool {
-        let local = self.0.lock();
-        !local.2.is_empty() || local.4.conditional_result
+        self.0.lock().preserve_binding()
     }
 
     pub fn inherit_source_bindings(&self, other: &Self) {
@@ -426,6 +446,9 @@ impl RcLocal {
         let mut local = self.0.lock();
         local.4.parameter |= roles.parameter;
         local.4.conditional_result |= roles.conditional_result;
+        local.4.declared_nil |= roles.declared_nil;
+        local.4.assigned |= roles.assigned;
+        local.4.initial |= roles.initial;
         local.4.separate_from_parameter |= roles.separate_from_parameter;
         for binding in evidence { local.add_source_binding(binding); }
         if let Some(lineage) = lineage {
@@ -463,7 +486,7 @@ impl RcLocal {
 }
 
 impl LocalRw for RcLocal {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(self)
     }
 
@@ -471,7 +494,7 @@ impl LocalRw for RcLocal {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(self)
     }
 
@@ -484,15 +507,15 @@ impl LocalRw for RcLocal {
 pub trait LocalRw {
     /// Visit reads in evaluation order, stopping when `visit` returns false.
     /// Closure captures are reads; nested block and closure bodies are separate.
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.values_read().into_iter().all(visit)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.values_read_mut().into_iter().all(visit)
     }
 
-    fn any_local_read(&self, predicate: &mut dyn FnMut(&RcLocal) -> bool) -> bool {
+    fn any_local_read<F: FnMut(&RcLocal) -> bool + ?Sized>(&self, predicate: &mut F) -> bool {
         !self.visit_local_reads(&mut |local| !predicate(local))
     }
 
@@ -500,15 +523,15 @@ pub trait LocalRw {
     /// including duplicate destinations. Nested bodies are separate. Returning
     /// false stops the traversal immediately; the default preserves compatibility
     /// with implementations that only override the original vector API.
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.values_written().into_iter().all(visit)
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.values_written_mut().into_iter().all(visit)
     }
 
-    fn any_local_write(&self, predicate: &mut dyn FnMut(&RcLocal) -> bool) -> bool {
+    fn any_local_write<F: FnMut(&RcLocal) -> bool + ?Sized>(&self, predicate: &mut F) -> bool {
         !self.visit_local_writes(&mut |local| !predicate(local))
     }
 

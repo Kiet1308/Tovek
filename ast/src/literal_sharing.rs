@@ -32,7 +32,7 @@ use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use triomphe::Arc;
 
-use crate::{Block, Closure, Function, LocalRw, RValue, RcLocal, Statement};
+use crate::{Block, Closure, Function, LocalRw, RValue, RcLocal, Statement, Upvalue};
 
 type FnPtr = *const Mutex<Function>;
 
@@ -45,7 +45,7 @@ struct Literal {
     repeats: bool,
     /// The occurrences of each local declared outside it in its code, the
     /// captures of the literals in it included.
-    free: FxHashMap<RcLocal, u32>,
+    free: FxHashMap<u64, u32>,
 }
 
 /// Where and how a local is declared.
@@ -61,13 +61,14 @@ struct Declared {
     literal: Option<FnPtr>,
 }
 
+/// Locals by their [`RcLocal::stable_id`].
 #[derive(Default)]
 pub(crate) struct LiteralSharing {
     literals: FxHashMap<FnPtr, Literal>,
-    declared: FxHashMap<RcLocal, Declared>,
-    written: FxHashSet<RcLocal>,
+    declared: FxHashMap<u64, Declared>,
+    written: FxHashSet<u64>,
     /// The literal each orphan's binder stands for.
-    orphans: FxHashMap<RcLocal, FnPtr>,
+    orphans: FxHashMap<u64, FnPtr>,
 }
 
 thread_local! {
@@ -204,14 +205,14 @@ struct Census<'a> {
     sharing: &'a mut LiteralSharing,
     /// Each literal's occurrences of locals, sorted out once every
     /// declaration is known.
-    occurrences: Vec<(FnPtr, Vec<RcLocal>)>,
+    occurrences: Vec<(FnPtr, Vec<u64>)>,
     visited: FxHashSet<FnPtr>,
 }
 
 impl Census<'_> {
     fn function(&mut self, body: &Block, pointer: Option<FnPtr>, parameters: &[RcLocal]) {
         for parameter in parameters {
-            self.sharing.declared.insert(parameter.clone(), Declared { home: pointer, top_level: false, constant: false, literal: None });
+            self.sharing.declared.insert(parameter.stable_id(), Declared { home: pointer, top_level: false, constant: false, literal: None });
         }
         let mut occurrences = Vec::new();
         self.block(body, pointer, 0, &mut occurrences);
@@ -228,8 +229,8 @@ impl Census<'_> {
             if !self.visited.insert(orphan) {
                 continue;
             }
-            self.sharing.declared.insert(binder.clone(), Declared { home: scope, top_level: false, constant: false, literal: Some(orphan) });
-            self.sharing.orphans.insert(binder.clone(), orphan);
+            self.sharing.declared.insert(binder.stable_id(), Declared { home: scope, top_level: false, constant: false, literal: Some(orphan) });
+            self.sharing.orphans.insert(binder.stable_id(), orphan);
             self.sharing.literals.insert(orphan, Literal { parent: scope, repeats: true, free: FxHashMap::default() });
             let function = closure.function.0.lock();
             self.function(&function.body, Some(orphan), &function.parameters);
@@ -237,14 +238,25 @@ impl Census<'_> {
         }
     }
 
-    fn block(&mut self, block: &Block, pointer: Option<FnPtr>, loops: usize, occurrences: &mut Vec<RcLocal>) {
+    fn block(&mut self, block: &Block, pointer: Option<FnPtr>, loops: usize, occurrences: &mut Vec<u64>) {
         for statement in block.iter() {
-            statement.visit_local_reads(&mut |local| {
-                occurrences.push(local.clone());
-                true
+            let mut nested = Vec::new();
+            crate::functions::values(statement, &mut |value| match value {
+                RValue::Local(local) => occurrences.push(local.stable_id()),
+                RValue::Closure(closure) => {
+                    occurrences.extend(closure.upvalues.iter().map(|(Upvalue::Copy(local) | Upvalue::Ref(local))| local.stable_id()));
+                    nested.push(&closure.function.0);
+                }
+                _ => {}
             });
+            match statement {
+                // Reads that are no expressions.
+                Statement::SetList(list) => occurrences.push(list.object_local.stable_id()),
+                Statement::GenericForNext(next) => occurrences.push(next.control.stable_id()),
+                _ => {}
+            }
             statement.visit_local_writes(&mut |local| {
-                occurrences.push(local.clone());
+                occurrences.push(local.stable_id());
                 true
             });
             match statement {
@@ -260,7 +272,7 @@ impl Census<'_> {
                             || (value.is_none()
                                 && !matches!(assign.right.last(),
                                     Some(RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_) | RValue::Select(_))));
-                        self.sharing.declared.insert(local.clone(), Declared {
+                        self.sharing.declared.insert(local.stable_id(), Declared {
                             home: pointer,
                             top_level: pointer.is_none() && loops == 0,
                             constant,
@@ -270,23 +282,21 @@ impl Census<'_> {
                 }
                 Statement::GenericFor(node) => {
                     for local in &node.res_locals {
-                        self.sharing.declared.insert(local.clone(), Declared { home: pointer, top_level: false, constant: false, literal: None });
+                        self.sharing.declared.insert(local.stable_id(), Declared { home: pointer, top_level: false, constant: false, literal: None });
                     }
                 }
                 Statement::NumericFor(node) => {
-                    self.sharing.declared.insert(node.counter.clone(), Declared { home: pointer, top_level: false, constant: false, literal: None });
+                    self.sharing.declared.insert(node.counter.stable_id(), Declared { home: pointer, top_level: false, constant: false, literal: None });
                 }
                 _ => {
                     statement.visit_local_writes(&mut |local| {
-                        self.sharing.written.insert(local.clone());
+                        self.sharing.written.insert(local.stable_id());
                         true
                     });
                 }
             }
-            let mut nested = Vec::new();
-            crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| nested.push(closure.function.0.clone()));
             for function in nested {
-                let child = Arc::as_ptr(&function);
+                let child = Arc::as_ptr(function);
                 if self.visited.insert(child) {
                     let repeats = pointer.is_some() || loops > 0;
                     self.sharing.literals.insert(child, Literal { parent: pointer, repeats, free: FxHashMap::default() });
@@ -318,7 +328,7 @@ impl LiteralSharing {
             census.occurrences
         };
         for (pointer, occurrences) in occurrences {
-            let mut free: FxHashMap<RcLocal, u32> = FxHashMap::default();
+            let mut free: FxHashMap<u64, u32> = FxHashMap::default();
             for local in occurrences {
                 if sharing.declared.get(&local).is_none_or(|declared| declared.home != Some(pointer)) {
                     *free.entry(local).or_default() += 1;
@@ -342,15 +352,15 @@ impl LiteralSharing {
             .free
             .iter()
             .filter(|&(_, &count)| count > 0)
-            .all(|(local, _)| self.shareable(local, pointer, debug, memo));
+            .all(|(&local, _)| self.shareable(local, pointer, debug, memo));
         memo.insert((pointer, debug), shared);
         shared
     }
 
     /// Whether literal `pointer` capturing `local` may still be shared.
-    fn shareable(&self, local: &RcLocal, pointer: FnPtr, debug: Debug, memo: &mut FxHashMap<(FnPtr, Debug), bool>) -> bool {
-        let Some(declared) = self.declared.get(local) else { return false };
-        if self.written.contains(local) {
+    fn shareable(&self, local: u64, pointer: FnPtr, debug: Debug, memo: &mut FxHashMap<(FnPtr, Debug), bool>) -> bool {
+        let Some(declared) = self.declared.get(&local) else { return false };
+        if self.written.contains(&local) {
             return false;
         }
         if declared.top_level || (declared.constant && debug == Debug::FoldsConstants) {
@@ -365,13 +375,13 @@ impl LiteralSharing {
 
     fn admit(&mut self, function: Option<FnPtr>, removed: &[RcLocal], added: &[RcLocal], local_to_rewrite: &FxHashSet<RcLocal>) -> bool {
         let Some(function) = function else { return true };
-        let mut deltas: FxHashMap<&RcLocal, i64> = FxHashMap::default();
+        let mut deltas: FxHashMap<u64, i64> = FxHashMap::default();
         for (locals, sign) in [(added, 1), (removed, -1)] {
             for local in locals {
-                *deltas.entry(local).or_default() += sign;
+                *deltas.entry(local.stable_id()).or_default() += sign;
                 // An orphan's binder read: its literal's captures are.
-                if let Some(orphan) = self.orphans.get(local).and_then(|pointer| self.literals.get(pointer)) {
-                    for (capture, &count) in &orphan.free {
+                if let Some(orphan) = self.orphans.get(&local.stable_id()).and_then(|pointer| self.literals.get(pointer)) {
+                    for (&capture, &count) in &orphan.free {
                         if count > 0 {
                             *deltas.entry(capture).or_default() += sign;
                         }
@@ -381,25 +391,26 @@ impl LiteralSharing {
         }
         // The occurrence counts each changed local takes in each literal
         // from `function` out to the local's declaration.
-        let mut changes: Vec<(FnPtr, RcLocal, u32)> = Vec::new();
+        let local_to_rewrite: FxHashSet<u64> = local_to_rewrite.iter().map(RcLocal::stable_id).collect();
+        let mut changes: Vec<(FnPtr, u64, u32)> = Vec::new();
         let mut affected: Vec<FnPtr> = Vec::new();
         for (local, delta) in deltas {
-            if delta == 0 || local_to_rewrite.contains(local) {
+            if delta == 0 || local_to_rewrite.contains(&local) {
                 continue;
             }
-            let home = self.declared.get(local).map(|declared| declared.home);
+            let home = self.declared.get(&local).map(|declared| declared.home);
             let mut at = Some(function);
             while let Some(pointer) = at {
                 if home == Some(Some(pointer)) {
                     break;
                 }
                 let Some(literal) = self.literals.get(&pointer) else { break };
-                let before = literal.free.get(local).copied().unwrap_or(0);
+                let before = literal.free.get(&local).copied().unwrap_or(0);
                 let after = u32::try_from((i64::from(before) + delta).max(0)).unwrap_or(u32::MAX);
                 if (before == 0) != (after == 0) && literal.repeats && !affected.contains(&pointer) {
                     affected.push(pointer);
                 }
-                changes.push((pointer, local.clone(), after));
+                changes.push((pointer, local, after));
                 at = literal.parent;
             }
         }
@@ -419,10 +430,10 @@ impl LiteralSharing {
         };
         let before = (!affected.is_empty()).then(|| verdicts(self, &affected));
         let mut previous = Vec::with_capacity(changes.len());
-        for (pointer, local, after) in &changes {
-            let free = &mut self.literals.get_mut(pointer).unwrap().free;
-            previous.push((*pointer, local.clone(), free.get(local).copied().unwrap_or(0)));
-            free.insert(local.clone(), *after);
+        for &(pointer, local, after) in &changes {
+            let free = &mut self.literals.get_mut(&pointer).unwrap().free;
+            previous.push((pointer, local, free.get(&local).copied().unwrap_or(0)));
+            free.insert(local, after);
         }
         if let Some(before) = before
             && verdicts(self, &affected) != before

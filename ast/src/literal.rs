@@ -118,6 +118,9 @@ impl Literal {
     /// CR, control bytes and invalid UTF-8 rather than changing constant bytes,
     /// and text that does not read as prose.
     fn long_string(value: &[u8]) -> Option<(&str, usize)> {
+        if !value.contains(&b'\n') {
+            return None;
+        }
         let text = std::str::from_utf8(value).ok()?;
         if !Self::reads_as_prose(text) || text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
             return None;

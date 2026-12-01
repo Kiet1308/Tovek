@@ -34,7 +34,8 @@ pub(crate) fn retain(function: &Function, name: Option<&str>) -> bool {
 /// the de-inliner ([`ast::Function::inlined_by_compiler`]); the de-inliner
 /// still proves every call it rebuilds. Without line info nothing is.
 /// O(lines spanned + PCs).
-pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32>>]) -> Vec<bool> {
+/// Also which lines are such a function's.
+pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32>>]) -> (Vec<bool>, Vec<bool>) {
     let mut inlined = vec![false; functions.len()];
     let mut spans: Vec<Option<(u32, u32)>> = functions
         .iter()
@@ -46,11 +47,11 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
         })
         .collect();
     enclose_children(functions, &mut spans);
-    let Some(last) = spans.iter().flatten().map(|&(_, end)| end).max() else { return inlined };
+    let Some(last) = spans.iter().flatten().map(|&(_, end)| end).max() else { return (inlined, Vec::new()) };
     // Pathological line numbers would make the owner table large; such
     // input keeps every binder as before.
     if last as usize > LINE_LIMIT {
-        return inlined;
+        return (inlined, Vec::new());
     }
     let opcode_of = |instruction: &Instruction| match instruction {
         Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. } => *op_code,
@@ -132,7 +133,8 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
             }
         }
     }
-    inlined
+    let lines = owner.iter().map(|&owner| inlined.get(owner as usize).copied().unwrap_or(false)).collect();
+    (inlined, lines)
 }
 
 /// A function's span holds the functions written inside it: its own code
@@ -228,8 +230,9 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
     // helper's code: pathological lines (forged line info) give no evidence
     // rather than tables as large as the lines they name.
     let mut code_lines = 0usize;
-    for (id, (function, pcs)) in functions.iter().zip(lines).enumerate() {
-        let Some((min, max)) = line_range(pcs) else { continue };
+    let ranges: Vec<Option<(u32, u32)>> = lines.iter().map(|pcs| line_range(pcs)).collect();
+    for (id, (function, range)) in functions.iter().zip(&ranges).enumerate() {
+        let &Some((min, max)) = range else { continue };
         if max as usize > LINE_LIMIT || function.line_defined > LINE_LIMIT {
             return None;
         }
@@ -246,16 +249,17 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
             helpers.push(None);
             continue;
         }
-        let Some(own) = LineSet::new(pcs) else {
+        let Some(range) = ranges[id] else {
             helpers.push(None);
             continue;
         };
+        let own = LineSet::new(pcs, range);
         let start = u32::try_from(function.line_defined).ok()?;
         // A function whose code is all copies of helpers defined before it
         // (`return function(k) return frames(k) end`) has no line of its
         // own at or after its first: its span is that line alone.
-        let own_end = own.max().max(start);
-        let first = (start..=own_end).find(|&line| own.contains(line)).unwrap_or(start);
+        let own_end = range.1.max(start);
+        let first = pcs.iter().flatten().copied().filter(|&line| line >= start).min().unwrap_or(start);
         let last = function
             .instructions
             .iter()
@@ -279,31 +283,20 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
             .max()
             .unwrap_or(last)
             .max(first);
-        let single = (first == end).then(|| {
-            let mut operations = Vec::new();
-            let mut pc = 0;
-            while let Some(instruction) = function.instructions.get(pc) {
-                let opcode = opcode_of(instruction);
-                if pcs.get(pc).copied().flatten() == Some(first) && let Some(kind) = kind(opcode) {
-                    operations.push(kind);
+        let mut edge_kinds = [(first, Vec::new()), (end, Vec::new())];
+        let mut pc = 0;
+        while let Some(instruction) = function.instructions.get(pc) {
+            let opcode = opcode_of(instruction);
+            if let Some(line) = pcs.get(pc).copied().flatten().filter(|&line| line == first || line == end)
+                && let Some(kind) = kind(opcode)
+            {
+                for (edge, kinds) in &mut edge_kinds {
+                    if *edge == line { kinds.push(kind); }
                 }
-                pc += if opcode.has_aux() { 2 } else { 1 };
             }
-            operations
-        });
-        let kinds_on = |line: u32| {
-            let mut kinds = Vec::new();
-            let mut pc = 0;
-            while let Some(instruction) = function.instructions.get(pc) {
-                let opcode = opcode_of(instruction);
-                if pcs.get(pc).copied().flatten() == Some(line) && let Some(kind) = kind(opcode) {
-                    kinds.push(kind);
-                }
-                pc += if opcode.has_aux() { 2 } else { 1 };
-            }
-            kinds
-        };
-        let edge_kinds = [(first, kinds_on(first)), (end, kinds_on(end))];
+            pc += if opcode.has_aux() { 2 } else { 1 };
+        }
+        let single = (first == end).then(|| edge_kinds[0].1.clone());
         helpers.push(Some(Helper { span: (start, end), lines: own, first, last, single, edge_kinds }));
     }
     // The helpers whose fully folded copies are counted (plan E2): one line
@@ -371,6 +364,27 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
         }
         let caller_id = caller as u32;
         let own = helpers[caller].as_ref().map(|helper| helper.span);
+        // A line holds a copy only where a helper other than the caller and
+        // those around it has code (`innermost` below).
+        let mut previous = None;
+        let holds_copies = pcs.iter().any(|&line| {
+            let line = match line {
+                Some(line) if previous != Some(line) => line,
+                _ => return false,
+            };
+            previous = Some(line);
+            let owners = helper_at(line);
+            !(owners.first() == Some(&caller_id) && own.is_some_and(|(start, end)| start < line && line < end))
+                && owners.iter().any(|&id| {
+                    let (start, end) = spans[id as usize];
+                    id != caller_id
+                        && !own.is_some_and(|(own_start, own_end)| start <= own_start && own_end <= end)
+                        && helpers[id as usize].as_ref().is_some_and(|helper| helper.lines.contains(line))
+                })
+        });
+        if !holds_copies {
+            continue;
+        }
         let instructions = &functions[caller].instructions;
         let constants = &functions[caller].constants;
         // A number constant loaded at `pc` on a line of `owner`, a helper
@@ -1039,15 +1053,14 @@ struct LineSet {
 }
 
 impl LineSet {
-    /// `None` without lines.
-    fn new(lines: &[Option<u32>]) -> Option<LineSet> {
-        let (min, max) = line_range(lines)?;
+    /// Of lines in the `line_range`.
+    fn new(lines: &[Option<u32>], (min, max): (u32, u32)) -> LineSet {
         let mut bits = vec![0u64; ((max - min) as usize >> 6) + 1];
         for &line in lines.iter().flatten() {
             let at = (line - min) as usize;
             bits[at >> 6] |= 1 << (at & 63);
         }
-        Some(LineSet { min, bits })
+        LineSet { min, bits }
     }
 
     fn contains(&self, line: u32) -> bool {
@@ -1057,11 +1070,6 @@ impl LineSet {
         })
     }
 
-    /// The last line.
-    fn max(&self) -> u32 {
-        let (word, bits) = self.bits.iter().enumerate().rev().find(|(_, bits)| **bits != 0).expect("a line");
-        self.min + (word as u32) * 64 + (63 - bits.leading_zeros())
-    }
 }
 
 /// Whether the instruction at `pc` reads the register the instruction right
@@ -1258,7 +1266,7 @@ mod tests {
         let wide: Vec<Function> = (0..4).map(|_| helper()).chain([chunk()]).collect();
         let ranges: Vec<Vec<Option<u32>>> = (0..4).map(|_| vec![Some(1), Some(3_000_000), Some(3_000_001)]).chain([vec![Some(1), Some(1), Some(1)]]).collect();
         assert!(inlined_copies(&wide, &ranges, 4).is_none());
-        assert!(inlined_prototypes(&[helper(), caller(), chunk()], &last).iter().all(|inlined| !inlined));
+        assert!(inlined_prototypes(&[helper(), caller(), chunk()], &last).0.iter().all(|inlined| !inlined));
     }
 
     #[test]
@@ -1449,12 +1457,12 @@ mod tests {
             vec![Some(6), Some(2), Some(3), Some(7)],
             vec![Some(1), Some(1), Some(1), Some(8)],
         ];
-        assert_eq!(inlined_prototypes(&[helper(), caller(), chunk()], &lines), vec![true, false, false]);
+        assert_eq!(inlined_prototypes(&[helper(), caller(), chunk()], &lines).0, vec![true, false, false]);
         // Without the copy, the definer's run on line 1 shows nothing.
         let lines = vec![lines[0].clone(), vec![Some(6), Some(6), Some(7), Some(7)], lines[2].clone()];
-        assert_eq!(inlined_prototypes(&[helper(), caller(), chunk()], &lines), vec![false, false, false]);
+        assert_eq!(inlined_prototypes(&[helper(), caller(), chunk()], &lines).0, vec![false, false, false]);
         // No line info, no evidence.
-        assert_eq!(inlined_prototypes(&[helper(), chunk()], &[vec![], vec![]]), vec![false, false]);
+        assert_eq!(inlined_prototypes(&[helper(), chunk()], &[vec![], vec![]]).0, vec![false, false]);
     }
 
     /// Plan E2: `frames(n) = n / 60` on line 2. Each load of a number on its

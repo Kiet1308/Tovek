@@ -63,7 +63,7 @@ pub(super) fn rebuild(body: &mut Block, copies: &evidence::Copies, write_counts:
         return Rebuilt::default();
     }
     let mut declarations = Vec::new();
-    super::each_closure_decl(&body.0, &mut |binder, function| declarations.push((binder.clone(), function.clone())));
+    crate::functions::each_declared(body, |binder, function| declarations.push((binder.clone(), function.clone())));
     let helpers = fold::PureHelpers::of(&declarations, write_counts);
     // The helpers whose copies may fold whole, by prototype: one parameter
     // read once, by an operation (the copy is no argument passed through).

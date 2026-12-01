@@ -29,11 +29,11 @@ impl While {
 }
 
 impl Traverse for While {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.condition)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.condition)
     }
 
@@ -47,7 +47,7 @@ impl Traverse for While {
 }
 
 impl LocalRw for While {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.condition.visit_local_reads(visit)
     }
 
@@ -55,7 +55,7 @@ impl LocalRw for While {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.condition.visit_local_reads_mut(visit)
     }
 
@@ -77,6 +77,7 @@ impl fmt::Display for While {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_while(self)
     }

@@ -3,7 +3,8 @@ use std::collections::{BTreeSet, HashMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    inline_temps::{collect_usage, is_generated_temp, Usage},
+    functions::Marked,
+    inline_temps::{is_generated_temp, Usage},
     replace_locals::replace_locals_in_statement,
     Block, LValue, LocalRw, RValue, RcLocal, Statement, Traverse,
 };
@@ -25,24 +26,42 @@ use crate::{
 /// gate.
 pub fn copy_cleanup(block: &mut Block) {
     // Every rewrite starts at a `local dst = src` alias.
-    if !block.any_statement_deep(&mut |statement| candidate_copy(statement).is_some()) {
+    if !crate::functions::any(block, |body| body.any_statement(&mut |statement| candidate_copy(statement).is_some())) {
+        return;
+    }
+    let marked = crate::functions::marked(block, holds_removable);
+    if marked.is_empty() {
         return;
     }
     // Whole-program capture set, computed ONCE (the per-block usage recomputed
     // during recursion is blind to a closure that captures a local but lives in a
     // sibling/enclosing scope — the C10 family). Mirrors `inline_temps`.
-    let mut captured: FxHashSet<RcLocal> = collect_usage(block)
-        .into_iter()
-        .filter(|(_, u)| u.captured)
-        .map(|(l, _)| l)
-        .collect();
-    cleanup_in_block(block, &mut captured, true, &FxHashSet::default());
+    let mut captured = FxHashSet::default();
+    crate::functions::captured(block, &mut captured);
+    cleanup_in_block(block, &mut captured, true, &FxHashSet::default(), &marked, marked.body().inner);
+}
+
+/// Whether `cleanup_current_block` may drop a copy of `body`'s: an alias
+/// named like a temp, or a store that may restore what another copy took.
+fn holds_removable(body: &Block) -> bool {
+    let (mut copies, mut stores) = (0, 0);
+    body.any_statement(&mut |statement| {
+        if let Statement::Assign(assign) = statement
+            && let ([LValue::Local(to)], [RValue::Local(_)]) = (assign.left.as_slice(), assign.right.as_slice())
+        {
+            copies += 1;
+            stores += usize::from(!assign.prefix);
+            return assign.prefix && is_generated_temp(to) || stores > 0 && copies > 1;
+        }
+        false
+    })
 }
 
 /// `upvalues`: the stable ids of the upvalues of the function `block` belongs
 /// to; any other local it reads is one of its registers.
-fn cleanup_in_block(block: &mut Block, captured: &mut FxHashSet<RcLocal>, function_root: bool, upvalues: &FxHashSet<u64>) {
-    cleanup_nested_blocks(block, captured, upvalues);
+fn cleanup_in_block(block: &mut Block, captured: &mut FxHashSet<RcLocal>, function_root: bool, upvalues: &FxHashSet<u64>,
+    marked: &Marked, inner: bool) {
+    cleanup_nested_blocks(block, captured, upvalues, marked, inner);
     cleanup_current_block(block, captured, function_root, upvalues);
 }
 
@@ -92,9 +111,9 @@ fn cleanup_current_block(block: &mut Block, captured: &mut FxHashSet<RcLocal>, f
     let mut last_writes = FxHashMap::default();
     let mut declarations = FxHashMap::default();
     for (index, statement) in block.iter().enumerate() {
-        let mut local_usage = FxHashMap::default();
+        let mut local_usage = crate::inline_temps::Usages::default();
         crate::inline_temps::collect_usage_in_statement(statement, &mut local_usage);
-        for (local, counts) in local_usage {
+        for (local, counts) in local_usage.into_iter() {
             let total = usage.entry(local.clone()).or_default();
             total.reads += counts.reads;
             total.writes += counts.writes;
@@ -197,51 +216,60 @@ fn captured_src_mutated_before_indexed_use(
 /// Recurse into nested blocks and closures first (mirrors
 /// `inline_temps::inline_single_use_temps`), so the fixpoint at every level only
 /// has to consider its own statement list.
-fn cleanup_nested_blocks(block: &mut Block, captured: &mut FxHashSet<RcLocal>, upvalues: &FxHashSet<u64>) {
+fn cleanup_nested_blocks(block: &mut Block, captured: &mut FxHashSet<RcLocal>, upvalues: &FxHashSet<u64>,
+    marked: &Marked, inner: bool) {
     for statement in &mut block.0 {
-        cleanup_nested_in_statement(statement, captured, upvalues);
+        cleanup_nested_in_statement(statement, captured, upvalues, marked, inner);
     }
 }
 
-fn cleanup_nested_in_statement(statement: &mut Statement, captured: &mut FxHashSet<RcLocal>, upvalues: &FxHashSet<u64>) {
-    cleanup_closures_in_statement(statement, captured);
+fn cleanup_nested_in_statement(statement: &mut Statement, captured: &mut FxHashSet<RcLocal>, upvalues: &FxHashSet<u64>,
+    marked: &Marked, inner: bool) {
+    if inner {
+        cleanup_closures_in_statement(statement, captured, marked);
+    }
     match statement {
         Statement::If(r#if) => {
-            cleanup_in_block(&mut r#if.then_block.lock(), captured, false, upvalues);
-            cleanup_in_block(&mut r#if.else_block.lock(), captured, false, upvalues);
+            cleanup_in_block(&mut r#if.then_block.lock(), captured, false, upvalues, marked, inner);
+            cleanup_in_block(&mut r#if.else_block.lock(), captured, false, upvalues, marked, inner);
         }
-        Statement::While(r#while) => cleanup_in_block(&mut r#while.block.lock(), captured, false, upvalues),
-        Statement::Repeat(repeat) => cleanup_in_block(&mut repeat.block.lock(), captured, false, upvalues),
+        Statement::While(r#while) => cleanup_in_block(&mut r#while.block.lock(), captured, false, upvalues, marked, inner),
+        Statement::Repeat(repeat) => cleanup_in_block(&mut repeat.block.lock(), captured, false, upvalues, marked, inner),
         Statement::NumericFor(numeric_for) => {
-            cleanup_in_block(&mut numeric_for.block.lock(), captured, false, upvalues)
+            cleanup_in_block(&mut numeric_for.block.lock(), captured, false, upvalues, marked, inner)
         }
         Statement::GenericFor(generic_for) => {
-            cleanup_in_block(&mut generic_for.block.lock(), captured, false, upvalues)
+            cleanup_in_block(&mut generic_for.block.lock(), captured, false, upvalues, marked, inner)
         }
         _ => {}
     }
 }
 
-fn cleanup_closures_in_statement(statement: &mut Statement, captured: &mut FxHashSet<RcLocal>) {
+fn cleanup_closures_in_statement(statement: &mut Statement, captured: &mut FxHashSet<RcLocal>, marked: &Marked) {
     let mut functions = Vec::new();
     statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-        if let RValue::Closure(closure) = rvalue {
+        if let RValue::Closure(closure) = rvalue
+            && let Some(mark) = marked.get(&closure.function.0)
+        {
             let upvalues = closure.upvalues.iter().map(|upvalue| {
                 let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
                 local.stable_id()
             }).collect::<FxHashSet<_>>();
-            functions.push((closure.function.clone(), upvalues));
+            functions.push((closure.function.clone(), upvalues, mark));
         }
         None
     });
-    for (function, upvalues) in functions {
-        cleanup_in_block(&mut function.lock().body, captured, true, &upvalues);
+    for (function, upvalues, mark) in functions {
+        cleanup_in_block(&mut function.lock().body, captured, true, &upvalues, marked, mark.inner);
     }
 }
 
 #[cfg(test)]
+use crate::inline_temps::collect_usage;
+
+#[cfg(test)]
 fn cleanup_once(block: &mut Block, captured: &mut FxHashSet<RcLocal>, function_root: bool) -> bool {
-    let usage = collect_usage(block);
+    let usage = collect_usage(block).into_iter().collect::<FxHashMap<_, _>>();
     for index in 0..block.0.len() {
         let Some((dst, src)) = candidate_copy(&block.0[index]) else {
             continue;

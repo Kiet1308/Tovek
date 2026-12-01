@@ -139,6 +139,37 @@ fn negation_is_readable(condition: &RValue) -> bool {
     }
 }
 
+/// What the order of the `return`s both arms of `f` end in says: the arm that
+/// stands first in the source is a guard, but one that only falls off the
+/// function keeps its `else`: Luau makes its jump past the `else` a RETURN,
+/// and ends the function in one more unless the source ends in a `return`.
+/// Two arms that return values read alike either way: long ones (not
+/// `short`) keep their `else`.
+fn pull_by_site(f: &If, short: bool) -> Option<Option<Pull>> {
+    fn site(block: &Block) -> Option<(crate::ReturnSite, bool, bool)> {
+        match block.0.last() {
+            Some(Statement::Return(r)) => Some((r.site, block.0.len() == 1, r.values.is_empty())),
+            Some(Statement::If(f)) => site(&f.else_block.lock()).map(|(site, _, empty)| (site, false, empty)),
+            _ => None,
+        }
+    }
+    let (then, r#else) = (site(&f.then_block.lock())?, site(&f.else_block.lock())?);
+    let (first, second, pull) = if then.0.precedes(r#else.0) {
+        (then, r#else, Pull::Then)
+    } else if r#else.0.precedes(then.0) {
+        (r#else, then, Pull::Else)
+    } else {
+        return None;
+    };
+    Some((first.1 || if first.2 { second.0.last && !second.2 } else { short }).then_some(pull))
+}
+
+/// Whether a block only reaches the end of the function, where nothing is
+/// written.
+fn falls_off(block: &Block) -> bool {
+    matches!(block.0.as_slice(), [Statement::Return(r)] if r.values.is_empty() && r.site.last)
+}
+
 fn negation_has_simplifiable_operand(value: &RValue) -> bool {
     match value {
         RValue::Unary(unary) if unary.operation == UnaryOperation::Not => is_boolean(&unary.value),
@@ -160,26 +191,22 @@ fn negation_has_simplifiable_operand(value: &RValue) -> bool {
     }
 }
 
-// If `f` has a terminating branch worth lifting into a guard clause, returns the
-// guard `if` plus the statements to inline after it. Otherwise hands `f` back.
+// The terminating branch of `f` worth lifting into a guard clause, if any.
 // `has_rest` says whether more statements follow this `if` in its block;
 // `is_elseif` whether it is the sole statement of an `else` (an `elseif`).
-fn guard_split(f: If, has_rest: bool, is_elseif: bool) -> Result<(Statement, Vec<Statement>), If> {
+fn guard_pull(f: &If, has_rest: bool, is_elseif: bool) -> Option<Pull> {
+    let then_term = ends_in_terminator(&f.then_block.lock().0);
+    let else_term = ends_in_terminator(&f.else_block.lock().0);
+    if !else_term && (!then_term || f.else_block.lock().0.is_empty()) {
+        return None;
+    }
     // Never disturb goto/label structure (see `is_guard_terminator`).
     let then_has_goto = contains_goto_or_label(&f.then_block.lock().0);
     let else_has_goto = contains_goto_or_label(&f.else_block.lock().0);
     if then_has_goto || else_has_goto {
-        return Err(f);
+        return None;
     }
 
-    let then_term = {
-        let t = f.then_block.lock();
-        !t.0.is_empty() && ends_in_terminator(&t.0)
-    };
-    let else_term = {
-        let e = f.else_block.lock();
-        !e.0.is_empty() && ends_in_terminator(&e.0)
-    };
     let then_size = block_size(&f.then_block.lock().0);
     let else_size = block_size(&f.else_block.lock().0);
 
@@ -194,7 +221,8 @@ fn guard_split(f: If, has_rest: bool, is_elseif: bool) -> Result<(Statement, Vec
     let pull = match (else_term, then_term) {
         (true, false)
             if else_size <= MAX_LIFTED_GUARD_BODY_SIZE
-                && (then_size > else_size || else_bails) =>
+                && (then_size > else_size || else_bails)
+                && !falls_off(&f.else_block.lock()) =>
         {
             Pull::Else
         }
@@ -208,12 +236,15 @@ fn guard_split(f: If, has_rest: bool, is_elseif: bool) -> Result<(Statement, Vec
             // transform when nothing follows this `if`. (Those trailing statements
             // are dead code, but dropping them is out of scope for this pass.)
             if has_rest {
-                return Err(f);
+                return None;
+            }
+            if let Some(pull) = pull_by_site(f, then_size.min(else_size) <= MAX_LIFTED_GUARD_BODY_SIZE) {
+                return pull;
             }
             let smaller = then_size.min(else_size);
             let larger = then_size.max(else_size);
             if smaller > MAX_LIFTED_GUARD_BODY_SIZE {
-                return Err(f);
+                return None;
             }
             if larger == smaller {
                 // Equal arms: the then arm is the guard, in the order the
@@ -228,7 +259,7 @@ fn guard_split(f: If, has_rest: bool, is_elseif: bool) -> Result<(Statement, Vec
                     || !returns_value(&f.then_block.lock())
                     || !returns_value(&f.else_block.lock())
                 {
-                    return Err(f);
+                    return None;
                 }
                 Pull::Then
             } else if else_size < then_size {
@@ -239,37 +270,36 @@ fn guard_split(f: If, has_rest: bool, is_elseif: bool) -> Result<(Statement, Vec
                 Pull::Then
             }
         }
-        _ => return Err(f),
+        _ => return None,
     };
 
     if matches!(pull, Pull::Else) && !negation_is_readable(&f.condition) {
         let main_size = block_size(&f.then_block.lock().0);
         if main_size < COMPLEX_NEGATION_DENEST_MIN_BODY_SIZE {
-            return Err(f);
+            return None;
         }
     }
+    Some(pull)
+}
 
-    let If {
-        condition,
-        then_block,
-        else_block,
-        ..
-    } = f;
+// The guard `if` of `f`, plus the statements to inline after it.
+fn guard_split(f: If, pull: Pull) -> (Statement, Vec<Statement>) {
+    let If { node_origin, condition, then_block, else_block } = f;
     let then_stmts = std::mem::take(&mut then_block.lock().0);
     let else_stmts = std::mem::take(&mut else_block.lock().0);
 
-    Ok(match pull {
+    match pull {
         // if not C then <else> end ; <then...>
         Pull::Else => (
-            If::new(negate(condition), Block(else_stmts), Block::default()).into(),
+            If::new(negate(condition), Block(else_stmts), Block::default()).from_branch(node_origin).into(),
             then_stmts,
         ),
         // if C then <then> end ; <else...>
         Pull::Then => (
-            If::new(condition, Block(then_stmts), Block::default()).into(),
+            If::new(condition, Block(then_stmts), Block::default()).from_branch(node_origin).into(),
             else_stmts,
         ),
-    })
+    }
 }
 
 /// See module docs. Bottom-up: nested blocks are flattened first, then each
@@ -295,26 +325,32 @@ fn flatten_guards_in(block: &mut Block, is_else: bool) {
         }
     }
     let is_elseif = is_else && block.0.len() == 1;
+    let pull = |statement: &Statement, has_rest: bool, first: bool| match statement {
+        Statement::If(f) => guard_pull(f, has_rest, is_elseif && first),
+        _ => None,
+    };
+    let len = block.0.len();
+    let Some(start) = block.0.iter().enumerate().position(|(index, s)| pull(s, index + 1 < len, index == 0).is_some()) else {
+        return;
+    };
 
-    let mut work: VecDeque<Statement> = std::mem::take(&mut block.0).into();
-    let mut out: Vec<Statement> = Vec::with_capacity(work.len());
+    let mut work: VecDeque<Statement> = block.0.split_off(start).into();
+    let out = &mut block.0;
     while let Some(s) = work.pop_front() {
-        match s {
-            Statement::If(f) => match guard_split(f, !work.is_empty(), is_elseif && out.is_empty()) {
-                Ok((guard, inline)) => {
-                    out.push(guard);
-                    // Re-process the inlined branch so further `... else return`
-                    // levels lift too.
-                    for st in inline.into_iter().rev() {
-                        work.push_front(st);
-                    }
+        let pull = pull(&s, !work.is_empty(), out.is_empty());
+        match (s, pull) {
+            (Statement::If(f), Some(pull)) => {
+                let (guard, inline) = guard_split(f, pull);
+                out.push(guard);
+                // Re-process the inlined branch so further `... else return`
+                // levels lift too.
+                for st in inline.into_iter().rev() {
+                    work.push_front(st);
                 }
-                Err(f) => out.push(Statement::If(f)),
-            },
-            other => out.push(other),
+            }
+            (other, _) => out.push(other),
         }
     }
-    block.0 = out;
 }
 
 /// Late guard clauses for a shared terminal tail.
@@ -333,22 +369,22 @@ fn flatten_guards_in(block: &mut Block, is_else: bool) {
 /// Runs after the whole-chunk tail factoring and de-inlining passes so the
 /// duplicated one-line terminator can no longer disturb their matching.
 pub fn flatten_terminal_tail_guards(block: &mut Block) {
+    crate::functions::each(block, |body, _| flatten_tail_guards(body));
+}
+
+fn flatten_tail_guards(block: &mut Block) {
     for s in block.0.iter_mut() {
         match s {
             Statement::If(f) => {
-                flatten_terminal_tail_guards(&mut f.then_block.lock());
-                flatten_terminal_tail_guards(&mut f.else_block.lock());
+                flatten_tail_guards(&mut f.then_block.lock());
+                flatten_tail_guards(&mut f.else_block.lock());
             }
-            Statement::While(w) => flatten_terminal_tail_guards(&mut w.block.lock()),
-            Statement::Repeat(r) => flatten_terminal_tail_guards(&mut r.block.lock()),
-            Statement::NumericFor(nf) => flatten_terminal_tail_guards(&mut nf.block.lock()),
-            Statement::GenericFor(gf) => flatten_terminal_tail_guards(&mut gf.block.lock()),
+            Statement::While(w) => flatten_tail_guards(&mut w.block.lock()),
+            Statement::Repeat(r) => flatten_tail_guards(&mut r.block.lock()),
+            Statement::NumericFor(nf) => flatten_tail_guards(&mut nf.block.lock()),
+            Statement::GenericFor(gf) => flatten_tail_guards(&mut gf.block.lock()),
             _ => {}
         }
-        s.visit_rvalues_mut(&mut |value| {
-            flatten_terminal_tail_guards_in_rvalue(value);
-            true
-        });
     }
 
     let mut index = 0;
@@ -360,6 +396,7 @@ pub fn flatten_terminal_tail_guards(block: &mut Block) {
                 else_empty
                     && !then.0.is_empty()
                     && !contains_goto_or_label(&then.0)
+                    && !nested_by_site(&then.0, tail)
                     && block_size(&then.0) >= COMPLEX_NEGATION_DENEST_MIN_BODY_SIZE
                     && (negation_is_readable(&f.condition)
                         || block_size(&then.0) >= 2 * COMPLEX_NEGATION_DENEST_MIN_BODY_SIZE)
@@ -374,14 +411,10 @@ pub fn flatten_terminal_tail_guards(block: &mut Block) {
             unreachable!()
         };
         let tail = block.0[index].clone();
-        let If {
-            condition,
-            then_block,
-            ..
-        } = f;
+        let If { node_origin, condition, then_block, .. } = f;
         let body = std::mem::take(&mut then_block.lock().0);
         let falls_through = !ends_in_terminator(&body);
-        let mut replacement = vec![If::new(negate(condition), Block(vec![tail]), Block::default()).into()];
+        let mut replacement = vec![If::new(negate(condition), Block(vec![tail]), Block::default()).from_branch(node_origin).into()];
         replacement.extend(body);
         if !falls_through {
             // `<body>` never reaches the shared terminator: drop it.
@@ -409,6 +442,16 @@ fn invert_empty_then_arms(block: &mut Block) {
     }
 }
 
+/// Whether the source surely nests `then` before the `return` after it: the
+/// compiler emits one RETURN for the two paths, or the nested one first.
+fn nested_by_site(then: &[Statement], tail: &Statement) -> bool {
+    let Statement::Return(tail) = tail else { return false };
+    match then.last() {
+        Some(Statement::Return(last)) => last.site.precedes(tail.site),
+        _ => tail.site.address != 0,
+    }
+}
+
 fn small_guard_tail(statement: &Statement) -> bool {
     fn value_cost(value: &RValue) -> usize {
         // A single return statement can contain an entire UI tree or several
@@ -428,17 +471,6 @@ fn small_guard_tail(statement: &Statement) -> bool {
     let mut cost = 0;
     statement.visit_rvalues(&mut |value| { cost += value_cost(value); true });
     cost <= 12
-}
-
-fn flatten_terminal_tail_guards_in_rvalue(value: &mut RValue) {
-    if let RValue::Closure(closure) = value {
-        flatten_terminal_tail_guards(&mut closure.function.lock().body);
-        return;
-    }
-    value.visit_rvalues_mut(&mut |nested| {
-        flatten_terminal_tail_guards_in_rvalue(nested);
-        true
-    });
 }
 
 #[cfg(test)]
@@ -463,6 +495,27 @@ mod tests {
 
     fn returning_branch() -> Block {
         Block(vec![call("prepare"), Return::default().into()])
+    }
+
+    /// The compiler lays out an early `return` before what follows it.
+    #[test]
+    fn return_sites_say_which_arm_is_the_guard() {
+        let returns = |address, values: Vec<RValue>, last| -> Statement {
+            crate::Return { site: crate::ReturnSite { address, register: 0, last }, ..crate::Return::new(values) }.into()
+        };
+        let one = || vec![crate::Literal::Number(1.0).into()];
+        let flat = |then: Vec<Statement>, r#else: Vec<Statement>| {
+            let mut block = Block(vec![If::new(lv(&local("c")), Block(then), Block(r#else)).into()]);
+            flatten_guards(&mut block);
+            block.to_string()
+        };
+        let guard = "if c then\n\treturn\nend";
+        assert!(flat(vec![returns(1, vec![], false)], vec![call("f"), returns(5, vec![], true)]).starts_with(guard));
+        assert!(flat(vec![call("f"), returns(5, vec![], true)], vec![returns(1, vec![], false)]).starts_with("if not c then\n\treturn"));
+        // `if c then f() else return 1 end` ends the function in one RETURN more.
+        let falls = |last| flat(vec![call("f"), returns(2, vec![], false)], vec![returns(4, one(), last)]);
+        assert!(falls(false).contains("else"), "{}", falls(false));
+        assert!(!falls(true).contains("else"), "{}", falls(true));
     }
 
     #[test]

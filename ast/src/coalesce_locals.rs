@@ -171,14 +171,17 @@ thread_local! {
 pub const LOCAL_LIMIT: usize = 200;
 
 /// How freely locals share storage in a function over [`LOCAL_LIMIT`]. A
-/// decompile starts `Deferred` and retries with the next level while the
+/// decompile starts `Apart` and retries with the next level while the
 /// finished output still declares too many ([`declared_locals_exceed_limit`])
 /// or needs too many registers
 /// ([`crate::register_pressure::registers_exceed_limit`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sharing {
-    /// Temporaries later passes fold into their use stay apart.
+    /// None in a function holding inlined copies: each local a copy declares
+    /// is a local of the call the de-inliner rebuilds, gone with it.
     #[default]
+    Apart,
+    /// Temporaries later passes fold into their use stay apart.
     Deferred,
     /// Every unnamed temporary, and source locals of one name (`do local a
     /// = ... end` repeated past the limit becomes one reassigned `a`).
@@ -192,6 +195,7 @@ impl Sharing {
     /// The next, freer level, if any.
     pub fn next(self) -> Option<Self> {
         match self {
+            Sharing::Apart => Some(Sharing::Deferred),
             Sharing::Deferred => Some(Sharing::Eager),
             Sharing::Eager => Some(Sharing::AnyName),
             Sharing::AnyName => None,
@@ -217,7 +221,7 @@ pub fn coalesce_generated_locals_in_function(
     // registers than Luau has ([`crate::register_pressure`]): the locals
     // then leave room for the widest statement's temporaries as well.
     let limit = match sharing {
-        Sharing::Deferred => LOCAL_LIMIT,
+        Sharing::Apart | Sharing::Deferred => LOCAL_LIMIT,
         _ => LOCAL_LIMIT.min(
             crate::register_pressure::REGISTER_LIMIT
                 .saturating_sub(crate::register_pressure::widest_statement(&block.0, upvalues)),
@@ -399,7 +403,11 @@ pub fn declared_locals_exceed_limit(block: &Block) -> bool {
         }
         false
     }
-    scope(&block.0, 0)
+    let mut exceeded = own_locals_exceed_limit(&block.0, 0);
+    crate::functions::each_function(block, |function|
+        exceeded = exceeded || own_locals_exceed_limit(&function.body.0, function.parameters.len()));
+    // Not for a function no longer in the tree.
+    exceeded && scope(&block.0, 0)
 }
 
 /// Scopes the declarations of every function over Luau's local limit with
@@ -617,7 +625,7 @@ fn coalesce_values(values: Vec<LocalInfo>, sharing: Sharing) -> (FxHashMap<RcLoc
         let spelling = if sharing == Sharing::AnyName { None } else { spelling };
         let ready = if info.occurrences.iter().any(|occurrence|
             occurrence.position == info.first && occurrence.branches == info.branch_scope)
-        { info.last + 1 } else { 0 };
+        { info.last + usize::from(sharing < Sharing::Eager) } else { 0 };
         let scope = scopes.entry(((info.loop_scope.clone(), info.branch_scope.clone()), spelling)).or_default();
         let mut start = 0;
         let mut selected = None;
@@ -626,7 +634,7 @@ fn coalesce_values(values: Vec<LocalInfo>, sharing: Sharing) -> (FxHashMap<RcLoc
             // First positions are monotone. Expired intervals cannot interfere
             // with this or any later candidate, even on conditional branches.
             group.members.retain(|member| member.last >= info.first);
-            if can_join_group(group, &info) { selected = Some(index); break; }
+            if can_join_group(group, &info, sharing) { selected = Some(index); break; }
             start = index + 1;
         }
         if let Some(index) = selected {
@@ -648,7 +656,7 @@ fn coalesce_values(values: Vec<LocalInfo>, sharing: Sharing) -> (FxHashMap<RcLoc
     (replacements, mixed)
 }
 
-fn can_join_group(group: &CoalesceGroup, info: &LocalInfo) -> bool {
+fn can_join_group(group: &CoalesceGroup, info: &LocalInfo, sharing: Sharing) -> bool {
     !group.representative.blocked
         && group.representative.loop_scope == info.loop_scope
         // Separate lexical arms already reuse VM registers when compiled.
@@ -659,7 +667,16 @@ fn can_join_group(group: &CoalesceGroup, info: &LocalInfo) -> bool {
         && group
             .members
             .iter()
-            .all(|member| !ranges_interfere(member, info))
+            .all(|member| !ranges_interfere(member, info) || sharing >= Sharing::Eager && hands_over(member, info))
+}
+
+/// Whether `last` is read for the last time by the statement that only writes
+/// `next` (`y2 = y + x`): Luau reads the values of an assignment before it
+/// stores any.
+fn hands_over(last: &LocalInfo, next: &LocalInfo) -> bool {
+    let only = |local: &LocalInfo, writes: bool| local.occurrences.iter().filter(|occurrence| occurrence.position == next.first)
+        .all(|occurrence| occurrence.written == writes && occurrence.read != writes);
+    last.last == next.first && only(last, false) && only(next, true)
 }
 
 /// Capture records are reads at closure construction, but their cells can
@@ -1106,8 +1123,9 @@ mod tests {
                     4 => vec![(0, true), (1, false)],
                     _ => vec![(0, false), (2, true)],
                 };
+                let written = next() % 2 == 0;
                 let mut info = LocalInfo::new(RcLocal::default(), Occurrence {
-                    position: first, branches: path(next() % 6), read: true, written: false,
+                    position: first, branches: path(next() % 6), read: !written, written,
                     builds_table: false, stores_into: false,
                 }, &[], false);
                 info.add(Occurrence { position: last, branches: path(next() % 6), read: true, written: false,
@@ -1118,7 +1136,7 @@ mod tests {
             let mut expected = FxHashMap::default();
             let mut groups: Vec<CoalesceGroup> = Vec::new();
             for info in values.iter().cloned() {
-                if let Some(group) = groups.iter_mut().find(|group| can_join_group(group, &info)) {
+                if let Some(group) = groups.iter_mut().find(|group| can_join_group(group, &info, Sharing::Eager)) {
                     expected.insert(info.local.clone(), group.representative.local.clone());
                     group.members.push(info);
                 } else { groups.push(CoalesceGroup { representative: info.clone(), members: vec![info] }); }
@@ -1188,9 +1206,21 @@ mod tests {
             representative: synthetic_info(0, 0),
             members: vec![synthetic_info(0, 0)],
         };
-        assert!(can_join_group(&representative_only, &first_later));
-        assert!(can_join_group(&representative_only, &overlapping_later));
-        assert!(!can_join_group(&group, &overlapping_later));
+        assert!(can_join_group(&representative_only, &first_later, Sharing::Deferred));
+        assert!(can_join_group(&representative_only, &overlapping_later, Sharing::Deferred));
+        assert!(!can_join_group(&group, &overlapping_later, Sharing::Deferred));
+    }
+
+    #[test]
+    fn a_value_hands_its_storage_to_the_one_computed_from_it() {
+        let last = synthetic_info(0, 2);
+        let mut next = synthetic_info(2, 4);
+        let group = CoalesceGroup { representative: last.clone(), members: vec![last] };
+        assert!(!can_join_group(&group, &next, Sharing::Eager));
+        next.occurrences[0].read = false;
+        next.occurrences[0].written = true;
+        assert!(can_join_group(&group, &next, Sharing::Eager));
+        assert!(!can_join_group(&group, &next, Sharing::Deferred));
     }
 
     #[test]

@@ -22,11 +22,11 @@ impl IfExpression {
 }
 
 impl Traverse for IfExpression {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.condition) && visit(&self.then_value) && visit(&self.else_value)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.condition) && visit(&mut self.then_value) && visit(&mut self.else_value)
     }
 
@@ -44,7 +44,7 @@ impl Traverse for IfExpression {
 }
 
 impl LocalRw for IfExpression {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.condition.visit_local_reads(visit)
             && self.then_value.visit_local_reads(visit)
             && self.else_value.visit_local_reads(visit)
@@ -54,7 +54,7 @@ impl LocalRw for IfExpression {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.condition.visit_local_reads_mut(visit)
             && self.then_value.visit_local_reads_mut(visit)
             && self.else_value.visit_local_reads_mut(visit)
@@ -104,6 +104,7 @@ impl fmt::Display for IfExpression {
             layout_budget: None,
             compact_annotations: false,
             inferred_calls: Default::default(),
+            next_line: None,
         }
         .format_if_expression(self)
     }

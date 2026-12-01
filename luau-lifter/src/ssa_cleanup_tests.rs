@@ -74,6 +74,8 @@ fn compare(function: &Function, locals: &[RcLocal], groups: &IndexMap<RcLocal, R
         cleanup_ssa::<false>(&mut expected, &local_groups, &mut CellGroups { upvalue_to_group: &mut expected_groups,
             protected: &mut expected_protected, readonly_ids: &readonly }, &Default::default(), budget)));
     let end = ast::current_local_id();
+    // Counts of the code, which the snapshots show.
+    expected.settled = None;
     let expected_snapshot = snapshot(&expected, base..end);
     let metadata = locals.iter().map(|local| local.0.lock().clone()).collect::<Vec<_>>();
     for (local, metadata) in locals.iter().zip(before) { *local.0.lock() = metadata; }
@@ -89,6 +91,7 @@ fn compare(function: &Function, locals: &[RcLocal], groups: &IndexMap<RcLocal, R
             .or_else(|| error.downcast_ref::<&str>().map(|value| (*value).into())).unwrap_or_default())
     }
     assert_eq!(status(&result), status(&reference));
+    actual.settled = None;
     assert_eq!(snapshot(&actual, base..end), expected_snapshot);
     assert_eq!(locals.iter().map(|local| local.0.lock().clone()).collect::<Vec<_>>(), metadata);
     assert_eq!(ast::current_local_id(), end);

@@ -49,6 +49,10 @@ pub struct Data {
     pub cloned: bool,
     pub synthesized: Option<&'static str>,
     pub incomplete: bool,
+    /// Where the node's parts start in the source, when not all on its first
+    /// line: (argument index, line) of a call or SETLIST, ([`crate::Table`]
+    /// entry tag, line) of a constructor.
+    pub parts: Vec<(u32, u32)>,
 }
 #[derive(Default)]
 pub struct Origin(pub Option<Box<Data>>, pub crate::source_lines::SourceLines);
@@ -59,7 +63,15 @@ impl Origin {
         Self(Some(Box::new(Data { inputs: vec![Arc::new(input)], ..Default::default() })), Default::default())
     }
     pub fn set_input(&mut self, input: Input) {
+        let parts = self.0.take().map_or_else(Vec::new, |data| data.parts);
         self.0 = Self::input(input).0;
+        if let Some(data) = &mut self.0 { data.parts = parts; }
+    }
+    pub fn parts(&self) -> &[(u32, u32)] {
+        self.0.as_ref().map_or(&[], |data| &data.parts)
+    }
+    pub fn add_part(&mut self, part: u32, line: u32) {
+        self.0.get_or_insert_default().parts.push((part, line));
     }
     pub fn synthesized(pass: &'static str) -> Self {
         Self(Some(Box::new(Data { synthesized: Some(pass), ..Default::default() })), Default::default())
@@ -67,7 +79,11 @@ impl Origin {
     pub fn merge(&mut self, other: &Self) {
         self.1.merge(other.1);
         let Some(other_data) = &other.0 else { return; };
-        let Some(data) = &mut self.0 else { self.0 = other.0.clone(); return; };
+        let Some(data) = &mut self.0 else {
+            // The parts are those of the other node.
+            self.0 = other.0.as_ref().map(|data| Box::new(Data { parts: Vec::new(), ..(**data).clone() }));
+            return;
+        };
         let other = other_data;
         data.inlined |= other.inlined;
         data.cloned |= other.cloned;

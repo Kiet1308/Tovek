@@ -150,8 +150,10 @@ impl WriteIndex {
 pub(super) enum FunctionWrites<'a> {
     Indexed(&'a WriteIndex, Interval),
     Direct(FxHashMap<u64, u8>),
+    /// No write is counted where no answer depends on one.
+    Unasked,
     #[cfg(test)]
-    Reference(FxHashMap<RcLocal, crate::inline_temps::Usage>),
+    Reference(crate::inline_temps::Usages),
 }
 
 impl<'a> FunctionWrites<'a> {
@@ -160,9 +162,10 @@ impl<'a> FunctionWrites<'a> {
         if REFERENCE_USAGE.with(std::cell::Cell::get) {
             return Self::Reference(crate::inline_temps::collect_usage(block));
         }
-        if let Some(index) = index {
+        // The index holds the functions in the tree; a `Chunk` also one that left it.
+        if let Some((index, interval)) = index.and_then(|index| Some((index, *index.scopes.get(&(block as *const Block as usize))?))) {
             crate::telemetry::count("normalize_write_indexed_functions", 1);
-            return Self::Indexed(index, index.scopes[&(block as *const Block as usize)]);
+            return Self::Indexed(index, interval);
         }
         let mut counts = FxHashMap::default();
         let mut statements = 0;
@@ -172,20 +175,12 @@ impl<'a> FunctionWrites<'a> {
         Self::Direct(counts)
     }
 
-    pub(super) fn for_function(&self, block: &Block) -> Self {
-        // Normalization never changes statement destinations, structured block
-        // ownership or closure occurrences. Its discarded children are Boolean
-        // literals; every closure-bearing operand is moved intact. Thus the
-        // initial interval counts remain exact while descendant expressions
-        // are normalized. Aliases and selector mismatches use fresh snapshots.
-        Self::new(block, match self { Self::Indexed(index, _) => Some(index), _ => None })
-    }
-
     pub(super) fn single(&self, local: &RcLocal) -> bool {
         match self {
             Self::Indexed(index, interval) => index.locals.get(&local.stable_id())
                 .is_some_and(|positions| positions.single(*interval)),
             Self::Direct(counts) => counts.get(&local.stable_id()) == Some(&1),
+            Self::Unasked => false,
             #[cfg(test)]
             Self::Reference(usage) => usage.get(local).is_some_and(|usage| usage.writes == 1),
         }
@@ -250,6 +245,20 @@ mod tests {
             function: ByAddress(Arc::new(Mutex::new(Function { body, ..Default::default() }))),
             upvalues: vec![Upvalue::Ref(locals[0].clone()), Upvalue::Copy(locals[2].clone())],
         }.into()
+    }
+
+    #[test]
+    fn a_function_that_left_the_tree_is_normalized_too() {
+        let locals: Vec<_> = (0..8).map(|_| RcLocal::default()).collect();
+        let callback = |value: f64| assign(&locals[7], closure(Block(vec![
+            assign(&locals[0], number(value)),
+            Return::new(vec![comparison(locals[0].clone().into(), number(9.0))]).into(),
+        ]), &locals));
+        let mut block = Block(vec![callback(1.0), callback(2.0)]);
+        let known = crate::functions::Chunk::of(&block);
+        block.0.pop();
+        crate::normalize_conditions::normalize_conditions(&mut block);
+        drop(known);
     }
 
     // Mode 0 is a tree. The remaining modes exercise repeated closure bodies,

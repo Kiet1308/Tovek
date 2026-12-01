@@ -78,7 +78,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use triomphe::Arc;
 
 use crate::deinline::{
-    Bindings, MatchCtx, anchors_in_rvalue, body_unsafe, canon, each_closure_decl,
+    Bindings, MatchCtx, anchors_in_rvalue, body_unsafe, canon,
     is_scalar_return_value, visit_stmt_rvalues, visit_stmt_rvalues_mut, unify_rvalue,
 };
 use crate::{Block, Call, Function, LValue, LocalRw, RValue, RcLocal, Select, Statement, Traverse};
@@ -138,6 +138,8 @@ struct ExprTarget {
     evidence: bool,
     /// The helper's bytecode prototype, which line evidence names.
     proto: Option<usize>,
+    /// The lines of the helper's own code.
+    own_lines: crate::source_lines::SourceLines,
 }
 
 impl ExprTarget {
@@ -147,6 +149,7 @@ impl ExprTarget {
             locals: &self.locals,
             captures: None,
             fold: Some(fold),
+            statement: false,
         }
     }
 }
@@ -159,7 +162,13 @@ pub fn arithmetic_deinline_early(body: &mut Block) { run(body, true); }
 
 fn run(body: &mut Block, arithmetic_only: bool) {
     let copies = crate::deinline::evidence::current();
-    let mut targets = collect_expr_targets(body, arithmetic_only, copies.as_deref());
+    // A helper line info shows nowhere is [`Walk::absent`] from every function.
+    if copies.as_ref().is_some_and(|copies| copies.shows_none()) && !crate::deinline::recorded() {
+        return;
+    }
+    let _functions = crate::functions::Chunk::unless_known(body);
+    let shown = copies.as_ref().and_then(|copies| crate::deinline::shown_helpers(body, &[], copies));
+    let mut targets = collect_expr_targets(body, arithmetic_only, copies.as_deref(), shown.as_ref());
     if arithmetic_only {
         targets.retain(|t| t.arithmetic.is_some());
         for target in &mut targets { target.protect_definition = true; }
@@ -172,9 +181,6 @@ fn run(body: &mut Block, arithmetic_only: bool) {
     }) {
         return;
     }
-    // What each literal captures, so no rewrite changes whether Luau shares
-    // it (`literal_sharing`).
-    let _sharing = crate::literal_sharing::enter(body, &[]);
     // f_local -> its targets' indices (a helper and its evidence twin sit
     // side by side), so we recognise each helper's declaration during the
     // scan and only activate it for sites in its lexical scope.
@@ -213,7 +219,22 @@ fn run(body: &mut Block, arithmetic_only: bool) {
         probed: FxHashMap::default(),
         rebuilt: FxHashMap::default(),
         twinned: targets.iter().filter(|t| t.evidence).map(|t| t.f_local.clone()).collect(),
+        loud: None,
     };
+    walk.loud = crate::functions::unshared(body).then(|| crate::functions::marked_functions(body, |function| {
+        let pointer = function.map(|(handle, function)| {
+            let pointer = Arc::as_ptr(&handle.0);
+            walk.protos.insert(pointer, function.bytecode_proto_id);
+            pointer
+        });
+        (0..targets.len()).any(|idx| !walk.absent(idx, pointer))
+    }));
+    if walk.loud.as_ref().is_some_and(crate::functions::Marked::is_empty) {
+        return;
+    }
+    // What each literal captures, so no rewrite changes whether Luau shares
+    // it (`literal_sharing`).
+    let _sharing = crate::literal_sharing::enter(body, &[]);
     walk_block(&mut body.0, &mut walk, &[], None);
     // The helpers below the floors, where line info shows their copies
     // (E1): a probe counts each one's matches in each function, then the
@@ -365,12 +386,15 @@ struct Walk<'a> {
     protos: FxHashMap<FnPtr, Option<usize>>,
     /// Each evidence helper's matches (or rebuilt calls, in an admitting
     /// round) per function body, with its prototype.
-    probed: FxHashMap<(Option<FnPtr>, RcLocal), (usize, Option<usize>)>,
+    probed: FxHashMap<(Option<FnPtr>, RcLocal), (usize, Option<usize>, bool)>,
     /// The calls of each evidence helper already rebuilt per function body.
     rebuilt: FxHashMap<(Option<FnPtr>, RcLocal), usize>,
     /// The helpers with an evidence twin: in an evidence round the twin
     /// stands for them.
     twinned: FxHashSet<RcLocal>,
+    /// The functions some target is not [`Walk::absent`] from, with those
+    /// they are created in; `None`: unknown.
+    loud: Option<crate::functions::Marked>,
 }
 
 impl Walk<'_> {
@@ -427,7 +451,7 @@ impl Walk<'_> {
         let pairs: Vec<_> = self.probed.iter().collect();
         let counts: Vec<_> = pairs
             .iter()
-            .map(|&(key, &(hits, proto))| {
+            .map(|&(key, &(hits, proto, by_lines))| {
                 let caller = self.caller(key.0);
                 crate::deinline::evidence::Probed {
                     caller,
@@ -435,6 +459,7 @@ impl Walk<'_> {
                     hits,
                     rebuilt: self.rebuilt.get(key).copied().unwrap_or(0),
                     folded_left: proto.map_or(0, |helper| crate::deinline::evidence::folded_left(copies, caller, helper)),
+                    by_lines,
                 }
             })
             .collect();
@@ -464,19 +489,24 @@ struct HelperCandidate {
     expr: RValue,
     parameters: Vec<RcLocal>,
     prototype: Option<usize>,
+    own_lines: crate::source_lines::SourceLines,
     arithmetic: bool,
     function: Arc<Mutex<Function>>,
     /// [`ExprTarget::evidence`].
     evidence: bool,
 }
 
-/// The helper candidates of `body`. With line info (`copies`), a helper
+/// The helper candidates among `declared`. With line info (`copies`), a helper
 /// with copies somewhere that the floors refuse is an evidence candidate,
 /// and one they admit gets an evidence twin besides, for the sites whose
 /// call saves less than the floor asks (E1).
-fn helper_candidates(body: &Block, arithmetic_only: bool, copies: Option<&crate::deinline::evidence::Copies>) -> Vec<HelperCandidate> {
+fn helper_candidates(
+    declared: &[(RcLocal, Arc<Mutex<Function>>)],
+    arithmetic_only: bool,
+    copies: Option<&crate::deinline::evidence::Copies>,
+) -> Vec<HelperCandidate> {
     let mut candidates = Vec::new();
-    each_closure_decl(&body.0, &mut |l, fa| {
+    declared.iter().for_each(|(l, fa)| {
         let g = fa.lock();
         // Fixed-arity, no goto/label/comment/close/for-init, NO nested closure
         // (identity-matching closures is unsound). P5-A: the `g.name.is_none()`
@@ -494,6 +524,7 @@ fn helper_candidates(body: &Block, arithmetic_only: bool, copies: Option<&crate:
             expr,
             parameters: g.parameters.clone(),
             prototype: g.bytecode_proto_id,
+            own_lines: g.source_lines,
             arithmetic,
             function: fa.clone(),
             evidence,
@@ -518,6 +549,9 @@ fn helper_candidates(body: &Block, arithmetic_only: bool, copies: Option<&crate:
         // single embeddable expression, so refuse it. We do NOT fold such a body
         // ourselves (that would re-derive a slice of the reconstructor and risk
         // building an `E` that diverges from real call sites).
+        if !may_be_one_return(&g.body) {
+            return;
+        }
         let shape = crate::deinline_safety::CaptureSafety::new(&g.body);
         if !shape.complete() || shape.nodes() > 2048 { return; }
         let pat = canon(&g.body.0);
@@ -567,15 +601,46 @@ fn helper_candidates(body: &Block, arithmetic_only: bool, copies: Option<&crate:
     candidates
 }
 
-fn collect_expr_targets(body: &Block, arithmetic_only: bool, copies: Option<&crate::deinline::evidence::Copies>) -> Vec<ExprTarget> {
+/// Whether `canon` may leave `body` a lone `return`. It folds guards and what
+/// their arms declare, and drops nothing else.
+fn may_be_one_return(body: &Block) -> bool {
+    let first = body.0.iter().find(|statement| !matches!(statement, Statement::Comment(_) | Statement::Empty(_)));
+    matches!(first, Some(Statement::If(_) | Statement::Return(_)))
+        && !body.any_statement(&mut |statement| match statement {
+            Statement::If(_) | Statement::Return(_) | Statement::Comment(_) | Statement::Empty(_) => false,
+            Statement::Assign(assign) => assign.left.iter().any(|left| left.as_local().is_none()),
+            _ => true,
+        })
+}
+
+fn collect_expr_targets(
+    body: &Block,
+    arithmetic_only: bool,
+    copies: Option<&crate::deinline::evidence::Copies>,
+    shown: Option<&FxHashSet<usize>>,
+) -> Vec<ExprTarget> {
     // The early phase keeps only arithmetic helpers, so without one its result
     // is empty. Other helpers still register callees for call provenance, so
     // that report keeps the complete collection.
     let recording = crate::call_origins::active();
-    if arithmetic_only && !recording && helper_candidates(body, true, None).is_empty() {
+    let mut declared = Vec::new();
+    crate::functions::each_declared(body, |binder, function| declared.push((binder.clone(), function.clone())));
+    // Without a helper line info shows somewhere, every one is
+    // [`Walk::absent`] from every function.
+    let is_shown = |proto: Option<usize>| shown.is_none_or(|shown| proto.is_some_and(|proto| shown.contains(&proto)));
+    if !declared.iter().any(|(_, function)| is_shown(function.lock().bytecode_proto_id))
+        || arithmetic_only && !recording && !helper_candidates(&declared, true, None).iter().any(|candidate| is_shown(candidate.prototype))
+    {
         return Vec::new();
     }
-    let candidates = helper_candidates(body, false, copies);
+    let mut candidates = helper_candidates(&declared, false, copies);
+    if !candidates.iter().any(|candidate| is_shown(candidate.prototype))
+        || !crate::deinline::recorded() && !any_unifies(body, &candidates, arithmetic_only, copies)
+    {
+        return Vec::new();
+    }
+    let write_counts = chunk_write_counts(body);
+    candidates.retain(|candidate| write_counts.get(&candidate.f_local) == Some(&1));
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -590,8 +655,6 @@ fn collect_expr_targets(body: &Block, arithmetic_only: bool, copies: Option<&cra
     let captures = std::rc::Rc::new(crate::deinline_safety::CaptureSafety::new(body));
     if !captures.complete() { return Vec::new(); }
     let upvalues = std::rc::Rc::new(function_upvalues(body));
-    let mut write_counts: FxHashMap<RcLocal, usize> = FxHashMap::default();
-    collect_write_counts(&body.0, &mut write_counts);
     let search = std::rc::Rc::new(crate::deinline_safety::SearchBudget::default());
     let arithmetic_budget = std::rc::Rc::new(arithmetic::AttemptBudget::default());
     let mut arithmetic_targets = 0usize;
@@ -600,8 +663,7 @@ fn collect_expr_targets(body: &Block, arithmetic_only: bool, copies: Option<&cra
         // Refuse a reassigned helper binder (written anywhere beyond its
         // decl), and one whose expression reads call frames, which runs a
         // frame deeper inside the helper.
-        if write_counts.get(&candidate.f_local).copied().unwrap_or(0) != 1
-            || !captures.copies_unchanged(candidate.func_ptr as usize)
+        if !captures.copies_unchanged(candidate.func_ptr as usize)
             || captures.value_reads_frames(&candidate.expr)
         {
             continue;
@@ -640,6 +702,7 @@ fn collect_expr_targets(body: &Block, arithmetic_only: bool, copies: Option<&cra
             protect_definition: candidate.arithmetic,
             evidence: candidate.evidence,
             proto: candidate.prototype,
+            own_lines: candidate.own_lines,
         });
     }
     // The budgets count the targets above the floors; the evidence ones
@@ -657,6 +720,104 @@ fn collect_expr_targets(body: &Block, arithmetic_only: bool, copies: Option<&cra
     }
     targets
 }
+/// Whether some expression unifies with a candidate not [`Walk::absent`] from
+/// its function, scopes, budgets and the facts of captures aside.
+fn any_unifies(
+    body: &Block,
+    candidates: &[HelperCandidate],
+    arithmetic_only: bool,
+    copies: Option<&crate::deinline::evidence::Copies>,
+) -> bool {
+    struct Pattern<'a> {
+        candidate: &'a HelperCandidate,
+        params: FxHashSet<RcLocal>,
+    }
+    impl Pattern<'_> {
+        fn unifies(&self, value: &RValue) -> bool {
+            let (fold, locals) = (crate::deinline::fold::PureHelpers::default(), FxHashSet::default());
+            let ctx = MatchCtx { params: &self.params, locals: &locals, captures: None, fold: Some(&fold), statement: false };
+            let expr = &self.candidate.expr;
+            let mut b = Bindings::default();
+            if self.candidate.arithmetic {
+                arithmetic::unify(&ctx, expr, value, &mut b)
+            } else {
+                std::mem::discriminant(expr) == std::mem::discriminant(value) && unify_rvalue(&ctx, expr, value, &mut b).is_ok()
+            }
+        }
+    }
+    // The shapes [`try_rewrite_region`] and [`try_rewrite_select`] fold.
+    fn regions(stmts: &[Statement], patterns: &[&Pattern]) -> bool {
+        let arithmetic = |stmts: &[Statement]| {
+            arithmetic::region_under(stmts, None)
+                .is_some_and(|value| patterns.iter().any(|pattern| pattern.candidate.arithmetic && pattern.unifies(&value)))
+        };
+        (0..stmts.len()).any(|index| {
+            let rest = &stmts[index..];
+            if arithmetic(rest) {
+                return true;
+            }
+            let [Statement::Assign(decl), Statement::If(_), ..] = rest else { return false };
+            let [LValue::Local(result)] = decl.left.as_slice() else { return false };
+            decl.prefix && !decl.parallel
+                && arithmetic(&[rest[0].clone(), rest[1].clone(), crate::Return::new(vec![result.clone().into()]).into()])
+        }) || stmts.iter().any(|statement| {
+            let mut found = false;
+            crate::functions::child_blocks(statement, &mut |child| found = found || regions(&child.0, patterns));
+            found
+        })
+    }
+    let patterns: Vec<Pattern> = candidates.iter().enumerate()
+        // An evidence twin is its helper's expression again.
+        .filter(|&(index, candidate)| index == 0 || candidates[index - 1].func_ptr != candidate.func_ptr)
+        .filter(|(_, candidate)| candidate.arithmetic || !arithmetic_only)
+        .map(|(_, candidate)| Pattern { candidate, params: candidate.parameters.iter().cloned().collect() })
+        .collect();
+    let in_body = |caller: Option<usize>, body: &Block| {
+        let here: Vec<&Pattern> = patterns.iter()
+            .filter(|pattern| !matches!((copies, caller, pattern.candidate.prototype),
+                (Some(copies), Some(caller), Some(helper)) if !copies.present(Some(caller), helper)))
+            .collect();
+        if here.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        body.any_statement(&mut |statement| {
+            crate::functions::values(statement, &mut |value| {
+                found = found || here.iter().any(|pattern| pattern.unifies(value))
+                    || turned_comparison(value).is_some_and(|turned| here.iter().any(|pattern| pattern.unifies(&turned)));
+            });
+            found
+        }) || here.iter().any(|pattern| pattern.candidate.arithmetic) && regions(&body.0, &here)
+    };
+    in_body(copies.map(|copies| copies.main), body)
+        || crate::functions::any_function(body, |_, function| in_body(function.bytecode_proto_id, &function.body))
+}
+
+/// [`collect_write_counts`] of a whole chunk.
+pub(crate) fn chunk_write_counts(body: &Block) -> FxHashMap<RcLocal, usize> {
+    let mut counts = FxHashMap::default();
+    if crate::functions::unshared(body) {
+        crate::functions::each_ref(body, |body| own_write_counts(&body.0, &mut counts));
+    } else {
+        collect_write_counts(&body.0, &mut counts);
+    }
+    counts
+}
+
+/// [`collect_write_counts`] without the closures in `stmts`.
+fn own_write_counts(stmts: &[Statement], out: &mut FxHashMap<RcLocal, usize>) {
+    for s in stmts {
+        s.visit_local_writes(&mut |local| {
+            *out.entry(local.clone()).or_default() += 1;
+            true
+        });
+        if let Statement::SetList(list) = s {
+            *out.entry(list.object_local.clone()).or_default() += 1;
+        }
+        crate::functions::child_blocks(s, &mut |child| own_write_counts(&child.0, out));
+    }
+}
+
 
 /// Count writes to each local across `stmts`, recursing into nested statement
 /// blocks AND closure bodies (a rebind could hide in either). Mirrors the write
@@ -846,6 +1007,9 @@ fn recurse_into_closures(
     active: &[usize],
 ) {
     if let RValue::Closure(c) = rv {
+        if w.loud.as_ref().is_some_and(|loud| !loud.holds(&c.function)) {
+            return;
+        }
         let fp = Arc::as_ptr(&c.function.0);
         let mut function = c.function.0.lock();
         if w.copies.is_some() {
@@ -990,7 +1154,9 @@ fn try_rewrite(
                 let (rebuilt, _) = w.role(idx, current_func);
                 if !matches!(w.round, Round::Normal) {
                     if rebuilt {
-                        w.probed.entry((current_func, t.f_local.clone())).or_insert((0, t.proto)).0 += 1;
+                        let counted = w.probed.entry((current_func, t.f_local.clone())).or_insert((0, t.proto, true));
+                        counted.0 += 1;
+                        counted.2 &= crate::node_origins::value(rv).is_some_and(|origin| origin.1.overlaps(t.own_lines));
                     }
                     if !rebuilt || matches!(w.round, Round::Probe) {
                         return;
@@ -1441,7 +1607,7 @@ mod tests {
             closure.upvalues.push(if copy { crate::Upvalue::Copy(cell.clone()) } else { crate::Upvalue::Ref(cell.clone()) });
             let mut statements = vec![local_decl(&cell, number(1.0)), declaration];
             if reassign { statements.push(Assign::new(vec![cell.clone().into()], vec![number(2.0)]).into()); }
-            let targets = collect_expr_targets(&Block(statements), false, None);
+            let targets = collect_expr_targets(&Block(statements), false, None, None);
             assert_eq!(targets.len(), usize::from(!copy || !reassign));
         }
     }

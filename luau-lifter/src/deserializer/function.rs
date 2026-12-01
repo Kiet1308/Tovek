@@ -253,9 +253,13 @@ impl Function {
         let (input, line_info_delta) = match has_line_info {
             0 => (input, None),
             _ => {
-                let (input, line_info_delta) =
-                    parse_list_len(input, le_u8, instruction_count)?;
-                (input, Some(line_info_delta))
+                let Some((line_info_delta, input)) = input.split_at_checked(instruction_count) else {
+                    return Err(nom::Err::Failure(nom::error::Error::new(
+                        input,
+                        nom::error::ErrorKind::Count,
+                    )));
+                };
+                (input, Some(line_info_delta.to_vec()))
             }
         };
         let (input, abs_line_info_delta) = match has_line_info {

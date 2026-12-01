@@ -52,6 +52,7 @@ pub mod fold_function_names;
 pub mod folded_captures;
 pub mod fold_import_callees;
 pub mod fold_tuple_copies;
+pub mod functions;
 pub mod reconstruction_search;
 pub mod reconstruction_stats;
 mod deinline_safety;
@@ -69,7 +70,6 @@ pub mod evaluation_order;
 pub mod preserve_builtin_calls;
 pub mod factor_common_tails;
 pub mod flatten_guards;
-pub mod forward_declarations;
 pub mod fresh_closures;
 pub mod guard_exhaustion_adapters;
 pub mod inline_temps;
@@ -78,12 +78,14 @@ pub mod lower_conditionals;
 pub mod materialize_call_receivers;
 pub mod materialize_value_captures;
 pub mod materialize_vectors;
+mod learned_names;
 pub mod name_locals;
 pub(crate) mod name_spelling;
 pub mod naming_evidence;
 pub mod naming_api;
 pub mod refine_names;
 pub mod normalize_conditions;
+pub mod one_pass_loops;
 pub mod rebalance_expressions;
 pub mod rebuild_table_literals;
 pub mod recover_guard_continue;
@@ -99,7 +101,7 @@ pub mod link_upvalues;
 pub mod literal_sharing;
 mod r#return;
 mod select_value;
-mod set_list;
+pub mod set_list;
 mod side_effects;
 pub mod simplify_gotos;
 pub mod spell_constants;
@@ -115,7 +117,7 @@ mod r#while;
 
 pub use assign::*;
 pub use binary::*;
-pub use select_value::select_value;
+pub use select_value::{select_value, select_value_or_expression};
 pub use r#break::*;
 pub use call::*;
 pub use close::*;
@@ -322,7 +324,7 @@ pub enum LValue {
 }
 
 impl LocalRw for LValue {
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         match self {
             LValue::Local(_) | LValue::Global(_) => true,
             LValue::Index(index) => index.visit_local_reads(visit),
@@ -333,7 +335,7 @@ impl LocalRw for LValue {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         match self {
             LValue::Local(_) | LValue::Global(_) => true,
             LValue::Index(index) => index.visit_local_reads_mut(visit),
@@ -344,14 +346,14 @@ impl LocalRw for LValue {
         crate::local::collect_reads_mut(self)
     }
 
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         match self {
             LValue::Local(local) => visit(local),
             LValue::Global(_) | LValue::Index(_) => true,
         }
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         match self {
             LValue::Local(local) => visit(local),
             LValue::Global(_) | LValue::Index(_) => true,

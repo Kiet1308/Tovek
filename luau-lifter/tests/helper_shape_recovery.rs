@@ -23,9 +23,9 @@ fn distributed_guard_recovers_run_without_rewriting_loose_truthiness() {
     let source = try_decompile_bytecode_with_options(include_bytes!("fixtures/helper_shape_guard.luaubc"),
         1, None, Default::default()).unwrap();
     assert_eq!(inferred_calls(&source, "isCallable("), 4, "{source}");
-    let (_, run) = source.split_once("\n\trun = function(").unwrap();
-    let (run, loose) = run.split_once("\n\tloose = function(").unwrap();
-    let (loose, _) = loose.split_once("\n\tcount = function(").unwrap();
+    let (_, run) = source.split_once("\nfunction v.run(").unwrap();
+    let (run, loose) = run.split_once("\nfunction v.loose(").unwrap();
+    let (loose, _) = loose.split_once("\nfunction v.count(").unwrap();
     assert_eq!(inferred_calls(run, "isCallable("), 1, "{source}");
     assert!(!loose.contains("isCallable("), "{source}");
 }

@@ -46,8 +46,8 @@ fn number_result(value: &RValue, numbers: &FxHashSet<RcLocal>) -> bool {
 }
 
 #[cfg(test)]
-fn collect_reference(block: &Block, usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>) -> FxHashSet<RcLocal> {
-    fn visit(block: &Block, usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>, numbers: &mut FxHashSet<RcLocal>) {
+fn collect_reference(block: &Block, usage: &crate::inline_temps::Usages) -> FxHashSet<RcLocal> {
+    fn visit(block: &Block, usage: &crate::inline_temps::Usages, numbers: &mut FxHashSet<RcLocal>) {
         for statement in &block.0 {
             if let Statement::Assign(assign) = statement
                 && assign.prefix && !assign.parallel && assign.left.len() == 1 && assign.right.len() == 1
@@ -106,9 +106,9 @@ fn dependencies(value: &RValue, locals: &mut Vec<RcLocal>, remaining: &mut usize
     }
 }
 
-pub(crate) fn collect(block: &Block, usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>) -> FxHashSet<RcLocal> {
-    fn candidates(block: &Block, usage: &FxHashMap<RcLocal, crate::inline_temps::Usage>, out: &mut Vec<(RcLocal, Vec<RcLocal>)>) {
-        for statement in &block.0 {
+pub(crate) fn collect(block: &Block, usage: &crate::inline_temps::Usages) -> FxHashSet<RcLocal> {
+    fn candidates(body: &Block, usage: &crate::inline_temps::Usages, out: &mut Vec<(RcLocal, Vec<RcLocal>)>) {
+        body.any_statement(&mut |statement| {
             if let Statement::Assign(assign) = statement
                 && assign.prefix && !assign.parallel && assign.left.len() == 1 && assign.right.len() == 1
                 && let LValue::Local(local) = &assign.left[0]
@@ -122,24 +122,11 @@ pub(crate) fn collect(block: &Block, usage: &FxHashMap<RcLocal, crate::inline_te
             if let Statement::NumericFor(loop_) = statement
                 && usage.get(&loop_.counter).is_some_and(|usage| usage.writes == 1)
             { out.push((loop_.counter.clone(), Vec::new())); }
-            crate::inline_temps::collect_closures_in_statement(statement, &mut |closure| {
-                candidates(&closure.function.lock().body, usage, out);
-            });
-            match statement {
-                Statement::If(branch) => {
-                    candidates(&branch.then_block.lock(), usage, out);
-                    candidates(&branch.else_block.lock(), usage, out);
-                }
-                Statement::NumericFor(loop_) => candidates(&loop_.block.lock(), usage, out),
-                Statement::GenericFor(loop_) => candidates(&loop_.block.lock(), usage, out),
-                Statement::While(loop_) => candidates(&loop_.block.lock(), usage, out),
-                Statement::Repeat(loop_) => candidates(&loop_.block.lock(), usage, out),
-                _ => {}
-            }
-        }
+            false
+        });
     }
     let mut nodes = Vec::new();
-    candidates(block, usage, &mut nodes);
+    crate::functions::each_ref(block, |body| candidates(body, usage, &mut nodes));
     let mut waiting: FxHashMap<RcLocal, Vec<usize>> = FxHashMap::default();
     let mut missing = Vec::with_capacity(nodes.len());
     let mut pending = BTreeSet::new();

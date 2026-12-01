@@ -86,19 +86,19 @@ impl NumForInit {
 has_side_effects!(NumForInit);
 
 impl Traverse for NumForInit {
-    fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::LValue) -> bool) -> bool {
+    fn visit_lvalues<'a, F: FnMut(&'a crate::LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.counter.0) && visit(&self.limit.0) && visit(&self.step.0)
     }
 
-    fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::LValue) -> bool) -> bool {
+    fn visit_lvalues_mut<'a, F: FnMut(&'a mut crate::LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.counter.0) && visit(&mut self.limit.0) && visit(&mut self.step.0)
     }
 
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.counter.1) && visit(&self.limit.1) && visit(&self.step.1)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.counter.1) && visit(&mut self.limit.1) && visit(&mut self.step.1)
     }
 
@@ -120,19 +120,19 @@ impl Traverse for NumForInit {
 }
 
 impl LocalRw for NumForInit {
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.counter.0.visit_local_writes(visit)
             && self.limit.0.visit_local_writes(visit)
             && self.step.0.visit_local_writes(visit)
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.counter.0.visit_local_writes_mut(visit)
             && self.limit.0.visit_local_writes_mut(visit)
             && self.step.0.visit_local_writes_mut(visit)
     }
 
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.counter.1.visit_local_reads(visit)
             && self.limit.1.visit_local_reads(visit)
             && self.step.1.visit_local_reads(visit)
@@ -142,7 +142,7 @@ impl LocalRw for NumForInit {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.counter.1.visit_local_reads_mut(visit)
             && self.limit.1.visit_local_reads_mut(visit)
             && self.step.1.visit_local_reads_mut(visit)
@@ -207,19 +207,19 @@ impl NumForNext {
 }
 
 impl Traverse for NumForNext {
-    fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::LValue) -> bool) -> bool {
+    fn visit_lvalues<'a, F: FnMut(&'a crate::LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.counter.0)
     }
 
-    fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::LValue) -> bool) -> bool {
+    fn visit_lvalues_mut<'a, F: FnMut(&'a mut crate::LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.counter.0)
     }
 
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.counter.1) && visit(&self.step) && visit(&self.limit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.counter.1) && visit(&mut self.step) && visit(&mut self.limit)
     }
 
@@ -241,15 +241,15 @@ impl Traverse for NumForNext {
 }
 
 impl LocalRw for NumForNext {
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.counter.0.visit_local_writes(visit)
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.counter.0.visit_local_writes_mut(visit)
     }
 
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.counter.1.visit_local_reads(visit)
             && self.step.visit_local_reads(visit)
             && self.limit.visit_local_reads(visit)
@@ -259,7 +259,7 @@ impl LocalRw for NumForNext {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.counter.1.visit_local_reads_mut(visit)
             && self.step.visit_local_reads_mut(visit)
             && self.limit.visit_local_reads_mut(visit)
@@ -327,15 +327,15 @@ impl NumericFor {
 }
 
 impl LocalRw for NumericFor {
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.counter)
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.counter)
     }
 
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.initial.visit_local_reads(visit)
             && self.limit.visit_local_reads(visit)
             && self.step.visit_local_reads(visit)
@@ -345,7 +345,7 @@ impl LocalRw for NumericFor {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.initial.visit_local_reads_mut(visit)
             && self.limit.visit_local_reads_mut(visit)
             && self.step.visit_local_reads_mut(visit)
@@ -365,11 +365,11 @@ impl LocalRw for NumericFor {
 }
 
 impl Traverse for NumericFor {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.initial) && visit(&self.limit) && visit(&self.step)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.initial) && visit(&mut self.limit) && visit(&mut self.step)
     }
 
@@ -441,19 +441,19 @@ impl SideEffects for GenericForInit {
 }
 
 impl Traverse for GenericForInit {
-    fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::LValue) -> bool) -> bool {
+    fn visit_lvalues<'a, F: FnMut(&'a crate::LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.0.visit_lvalues(visit)
     }
 
-    fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::LValue) -> bool) -> bool {
+    fn visit_lvalues_mut<'a, F: FnMut(&'a mut crate::LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.0.visit_lvalues_mut(visit)
     }
 
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.0.visit_rvalues(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.0.visit_rvalues_mut(visit)
     }
 
@@ -475,15 +475,15 @@ impl Traverse for GenericForInit {
 }
 
 impl LocalRw for GenericForInit {
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.0.visit_local_writes(visit)
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.0.visit_local_writes_mut(visit)
     }
 
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.0.visit_local_reads(visit)
     }
 
@@ -491,7 +491,7 @@ impl LocalRw for GenericForInit {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.0.visit_local_reads_mut(visit)
     }
 
@@ -573,19 +573,19 @@ impl GenericForNext {
 has_side_effects!(GenericForNext);
 
 impl Traverse for GenericForNext {
-    fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::LValue) -> bool) -> bool {
+    fn visit_lvalues<'a, F: FnMut(&'a crate::LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.res_locals.iter().all(visit)
     }
 
-    fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::LValue) -> bool) -> bool {
+    fn visit_lvalues_mut<'a, F: FnMut(&'a mut crate::LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.res_locals.iter_mut().all(visit)
     }
 
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         visit(&self.generator) && visit(&self.state)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         visit(&mut self.generator) && visit(&mut self.state)
     }
 
@@ -610,17 +610,17 @@ impl Traverse for GenericForNext {
 }
 
 impl LocalRw for GenericForNext {
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         // The hidden control update belongs only to the non-nil edge. These
         // visitors, like values_written below, expose definite block writes.
         self.res_locals.iter().all(|local| local.visit_local_writes(visit))
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.res_locals.iter_mut().all(|local| local.visit_local_writes_mut(visit))
     }
 
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.generator.visit_local_reads(visit)
             && self.state.visit_local_reads(visit)
             && visit(&self.control)
@@ -630,7 +630,7 @@ impl LocalRw for GenericForNext {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.generator.visit_local_reads_mut(visit)
             && self.state.visit_local_reads_mut(visit)
             && visit(&mut self.control)
@@ -718,15 +718,15 @@ impl GenericFor {
 has_side_effects!(GenericFor);
 
 impl LocalRw for GenericFor {
-    fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.res_locals.iter().all(visit)
     }
 
-    fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.res_locals.iter_mut().all(visit)
     }
 
-    fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool {
+    fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.right.iter().all(|value| value.visit_local_reads(visit))
     }
 
@@ -734,7 +734,7 @@ impl LocalRw for GenericFor {
         crate::local::collect_reads(self)
     }
 
-    fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool {
+    fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.right.iter_mut().all(|value| value.visit_local_reads_mut(visit))
     }
 
@@ -752,11 +752,11 @@ impl LocalRw for GenericFor {
 }
 
 impl Traverse for GenericFor {
-    fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a crate::RValue) -> bool) -> bool {
+    fn visit_rvalues<'a, F: FnMut(&'a crate::RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool {
         self.right.iter().all(visit)
     }
 
-    fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut crate::RValue) -> bool) -> bool {
+    fn visit_rvalues_mut<'a, F: FnMut(&'a mut crate::RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool {
         self.right.iter_mut().all(visit)
     }
 

@@ -19,12 +19,12 @@ macro_rules! boxed_statement {
             fn has_side_effects(&self) -> bool { self.as_ref().has_side_effects() }
         }
         impl LocalRw for Box<$node> {
-            fn visit_local_reads<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool { self.as_ref().visit_local_reads(visit) }
-            fn visit_local_reads_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool { self.as_mut().visit_local_reads_mut(visit) }
-            fn any_local_read(&self, predicate: &mut dyn FnMut(&RcLocal) -> bool) -> bool { self.as_ref().any_local_read(predicate) }
-            fn visit_local_writes<'a>(&'a self, visit: &mut dyn FnMut(&'a RcLocal) -> bool) -> bool { self.as_ref().visit_local_writes(visit) }
-            fn visit_local_writes_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RcLocal) -> bool) -> bool { self.as_mut().visit_local_writes_mut(visit) }
-            fn any_local_write(&self, predicate: &mut dyn FnMut(&RcLocal) -> bool) -> bool { self.as_ref().any_local_write(predicate) }
+            fn visit_local_reads<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool { self.as_ref().visit_local_reads(visit) }
+            fn visit_local_reads_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool { self.as_mut().visit_local_reads_mut(visit) }
+            fn any_local_read<F: FnMut(&RcLocal) -> bool + ?Sized>(&self, predicate: &mut F) -> bool { self.as_ref().any_local_read(predicate) }
+            fn visit_local_writes<'a, F: FnMut(&'a RcLocal) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool { self.as_ref().visit_local_writes(visit) }
+            fn visit_local_writes_mut<'a, F: FnMut(&'a mut RcLocal) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool { self.as_mut().visit_local_writes_mut(visit) }
+            fn any_local_write<F: FnMut(&RcLocal) -> bool + ?Sized>(&self, predicate: &mut F) -> bool { self.as_ref().any_local_write(predicate) }
             fn values_read(&self) -> Vec<&RcLocal> { self.as_ref().values_read() }
             fn values_read_mut(&mut self) -> Vec<&mut RcLocal> { self.as_mut().values_read_mut() }
             fn values_written(&self) -> Vec<&RcLocal> { self.as_ref().values_written() }
@@ -35,10 +35,10 @@ macro_rules! boxed_statement {
             fn replace_values(&mut self, old: &RcLocal, new: &RcLocal) { self.as_mut().replace_values(old, new); }
         }
         impl Traverse for Box<$node> {
-            fn visit_lvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a LValue) -> bool) -> bool { self.as_ref().visit_lvalues(visit) }
-            fn visit_lvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut LValue) -> bool) -> bool { self.as_mut().visit_lvalues_mut(visit) }
-            fn visit_rvalues<'a>(&'a self, visit: &mut dyn FnMut(&'a RValue) -> bool) -> bool { self.as_ref().visit_rvalues(visit) }
-            fn visit_rvalues_mut<'a>(&'a mut self, visit: &mut dyn FnMut(&'a mut RValue) -> bool) -> bool { self.as_mut().visit_rvalues_mut(visit) }
+            fn visit_lvalues<'a, F: FnMut(&'a LValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool { self.as_ref().visit_lvalues(visit) }
+            fn visit_lvalues_mut<'a, F: FnMut(&'a mut LValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool { self.as_mut().visit_lvalues_mut(visit) }
+            fn visit_rvalues<'a, F: FnMut(&'a RValue) -> bool + ?Sized>(&'a self, visit: &mut F) -> bool { self.as_ref().visit_rvalues(visit) }
+            fn visit_rvalues_mut<'a, F: FnMut(&'a mut RValue) -> bool + ?Sized>(&'a mut self, visit: &mut F) -> bool { self.as_mut().visit_rvalues_mut(visit) }
             fn lvalues(&self) -> Vec<&LValue> { self.as_ref().lvalues() }
             fn lvalues_mut(&mut self) -> Vec<&mut LValue> { self.as_mut().lvalues_mut() }
             fn rvalues(&self) -> Vec<&RValue> { self.as_ref().rvalues() }

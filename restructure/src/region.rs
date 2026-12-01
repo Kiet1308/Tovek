@@ -13,8 +13,9 @@ use ast::{
 use cfg::block::{BlockEdge, BranchType};
 use cfg::function::Function;
 use itertools::Itertools;
+#[cfg(test)]
+use petgraph::algo::dominators::simple_fast;
 use petgraph::{
-    algo::dominators::simple_fast,
     stable_graph::{EdgeIndex, NodeIndex},
     visit::{EdgeRef, NodeIndexable},
 };
@@ -211,8 +212,42 @@ impl Liveness {
     }
 }
 
+/// A set of blocks.
+#[derive(Default)]
+struct NodeSet {
+    present: Vec<bool>,
+    nodes: Vec<NodeIndex>,
+}
+
+impl NodeSet {
+    fn insert(&mut self, node: NodeIndex) -> bool {
+        if node.index() >= self.present.len() {
+            self.present.resize(node.index() + 1, false);
+        }
+        let absent = !std::mem::replace(&mut self.present[node.index()], true);
+        if absent {
+            self.nodes.push(node);
+        }
+        absent
+    }
+
+    fn contains(&self, node: &NodeIndex) -> bool {
+        self.present.get(node.index()).is_some_and(|&present| present)
+    }
+}
+
+impl FromIterator<NodeIndex> for NodeSet {
+    fn from_iter<T: IntoIterator<Item = NodeIndex>>(nodes: T) -> Self {
+        let mut set = Self::default();
+        for node in nodes {
+            set.insert(node);
+        }
+        set
+    }
+}
+
 struct Analysis {
-    reachable: FxHashSet<NodeIndex>,
+    reachable: NodeSet,
     nodes: Vec<NodeIndex>,
     post_dominators: PostDominators,
     // Whole-CFG fixed point is needed only for differing loop-export maps.
@@ -225,6 +260,7 @@ struct Analysis {
     // Built only if exhaustion-path proof asks about a copied nil value.
     nil_definitions: OnceCell<FxHashMap<RcLocal, Option<NodeIndex>>>,
     proof_census: OnceCell<ProofCensus>,
+    loop_census: OnceCell<ProofCensus>,
     dominators: DominanceIndex,
 }
 
@@ -250,6 +286,8 @@ impl ProofSite {
 /// function worker, so their capture answers are deliberately never cached.
 #[derive(Default)]
 struct ProofCensus {
+    /// The locals recorded; `None` for all.
+    tracked: Option<FxHashSet<u64>>,
     reads: FxHashMap<u64, Vec<NodeIndex>>,
     writes: FxHashMap<u64, Vec<NodeIndex>>,
     captures: FxHashMap<u64, Vec<NodeIndex>>,
@@ -259,7 +297,8 @@ struct ProofCensus {
 }
 
 impl ProofCensus {
-    fn record_node(index: &mut FxHashMap<u64, Vec<NodeIndex>>, local: u64, node: NodeIndex) {
+    fn record_node(tracked: &Option<FxHashSet<u64>>, index: &mut FxHashMap<u64, Vec<NodeIndex>>, local: u64, node: NodeIndex) {
+        if tracked.as_ref().is_some_and(|tracked| !tracked.contains(&local)) { return; }
         let nodes = index.entry(local).or_default();
         // Analysis visits nodes in index order; repeated reads within a block
         // need only one node for these boolean membership queries.
@@ -277,43 +316,46 @@ impl ProofCensus {
                 ast::Upvalue::Copy(local) => (local, false),
                 ast::Upvalue::Ref(local) => (local, true),
             };
-            Self::record_node(&mut self.captures, local.stable_id(), site.node());
+            Self::record_node(&self.tracked, &mut self.captures, local.stable_id(), site.node());
             if by_ref {
-                Self::record_node(&mut self.ref_captures, local.stable_id(), site.node());
+                Self::record_node(&self.tracked, &mut self.ref_captures, local.stable_id(), site.node());
             }
         }
     }
 
-    fn new(function: &Function, nodes: &[NodeIndex]) -> Self {
-        let mut census = Self::default();
+    fn new(function: &Function, nodes: &[NodeIndex], tracked: Option<FxHashSet<u64>>) -> Self {
+        let mut census = Self { tracked, ..Default::default() };
         for &node in nodes {
             if let Some(block) = function.block(node) {
                 for (index, statement) in block.iter().enumerate() {
                     let site = ProofSite::Statement(node, index);
                     statement.visit_local_reads(&mut |local| {
-                        Self::record_node(&mut census.reads, local.stable_id(), node);
+                        Self::record_node(&census.tracked, &mut census.reads, local.stable_id(), node);
                         true
                     });
-                    for local in statement.values_written() {
-                        Self::record_node(&mut census.writes, local.stable_id(), node);
-                    }
+                    statement.visit_local_writes(&mut |local| {
+                        Self::record_node(&census.tracked, &mut census.writes, local.stable_id(), node);
+                        true
+                    });
                     let mut dynamic = matches!(statement, Statement::If(_) | Statement::While(_)
                         | Statement::Repeat(_) | Statement::NumericFor(_) | Statement::GenericFor(_));
-                    statement.traverse_rvalues_ref(&mut |value| {
-                        if let RValue::Closure(closure) = value {
-                            census.record_closure(site, closure);
-                            dynamic = true;
-                        }
-                    });
+                    if function.may_hold_closures {
+                        statement.traverse_rvalues_ref(&mut |value| {
+                            if let RValue::Closure(closure) = value {
+                                census.record_closure(site, closure);
+                                dynamic = true;
+                            }
+                        });
+                    }
                     if dynamic { census.record_dynamic(site); }
                 }
             }
             for edge in function.edges(node) {
                 for (index, (destination, value)) in edge.weight().arguments.iter().enumerate() {
                     let site = ProofSite::Edge(node, edge.id(), index);
-                    Self::record_node(&mut census.writes, destination.stable_id(), node);
+                    Self::record_node(&census.tracked, &mut census.writes, destination.stable_id(), node);
                     value.visit_local_reads(&mut |local| {
-                        Self::record_node(&mut census.reads, local.stable_id(), node);
+                        Self::record_node(&census.tracked, &mut census.reads, local.stable_id(), node);
                         true
                     });
                     let mut dynamic = false;
@@ -454,42 +496,44 @@ mod proof_census_regressions {
 /// Half-open DFS intervals answer the same query in constant time. Missing
 /// nodes (unreachable nodes and holes in StableDiGraph) never dominate a node.
 struct DominanceIndex {
-    intervals: Vec<Option<(usize, usize)>>,
+    /// Empty for a missing node.
+    intervals: Vec<std::ops::Range<u32>>,
 }
 
 impl DominanceIndex {
     fn new(function: &Function, entry: NodeIndex) -> Self {
         let tree = cfg::dominators::Dominators::new(function.graph(), entry);
-        let mut children = vec![Vec::new(); function.graph().node_bound()];
+        let bound = function.graph().node_bound();
+        // Each node's first child, and the next child of its parent.
+        let mut children = vec![(None::<NodeIndex>, None::<NodeIndex>); bound];
         for node in function.graph().node_indices() {
             if let Some(parent) = tree.immediate_dominator(node) {
-                children[parent.index()].push(node);
+                children[node.index()].1 = children[parent.index()].0.replace(node);
             }
         }
-        let mut intervals: Vec<Option<(usize, usize)>> = vec![None; children.len()];
+        let mut intervals = vec![0..0; bound];
         let mut stack = vec![(entry, false)];
         let mut clock = 0;
         while let Some((node, exiting)) = stack.pop() {
             if exiting {
-                intervals[node.index()].as_mut().unwrap().1 = clock;
+                intervals[node.index()].end = clock;
             } else {
-                intervals[node.index()] = Some((clock, 0));
+                intervals[node.index()].start = clock;
                 clock += 1;
                 stack.push((node, true));
-                stack.extend(children[node.index()].iter().map(|&child| (child, false)));
+                let mut child = children[node.index()].0;
+                while let Some(node) = child {
+                    stack.push((node, false));
+                    child = children[node.index()].1;
+                }
             }
         }
         Self { intervals }
     }
 
     fn dominates(&self, ancestor: NodeIndex, node: NodeIndex) -> bool {
-        match (
-            self.intervals.get(ancestor.index()).copied().flatten(),
-            self.intervals.get(node.index()).copied().flatten(),
-        ) {
-            (Some((start, end)), Some((point, _))) => start <= point && point < end,
-            _ => false,
-        }
+        self.intervals.get(ancestor.index()).zip(self.intervals.get(node.index()))
+            .is_some_and(|(ancestor, node)| !node.is_empty() && ancestor.contains(&node.start))
     }
 }
 
@@ -616,78 +660,103 @@ mod dominance_regressions {
 /// Immediate post-dominators of nodes whose paths cannot enter a closed,
 /// non-terminating component. A virtual exit joins the real terminal blocks.
 /// This preserves the previous fail-closed semantics without V squared sets.
-struct PostDominators {
-    parent: FxHashMap<NodeIndex, Option<NodeIndex>>,
-    depth: FxHashMap<NodeIndex, usize>,
+struct PostDominators(Vec<PostDominator>);
+
+/// A node's immediate post-dominator (a node index; the one past the last is
+/// the virtual exit) and its depth in the tree, 0 for a node outside it.
+#[derive(Clone, Copy, Default)]
+struct PostDominator {
+    parent: u32,
+    depth: u32,
 }
 
 impl PostDominators {
-    fn new(function: &Function, nodes: &[NodeIndex], reachable: &FxHashSet<NodeIndex>) -> Self {
-        let terminals = nodes.iter().copied().filter(|node|
-            !function.successor_blocks(*node).any(|next| reachable.contains(&next))).collect_vec();
-        let mut reaches_exit = FxHashSet::default();
-        let mut work = terminals.clone();
+    fn new(function: &Function, nodes: &[NodeIndex], reachable: &NodeSet) -> Self {
+        let predecessors = |node| function.predecessor_blocks(node).filter(|prev| reachable.contains(prev));
+        let is_terminal = |node| function.successor_blocks(node).next().is_none();
+        let exit = function.graph().node_bound();
+        let mut reaches_exit = vec![false; exit];
+        let mut work = nodes.iter().copied().filter(|&node| is_terminal(node)).collect_vec();
         while let Some(node) = work.pop() {
-            if reaches_exit.insert(node) {
-                work.extend(function.predecessor_blocks(node).filter(|prev| reachable.contains(prev)));
+            if !std::mem::replace(&mut reaches_exit[node.index()], true) {
+                work.extend(predecessors(node));
             }
         }
-        // The old dataflow solution propagates an empty set through any edge
-        // to a node that cannot reach an exit. Do that once before computing
-        // the tree, rather than silently ignoring divergent successor paths.
-        let mut divergent = FxHashSet::default();
-        work.extend(nodes.iter().copied().filter(|node| !reaches_exit.contains(node)));
+        // A path that may enter a component never reaching the exit has no
+        // post-dominator here; nor has any path into it.
+        work.extend(nodes.iter().copied().filter(|node| !reaches_exit[node.index()]));
+        let mut divergent = vec![false; exit];
         while let Some(node) = work.pop() {
-            if divergent.insert(node) {
-                work.extend(function.predecessor_blocks(node).filter(|prev| reachable.contains(prev)));
+            if !std::mem::replace(&mut divergent[node.index()], true) {
+                work.extend(predecessors(node));
             }
         }
-        // Immediate dominators are unique, so a dense graph with a virtual
-        // exit (`None`) yields exactly the tree of the former hashed graph.
-        let mut reverse = petgraph::Graph::<Option<NodeIndex>, ()>::new();
-        let mut index = FxHashMap::<Option<NodeIndex>, petgraph::graph::NodeIndex>::default();
-        let mut vertex = |graph: &mut petgraph::Graph<Option<NodeIndex>, ()>, node: Option<NodeIndex>| {
-            *index.entry(node).or_insert_with(|| graph.add_node(node))
-        };
-        let exit = vertex(&mut reverse, None);
-        for &node in nodes.iter().filter(|node| !divergent.contains(node)) {
-            let target = vertex(&mut reverse, Some(node));
-            for next in function.successor_blocks(node).filter(|next| reachable.contains(next)) {
-                let source = vertex(&mut reverse, Some(next));
-                reverse.add_edge(source, target, ());
+
+        // Cooper, Harvey and Kennedy over the reversed graph, whose root is
+        // the virtual exit.
+        const NONE: u32 = u32::MAX;
+        let mut post = vec![NONE; exit + 1];
+        let mut order = Vec::with_capacity(nodes.len());
+        let mut stack = Vec::new();
+        for &root in nodes.iter().filter(|&&node| !divergent[node.index()] && is_terminal(node)) {
+            post[root.index()] = 0;
+            stack.push((root, function.predecessor_blocks(root).detach()));
+            while let Some((node, walker)) = stack.last_mut() {
+                match walker.next_node(function.graph()) {
+                    Some(next) => {
+                        if post[next.index()] == NONE && reachable.contains(&next) && !divergent[next.index()] {
+                            post[next.index()] = 0;
+                            stack.push((next, function.predecessor_blocks(next).detach()));
+                        }
+                    }
+                    None => {
+                        post[node.index()] = order.len() as u32;
+                        order.push(*node);
+                        stack.pop();
+                    }
+                }
             }
         }
-        for node in terminals {
-            let target = vertex(&mut reverse, Some(node));
-            reverse.add_edge(exit, target, ());
-        }
-        let tree = simple_fast(&reverse, exit);
-        let mut parent = FxHashMap::default();
-        let mut children = FxHashMap::<Option<NodeIndex>, Vec<NodeIndex>>::default();
-        for &node in nodes {
-            if let Some(above) = index.get(&Some(node)).and_then(|&vertex| tree.immediate_dominator(vertex)) {
-                let above = reverse[above];
-                parent.insert(node, above);
-                children.entry(above).or_default().push(node);
+        post[exit] = order.len() as u32;
+        let mut tree = vec![PostDominator { parent: NONE, depth: 0 }; exit + 1];
+        tree[exit].parent = exit as u32;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for node in order.iter().rev() {
+                let mut parent = if is_terminal(*node) { exit as u32 } else { NONE };
+                for next in function.successor_blocks(*node) {
+                    let mut next = next.index() as u32;
+                    if tree[next as usize].parent == NONE { continue; }
+                    if parent != NONE {
+                        while next != parent {
+                            while post[next as usize] < post[parent as usize] { next = tree[next as usize].parent; }
+                            while post[parent as usize] < post[next as usize] { parent = tree[parent as usize].parent; }
+                        }
+                    }
+                    parent = next;
+                }
+                if tree[node.index()].parent != parent {
+                    tree[node.index()].parent = parent;
+                    changed = true;
+                }
             }
         }
-        let mut depth = FxHashMap::default();
-        let mut stack = vec![(None, 0)];
-        while let Some((node, level)) = stack.pop() {
-            if let Some(node) = node { depth.insert(node, level); }
-            if let Some(below) = children.get(&node) {
-                stack.extend(below.iter().map(|&child| (Some(child), level + 1)));
-            }
+        for node in order.iter().rev() {
+            tree[node.index()].depth = tree[tree[node.index()].parent as usize].depth + 1;
         }
-        Self { parent, depth }
+        tree.pop();
+        Self(tree)
     }
 
     fn common(&self, mut a: NodeIndex, mut b: NodeIndex) -> Option<NodeIndex> {
-        let mut da = *self.depth.get(&a)?;
-        let mut db = *self.depth.get(&b)?;
+        let depth = |node: NodeIndex| self.0.get(node.index()).map(|node| node.depth).filter(|&depth| depth != 0);
+        let mut da = depth(a)?;
+        let mut db = depth(b)?;
+        let parent = |node: NodeIndex| Some(self.0[node.index()].parent as usize).filter(|&node| node < self.0.len()).map(NodeIndex::new);
         while a != b {
-            if da >= db { a = self.parent[&a]?; da -= 1; }
-            else { b = self.parent[&b]?; db -= 1; }
+            if da >= db { a = parent(a)?; da -= 1; }
+            else { b = parent(b)?; db -= 1; }
         }
         Some(a)
     }
@@ -739,12 +808,11 @@ mod postdom_regressions {
                 if (i * 7 + seed) % 3 == 0 { edges.push((all[(i * 3 + seed) % n], BlockEdge::new(BranchType::Else))); }
                 function.set_edges(all[i], edges);
             }
-            let mut reachable = FxHashSet::default(); let mut work = vec![all[0]];
+            let mut reachable = NodeSet::default(); let mut work = vec![all[0]];
             while let Some(node) = work.pop() { if reachable.insert(node) { work.extend(function.successor_blocks(node)); } }
             let nodes: Vec<_> = all.into_iter().filter(|node| reachable.contains(node)).collect();
             let tree = PostDominators::new(&function, &nodes, &reachable);
             let sets = reference(&function, &nodes);
-            assert!(tree.parent.len() <= nodes.len());
             for &a in &nodes { for &b in &nodes {
                 let expected = if a == b { Some(a) } else {
                     let common: FxHashSet<_> = sets[&a].intersection(&sets[&b]).copied().collect();
@@ -762,8 +830,7 @@ mod postdom_regressions {
         function.set_entry(nodes[0]);
         for pair in nodes.windows(2) { function.set_edges(pair[0], vec![(pair[1], BlockEdge::default())]); }
         let tree = PostDominators::new(&function, &nodes, &nodes.iter().copied().collect());
-        assert_eq!(tree.parent.len(), nodes.len());
-        assert_eq!(tree.depth.len(), nodes.len());
+        assert_eq!(tree.0.len(), nodes.len());
         assert_eq!(tree.common(nodes[0], nodes[2048]), Some(nodes[2048]));
     }
 }
@@ -820,6 +887,7 @@ fn collect_rvalue_captures_with_seen(
     });
 }
 
+#[cfg(test)]
 fn collect_statement_captures(statement: &Statement, captured: &mut FxHashSet<RcLocal>) {
     let mut seen_closures = FxHashSet::default();
     collect_statement_captures_with_seen(statement, captured, &mut seen_closures);
@@ -1257,6 +1325,34 @@ fn statement_contains_unlowered_control_with_seen_mode(
     }
 }
 
+/// Whether a statement of `block` closes upvalues or holds others: the
+/// bodies of its closures (when any can hold a closure) or blocks of its own.
+/// Nested functions are lowered apart, so the bodies seen here are empty
+/// unless another worker published one already.
+fn block_hides_statements(block: &Block, may_hold_closures: bool) -> bool {
+    let nonempty = |block: &triomphe::Arc<parking_lot::Mutex<Block>>| !block.lock().is_empty();
+    block.iter().any(|statement| {
+        let nested = match statement {
+            Statement::Close(_) => true,
+            Statement::If(node) => nonempty(&node.then_block) || nonempty(&node.else_block),
+            Statement::While(node) => nonempty(&node.block),
+            Statement::Repeat(node) => nonempty(&node.block),
+            Statement::NumericFor(node) => nonempty(&node.block),
+            Statement::GenericFor(node) => nonempty(&node.block),
+            _ => false,
+        };
+        let mut bodies = false;
+        if may_hold_closures && !nested {
+            statement.traverse_rvalues_ref(&mut |value| {
+                if let RValue::Closure(closure) = value {
+                    bodies |= !closure.function.lock().body.is_empty();
+                }
+            });
+        }
+        nested || bodies
+    })
+}
+
 fn block_contains_hidden_unlowered_control(block: &Block) -> bool {
     let mut seen_closures = FxHashSet::default();
     block.iter().any(|statement| {
@@ -1287,7 +1383,7 @@ impl Analysis {
     /// loop's preparation (see `find_while_loops`).
     fn build(function: &Function, preparation_headers: bool) -> Option<Self> {
         let entry = function.entry().as_ref().copied()?;
-        let mut reachable = FxHashSet::default();
+        let mut reachable = NodeSet::default();
         let mut work = vec![entry];
         while let Some(node) = work.pop() {
             if !reachable.insert(node) {
@@ -1295,18 +1391,16 @@ impl Analysis {
             }
             work.extend(function.successor_blocks(node));
         }
-        let mut nodes = reachable.iter().copied().collect_vec();
-        nodes.sort_by_key(|node| node.index());
-        if nodes.is_empty() {
-            return None;
-        }
+        let mut nodes = reachable.nodes.clone();
+        nodes.sort_unstable();
 
         // Edge arguments are SSA phi copies.  They are sourceable when the
         // destination is a local and the source block actually branches; a
         // parallel assignment is emitted on the edge below.  Reject malformed
         // transfers (duplicate destinations or a transfer after a terminal
         // statement) instead of silently dropping a value.
-        for node in &nodes {
+        let transfers = function.graph().edge_weights().any(|edge| !edge.arguments.is_empty());
+        for node in nodes.iter().filter(|_| transfers) {
             let has_terminal = function.block(*node).is_some_and(|block| {
                 block.last().is_some_and(|statement| {
                     matches!(
@@ -1345,6 +1439,7 @@ impl Analysis {
             Self::find_numeric_loops(function, &nodes, &reachable, &dominators, &post_dominators);
         let while_loops_by_header = Self::find_while_loops(
             function, &nodes, &reachable, &dominators, &post_dominators, preparation_headers,
+            [&loops_by_header, &numeric_loops_by_header],
         );
         Some(Self {
             reachable,
@@ -1358,6 +1453,7 @@ impl Analysis {
             while_loops_by_header,
             nil_definitions: OnceCell::new(),
             proof_census: OnceCell::new(),
+            loop_census: OnceCell::new(),
             dominators,
         })
     }
@@ -1369,18 +1465,31 @@ impl Analysis {
     }
 
     fn proof_census(&self, function: &Function) -> &ProofCensus {
-        self.proof_census.get_or_init(|| ProofCensus::new(function, &self.nodes))
+        self.proof_census.get_or_init(|| ProofCensus::new(function, &self.nodes, None))
+    }
+
+    /// The census of the loops' own locals, which nearly all proofs ask about.
+    fn loop_census(&self, function: &Function) -> &ProofCensus {
+        self.loop_census.get_or_init(|| {
+            let mut tracked = FxHashSet::default();
+            for info in self.loops_by_init.values().chain(self.numeric_loops_by_init.values()) {
+                tracked.extend(info.res_locals.iter().map(RcLocal::stable_id));
+                tracked.extend(info.numeric.iter().flat_map(|numeric| [&numeric.initial_counter, &numeric.counter]).map(RcLocal::stable_id));
+                let init = function.block(info.init).and_then(|block| block.iter().find_map(|statement| statement.as_generic_for_init()));
+                tracked.extend(init.into_iter().flat_map(|init| &init.0.left).filter_map(LValue::as_local).map(RcLocal::stable_id));
+            }
+            ProofCensus::new(function, &self.nodes, Some(tracked))
+        })
     }
 
     fn proof_nodes(&self, function: &Function, locals: impl IntoIterator<Item = u64>, access: u8) -> Vec<NodeIndex> {
         #[cfg(test)]
         if REFERENCE_VISITED.with(std::cell::Cell::get) { return self.nodes.clone(); }
-        #[cfg(test)]
         let locals = locals.into_iter().collect_vec();
-        #[cfg(test)]
-        let nodes = self.proof_census(function).nodes(locals.iter().copied(), access);
-        #[cfg(not(test))]
-        let nodes = self.proof_census(function).nodes(locals, access);
+        let loops = self.loop_census(function);
+        let tracked = loops.tracked.as_ref().unwrap();
+        let census = if locals.iter().all(|local| tracked.contains(local)) { loops } else { self.proof_census(function) };
+        let nodes = census.nodes(locals.iter().copied(), access);
         #[cfg(test)]
         self.assert_proof_nodes_cover_queries(function, &locals, access, &nodes);
         nodes
@@ -1450,7 +1559,7 @@ impl Analysis {
     /// on the edge and their right-hand sides are read after branch selection.
     /// The least fixed point is unique, so dense bit rows give exactly the
     /// sets of the former hashed worklist.
-    fn compute_liveness(function: &Function, nodes: &[NodeIndex], reachable: &FxHashSet<NodeIndex>) -> Liveness {
+    fn compute_liveness(function: &Function, nodes: &[NodeIndex], reachable: &NodeSet) -> Liveness {
         let mut ids = FxHashMap::<u64, u32>::default();
         let mut id = |local: &RcLocal| {
             let next = ids.len() as u32;
@@ -1520,7 +1629,7 @@ impl Analysis {
     fn liveness_reference(
         function: &Function,
         nodes: &[NodeIndex],
-        reachable: &FxHashSet<NodeIndex>,
+        reachable: &NodeSet,
     ) -> (
         FxHashMap<NodeIndex, FxHashSet<RcLocal>>,
         FxHashMap<NodeIndex, FxHashSet<RcLocal>>,
@@ -1610,7 +1719,7 @@ impl Analysis {
         if REFERENCE_VISITED.with(std::cell::Cell::get) {
             return self.ref_captured_locals_before_init_reference(function, init);
         }
-        let candidates = &self.proof_census(function).dynamic_captures;
+        let candidates = &self.loop_census(function).dynamic_captures;
         if candidates.is_empty() { return FxHashSet::default(); }
         // A dominating site certainly reaches init. Only ambiguous candidates
         // require the old reverse walk; retain at most one temporary set per
@@ -1707,7 +1816,7 @@ impl Analysis {
     fn post_dominators(
         function: &Function,
         nodes: &[NodeIndex],
-        reachable: &FxHashSet<NodeIndex>,
+        reachable: &NodeSet,
     ) -> PostDominators {
         PostDominators::new(function, nodes, reachable)
     }
@@ -1715,13 +1824,18 @@ impl Analysis {
     fn find_generic_loops(
         function: &Function,
         nodes: &[NodeIndex],
-        reachable: &FxHashSet<NodeIndex>,
+        reachable: &NodeSet,
         dominators: &DominanceIndex,
         post_dominators: &PostDominators,
     ) -> Option<(
         FxHashMap<NodeIndex, LoopInfo>,
         FxHashMap<NodeIndex, LoopInfo>,
     )> {
+        let steps = |node: &NodeIndex| function.block(*node)
+            .is_some_and(|block| matches!(block.last(), Some(Statement::GenericForNext(_))));
+        if !nodes.iter().any(steps) {
+            return Some(Default::default());
+        }
         let mut natural = FxHashMap::<NodeIndex, FxHashSet<NodeIndex>>::default();
         for source in nodes {
             for edge in function.edges(*source) {
@@ -2040,7 +2154,7 @@ impl Analysis {
                 .filter(|target| !nodes_in_loop.contains(target))
                 .unique()
                 .collect_vec();
-            let join = loop_continuation(function, &external_targets, normal_exit, post_dominators)?;
+            let join = loop_continuation(function, header, &external_targets, normal_exit, post_dominators)?;
             if nodes_in_loop.contains(&join) {
                 continue;
             }
@@ -2088,10 +2202,11 @@ impl Analysis {
     fn find_while_loops(
         function: &Function,
         nodes: &[NodeIndex],
-        reachable: &FxHashSet<NodeIndex>,
+        reachable: &NodeSet,
         dominators: &DominanceIndex,
         post_dominators: &PostDominators,
         preparation_headers: bool,
+        for_loops: [&FxHashMap<NodeIndex, LoopInfo>; 2],
     ) -> FxHashMap<NodeIndex, LoopInfo> {
         let mut candidates = FxHashMap::<NodeIndex, FxHashSet<NodeIndex>>::default();
         for source in nodes {
@@ -2133,9 +2248,9 @@ impl Analysis {
             }
         }
 
-        let mut result = FxHashMap::default();
-        for (&header, natural) in &candidates {
-            let read = |whole: bool| {
+        let mut result = FxHashMap::<NodeIndex, LoopInfo>::default();
+        for (header, mut natural) in candidates.into_iter().sorted_by_key(|(header, natural)| (natural.len(), header.index())) {
+            let read = |natural: &FxHashSet<NodeIndex>, whole: bool| {
                 Self::read_while_candidate(function, header, natural, whole, dominators, post_dominators)
             };
             // A header choosing between the body and code that only it enters
@@ -2143,7 +2258,7 @@ impl Analysis {
             // ... until d`) may fail as a conditional loop whose exit is that
             // code (`while not c`): read it again as `while true`, the
             // `return` then the body of an `if` inside the loop.
-            let terminal_outside_arm = || {
+            let terminal_outside_arm = |natural: &FxHashSet<NodeIndex>| {
                 function.conditional_edges(header).is_some_and(|(then_edge, else_edge)| {
                     let (then_target, else_target) = (then_edge.target(), else_edge.target());
                     let outside = match (natural.contains(&then_target), natural.contains(&else_target)) {
@@ -2155,8 +2270,17 @@ impl Analysis {
                         && Self::exit_region_is_terminal(function, outside, header, dominators)
                 })
             };
-            if let Some(info) = read(false).or_else(|| terminal_outside_arm().then(|| read(true)).flatten()) {
-                result.insert(header, info);
+            while let Some(info) = read(&natural, false).or_else(|| terminal_outside_arm(&natural).then(|| read(&natural, true)).flatten()) {
+                // What a nested loop owns (a `return` in its body) is inside
+                // this one too.
+                let size = natural.len();
+                natural.extend(for_loops.into_iter().chain([&result]).flat_map(|loops| loops.values())
+                    .filter(|nested| info.nodes.contains(&nested.header) && !nested.nodes.is_subset(&info.nodes))
+                    .flat_map(|nested| nested.nodes.iter().copied()).collect_vec());
+                if natural.len() == size {
+                    result.insert(header, info);
+                    break;
+                }
             }
         }
         result
@@ -2250,7 +2374,7 @@ impl Analysis {
                     .filter(|target| !owned.contains(target))
                     .unique()
                     .collect_vec();
-                loop_exit_join(function, &exits, post_dominators).or_else(|| {
+                loop_exit_join(function, header, &exits, post_dominators).or_else(|| {
                     let ports = exits
                         .iter()
                         .copied()
@@ -2264,7 +2388,7 @@ impl Analysis {
                                 || !Self::exit_region_is_terminal(function, exit, header, dominators)
                         })
                         .collect_vec();
-                    (!ports.is_empty()).then(|| loop_exit_join(function, &ports, post_dominators)).flatten()
+                    (!ports.is_empty()).then(|| loop_exit_join(function, header, &ports, post_dominators)).flatten()
                 })
             };
             let owner = if whole_header { header } else { body_entry };
@@ -2310,7 +2434,7 @@ impl Analysis {
         let join = if whole_header && external_targets.is_empty() {
             header
         } else {
-            loop_continuation(function, &external_targets, normal_exit, post_dominators)?
+            loop_continuation(function, header, &external_targets, normal_exit, post_dominators)?
         };
         if join != header && owned.contains(&join) {
             return None;
@@ -2353,13 +2477,18 @@ impl Analysis {
     fn find_numeric_loops(
         function: &Function,
         nodes: &[NodeIndex],
-        reachable: &FxHashSet<NodeIndex>,
+        reachable: &NodeSet,
         dominators: &DominanceIndex,
         post_dominators: &PostDominators,
     ) -> (
         FxHashMap<NodeIndex, LoopInfo>,
         FxHashMap<NodeIndex, LoopInfo>,
     ) {
+        let steps = |node: &NodeIndex| function.block(*node)
+            .is_some_and(|block| matches!(block.last(), Some(Statement::NumForNext(_))));
+        if !nodes.iter().any(steps) {
+            return Default::default();
+        }
         let mut candidates = FxHashMap::<NodeIndex, FxHashSet<NodeIndex>>::default();
         for source in nodes {
             for edge in function.edges(*source) {
@@ -2512,10 +2641,7 @@ impl Analysis {
                         if *node == init || *node == header {
                             return false;
                         }
-                        let forbidden = |local: &RcLocal| {
-                            local == &counter
-                                || (local == next_counter && !nodes_in_loop.contains(node))
-                        };
+                        let forbidden = |local: &RcLocal| local == &counter;
                         function.block(*node).is_some_and(|block| {
                             block
                                 .iter()
@@ -2536,7 +2662,7 @@ impl Analysis {
                 .filter(|target| !nodes_in_loop.contains(target))
                 .unique()
                 .collect_vec();
-            let Some(join) = loop_continuation(function, &external_targets, normal_exit, post_dominators) else {
+            let Some(join) = loop_continuation(function, header, &external_targets, normal_exit, post_dominators) else {
                 continue;
             };
             if nodes_in_loop.contains(&join) {
@@ -2658,7 +2784,7 @@ mod lazy_analysis_regressions {
         let analysis = Analysis::new(&function).unwrap();
         assert!(analysis.liveness.get().is_none());
         for shared_tail in [true, false] {
-            assert!(matches!(structure_once(&function, &analysis, &FxHashSet::default(), shared_tail, false),
+            assert!(matches!(structure_once(&function, &analysis, &FxHashSet::default(), shared_tail, false, false, false),
                 StructureAttempt::Structured(_)));
             assert!(analysis.liveness.get().is_none());
         }
@@ -2783,7 +2909,8 @@ mod shared_tail_regressions {
                 function.set_edges(pair[0], vec![(pair[1], BlockEdge::default())]);
             }
             let analysis = Analysis::new(&function).unwrap();
-            let builder = Builder::new(&function, &analysis, FxHashSet::default());
+            let protected = FxHashSet::default();
+            let builder = Builder::new(&function, &analysis, &protected);
             let expected = query(&builder, left, right, None, None, true);
             let actual = query(&builder, left, right, None, None, false);
             assert_eq!(actual.0, expected.0);
@@ -2831,7 +2958,8 @@ mod shared_tail_regressions {
                 info: &region, exports: &[], exhaustion_flag: None,
                 shared_adapters: &[], results: &[], adapter_entry: None,
             };
-            let mut builder = Builder::new(&function, &analysis, FxHashSet::default());
+            let protected = FxHashSet::default();
+            let mut builder = Builder::new(&function, &analysis, &protected);
             for &node in &nodes {
                 if random(8) == 0 { builder.visited.insert(node); }
             }
@@ -2938,11 +3066,12 @@ fn rename_copied_cells(block: &mut Block, renames: &FxHashMap<RcLocal, RcLocal>)
 
 fn loop_continuation(
     function: &Function,
+    header: NodeIndex,
     targets: &[NodeIndex],
     normal_exit: NodeIndex,
     post_dominators: &PostDominators,
 ) -> Option<NodeIndex> {
-    if let Some(join) = loop_exit_join(function, targets, post_dominators) {
+    if let Some(join) = loop_exit_join(function, header, targets, post_dominators) {
         return Some(join);
     }
     // A return shared with an outer branch is not owned by the loop, but it
@@ -2953,16 +3082,22 @@ fn loop_continuation(
         .filter(|&node| node == normal_exit || !is_return_block(function, node))
         .collect_vec();
     (continuing.len() != targets.len())
-        .then(|| loop_exit_join(function, &continuing, post_dominators))
+        .then(|| loop_exit_join(function, header, &continuing, post_dominators))
         .flatten()
 }
 
 fn loop_exit_join(
     function: &Function,
+    header: NodeIndex,
     targets: &[NodeIndex],
     post_dominators: &PostDominators,
 ) -> Option<NodeIndex> {
-    common_postdominator(targets, post_dominators).or_else(|| {
+    // An enclosing loop with no exit of its own leaves through this one: a
+    // join met only by running this loop again is not code after it.
+    let met_again = |join: NodeIndex| join != header && targets.iter().any(|&target| {
+        post_dominators.common(target, header) == Some(header) && post_dominators.common(header, join) == Some(join)
+    });
+    common_postdominator(targets, post_dominators).filter(|&join| !met_again(join)).or_else(|| {
         let forced_chain = |start: NodeIndex| {
             let mut chain = vec![start];
             let mut seen = FxHashSet::from_iter([start]);
@@ -2992,21 +3127,22 @@ fn is_return_block(function: &Function, node: NodeIndex) -> bool {
     matches!((statements.next(), statements.next()), (Some(Statement::Return(_)), None))
 }
 
-/// A block that stores one value and jumps on (`r = -1`): an inlined
-/// helper's `return -1`. Like a shared return, every path reaching it may run
+/// A block that stores a few values and jumps on (`r = -1`): an inlined
+/// helper's `return -1`, or that only jumps (two `continue`s). Like a shared return, every path reaching it may run
 /// its own copy, so a loop exit that lands in it beside an outside branch can
 /// `r = -1; break` instead of failing the function.
-fn is_copyable_store_block(function: &Function, node: NodeIndex) -> bool {
+fn is_copyable_block(function: &Function, node: NodeIndex) -> bool {
     let Some(block) = function.block(node) else { return false };
     let mut statements = block.iter().filter(|statement| !is_ignorable(statement));
-    let (Some(statement @ Statement::Assign(store)), None) = (statements.next(), statements.next()) else {
-        return false;
-    };
     // Copies of a closure would share one body (see the v0.5 scope bug).
     let mut has_closure = false;
-    statement.traverse_rvalues_ref(&mut |value| has_closure |= matches!(value, RValue::Closure(_)));
+    let stores = statements.by_ref().take(3).all(|statement| {
+        statement.traverse_rvalues_ref(&mut |value| has_closure |= matches!(value, RValue::Closure(_)));
+        matches!(statement, Statement::Assign(store) if !store.prefix)
+    });
     let mut edges = function.edges(node);
-    !store.prefix
+    stores
+        && statements.next().is_none()
         && !has_closure
         && matches!((edges.next(), edges.next()), (Some(edge), None)
             if edge.weight().branch_type == BranchType::Unconditional && edge.weight().arguments.is_empty())
@@ -3242,10 +3378,12 @@ impl Visited {
         }
     }
 
-    fn matches(&self, reachable: &FxHashSet<NodeIndex>) -> bool {
+    fn matches(&self, reachable: &NodeSet) -> bool {
         #[cfg(test)]
-        if let Some(reference) = &self.reference { return reference == reachable; }
-        self.inserted.len() == reachable.len() && reachable.iter().all(|node| self.contains(node))
+        if let Some(reference) = &self.reference {
+            return reference.len() == reachable.nodes.len() && reference.iter().all(|node| reachable.contains(node));
+        }
+        self.inserted.len() == reachable.nodes.len() && reachable.nodes.iter().all(|node| self.contains(node))
     }
 }
 
@@ -3285,6 +3423,18 @@ mod visited_regressions {
             (StructureAttempt::Unsupported, StructureAttempt::Unsupported) => {}
             (StructureAttempt::Unsafe(expected), StructureAttempt::Unsafe(actual)) => assert_eq!(actual, expected),
             _ => panic!("visited state changed proof outcome: expected {expected:?}, actual {actual:?}"),
+        }
+        ast::set_local_id_base(base);
+        let mut source = function.deep_clone();
+        let moved = lift_attempt_moving_with_ignored_locals(&mut source, protected);
+        assert_eq!(ast::current_local_id(), reference_end, "moving statements changed fresh-local allocation");
+        match (&actual, &moved) {
+            (StructureAttempt::Structured(copied), StructureAttempt::Structured(moved)) => {
+                assert_eq!(moved.to_string(), copied.to_string());
+            }
+            (StructureAttempt::Unsupported, StructureAttempt::Unsupported) => {}
+            (StructureAttempt::Unsafe(copied), StructureAttempt::Unsafe(moved)) => assert_eq!(moved, copied),
+            _ => panic!("moving statements changed the proof outcome: {actual:?}, {moved:?}"),
         }
         (actual, copied, touched)
     }
@@ -3488,13 +3638,14 @@ mod visited_regressions {
         let analysis = Analysis::new(&function).unwrap();
         let condition = function.block(source).unwrap().last().unwrap().as_if().unwrap();
         let run = |reference| with_reference(reference, || {
-            let mut builder = Builder::new(&function, &analysis, FxHashSet::default());
+            let protected = FxHashSet::default();
+            let mut builder = Builder::new(&function, &analysis, &protected);
             builder.visited.insert(source);
             let checkpoint = builder.visited.checkpoint();
             assert!(builder.build_plain_conditional(source, condition, left, right, Some(impossible_join), false).is_none());
             let failed: Vec<_> = function.graph().node_indices().filter(|node| builder.visited.contains(node)).collect();
             builder.visited.restore(&checkpoint);
-            assert!(builder.visited.matches(&FxHashSet::from_iter([source])));
+            assert!(builder.visited.matches(&NodeSet::from_iter([source])));
             let result = builder.build_plain_conditional(source, condition, left, right, Some(join), false).unwrap();
             let retried: Vec<_> = function.graph().node_indices().filter(|node| builder.visited.contains(node)).collect();
             (failed, retried, result.next, result.block.to_string())
@@ -3552,16 +3703,67 @@ thread_local! {
     static REFERENCE_TERMINATOR_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Copy the condition once while keeping nested block/closure identities
-/// shallow, as required by the normal AST Clone contract. Copying a whole
-/// Statement first and then its If payload only duplicated the same tree.
-fn copy_if_terminator(statement: &Statement) -> Option<If> {
+/// What stands for a block's statements (but its final `if`): a label, or a
+/// `goto` when they end in a return. Structured code holds neither otherwise.
+fn deferred(node: NodeIndex, statements: &[Statement]) -> Option<Statement> {
+    let label = || ast::Label(node.index().to_string());
+    match statements.last()? {
+        Statement::Return(_) => Some(ast::Goto::new(label()).into()),
+        _ => Some(label().into()),
+    }
+}
+
+/// The block `statement` defers.
+fn deferred_node(statement: &Statement) -> Option<NodeIndex> {
+    match statement {
+        Statement::Goto(ast::Goto(label)) | Statement::Label(label) => Some(NodeIndex::new(label.0.parse().unwrap())),
+        _ => None,
+    }
+}
+
+/// Calls `visit` on each block of an `if` in `block`, at any depth, then on
+/// `block`.
+fn each_arm(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
+    for statement in block.iter_mut() {
+        if let Statement::If(branch) = statement {
+            each_arm(&mut branch.then_block.lock(), visit);
+            each_arm(&mut branch.else_block.lock(), visit);
+        }
+    }
+    visit(block);
+}
+
+/// Puts the statements of each deferred block, taken by `take`, in its place.
+fn fill_deferred(block: &mut Block, take: &mut impl FnMut(NodeIndex) -> Block) {
+    let mut statements = |node| {
+        let mut statements = take(node).0;
+        statements.pop_if(|last| matches!(last, Statement::If(_)));
+        statements
+    };
+    each_arm(block, &mut |block| {
+        if let [only] = &block[..] && let Some(node) = deferred_node(only) {
+            block.0 = statements(node);
+        } else if let Some(first) = block.iter().position(|statement| deferred_node(statement).is_some()) {
+            for statement in block.0.split_off(first) {
+                match deferred_node(&statement) {
+                    Some(node) => block.extend(statements(node)),
+                    None => block.push(statement),
+                }
+            }
+        }
+    });
+}
+
+/// The `if` ending a block. Its builder copies the condition once, keeping
+/// nested block/closure identities shallow, as required by the normal AST
+/// Clone contract.
+fn if_terminator(statement: &Statement) -> Option<std::borrow::Cow<'_, If>> {
     #[cfg(test)]
     if REFERENCE_TERMINATOR_COPY.with(std::cell::Cell::get) {
         let statement = statement.clone();
-        return statement.as_if().cloned();
+        return statement.as_if().cloned().map(std::borrow::Cow::Owned);
     }
-    statement.as_if().cloned()
+    statement.as_if().map(std::borrow::Cow::Borrowed)
 }
 
 struct Builder<'a> {
@@ -3569,7 +3771,7 @@ struct Builder<'a> {
     analysis: &'a Analysis,
     visited: Visited,
     rewrite: FxHashMap<RcLocal, RcLocal>,
-    protected_locals: FxHashSet<RcLocal>,
+    protected_locals: &'a FxHashSet<RcLocal>,
     unsafe_reason: Option<UnsafeStructureReason>,
     /// Structure a tail shared by both arms of a conditional once, after the
     /// `if`, instead of once per arm.  Disabled on the retry pass so the
@@ -3581,6 +3783,9 @@ struct Builder<'a> {
     /// ([`Self::may_build_exhaustion_region`]), which may repeat code other
     /// paths reach too, and arms that export one result each.
     last_resort: bool,
+    /// Build a conditional whose arms share code before their join as a loop
+    /// that runs once, its `break`s leading to the join.
+    one_pass: bool,
     /// Joins of the shared-tail conditionals being built, innermost last.
     /// Such a join is emitted once after its `if`, so a nested conditional
     /// may target it as a guard even when it is a small terminal.
@@ -3588,6 +3793,11 @@ struct Builder<'a> {
     /// The blocks each local occurs in (nested statements included), for
     /// `copied_cell_renames`; built on first use.
     local_blocks: OnceCell<FxHashMap<RcLocal, FxHashSet<NodeIndex>>>,
+    /// Outside loops, stand [`Deferred`] blocks in for copies of their
+    /// statements. Nothing reads those statements there.
+    defer: bool,
+    /// How many loops are being built.
+    open_loops: usize,
     /// Blocks this attempt may still walk. A conditional with no join walks
     /// the code both arms reach once per arm, so a chain of them doubles its
     /// walk at every link (#10); past the budget the attempt is refused.
@@ -3598,7 +3808,7 @@ impl<'a> Builder<'a> {
     fn new(
         function: &'a Function,
         analysis: &'a Analysis,
-        protected_locals: FxHashSet<RcLocal>,
+        protected_locals: &'a FxHashSet<RcLocal>,
     ) -> Self {
         let suffix_unsafe_reason = analysis
             .loops_by_init
@@ -3652,8 +3862,13 @@ impl<'a> Builder<'a> {
                 }
                 None
             });
+        let hides = analysis.nodes.iter().any(|node| {
+            function.block(*node).is_some_and(|block| block_hides_statements(block, function.may_hold_closures))
+                || function.edges(*node).any(|edge| !edge.weight().arguments.is_empty())
+        });
         let unsafe_reason = suffix_unsafe_reason
             .or_else(|| {
+                hides.then_some(())?;
                 analysis
                     .nodes
                     .iter()
@@ -3671,6 +3886,7 @@ impl<'a> Builder<'a> {
                     .then_some(UnsafeStructureReason::UnmodeledControl)
             })
             .or_else(|| {
+                hides.then_some(())?;
                 analysis
                     .nodes
                     .iter()
@@ -3694,8 +3910,11 @@ impl<'a> Builder<'a> {
             unsafe_reason,
             allow_shared_tail: true,
             last_resort: false,
+            one_pass: false,
             shared_joins: Vec::new(),
             local_blocks: OnceCell::new(),
+            defer: false,
+            open_loops: 0,
             steps_left: analysis.nodes.len().saturating_mul(64).max(1 << 14),
         }
     }
@@ -3756,7 +3975,19 @@ impl<'a> Builder<'a> {
         None
     }
 
+    /// Appends `statements`, all of `node`'s but a final `if`.
+    fn copy_statements(&self, node: NodeIndex, statements: &[Statement], context: Option<&LoopContext<'_>>, output: &mut Block) {
+        if self.defer && context.is_none() && self.open_loops == 0 && self.rewrite.is_empty() {
+            output.extend(deferred(node, statements));
+        } else {
+            output.extend(statements.iter().cloned().map(|statement| self.rewrite_statement(statement)));
+        }
+    }
+
     fn rewrite_statement(&self, mut statement: Statement) -> Statement {
+        if self.rewrite.is_empty() {
+            return statement;
+        }
         for local in statement.values_read_mut() {
             if let Some(replacement) = self.rewrite.get(local) {
                 *local = replacement.clone();
@@ -3770,13 +4001,8 @@ impl<'a> Builder<'a> {
         statement
     }
 
-    fn rewrite_rvalue(&self, mut value: RValue) -> RValue {
-        for local in value.values_read_mut() {
-            if let Some(replacement) = self.rewrite.get(local) {
-                *local = replacement.clone();
-            }
-        }
-        value
+    fn rewrite_rvalue(&self, value: RValue) -> RValue {
+        self.rewrite_rvalue_with(value, &self.rewrite)
     }
 
     /// Reconcile rewrite maps after two conditional arms.  A nested loop may
@@ -3871,19 +4097,16 @@ impl<'a> Builder<'a> {
             // that cannot execute the assignment, and could append it after a
             // terminal statement.  The caller rejects this mixed-port rewrite
             // before constructing the conditional.
-            if !both_arms_reach_continuation {
-                return None;
-            }
             let used_after = self.analysis.liveness(self.function).live_in(join, &key);
             if !used_after {
                 continue;
             }
+            if !both_arms_reach_continuation {
+                return None;
+            }
             match (then_value, else_value) {
                 (Some(export), None) if !base.contains_key(&key) => {
-                    if !then_block
-                        .iter()
-                        .any(|statement| Self::is_nil_assignment(statement, &export))
-                    {
+                    if !Self::assigns_nil(then_block, &export) {
                         return None;
                     }
                     insert_before_terminal(
@@ -3897,10 +4120,7 @@ impl<'a> Builder<'a> {
                     else_map.insert(key, export);
                 }
                 (None, Some(export)) if !base.contains_key(&key) => {
-                    if !else_block
-                        .iter()
-                        .any(|statement| Self::is_nil_assignment(statement, &export))
-                    {
+                    if !Self::assigns_nil(else_block, &export) {
                         return None;
                     }
                     insert_before_terminal(
@@ -3951,11 +4171,23 @@ impl<'a> Builder<'a> {
     fn build_exhaustion_region(&mut self, info: &LoopInfo, outer: Option<&LoopContext<'_>>) -> Option<Block> {
         let base_rewrite = self.rewrite.clone();
         let region = self.build_path(info.normal_exit, Some(info.join), outer)?;
-        if region.next.is_some_and(|next| next != info.join) {
+        // A `return` of an inlined helper out of two loops meets the code
+        // after both; running out of the inner one goes on with the outer.
+        let continues = outer.map(|outer| outer.info.header).filter(|&header| header != info.join && region.next == Some(header));
+        if region.next.is_some_and(|next| next != info.join && continues.is_none()) {
             return None;
         }
         let mut block = region.block;
         let exported = std::mem::replace(&mut self.rewrite, base_rewrite);
+        if let Some(header) = continues {
+            if exported.iter().any(|(local, export)| self.rewrite.get(local) != Some(export)
+                && self.analysis.liveness(self.function).live_in(header, local))
+            {
+                return None;
+            }
+            block.push(Statement::Continue(ast::Continue {}));
+            return Some(block);
+        }
         if region.next.is_some() {
             for (local, export) in exported.into_iter().sorted_by_key(|(local, _)| local.stable_id()) {
                 let stored = self.rewrite.get(&local).unwrap_or(&local);
@@ -4002,6 +4234,12 @@ impl<'a> Builder<'a> {
             .cloned()
             .map(|local| (local, RcLocal::default()))
             .collect()
+    }
+
+    /// Whether a loop of `block`, or of an arm of its conditionals, starts `export` at nil.
+    fn assigns_nil(block: &Block, export: &RcLocal) -> bool {
+        block.iter().any(|statement| Self::is_nil_assignment(statement, export) || matches!(statement, Statement::If(nested)
+            if Self::assigns_nil(&nested.then_block.lock(), export) || Self::assigns_nil(&nested.else_block.lock(), export)))
     }
 
     fn is_nil_assignment(statement: &Statement, local: &RcLocal) -> bool {
@@ -4232,8 +4470,13 @@ impl<'a> Builder<'a> {
                 // value that a bypass arm must preserve.  Writes after the
                 // loop (other than the proven nil exhaustion adapter) remain
                 // unsafe because they would alter the exported iteration
-                // result before the common continuation.
-                if pre_init_nodes.contains(node) {
+                // result before the common continuation. A later loop's own
+                // result is one even where an enclosing back edge leads here.
+                if pre_init_nodes.contains(node)
+                    && !(self.analysis.dominators.dominates(info.init, *node)
+                        && (self.analysis.loops_by_header.contains_key(node)
+                            || self.analysis.numeric_loops_by_header.contains_key(node)))
+                {
                     return false;
                 }
                 self.function.block(*node).is_some_and(|block| {
@@ -4397,6 +4640,31 @@ impl<'a> Builder<'a> {
                     .any(|(_, value)| rvalue_captures_any(value, &info.res_locals))
             })
         })
+    }
+
+    /// Whether each iteration of the `outer` loop has its own results: no
+    /// value or cell of one outlives it, so a closure that copied a result
+    /// after this loop keeps the copy when the next iteration runs it again.
+    fn results_start_anew(&self, info: &LoopInfo, outer: &LoopContext<'_>) -> bool {
+        let results = &info.res_locals;
+        // `proof_nodes` gives candidates; each is checked here.
+        self.analysis.proof_nodes(self.function, results.iter().map(RcLocal::stable_id), PROOF_READ | PROOF_WRITE | PROOF_CAPTURE)
+            .iter().all(|node| {
+                let inside = outer.info.nodes.contains(node);
+                self.function.block(*node).is_none_or(|block| block.iter().all(|statement| if inside {
+                    !statement_has_ref_capture_of(statement, results)
+                } else {
+                    !statement.values().into_iter().any(|local| results.contains(local)) && !statement_captures_any(statement, results)
+                })) && self.function.edges(*node).all(|edge| edge.weight().arguments.iter().all(|(destination, value)| if inside {
+                    !rvalue_has_ref_capture_of(value, results)
+                } else {
+                    !results.contains(destination) && !value.values_read().into_iter().any(|read| results.contains(read))
+                        && !rvalue_captures_any(value, results)
+                }))
+            })
+            && !results.iter().any(|result| {
+                [outer.info.header, info.init].iter().any(|&node| self.analysis.liveness(self.function).live_in(node, result))
+            })
     }
 
     fn has_unsafe_pre_init_result_capture(
@@ -4647,6 +4915,9 @@ impl<'a> Builder<'a> {
         mut value: RValue,
         rewrite: &FxHashMap<RcLocal, RcLocal>,
     ) -> RValue {
+        if rewrite.is_empty() {
+            return value;
+        }
         for local in value.values_read_mut() {
             if let Some(replacement) = rewrite.get(local) {
                 *local = replacement.clone();
@@ -5376,7 +5647,9 @@ impl<'a> Builder<'a> {
         // `while true` wrapper.  Inside an enclosing loop, returning `next =
         // None` would escape the nested path and alter the parent's control
         // flow, so keep the conservative generic-for lowering there.
+        self.open_loops += 1;
         let result = self.build_loop_inner_with_reentry(info, context.is_none(), context);
+        self.open_loops -= 1;
         if result.is_none() {
             self.trace_unsupported("loop", info.init, Some(info.join));
         }
@@ -5673,7 +5946,7 @@ impl<'a> Builder<'a> {
                 let mut then_block = then_result.block;
                 let mut else_block = else_result.block;
                 simplify_conditional(&mut condition, &mut then_block, &mut else_block);
-                output.push(If::new(condition, then_block, else_block).into());
+                output.push(If::new(condition, then_block, else_block).from_branch(if_statement.node_origin.clone()).into());
                 Some(ReentryTailResult {
                     block: output,
                     reenters: then_result.reenters || else_result.reenters,
@@ -6621,7 +6894,9 @@ impl<'a> Builder<'a> {
         // Walk backwards from the init rather than relying only on dominance:
         // a closure created on one branch of a preheader need not dominate the
         // init, but it is still able to retain the old register.
-        if self.has_unsafe_pre_init_result_capture(info, &adapters, init_index) {
+        if self.has_unsafe_pre_init_result_capture(info, &adapters, init_index)
+            && !(preserve_export_bindings && outer.is_some_and(|outer| self.results_start_anew(info, outer)))
+        {
             return None;
         }
         // An exhaustion adapter is a post-loop CFG path.  Source-level
@@ -6904,8 +7179,9 @@ impl<'a> Builder<'a> {
             // sibling branches. It has no continuation or declarations to
             // claim twice, so each incoming path may emit its own return.
             if !self.visited.insert(current)
-                && !is_return_block(self.function, current)
-                && !is_copyable_store_block(self.function, current)
+                && (self.analysis.while_loops_by_header.contains_key(&current)
+                    || !is_return_block(self.function, current)
+                        && !is_copyable_block(self.function, current))
             {
                 self.trace_unsupported("revisited-node", current, stop);
                 return None;
@@ -7000,12 +7276,7 @@ impl<'a> Builder<'a> {
                         self.trace_unsupported("nonlinear-terminal", current, stop);
                         return None;
                     }
-                    output.extend(
-                        block
-                            .iter()
-                            .cloned()
-                            .map(|statement| self.rewrite_statement(statement)),
-                    );
+                    self.copy_statements(current, block, context, &mut output);
                     if context.is_some() && !block_ends_terminal(&output) {
                         // CFG fallthrough terminates the function. Inside a
                         // source loop it needs an explicit return, otherwise
@@ -7041,12 +7312,7 @@ impl<'a> Builder<'a> {
                         self.trace_unsupported("nonlinear-single-successor", current, stop);
                         return None;
                     }
-                    output.extend(
-                        block
-                            .iter()
-                            .cloned()
-                            .map(|statement| self.rewrite_statement(statement)),
-                    );
+                    self.copy_statements(current, block, context, &mut output);
                     output.extend(self.edge_transfer(edges[0].weight(), &self.rewrite)?.0);
                     if let Some(ctx) = context {
                         // A legitimate inner `break` may first land in a
@@ -7119,7 +7385,7 @@ impl<'a> Builder<'a> {
                     current = *target;
                 }
                 [_, _] => {
-                    let if_statement = copy_if_terminator(block.last()?)?;
+                    let if_statement = if_terminator(block.last()?)?;
                     // The CFG owns the branch bodies.  A pre-populated AST
                     // body here would be discarded when we rebuild the If,
                     // so let the existing structurer handle that shape.
@@ -7134,7 +7400,7 @@ impl<'a> Builder<'a> {
                     let (then_edge, else_edge) = self.function.conditional_edges(current)?;
                     let then_target = then_edge.target();
                     let else_target = else_edge.target();
-                    let prefix = block.iter().take(block.len() - 1).cloned().collect_vec();
+                    let prefix = &block[..block.len() - 1];
                     if prefix
                         .iter()
                         .any(|statement| !is_linear_statement(statement))
@@ -7142,14 +7408,10 @@ impl<'a> Builder<'a> {
                         self.trace_unsupported("nonlinear-conditional-prefix", current, stop);
                         return None;
                     }
-                    let prefix = prefix
-                        .into_iter()
-                        .map(|statement| self.rewrite_statement(statement))
-                        .collect_vec();
-                    output.extend(prefix);
+                    self.copy_statements(current, prefix, context, &mut output);
                     let conditional = self.build_conditional(
                         current,
-                        if_statement,
+                        &if_statement,
                         then_target,
                         else_target,
                         context,
@@ -7233,7 +7495,7 @@ impl<'a> Builder<'a> {
         let mut path_nodes = Vec::new();
         while current != join {
             let shared = context.shared_adapters.contains(&current);
-            let copyable = is_copyable_store_block(self.function, current);
+            let copyable = is_copyable_block(self.function, current);
             if context.info.nodes.contains(&current) || (self.visited.contains(&current) && !shared && !copyable) {
                 return None;
             }
@@ -7316,24 +7578,112 @@ impl<'a> Builder<'a> {
     fn build_conditional(
         &mut self,
         source: NodeIndex,
-        statement: If,
+        statement: &If,
         then_target: NodeIndex,
         else_target: NodeIndex,
         context: Option<&LoopContext<'_>>,
         stop: Option<NodeIndex>,
     ) -> Option<PathResult> {
-        let result = self.build_conditional_inner(
+        let one_pass = self.one_pass
+            .then(|| self.build_one_pass_region(source, statement, then_target, else_target, context, stop)).flatten();
+        let result = one_pass.or_else(|| self.build_conditional_inner(
             source,
             statement,
             then_target,
             else_target,
             context,
             stop,
-        );
+        ));
         if result.is_none() {
             self.trace_unsupported("conditional", source, stop);
         }
         result
+    }
+
+    /// A long `elseif` chain whose tests hold an inlined call (`elseif c == "="
+    /// and peek() == "="`): each test's parts lead to the next test, which
+    /// nested conditionals can only copy into every one of them.
+    fn build_one_pass_region(
+        &mut self,
+        source: NodeIndex,
+        statement: &If,
+        then_target: NodeIndex,
+        else_target: NodeIndex,
+        outer: Option<&LoopContext<'_>>,
+        stop: Option<NodeIndex>,
+    ) -> Option<PathResult> {
+        // In a loop nothing leaves, the next iteration is the join.
+        let (join, nodes) = common_postdominator(&[then_target, else_target], &self.analysis.post_dominators)
+            .into_iter().chain(stop).chain(outer.map(|outer| outer.info.header)).find_map(|join| {
+                let arm = |start: NodeIndex| {
+                    let mut nodes = FxHashSet::default();
+                    let mut work = vec![start];
+                    while let Some(node) = work.pop() {
+                        let returns = outer.is_some_and(|outer| !outer.info.nodes.contains(&node)) && is_return_block(self.function, node);
+                        if node != join && !returns && nodes.insert(node) {
+                            work.extend(self.function.successor_blocks(node));
+                        }
+                    }
+                    nodes
+                };
+                let (mut nodes, else_nodes) = (arm(then_target), arm(else_target));
+                if nodes.is_disjoint(&else_nodes) {
+                    return None;
+                }
+                nodes.extend(else_nodes);
+                let owned = !nodes.contains(&source)
+                    && outer.is_none_or(|outer| (join == outer.info.header || outer.info.nodes.contains(&join))
+                        && !nodes.contains(&outer.info.header) && nodes.is_subset(&outer.info.nodes))
+                    && nodes.iter().all(|node| !self.visited.contains(node)
+                        && self.function.predecessor_blocks(*node).all(|previous| previous == source || nodes.contains(&previous)));
+                owned.then_some((join, nodes))
+            })?;
+        // No path leads back to its start.
+        let header = NodeIndex::end();
+        let info = LoopInfo {
+            header,
+            init: source,
+            body_entry: source,
+            normal_exit: header,
+            join,
+            nodes,
+            res_locals: Vec::new(),
+            right: Vec::new(),
+            origin: None,
+            while_condition: None,
+            whole_header: false,
+            numeric: None,
+        };
+        let context = LoopContext {
+            info: &info,
+            exports: &[],
+            exhaustion_flag: None,
+            shared_adapters: &[],
+            results: &[],
+            adapter_entry: None,
+        };
+        let base_rewrite = self.rewrite.clone();
+        let base_visited = self.visited.checkpoint();
+        let mut result = self.build_conditional_inner(source, statement, then_target, else_target, Some(&context), None);
+        if let Some(PathResult { block, next: Some(next) }) = &mut result && info.nodes.contains(next) {
+            let mut body = std::mem::take(block);
+            result = self.build_path(*next, Some(join), Some(&context)).map(|rest| {
+                body.extend(rest.block.0);
+                PathResult { block: body, next: rest.next }
+            });
+        }
+        let result = result.filter(|result| result.next.is_none_or(|next| next == join || next == header)
+            && !self.rewrite.iter().any(|(local, export)| base_rewrite.get(local) != Some(export)
+                && self.analysis.liveness(self.function).live_in(join, local)));
+        self.rewrite = base_rewrite;
+        let Some(result) = result else {
+            self.visited.restore(&base_visited);
+            return None;
+        };
+        Some(PathResult {
+            block: Block(vec![ast::Repeat::new(Literal::Boolean(true).into(), result.block).into()]),
+            next: Some(join),
+        })
     }
 
     fn reaches_in_iteration(&self, start: NodeIndex, join: NodeIndex, info: &LoopInfo) -> bool {
@@ -7357,7 +7707,7 @@ impl<'a> Builder<'a> {
     fn build_conditional_inner(
         &mut self,
         source: NodeIndex,
-        statement: If,
+        statement: &If,
         then_target: NodeIndex,
         else_target: NodeIndex,
         context: Option<&LoopContext<'_>>,
@@ -7386,7 +7736,7 @@ impl<'a> Builder<'a> {
                     statement,
                     then_target,
                     common_target,
-                    inner,
+                    &inner,
                     alternate_target,
                     inner_then_is_common,
                     ctx,
@@ -7399,14 +7749,13 @@ impl<'a> Builder<'a> {
                     // in a later iteration. That is not a join of the current
                     // arms; prefer their actual shared continuation instead.
                     .filter(|join| {
-                        !ctx.info.whole_header
-                            || (self.reaches_in_iteration(then_target, *join, ctx.info)
-                                && self.reaches_in_iteration(else_target, *join, ctx.info))
+                        self.reaches_in_iteration(then_target, *join, ctx.info)
+                            && self.reaches_in_iteration(else_target, *join, ctx.info)
                     });
             if let Some(join) = inside_join {
                 return self.build_inside_join_conditional(
                     source,
-                    &statement,
+                    statement,
                     then_target,
                     else_target,
                     join,
@@ -7442,7 +7791,7 @@ impl<'a> Builder<'a> {
                 self.shared_joins.push(join);
                 let result = self.build_inside_join_conditional(
                     source,
-                    &statement,
+                    statement,
                     then_target,
                     else_target,
                     join,
@@ -7515,9 +7864,14 @@ impl<'a> Builder<'a> {
             // created by only one such arm cannot be published globally: the
             // non-reaching arm has no continuation environment to receive the
             // export, and the post-loop path is distinct from the header.
-            // Reject the mixed-port rewrite before optional-gap materialization
-            // so no assignment can be appended after a terminal statement.
-            if !both_reach_continuation && then_rewrite != else_rewrite {
+            // Reject a mixed-port rewrite some port reads before optional-gap
+            // materialization so no assignment can be appended after a
+            // terminal statement.
+            if !both_reach_continuation && then_rewrite.keys().chain(else_rewrite.keys()).any(|key| {
+                then_rewrite.get(key) != else_rewrite.get(key)
+                    && [ctx.info.header, ctx.info.normal_exit, ctx.info.join].into_iter()
+                        .any(|port| self.analysis.liveness(self.function).live_in(port, key))
+            }) {
                 return self.reject_unsafe(UnsafeStructureReason::LiveBranchRewrite);
             }
             let mut then_block = then_transfer;
@@ -7536,17 +7890,12 @@ impl<'a> Builder<'a> {
             )?;
             self.rewrite =
                 self.reconcile_rewrite(&base_rewrite, &then_rewrite, &else_rewrite, continuation)?;
-            let mut condition = statement.condition.clone();
-            for local in condition.values_read_mut() {
-                if let Some(replacement) = base_rewrite.get(local) {
-                    *local = replacement.clone();
-                }
-            }
+            let mut condition = self.rewrite_rvalue_with(statement.condition.clone(), &base_rewrite);
             strip_terminal_continue(&mut then_block);
             strip_terminal_continue(&mut else_block);
             simplify_conditional(&mut condition, &mut then_block, &mut else_block);
             Some(PathResult {
-                block: Block::from(vec![If::new(condition, then_block, else_block).into()]),
+                block: Block::from(vec![If::new(condition, then_block, else_block).from_branch(statement.node_origin.clone()).into()]),
                 next: Some(ctx.info.header),
             })
         } else {
@@ -7576,7 +7925,7 @@ impl<'a> Builder<'a> {
                     self.shared_joins.push(shared);
                     let result = self.build_plain_conditional(
                         source,
-                        &statement,
+                        statement,
                         then_target,
                         else_target,
                         Some(shared),
@@ -7606,7 +7955,7 @@ impl<'a> Builder<'a> {
                     self.visited.restore(&base_visited);
                 }
             }
-            self.build_plain_conditional(source, &statement, then_target, else_target, join, false)
+            self.build_plain_conditional(source, statement, then_target, else_target, join, false)
         }
     }
 
@@ -7721,15 +8070,10 @@ impl<'a> Builder<'a> {
             &else_rewrite,
             Some(join),
         )?;
-        let mut condition = statement.condition.clone();
-        for local in condition.values_read_mut() {
-            if let Some(replacement) = base_rewrite.get(local) {
-                *local = replacement.clone();
-            }
-        }
+        let mut condition = self.rewrite_rvalue_with(statement.condition.clone(), &base_rewrite);
         simplify_conditional(&mut condition, &mut then_block, &mut else_block);
         return Some(PathResult {
-            block: Block::from(vec![If::new(condition, then_block, else_block).into()]),
+            block: Block::from(vec![If::new(condition, then_block, else_block).from_branch(statement.node_origin.clone()).into()]),
             next: Some(join),
         });
     }
@@ -7788,7 +8132,10 @@ impl<'a> Builder<'a> {
         then_block.extend(then_result.block.0);
         let mut else_block = else_transfer;
         else_block.extend(else_result.block.0);
-        rename_copied_cells(&mut else_block, &copied_cells);
+        if !copied_cells.is_empty() {
+            fill_deferred(&mut else_block, &mut |node| self.function.block(node).unwrap().clone());
+            rename_copied_cells(&mut else_block, &copied_cells);
+        }
         self.materialize_optional_export_gaps(
             &base_rewrite,
             &mut then_rewrite,
@@ -7800,15 +8147,10 @@ impl<'a> Builder<'a> {
         )?;
         self.rewrite =
             self.reconcile_rewrite(&base_rewrite, &then_rewrite, &else_rewrite, join)?;
-        let mut condition = statement.condition.clone();
-        for local in condition.values_read_mut() {
-            if let Some(replacement) = base_rewrite.get(local) {
-                *local = replacement.clone();
-            }
-        }
+        let mut condition = self.rewrite_rvalue_with(statement.condition.clone(), &base_rewrite);
         simplify_conditional(&mut condition, &mut then_block, &mut else_block);
         Some(PathResult {
-            block: Block::from(vec![If::new(condition, then_block, else_block).into()]),
+            block: Block::from(vec![If::new(condition, then_block, else_block).from_branch(statement.node_origin.clone()).into()]),
             next: join,
         })
     }
@@ -8051,7 +8393,7 @@ impl<'a> Builder<'a> {
         inner_target: NodeIndex,
         common_target: NodeIndex,
         context: &LoopContext<'_>,
-    ) -> Option<(If, NodeIndex, NodeIndex, bool)> {
+    ) -> Option<(std::borrow::Cow<'a, If>, NodeIndex, NodeIndex, bool)> {
         if inner_target == common_target || !context.info.nodes.contains(&inner_target) {
             return None;
         }
@@ -8074,7 +8416,7 @@ impl<'a> Builder<'a> {
         {
             return None;
         }
-        let inner = copy_if_terminator(statement)?;
+        let inner = if_terminator(statement)?;
         if !inner.then_block.lock().is_empty() || !inner.else_block.lock().is_empty() {
             return None;
         }
@@ -8102,10 +8444,10 @@ impl<'a> Builder<'a> {
     fn build_shared_tail_conditional(
         &mut self,
         source: NodeIndex,
-        statement: If,
+        statement: &If,
         inner_target: NodeIndex,
         common_target: NodeIndex,
-        inner: If,
+        inner: &If,
         alternate_target: NodeIndex,
         inner_then_is_common: bool,
         context: &LoopContext<'_>,
@@ -8176,18 +8518,8 @@ impl<'a> Builder<'a> {
         // construction; marking it visited prevents a later shared-tail walk
         // from trying to consume it again.
         self.visited.insert(inner_target);
-        let mut outer_condition = statement.condition.clone();
-        let mut inner_condition = inner.condition.clone();
-        for local in outer_condition.values_read_mut() {
-            if let Some(replacement) = base_rewrite.get(local) {
-                *local = replacement.clone();
-            }
-        }
-        for local in inner_condition.values_read_mut() {
-            if let Some(replacement) = base_rewrite.get(local) {
-                *local = replacement.clone();
-            }
-        }
+        let outer_condition = self.rewrite_rvalue_with(statement.condition.clone(), &base_rewrite);
+        let mut inner_condition = self.rewrite_rvalue_with(inner.condition.clone(), &base_rewrite);
         if inner_then_is_common {
             inner_condition = Unary::new(inner_condition, UnaryOperation::Not).reduce_condition();
         }
@@ -8372,7 +8704,8 @@ fn block_ends_terminal(block: &Block) -> bool {
         return false;
     };
     match last {
-        Statement::Return(_) | Statement::Break(_) | Statement::Continue(_) => true,
+        // A `goto` defers a block ending in a return.
+        Statement::Return(_) | Statement::Break(_) | Statement::Continue(_) | Statement::Goto(_) => true,
         Statement::If(if_statement) => {
             let then_block = if_statement.then_block.lock();
             let else_block = if_statement.else_block.lock();
@@ -8465,7 +8798,8 @@ fn insert_before_terminal(block: &mut Block, statement: Statement) {
 
 fn simplify_conditional(condition: &mut RValue, then_block: &mut Block, else_block: &mut Block) {
     if then_block.is_empty() && !else_block.is_empty() {
-        *condition = Unary::new(condition.clone(), UnaryOperation::Not).reduce_condition();
+        let value = std::mem::replace(condition, Literal::Nil.into());
+        *condition = Unary::new(value, UnaryOperation::Not).reduce_condition();
         std::mem::swap(then_block, else_block);
     }
 }
@@ -8510,14 +8844,14 @@ fn source_proves_for_prep_kind_with_alias(
         init,
         origin,
         alias_context,
-        &FxHashSet::default(),
-        &FxHashMap::default(),
+        &|_| false,
+        &|_, _| false,
     )
 }
 
 /// Like [`source_proves_for_prep_kind_with_alias`], additionally accepting a
-/// callee that is one of `stable_upvalues`: an incoming upvalue of this
-/// function that no statement or edge transfer in the function ever writes.
+/// callee that `is_stable_upvalue`: an incoming upvalue of this function that
+/// no statement or edge transfer in the function ever writes.
 ///
 /// Luau's compiler emits `FORGPREP_NEXT`/`FORGPREP_INEXT` only after proving,
 /// on the source side, that the callee is a never-written alias chain ending
@@ -8526,16 +8860,16 @@ fn source_proves_for_prep_kind_with_alias(
 /// that such an alias is the builtin, and printing the alias call preserves the
 /// exact source form; recompiling the emitted source selects the same prep.
 ///
-/// `dominating_globals` are locals of this function whose only write is
-/// `local = <global>` in a block that strictly dominates the marker's block
-/// (`local pairs = pairs` before an earlier loop): the same never-written
-/// alias, defined outside the marker's own block.
+/// `is_dominating_global` holds for a local of this function whose only write
+/// is `local = <the named global>` in a block that strictly dominates the
+/// marker's block (`local pairs = pairs` before an earlier loop): the same
+/// never-written alias, defined outside the marker's own block.
 fn source_proves_for_prep_kind_with_alias_and_upvalues(
     init: &ast::GenericForInit,
     origin: ast::ForOrigin,
     alias_context: Option<(&ast::Block, usize)>,
-    stable_upvalues: &FxHashSet<RcLocal>,
-    dominating_globals: &FxHashMap<RcLocal, ast::Global>,
+    is_stable_upvalue: &dyn Fn(&RcLocal) -> bool,
+    is_dominating_global: &dyn Fn(&RcLocal, &str) -> bool,
 ) -> bool {
     let ipairs_aux = origin.aux & 0x8000_0000 != 0;
     let canonical_aux = (if ipairs_aux { 0x8000_0000 } else { 0 }) | origin.result_count as u32;
@@ -8547,7 +8881,7 @@ fn source_proves_for_prep_kind_with_alias_and_upvalues(
     // incoming upvalue (see above) or when the latest write to it in the same
     // pre-marker block is the direct builtin global assignment.
     let local_is_builtin_alias = |callee: &RcLocal, name: &str| {
-        if stable_upvalues.contains(callee) {
+        if is_stable_upvalue(callee) {
             return true;
         }
         let Some((block, marker)) = alias_context else {
@@ -8562,9 +8896,7 @@ fn source_proves_for_prep_kind_with_alias_and_upvalues(
                 .any(|written| written == callee)
         });
         let Some(definition) = definition else {
-            return dominating_globals
-                .get(callee)
-                .is_some_and(|global| global_is_named(global, name));
+            return is_dominating_global(callee, name);
         };
         let Statement::Assign(assign) = definition else {
             return false;
@@ -8632,74 +8964,52 @@ fn validate_for_origins(
     let Some(entry) = function.entry().as_ref().copied() else {
         return Ok(());
     };
+    if !function.blocks().any(|(_, block)| block.iter().any(|statement|
+        matches!(statement, Statement::GenericForInit(_) | Statement::GenericForNext(_))))
+    {
+        return Ok(());
+    }
     // Incoming upvalues that this function never writes (through a statement
     // or an edge transfer) and that are not parameters.  See
     // `source_proves_for_prep_kind_with_alias_and_upvalues`.
-    let stable_upvalues = {
-        let mut written = FxHashSet::default();
-        for (_, block) in function.blocks() {
-            for statement in block.iter() {
-                written.extend(statement.values_written().into_iter().cloned());
-            }
-        }
-        for edge in function.graph().edge_weights() {
-            written.extend(edge.arguments.iter().map(|(param, _)| param.clone()));
-        }
-        protected_locals
-            .iter()
-            .filter(|local| !function.parameters.contains(local) && !written.contains(*local))
-            .cloned()
-            .collect::<FxHashSet<_>>()
+    let is_stable_upvalue = |local: &RcLocal| {
+        protected_locals.contains(local)
+            && !function.parameters.contains(local)
+            && !function.blocks().any(|(_, block)| block.iter().any(|statement| statement.any_local_write(&mut |written| written == local)))
+            && !function.graph().edge_weights().any(|edge| edge.arguments.iter().any(|(param, _)| param == local))
     };
-    // Locals whose only write in this function is `local = <global>`: no
-    // parameter, capture group or edge transfer, which could hold another
-    // value. `dominating_globals` keeps those whose write dominates a marker.
-    let single_global_writes = {
-        let mut writes = FxHashMap::<RcLocal, (usize, Option<(NodeIndex, ast::Global)>)>::default();
+    // Whether a local's only write in this function is `local = <global>` in
+    // another block dominating the marker's: no parameter, capture group or
+    // edge transfer, which could hold another value.
+    let dominators = OnceCell::new();
+    let is_dominating_global = |marker_block: NodeIndex, local: &RcLocal, name: &str| {
+        if protected_locals.contains(local)
+            || function.parameters.contains(local)
+            || function.graph().edge_weights().any(|edge| edge.arguments.iter().any(|(param, _)| param == local))
+        {
+            return false;
+        }
+        let mut writes = 0;
+        let mut definition = None;
         for (node, block) in function.blocks() {
             for statement in block.iter() {
-                let global_assignment = statement.as_assign().and_then(|assign| {
-                    match (assign.left.as_slice(), assign.right.as_slice()) {
-                        ([LValue::Local(local)], [RValue::Global(global)]) => Some((local, global)),
-                        _ => None,
-                    }
+                statement.visit_local_writes(&mut |written| {
+                    writes += usize::from(written == local);
+                    true
                 });
-                for written in statement.values_written() {
-                    let entry = writes.entry(written.clone()).or_insert((0, None));
-                    entry.0 += 1;
-                    entry.1 = global_assignment
-                        .filter(|(local, _)| *local == written)
-                        .map(|(_, global)| (node, global.clone()));
+                if let Statement::Assign(assign) = statement
+                    && let ([LValue::Local(written)], [RValue::Global(global)]) = (assign.left.as_slice(), assign.right.as_slice())
+                    && written == local
+                    && global_is_named(global, name)
+                {
+                    definition = Some(node);
                 }
             }
         }
-        for edge in function.graph().edge_weights() {
-            for (param, _) in &edge.arguments {
-                writes.entry(param.clone()).or_insert((0, None)).0 += 2;
-            }
-        }
-        writes
-            .into_iter()
-            .filter(|(local, (count, _))| {
-                *count == 1 && !protected_locals.contains(local) && !function.parameters.contains(local)
-            })
-            .filter_map(|(local, (_, definition))| Some((local, definition?)))
-            .collect::<FxHashMap<_, _>>()
-    };
-    let dominators = OnceCell::new();
-    let dominating_globals = |marker_block: NodeIndex| {
-        let dominators =
-            dominators.get_or_init(|| cfg::dominators::Dominators::new(function.graph(), entry));
-        single_global_writes
-            .iter()
-            .filter(|(_, (definition_block, _))| {
-                *definition_block != marker_block
-                    && dominators
-                        .dominators(marker_block)
-                        .is_some_and(|mut chain| chain.any(|node| node == *definition_block))
-            })
-            .map(|(local, (_, global))| (local.clone(), global.clone()))
-            .collect::<FxHashMap<_, _>>()
+        writes == 1 && definition.is_some_and(|definition| definition != marker_block
+            && dominators.get_or_init(|| cfg::dominators::Dominators::new(function.graph(), entry))
+                .dominators(marker_block)
+                .is_some_and(|mut chain| chain.any(|node| node == definition)))
     };
     let mut reachable = FxHashSet::default();
     let mut work = vec![entry];
@@ -8734,8 +9044,8 @@ fn validate_for_origins(
                         init,
                         origin,
                         Some((block, statement_index)),
-                        &stable_upvalues,
-                        &dominating_globals(node),
+                        &is_stable_upvalue,
+                        &|local, name| is_dominating_global(node, local, name),
                     );
                     init_source_proven.insert(origin.id(), proven);
                 }
@@ -8844,7 +9154,9 @@ fn terminal_single_block(function: &Function) -> Option<petgraph::stable_graph::
     if function.iteration_capture_obligations.iter().any(|(local, required)| {
         required.iter().any(|id| !function.iteration_capture_proofs.get(local)
             .is_some_and(|proven| proven.contains(id)))
-    }) || block_contains_hidden_unlowered_control(block) || block_contains_close(block) {
+    }) || block_hides_statements(block, function.may_hold_closures)
+        && (block_contains_hidden_unlowered_control(block) || block_contains_close(block))
+    {
         return None;
     }
     // The legacy zero-successor path clones these statements once, then runs
@@ -8872,6 +9184,33 @@ mod terminal_block_regressions;
 pub fn lift_attempt_borrowed_with_ignored_locals(
     function: &Function,
     protected_locals: &FxHashSet<RcLocal>,
+) -> StructureAttempt {
+    lift_attempt(function, protected_locals, false)
+}
+
+/// As [`lift_attempt_borrowed_with_ignored_locals`], but a structured
+/// function's statements move out of its CFG where that copies them once.
+pub fn lift_attempt_moving_with_ignored_locals(
+    function: &mut Function,
+    protected_locals: &FxHashSet<RcLocal>,
+) -> StructureAttempt {
+    let mut attempt = lift_attempt(function, protected_locals, true);
+    if let StructureAttempt::Structured(block) = &mut attempt {
+        let mut uses = vec![0usize; function.graph().node_bound()];
+        each_arm(block, &mut |block| for node in block.iter().filter_map(deferred_node) { uses[node.index()] += 1; });
+        fill_deferred(block, &mut |node| {
+            uses[node.index()] -= 1;
+            let block = function.block_mut(node).unwrap();
+            if uses[node.index()] == 0 { std::mem::take(block) } else { block.clone() }
+        });
+    }
+    attempt
+}
+
+fn lift_attempt(
+    function: &Function,
+    protected_locals: &FxHashSet<RcLocal>,
+    defer: bool,
 ) -> StructureAttempt {
     struct LocalIdTransaction {
         base: u64,
@@ -8925,7 +9264,7 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
         return StructureAttempt::Unsupported;
     };
     let allow_shared_tail = !ast::env_flag!("MEDAL_NO_SHARED_TAIL");
-    let mut attempt = structure_once(function, &analysis, protected_locals, allow_shared_tail, false);
+    let mut attempt = structure_once(function, &analysis, protected_locals, allow_shared_tail, false, false, defer);
     if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
         eprintln!(
             "source-like first attempt id={} -> {}",
@@ -8942,7 +9281,7 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
         // before the rest of the enclosing region is proven.  Never let it
         // cost a function its structured output.
         ast::set_local_id_base(local_ids.base);
-        attempt = structure_once(function, &analysis, protected_locals, false, false);
+        attempt = structure_once(function, &analysis, protected_locals, false, false, false, defer);
         if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
             eprintln!(
                 "source-like retry id={} -> {}",
@@ -8955,13 +9294,13 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
             );
         }
     }
-    if matches!(attempt, StructureAttempt::Unsupported)
-        && let Some(fallback) = Analysis::build(function, true)
-            .filter(|fallback| fallback.while_loops_by_header.len() > analysis.while_loops_by_header.len())
-    {
+    let fallback = matches!(attempt, StructureAttempt::Unsupported)
+        .then(|| Analysis::build(function, true)).flatten()
+        .filter(|fallback| fallback.while_loops_by_header.len() > analysis.while_loops_by_header.len());
+    if let Some(fallback) = &fallback {
         for shared_tail in [allow_shared_tail, false].into_iter().dedup() {
             ast::set_local_id_base(local_ids.base);
-            attempt = structure_once(function, &fallback, protected_locals, shared_tail, false);
+            attempt = structure_once(function, fallback, protected_locals, shared_tail, false, false, defer);
             if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
                 eprintln!("source-like preparation-headed while id={} -> {}", function.id,
                     if matches!(attempt, StructureAttempt::Structured(_)) { "Structured" } else { "rejected" });
@@ -8972,9 +9311,12 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
         }
     }
     if matches!(attempt, StructureAttempt::Unsupported) {
-        for shared_tail in [allow_shared_tail, false].into_iter().dedup() {
+        for ((one_pass, analysis), shared_tail) in [false, true].into_iter()
+            .cartesian_product(std::iter::once(&analysis).chain(&fallback))
+            .cartesian_product([allow_shared_tail, false].into_iter().dedup())
+        {
             ast::set_local_id_base(local_ids.base);
-            attempt = structure_once(function, &analysis, protected_locals, shared_tail, true);
+            attempt = structure_once(function, analysis, protected_locals, shared_tail, true, one_pass, defer);
             if !matches!(attempt, StructureAttempt::Unsupported) {
                 break;
             }
@@ -8992,13 +9334,17 @@ fn structure_once(
     protected_locals: &FxHashSet<RcLocal>,
     allow_shared_tail: bool,
     last_resort: bool,
+    one_pass: bool,
+    defer: bool,
 ) -> StructureAttempt {
     let Some(entry) = function.entry().as_ref().copied() else {
         return StructureAttempt::Unsupported;
     };
-    let mut builder = Builder::new(function, analysis, protected_locals.clone());
+    let mut builder = Builder::new(function, analysis, protected_locals);
     builder.allow_shared_tail = allow_shared_tail;
     builder.last_resort = last_resort;
+    builder.one_pass = one_pass;
+    builder.defer = defer;
     let Some(result) = builder.build_path(entry, None, None) else {
         return builder
             .unsafe_reason
@@ -9109,7 +9455,8 @@ mod tests {
         ]);
 
         let analysis = Analysis::new(&function).expect("linear fixture is analyzable");
-        let builder = Builder::new(&function, &analysis, FxHashSet::default());
+        let protected = FxHashSet::default();
+        let builder = Builder::new(&function, &analysis, &protected);
         builder
             .move_reentry_reset_before_for(&mut generic_block, &tail)
             .expect("narrow exhaustion sentinel is source-safe");
@@ -9179,7 +9526,8 @@ mod tests {
         ]);
 
         let analysis = Analysis::new(&function).expect("linear fixture is analyzable");
-        let builder = Builder::new(&function, &analysis, FxHashSet::default());
+        let protected = FxHashSet::default();
+        let builder = Builder::new(&function, &analysis, &protected);
         builder
             .move_reentry_reset_before_for(&mut generic_block, &tail)
             .expect("private break sentinel is proven source-safe");
@@ -9238,7 +9586,8 @@ mod tests {
         ]);
 
         let analysis = Analysis::new(&function).expect("linear fixture is analyzable");
-        let builder = Builder::new(&function, &analysis, FxHashSet::default());
+        let protected = FxHashSet::default();
+        let builder = Builder::new(&function, &analysis, &protected);
         assert!(
             builder
                 .move_reentry_reset_before_for(&mut generic_block, &tail)
@@ -9916,8 +10265,8 @@ mod tests {
             &init,
             origin,
             None,
-            &stable,
-            &FxHashMap::default(),
+            &|local| stable.contains(local),
+            &|_, _| false,
         ));
         // The same callee without the upvalue proof stays rejected.
         assert!(!super::source_proves_for_prep_kind_with_alias(&init, origin, None));
@@ -9925,8 +10274,8 @@ mod tests {
             &init,
             origin,
             None,
-            &FxHashSet::default(),
-            &FxHashMap::default(),
+            &|_| false,
+            &|_, _| false,
         ));
     }
 
@@ -9962,8 +10311,8 @@ mod tests {
                 &init,
                 origin,
                 Some((&marker_block, 0)),
-                &FxHashSet::default(),
-                &FxHashMap::from_iter([(callee.clone(), Global::from(alias))]),
+                &|_| false,
+                &|local, name| local == &callee && name == alias,
             )
         };
         assert!(prove("pairs"));
@@ -10014,8 +10363,8 @@ mod tests {
                 &init,
                 origin,
                 None,
-                &stable,
-                &FxHashMap::default(),
+                &|local| stable.contains(local),
+                &|_, _| false,
             ));
             assert!(!super::source_proves_for_prep_kind_with_alias(&init, origin, None));
         }
@@ -12057,7 +12406,8 @@ mod tests {
         let analysis = Analysis::new(&function).expect("cyclic CFG is analyzable");
         assert!(analysis.liveness(&function).live_in(join, &last));
         assert!(analysis.liveness(&function).live_out(read, &last));
-        let mut builder = Builder::new(&function, &analysis, FxHashSet::default());
+        let protected = FxHashSet::default();
+        let mut builder = Builder::new(&function, &analysis, &protected);
         builder.visited.insert(read);
         let exported = RcLocal::new(Local::new(Some("exported".into())));
         let then_map = [(last.clone(), exported)].into_iter().collect();
@@ -12094,7 +12444,8 @@ mod tests {
 
         let analysis = Analysis::new(&function).expect("linear CFG is analyzable");
         assert!(analysis.liveness(&function).live_in(join, &raw));
-        let builder = Builder::new(&function, &analysis, FxHashSet::default());
+        let protected = FxHashSet::default();
+        let builder = Builder::new(&function, &analysis, &protected);
         let base = FxHashMap::default();
         let mut then_map = [(raw.clone(), export.clone())].into_iter().collect();
         let mut else_map = FxHashMap::default();
@@ -12151,7 +12502,8 @@ mod tests {
         );
 
         let analysis = Analysis::new(&function).expect("linear CFG is analyzable");
-        let builder = Builder::new(&function, &analysis, FxHashSet::default());
+        let protected = FxHashSet::default();
+        let builder = Builder::new(&function, &analysis, &protected);
         let base = FxHashMap::default();
         let mut then_map = [(raw.clone(), export.clone())].into_iter().collect();
         let mut else_map = FxHashMap::default();
@@ -12208,7 +12560,7 @@ mod tests {
             )],
         );
         let nodes = vec![entry, exit];
-        let reachable = nodes.iter().copied().collect::<FxHashSet<_>>();
+        let reachable = nodes.iter().copied().collect();
         let liveness = Analysis::compute_liveness(&function, &nodes, &reachable);
         assert!(liveness.live_in(entry, &source));
         assert!(liveness.live_out(entry, &source));
@@ -12242,7 +12594,7 @@ mod tests {
             )],
         );
         let nodes = vec![entry, exit];
-        let reachable = nodes.iter().copied().collect::<FxHashSet<_>>();
+        let reachable = nodes.iter().copied().collect();
         let liveness = Analysis::compute_liveness(&function, &nodes, &reachable);
         assert!(liveness.live_out(entry, &a));
         assert!(liveness.live_out(entry, &b), "parallel swap loses b");
@@ -12649,10 +13001,7 @@ mod tests {
             GenericForNext::new(vec![value.clone()], generator.into(), state, control).into(),
         );
         function.block_mut(body).unwrap().push(
-            Statement::Return(ast::Return {
-                node_origin: Default::default(),
-                values: vec![value.into()],
-            })
+            Statement::Return(ast::Return::new(vec![value.into()]))
             .into(),
         );
         function
@@ -12711,10 +13060,7 @@ mod tests {
             .into(),
         );
         function.block_mut(return_block).unwrap().push(
-            Statement::Return(ast::Return {
-                node_origin: Default::default(),
-                values: vec![value.into()],
-            })
+            Statement::Return(ast::Return::new(vec![value.into()]))
             .into(),
         );
         function
@@ -12997,8 +13343,8 @@ mod tests {
         )]);
 
         let analysis = Analysis::new(&function).expect("analysis itself should be total");
-        assert!(!analysis.post_dominators.parent.contains_key(&infinite));
-        assert!(!analysis.post_dominators.parent.contains_key(&entry));
+        assert_eq!(analysis.post_dominators.0[infinite.index()].depth, 0);
+        assert_eq!(analysis.post_dominators.0[entry.index()].depth, 0);
         // A terminal natural cycle has a direct source representation even
         // though it cannot supply a post-dominator for the returning arm.
         let output = lift(function)
@@ -13712,7 +14058,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_nested_loop_escape_to_enclosing_join() {
+    fn nested_loop_escape_to_enclosing_join_continues_on_exhaustion() {
         let mut function = Function::new(0);
         let outer_init = function.new_block();
         let outer_header = function.new_block();
@@ -13808,8 +14154,7 @@ mod tests {
             ],
         );
         // This branch skips the enclosing loop's body tail and exits the
-        // parent directly.  A nested source `break` cannot represent that
-        // transfer, so source-like structuring must decline the graph.
+        // parent directly: a `break` of each loop, unless the inner one ran out.
         function.set_edges(
             inner_if,
             vec![
@@ -13826,7 +14171,10 @@ mod tests {
             vec![(outer_header, BlockEdge::new(BranchType::Unconditional))],
         );
 
-        assert!(lift(function).is_none());
+        let output = lift(function).expect("exhaustion runs under a flag").to_string();
+        let (inner, rest) = output.split_once("in inner_items do").expect("inner loop");
+        assert!(inner.contains("= true") && rest.contains("if leave_outer then"), "{output}");
+        assert!(rest.contains("= false") && rest.contains("continue") && rest.matches("break").count() == 2, "{output}");
     }
 
     #[test]

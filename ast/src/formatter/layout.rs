@@ -8,8 +8,9 @@ use std::fmt::{self, Write};
 use super::{FlatWidth, Formatter, IndentationMode, PREFERRED_LINE_WIDTH};
 use crate::{BinaryOperation, Literal, RValue, Select, Table, UnaryOperation};
 
-/// A table printed on one line by the short-table rule ends by this column.
-const ONE_LINE_TABLE_COLUMN: usize = 100;
+/// A table printed on one line by the short-table rule, and a statement body
+/// on its header's line, ends by this column.
+const ONE_LINE_COLUMN: usize = 100;
 /// A call's arguments get at least this many columns wherever it starts, so
 /// a short call deep in a UI tree stays on one line.
 const MIN_GROUP_WIDTH: usize = 60;
@@ -108,6 +109,7 @@ impl<W: fmt::Write> Formatter<'_, W> {
             closure_observer: None,
             emission_map: None,
             layout_budget: Some(256),
+            next_line: self.next_line,
             compact_annotations: self.compact_annotations,
             inferred_calls: Default::default(),
         };
@@ -123,6 +125,12 @@ impl<W: fmt::Write> Formatter<'_, W> {
         preview.fits || preview.multiline
     }
 
+    /// A statement body the source has on its header's line fits it here too.
+    pub(super) fn fits_line(&self, render: impl FnOnce(&mut Formatter<'_, FlatWidth>) -> fmt::Result) -> bool {
+        self.layout_budget.is_some()
+            || self.preview(ONE_LINE_COLUMN.saturating_sub(self.column()), render).fits
+    }
+
     /// How a call of `arguments` lays them out, with `max(120 - column, 60)`
     /// columns for the call: on its line when they fit, or when the line up to
     /// a trailing function's first break does (`f(a, function(...)`); else
@@ -131,8 +139,12 @@ impl<W: fmt::Write> Formatter<'_, W> {
     pub(super) fn argument_layout(
         &self,
         arguments: &[RValue],
+        origin: &crate::node_origins::Origin,
         render: impl Fn(&mut Formatter<'_, FlatWidth>, Arguments) -> fmt::Result,
     ) -> Arguments {
+        if crate::source_lines::arguments_on_lines(arguments, origin) {
+            return Arguments::Lines;
+        }
         if self.layout_budget.is_some() || arguments.len() < 2 {
             return Arguments::Flat;
         }
@@ -155,10 +167,17 @@ impl<W: fmt::Write> Formatter<'_, W> {
     /// when it ends by column 100. Up to three array elements share a line
     /// when they fit it, one element always hugs (`{ X({`), and two or more
     /// go one per line once any of them spans lines.
-    pub(super) fn table_spans_lines(&self, table: &Table, sequential_keys: bool) -> bool {
+    pub(super) fn table_spans_lines(&self, table: &Table, layout: Option<&crate::source_lines::Entries>, sequential_keys: bool) -> bool {
         let entries = table.0.len();
         if entries == 0 {
             return false;
+        }
+        match crate::source_lines::spans_lines(table, layout, self.next_line) {
+            Some(true) => return true,
+            Some(false) if self.layout_budget.is_some() => return false,
+            Some(false) if self.preview(PREFERRED_LINE_WIDTH.saturating_sub(self.column()), |preview| preview.format_table(table)).fits =>
+                return false,
+            _ => {}
         }
         let short = Self::short_table_shape(table, sequential_keys);
         let few = sequential_keys && entries <= 3 && !Self::contains_table(table);
@@ -167,7 +186,7 @@ impl<W: fmt::Write> Formatter<'_, W> {
             return !(short || few);
         }
         if short
-            && self.preview(ONE_LINE_TABLE_COLUMN.saturating_sub(self.column()), |preview| preview.format_table(table)).fits
+            && self.preview(ONE_LINE_COLUMN.saturating_sub(self.column()), |preview| preview.format_table(table)).fits
             && table.0.iter().all(|(_, value)| self.short_enough(value))
         {
             return false;
@@ -258,8 +277,18 @@ impl<W: fmt::Write> Formatter<'_, W> {
     }
 
     /// An assigned or returned `and`/`or` chain that overflows the line
-    /// hangs one operand per line, each led by its operator one level deeper.
+    /// hangs one operand per line, each led by its operator one level deeper;
+    /// an `if` expression that does, one keyword per line.
     pub(super) fn format_hanging_value(&mut self, value: &RValue) -> fmt::Result {
+        if let RValue::IfExpression(selected) = value && self.layout_budget.is_none() {
+            let preview = self.preview(PREFERRED_LINE_WIDTH.saturating_sub(self.column()), |preview| preview.format_rvalue(value));
+            if !preview.fits && !preview.multiline {
+                self.indentation_level += 1;
+                let result = self.format_if_expression_parts(selected, true);
+                self.indentation_level -= 1;
+                return result;
+            }
+        }
         if self.overflowing_spine(value, "", "").is_none() {
             return self.format_rvalue(value);
         }
@@ -339,6 +368,18 @@ mod tests {
 
     fn global(name: &str) -> RValue {
         RValue::Global(Global::from(name))
+    }
+
+    #[test]
+    fn a_wide_if_expression_hangs_its_keywords() {
+        let select = |width: usize, rest: RValue| -> RValue {
+            crate::IfExpression::new(global("condition"), string(&"a".repeat(width)), rest).into()
+        };
+        let declare = |value| Block(vec![Assign::new(vec![local("value").into()], vec![value]).into()]).to_string();
+        assert_eq!(declare(select(10, string("b"))), "value = if condition then \"aaaaaaaaaa\" else \"b\"");
+        let wide = "a".repeat(80);
+        assert_eq!(declare(select(80, select(80, string("b")))),
+            format!("value = if condition\n\tthen \"{wide}\"\n\telseif condition\n\tthen \"{wide}\"\n\telse \"b\""));
     }
 
     fn string(value: &str) -> RValue {
@@ -443,7 +484,7 @@ mod tests {
         let two = returned(array(vec![child("first"), child("second")]));
         assert!(two.starts_with("return {\n\tNew({\n"), "{two}");
         assert!(two.contains("\n\t}),\n\tNew({\n"), "{two}");
-        assert!(two.ends_with("\n\t})\n}"), "{two}");
+        assert!(two.ends_with("\n\t}),\n}"), "{two}");
         let one = returned(array(vec![child("only")]));
         assert!(one.starts_with("return { New({\n"), "{one}");
     }

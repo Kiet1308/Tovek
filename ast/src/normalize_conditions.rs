@@ -157,9 +157,70 @@ pub fn normalize_for_statement_output(block: &mut Block, assume_no_nan: bool) {
 }
 
 fn normalize_with_style(block: &mut Block, assume_no_nan: bool, allow_if_expressions: bool) {
-    let index = WriteIndex::new(block);
-    let usage = FunctionWrites::new(block, index.as_ref());
-    normalize_block(block, assume_no_nan, &NonNanFacts { allow_if_expressions, ..Default::default() }, &usage);
+    let mut works = Vec::new();
+    crate::functions::each_ref(block, |body| works.push(Work::of(body)));
+    if !works.iter().any(|work| work.rewrites) {
+        return;
+    }
+    let asks = works.iter().any(|work| work.asks);
+    let index = if asks { WriteIndex::new(block) } else { None };
+    let normalize = |body: &mut Block| {
+        let usage = if asks { FunctionWrites::new(body, index.as_ref()) } else { FunctionWrites::Unasked };
+        normalize_block(body, assume_no_nan, &NonNanFacts { allow_if_expressions, ..Default::default() }, &usage);
+    };
+    if crate::functions::unshared(block) {
+        let mut works = works.iter();
+        crate::functions::each(block, |body, _| if works.next().is_some_and(|work| work.rewrites) { normalize(body) });
+    } else {
+        // One created in two places is normalized at each.
+        crate::functions::marked(block, |_| true).each_inner_first(block, |body, _| normalize(body));
+    }
+}
+
+/// What normalization finds in a function's own code.
+#[derive(Default)]
+struct Work {
+    /// Something to rewrite, were it only an origin to reset.
+    rewrites: bool,
+    /// A negated comparison of what may be proven not to be NaN.
+    asks: bool,
+}
+
+impl Work {
+    fn of(body: &Block) -> Self {
+        // `value` negated, once its operands are normalized.
+        fn asks(value: &RValue) -> bool {
+            let operand = |value: &RValue| matches!(value, RValue::Literal(_) | RValue::Local(_) | RValue::Unary(_) | RValue::IfExpression(_));
+            match value {
+                RValue::Unary(unary) => unary.operation == UnaryOperation::Not && asks(&unary.value),
+                RValue::IfExpression(select) => asks(&select.condition) || asks(&select.then_value) || asks(&select.else_value),
+                RValue::Binary(binary) if is_relational(binary.operation) => operand(&binary.left) && operand(&binary.right),
+                RValue::Binary(binary) => matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or)
+                    && (asks(&binary.left) || asks(&binary.right)),
+                _ => false,
+            }
+        }
+        let mut work = Self::default();
+        body.any_statement(&mut |statement| {
+            crate::functions::values(statement, &mut |value| match value {
+                RValue::IfExpression(select) => {
+                    work.rewrites = true;
+                    work.asks |= asks(&select.condition);
+                }
+                RValue::Unary(unary) if unary.operation == UnaryOperation::Not => {
+                    work.rewrites = true;
+                    work.asks |= asks(&unary.value);
+                }
+                RValue::Binary(binary) => {
+                    work.rewrites |= matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or)
+                        || matches!(&*binary.left, RValue::Literal(_));
+                }
+                _ => {}
+            });
+            work.asks
+        });
+        work
+    }
 }
 
 fn normalize_block(
@@ -181,12 +242,7 @@ fn normalize_in_statement(
     facts: &NonNanFacts,
     usage: &FunctionWrites<'_>,
 ) {
-    // Closures embedded in this statement's expressions are independent scopes;
-    // `post_traverse_rvalues` stops at the `Closure` node (empty `Traverse`
-    // impl), so descend into their bodies explicitly.
-    normalize_closures_in_statement(statement, assume_no_nan, facts.allow_if_expressions, usage);
-
-    // Nested statement blocks are not reached by `post_traverse_rvalues` either.
+    // Closures are independent scopes, normalized on their own.
     match statement {
         Statement::If(r#if) => {
             normalize_block(&mut r#if.then_block.lock(), assume_no_nan, facts, usage);
@@ -287,27 +343,6 @@ fn finish_spine(value: &mut RValue, operation: Option<BinaryOperation>) {
         unreachable!("only logical binary spines are deferred");
     };
     *value = reassociate_left(binary, operation);
-}
-
-fn normalize_closures_in_statement(
-    statement: &mut Statement,
-    assume_no_nan: bool,
-    allow_if_expressions: bool,
-    usage: &FunctionWrites<'_>,
-) {
-    let mut functions = Vec::new();
-    statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
-        if let RValue::Closure(closure) = rvalue {
-            functions.push(closure.function.clone());
-        }
-        None
-    });
-    for function in functions {
-        let mut function = function.lock();
-        let nested_usage = usage.for_function(&function.body);
-        normalize_block(&mut function.body, assume_no_nan,
-            &NonNanFacts { allow_if_expressions, ..Default::default() }, &nested_usage);
-    }
 }
 
 /// Apply the single-node rewrites. Children are already normalized (post-order).
