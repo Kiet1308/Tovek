@@ -62,4 +62,49 @@ function M.separate(x, y)
 	return nil
 end
 
+function M.default(host, name)
+	if name == nil then
+		name = "Button"
+	end
+	return M.find(host, name)
+end
+
+function M.optional(entry, key)
+	local result = entry
+	if result ~= nil then
+		result = result[key]
+	end
+	return result
+end
+
+function M.either(a, b)
+	return if a == b then true else nil
+end
+
+local function waitForTitle(host, text)
+	return M.waitFor(host, "Title", function(label)
+		return label.Text == text
+	end, `Timed out waiting for "{text}"`)
+end
+
+function M.nested(mount)
+	mount(function(mounted)
+		waitForTitle(mounted.host, "East")
+		M.check(tostring(mounted.host))
+	end)
+end
+
+local function encode(value)
+	local result = M.stringify(value)
+	if result == "[]" then
+		result = "{}"
+	end
+	return result
+end
+
+function M.log(entry)
+	M.yield("Intl " .. encode(entry.context))
+	return entry.props.children
+end
+
 return M

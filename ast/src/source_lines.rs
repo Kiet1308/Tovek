@@ -90,12 +90,15 @@ fn last_line(item: &Statement, next: u32) -> Option<u32> {
     // on its header's line is closed there.
     let closed = |body: &crate::Block, header: Option<u32>| -> Option<u32> {
         let last = body.iter().rposition(|item| !matches!(item, Statement::Comment(_)))?;
+        let below = || match last.checked_sub(1) {
+            Some(before) => last_line(&body[before], next).map(|line| line + 1),
+            None => header.filter(|header| next <= header + 2).or(header.map(|header| header + 1)),
+        };
         let end = match &body[last] {
             // No instruction carries its line.
-            Statement::Break(_) | Statement::Continue(_) => match last.checked_sub(1) {
-                Some(before) => last_line(&body[before], next)? + 1,
-                None => header.filter(|header| next <= header + 2).or(header.map(|header| header + 1))?,
-            },
+            Statement::Break(_) | Statement::Continue(_) => below()?,
+            // Nor that of a constant stored where paths meet.
+            item @ Statement::Assign(_) => last_line(item, next).or_else(below)?,
             item => last_line(item, next)?,
         };
         Some(if Some(end) == header { end } else { end + 1 })

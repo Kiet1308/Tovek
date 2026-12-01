@@ -648,7 +648,7 @@ fn a_void_copy_matches_its_helper_in_either_polarity() {
 fn a_call_giving_one_value_drops_its_adjusting_parentheses() {
     let source = decompile(ONE_VALUED_CALLS);
     for line in ["print(fib(10))\n", "print(select(\"#\", fib(5)), fib(3))\n", "local v = { fib(4), fib(6) }\n",
-        "(math.max(fib(7), 3)))"]
+        ", math.max(fib(7), 3))"]
     {
         assert!(source.contains(line), "{line}\n{source}");
     }

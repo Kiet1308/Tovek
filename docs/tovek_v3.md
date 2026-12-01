@@ -44,7 +44,17 @@ chứng. Không có dòng (`-g0`) thì các luật này tắt.
 | Cấu trúc | `elseif` hay `end` + `if`: theo dòng `end` phải đứng | `source_lines::{continues, ended_before}` |
 | Cấu trúc | Guard `continue` chỉ có khi còn đủ hai dòng cho `continue` và `end` (trước đây bịa 317, mã gốc có 96, nay 122) | `recover_guard_continue::written_guards` |
 | Cấu trúc | Nhánh đứng trước trong mã gốc là nhánh `then` (`if not x … else …`) | `source_lines::else_stands_first` |
+| Cấu trúc | Giá trị mặc định ghi vào biến (`if x == nil then x = K end`) là câu lệnh, không gộp thành biểu thức | `mark_conditional_stores` (`cfg/src/source_bindings.rs`), `defaults` (`construct/versions.rs`) |
+| Cấu trúc | Hai `return` trên cùng một dòng là `return if … then … else …` | `compact_conditionals::returned_select` |
 | De-inline | Bản chép phải mở đầu bằng code trên dòng của helper; helper mà line info không thấy bản chép thì không thử | `deinline::LineFilter`, `deinline/evidence.rs` |
+
+### Mã do roblox-ts sinh ra
+
+| Mặt | Luật | Nơi |
+|---|---|---|
+| Tên | `_G[script]` là `TS`; `TS.import(script, …, "layout")` chỉ để lấy từng trường là `_layout`, còn lại là `Layout` | `name_locals::import_name` |
+| Tên | Biến giữ trường viết hoa của một module giữ nguyên tên trường (`Fusion.New` → `New`; mã gốc làm vậy 1.718/1.748 lần) | như trên |
+| Tên | Lớp theo `__tostring`, đối tượng dựng trong `new` là `self` | `name_locals::metatable_name` |
 
 ### Khác
 
@@ -53,6 +63,8 @@ chứng. Không có dòng (`-g0`) thì các luật này tắt.
 - De-inline: danh sách hằng của bản chép, nhánh bị hằng cắt, chuỗi nội suy bị gộp, đối số là hàm, phần tử của danh sách.
 - Danh sách không khép lại được sau khi dựng lời gọi: thử lại với lời gọi để ngoài danh sách, rồi không dựng lời gọi nào
   (`ast::set_list::Calls`), trước khi từ chối.
+- Hằng mà closure của bản chép giữ lại được khai báo ngay chỗ tạo closure (`literal_sharing` nhận `kept`).
+- Builtin trả đúng một kết quả không cần ngoặc `(f(x))` ở `-O2` (`untruncate_arguments`; trước đây thừa ~2.000 cặp ngoặc trên tập sạch).
 
 ## Kết quả so với V2.7
 
@@ -66,8 +78,20 @@ luật, bỏ `Region.lua` (V2.7 tốn 18,9 GB RAM cho file này).
 | 28 luồng | ×1,49 | ×2,30 |
 | 56 luồng | ×1,13 | ×1,94 |
 
+Script nặng: 82 script chậm nhất của mọi tập, từ lúc V3 vừa xong tới sau khi bỏ các bước lặp lại (mỗi giá trị đổi, duyệt cả hàm;
+output giống hệt từng byte trên ~63.000 script):
+
+| | Trước | Sau | |
+|---|---:|---:|---:|
+| 1 luồng | 27,7 s | 18,5 s | ×1,50 |
+| 8 luồng | 5,2 s | 2,5 s | ×2,07 |
+| 28 luồng | 3,6 s | 1,5 s | ×2,44 |
+| 56 luồng | 3,8 s | 1,5 s | ×2,49 |
+
+V2.7 chưa xong bộ này sau 280 s. Script chậm nhất của tập huấn luyện 4,2 → 1,1 s. Với A và B (script thường) tốc độ không đổi đáng kể.
+
 A với nhiều luồng bị một file giữ lại: `ecr` mất 0,20 s (V2.7: 0,12 s) vì nay dựng lại được các lời gọi của nó (output 80 KB
-còn 64 KB). Binary 11,04 → 11,83 MB. RAM: 1 luồng 26,8 → 28,7 MB, 28 luồng 107,6 → 108,2 MB (A); file lớn nhất 71,3 → 64,0 MB.
+còn 64 KB). Binary 11,04 → 11,92 MB. RAM: 1 luồng 26,8 → 28,7 MB, 28 luồng 107,6 → 108,2 MB (A); file lớn nhất 71,3 → 64,0 MB.
 
 Chất lượng: biên dịch lại output rồi so với bytecode gốc; tên so với `-g2`. Sạch: 1.046 script của ~70 repo **không bao giờ dùng
 để viết luật hay học tên**.
@@ -75,20 +99,31 @@ Chất lượng: biên dịch lại output rồi so với bytecode gốc; tên s
 | | A: V2.7 | A: V3 | B: V2.7 | B: V3 | Sạch: V2.7 | Sạch: V3 |
 |---|---:|---:|---:|---:|---:|---:|
 | Script bị từ chối | 3 | 0 | 14 | 0 | 6 | 0 |
-| File tương đương hoàn toàn | 66,8% | 84,6% | 73,0% | 86,4% | 46,6% | 66,6% |
-| Hàm khớp hoặc tương đương | 92,5% | 96,7% | 95,1% | 97,5% | 88,8% | 94,3% |
-| Hàm khớp từng lệnh | 79,6% | 89,1% | | 88,8% | 72,1% | 81,2% |
-| Lệnh khớp hoặc tương đương | 80,0% | 91,2% | 87,6% | 92,3% | 69,5% | 81,6% |
-| Lời gọi inline dựng lại | 69,9% | 91,9% | 81,0% | 87,8% | 76,9% | 85,2% |
-| Tên biến đúng (không biết tên file) | 32,5% | 36,6% | 23,3% | 34,3% | 24,9% | 28,5% |
+| File tương đương hoàn toàn | 66,8% | 85,2% | 73,0% | 86,7% | 46,6% | 66,8% |
+| Hàm khớp hoặc tương đương | 92,5% | 96,8% | 95,1% | 97,6% | 88,8% | 94,3% |
+| Hàm khớp từng lệnh | 79,6% | 89,2% | | 89,0% | 72,1% | 81,4% |
+| Lệnh khớp hoặc tương đương | 80,0% | 91,3% | 87,6% | 92,4% | 69,5% | 81,8% |
+| Lời gọi inline dựng lại | 69,9% | 91,9% | 81,0% | 88,0% | 76,9% | 85,2% |
+| Tên biến đúng (không biết tên file) | 32,5% | 36,7% | 23,3% | 34,4% | 24,9% | 28,6% |
 | Tên sinh chung chung (`v`, `p`, `k`) | 34,4% | 28,2% | 42,5% | 31,1% | 40,5% | 36,0% |
-| Giống mã gốc (token) | 0,916 | 0,944 | | 0,888 | 0,840 | 0,863 |
-| Dòng trống đúng chỗ (giữ / đúng) | 89,3 / 79,9% | 95,9 / 96,9% | | | | |
+| Giống mã gốc (token) | 0,916 | 0,945 | | 0,889 | 0,840 | 0,864 |
+| Dòng trống đúng chỗ (giữ / đúng) | 89,3 / 79,9% | 95,9 / 97,1% | | | | |
+
+Mã roblox-ts (363 script của tập huấn luyện, nên **không phải** tập sạch):
+
+| | V2.7 | V3 |
+|---|---:|---:|
+| File tương đương hoàn toàn | 17,9% | 71,6% |
+| Hàm khớp hoặc tương đương | 85,2% | 96,2% |
+| Lệnh khớp hoặc tương đương | 48,2% | 90,1% |
+| Lời gọi inline dựng lại | 79,1% | 87,2% |
+| Tên biến đúng | 18,7% | 33,4% |
+| Tên sinh chung chung | 53,9% | 35,4% |
 
 Từ chối: 0 trên toàn bộ ~73.000 lượt (A, B, 5 biến thể `-O/-g`, 20.736 script huấn luyện và 3.138 script sạch, cả `-g1` lẫn `-g2`).
 
 Kiểm chứng hành vi (chạy bản gốc và bản decompile rồi so kết quả in ra): 531 fixture × `-O0/1/2` × `-g0/1` chỉ khác ở 6 lượt của một
-file driver vốn đã khác từ trước (412 lượt không in gì nên không so được); 300 chương trình fuzz × 6 thiết lập: 1.798/1.798 giống; fuzz xáo số dòng: 5 hạt giống,
+file driver vốn đã khác từ trước (394–416 lượt bản gốc chạy quá 20 s hoặc không in gì nên không so được); 300 chương trình fuzz × 6 thiết lập: 1.798/1.798 giống; fuzz xáo số dòng: 8 hạt giống,
 2.492 lượt mỗi hạt, chỉ khác ở driver đó; fuzz de-inline 1.000/1.000 giống. Fuzz danh sách (cố tình oái oăm): 25/1.500 bị từ chối (trước 64),
 không ca nào sai hành vi.
 

@@ -1,14 +1,61 @@
 //! Presentation constraints chosen while values are still SSA definitions.
 //! No graph, evaluation order, capture group or close proof is changed here.
-use ast::{LocalRw, RcLocal, Statement};
+use ast::{LocalRw, RcLocal, Statement, Traverse};
 use petgraph::visit::{EdgeRef, IntoEdgeReferences};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{function::Function, ssa::construct::RegisterGroups};
 
+/// Mark the joins of a variable's value with the one an arm without an `else`
+/// stores into its register: `if x == nil then x = y end`. `a and b` and `a or
+/// b` test the value they keep, or hold a boolean first, and the arms of an
+/// `if` expression each load the result. A closure captures a variable
+/// assigned again by reference: one captured by value holds the result.
+fn mark_conditional_stores(function: &Function, registers: &RegisterGroups) {
+    let mut held = FxHashSet::default();
+    if function.may_hold_closures {
+        for (_, block) in function.blocks() {
+            for statement in block.iter() {
+                statement.traverse_rvalues_ref(&mut |value| if let ast::RValue::Closure(closure) = value {
+                    held.extend(closure.upvalues.iter().filter_map(|upvalue| match upvalue {
+                        ast::Upvalue::Copy(local) => Some(local.clone()),
+                        ast::Upvalue::Ref(_) => None,
+                    }));
+                });
+            }
+        }
+    }
+    for (node, block) in function.blocks() {
+        let Some(Statement::If(branch)) = block.last() else { continue };
+        let Some((then_edge, else_edge)) = function.conditional_edges(node) else { continue };
+        for (arm, past) in [(then_edge, else_edge), (else_edge, then_edge)] {
+            let Some(stored) = function.unconditional_edge(arm.target()).filter(|stored| stored.target() == past.target()) else { continue };
+            if arm.target() == past.target() || function.predecessor_blocks(arm.target()).count() != 1 { continue; }
+            for (parameter, value) in &past.weight().arguments {
+                let Some(kept) = value.as_local() else { continue };
+                let store = stored.weight().arguments.iter().find(|(other, _)| other == parameter).and_then(|(_, value)| value.as_local());
+                let register = registers.get(parameter);
+                if register.is_none() || registers.get(kept) != register || store.is_none_or(|store| store == kept || registers.get(store) != register) {
+                    continue;
+                }
+                let tested = match &branch.condition {
+                    ast::RValue::Unary(unary) => unary.value.as_local(),
+                    condition => condition.as_local(),
+                };
+                let boolean = block.iter().any(|statement| matches!(statement, Statement::Assign(assign)
+                    if assign.left.first().and_then(|left| left.as_local()) == Some(kept)
+                        && matches!(assign.right[..], [ast::RValue::Literal(ast::Literal::Boolean(_))])));
+                if tested == Some(kept) || boolean || held.contains(parameter) { continue; }
+                parameter.0.lock().4.assigned = true;
+            }
+        }
+    }
+}
+
 /// Mark the values of the registers a dead nil load precedes
 /// ([`ast::local::BindingRoles::declared_nil`]).
 pub fn mark_declared_nils(function: &Function, registers: &RegisterGroups) {
+    mark_conditional_stores(function, registers);
     let mut unread = FxHashMap::default();
     let mut initial = FxHashSet::default();
     for (node, block) in function.blocks() {

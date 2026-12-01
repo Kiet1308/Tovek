@@ -239,31 +239,46 @@ fn atomic(value: &RValue) -> bool {
     }
 }
 
+/// Whether a `return` gives one value, whatever its value gives.
+fn one_value(ret: &crate::Return) -> bool {
+    matches!(ret.values.as_slice(), [value] if !matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_)))
+}
+
 fn returned_select(statement: &Statement, following: Option<&Statement>) -> Option<(crate::Return, bool)> {
     let Statement::If(branch) = statement else { return None; };
     let arm = |block: &Block| {
         let [Statement::Return(ret)] = block.0.as_slice() else { return None; };
-        let [value] = ret.values.as_slice() else { return None; };
-        atomic(value).then(|| ret.clone())
+        one_value(ret).then(|| ret.clone())
     };
     let yes = arm(&branch.then_block.lock())?;
     let otherwise = branch.else_block.lock();
     let (no, consumes_next) = if otherwise.0.is_empty() {
         let Statement::Return(ret) = following? else { return None; };
-        let [value] = ret.values.as_slice() else { return None; };
-        if !atomic(value) { return None; }
+        if !one_value(ret) { return None; }
         (ret.clone(), true)
     } else { (arm(&otherwise)?, false) };
     // The arms of one `return if` load the same register.
     if yes.site.differs(no.site) && yes.site.register != no.site.register { return None; }
     // They share its line, or have one each below the condition's.
-    if let (Some(first), Some(second)) = (yes.node_origin.1.first(), no.node_origin.1.first())
+    let lines = (yes.node_origin.1.first(), no.node_origin.1.first());
+    if let (Some(first), Some(second)) = lines
         && first != second && !(second == first + 1 && branch.node_origin.1.last().is_some_and(|line| line < first))
     {
         return None;
     }
+    let written = yes.site.differs(no.site);
+    let one_line = written && lines.0.is_some() && lines.0 == lines.1 && branch.node_origin.1.last().is_none_or(|line| Some(line) == lines.0);
+    if !one_line && !(atomic(&yes.values[0]) && atomic(&no.values[0])) { return None; }
+    // `return p < 1` returns once.
+    let boolean = |ret: &crate::Return| matches!(ret.values[..], [RValue::Literal(Literal::Boolean(_))]);
+    if written && !one_line && boolean(&yes) && boolean(&no) && crate::is_boolean(&branch.condition) { return None; }
     let (site, [yes, no]) = (yes.site, [yes, no].map(|mut ret| ret.values.remove(0)));
-    let value = crate::conditional_expressions::select_expression(branch.condition.clone(), yes, no);
+    // `and` and `or` return once.
+    let value = if written {
+        crate::IfExpression::new(branch.condition.clone(), yes, no).into()
+    } else {
+        crate::conditional_expressions::select_expression(branch.condition.clone(), yes, no)
+    };
     Some((crate::Return { site, ..crate::Return::new(vec![value]) }, consumes_next))
 }
 

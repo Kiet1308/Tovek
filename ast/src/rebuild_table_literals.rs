@@ -324,6 +324,7 @@ fn rebuild_current_block(block: &mut Block, captured: &rustc_hash::FxHashSet<RcL
     let mut read = 0;
     let mut write = 0;
     let mut changed = false;
+    let mut mentions = LastMentions::default();
     while read < block.0.len() {
         if read != write {
             debug_assert!(matches!(block.0[write], Statement::Empty(_)));
@@ -357,7 +358,7 @@ fn rebuild_current_block(block: &mut Block, captured: &rustc_hash::FxHashSet<RcL
             continue;
         }
         let (prefix, remaining) = block.0.split_at_mut(read);
-        if !private || keeps_stores(prefix[index].as_assign().unwrap().right[0].as_table().unwrap(), &object_local, remaining) {
+        if !private || keeps_stores(prefix[index].as_assign().unwrap().right[0].as_table().unwrap(), &object_local, remaining, remaining, &mut mentions) {
             continue;
         }
         let table = prefix[index].as_assign_mut().unwrap().right[0]
@@ -904,14 +905,43 @@ fn lower_array_keys(table: &mut Table) -> Result<usize, &'static str> {
 /// Whether the stores after `local object = table` stay stores: they were
 /// in the source ([`crate::stores_record`]), and Luau sizes the printed `{}`
 /// from them as it did then (an unsized one it did not size from stores).
-fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement]) -> bool {
+fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[Statement], mentions: &mut LastMentions) -> bool {
     let crate::TableShape::NewTable { hash, .. } = table.2 else { return false };
     crate::stores_record(table, object, rest)
         && (hash == 0 || {
             let mut prediction = ArrayPrediction { object, size: 0, loops: Default::default(), fields: Default::default() };
-            prediction.block(rest);
+            prediction.block(mentions.until(object, rest, block));
             prediction.fields.len().next_power_of_two() == hash as usize
         })
+}
+
+/// How far from the end of a block each local last occurs, found on first use.
+/// A pass asks of what follows the constructor it is at, and moves only what
+/// stands before the next one it comes to.
+#[derive(Default)]
+struct LastMentions(Option<rustc_hash::FxHashMap<RcLocal, usize>>);
+
+impl LastMentions {
+    /// `rest`, the end of `block`, up to the last mention of `object`.
+    fn until<'a>(&mut self, object: &RcLocal, rest: &'a [Statement], block: &[Statement]) -> &'a [Statement] {
+        fn record(statements: &[Statement], from_end: usize, last: &mut rustc_hash::FxHashMap<RcLocal, usize>) {
+            for statement in statements {
+                let mut mention = |local: &RcLocal| { last.insert(local.clone(), from_end); true };
+                statement.visit_local_reads(&mut mention);
+                statement.visit_local_writes(&mut mention);
+                crate::functions::child_blocks(statement, &mut |block| record(block, from_end, last));
+            }
+        }
+        let last = self.0.get_or_insert_with(|| {
+            let mut last = Default::default();
+            for (index, statement) in block.iter().enumerate() {
+                record(std::slice::from_ref(statement), block.len() - index, &mut last);
+            }
+            last
+        });
+        let from_end = last.get(object).copied().unwrap_or(usize::MAX);
+        &rest[..(rest.len() + 1).saturating_sub(from_end)]
+    }
 }
 
 /// Whether Luau gives the printed `local object = {}` the array part the
@@ -951,7 +981,10 @@ impl ArrayPrediction<'_> {
 
     fn statement(&mut self, statement: &Statement) {
         match statement {
-            Statement::Assign(assign) if !assign.prefix && !crate::formatter::prints_as_compound(assign) => {
+            Statement::Assign(assign) if !assign.prefix
+                && assign.left.iter().any(|left| matches!(left, LValue::Index(Index { left: box RValue::Local(base), .. }) if base == self.object))
+                && !crate::formatter::prints_as_compound(assign) =>
+            {
                 for left in &assign.left {
                     if let LValue::Index(Index { left: box RValue::Local(base), right: key, .. }) = left
                         && base == self.object
@@ -997,11 +1030,7 @@ impl ArrayPrediction<'_> {
             }
             _ => {}
         }
-        statement.traverse_rvalues_ref(&mut |value| {
-            if let RValue::Closure(closure) = value {
-                self.block(&closure.function.lock().body);
-            }
-        });
+        statement.traverse_rvalues_ref(&mut |value| self.closure(value));
         match statement {
             Statement::If(node) => {
                 self.block(&node.then_block.lock());
@@ -1015,13 +1044,17 @@ impl ArrayPrediction<'_> {
     }
 
     fn closures(&mut self, value: &RValue) {
-        let mut visit = |value: &RValue| {
-            if let RValue::Closure(closure) = value {
-                self.block(&closure.function.lock().body);
-            }
-        };
-        visit(value);
-        value.traverse_rvalues_ref(&mut visit);
+        self.closure(value);
+        value.traverse_rvalues_ref(&mut |value| self.closure(value));
+    }
+
+    /// Only a closure that captures the table stores into it.
+    fn closure(&mut self, value: &RValue) {
+        if let RValue::Closure(closure) = value
+            && closure.upvalues.iter().any(|(crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local))| local == self.object)
+        {
+            self.block(&closure.function.lock().body);
+        }
     }
 }
 
@@ -1233,6 +1266,7 @@ fn sink_total_table_declarations(
     // its terminating non-declaration stays at the same index. Find each run's
     // endpoint once before examining expensive dependency/read predicates.
     let mut declarations_end = 0;
+    let mut mentions = LastMentions::default();
     while index + 2 < block.0.len() {
         let Some(object) = table_constructor_local(&block.0[index]) else {
             index += 1;
@@ -1262,7 +1296,7 @@ fn sink_total_table_declarations(
             .as_table()
             .unwrap();
         if !crate::side_effects::is_total_table(table)
-            || keeps_stores(table, &object, &block.0[declarations_end..])
+            || keeps_stores(table, &object, &block.0[declarations_end..], &block.0, &mut mentions)
         {
             index += 1;
             continue;
@@ -1393,6 +1427,7 @@ fn sink_private_constructor_regions(
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
+    let mut mentions = LastMentions::default();
     while index + 2 < block.0.len() {
         let Some(object) = constructed_local(&block.0[index]) else { index += 1; continue; };
         let declared = block.0[index].as_assign().unwrap().prefix;
@@ -1421,7 +1456,7 @@ fn sink_private_constructor_regions(
                         // wrote; a template waits for its values.
                         && (!proof.looped || matches!(table.2, crate::TableShape::Template { .. }))
                         && can_fold_table_field_assignment(key, value, &object)
-                        && !keeps_stores(table, &object, &block.0[next..])
+                        && !keeps_stores(table, &object, &block.0[next..], &block.0, &mut mentions)
                         && absorbs_store(table, key, value)),
                 Statement::SetList(list) => can_append_set_list(table, list, &object),
                 _ => false,

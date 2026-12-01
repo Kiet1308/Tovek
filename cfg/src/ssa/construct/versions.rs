@@ -711,6 +711,31 @@ impl<'a> Constructor<'a> {
         }
     }
 
+    /// The values `if x == K then x = y end` gives a variable: the one kept,
+    /// and where both meet.
+    fn defaults(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        for (parameters, edges) in self.parameters.iter().zip(&self.incoming_of) {
+            if parameters.is_empty() { continue; }
+            let edges = &self.incoming[edges.clone()];
+            for (stored, &(_, arm)) in edges.iter().enumerate() {
+                let &[(_, branch)] = &self.incoming[self.incoming_of[arm].clone()] else { continue };
+                let Some(kept) = edges.iter().position(|&(_, from)| from == branch) else { continue };
+                let Some(ast::Statement::If(test)) = self.function.block(self.dfs[branch]).and_then(|block| block.last()) else { continue };
+                let ast::RValue::Binary(ast::Binary {
+                    left: box ast::RValue::Local(tested), right: box ast::RValue::Literal(_),
+                    operation: ast::BinaryOperation::Equal | ast::BinaryOperation::NotEqual, ..
+                }) = &test.condition else { continue };
+                let register = self.register_of(tested);
+                found.extend(parameters.iter()
+                    .filter(|&&(parameter, first)| Some(self.versions[parameter as usize].register) == register
+                        && self.arguments[first + kept] != self.arguments[first + stored])
+                    .flat_map(|&(parameter, first)| [parameter, self.arguments[first + kept]]));
+            }
+        }
+        found
+    }
+
     /// The versions that join a different one of their register in a parameter.
     fn joined_versions(&self) -> FxHashSet<u32> {
         let parameters = self.parameters.iter().zip(&self.incoming_of).flat_map(|(parameters, edges)| {
@@ -750,7 +775,8 @@ impl<'a> Constructor<'a> {
             .map(|parameter| self.register_of(parameter)).collect::<FxHashSet<_>>();
         // A variable assigned again keeps its values apart from what they copy,
         // as does one whose value joins another from a second variable.
-        let variables = replaced.iter().flat_map(|(version, replaced)| replaced.iter().chain([version])).copied().collect::<FxHashSet<_>>();
+        let variables = replaced.iter().flat_map(|(version, replaced)| replaced.iter().chain([version])).copied()
+            .chain(self.defaults()).collect::<FxHashSet<_>>();
         let cell = |version: u32| cells[self.versions[version as usize].register];
         // `a or b` tests a copy of `a`.
         let takes_over = |copy: &Copy| !self.function.inlined_elsewhere && self.versions[copy.from as usize].joined && !self.versions[copy.from as usize].tested

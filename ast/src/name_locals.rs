@@ -2192,6 +2192,8 @@ struct LocalUsage {
     class_name: Agreed,
     /// `setmetatable` gives it a metatable.
     given_metatable: bool,
+    /// How many locals are declared as a field of it.
+    fields_declared: usize,
     /// Indexes a table.
     used_as_key: bool,
     /// Every value assigned is the result of a call of a plain function.
@@ -2453,10 +2455,34 @@ fn keeps_assignment_role(local: &RcLocal, value: &RValue) -> bool {
     }
 }
 
+fn note_field_declaration(assign: &crate::Assign, usage: &mut FxHashMap<usize, LocalUsage>) {
+    if assign.prefix && let [RValue::Index(Index { left: box RValue::Local(object), .. })] = assign.right.as_slice() {
+        usage.entry(local_ptr(object)).or_default().fields_declared += 1;
+    }
+}
+
+/// What a module is loaded by: `require(script.Maid)`, or roblox-ts'
+/// `TS.import(script, script.Parent, "maid")` and the path it names.
+fn module_load(value: &RValue) -> Option<Option<&str>> {
+    let (RValue::Call(call) | RValue::Select(Select::Call(call))) = value else { return None };
+    if global_name(&call.value) == Some("require") { return Some(None); }
+    let RValue::Index(callee) = &*call.value else { return None };
+    let script = call.arguments.first().is_some_and(|first| global_name(first) == Some("script"));
+    if !script || !matches!(&*callee.left, RValue::Local(_)) || index_key(callee) != Some("import") { return None; }
+    // A package is `TS.getModule(script, "@rbxts", "react").out`.
+    let mut path = call.arguments.last()?;
+    while let RValue::Index(index) = path { path = &index.left; }
+    Some(match path {
+        RValue::Call(package) | RValue::Select(Select::Call(package)) => package.arguments.last().and_then(string_literal),
+        path => string_literal(path),
+    })
+}
+
 fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, RValue>, usage: &mut FxHashMap<usize, LocalUsage>) {
     let entry = usage.entry(local_ptr(local)).or_default();
     entry.count_role_source = count_role_source(value, 0);
     entry.size_role_source = size_role_source(value, 0);
+    if let Some(name) = metatable_name(value) { entry.class_name.note(Some(name)); }
     if let RValue::Table(table) = value {
         for (key, value) in &table.0 {
             if let Some(key) = key { note_object_name(key, Some(value), entry); }
@@ -3078,6 +3104,19 @@ fn pascal_name(name: &str) -> Option<&str> {
         && name.contains(|c: char| c.is_ascii_lowercase())).then_some(name)
 }
 
+/// The name a class gives of itself: `setmetatable({}, { __tostring =
+/// function() return "Maid" end })`, as roblox-ts writes one.
+fn metatable_name(value: &RValue) -> Option<String> {
+    let (RValue::Call(call) | RValue::Select(Select::Call(call))) = value else { return None };
+    let Some(RValue::Table(metatable)) = call.arguments.get(1).filter(|_| global_name(&call.value) == Some("setmetatable")) else { return None };
+    let text = metatable.0.iter().find(|(key, _)| key.as_ref().and_then(string_literal) == Some("__tostring")).map(|(_, value)| value);
+    let Some(RValue::Closure(text)) = text else { return None };
+    let function = text.function.lock();
+    let [Statement::Return(ret)] = function.body.0.as_slice() else { return None };
+    let [name] = ret.values.as_slice() else { return None };
+    string_literal(name).and_then(pascal_name).map(str::to_string)
+}
+
 fn note_object_name(key: &RValue, value: Option<&RValue>, entry: &mut LocalUsage) {
     if string_literal(key) == Some("ClassName") {
         entry.class_name.note(value.and_then(string_literal).and_then(pascal_name).map(str::to_string));
@@ -3330,6 +3369,7 @@ fn gather_usage_in(
             Statement::Call(call) => note_call_usage(call, in_loop, aliases, context.callee_aliases, usage),
             Statement::MethodCall(method_call) => note_method_usage(method_call, usage),
             Statement::Assign(assign) => {
+                note_field_declaration(assign, usage);
                 for (index, lvalue) in assign.left.iter().enumerate() {
                     let rvalue = assign.right.get(index);
                     note_field_store(lvalue, rvalue, usage);
@@ -3373,6 +3413,12 @@ fn gather_usage_in(
             }
             Statement::Return(ret) => {
                 for value in &ret.values {
+                    // `return self:constructor(...) or self` returns it too.
+                    let value = match value {
+                        RValue::Binary(Binary { left: box RValue::MethodCall(call) | box RValue::Select(Select::MethodCall(call)),
+                            right, operation: BinaryOperation::Or, .. }) if call.value == *right => &**right,
+                        value => value,
+                    };
                     if let RValue::Local(local) = value {
                         usage.entry(local_ptr(local)).or_default().returned = true;
                     }
@@ -3814,6 +3860,8 @@ struct Namer {
     /// Root locals declared from a table literal. A root-level final return of
     /// one of these locals can safely use the script/module name.
     module_table_locals: FxHashSet<usize>,
+    /// Locals holding a loaded module.
+    loaded: FxHashSet<usize>,
     /// Locals that have already been named.
     named: FxHashSet<usize>,
     /// Locals bound to a closure. Such a local keeps its (function-derived) name
@@ -4662,6 +4710,26 @@ impl Namer {
         (index_key(callee) == Some("new")).then(|| self.hint_name(class).and_then(pascal_name).and_then(sanitize))?
     }
 
+    /// The name of a module's field, which sources keep (`Fusion.New`), and of
+    /// what roblox-ts loads: a module it takes apart has an underscore.
+    fn import_name(&self, local: &RcLocal, value: &RValue, is_root: bool) -> Option<String> {
+        if let RValue::Index(index) = value {
+            if global_name(&index.left) == Some("_G") && global_name(&index.right) == Some("script") { return Some("TS".to_string()); }
+            let module = module_load(&index.left).is_some()
+                || matches!(&*index.left, RValue::Local(module) if self.loaded.contains(&local_ptr(module)));
+            let key = index_key(index).filter(|key| is_root && module && key.starts_with(|c: char| c.is_ascii_uppercase()))?;
+            return sanitize_preserve(key);
+        }
+        let path = module_load(value)??;
+        let taken_apart = self.usage.get(&local_ptr(local)).is_some_and(|usage| usage.fields_declared != 0
+            && self.counts.get(&local_ptr(local)).is_some_and(|count| count.reads == usage.fields_declared));
+        if taken_apart {
+            let name: String = path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            return crate::valid_source_name(&name).then(|| format!("_{name}"));
+        }
+        sanitize_pascal(&path.split(|c: char| !c.is_ascii_alphanumeric()).map(capitalize_first).collect::<String>())
+    }
+
     /// A function stored in a field whose first parameter has private fields
     /// is a method spelled with a dot.
     fn receiver_hint(&mut self, function: &crate::Function) {
@@ -4675,11 +4743,6 @@ impl Namer {
 
     fn declaration_fallback_hints(&mut self, local: &RcLocal, rvalue: &RValue) {
         let inlinable_temp = self.is_inlinable_temp(local);
-        let usage = self.usage.get(&local_ptr(local));
-        let class_name = usage.and_then(|usage| usage.class_name.name()).map(str::to_string);
-        if let Some(name) = class_name {
-            self.set_hint(local, name, 92);
-        }
         if let Some(name) = self.loaded_module_name(rvalue) {
             self.set_hint(local, name, 70);
         }
@@ -5874,6 +5937,14 @@ impl Namer {
                             {
                                 self.movable_temp_locals.insert(local_ptr(local));
                             }
+                            if assign.prefix && module_load(rvalue).is_some() { self.loaded.insert(local_ptr(local)); }
+                            if assign.prefix && !conflict && let Some(name) = self.import_name(local, rvalue, is_root) {
+                                self.set_hint(local, name, 75);
+                            }
+                            let class_name = self.usage.get(&local_ptr(local)).and_then(|usage| usage.class_name.name()).map(str::to_string);
+                            if let Some(name) = class_name.filter(|_| !collapse_candidate) {
+                                self.set_hint(local, name, 92);
+                            }
                             if assign.prefix && !collapse_candidate && !conflict {
                                 self.declaration_fallback_hints(local, rvalue);
                             }
@@ -6494,6 +6565,7 @@ fn name_locals_impl<const REFERENCE: bool>(
         instance_assignment_hints: FxHashMap::default(),
         instance_assignment_conflicts: FxHashSet::default(),
         module_table_locals: FxHashSet::default(),
+        loaded: FxHashSet::default(),
         named: FxHashSet::default(),
         closure_locals: FxHashSet::default(),
         usage,
@@ -12538,6 +12610,40 @@ mod tests {
         assert_eq!(name_of(&humanoid), "humanoid");
         assert_eq!(name_of(&shared), "Shared");
         assert_eq!(name_of(&inner), "children");
+    }
+
+    /// As roblox-ts writes them: what it loads, what it takes of it, a class.
+    #[test]
+    fn roblox_ts_modules_and_classes_keep_their_names() {
+        let [ts, react, layout, rect, icon, class, object] = std::array::from_fn(|_| RcLocal::default());
+        let import = |arguments: Vec<RValue>| call(member(ts.clone().into(), "import"), [vec![global("script")], arguments].concat());
+        let package = call(member(ts.clone().into(), "getModule"), vec![global("script"), string("@rbxts"), string("react-roblox")]);
+        let mut text = Function::default();
+        text.body = Block(vec![Return::new(vec![string("SelectTest")]).into()]);
+        let metatable = RValue::Table(crate::Table(vec![(Some(string("__tostring")), closure_of(text))], Default::default(), Default::default()));
+        let mut new = Function::default();
+        new.body = Block(vec![
+            declare(&object, call(global("setmetatable"), vec![crate::Table::default().into(), class.clone().into()])),
+            Return::new(vec![Binary::new(method_call(object.clone().into(), "constructor", vec![]), object.clone().into(), BinaryOperation::Or).into()]).into(),
+        ]);
+        let mut class_declaration = Assign::new(vec![class.clone().into()], vec![]);
+        class_declaration.prefix = true;
+        let mut block = Block(vec![
+            class_declaration.into(),
+            declare(&ts, RValue::Index(Index::new(global("_G"), global("script")))),
+            declare(&react, import(vec![member(package, "out")])),
+            declare(&layout, import(vec![global("script"), string("Helpers"), string("layout.helper")])),
+            declare(&rect, member(layout.clone().into(), "Rect")),
+            declare(&icon, member(import(vec![global("script"), string("Surface")]), "Icon")),
+            Assign::new(vec![class.clone().into()], vec![call(global("setmetatable"), vec![crate::Table::default().into(), metatable])]).into(),
+            Statement::Call(Call::new(global("run"), vec![closure_of(new)])),
+        ]);
+        for local in [&ts, &react, &rect, &icon, &class] {
+            block.0.extend([use_local(local), use_local(local)]);
+        }
+        name_locals(&mut block, true);
+        let names = [&ts, &react, &layout, &rect, &icon, &class, &object].map(name_of);
+        assert_eq!(names, ["TS", "ReactRoblox", "_layout_helper", "Rect", "Icon", "SelectTest", "self"]);
     }
 
     /// An unused declaration still evaluates its value, so strong evidence

@@ -48,7 +48,7 @@ fn captured_only(after: &[Statement], local: &RcLocal) -> bool {
     });
     captured && !other
         && nested_blocks(holder).is_empty()
-        && count_local_reads(&after[at + 1..], local) == 0
+        && !super::local_queries::reads(&after[at + 1..], local)
         && after.iter().all(|statement| crate::LocalRw::visit_local_writes(statement, &mut |written| written != local))
 }
 

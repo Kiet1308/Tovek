@@ -261,6 +261,9 @@ struct Analysis {
     nil_definitions: OnceCell<FxHashMap<RcLocal, Option<NodeIndex>>>,
     proof_census: OnceCell<ProofCensus>,
     loop_census: OnceCell<ProofCensus>,
+    /// Where closures capturing each local are made, inside structured
+    /// statements and other closures too.
+    captured_by: OnceCell<FxHashMap<RcLocal, Vec<ProofSite>>>,
     dominators: DominanceIndex,
 }
 
@@ -622,7 +625,7 @@ mod dominance_regressions {
                     let mut invalid = false;
                     for &node in &nodes {
                         for statement in function.block(node).unwrap().iter() {
-                            if statement.values_written().into_iter().any(|written| written == local) {
+                            if statement.any_local_write(&mut |written| written == local) {
                                 if node == init && Builder::is_nil_assignment(statement, local) {
                                     saw_nil = true;
                                 } else {
@@ -887,7 +890,6 @@ fn collect_rvalue_captures_with_seen(
     });
 }
 
-#[cfg(test)]
 fn collect_statement_captures(statement: &Statement, captured: &mut FxHashSet<RcLocal>) {
     let mut seen_closures = FxHashSet::default();
     collect_statement_captures_with_seen(statement, captured, &mut seen_closures);
@@ -1454,6 +1456,7 @@ impl Analysis {
             nil_definitions: OnceCell::new(),
             proof_census: OnceCell::new(),
             loop_census: OnceCell::new(),
+            captured_by: OnceCell::new(),
             dominators,
         })
     }
@@ -1480,6 +1483,30 @@ impl Analysis {
             }
             ProofCensus::new(function, &self.nodes, Some(tracked))
         })
+    }
+
+    /// Whether a closure made in a node of `scope` captures one of `locals`;
+    /// on an edge from one only where `edges`. A closure's body names the
+    /// cells it shares with the function once the bodies are linked, after
+    /// this: its captures stay those of its creation.
+    fn captured_in(&self, function: &Function, locals: &[RcLocal], edges: bool, scope: impl Fn(NodeIndex) -> bool) -> bool {
+        let captured_by = self.captured_by.get_or_init(|| {
+            let mut captured_by: FxHashMap<RcLocal, Vec<ProofSite>> = FxHashMap::default();
+            for &site in &self.loop_census(function).dynamic_captures {
+                let mut captures = FxHashSet::default();
+                match site {
+                    ProofSite::Statement(node, index) => collect_statement_captures(&function.block(node).unwrap()[index], &mut captures),
+                    ProofSite::Edge(_, edge, index) => collect_rvalue_captures(
+                        &function.graph().edge_weight(edge).unwrap().arguments[index].1, &mut captures),
+                }
+                for local in captures {
+                    captured_by.entry(local).or_default().push(site);
+                }
+            }
+            captured_by
+        });
+        locals.iter().filter_map(|local| captured_by.get(local)).flatten()
+            .any(|&site| (edges || matches!(site, ProofSite::Statement(..))) && scope(site.node()))
     }
 
     fn proof_nodes(&self, function: &Function, locals: impl IntoIterator<Item = u64>, access: u8) -> Vec<NodeIndex> {
@@ -3839,9 +3866,7 @@ impl<'a> Builder<'a> {
                     analysis.ref_captured_locals_before_init(function, info.init);
                 if suffix.clone().any(|statement| {
                     statement
-                        .values_written()
-                        .into_iter()
-                        .any(|written| pre_init_captures.contains(written))
+                        .any_local_write(&mut |written| pre_init_captures.contains(written))
                 }) {
                     return Some(UnsafeStructureReason::CapturedCellReorder);
                 }
@@ -3854,9 +3879,7 @@ impl<'a> Builder<'a> {
                         });
                 if suffix.clone().any(|statement| {
                     statement
-                        .values_written()
-                        .into_iter()
-                        .any(|written| right_captures.contains(written))
+                        .any_local_write(&mut |written| right_captures.contains(written))
                 }) {
                     return Some(UnsafeStructureReason::CapturedCellReorder);
                 }
@@ -4209,27 +4232,14 @@ impl<'a> Builder<'a> {
         results
             .iter()
             .filter(|local| {
-                self.analysis.proof_nodes(self.function, [local.stable_id()], PROOF_READ | PROOF_CAPTURE).iter().any(|node| {
-                    if info.nodes.contains(node) {
-                        return false;
-                    }
-                    let read_in_block = self.function.block(*node).is_some_and(|block| {
-                        block.iter().any(|statement| {
-                            statement
-                                .values_read()
-                                .into_iter()
-                                .any(|read| read == *local)
-                                || statement_captures_any(statement, std::slice::from_ref(*local))
-                        })
-                    });
-                    let read_on_edge = self.function.edges(*node).any(|edge| {
-                        edge.weight().arguments.iter().any(|(_, value)| {
-                            value.values_read().into_iter().any(|read| read == *local)
-                                || rvalue_captures_any(value, std::slice::from_ref(*local))
-                        })
-                    });
-                    read_in_block || read_on_edge
-                })
+                self.analysis.proof_nodes(self.function, [local.stable_id()], PROOF_READ).iter().any(|node| {
+                    !info.nodes.contains(node)
+                        && (self.function.block(*node).is_some_and(|block| {
+                            block.iter().any(|statement| statement.any_local_read(&mut |read| read == *local))
+                        }) || self.function.edges(*node).any(|edge| {
+                            edge.weight().arguments.iter().any(|(_, value)| value.any_local_read(&mut |read| read == *local))
+                        }))
+                }) || self.analysis.captured_in(self.function, std::slice::from_ref(*local), true, |node| !info.nodes.contains(&node))
             })
             .cloned()
             .map(|local| (local, RcLocal::default()))
@@ -4482,9 +4492,7 @@ impl<'a> Builder<'a> {
                 self.function.block(*node).is_some_and(|block| {
                     block.iter().any(|statement| {
                         if !statement
-                            .values_written()
-                            .into_iter()
-                            .any(|written| written == local)
+                            .any_local_write(&mut |written| written == local)
                         {
                             return false;
                         }
@@ -4527,9 +4535,7 @@ impl<'a> Builder<'a> {
                     let block_write = self.function.block(*node).is_some_and(|block| {
                         block.iter().any(|statement| {
                             statement
-                                .values_written()
-                                .into_iter()
-                                .any(|written| written == result)
+                                .any_local_write(&mut |written| written == result)
                         })
                     });
                     let edge_write = self.function.edges(*node).any(|edge| {
@@ -4606,17 +4612,15 @@ impl<'a> Builder<'a> {
                 }
                 self.function.block(*node).is_some_and(|block| {
                     block.iter().any(|statement| {
-                        statement.values_read().into_iter().any(|read| read == result)
+                        statement.any_local_read(&mut |read| read == result)
                             || statement
-                                .values_written()
-                                .into_iter()
-                                .any(|written| written == result)
+                                .any_local_write(&mut |written| written == result)
                             || statement_captures_any(statement, std::slice::from_ref(result))
                     })
                 }) || self.function.edges(*node).any(|edge| {
                     edge.weight().arguments.iter().any(|(destination, value)| {
                         destination == result
-                            || value.values_read().into_iter().any(|read| read == result)
+                            || value.any_local_read(&mut |read| read == result)
                             || rvalue_captures_any(value, std::slice::from_ref(result))
                     })
                 })
@@ -4625,21 +4629,7 @@ impl<'a> Builder<'a> {
     }
 
     fn has_unsafe_captured_result_escape(&self, info: &LoopInfo) -> bool {
-        self.analysis.proof_nodes(self.function, info.res_locals.iter().map(RcLocal::stable_id), PROOF_CAPTURE).iter().any(|node| {
-            if info.nodes.contains(node) {
-                return false;
-            }
-            self.function.block(*node).is_some_and(|block| {
-                block
-                    .iter()
-                    .any(|statement| statement_captures_any(statement, &info.res_locals))
-            }) || self.function.edges(*node).any(|edge| {
-                edge.weight()
-                    .arguments
-                    .iter()
-                    .any(|(_, value)| rvalue_captures_any(value, &info.res_locals))
-            })
-        })
+        self.analysis.captured_in(self.function, &info.res_locals, true, |node| !info.nodes.contains(&node))
     }
 
     /// Whether each iteration of the `outer` loop has its own results: no
@@ -4658,7 +4648,7 @@ impl<'a> Builder<'a> {
                 })) && self.function.edges(*node).all(|edge| edge.weight().arguments.iter().all(|(destination, value)| if inside {
                     !rvalue_has_ref_capture_of(value, results)
                 } else {
-                    !results.contains(destination) && !value.values_read().into_iter().any(|read| results.contains(read))
+                    !results.contains(destination) && !value.any_local_read(&mut |read| results.contains(read))
                         && !rvalue_captures_any(value, results)
                 }))
             })
@@ -4723,8 +4713,7 @@ impl<'a> Builder<'a> {
                 self.function.block(*node).is_some_and(|block| {
                     let writes_result = *node == info.init
                         && block.iter().skip(init_index + 1).any(|statement| {
-                            statement.values_written().into_iter()
-                                .any(|local| info.res_locals.contains(local))
+                            statement.any_local_write(&mut |local| info.res_locals.contains(local))
                         });
                     let mut captures = FxHashSet::default();
                     collect_block_captures_with_seen(block, &mut captures, &mut FxHashSet::default());
@@ -4787,8 +4776,7 @@ impl<'a> Builder<'a> {
             self.function.block(*node).is_some_and(|block| {
                 let writes_result = *node == info.init
                     && block.iter().skip(init_index + 1).any(|statement| {
-                        statement.values_written().into_iter()
-                            .any(|local| info.res_locals.contains(local))
+                        statement.any_local_write(&mut |local| info.res_locals.contains(local))
                     });
                 let mut captures = FxHashSet::default();
                 collect_block_captures_with_seen(block, &mut captures, &mut FxHashSet::default());
@@ -4820,7 +4808,7 @@ impl<'a> Builder<'a> {
             && store.left.len() == 1
             && store.right.len() == 1
             && store.left[0].as_local() == Some(self.rewrite.get(result).unwrap_or(result))
-            && !store.right[0].values_read().into_iter().any(|read| read == result)
+            && !store.right[0].any_local_read(&mut |read| read == result)
         {
             store.left[0] = LValue::Local(export.clone());
         } else {
@@ -5073,15 +5061,14 @@ impl<'a> Builder<'a> {
         // the loop has freed): the source has no name for them. Outside the
         // loop a write is the initialization that stores them.
         let touches_hidden = |statement: &Statement, in_body: bool| {
-            let hidden = |locals: Vec<&RcLocal>| locals.into_iter().any(|local| hidden_operands.contains(local));
-            hidden(statement.values_read())
-                || (in_body && hidden(statement.values_written()))
-                || statement_captures_any(statement, &hidden_operands)
+            statement.any_local_read(&mut |local| hidden_operands.contains(local))
+                || (in_body && statement.any_local_write(&mut |local| hidden_operands.contains(local)))
         };
-        if self.function.blocks().filter(|(node, _)| *node != info.header).any(|(node, block)| {
-            let in_body = info.nodes.contains(&node);
-            block.iter().any(|statement| touches_hidden(statement, in_body))
-        }) {
+        if self.analysis.proof_nodes(self.function, hidden_operands.iter().map(RcLocal::stable_id),
+            PROOF_READ | PROOF_WRITE).iter().filter(|node| **node != info.header).any(|node| {
+            let in_body = info.nodes.contains(node);
+            self.function.block(*node).is_some_and(|block| block.iter().any(|statement| touches_hidden(statement, in_body)))
+        }) || self.analysis.captured_in(self.function, &hidden_operands, false, |node| node != info.header) {
             return None;
         }
         output.extend(
@@ -5219,7 +5206,7 @@ impl<'a> Builder<'a> {
                 && self.function.edges(*node).all(|edge| {
                     edge.weight().arguments.iter().all(|(destination, value)| {
                         destination != counter
-                            && !value.values_read().into_iter().any(|read| read == counter)
+                            && !value.any_local_read(&mut |read| read == counter)
                             && !rvalue_captures_any(value, one)
                     })
                 })
@@ -5249,13 +5236,13 @@ impl<'a> Builder<'a> {
                 block.iter().all(|statement| {
                     !statement_captures_any(statement, one)
                         && (markers_and_adapters(node)
-                            || !statement.values_written().into_iter().any(|written| written == counter))
+                            || !statement.any_local_write(&mut |written| written == counter))
                 })
             });
             let edges_ok = self.function.edges(*node).all(|edge| {
                 edge.weight().arguments.iter().all(|(destination, value)| {
                     destination != counter
-                        && !value.values_read().into_iter().any(|read| read == counter)
+                        && !value.any_local_read(&mut |read| read == counter)
                         && !rvalue_captures_any(value, one)
                 })
             });
@@ -5268,8 +5255,8 @@ impl<'a> Builder<'a> {
                     let store = matches!(statement, Statement::Assign(assign)
                         if assign.left.len() == 1 && assign.right.len() == 1
                             && assign.left[0].as_local() == Some(counter));
-                    let reads = statement.values_read().into_iter().any(|read| read == counter);
-                    let writes = statement.values_written().into_iter().any(|written| written == counter);
+                    let reads = statement.any_local_read(&mut |read| read == counter);
+                    let writes = statement.any_local_write(&mut |written| written == counter);
                     if store && !reads {
                         stored = true;
                         true
@@ -5703,9 +5690,7 @@ impl<'a> Builder<'a> {
             // rather than silently turning a non-empty loop into `while nil`.
             if block.iter().any(|statement| {
                 statement
-                    .values_read()
-                    .into_iter()
-                    .any(|read| scoped_locals.iter().any(|local| local == read))
+                    .any_local_read(&mut |read| scoped_locals.iter().any(|local| local == read))
                     || statement_captures_any(statement, &scoped_locals)
             }) {
                 return None;
@@ -5972,9 +5957,7 @@ impl<'a> Builder<'a> {
         fn block_reads_or_captures(block: &Block, local: &RcLocal) -> bool {
             block.iter().any(|statement| {
                 statement
-                    .values_read()
-                    .into_iter()
-                    .any(|read| read == local)
+                    .any_local_read(&mut |read| read == local)
                     || statement_captures_any(statement, std::slice::from_ref(local))
                     || match statement {
                         Statement::If(node) => {
@@ -6014,9 +5997,7 @@ impl<'a> Builder<'a> {
         fn block_has_bad_writes(block: &Block, local: &RcLocal) -> bool {
             block.iter().any(|statement| {
                 (statement
-                    .values_written()
-                    .into_iter()
-                    .any(|written| written == local)
+                    .any_local_write(&mut |written| written == local)
                     && !is_bool_assignment(statement, local, false))
                     || match statement {
                         Statement::If(node) => {
@@ -6039,9 +6020,7 @@ impl<'a> Builder<'a> {
         fn block_writes_local(block: &Block, local: &RcLocal) -> bool {
             block.iter().any(|statement| {
                 statement
-                    .values_written()
-                    .into_iter()
-                    .any(|written| written == local)
+                    .any_local_write(&mut |written| written == local)
                     || match statement {
                         Statement::If(node) => {
                             block_writes_local(&node.then_block.lock(), local)
@@ -6187,9 +6166,7 @@ impl<'a> Builder<'a> {
                 count
                     + usize::from(
                         statement
-                            .values_written()
-                            .into_iter()
-                            .any(|written| written == local),
+                            .any_local_write(&mut |written| written == local),
                     )
                     + match statement {
                         Statement::If(node) => {
@@ -6334,7 +6311,7 @@ impl<'a> Builder<'a> {
                     && !for_loop
                         .right
                         .iter()
-                        .any(|value| value.values_read().into_iter().any(|read| read == &guard))
+                        .any(|value| value.any_local_read(&mut |read| read == &guard))
                     && !for_loop
                         .right
                         .iter()
@@ -6375,7 +6352,7 @@ impl<'a> Builder<'a> {
         if for_loop
             .right
             .iter()
-            .any(|value| value.values_read().into_iter().any(|read| read == &local))
+            .any(|value| value.any_local_read(&mut |read| read == &local))
             || for_loop
                 .right
                 .iter()
@@ -6557,14 +6534,12 @@ impl<'a> Builder<'a> {
         // has no effect summary precise enough to prove their stability.
         if init_suffix.iter().any(|statement| {
             statement
-                .values_read()
-                .into_iter()
-                .any(|read| pre_init_captures.contains(read) || right_captures.contains(read))
+                .any_local_read(&mut |read| pre_init_captures.contains(read) || right_captures.contains(read))
         }) {
             return None;
         }
         if init_suffix.iter().any(|statement| {
-            statement.values_written().into_iter().any(|written| {
+            statement.any_local_write(&mut |written| {
                 right_reads.contains(written) || self.protected_locals.contains(written)
             })
         }) {
@@ -6572,9 +6547,7 @@ impl<'a> Builder<'a> {
         }
         if init_suffix.iter().any(|statement| {
             statement
-                .values_written()
-                .into_iter()
-                .any(|written| right_captures.contains(written))
+                .any_local_write(&mut |written| right_captures.contains(written))
         }) {
             // A closure in the iterator RHS may observe this cell while the
             // iterator is prepared.  Moving the suffix write before that call
@@ -6591,9 +6564,7 @@ impl<'a> Builder<'a> {
         // after it cannot observe the iterator call and are safe to ignore.
         if init_suffix.iter().any(|statement| {
             statement
-                .values_written()
-                .into_iter()
-                .any(|written| pre_init_captures.contains(written))
+                .any_local_write(&mut |written| pre_init_captures.contains(written))
         }) {
             return self.reject_unsafe(UnsafeStructureReason::CapturedCellReorder);
         }
@@ -6740,9 +6711,7 @@ impl<'a> Builder<'a> {
                     .iter()
                     .any(|protocol| protocol == destination)
                     || value
-                        .values_read()
-                        .into_iter()
-                        .any(|read| protocol_locals.iter().any(|protocol| protocol == read))
+                        .any_local_read(&mut |read| protocol_locals.iter().any(|protocol| protocol == read))
                     || rvalue_captures_any(value, &protocol_locals)
             })
         };
@@ -6847,15 +6816,11 @@ impl<'a> Builder<'a> {
                 .any(|local| protocol_locals.iter().any(|protocol| protocol == local))
                 || statement_captures_any(statement, &protocol_locals)
         };
+        let inside = |node: NodeIndex| node == info.header || node == info.init;
         if self.analysis.proof_nodes(self.function, protocol_locals.iter().map(RcLocal::stable_id),
-            PROOF_READ | PROOF_WRITE | PROOF_CAPTURE).iter().any(|node| {
-            *node != info.header
-                && *node != info.init
-                && self
-                    .function
-                    .block(*node)
-                    .is_some_and(|block| block.iter().any(touches_protocol))
-        }) {
+            PROOF_READ | PROOF_WRITE).iter().any(|node| {
+            !inside(*node) && self.function.block(*node).is_some_and(|block| block.iter().any(touches_protocol))
+        }) || self.analysis.captured_in(self.function, &protocol_locals, false, |node| !inside(node)) {
             return None;
         }
         if init_block.iter().take(init_index).any(touches_protocol)
@@ -6866,9 +6831,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .find_map(|statement| statement.as_generic_for_init())
                 .is_some_and(|init| {
-                    init.values_read()
-                        .into_iter()
-                        .any(|local| protocol_locals.iter().any(|protocol| protocol == local))
+                    init.any_local_read(&mut |local| protocol_locals.iter().any(|protocol| protocol == local))
                 })
         {
             return None;
@@ -6877,7 +6840,7 @@ impl<'a> Builder<'a> {
             *node != info.header
                 && self.function.block(*node).is_some_and(|block| {
                     block.iter().any(|statement| {
-                        statement.values_written().into_iter().any(|written| {
+                        statement.any_local_write(&mut |written| {
                             protocol_locals.iter().any(|protocol| written == protocol)
                         })
                     })
@@ -7005,7 +6968,7 @@ impl<'a> Builder<'a> {
             && self.function.block(info.normal_exit).is_some_and(|block| {
                 block.iter().any(|statement| {
                     info.res_locals.iter().any(|local| {
-                        statement.values_written().into_iter().any(|written| {
+                        statement.any_local_write(&mut |written| {
                             written == local && !Self::is_nil_assignment(statement, local)
                         })
                     })
@@ -7541,7 +7504,7 @@ impl<'a> Builder<'a> {
                 && block.iter().all(is_linear_statement)
                 && !block.iter().any(|statement| {
                     matches!(statement, Statement::Assign(assign) if assign.prefix)
-                        || statement.values_read().into_iter().any(|read| context.results.contains(read))
+                        || statement.any_local_read(&mut |read| context.results.contains(read))
                         || statement_captures_any(statement, context.results)
                 });
             if !trivia_or_nil && !linear_tail && !shared_copy && !copyable {
@@ -8278,7 +8241,7 @@ impl<'a> Builder<'a> {
             && self.function.predecessor_blocks(join).any(|predecessor| {
                 self.function.block(predecessor).is_some_and(|block| {
                     block.iter().any(|statement| {
-                        statement.values_written().into_iter().any(|local| read.contains(local))
+                        statement.any_local_write(&mut |local| read.contains(local))
                     })
                 })
             })
@@ -8891,9 +8854,7 @@ fn source_proves_for_prep_kind_with_alias_and_upvalues(
         // assignment.  A later non-global write must invalidate the alias.
         let definition = block.iter().take(marker).rev().find(|statement| {
             statement
-                .values_written()
-                .into_iter()
-                .any(|written| written == callee)
+                .any_local_write(&mut |written| written == callee)
         });
         let Some(definition) = definition else {
             return is_dominating_global(callee, name);
@@ -9545,7 +9506,7 @@ mod tests {
                     .block
                     .lock()
                     .iter()
-                    .any(|statement| statement.values_written().into_iter().any(|local| local == &guard))
+                    .any(|statement| statement.any_local_write(&mut |local| local == &guard))
         ));
     }
 

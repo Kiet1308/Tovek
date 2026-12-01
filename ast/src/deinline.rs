@@ -289,7 +289,7 @@ struct Target {
     /// then tries `true` and `false` for it.
     truth_params: Vec<RcLocal>,
     /// Those of them the pattern tests the type of ([`try_site_constant`]).
-    type_tested: std::cell::OnceCell<Vec<RcLocal>>,
+    type_tested: std::cell::OnceCell<TypeTested>,
     /// The [`Target::truth_params`] whose value is read too (`parent or
     /// root`, `if timeout then x.Value = timeout end`): an optional argument,
     /// left out rather than `false` where the copy says it was false.
@@ -856,6 +856,14 @@ impl LineFilter {
             _ => Default::default(),
         }).collect();
         Self { known, end, heads }
+    }
+
+    /// Where a copy from statement `i` on ends at the latest: before code on other lines.
+    fn reach(&self, i: usize, own_lines: crate::source_lines::SourceLines) -> usize {
+        if !own_lines.known() {
+            return self.heads.len();
+        }
+        self.heads[i..].iter().position(|head| head.known() && !head.overlaps(own_lines)).map_or(self.heads.len(), |at| i + at)
     }
 
     /// A copy opens with code on its helper's lines.
@@ -1663,7 +1671,7 @@ fn deinline_targets(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)
     }
     // What each literal captures, so no rewrite changes whether Luau shares
     // it (`literal_sharing`).
-    let _sharing = crate::literal_sharing::enter(body, chunk_orphans);
+    let _sharing = crate::literal_sharing::enter(body, chunk_orphans, kept);
     // Helpers every call of which returns exactly one value, read off the
     // declarations before any rewrite can replace one (`local f = factory()`
     // no longer shows `f`'s body). Only their calls may move into a place
@@ -2701,10 +2709,12 @@ impl<'a> Enclosing<'a> {
 }
 
 /// The tail liveness of a block's locals ([`tail_has_live`]): the index of
-/// its own statements, built on first use and dropped by the driver after
-/// each splice, and where the block sits.
+/// its own statements, built on first use and kept up by the driver with each
+/// splice, and where the block sits.
 #[derive(Default)]
 struct Liveness<'a> {
+    /// How far from the end of the block each local last occurs, which a
+    /// splice above leaves as it is.
     index: Option<FxHashMap<RcLocal, usize>>,
     around: Option<&'a Enclosing<'a>>,
     declared_outside: std::cell::OnceCell<FxHashMap<RcLocal, usize>>,
@@ -2713,6 +2723,14 @@ struct Liveness<'a> {
 impl<'a> Liveness<'a> {
     fn new(around: &'a Enclosing<'a>) -> Self {
         Self { around: Some(around), ..Self::default() }
+    }
+
+    /// `stmts[start..start + added]` replaced `removed` statements at `start`.
+    fn spliced(&mut self, stmts: &[Statement], start: usize, removed: usize, added: usize) {
+        let Some(index) = &mut self.index else { return };
+        let after = stmts.len() - start - added;
+        index.retain(|_, from_end| *from_end <= after || *from_end > after + removed);
+        record_last_occ(stmts, start..start + added, index);
     }
 
     /// Whether `local` is read after the block: one the block declares only
@@ -2728,7 +2746,7 @@ impl<'a> Liveness<'a> {
 }
 
 /// Map each local to the greatest top-level index `k` (in `from..stmts.len()`)
-/// whose statement reads-or-writes it. The read half mirrors `count_local_reads`
+/// whose statement reads-or-writes it, counted from the end of `stmts`. The read half mirrors `count_local_reads`
 /// and the write half reuses `collect_written`, so membership is identical to the
 /// per-statement predicate `any_local_live` tests. Rebuilt from the cursor on the
 /// rare accept; because the cursor only advances, occurrences below `from` are
@@ -2736,22 +2754,27 @@ impl<'a> Liveness<'a> {
 /// is sound.
 fn build_last_occ(stmts: &[Statement], from: usize) -> FxHashMap<RcLocal, usize> {
     let mut last_occ: FxHashMap<RcLocal, usize> = FxHashMap::default();
+    record_last_occ(stmts, from..stmts.len(), &mut last_occ);
+    last_occ
+}
+
+fn record_last_occ(stmts: &[Statement], range: std::ops::Range<usize>, last_occ: &mut FxHashMap<RcLocal, usize>) {
     let mut occ: FxHashSet<RcLocal> = FxHashSet::default();
-    for (k, s) in stmts.iter().enumerate().skip(from) {
-        collect_reads(std::slice::from_ref(s), &mut occ);
-        collect_written(std::slice::from_ref(s), &mut occ);
+    for k in range {
+        collect_reads(&stmts[k..=k], &mut occ);
+        collect_written(&stmts[k..=k], &mut occ);
+        let from_end = stmts.len() - k;
         for v in occ.drain() {
-            last_occ.insert(v, k); // k ascending ⇒ final stored value is the max
+            last_occ.entry(v).and_modify(|last| *last = from_end.min(*last)).or_insert(from_end);
         }
     }
-    last_occ
 }
 
 /// `any_local_live(&stmts[tail_start..], set)` via the tail-liveness index, built
 /// LAZILY on first use and cached in `last_occ` (the original `any_local_live`
 /// only ran on a successful unify, so eager per-block construction would do work
 /// for the many blocks that have a target in scope but never actually match).
-/// The cache is invalidated by the driver whenever it splices, so it is always
+/// The driver keeps it up whenever it splices ([`Liveness::spliced`]), so it is always
 /// consistent with the current `stmts`. (Empty `set` ⇒ false, matching
 /// `any_local_live`, and without forcing a build.) A local dead in the rest of
 /// the block is still live when read after the block
@@ -2771,7 +2794,8 @@ fn tail_has_live(
     // first query after each splice establishes `from`), so occurrences below
     // `from` are never inspected — see `build_last_occ`'s doc. Cheaper than from 0.
     let idx = last_occ.index.get_or_insert_with(|| build_last_occ(stmts, from));
-    set.iter().any(|v| idx.get(v).is_some_and(|&k| k >= tail_start)) || set.iter().any(|v| last_occ.live_after_block(v))
+    let tail = stmts.len() - tail_start;
+    set.iter().any(|v| idx.get(v).is_some_and(|&from_end| from_end <= tail)) || set.iter().any(|v| last_occ.live_after_block(v))
 }
 
 fn collapse_in_closures(rv: &mut RValue, facts: &Collapse) {
@@ -5424,8 +5448,8 @@ fn deinline_block(
             }
             let declaration = stmts.remove(at);
             stmts.insert(to, declaration);
-            last_occ.index = None;
             canon_cache.spliced(stmts, to, at + 1 - to, at + 1 - to);
+            last_occ.spliced(stmts, to, at + 1 - to, at + 1 - to);
             let next = (i + 1..stmts.len()).find(|&k| !matches!(stmts[k], Statement::Empty(_))).unwrap_or(stmts.len());
             let retried = try_match_at(
                 stmts,
@@ -5455,6 +5479,7 @@ fn deinline_block(
                         let declaration = stmts.remove(to);
                         stmts.insert(below, declaration);
                         canon_cache.spliced(stmts, to, below + 1 - to, below + 1 - to);
+                        last_occ.spliced(stmts, to, below + 1 - to, below + 1 - to);
                     }
                     i += 1;
                     anchor = next;
@@ -5463,8 +5488,8 @@ fn deinline_block(
                 other => {
                     let declaration = stmts.remove(to);
                     stmts.insert(at, declaration);
-                    last_occ.index = None;
                     canon_cache.spliced(stmts, to, at + 1 - to, at + 1 - to);
+                    last_occ.spliced(stmts, to, at + 1 - to, at + 1 - to);
                     if let Some(hit) = other {
                         newly.probe(current_func, &hit);
                         i += hit.consume + 1;
@@ -5504,8 +5529,8 @@ fn deinline_block(
             }
             let moved: Vec<Statement> = stmts.drain(at..i).collect();
             stmts.splice(to..to, moved);
-            last_occ.index = None;
             canon_cache.spliced(stmts, to, i - to, i - to);
+            last_occ.spliced(stmts, to, i - to, i - to);
             let retried = try_match_at(
                 stmts,
                 i,
@@ -5533,14 +5558,15 @@ fn deinline_block(
                         let moved: Vec<Statement> = stmts.drain(to..to + inert).collect();
                         stmts.splice(below..below, moved);
                         canon_cache.spliced(stmts, to, i - to, i - to);
+                        last_occ.spliced(stmts, to, i - to, i - to);
                     }
                     found = Some((hit, None));
                 }
                 other => {
                     let moved: Vec<Statement> = stmts.drain(to..to + inert).collect();
                     stmts.splice(at..at, moved);
-                    last_occ.index = None;
                     canon_cache.spliced(stmts, to, i - to, i - to);
+                    last_occ.spliced(stmts, to, i - to, i - to);
                     if let Some(hit) = other.filter(|hit| hit.absorbed > 0) {
                         newly.probe(current_func, &hit);
                         probed_past = Some(hit.consume);
@@ -5561,8 +5587,8 @@ fn deinline_block(
             for (end, at) in distant_literal_results(stmts, i, &ordered, targets) {
                 let declaration = stmts.remove(at);
                 stmts.insert(end, declaration);
-                last_occ.index = None;
                 canon_cache.spliced(stmts, end, at + 1 - end, at + 1 - end);
+                last_occ.spliced(stmts, end, at + 1 - end, at + 1 - end);
                 let retried = try_match_at(
                     stmts,
                     i,
@@ -5589,8 +5615,8 @@ fn deinline_block(
                 }
                 let declaration = stmts.remove(end);
                 stmts.insert(at, declaration);
-                last_occ.index = None;
                 canon_cache.spliced(stmts, end, at + 1 - end, at + 1 - end);
+                last_occ.spliced(stmts, end, at + 1 - end, at + 1 - end);
             }
         }
         // Guards SSA joined: a copy's own may be the last ones (`if c and c ~=
@@ -5748,6 +5774,7 @@ fn deinline_block(
                 }
             }
             newly.moved_functions = newly.moved_functions || block_has_closure(&stmts[start..start + removed]);
+            let added = replacement.len();
             stmts.splice(start..start + removed, replacement);
             if !hit.mode.is_empty() {
                 crate::telemetry::count(hit.mode, 1);
@@ -5756,10 +5783,8 @@ fn deinline_block(
             newly.splices += 1;
             newly.bodies.insert(current_func);
             i = if again { start } else { start + advance };
-            // The block changed; drop the cached index so the next query rebuilds
-            // it against the spliced `stmts`.
-            last_occ.index = None;
-            canon_cache.spliced(stmts, start, removed, advance);
+            canon_cache.spliced(stmts, start, removed, added);
+            last_occ.spliced(stmts, start, removed, added);
             anchor = i;
         } else {
             // A target declared inside a matched window went with it and is never
@@ -6438,6 +6463,7 @@ fn try_match_at(
         // copy of the helper in it: Luau inlines no function into one it is
         // inlined in, so no helper comes back into the other as its call.
         let is_func_body_top = is_func_body_top && !t.lines.as_ref().is_some_and(|lines| lines.copies(current_func, t.proto) > 0);
+        let reach = filter.filter(|_| i == anchor).map_or(stmts.len(), |filter| filter.reach(i, t.own_lines));
         let mut hit = if seen_without_site {
             None
         } else if t.hosted_only || hosted_only {
@@ -6464,7 +6490,7 @@ fn try_match_at(
                     .or_else(|| match_returned_value(stmts, i, t, is_func_body_top, last_occ, canon_cache, current_func))
             }
             (TKind::Value, ValueAnchor::AtPrefix) => {
-                match_value_prefixed(stmts, i, t, current_func, is_func_body_top, last_occ)
+                match_value_prefixed(stmts, i, t, current_func, is_func_body_top, last_occ, reach)
                     .or_else(|| match_returned_value(stmts, i, t, is_func_body_top, last_occ, canon_cache, current_func))
                     .or_else(|| {
                         // A specialized copy may have folded the prefix away.
@@ -9169,9 +9195,10 @@ fn match_value_prefixed(
     current_func: Option<FnPtr>,
     is_func_body_top: bool,
     last_occ: &mut Liveness,
+    reach: usize,
 ) -> Option<Hit> {
     match_value_prefixed_plain(stmts, i, t, current_func, is_func_body_top, last_occ)
-        .or_else(|| match_returned_local_specialized(stmts, i, t, current_func, last_occ))
+        .or_else(|| match_returned_local_specialized(stmts, i, t, current_func, last_occ, reach))
 }
 
 /// A copy whose constant arguments Luau folded through branches has another
@@ -9186,6 +9213,7 @@ fn match_returned_local_specialized(
     t: &Target,
     current_func: Option<FnPtr>,
     last_occ: &mut Liveness,
+    reach: usize,
 ) -> Option<Hit> {
     if !may_specialize(t) || !matches!(t.pat.last(), Some(Statement::Return(ret)) if matches!(ret.values.as_slice(), [RValue::Local(_)])) {
         return None;
@@ -9198,7 +9226,7 @@ fn match_returned_local_specialized(
     }
     let mut found = None;
     for k in (1..spread(&t.pat)).filter(|&k| k != t.prefix_len) {
-        let Some(d) = nth_effective_index(stmts, i, k) else { break };
+        let Some(d) = nth_effective_index(stmts, i, k).filter(|&d| d <= reach) else { break };
         if result_decl(&stmts[d]).is_some() {
             continue;
         }
@@ -11007,29 +11035,25 @@ fn try_site_constant(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>
         }
     }
     let tested = t.type_tested.get_or_init(|| {
-        t.truth_params
-            .iter()
-            .filter(|param| {
-                let mut found = false;
-                each_value(&t.pat, &mut |value| found |= type_tested_param(value) == Some(*param));
-                found
-            })
-            .cloned()
-            .collect()
+        let mut tested = TypeTested { params: Vec::new(), literals: Vec::new(), specialized: Default::default() };
+        each_value(&t.pat, &mut |value| {
+            if let RValue::Literal(literal) = value {
+                tested.literals.push(literal.clone());
+            }
+            if let Some(param) = type_tested_param(value).filter(|param| t.truth_params.contains(param) && !tested.params.contains(param)) {
+                tested.params.push(param.clone());
+            }
+        });
+        tested.params.sort_by_key(|param| t.truth_params.iter().position(|other| other == param));
+        tested
     });
-    if tested.is_empty() {
+    if tested.params.is_empty() {
         return None;
     }
-    let mut own: Vec<Literal> = Vec::new();
-    each_value(&t.pat, &mut |value| {
-        if let RValue::Literal(literal) = value {
-            own.push(literal.clone());
-        }
-    });
     let mut candidates: Vec<Literal> = Vec::new();
     each_value(cwin, &mut |value| {
         if let RValue::Literal(literal @ (Literal::String(_) | Literal::Number(_))) = value
-            && !own.contains(literal)
+            && !tested.literals.contains(literal)
             && !candidates.contains(literal)
         {
             candidates.push(literal.clone());
@@ -11039,11 +11063,9 @@ fn try_site_constant(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>
         return None;
     }
     let mut found = None;
-    for param in tested {
+    for param in &tested.params {
         for literal in &candidates {
-            let mut specialized = canon(&t.pat);
-            specialize_block(&mut specialized, &FxHashMap::from_iter([(param.clone(), RValue::Literal(literal.clone()))]));
-            let specialized = canon(&specialized);
+            let specialized = tested.specialized(t, param, literal);
             if specialized.len() != cwin.len() || !charge_unify(t, cwin) {
                 continue;
             }
@@ -11065,6 +11087,32 @@ fn try_site_constant(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>
         return refused("specialization_no_larger_than_call");
     }
     Some(unified)
+}
+
+/// What [`try_site_constant`] needs of a helper's body.
+struct TypeTested {
+    params: Vec<RcLocal>,
+    /// The literals of the body.
+    literals: Vec<Literal>,
+    /// The body with a parameter given a literal.
+    specialized: std::cell::RefCell<std::collections::VecDeque<(RcLocal, Literal, std::rc::Rc<Vec<Statement>>)>>,
+}
+
+impl TypeTested {
+    fn specialized(&self, t: &Target, param: &RcLocal, literal: &Literal) -> std::rc::Rc<Vec<Statement>> {
+        // shortcut: the 16 latest are kept, more if sites in one block have more literals.
+        const KEPT: usize = 16;
+        let mut kept = self.specialized.borrow_mut();
+        if let Some((_, _, body)) = kept.iter().find(|(given, value, _)| given == param && value == literal) {
+            return body.clone();
+        }
+        let mut specialized = canon(&t.pat);
+        specialize_block(&mut specialized, &FxHashMap::from_iter([(param.clone(), RValue::Literal(literal.clone()))]));
+        let body = std::rc::Rc::new(canon(&specialized));
+        kept.truncate(KEPT - 1);
+        kept.push_front((param.clone(), literal.clone(), body.clone()));
+        body
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -17400,7 +17448,7 @@ mod tests {
             print_x(),
         ];
         assert!(
-            match_value_prefixed(&cand, 0, &t, None, false, &mut Liveness::default()).is_none(),
+            match_value_prefixed(&cand, 0, &t, None, false, &mut Liveness::default(), usize::MAX).is_none(),
             "an in-place accumulator with a param-LHS must not de-inline"
         );
     }
@@ -17852,7 +17900,7 @@ mod tests {
             if_stmt(not_rv(local_value(&v2)), vec![void_return()], vec![]),
         ];
 
-        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default())
+        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX)
             .expect("isAfkEnabled prefix + guard-polarity flip should match");
         assert_eq!(hit.consume, 3, "consume prefix + decl + value branch");
         assert_eq!(hit.results, vec![v2]);
@@ -17888,7 +17936,7 @@ mod tests {
             print_x(), // trailing stmt: window isn't whole-body; doesn't read k2
         ];
 
-        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default())
+        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX)
             .expect("if/else value prefix should match without a flip");
         assert_eq!(hit.consume, 3);
         assert_eq!(hit.results, vec![v]);
@@ -17928,7 +17976,7 @@ mod tests {
         ];
 
         assert!(
-            match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default()).is_none(),
+            match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX).is_none(),
             "a prefix=true result-write leaf must not unify as the result lane (F10a)"
         );
     }
@@ -17967,7 +18015,7 @@ mod tests {
             print_x(), // trailing stmt: window isn't whole-body; doesn't read k2
         ];
 
-        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default())
+        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX)
             .expect("interposed trivia must not break the AtPrefix match");
         // span = prefix(0) + trivia(1) + decl(2) + region-if(3): removes 4 stmts,
         // leaving the trailing print.
@@ -18019,7 +18067,7 @@ mod tests {
             print_x(), // trailing: window isn't whole-body
         ];
 
-        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default())
+        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX)
             .expect("K==2 value prefix should match");
         // span = prefix a2(0) + prefix b2(1) + RESULT decl(2) + value-if(3).
         assert_eq!(hit.consume, 4);
@@ -18062,7 +18110,7 @@ mod tests {
         // f(obj) = k=obj.Field; if k<0 then return false end; return k. The
         // candidate computes v = (k2<0) ? false : k2 == f(obj). The flip negates
         // the candidate's `k2<0` to `not (k2<0)` (NOT `k2>=0`) and swaps branches.
-        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default())
+        let hit = match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX)
             .expect("relational guard condition IS polarity-flipped under P9");
         assert_eq!(hit.consume, 3); // prefix k2(0) + RESULT decl(1) + value-if(2)
         assert_eq!(hit.results, vec![v]);
@@ -18161,7 +18209,7 @@ mod tests {
         ];
 
         assert!(
-            match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default()).is_none(),
+            match_value_prefixed(&candidate, 0, &t, None, false, &mut Liveness::default(), usize::MAX).is_none(),
             "a divergent leaf literal must be refused even when the flip aligns the diamond"
         );
     }

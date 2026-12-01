@@ -1551,8 +1551,7 @@ pub fn inline_with_readonly_captures(
                                 .map(ast::RcLocal::stable_id)
                         })
                     {
-                        let decl = block.remove(decl_index);
-                        block.insert(i - 1, decl);
+                        block[decl_index..i].rotate_left(1);
                         changed = true;
                         schedule.changed(node);
                     }

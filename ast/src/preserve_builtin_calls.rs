@@ -83,7 +83,8 @@ impl Census {
 
     /// A list of values that spreads its last.
     fn list(&mut self, values: &[RValue]) {
-        self.truncates |= matches!(values.last(), Some(RValue::Select(Select::Call(call))) if matches!(&*call.value, RValue::Local(_)));
+        self.truncates |= matches!(values.last(), Some(RValue::Select(Select::Call(call)))
+            if matches!(&*call.value, RValue::Local(_)) || call.builtin_fastcall.is_some());
     }
 
     fn literal(value: &RValue) -> bool {

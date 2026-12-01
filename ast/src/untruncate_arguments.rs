@@ -17,11 +17,11 @@
 //! A call giving exactly one value reads the same without the parentheses
 //! adjusting it to one, wherever it is: `print((tostring(x)))` is
 //! `print(tostring(x))`: a local function declared once each path of which
-//! returns one value that is not a call's. A builtin may be replaced at run
-//! time by one giving more values, which its fast call's fallback still
-//! adjusts to one where the source wrote `(math.max(a, b))`, so a builtin
-//! of one result it fast-called drops them only assuming the standard
-//! libraries.
+//! returns one value that is not a call's, or a builtin of one result the
+//! chunk fast-calls. A builtin may be replaced at run time by one giving more
+//! values, which the fast call's fallback adjusts to one either way at -O2;
+//! at -O1 only where the source wrote `(math.max(a, b))`, so there
+//! (`one_result`) they stay unless the standard libraries are assumed.
 //!
 //! An equivalent call a de-inliner inferred ends in no `nil` after another
 //! argument: its copy cannot tell a `nil` passed from one left out, and the
@@ -32,8 +32,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Block, Call, LValue, RValue, RcLocal, Select, Statement, Traverse};
 
-/// `census`: what the chunk shows, where no standard library is assumed.
-pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool, census: Option<&crate::preserve_builtin_calls::Census>) {
+/// `one_result`: a builtin of one result gives one without the parentheses.
+/// `census`: what the chunk shows.
+pub fn untruncate_arguments(body: &mut Block, one_result: bool, census: Option<&crate::preserve_builtin_calls::Census>) {
     if census.is_some_and(|census| !census.truncates) {
         return;
     }
@@ -41,7 +42,7 @@ pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool, census: 
     let mut parameters = FxHashMap::default();
     let mut one_valued = FxHashSet::default();
     crate::functions::each_creating(body, |body, _| local_functions(&body.0, &writes, &mut parameters, &mut one_valued));
-    if parameters.is_empty() && one_valued.is_empty() && !standard_libraries {
+    if parameters.is_empty() && one_valued.is_empty() && !one_result {
         return;
     }
     let arity = |callee: &RValue| match callee {
@@ -49,7 +50,7 @@ pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool, census: 
         _ => None,
     };
     let one = |call: &Call| {
-        (standard_libraries && !call.group_callee && call.builtin_fastcall.is_some_and(|(builtin, _)| one_result_builtin(builtin)))
+        (one_result && !call.group_callee && call.builtin_fastcall.is_some_and(|(builtin, _)| one_result_builtin(builtin)))
             || matches!(call.value.as_ref(), RValue::Local(local) if one_valued.contains(local))
     };
     crate::functions::each(body, |body, _| block(&mut body.0, &arity, &one));
@@ -59,7 +60,7 @@ pub fn untruncate_arguments(body: &mut Block, standard_libraries: bool, census: 
 /// (`getBuiltinInfo(id).results == 1`): every id up to `bit32.byteswap`'s
 /// but none, `assert`, `math.frexp`/`modf`, `string.byte`, `table.insert`/
 /// `unpack`, `select(n, ...)` and the buffer writes.
-fn one_result_builtin(id: u8) -> bool {
+pub fn one_result_builtin(id: u8) -> bool {
     id <= 131 && !matches!(id, 0 | 1 | 14 | 20 | 41 | 52 | 53 | 57 | 67 | 70 | 73 | 75 | 77)
 }
 

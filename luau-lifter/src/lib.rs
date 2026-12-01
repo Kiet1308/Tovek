@@ -1600,7 +1600,8 @@ fn decompile_bytecode_internal(
                 ast::fresh_closures::keep_fresh_closures(&mut body);
             }
             ast::compound_bases::fold_compound_bases(&mut body);
-            ast::untruncate_arguments::untruncate_arguments(&mut body, options.assume_standard_libraries, census.as_ref());
+            let one_result = options.assume_standard_libraries || !builtins::spreads_one_result(&chunk);
+            ast::untruncate_arguments::untruncate_arguments(&mut body, one_result, census.as_ref());
             // Preserve unfinished array stores and the original hash allocation.
             // An AUX word reading as an allocation only costs the walk.
             let mut table_open_list_snapshots = None;

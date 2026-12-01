@@ -234,7 +234,7 @@ fn run(body: &mut Block, arithmetic_only: bool) {
     }
     // What each literal captures, so no rewrite changes whether Luau shares
     // it (`literal_sharing`).
-    let _sharing = crate::literal_sharing::enter(body, &[]);
+    let _sharing = crate::literal_sharing::enter(body, &[], &Default::default());
     walk_block(&mut body.0, &mut walk, &[], None);
     // The helpers below the floors, where line info shows their copies
     // (E1): a probe counts each one's matches in each function, then the

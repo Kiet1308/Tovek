@@ -3,6 +3,20 @@
 //! which runs instead when the environment is not the standard one, names the
 //! builtin by one of these paths.
 
+/// Whether some call takes all results of a builtin that gives one: at -O2
+/// Luau takes that one.
+pub(crate) fn spreads_one_result(chunk: &crate::deserializer::chunk::Chunk) -> bool {
+    use crate::{instruction::Instruction, op_code::OpCode::*};
+    chunk.functions.iter().any(|function| function.instructions.iter().enumerate().any(|(pc, instruction)| match *instruction {
+        Instruction::BC { op_code: LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3, a, c, .. }
+            if ast::untruncate_arguments::one_result_builtin(a) =>
+        {
+            matches!(function.instructions.get(pc + usize::from(c) + 1), Some(Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, c: 0, .. }))
+        }
+        _ => false,
+    }))
+}
+
 /// The paths that name builtin `id`, or `None` for an id whose name the
 /// compiler takes from its options (the vector constructor, Roblox's
 /// `Vector3.new`) or that this table does not know.

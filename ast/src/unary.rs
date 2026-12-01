@@ -56,11 +56,36 @@ impl Traverse for Unary {
     }
 }
 
+/// `not a or not b` for `a and b`, and the other way around, where the `not`
+/// reduces with an operand.
+fn negated_operands(value: RValue) -> Result<Binary, RValue> {
+    let RValue::Binary(Binary { node_origin, left, right, operation: operation @ (BinaryOperation::And | BinaryOperation::Or) }) = value else {
+        return Err(value);
+    };
+    // Each operand is reduced once: the nesting would double the work per level.
+    let negated = |operand: Box<RValue>| {
+        let before = operand.clone();
+        match (Unary { node_origin: Default::default(), value: operand, operation: UnaryOperation::Not }).reduce_condition() {
+            RValue::Unary(Unary { value, operation: UnaryOperation::Not, .. }) if value == before => Err(value),
+            reduced => Ok(Box::new(reduced)),
+        }
+    };
+    let not = |operand: Box<RValue>| -> Box<RValue> {
+        Box::new(Unary { node_origin: Default::default(), value: operand, operation: UnaryOperation::Not }.into())
+    };
+    match (negated(left), negated(right)) {
+        (Err(left), Err(right)) => Err(Binary { node_origin, left, right, operation }.into()),
+        (left, right) => Ok(Binary {
+            node_origin: Default::default(),
+            left: left.unwrap_or_else(not),
+            right: right.unwrap_or_else(not),
+            operation: if operation == BinaryOperation::And { BinaryOperation::Or } else { BinaryOperation::And },
+        }),
+    }
+}
+
 impl Reduce for Unary {
     fn reduce(self) -> RValue {
-        // TODO: unnecessary clone
-        let does_reduce = |r: &RValue| &r.clone().reduce_condition() != r;
-
         use crate::binary::is_boolean;
 
         let ensure_boolean = |r| {
@@ -77,7 +102,13 @@ impl Reduce for Unary {
         };
 
         let mut value_box = self.value;
-        let value = std::mem::replace(value_box.as_mut(), Literal::Nil.into()).reduce();
+        let mut value = std::mem::replace(value_box.as_mut(), Literal::Nil.into()).reduce();
+        if self.operation == UnaryOperation::Not {
+            value = match negated_operands(value) {
+                Ok(negated) => return ensure_boolean(negated.reduce_condition()),
+                Err(value) => value,
+            };
+        }
         match (value, self.operation) {
             (RValue::Literal(Literal::Boolean(value)), UnaryOperation::Not) => {
                 RValue::Literal(Literal::Boolean(!value))
@@ -134,54 +165,6 @@ impl Reduce for Unary {
                 operation: BinaryOperation::Equal,
             }
             .reduce(),
-            (
-                RValue::Binary(Binary {
-                    left,
-                    right,
-                    operation,
-                    ..
-                }),
-                UnaryOperation::Not,
-            ) if (operation == BinaryOperation::And || operation == BinaryOperation::Or)
-            // TODO: unnecessary clones
-                && (does_reduce(&Unary {
-                    node_origin: Default::default(),
-                    value: left.clone(),
-                    operation: UnaryOperation::Not,
-                }.into()) || does_reduce(&Unary {
-                    node_origin: Default::default(),
-                    value: right.clone(),
-                    operation: UnaryOperation::Not,
-                }.into())) =>
-            {
-                ensure_boolean(
-                    Binary {
-                        node_origin: Default::default(),
-                        left: Box::new(
-                            Unary {
-                                node_origin: Default::default(),
-                                value: left,
-                                operation: UnaryOperation::Not,
-                            }
-                            .reduce_condition(),
-                        ),
-                        right: Box::new(
-                            Unary {
-                                node_origin: Default::default(),
-                                value: right,
-                                operation: UnaryOperation::Not,
-                            }
-                            .reduce_condition(),
-                        ),
-                        operation: if operation == BinaryOperation::And {
-                            BinaryOperation::Or
-                        } else {
-                            BinaryOperation::And
-                        },
-                    }
-                    .reduce_condition(),
-                )
-            }
             (value, operation) => {
                 *value_box = value;
                 Self { node_origin: Default::default(), value: value_box, operation }.into()
@@ -221,11 +204,14 @@ impl Reduce for Unary {
             };
         }
 
-        // TODO: unnecessary clone
-        let does_reduce = |r: &RValue| &r.clone().reduce_condition() != r;
-
         let mut value_box = self.value;
-        let value = std::mem::replace(value_box.as_mut(), Literal::Nil.into()).reduce_condition();
+        let mut value = std::mem::replace(value_box.as_mut(), Literal::Nil.into()).reduce_condition();
+        if self.operation == UnaryOperation::Not {
+            value = match negated_operands(value) {
+                Ok(negated) => return negated.reduce_condition(),
+                Err(value) => value,
+            };
+        }
         match (value, self.operation) {
             (RValue::Literal(Literal::Boolean(value)), UnaryOperation::Not) => {
                 RValue::Literal(Literal::Boolean(!value))
@@ -275,52 +261,6 @@ impl Reduce for Unary {
                 operation: BinaryOperation::Equal,
             }
             .reduce_condition(),
-            (
-                RValue::Binary(Binary {
-                    left,
-                    right,
-                    operation,
-                    ..
-                }),
-                UnaryOperation::Not,
-            ) if (operation == BinaryOperation::And || operation == BinaryOperation::Or)
-            // TODO: unnecessary clones
-                && (does_reduce(&Unary {
-                    node_origin: Default::default(),
-                    value: left.clone(),
-                    operation: UnaryOperation::Not,
-                }.into()) || does_reduce(&Unary {
-                    node_origin: Default::default(),
-                    value: right.clone(),
-                    operation: UnaryOperation::Not,
-                }.into())) =>
-            {
-                Binary {
-                    node_origin: Default::default(),
-                    left: Box::new(
-                        Unary {
-                            node_origin: Default::default(),
-                            value: left,
-                            operation: UnaryOperation::Not,
-                        }
-                        .reduce_condition(),
-                    ),
-                    right: Box::new(
-                        Unary {
-                            node_origin: Default::default(),
-                            value: right,
-                            operation: UnaryOperation::Not,
-                        }
-                        .reduce_condition(),
-                    ),
-                    operation: if operation == BinaryOperation::And {
-                        BinaryOperation::Or
-                    } else {
-                        BinaryOperation::And
-                    },
-                }
-                .reduce_condition()
-            }
             (value, operation) => {
                 *value_box = value;
                 Self { node_origin: Default::default(), value: value_box, operation }.into()

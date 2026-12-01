@@ -32,7 +32,7 @@ use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use triomphe::Arc;
 
-use crate::{Block, Closure, Function, LocalRw, RValue, RcLocal, Statement, Upvalue};
+use crate::{deinline::kept_constants::Kept, Block, Closure, Function, LocalRw, RValue, RcLocal, Statement, Upvalue};
 
 type FnPtr = *const Mutex<Function>;
 
@@ -87,10 +87,10 @@ impl Drop for Scope {
 
 /// Takes the census of `body` (with the chunk's `orphans`) for the
 /// de-inline pass about to run on it.
-pub(crate) fn enter(body: &Block, orphans: &[(RcLocal, Closure)]) -> Scope {
+pub(crate) fn enter(body: &Block, orphans: &[(RcLocal, Closure)], kept: &Kept) -> Scope {
     let census = {
         let _span = crate::telemetry::Span::new("LITERAL_SHARING_CENSUS");
-        LiteralSharing::of(body, orphans)
+        LiteralSharing::of(body, orphans, kept)
     };
     Scope(STATE.with(|state| state.replace(Some(census))))
 }
@@ -207,6 +207,9 @@ struct Census<'a> {
     /// declaration is known.
     occurrences: Vec<(FnPtr, Vec<u64>)>,
     visited: FxHashSet<FnPtr>,
+    /// Constants whose declarations are out of the tree, right before the
+    /// statement with the closure that captures them.
+    kept: &'a Kept,
 }
 
 impl Census<'_> {
@@ -244,7 +247,17 @@ impl Census<'_> {
             crate::functions::values(statement, &mut |value| match value {
                 RValue::Local(local) => occurrences.push(local.stable_id()),
                 RValue::Closure(closure) => {
-                    occurrences.extend(closure.upvalues.iter().map(|(Upvalue::Copy(local) | Upvalue::Ref(local))| local.stable_id()));
+                    for (Upvalue::Copy(local) | Upvalue::Ref(local)) in &closure.upvalues {
+                        occurrences.push(local.stable_id());
+                        if self.kept.contains_key(local) {
+                            self.sharing.declared.entry(local.stable_id()).or_insert(Declared {
+                                home: pointer,
+                                top_level: pointer.is_none() && loops == 0,
+                                constant: true,
+                                literal: None,
+                            });
+                        }
+                    }
                     nested.push(&closure.function.0);
                 }
                 _ => {}
@@ -319,10 +332,10 @@ impl Census<'_> {
 }
 
 impl LiteralSharing {
-    fn of(body: &Block, orphans: &[(RcLocal, Closure)]) -> Self {
+    fn of(body: &Block, orphans: &[(RcLocal, Closure)], kept: &Kept) -> Self {
         let mut sharing = LiteralSharing::default();
         let occurrences = {
-            let mut census = Census { sharing: &mut sharing, occurrences: Vec::new(), visited: FxHashSet::default() };
+            let mut census = Census { sharing: &mut sharing, occurrences: Vec::new(), visited: FxHashSet::default(), kept };
             census.function(body, None, &[]);
             census.orphans(orphans, None);
             census.occurrences
@@ -492,7 +505,7 @@ mod tests {
             Assign::new(vec![selected.clone().into()], vec![RValue::Table(Default::default())]).into(),
             declare(&nested, outer),
         ]);
-        let mut sharing = LiteralSharing::of(&body, &[]);
+        let mut sharing = LiteralSharing::of(&body, &[], &Kept::default());
         let none = FxHashSet::default();
         assert!(!sharing.admit(Some(inner_ptr), &[selected.clone()], &[read.clone()], &none));
         // A rewrite keeping a written capture keeps it new.
@@ -519,7 +532,7 @@ mod tests {
         let (top_literal, _) = literal(vec![], vec![]);
         let outer_binder = local("outer");
         let body = Block(vec![declare(&top, top_literal), declare(&outer_binder, outer)]);
-        let mut sharing = LiteralSharing::of(&body, &[]);
+        let mut sharing = LiteralSharing::of(&body, &[], &Kept::default());
         let none = FxHashSet::default();
         assert!(!sharing.admit(Some(inner_ptr), &[], &[step.clone()], &none));
         assert!(sharing.admit(Some(inner_ptr), &[], &[top.clone()], &none));
