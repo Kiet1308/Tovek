@@ -50,6 +50,7 @@ chứng. Không có dòng (`-g0`) thì các luật này tắt.
 | Cấu trúc | `local v = if …` đọc một lần ngay ở lệnh sau, trên dòng của lệnh đó: đặt vào chỗ đọc | `compact_conditionals::taken_where_read` |
 | Biến | `ok, state.value = f()`: kết quả ghi vào trường trên dòng của lời gọi là một phép gán | `fold_tuple_copies::stored` |
 | De-inline | Bản chép phải mở đầu bằng code trên dòng của helper; helper mà line info không thấy bản chép thì không thử | `deinline::LineFilter`, `deinline/evidence.rs` |
+| Cấu trúc | Vòng `for` Luau trải phẳng (`-O2`) cuộn lại: các nhóm câu lệnh liên tiếp lặp lại đúng một dãy dòng, khác nhau chỉ ở số đếm theo cấp số cộng. Nhóm nằm trên một dòng còn cần dòng trống (dòng `for`/`end`) quanh nó, vì `x(); x()` cũng viết được trên một dòng | `reroll_loops` |
 
 ### Dựa vào cách Luau cấp thanh ghi
 

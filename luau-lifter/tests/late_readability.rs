@@ -772,3 +772,16 @@ fn a_return_written_in_a_branch_stays() {
     let source = decompile(RETURNS);
     assert!(source.contains("\t\twarn(\"bad\")\n\t\treturn p\n\tend\n\treturn p\n"), "{source}");
 }
+
+/// Only an unrolled loop's copies repeat one run of source lines: they roll
+/// back up into the loop, counting where the numbers count. `x(); x()` on
+/// one line repeats too, without the empty `for` and `end` lines around it.
+#[test]
+fn loops_luau_unrolled_roll_back_up() {
+    const LOOPS: &[u8] = include_bytes!("fixtures/unrolled_loops.luaubc");
+    let source = decompile(LOOPS);
+    for line in ["\tfor i = 1, 7 do\n\t\tbuffer.writeu8(", ", i, 255)\n\tend\n", "\tfor _ = 1, 3 do\n\t\t", ":used(", ":done()\n\t", ":done()\n"] {
+        assert!(source.contains(line), "{line}\n{source}");
+    }
+    assert_eq!(source.matches(":done()").count(), 2, "{source}");
+}

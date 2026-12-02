@@ -679,6 +679,20 @@ pub(crate) fn block_alpha_bindings_with_locals(
     alpha_block(pattern, candidate, &ctx, &mut bindings).then_some(bindings)
 }
 
+/// [`block_alpha_bindings_with_locals`] where each of `params` in `pattern`
+/// stands for whatever value `candidate` has there.
+pub(crate) fn block_bindings_with_params(
+    pattern: &[Statement],
+    candidate: &[Statement],
+    params: &FxHashSet<crate::RcLocal>,
+) -> Option<Bindings> {
+    let mut locals = FxHashSet::default();
+    collect_declared_locals(pattern, &mut locals);
+    let ctx = MatchCtx { params, locals: &locals, captures: None, fold: None, statement: false };
+    let mut bindings = Bindings::default();
+    alpha_block(pattern, candidate, &ctx, &mut bindings).then_some(bindings)
+}
+
 fn block_alpha_eq_impl(
     pattern: &[Statement],
     candidate: &[Statement],

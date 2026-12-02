@@ -1370,6 +1370,7 @@ fn decompile_bytecode_internal(
                 span.finish_ast(&body, true);
             }
             dump_stage("arithmetic_deinline", &body);
+            ast::reroll_loops::reroll_unrolled_loops(&mut body, &globals);
             {
                 ptime!(S_REHOIST_CONSTANTS);
                 ast::rehoist_constants::rehoist_constants(&mut body);
