@@ -93,3 +93,13 @@ fn a_captured_variable_is_not_the_loops_own() {
     let source = decompile(include_bytes!("fixtures/captured_loop_value.luaubc"));
     assert!(source.contains("\n\t\tlocal v\n\n\t\tif type(item) == \"number\" then\n\t\t\tv = item\n"), "{source}");
 }
+
+/// "residual goto/label would be invalid Luau" (fuzzing): `local n = 0.5`
+/// takes a register the `for` loop before held, and a closure captures it
+/// by reference (an assignment Luau dropped as dead code). Its value is
+/// assigned no earlier value of the loop's: a variable of its own.
+#[test]
+fn a_captured_variable_in_a_loop_register_is_its_own() {
+    let source = decompile(include_bytes!("fixtures/captured_after_loop.luaubc"));
+    assert!(source.contains("\tfor i = 1, 10 do\n\t\temit(i)\n\tend\n\tlocal v = 0.5\n"), "{source}");
+}

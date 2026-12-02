@@ -7709,9 +7709,12 @@ fn absorb_arguments(
         {
             break;
         }
+        // The helper capturing it reads it too (`local n = ...; local function
+        // f(x) return x + n end; f(n)` keeps `n`).
         let read_elsewhere = hit.args.iter().enumerate().any(|(other, arg)| other != at && reads(arg, local))
             || taken.iter().any(|(_, _, later)| reads(later, local))
-            || host_reads(local);
+            || host_reads(local)
+            || count_local_reads(&t.pat, local) > 0;
         // Never the whole body of a function in one call.
         if at >= below || read_elsewhere || (is_func_body_top && k == 0 && end == stmts.len()) {
             break;

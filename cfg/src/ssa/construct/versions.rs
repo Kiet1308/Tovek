@@ -76,6 +76,8 @@ struct Version {
     line: u32,
     constant: bool,
     copy_of: u32,
+    /// Written by a `for` loop: its control.
+    loop_control: bool,
     /// The version it stands for; itself unless it copies another.
     value: u32,
 }
@@ -216,7 +218,7 @@ impl<'a> Constructor<'a> {
 
     fn mint(&mut self, register: usize) -> u32 {
         let version = self.versions.len() as u32;
-        self.versions.push(Version { register, local: None, nil: false, reads: 0, joined: false, tested: false, copied: false, assigned: false, defined: 0, last_read: 0, readers: 0, table: false, line: 0, constant: false, copy_of: NONE, value: version });
+        self.versions.push(Version { register, local: None, nil: false, reads: 0, joined: false, tested: false, copied: false, assigned: false, defined: 0, last_read: 0, readers: 0, table: false, line: 0, constant: false, copy_of: NONE, loop_control: false, value: version });
         version
     }
 
@@ -362,6 +364,14 @@ impl<'a> Constructor<'a> {
                 });
                 let before = target.and_then(|(register, _)| self.definitions.get(block, register));
                 self.rename_statement(block, index, statement);
+                if matches!(statement, ast::Statement::NumForInit(_) | ast::Statement::NumForNext(_)
+                    | ast::Statement::GenericForInit(_) | ast::Statement::GenericForNext(_))
+                {
+                    for written in statement.values_written() {
+                        let register = self.register(written);
+                        if let Some(version) = self.definitions.get(block, register) { self.versions[version as usize].loop_control = true; }
+                    }
+                }
                 if let Some((register, value)) = target {
                     let copied = statement.as_assign().is_some_and(|assign| self.function.globals.is_copied(assign.node_origin.1));
                     let version = self.definitions.get(block, register).unwrap();
@@ -718,6 +728,9 @@ impl<'a> Constructor<'a> {
     ) -> Option<Vec<u32>> {
         let version = &self.versions[assigned.version as usize];
         let found = self.before(assigned)?;
+        // `for i = 1, 10 do ... end; local n = 0.5`: a new variable in a
+        // register the loop held, no earlier value of it.
+        if found.iter().any(|&before| self.loop_held(before)) { return None; }
         let declared = matches!(&found[..], &[before] if self.versions[before as usize].nil && self.versions[before as usize].reads == 0 && !self.versions[before as usize].joined);
         let alone = || {
             let (local, register) = (version.local.as_ref()?, self.registers[version.register].as_ref()?);
@@ -799,6 +812,22 @@ impl<'a> Constructor<'a> {
 
     /// The versions the register held before `assigned`. `None` where some
     /// path gives it no value: no variable lived there.
+    /// Whether `version` is what a `for` loop holds in its register: its
+    /// control, or a join of those.
+    fn loop_held(&self, version: u32) -> bool {
+        let (mut pending, mut seen) = (vec![version], FxHashSet::default());
+        while let Some(version) = pending.pop() {
+            if !seen.insert(version) || seen.len() > 64 { continue; }
+            if self.versions[version as usize].loop_control { return true; }
+            for (block, parameters) in self.parameters.iter().enumerate() {
+                if let Some(&(_, first)) = parameters.iter().find(|&&(parameter, _)| parameter == version) {
+                    pending.extend(&self.arguments[first..first + self.incoming_of[block].len()]);
+                }
+            }
+        }
+        false
+    }
+
     fn before(&self, assigned: &Assigned) -> Option<Vec<u32>> {
         if let Some(before) = assigned.before { return Some(vec![before]); }
         let register = self.versions[assigned.version as usize].register;

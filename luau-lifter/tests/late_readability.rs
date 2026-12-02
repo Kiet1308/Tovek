@@ -814,3 +814,15 @@ fn computed_negations_stay_apart() {
     let source = decompile(NEGATIONS);
     assert!(source.contains("return not p.x and not p2.y and not p3.z"), "{source}");
 }
+
+/// `local n7 = ...; local f9 = function(x) return x + n7 end; emit(f9(n7))`
+/// with every call of `f9` inlined: the rebuilt `f9(...)` keeps `n7` a
+/// local, which `f9` captures (fuzzing found `f9(1 - obj.a or 2)` and the
+/// closure reading a local declared nowhere).
+#[test]
+fn a_value_the_helper_captures_stays_a_local() {
+    const CAPTURED: &[u8] = include_bytes!("fixtures/captured_argument.luaubc");
+    let source = decompile(CAPTURED);
+    assert!(!source.contains("UNNAMED"), "{source}");
+    assert!(source.contains("\tlocal v2 = 1 - v.a or 2\n"), "{source}");
+}
