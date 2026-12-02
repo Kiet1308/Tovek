@@ -157,7 +157,8 @@ Từ chối: 0 trên toàn bộ ~73.000 lượt (A, B, 5 biến thể `-O/-g`, 2
 
 Kiểm chứng hành vi (chạy bản gốc và bản decompile rồi so kết quả in ra): 531 fixture × `-O0/1/2` × `-g0/1` chỉ khác ở 6 lượt của một
 file driver vốn đã khác từ trước (394–416 lượt bản gốc chạy quá 20 s hoặc không in gì nên không so được); 300 chương trình fuzz × 6 thiết lập: 1.798/1.798 giống; fuzz xáo số dòng: 9 hạt giống,
-2.492 lượt mỗi hạt, chỉ khác ở driver đó; fuzz de-inline 1.000/1.000 giống. Fuzz danh sách (cố tình oái oăm): 25/1.500 bị từ chối (trước 64),
+2.492 lượt mỗi hạt, chỉ khác ở driver đó; fuzz de-inline 4.000/4.000 giống (hai lỗi sai hành vi tìm thấy khi mở rộng từ 1.000 đã sửa). Fuzz danh sách (cố tình oái oăm):
+68/5.000 bị từ chối,
 không ca nào sai hành vi.
 
 Giới hạn: `return a` / `else return b` ở cuối hàm không để lại dòng `end` nào, nên `else` vẫn in thiếu (952 so với 1.288 của mã gốc trên A);

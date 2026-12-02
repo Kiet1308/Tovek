@@ -7772,6 +7772,8 @@ fn absorb_arguments(
         // `...` gives the parameters after it what they had: no `nil` fills them.
         hit.read_arity = hit.args.len();
     }
+    // A call taken in last gives all its values (`h("", bump(), nil)`).
+    fill_left_out(&mut hit.args, hit.read_arity);
     // The host holds the call already: its arguments too.
     if !taken_at.is_empty()
         && !into_host
@@ -8434,6 +8436,13 @@ fn match_embedded_value(
     collect_written(std::slice::from_ref(&host), &mut host_locals);
     fill_placeholder(&mut host, &placeholder, call.take().expect("the value taken"));
     if !host_locals.is_disjoint(&u.callee_locals) || tail_has_live(last_occ, stmts, i, d + 1, &u.callee_locals) {
+        return None;
+    }
+    // So are the locals the prefix declares, the value `S` took among them
+    // (`local v = -3; note(v); f(v)` is no `note(h(-3))`).
+    let mut declared = FxHashSet::default();
+    collect_declared_locals(prefix, &mut declared);
+    if !host_locals.is_disjoint(&declared) || tail_has_live(last_occ, stmts, i, d + 1, &declared) {
         return None;
     }
     Some(Hit { host: Some(host), partial: Some(replaced), host_inert: inert, mode: "site_embedded", ..Hit::call(t, d + 1 - i, u, Vec::new()) })

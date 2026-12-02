@@ -785,3 +785,32 @@ fn loops_luau_unrolled_roll_back_up() {
     }
     assert_eq!(source.matches(":done()").count(), 2, "{source}");
 }
+
+/// `local v = -3; note(v); h0(x, 1, v)` where a copy of `h2` gave `v`: the
+/// call goes into `note(...)` only where nothing after reads `v` (fuzzing
+/// found `note(h2(-3))` and then a read of a local declared nowhere).
+#[test]
+fn a_result_read_after_its_statement_keeps_its_local() {
+    const RESULT: &[u8] = include_bytes!("fixtures/embedded_result_read_after.luaubc");
+    let source = decompile(RESULT);
+    assert!(!source.contains("UNNAMED"), "{source}");
+    assert!(source.contains(" = h2(-3) -- inferred equivalent call"), "{source}");
+}
+
+/// `h2("", bump(), nil)`: the `nil` the copy shows for the last parameter
+/// stays, as `bump()` last would give the parameter its second value.
+#[test]
+fn a_nil_after_a_call_argument_stays() {
+    const LEFT_OUT: &[u8] = include_bytes!("fixtures/left_out_after_a_call.luaubc");
+    let source = decompile(LEFT_OUT);
+    assert!(source.contains("h2(nil, bump(), nil) -- inferred equivalent call"), "{source}");
+}
+
+/// `not a.x and not b.y` computed by NOT instructions stays so: Luau
+/// compiles `not (a.x or b.y)` otherwise.
+#[test]
+fn computed_negations_stay_apart() {
+    const NEGATIONS: &[u8] = include_bytes!("fixtures/computed_negations.luaubc");
+    let source = decompile(NEGATIONS);
+    assert!(source.contains("return not p.x and not p2.y and not p3.z"), "{source}");
+}

@@ -158,19 +158,21 @@ impl<'a: 'b, 'b> Reduce for Binary {
         let left = std::mem::replace(left_box.as_mut(), Literal::Nil.into()).reduce();
         let right = std::mem::replace(right_box.as_mut(), Literal::Nil.into()).reduce();
         match (left, right, self.operation) {
+            // `not a.x and not b.y` the code computes (NOT instructions, on
+            // their lines) stays so: Luau compiles `not (a.x or b.y)` otherwise.
             (
                 RValue::Unary(Unary {
                     operation: UnaryOperation::Not,
                     value: left,
-                    ..
+                    node_origin: left_origin,
                 }),
                 RValue::Unary(Unary {
                     operation: UnaryOperation::Not,
                     value: right,
-                    ..
+                    node_origin: right_origin,
                 }),
                 BinaryOperation::And | BinaryOperation::Or,
-            ) => Unary {
+            ) if !(left_origin.1.known() && right_origin.1.known()) => Unary {
                 node_origin: Default::default(),
                 value: Box::new(
                     Binary {

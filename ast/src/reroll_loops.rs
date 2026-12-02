@@ -21,10 +21,15 @@ fn walk(block: &mut Block, globals: &crate::ChunkGlobals) {
     for statement in &block.0 {
         crate::functions::child_blocks(statement, &mut |child| walk(child, globals));
     }
+    let mut lines: Vec<Option<u32>> = block.0.iter().map(|statement| line(statement, globals)).collect();
     let mut at = 0;
     while at + 1 < block.0.len() {
-        if let Some((end, rolled)) = roll_at(&block.0, at, globals) {
+        // Two equal lines in a row start every run.
+        if lines[at].is_some() && lines[at..].iter().skip(1).take(MAX_BODY).any(|line| *line == lines[at])
+            && let Some((end, rolled)) = roll_at(&block.0, &lines, at)
+        {
             block.0.splice(at..end, [rolled]);
+            lines.splice(at..end, [None]);
         }
         at += 1;
     }
@@ -45,8 +50,10 @@ fn lines_of(statement: &Statement) -> crate::source_lines::SourceLines {
     }
 }
 
-fn roll_at(statements: &[Statement], at: usize, globals: &crate::ChunkGlobals) -> Option<(usize, Statement)> {
-    let lines: Vec<Option<u32>> = statements[at..].iter().take(MAX_BODY * MAX_COPIES).map(|statement| line(statement, globals)).collect();
+/// The loop a run starting at `at` rolls up to, and where the run ends;
+/// `lines`: [`line`] of each statement.
+fn roll_at(statements: &[Statement], lines: &[Option<u32>], at: usize) -> Option<(usize, Statement)> {
+    let lines = &lines[at..lines.len().min(at + MAX_BODY * MAX_COPIES)];
     for body in 1..=MAX_BODY {
         if 2 * body > lines.len() || lines[body - 1].is_none() {
             break;
