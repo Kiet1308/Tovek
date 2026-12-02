@@ -160,8 +160,9 @@ file driver vốn đã khác từ trước (394–416 lượt bản gốc chạy
 2.492 lượt mỗi hạt, chỉ khác ở driver đó; fuzz de-inline 4.000/4.000 giống (hai lỗi sai hành vi tìm thấy khi mở rộng từ 1.000 đã sửa). Fuzz danh sách (cố tình oái oăm):
 68/5.000 bị từ chối,
 không ca nào sai hành vi. Fuzz chương trình tổng quát (vòng lặp hằng Luau trải phẳng, chuỗi nối, `not`/`and`/`or`,
-nhiều giá trị trả về, closure bắt và ghi biến, `continue`, phương thức): 10.000/10.000 giống (ba lỗi sai hành vi và
-một ca từ chối nó tìm ra đã sửa).
+nhiều giá trị trả về, closure bắt và ghi biến, `continue`, phương thức, thứ tự `pairs`, đệ quy, `...`, helper có cờ và
+giá trị mặc định gọi với hằng; `-O2 -g1`, `-O2 -g0`, `-O1 -g1`, mỗi mức so với mã gốc ở cùng mức): 21.000/21.000 giống
+(ba lỗi sai hành vi và một ca từ chối nó tìm ra đã sửa).
 
 Giới hạn: `return a` / `else return b` ở cuối hàm không để lại dòng `end` nào, nên `else` vẫn in thiếu (952 so với 1.288 của mã gốc trên A);
 tên biến bị giới hạn bởi thông tin: chỉ ~6% tên chung chung có tên thật xuất hiện trong ngữ cảnh.
