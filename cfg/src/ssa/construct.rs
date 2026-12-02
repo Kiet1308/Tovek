@@ -32,6 +32,8 @@ pub struct RegisterGroups {
     groups: Vec<usize>,
     /// Versions assigned to a variable, with those they replace.
     pub assignments: Vec<(RcLocal, RcLocal)>,
+    /// The bytecode register of every group, where one is known.
+    pub numbers: Vec<u8>,
 }
 
 impl RegisterGroups {

@@ -34,7 +34,7 @@ impl Registers {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Access {
+pub(crate) enum Access {
     Read,
     /// By a MOVE: copy propagation makes the copy's readers read the original.
     Copy,
@@ -45,7 +45,7 @@ enum Access {
 /// writes. NAMECALL includes its call; a closure's captures are instructions
 /// of their own. `open` is the first register of the open values, if any.
 /// False when the instruction is not a known one.
-fn accesses(
+pub(crate) fn accesses(
     instructions: &[Instruction],
     pc: usize,
     open: Option<u8>,
@@ -157,7 +157,7 @@ fn arguments(base: u8, fixed: u8, count: u8, open: Option<u8>, visit: &mut impl 
 }
 
 /// The instructions lifted together from `pc` on.
-fn unit_length(instruction: &Instruction) -> usize {
+pub(crate) fn unit_length(instruction: &Instruction) -> usize {
     match instruction {
         Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, .. } => 3,
         _ => 1,
@@ -171,7 +171,7 @@ fn call(instructions: &[Instruction], pc: usize) -> Instruction {
 }
 
 /// The first register of the values the instruction lifted from `pc` leaves open.
-fn opens(instructions: &[Instruction], pc: usize) -> Option<u8> {
+pub(crate) fn opens(instructions: &[Instruction], pc: usize) -> Option<u8> {
     match call(instructions, pc) {
         Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, a, c: 0, .. }
         | Instruction::BC { op_code: LOP_GETVARARGS, a, b: 0, .. } => Some(a),
@@ -195,7 +195,7 @@ fn keeps_statement(instruction: &Instruction) -> bool {
 }
 
 /// The blocks entered from one that ends with the instruction at `pc`, before `end`.
-fn successors(instructions: &[Instruction], pc: usize, end: usize, visit: &mut impl FnMut(usize, bool)) {
+pub(crate) fn successors(instructions: &[Instruction], pc: usize, end: usize, visit: &mut impl FnMut(usize, bool)) {
     let jump = |offset: isize| ((pc + 1) as isize + offset) as usize;
     match instructions[pc] {
         Instruction::BC { op_code: LOP_RETURN, .. } => {}

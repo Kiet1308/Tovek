@@ -24,7 +24,7 @@
 //! function ending in `return` (no values) returns exactly the same zero values
 //! as one that simply runs off its end.
 
-use crate::{Block, Statement};
+use crate::{Block, Literal, LocalRw, RValue, RcLocal, Return, Statement};
 
 /// Entry point. Falling off the end of a chunk and `return` with zero values are
 /// equivalent, so the root tail is cleaned just like every nested function tail.
@@ -33,6 +33,69 @@ pub fn cleanup_redundant_returns(block: &mut Block) {
         clean_same_function_block(body);
         strip_trailing_void_return(body);
     });
+}
+
+/// `while true do ... break ... end return x`: the one way out of the loop
+/// returns, but nothing follows the RETURN, not the jump back of the loop.
+pub fn return_after_loops(block: &mut Block) {
+    crate::functions::each(block, |body, _| after_loop(body));
+}
+
+fn after_loop(block: &mut Block) {
+    for statement in &block.0 {
+        crate::functions::child_blocks(statement, &mut |child| after_loop(child));
+    }
+    let Some(Statement::While(endless)) = block.0.last() else { return };
+    if !matches!(endless.condition, RValue::Literal(Literal::Boolean(true))) { return; }
+    let body = endless.block.clone();
+    let mut exits = Exits::default();
+    exits.find(&body.lock(), false);
+    let Some(found) = exits.returned.filter(|_| !exits.others) else { return };
+    if !found.site.last || found.values.iter().any(|value| value.any_local_read(&mut |read| exits.declared.contains(read))) { return; }
+    break_at_returns(&mut body.lock());
+    block.0.push(found.into());
+}
+
+/// The ways out of a loop.
+#[derive(Default)]
+struct Exits {
+    returned: Option<Return>,
+    /// Some other way than the RETURN of `returned`.
+    others: bool,
+    declared: rustc_hash::FxHashSet<RcLocal>,
+}
+
+impl Exits {
+    fn find(&mut self, block: &Block, inner: bool) {
+        for statement in &block.0 {
+            match statement {
+                Statement::Return(ret) => match &self.returned {
+                    _ if inner || ret.site.address == 0 => self.others = true,
+                    Some(known) => self.others |= known.site.address != ret.site.address || known.values != ret.values,
+                    None => self.returned = Some(ret.clone()),
+                },
+                Statement::Break(_) => self.others |= !inner,
+                Statement::Goto(_) | Statement::Label(_) => self.others = true,
+                _ => {
+                    if !matches!(statement, Statement::Assign(assign) if !assign.prefix) {
+                        statement.visit_local_writes(&mut |local| { self.declared.insert(local.clone()); true });
+                    }
+                    let looped = matches!(statement, Statement::While(_) | Statement::Repeat(_) | Statement::NumericFor(_) | Statement::GenericFor(_));
+                    crate::functions::child_blocks(statement, &mut |child| self.find(child, inner || looped));
+                }
+            }
+        }
+    }
+}
+
+fn break_at_returns(block: &mut Block) {
+    for statement in &mut block.0 {
+        if matches!(statement, Statement::Return(_)) {
+            *statement = crate::Break {}.into();
+        } else {
+            crate::functions::child_blocks(statement, &mut |child| break_at_returns(child));
+        }
+    }
 }
 
 /// Recurse through control-flow blocks belonging to one function without

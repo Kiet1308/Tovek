@@ -99,6 +99,9 @@ pub struct Function {
     /// The registers closures capture by reference, none of which assigns
     /// them: Luau captures so only a variable this function assigns again.
     pub reassigned_captures: FxHashSet<RcLocal>,
+    /// The bytecode register of every register local, by id from the start of
+    /// `lifted_ids`; none is known for one past the end or `u8::MAX`.
+    pub register_numbers: Vec<u8>,
 }
 
 impl Function {
@@ -136,6 +139,7 @@ impl Function {
             moved_temporaries: Vec::new(),
             inlined_elsewhere: false,
             reassigned_captures: FxHashSet::default(),
+            register_numbers: Vec::new(),
         }
     }
 
@@ -182,6 +186,7 @@ impl Function {
             moved_versions: self.moved_versions.clone(),
             inlined_elsewhere: self.inlined_elsewhere,
             reassigned_captures: self.reassigned_captures.clone(),
+            register_numbers: self.register_numbers.clone(),
             moved_temporaries: self.moved_temporaries.clone(),
         }
     }

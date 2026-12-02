@@ -54,6 +54,26 @@ pub fn select_value(
     select(condition, then_value, else_value, &|_| false, false)
 }
 
+/// [`select_value`] of a comparison that loads a boolean for its arm.
+pub fn select_operand(condition: &mut RValue, then_value: RValue, else_value: RValue) -> Option<RValue> {
+    let boolean = |value: &RValue| match value {
+        RValue::Literal(Literal::Boolean(value)) => Some(*value),
+        _ => None,
+    };
+    let (given, negated) = match (boolean(&then_value), boolean(&else_value)) {
+        (Some(given), None) => (given, !given),
+        (None, Some(given)) => (given, given),
+        _ => return select_value(condition, then_value, else_value),
+    };
+    let mut left = condition.clone();
+    if negated { left = Unary::new(left, UnaryOperation::Not).reduce_condition(); }
+    if !crate::is_boolean(&left) { return select_value(condition, then_value, else_value); }
+    let other = if boolean(&then_value).is_some() { else_value } else { then_value };
+    *condition = Literal::Nil.into();
+    let operation = if given { BinaryOperation::Or } else { BinaryOperation::And };
+    Some(Binary::new(left, other, operation).into())
+}
+
 /// [`select_value`], an `if` expression where only that compiles to a select:
 /// the compiler tests the value before an `or`, but for a constant, and just
 /// jumps past the other arm of an `if` expression.

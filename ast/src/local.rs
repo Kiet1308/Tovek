@@ -66,6 +66,11 @@ pub struct BindingRoles {
     pub declared: bool,
     /// Holds a constant loaded before the branches that keep it.
     pub initial: bool,
+    /// Gets a boolean loaded by the comparison that may keep it, as the
+    /// operand of an `and` or `or`; in a copy of an inlined function where
+    /// `copied`, which keeps its form until calls are rebuilt.
+    pub operand: bool,
+    pub copied: bool,
     pub separate_from_parameter: bool,
     /// When the namer had to count past a taken name, the byte length of the
     /// base it counted from (`part` of `part2`, `bit32` of `bit32_2`); 0
@@ -449,6 +454,8 @@ impl RcLocal {
         local.4.declared_nil |= roles.declared_nil;
         local.4.assigned |= roles.assigned;
         local.4.initial |= roles.initial;
+        local.4.operand |= roles.operand;
+        local.4.copied |= roles.copied;
         local.4.separate_from_parameter |= roles.separate_from_parameter;
         for binding in evidence { local.add_source_binding(binding); }
         if let Some(lineage) = lineage {

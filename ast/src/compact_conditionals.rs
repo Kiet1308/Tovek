@@ -124,12 +124,14 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             index += 1;
             continue;
         };
-        if !compact && let Some((value, consumes_next)) = returned_select(&block.0[index], block.0.get(index + 1)) {
+        if !compact && let Some((value, consumes_next, truncates)) = returned_select(&block.0[index], block.0.get(index + 1)) {
             let replacement: Statement = value.into();
-            if readable_width(&replacement, depth) {
+            if readable_width(&replacement, depth) || truncates && lays_out(&replacement, depth) {
                 block.0[index] = replacement;
                 if consumes_next { block.0.remove(index + 1); }
-                index += 1;
+                // It may be the last arm of another.
+                index = index.saturating_sub(1);
+                if !matches!(block.0[index], Statement::If(_)) { index += 1; }
                 continue;
             }
         }
@@ -169,11 +171,52 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             let declaration = block.0[index - 1].as_assign_mut().unwrap();
             declaration.right = assign.right;
             block.0.remove(index);
+            index -= stored_at_once(block, index - 1);
         } else {
             block.0[index] = assign.into();
             index += 1;
         }
     }
+}
+
+/// `local k = #t + 1; local v = if ...; t[k] = v` on the line of the store is
+/// `t[#t + 1] = if ...`: Luau evaluates the key before the value. How many
+/// declarations went.
+fn stored_at_once(block: &mut Block, at: usize) -> usize {
+    let generated = |local: &RcLocal| !local.has_source_binding() && !local.preserve_binding();
+    let declared = |statement: &Statement| match statement {
+        Statement::Assign(assign) if assign.prefix && !assign.parallel => match (&assign.left[..], &assign.right[..]) {
+            ([LValue::Local(local)], [value]) if generated(local) => Some((local.clone(), value.clone(), assign.node_origin.1)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((value_local, value, _)) = declared(&block.0[at]) else { return 0 };
+    let Some(Statement::Assign(store)) = block.0.get(at + 1) else { return 0 };
+    let ([LValue::Index(index)], [RValue::Local(stored)]) = (&store.left[..], &store.right[..]) else { return 0 };
+    let key = at.checked_sub(1).and_then(|before| declared(&block.0[before]))
+        .filter(|(key, _, lines)| matches!(&*index.right, RValue::Local(read) if read == key)
+            && lines.first().is_some_and(|line| store.node_origin.1.first() == Some(line)));
+    let used_once = |local: &RcLocal| block.0[at + 1..].iter().map(|statement| {
+        let mut reads = 0;
+        statement.any_local_read(&mut |read| { reads += usize::from(read == local); false });
+        crate::functions::child_blocks(statement, &mut |child| reads += usize::from(child.0.iter().any(|statement| statement.any_local_read(&mut |read| read == local))) * 2);
+        reads
+    }).sum::<usize>() == 1;
+    if *stored != value_local || !used_once(&value_local) || index.left.any_local_read(&mut |read| *read == value_local) {
+        return 0;
+    }
+    let mut store = store.clone();
+    store.right = vec![value];
+    let mut removed = 1;
+    if let Some((key, key_value, _)) = key && used_once(&key) {
+        let LValue::Index(index) = &mut store.left[0] else { unreachable!() };
+        *index.right = key_value;
+        removed += 1;
+    }
+    block.0[at + 1] = store.into();
+    block.0.drain(at + 1 - removed..at + 1);
+    removed
 }
 
 /// `local x` or `local x = nil`, one target.
@@ -244,7 +287,9 @@ fn one_value(ret: &crate::Return) -> bool {
     matches!(ret.values.as_slice(), [value] if !matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_)))
 }
 
-fn returned_select(statement: &Statement, following: Option<&Statement>) -> Option<(crate::Return, bool)> {
+/// The `return` of one value that `statement` and perhaps the one `following`
+/// are, whether it is, and whether a call in them shows it.
+fn returned_select(statement: &Statement, following: Option<&Statement>) -> Option<(crate::Return, bool, bool)> {
     let Statement::If(branch) = statement else { return None; };
     let arm = |block: &Block| {
         let [Statement::Return(ret)] = block.0.as_slice() else { return None; };
@@ -252,43 +297,50 @@ fn returned_select(statement: &Statement, following: Option<&Statement>) -> Opti
     };
     let yes = arm(&branch.then_block.lock())?;
     let otherwise = branch.else_block.lock();
-    let (no, consumes_next) = if otherwise.0.is_empty() {
+    let (no, consumes_next, chained) = if otherwise.0.is_empty() {
         let Statement::Return(ret) = following? else { return None; };
         if !one_value(ret) { return None; }
-        (ret.clone(), true)
-    } else { (arm(&otherwise)?, false) };
+        (ret.clone(), true, matches!(ret.values[..], [RValue::IfExpression(_)]))
+    } else if let [nested @ Statement::If(_)] = otherwise.0.as_slice() {
+        returned_select(nested, following)?
+    } else { (arm(&otherwise)?, false, false) };
     // The arms of one `return if` load the same register.
     if yes.site.differs(no.site) && yes.site.register != no.site.register { return None; }
+    // `return f()` hands on every result: one of a call is a value's.
+    let truncated = yes.site.differs(no.site) && [&yes, &no].iter().any(|ret| matches!(ret.values[..], [RValue::Select(_)]));
     // They share its line, or have one each below the condition's.
     let lines = (yes.node_origin.1.first(), no.node_origin.1.first());
     if let (Some(first), Some(second)) = lines
-        && first != second && !(second == first + 1 && branch.node_origin.1.last().is_some_and(|line| line < first))
+        && !truncated && first != second && !(second == first + 1 && branch.node_origin.1.last().is_some_and(|line| line < first))
     {
         return None;
     }
     let written = yes.site.differs(no.site);
     let one_line = written && lines.0.is_some() && lines.0 == lines.1 && branch.node_origin.1.last().is_none_or(|line| Some(line) == lines.0);
-    if !one_line && !(atomic(&yes.values[0]) && atomic(&no.values[0])) { return None; }
+    if !one_line && !truncated && !chained && !(atomic(&yes.values[0]) && atomic(&no.values[0])) { return None; }
     // `return p < 1` returns once.
     let boolean = |ret: &crate::Return| matches!(ret.values[..], [RValue::Literal(Literal::Boolean(_))]);
     if written && !one_line && boolean(&yes) && boolean(&no) && crate::is_boolean(&branch.condition) { return None; }
-    let (site, [yes, no]) = (yes.site, [yes, no].map(|mut ret| ret.values.remove(0)));
+    let (site, [yes, no]) = (yes.site, [yes, no].map(|mut ret| crate::untruncated(ret.values.remove(0))));
     // `and` and `or` return once.
     let value = if written {
         crate::IfExpression::new(branch.condition.clone(), yes, no).into()
     } else {
         crate::conditional_expressions::select_expression(branch.condition.clone(), yes, no)
     };
-    Some((crate::Return { site, ..crate::Return::new(vec![value]) }, consumes_next))
+    Some((crate::Return { site, ..crate::Return::new(vec![value]) }, consumes_next, truncated || chained || one_line))
 }
 
-/// One line, or one per keyword of the `if` expression.
+/// One line, or one per keyword of the `if` expression, and those of a
+/// value it spans.
 fn lays_out(statement: &Statement, depth: usize) -> bool {
     let text = Block(vec![statement.clone()]).to_string();
     text.lines().enumerate().all(|(index, line)| {
+        let indent = line.len() - line.trim_start_matches('\t').len();
         let line = line.trim_start();
-        line.chars().count() + (depth + index.min(1)) * 4 <= 120
-            && (index == 0 || ["then ", "elseif ", "else "].iter().any(|keyword| line.starts_with(keyword)))
+        line.chars().count() + (depth + indent) * 4 <= 120
+            && (index == 0 || indent > 1 || line.starts_with([')', '}', ']'])
+                || ["then ", "elseif ", "else "].iter().any(|keyword| line.starts_with(keyword)))
     })
 }
 

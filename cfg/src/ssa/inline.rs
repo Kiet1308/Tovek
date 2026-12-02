@@ -626,16 +626,22 @@ impl<'a> Inliner<'a> {
                 candidate.producer = DONE;
             }
             // Luau jumps on a comparison: one tested as a value was a variable's.
-            if let ast::Statement::If(branch) = &block[index]
-                && keeps_predicates
+            if keeps_predicates
                 && candidate.producer < NAMED
                 && let ast::Assign { left, right, .. } = block[candidate.producer as usize].as_assign().unwrap()
                 && let [ast::LValue::Local(local)] = &left[..]
                 && is_predicate(&right[0])
                 && !globals.is_copied(ast::source_lines::value(&right[0]))
-                && tests(&branch.condition, local)
+                && match &block[index] {
+                    ast::Statement::If(branch) => tests(&branch.condition, local),
+                    ast::Statement::Assign(assign) => local.0.lock().4.operand && assign.right.len() == 1 && selects_on(&assign.right[0], local),
+                    _ => false,
+                }
             {
-                local.0.lock().4.assigned = true;
+                // `f(a and b)` hands it on to a copy of the function.
+                let argument = ast::node_origins::statement(&block[index]).is_some_and(|origin| globals.is_copied(origin.1))
+                    && matches!(&right[0], ast::RValue::Binary(binary) if !binary.operation.is_comparator());
+                if !argument { local.0.lock().4.assigned = true; }
                 candidate.producer = DONE;
             }
         }
@@ -875,7 +881,18 @@ impl<'a> Inliner<'a> {
 fn is_predicate(value: &ast::RValue) -> bool {
     match value {
         ast::RValue::Unary(unary) => unary.operation == ast::UnaryOperation::Not,
-        ast::RValue::Binary(binary) => binary.operation.is_comparator(),
+        ast::RValue::Binary(binary) => binary.operation.is_comparator()
+            || matches!(binary.operation, ast::BinaryOperation::And | ast::BinaryOperation::Or),
+        _ => false,
+    }
+}
+
+/// Whether `value` is one or another for the truth of `local`.
+fn selects_on(value: &ast::RValue, local: &ast::RcLocal) -> bool {
+    match value {
+        ast::RValue::Binary(binary) if matches!(binary.operation, ast::BinaryOperation::And | ast::BinaryOperation::Or) =>
+            tests(&binary.left, local),
+        ast::RValue::IfExpression(select) => tests(&select.condition, local),
         _ => false,
     }
 }

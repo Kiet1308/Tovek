@@ -52,10 +52,44 @@ fn mark_conditional_stores(function: &Function, registers: &RegisterGroups) {
     }
 }
 
+/// Mark the values a comparison loads a boolean for: `a == b and c` loads
+/// `false` on the line of the comparison, `a == b or c` loads `true`. A variable
+/// is declared above.
+fn mark_boolean_operands(function: &Function, registers: &RegisterGroups) {
+    let mut operands = FxHashSet::default();
+    let mut variables = Vec::new();
+    for (node, block) in function.blocks() {
+        let Some(Statement::If(branch)) = block.last() else { continue };
+        let Some((then_edge, else_edge)) = function.conditional_edges(node) else { continue };
+        let Some(line) = branch.node_origin.1.first() else { continue };
+        for (parameter, value) in then_edge.weight().arguments.iter().chain(&else_edge.weight().arguments) {
+            let Some(value) = value.as_local() else { continue };
+            if registers.get(parameter).is_none() || registers.get(parameter) != registers.get(value) { continue; }
+            let loaded = block.iter().find_map(|statement| match statement {
+                Statement::Assign(assign) if assign.left.first().and_then(|left| left.as_local()) == Some(value)
+                    && matches!(assign.right[..], [ast::RValue::Literal(ast::Literal::Boolean(_))]) => Some(assign.node_origin.1),
+                _ => None,
+            });
+            let Some(loaded) = loaded else { continue };
+            if loaded.first() == Some(line) && ast::is_boolean(&branch.condition) {
+                operands.insert(parameter.clone());
+                if function.inlined_elsewhere || function.globals.is_copied(loaded) { parameter.0.lock().4.copied = true; }
+            } else if loaded.last().is_some_and(|above| above < line) && !function.globals.is_copied(loaded) {
+                variables.push(parameter);
+            }
+        }
+    }
+    for parameter in variables {
+        if !function.inlined_elsewhere && !operands.contains(parameter) { parameter.0.lock().4.assigned = true; }
+    }
+    for parameter in operands { parameter.0.lock().4.operand = true; }
+}
+
 /// Mark the values of the registers a dead nil load precedes
 /// ([`ast::local::BindingRoles::declared_nil`]).
 pub fn mark_declared_nils(function: &Function, registers: &RegisterGroups) {
     mark_conditional_stores(function, registers);
+    mark_boolean_operands(function, registers);
     let mut unread = FxHashMap::default();
     let mut initial = FxHashSet::default();
     for (node, block) in function.blocks() {

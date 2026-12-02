@@ -142,6 +142,52 @@ fn fold_chains(block: &mut Block, captured: &rustc_hash::FxHashSet<RcLocal>) {
     }
 }
 
+/// `if a == b then r = f() else r = false end` is `r = a == b and f()` where the
+/// comparison loads the boolean ([`crate::local::BindingRoles::operand`]).
+pub fn fold_boolean_operands(body: &mut Block) {
+    crate::functions::each(body, |body, _| if body.any_statement(&mut |statement| operand_chain(statement).is_some()) {
+        let mut captured = rustc_hash::FxHashSet::default();
+        crate::synthesize_terminal_helpers::collect_captured_locals(&body.0, &mut captured);
+        fold_operands(body, &captured);
+    });
+}
+
+fn fold_operands(block: &mut Block, captured: &rustc_hash::FxHashSet<RcLocal>) {
+    for index in 0..block.0.len() {
+        crate::functions::child_blocks(&block.0[index], &mut |child| fold_operands(child, captured));
+        let Some((target, value)) = operand_chain(&block.0[index]).filter(|(target, _)| !captured.contains(target)) else { continue };
+        let assign = crate::Assign::new(vec![LValue::Local(target.clone())], vec![value]);
+        match index.checked_sub(1).map(|before| &mut block.0[before]) {
+            Some(Statement::Assign(declaration)) if declaration.prefix && declaration.right.is_empty()
+                && matches!(declaration.left.as_slice(), [LValue::Local(local)] if *local == target) =>
+            {
+                declaration.right = assign.right;
+                block.0[index] = crate::Empty {}.into();
+            }
+            _ => block.0[index] = assign.into(),
+        }
+    }
+    block.0.retain(|statement| !matches!(statement, Statement::Empty(_)));
+}
+
+fn operand_chain(statement: &Statement) -> Option<(RcLocal, RValue)> {
+    fn value(branch: &If, target: &RcLocal) -> Option<RValue> {
+        let arm = |block: &Block| match block.0.as_slice() {
+            [Statement::If(nested)] => value(nested, target),
+            _ => chain_store(block).and_then(|(stored, value)| (stored == *target).then_some(value)),
+        };
+        let (then_value, else_value) = (arm(&branch.then_block.lock())?, arm(&branch.else_block.lock())?);
+        crate::select_operand(&mut branch.condition.clone(), then_value, else_value)
+    }
+    let Statement::If(branch) = statement else { return None };
+    let stored = |block: &Block| chain_store(block).map(|(local, _)| local);
+    let then_block = stored(&branch.then_block.lock());
+    let target = then_block.or_else(|| stored(&branch.else_block.lock()))?;
+    if !target.0.lock().4.operand { return None; }
+    let value = value(branch, &target)?;
+    (!value.any_local_read(&mut |read| *read == target)).then_some((target, value))
+}
+
 fn value_chain(statement: &Statement) -> Option<(RcLocal, RValue)> {
     let Statement::If(branch) = statement else { return None };
     let (target, value) = chain_store(&branch.then_block.lock())?;

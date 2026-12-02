@@ -114,8 +114,8 @@ fn stored_results_reference_captures_and_folded_flags_are_calls_again() {
     // into locals the caller has, or into one nothing reads after.
     for call in ["\ttrack({ -- inferred equivalent call\n",
         "\t\t\tupdate(false) -- inferred equivalent call\n",
-        "\tv3, v2 = basis(-i, i + 1) -- inferred equivalent call\n",
-        "\tprint(basis(i, 3), v2) -- inferred equivalent call\n"]
+        "\tv2, v3 = basis(-i, i + 1) -- inferred equivalent call\n",
+        "\tprint(basis(i, 3), v3) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }

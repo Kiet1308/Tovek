@@ -303,12 +303,22 @@ impl<'a> Lifter<'a> {
             straight.finish(&mut self.function);
             return;
         }
+        self.number_registers(lifted);
         let entry_node = self.function.new_block();
         self.function.set_edges(entry_node, vec![(
             self.block_to_node(0),
             BlockEdge::new(BranchType::Unconditional),
         )]);
         self.function.set_entry(entry_node);
+    }
+
+    fn number_registers(&mut self, first: u64) {
+        for (number, local) in self.register_map.iter().enumerate() {
+            let Some(index) = local.as_ref().and_then(|local| local.stable_id().checked_sub(first)) else { continue };
+            let numbers = &mut self.function.register_numbers;
+            if index as usize >= numbers.len() { numbers.resize(index as usize + 1, u8::MAX); }
+            numbers[index as usize] = u8::try_from(number).unwrap_or(u8::MAX);
+        }
     }
 
     /// Attach the compiler's typed-local naming hints to the statements just

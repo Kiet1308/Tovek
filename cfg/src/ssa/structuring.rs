@@ -408,13 +408,21 @@ fn make_bool_conditional(
     node: NodeIndex,
     then_value: ast::RValue,
     else_value: ast::RValue,
+    result: &ast::RcLocal,
 ) -> Option<ast::RValue> {
     // A helper and its copies keep one form until they are compared.
     let copied = |value: &ast::RValue| function.globals.is_copied(ast::source_lines::value(value));
     let compared = function.inlined_elsewhere || copied(&then_value) || copied(&else_value);
     let block = function.block_mut(node).unwrap();
     let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
-    let select = if compared { ast::select_value } else { ast::select_value_or_expression };
+    let roles = result.0.lock().4;
+    let select = if roles.operand && !roles.copied {
+        ast::select_operand
+    } else if compared {
+        ast::select_value
+    } else {
+        ast::select_value_or_expression
+    };
     select(&mut r#if.condition, then_value, else_value)
 }
 
@@ -438,6 +446,13 @@ fn collapsed_value_local(
         local.inherit_source_bindings(param);
         local
     }
+}
+
+/// `local = value`, decided on `lines`.
+fn selected(local: ast::RcLocal, value: ast::RValue, lines: ast::source_lines::SourceLines) -> ast::Statement {
+    let mut assign = ast::Assign::new(vec![local.into()], vec![value]);
+    assign.node_origin.1 = lines;
+    assign.into()
 }
 
 // TODO: `return if g then true else false` in luau?
@@ -504,7 +519,7 @@ fn structure_bool_conditional(
                 let then_value = then_value.clone();
                 let else_value = else_value.clone();
 
-                if let Some(res) = make_bool_conditional(function, node, then_value, else_value) {
+                if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
                     function
                         .graph_mut()
                         .edge_weight_mut(then_edge)
@@ -520,10 +535,11 @@ fn structure_bool_conditional(
                     let block = function.block_mut(node).unwrap();
                     let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
                     r#if.condition = res_local.clone().into();
+                    let lines = r#if.node_origin.1;
                     let pos = block.len() - 1;
                     block.insert(
                         pos,
-                        ast::Assign::new(vec![res_local.into()], vec![res]).into(),
+                        selected(res_local, res, lines),
                     );
                     true
                 } else {
@@ -548,7 +564,7 @@ fn structure_bool_conditional(
                 function.unconditional_edge(then_block).unwrap().id(),
                 else_edge.id(),
             );
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value) {
+            if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
                 function
                     .graph_mut()
                     .edge_weight_mut(then_edge)
@@ -568,10 +584,11 @@ fn structure_bool_conditional(
                 let block = function.block_mut(node).unwrap();
                 let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
                 r#if.condition = res_local.clone().into();
+                let lines = r#if.node_origin.1;
                 let pos = block.len() - 1;
                 block.insert(
                     pos,
-                    ast::Assign::new(vec![res_local.into()], vec![res]).into(),
+                    selected(res_local, res, lines),
                 );
                 true
             } else {
@@ -593,7 +610,7 @@ fn structure_bool_conditional(
                 then_edge.id(),
                 function.unconditional_edge(else_block).unwrap().id(),
             );
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value) {
+            if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
                 function
                     .graph_mut()
                     .edge_weight_mut(then_edge)
@@ -613,10 +630,11 @@ fn structure_bool_conditional(
                 let block = function.block_mut(node).unwrap();
                 let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
                 r#if.condition = res_local.clone().into();
+                let lines = r#if.node_origin.1;
                 let pos = block.len() - 1;
                 block.insert(
                     pos,
-                    ast::Assign::new(vec![res_local.into()], vec![res]).into(),
+                    selected(res_local, res, lines),
                 );
                 true
             } else {
@@ -656,7 +674,7 @@ fn structure_bool_conditional(
                 function.unconditional_edge(then_block).unwrap().id(),
                 function.unconditional_edge(else_block).unwrap().id(),
             );
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value) {
+            if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
                 function
                     .graph_mut()
                     .edge_weight_mut(then_edge)
@@ -680,10 +698,11 @@ fn structure_bool_conditional(
                 let block = function.block_mut(node).unwrap();
                 let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
                 r#if.condition = res_local.clone().into();
+                let lines = r#if.node_origin.1;
                 let pos = block.len() - 1;
                 block.insert(
                     pos,
-                    ast::Assign::new(vec![res_local.into()], vec![res]).into(),
+                    selected(res_local, res, lines),
                 );
                 true
             } else {
@@ -969,7 +988,7 @@ mod tests {
                 If::new(condition, Block::default(), Block::default()).into()
             ]);
         function.set_entry(node);
-        make_bool_conditional(&mut function, node, then_value, else_value).map(|r| r.to_string())
+        make_bool_conditional(&mut function, node, then_value, else_value, &ast::RcLocal::default()).map(|r| r.to_string())
     }
 
     // The boolean-reduction bug this fix targets: when the then-value is the whole

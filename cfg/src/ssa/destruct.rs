@@ -1008,6 +1008,9 @@ impl<'a> Destructor<'a> {
     }
 
     fn sequentialize(&mut self) {
+        // Variables are declared in the order of their registers.
+        let numbers = self.register_groups.map_or_else(FxHashMap::default, |groups| self.transport_groups.iter()
+            .filter_map(|&(local, group)| Some((local, *groups.numbers.get(group)?))).collect());
         for node in self.function.graph().node_indices().collect::<Vec<_>>() {
             let mut replace_map = Vec::new();
             for (stat_index, stat) in self
@@ -1102,6 +1105,11 @@ impl<'a> Destructor<'a> {
                                 }
                             }
 
+                            let number = |assign: &ast::Assign| match (&assign.left[..], &assign.right[..]) {
+                                ([ast::LValue::Local(local)], [ast::RValue::Literal(_)]) => numbers.get(&local.stable_id()).copied(),
+                                _ => None,
+                            };
+                            if result_end.iter().all(|assign| number(assign).is_some()) { result_end.sort_by_key(number); }
                             let mut spill = None;
                             // Head spills (pre-evaluated destination-reading rvalues)
                             // run BEFORE the local-to-local copy resolution; the tail
@@ -1140,15 +1148,39 @@ impl<'a> Destructor<'a> {
                 }
             }
 
-            let block = self.function.block_mut(node).unwrap();
-            for (stat_index, assigns) in replace_map.into_iter().rev() {
+            for (stat_index, mut assigns) in replace_map.into_iter().rev() {
+                // A constant in a register below was loaded before.
+                let mut loaded = Vec::new();
+                assigns.retain(|assign| {
+                    let place = self.loaded_at(node, stat_index, assign, &numbers);
+                    if let Some(place) = place { loaded.push((place, assign.clone())); }
+                    place.is_none()
+                });
+                let block = self.function.block_mut(node).unwrap();
                 block.splice(
                     stat_index..stat_index + 1,
                     // TODO: pad with ast::Empty and then use retain
                     assigns.into_iter().map(|a| a.into()),
                 );
+                loaded.sort_by_key(|&(place, _)| place);
+                for (place, assign) in loaded.into_iter().rev() { block.insert(place, assign.into()); }
             }
         }
+    }
+
+    /// Where the constant `assign` stores before the statement at `index` was
+    /// loaded: above what went into registers above its own, which it is no
+    /// operand of.
+    fn loaded_at(&self, node: NodeIndex, index: usize, assign: &ast::Assign, numbers: &FxHashMap<u64, u8>) -> Option<usize> {
+        let ([ast::LValue::Local(target)], [ast::RValue::Literal(_)]) = (&assign.left[..], &assign.right[..]) else { return None };
+        let number = numbers.get(&target.stable_id())?;
+        let block = self.function.block(node).unwrap();
+        let above = block[..index].iter().rev().take_while(|statement| matches!(statement, ast::Statement::Assign(before)
+            if !matches!(before.right[..], [ast::RValue::Closure(_)]) && matches!(&before.left[..], [ast::LValue::Local(local)] if local != target
+                && self.register_group(local).and_then(|group| self.register_groups?.numbers.get(group)).is_some_and(|other| other > number))
+                && !statement.any_local_read(&mut |read| read == target)))
+            .count();
+        (above != 0).then_some(index - above)
     }
 
     /// [`Self::apply_classes`] when the only classes are the incoming cells:

@@ -117,7 +117,7 @@ mod r#while;
 
 pub use assign::*;
 pub use binary::*;
-pub use select_value::{select_value, select_value_or_expression};
+pub use select_value::{select_operand, select_value, select_value_or_expression};
 pub use r#break::*;
 pub use call::*;
 pub use close::*;

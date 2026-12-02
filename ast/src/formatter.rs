@@ -2614,7 +2614,8 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         self.format_if_expression_parts(if_expression, false)
     }
 
-    /// `hanging`: each `then`, `elseif` and `else` on a line of its own.
+    /// `hanging`: each `then`, `elseif` and `else` on a line of its own, but
+    /// the `then` of an `elseif` unless the source has it so.
     fn format_if_expression_parts(&mut self, if_expression: &IfExpression, hanging: bool) -> fmt::Result {
         fn format_part<W: fmt::Write>(
             formatter: &mut Formatter<'_, W>,
@@ -2633,7 +2634,11 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             Ok(())
         }
 
-        let keyword = |formatter: &mut Self, keyword: &str| {
+        let below = |arm: &IfExpression| {
+            let (condition, value) = (crate::source_lines::value(&arm.condition), crate::source_lines::value(&arm.then_value));
+            condition.last().zip(value.first()).is_some_and(|(condition, value)| condition < value)
+        };
+        let keyword = |formatter: &mut Self, keyword: &str, hanging: bool| {
             if !hanging {
                 return write!(formatter.output, " {keyword} ");
             }
@@ -2645,14 +2650,14 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         let mut arm = if_expression;
         loop {
             format_part(self, &arm.condition)?;
-            keyword(self, "then")?;
+            keyword(self, "then", hanging && (std::ptr::eq(arm, if_expression) || below(arm)))?;
             format_part(self, &arm.then_value)?;
             // A nested else arm is the `elseif` chain it parses back to.
             let RValue::IfExpression(next) = arm.else_value.as_ref() else { break };
-            keyword(self, "elseif")?;
+            keyword(self, "elseif", hanging)?;
             arm = next;
         }
-        keyword(self, "else")?;
+        keyword(self, "else", hanging)?;
         format_part(self, &arm.else_value)
     }
 

@@ -6,6 +6,7 @@ mod op_code;
 mod source_layout;
 mod source_recovery;
 mod temporaries;
+mod unfold_returns;
 mod value_provenance;
 mod capture_effects;
 mod bytecode_validate;
@@ -864,7 +865,7 @@ fn decompile_bytecode_internal(
             source: compile_error_source(&msg),
             upvalue_analysis: None,
         })),
-        Bytecode::Chunk(chunk) => {
+        Bytecode::Chunk(mut chunk) => {
             validate_prototype_graph(&chunk.functions, chunk.main)
                 .map_err(DecompileFailure::message)?;
             validate_source_spellings(&chunk).map_err(DecompileFailure::message)?;
@@ -922,6 +923,12 @@ fn decompile_bytecode_internal(
             };
             let lines_known = inlined_copies.is_some() || chunk.functions.len() == 1;
             let _inlined_copies = ast::deinline::evidence::enter(inlined_copies);
+            if lines_known {
+                for (function, _) in chunk.functions.iter_mut().zip(&inlined_prototypes).filter(|(_, inlined)| !**inlined) {
+                    let lines = upvalue_analysis::decode_source_lines(function);
+                    unfold_returns::unfold(function, &lines, &inlined_lines);
+                }
+            }
             let capture_effects = capture_effects::CaptureEffects::build(&chunk);
             let mut globals = ast::ChunkGlobals { inlined_lines, ..chunk_globals(&chunk) };
             // Too many registers with every local the lines show kept apart.
@@ -1291,6 +1298,7 @@ fn decompile_bytecode_internal(
                 }
             }
             dump_stage("statement_deinline", &body);
+            ast::conditional_expressions::fold_boolean_operands(&mut body);
             // Tier-B fallback for terminal continuations that cannot be hoisted
             // through every structured branch. It has its own bounded fixed point;
             // running de-inline again was measured byte-identical on the corpus.
@@ -1302,6 +1310,7 @@ fn decompile_bytecode_internal(
             }
             {
                 ptime!(S_CLEANUP_RETURNS);
+                ast::cleanup_returns::return_after_loops(&mut body);
                 ast::cleanup_returns::cleanup_redundant_returns(&mut body);
                 ast::flatten_guards::flatten_terminal_tail_guards(&mut body);
             }
@@ -1484,6 +1493,7 @@ fn decompile_bytecode_internal(
             // condition, so the NaN-safety invariant above remains intact.
             {
                 ptime!(S_CLEANUP_RETURNS);
+                ast::cleanup_returns::return_after_loops(&mut body);
                 ast::cleanup_returns::cleanup_redundant_returns(&mut body);
                 ast::flatten_guards::flatten_terminal_tail_guards(&mut body);
             }

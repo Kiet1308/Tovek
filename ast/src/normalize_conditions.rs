@@ -393,8 +393,8 @@ fn normalize_node(rvalue: &mut RValue, assume_no_nan: bool, facts: &NonNanFacts)
     normalize_comparison_order(rvalue);
 }
 
-/// `(X and true) or Y -> X or Y` is value-exact only when `X` is already a
-/// boolean. Both forms evaluate `X` first and evaluate `Y` iff `X` is false.
+/// `(X and true) or Y -> X or Y` is value-exact only when `X` is `true` where it
+/// is truthy. Both forms evaluate `X` first and evaluate `Y` iff `X` is falsy.
 fn is_boolean_and_true_or(binary: &Binary) -> bool {
     if binary.operation != BinaryOperation::Or {
         return false;
@@ -404,7 +404,16 @@ fn is_boolean_and_true_or(binary: &Binary) -> bool {
     };
     and.operation == BinaryOperation::And
         && matches!(&*and.right, RValue::Literal(Literal::Boolean(true)))
-        && is_boolean(&and.left)
+        && gives_true(&and.left)
+}
+
+/// Whether `value` is `true` where it is truthy.
+fn gives_true(value: &RValue) -> bool {
+    is_boolean(value) || match value {
+        RValue::Binary(Binary { operation: BinaryOperation::And, right, .. }) => gives_true(right),
+        RValue::Binary(Binary { operation: BinaryOperation::Or, left, right, .. }) => gives_true(left) && gives_true(right),
+        _ => false,
+    }
 }
 
 fn collapse_boolean_and_true_or(binary: Binary) -> RValue {

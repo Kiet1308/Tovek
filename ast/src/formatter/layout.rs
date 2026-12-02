@@ -278,11 +278,11 @@ impl<W: fmt::Write> Formatter<'_, W> {
 
     /// An assigned or returned `and`/`or` chain that overflows the line
     /// hangs one operand per line, each led by its operator one level deeper;
-    /// an `if` expression that does, one keyword per line.
+    /// an `if` expression that does or spans lines, one keyword per line.
     pub(super) fn format_hanging_value(&mut self, value: &RValue) -> fmt::Result {
         if let RValue::IfExpression(selected) = value && self.layout_budget.is_none() {
             let preview = self.preview(PREFERRED_LINE_WIDTH.saturating_sub(self.column()), |preview| preview.format_rvalue(value));
-            if !preview.fits && !preview.multiline {
+            if !preview.fits || preview.multiline {
                 self.indentation_level += 1;
                 let result = self.format_if_expression_parts(selected, true);
                 self.indentation_level -= 1;
@@ -379,7 +379,7 @@ mod tests {
         assert_eq!(declare(select(10, string("b"))), "value = if condition then \"aaaaaaaaaa\" else \"b\"");
         let wide = "a".repeat(80);
         assert_eq!(declare(select(80, select(80, string("b")))),
-            format!("value = if condition\n\tthen \"{wide}\"\n\telseif condition\n\tthen \"{wide}\"\n\telse \"b\""));
+            format!("value = if condition\n\tthen \"{wide}\"\n\telseif condition then \"{wide}\"\n\telse \"b\""));
     }
 
     fn string(value: &str) -> RValue {

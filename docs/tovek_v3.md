@@ -48,6 +48,27 @@ chứng. Không có dòng (`-g0`) thì các luật này tắt.
 | Cấu trúc | Hai `return` trên cùng một dòng là `return if … then … else …` | `compact_conditionals::returned_select` |
 | De-inline | Bản chép phải mở đầu bằng code trên dòng của helper; helper mà line info không thấy bản chép thì không thử | `deinline::LineFilter`, `deinline/evidence.rs` |
 
+### Dựa vào cách Luau cấp thanh ghi
+
+Luau giữ thanh ghi của một biến suốt phạm vi của nó, nhưng **cấp lại thanh ghi của biến đã chết** cho biến mới (`local y`
+có thể lấy thanh ghi của `x` đã hết dùng). Nên chỉ những luật sau là chắc:
+
+| Mặt | Luật | Nơi |
+|---|---|---|
+| Biến | Ghi vào thanh ghi R trước một lần đọc giá trị cũ của R ở phía dưới: là gán lại biến đó | `versions.rs::assigned_again` |
+| Biến | Giá trị đọc chính biến trong thanh ghi của nó (`x = x .. y`, `x = math.clamp(x, 0, 1)` qua thanh ghi tạm cùng dòng): gán lại | như trên |
+| Biến | `a, b, x = f()` với một kết quả đi qua thanh ghi tạm: một phép gán | `fold_tuple_copies::stored` |
+| Cấu trúc | `return x` mà Luau đã gộp vào chỗ nhảy (cùng thanh ghi, dòng của lệnh trước, biến khai báo `local x` không giá trị): trả lại thành nhảy | `luau-lifter/src/unfold_returns.rs` |
+| Cấu trúc | `while true` mà RETURN cuối hàm là lối ra duy nhất: `break` rồi `return` sau vòng lặp | `cleanup_returns::return_after_loops` |
+| Định dạng | Hằng của nhiều biến đứng theo thứ tự thanh ghi, trên các câu lệnh vào thanh ghi cao hơn | `destruct.rs::loaded_at` |
+
+### Toán hạng `and`/`or`
+
+`a == b and f()` nạp `false` trên dòng của phép so sánh; `local x = false` thì nạp ở dòng trên. Dòng quyết định biểu thức
+hay câu lệnh (`BindingRoles::operand`, `select_operand`); trong hàm Luau inline thì gộp sau khi đã dựng lại lời gọi
+(`fold_boolean_operands`). Một giá trị như vậy rồi bị `if` kiểm là biến, trừ khi là đối số của hàm inline. Lời gọi một kết quả
+trong `return` (`return (f())` không có trong mã gốc) là nhánh của `return if … elseif …`.
+
 ### Mã do roblox-ts sinh ra
 
 | Mặt | Luật | Nơi |
@@ -99,31 +120,31 @@ Chất lượng: biên dịch lại output rồi so với bytecode gốc; tên s
 | | A: V2.7 | A: V3 | B: V2.7 | B: V3 | Sạch: V2.7 | Sạch: V3 |
 |---|---:|---:|---:|---:|---:|---:|
 | Script bị từ chối | 3 | 0 | 14 | 0 | 6 | 0 |
-| File tương đương hoàn toàn | 66,8% | 85,2% | 73,0% | 86,7% | 46,6% | 66,8% |
-| Hàm khớp hoặc tương đương | 92,5% | 96,8% | 95,1% | 97,6% | 88,8% | 94,3% |
-| Hàm khớp từng lệnh | 79,6% | 89,2% | | 89,0% | 72,1% | 81,4% |
-| Lệnh khớp hoặc tương đương | 80,0% | 91,3% | 87,6% | 92,4% | 69,5% | 81,8% |
-| Lời gọi inline dựng lại | 69,9% | 91,9% | 81,0% | 88,0% | 76,9% | 85,2% |
+| File tương đương hoàn toàn | 66,8% | 86,0% | 73,0% | 87,7% | 46,6% | 69,0% |
+| Hàm khớp hoặc tương đương | 92,5% | 97,0% | 95,1% | 97,7% | 88,8% | 94,7% |
+| Hàm khớp từng lệnh | 79,6% | 89,7% | | 89,8% | 72,1% | 82,3% |
+| Lệnh khớp hoặc tương đương | 80,0% | 92,0% | 87,6% | 92,9% | 69,5% | 82,8% |
+| Lời gọi inline dựng lại | 69,9% | 92,0% | 81,0% | 88,0% | 76,9% | 85,3% |
 | Tên biến đúng (không biết tên file) | 32,5% | 36,7% | 23,3% | 34,4% | 24,9% | 28,6% |
 | Tên sinh chung chung (`v`, `p`, `k`) | 34,4% | 28,2% | 42,5% | 31,1% | 40,5% | 36,0% |
-| Giống mã gốc (token) | 0,916 | 0,945 | | 0,889 | 0,840 | 0,864 |
+| Giống mã gốc (token) | 0,916 | 0,945 | | 0,889 | 0,840 | 0,865 |
 | Dòng trống đúng chỗ (giữ / đúng) | 89,3 / 79,9% | 95,9 / 97,1% | | | | |
 
 Mã roblox-ts (363 script của tập huấn luyện, nên **không phải** tập sạch):
 
 | | V2.7 | V3 |
 |---|---:|---:|
-| File tương đương hoàn toàn | 17,9% | 71,6% |
-| Hàm khớp hoặc tương đương | 85,2% | 96,2% |
-| Lệnh khớp hoặc tương đương | 48,2% | 90,1% |
+| File tương đương hoàn toàn | 17,9% | 76,0% |
+| Hàm khớp hoặc tương đương | 85,2% | 96,7% |
+| Lệnh khớp hoặc tương đương | 48,2% | 91,0% |
 | Lời gọi inline dựng lại | 79,1% | 87,2% |
-| Tên biến đúng | 18,7% | 33,4% |
-| Tên sinh chung chung | 53,9% | 35,4% |
+| Tên biến đúng | 18,7% | 33,1% |
+| Tên sinh chung chung | 53,9% | 35,7% |
 
 Từ chối: 0 trên toàn bộ ~73.000 lượt (A, B, 5 biến thể `-O/-g`, 20.736 script huấn luyện và 3.138 script sạch, cả `-g1` lẫn `-g2`).
 
 Kiểm chứng hành vi (chạy bản gốc và bản decompile rồi so kết quả in ra): 531 fixture × `-O0/1/2` × `-g0/1` chỉ khác ở 6 lượt của một
-file driver vốn đã khác từ trước (394–416 lượt bản gốc chạy quá 20 s hoặc không in gì nên không so được); 300 chương trình fuzz × 6 thiết lập: 1.798/1.798 giống; fuzz xáo số dòng: 8 hạt giống,
+file driver vốn đã khác từ trước (394–416 lượt bản gốc chạy quá 20 s hoặc không in gì nên không so được); 300 chương trình fuzz × 6 thiết lập: 1.798/1.798 giống; fuzz xáo số dòng: 9 hạt giống,
 2.492 lượt mỗi hạt, chỉ khác ở driver đó; fuzz de-inline 1.000/1.000 giống. Fuzz danh sách (cố tình oái oăm): 25/1.500 bị từ chối (trước 64),
 không ca nào sai hành vi.
 

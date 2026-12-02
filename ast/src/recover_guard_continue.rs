@@ -369,7 +369,7 @@ fn written_guards(branch: &If, body: &Block) -> Option<Vec<usize>> {
         lines[0] = crate::source_lines::condition(branch);
     }
     let starts: Option<Vec<_>> = lines[1..].iter().map(|lines| lines.first())
-        .chain([body.first().and_then(crate::source_lines::first_line)]).collect();
+        .chain([body.iter().zip(0..).find_map(|(statement, above)| crate::source_lines::first_line(statement)?.checked_sub(above))]).collect();
     let mut guards = Vec::new();
     let mut tested = 0;
     for (index, (lines, next)) in lines.iter().zip(starts?).enumerate() {

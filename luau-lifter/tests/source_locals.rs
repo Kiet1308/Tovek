@@ -22,6 +22,20 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\treturn if p == p2 then true else nil\n",
         "\t\twaitForTitle(p.host, \"East\") -- inferred equivalent call\n\t\tModule.check(tostring(p.host))\n",
         "\tModule.yield(\"Intl \" .. encode(p.context)) -- inferred equivalent call\n",
+        "\t\tv ..= Module.doubled(data.text)\n\telse\n\t\treturn Module.exhausted(data.style)\n\tend\n\tv ..= Module.trivia(data.trailing, p)\n\treturn v\n",
+        "\t\tvalue += p\n\telse\n\t\tvalue -= p\n\tend\n\tvalue = math.clamp(value, 0, 1)\n",
+        "\t\tv, v2 = Module.step(v, p2)\n",
+        "\tlocal v3 = v2.k + 1\n\tcallback2(v3, v3)\n",
+        "\treturn p == nil or p2 ~= nil and p == p2\n",
+        "\treturn not isNull(p, p2.z) -- inferred equivalent call\n",
+        "\tlocal v = p or p2 == nil and Module.find(p2)\n",
+        "\treturn p ~= p2 and Module.find(p)\n",
+        "\tif p == nil then\n\t\tv = p2 == nil\n\tend\n",
+        "\tlocal v = p ~= nil and Module.find(p)\n\tif v then\n\t\tModule.use(p2)\n\tend\n",
+        "\treturn if p.major ~= p2.major\n\t\tthen p.major <= p2.major\n\t\telseif p.minor ~= p2.minor then p.minor <= p2.minor\n\t\telse Module.compare(p, p2)\nend\n",
+        "\t\tv = Module.compare(p.major)\n\telse\n\t\tv = Module.compare(p, p2)\n\tend\n\treturn v\n",
+        "\t\t\tbreak\n\t\tend\n\n\t\tif v < v4 - v3 then\n\t\t\tv = v4 - v3\n\t\tend\n\t\tv2 = v4 + 1\n\tend\n\treturn v\n",
+        "\treturn p.p and p2 == \"M\" or not p.p and p2 == \"F\"\n",
     ] {
         assert!(source.contains(lines), "{lines}\n{source}");
     }
