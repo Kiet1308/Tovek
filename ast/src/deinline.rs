@@ -13758,8 +13758,17 @@ fn helper_gate<'a>(f_local: &RcLocal, g: &'a Function, lines: Option<&std::rc::R
     if body_unsafe(&g.body.0) {
         return Err(HelperAnalysis::Refused(RejectReason::UnsafeBody));
     }
-    let (body, returns) = pattern_body(&g.body.0, &g.parameters);
-    let (kind, falls_off, pat) = match classify_returns(&body) {
+    let (mut body, returns) = pattern_body(&g.body.0, &g.parameters);
+    let classified = match classify_returns(&body) {
+        Some(classified) => Some(classified),
+        // Kept to one value, as a caller of one result has it.
+        None => first_values_returned(&body).and_then(|truncated| {
+            let classified = classify_returns(&truncated)?;
+            body = std::borrow::Cow::Owned(truncated);
+            Some(classified)
+        }),
+    };
+    let (kind, falls_off, pat) = match classified {
         Some(classified) => classified,
         None => {
             // multi-return / mixed / bare-vararg leaf / non-terminal value return
@@ -14452,6 +14461,28 @@ fn discard_body(stmts: &[Statement]) -> Option<Vec<Statement>> {
         }
     }
     Some(out)
+}
+
+/// `body` returning only the first of what its returns give, where the
+/// others are locals or constants: a copy Luau inlined for one result
+/// evaluates nothing else. `None` where no return gives more.
+fn first_values_returned(body: &[Statement]) -> Option<Vec<Statement>> {
+    fn truncate(block: &mut [Statement], changed: &mut bool) -> bool {
+        block.iter_mut().all(|statement| {
+            if let Statement::Return(ret) = statement && ret.values.len() > 1 {
+                if !ret.values[1..].iter().all(|value| matches!(value, RValue::Local(_) | RValue::Literal(_))) { return false; }
+                ret.values.truncate(1);
+                *changed = true;
+                return true;
+            }
+            let mut fine = true;
+            crate::functions::child_blocks(statement, &mut |child| fine = fine && truncate(&mut child.0, changed));
+            fine
+        })
+    }
+    let mut copy = crate::simplify_gotos::deep_clone_block(&Block(body.to_vec())).0;
+    let mut changed = false;
+    (truncate(&mut copy, &mut changed) && changed).then_some(copy)
 }
 
 /// Decide the return shape: `Void` (no value returns), `Value` (single scalar

@@ -45,7 +45,7 @@ pub fn fold_tuple_copies(block: &mut Block) {
 }
 
 fn has_shape(block: &Block) -> bool {
-    block.0.windows(2).any(|pair| tuple(&pair[0]).is_some_and(|(_, temporaries)| copied_from(&pair[1], &temporaries).is_some()))
+    block.0.windows(2).any(|pair| tuple(&pair[0]).is_some_and(|(_, temporaries)| copied_from(&pair[1], &temporaries, line(&pair[0])).is_some()))
         || block.0.windows(3).any(|triple| swap_shape(triple).is_some())
         || block.0.iter().any(|statement| {
             match statement {
@@ -78,14 +78,14 @@ fn fold_block(block: &mut Block, usage: &Usages) {
         if let Some(targets) = targets(&block.0, index, usage) {
             block.0.drain(index + 1..=index + targets.len());
             let Statement::Assign(assign) = &mut block.0[index] else { unreachable!() };
-            assign.left = targets.into_iter().map(LValue::Local).collect();
+            assign.left = targets;
             assign.prefix = false;
         } else if let Some(stored) = stored(&block.0, index, usage) {
             block.0.drain(index + 1..=index + stored.len());
             let Statement::Assign(assign) = &mut block.0[index] else { unreachable!() };
             let mut temporaries = Vec::new();
             for (slot, target) in stored {
-                temporaries.push(std::mem::replace(&mut assign.left[slot], LValue::Local(target)));
+                temporaries.push(std::mem::replace(&mut assign.left[slot], target));
             }
             for at in (0..index).rev() {
                 let Statement::Assign(declaration) = &mut block.0[at] else { continue };
@@ -154,27 +154,40 @@ fn is_temporary(local: &RcLocal, usage: &Usages, writes: usize) -> bool {
         && usage.get(local).is_some_and(|usage| usage.reads == 1 && usage.writes == writes && !usage.captured)
 }
 
-/// `target = t` for one of `temporaries`: (target, position of `t`).
-fn copied_from<'a>(statement: &'a Statement, temporaries: &[&RcLocal]) -> Option<(&'a RcLocal, usize)> {
+/// `target = t` for one of `temporaries`: (target, position of `t`). A field
+/// of a local stored on the line of the call (`ok, state.value = f()`) too.
+fn copied_from<'a>(statement: &'a Statement, temporaries: &[&RcLocal], line: Option<u32>) -> Option<(&'a LValue, usize)> {
     let Statement::Assign(copy) = statement else { return None };
-    let ([LValue::Local(target)], [RValue::Local(source)]) = (copy.left.as_slice(), copy.right.as_slice()) else {
+    let ([target], [RValue::Local(source)]) = (copy.left.as_slice(), copy.right.as_slice()) else {
         return None;
     };
-    if copy.prefix || copy.parallel || temporaries.contains(&target) {
+    let stored = match target {
+        LValue::Local(target) => !temporaries.contains(&target),
+        LValue::Index(index) => line.is_some() && copy.node_origin.1.first() == line
+            && matches!(&*index.left, RValue::Local(object) if !temporaries.contains(&object))
+            && matches!(&*index.right, RValue::Literal(_)),
+        _ => false,
+    };
+    if copy.prefix || copy.parallel || !stored {
         return None;
     }
     Some((target, temporaries.iter().position(|temporary| *temporary == source)?))
 }
 
+/// The line of a statement.
+fn line(statement: &Statement) -> Option<u32> {
+    crate::node_origins::statement(statement).and_then(|origin| origin.1.first())
+}
+
 /// The targets, in declaration order, of a tuple declaration at `index` whose
 /// generated temporaries are each stored once into a distinct local by the
 /// statements right after it and read nowhere else.
-fn targets(stmts: &[Statement], index: usize, usage: &Usages) -> Option<Vec<RcLocal>> {
+fn targets(stmts: &[Statement], index: usize, usage: &Usages) -> Option<Vec<LValue>> {
     let (true, temporaries) = tuple(&stmts[index])? else { return None };
     let copies = stmts.get(index + 1..=index + temporaries.len())?;
-    let mut targets: Vec<Option<&RcLocal>> = vec![None; temporaries.len()];
+    let mut targets: Vec<Option<&LValue>> = vec![None; temporaries.len()];
     for copy in copies {
-        let (target, slot) = copied_from(copy, &temporaries)?;
+        let (target, slot) = copied_from(copy, &temporaries, line(&stmts[index]))?;
         if targets[slot].is_some() || targets.contains(&Some(target)) {
             return None;
         }
@@ -186,10 +199,10 @@ fn targets(stmts: &[Statement], index: usize, usage: &Usages) -> Option<Vec<RcLo
 
 /// Which of the locals a tuple at `index` assigns the statements right after
 /// it store elsewhere, and where: generated ones the block declares above.
-fn stored(stmts: &[Statement], index: usize, usage: &Usages) -> Option<Vec<(usize, RcLocal)>> {
+fn stored(stmts: &[Statement], index: usize, usage: &Usages) -> Option<Vec<(usize, LValue)>> {
     let (false, locals) = tuple(&stmts[index])? else { return None };
-    let mut stored: Vec<(usize, RcLocal)> = Vec::new();
-    for (target, slot) in stmts[index + 1..].iter().map_while(|statement| copied_from(statement, &locals)) {
+    let mut stored: Vec<(usize, LValue)> = Vec::new();
+    for (target, slot) in stmts[index + 1..].iter().map_while(|statement| copied_from(statement, &locals, line(&stmts[index]))) {
         let declared = stmts[..index].iter().any(|statement| matches!(statement, Statement::Assign(declaration)
             if bare(declaration) && declaration.left.iter().any(|left| left.as_local() == Some(locals[slot]))));
         if !declared || !is_temporary(locals[slot], usage, 2) || stored.iter().any(|(_, other)| other == target) { break; }

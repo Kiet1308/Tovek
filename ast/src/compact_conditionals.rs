@@ -171,7 +171,8 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             let declaration = block.0[index - 1].as_assign_mut().unwrap();
             declaration.right = assign.right;
             block.0.remove(index);
-            index -= stored_at_once(block, index - 1);
+            let stored = stored_at_once(block, index - 1);
+            index -= if stored == 0 { taken_where_read(block, index - 1, depth) } else { stored };
         } else {
             block.0[index] = assign.into();
             index += 1;
@@ -217,6 +218,68 @@ fn stored_at_once(block: &mut Block, at: usize) -> usize {
     block.0[at + 1] = store.into();
     block.0.drain(at + 1 - removed..at + 1);
     removed
+}
+
+/// `local v = if ...` read once by the next statement, after values that run
+/// no code, on the lines of that statement: the value goes where it is read
+/// (`UDim2.new(0, if c then a else b, 0, 0)`). How many declarations went.
+fn taken_where_read(block: &mut Block, at: usize, depth: usize) -> usize {
+    let Some(Statement::Assign(declaration)) = block.0.get(at) else { return 0 };
+    let ([LValue::Local(local)], [value @ RValue::IfExpression(_)]) = (&declaration.left[..], &declaration.right[..]) else { return 0 };
+    if local.has_source_binding() || local.preserve_binding() { return 0; }
+    let Some(next) = block.0.get(at + 1) else { return 0 };
+    let lines = crate::source_lines::value(value);
+    let statement_lines = crate::source_lines::statement(next);
+    let within = lines.first().zip(statement_lines.first()).zip(statement_lines.last())
+        .is_some_and(|((line, first), last)| first <= line && line <= last);
+    let later = block.0[at + 2..].iter().any(|statement| {
+        let mut read = statement.any_local_read(&mut |read| read == local);
+        crate::functions::child_blocks(statement, &mut |child| read = read || child.0.iter().any(|statement| statement.any_local_read(&mut |read| read == local)));
+        read
+    });
+    if !within || later { return 0; }
+    let value = value.clone();
+    let mut replaced = next.clone();
+    let mut reads = 0;
+    let mut pure = true;
+    let mut found = false;
+    replaced.visit_rvalues_mut(&mut |operand| {
+        evaluated(operand, local, &value, &mut reads, &mut pure, &mut found);
+        true
+    });
+    let text = Block(vec![replaced.clone()]).to_string();
+    let fits = text.lines().all(|line| line.trim_start().chars().count() + (depth + line.len() - line.trim_start_matches('\t').len()) * 4 <= 120);
+    if reads != 1 || !pure || !fits { return 0; }
+    block.0[at + 1] = replaced;
+    block.0.remove(at);
+    1
+}
+
+/// Visits `operand` in the order Luau evaluates it, putting `value` where it
+/// reads `local`; `pure` while what runs before reads nothing that may run
+/// code.
+fn evaluated(operand: &mut RValue, local: &RcLocal, value: &RValue, reads: &mut usize, pure: &mut bool, found: &mut bool) {
+    if let RValue::Local(read) = operand && read == local {
+        *reads += 1;
+        *found = true;
+        *operand = value.clone();
+        return;
+    }
+    let simple = match operand {
+        RValue::Literal(_) | RValue::Local(_) | RValue::Global(_) => true,
+        RValue::Index(index) => matches!(*index.left, RValue::Global(_) | RValue::Local(_)) && matches!(*index.right, RValue::Literal(_)),
+        _ => false,
+    };
+    if !*found && !simple && !matches!(operand, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_) | RValue::Table(_)) {
+        // Its operands first, then the operation itself.
+        operand.visit_rvalues_mut(&mut |inner| { evaluated(inner, local, value, reads, pure, found); true });
+        if !*found { *pure = false; }
+        return;
+    }
+    if simple { return; }
+    operand.visit_rvalues_mut(&mut |inner| { evaluated(inner, local, value, reads, pure, found); true });
+    // A call runs after its operands.
+    if !*found && matches!(operand, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_)) { *pure = false; }
 }
 
 /// `local x` or `local x = nil`, one target.
