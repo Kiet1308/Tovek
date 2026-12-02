@@ -46,6 +46,9 @@ chứng. Không có dòng (`-g0`) thì các luật này tắt.
 | Cấu trúc | Nhánh đứng trước trong mã gốc là nhánh `then` (`if not x … else …`) | `source_lines::else_stands_first` |
 | Cấu trúc | Giá trị mặc định ghi vào biến (`if x == nil then x = K end`) là câu lệnh, không gộp thành biểu thức | `mark_conditional_stores` (`cfg/src/source_bindings.rs`), `defaults` (`construct/versions.rs`) |
 | Cấu trúc | Hai `return` trên cùng một dòng là `return if … then … else …` | `compact_conditionals::returned_select` |
+| Cấu trúc | `return x` cuối một nhánh rồi `return x` sau `if`: vẫn là hai `return` khi RETURN trong nhánh nằm dưới dòng của lệnh trước nó | `source_lines::ends_in_written_returns`, `factor_common_tails` |
+| Cấu trúc | `local v = if …` đọc một lần ngay ở lệnh sau, trên dòng của lệnh đó: đặt vào chỗ đọc | `compact_conditionals::taken_where_read` |
+| Biến | `ok, state.value = f()`: kết quả ghi vào trường trên dòng của lời gọi là một phép gán | `fold_tuple_copies::stored` |
 | De-inline | Bản chép phải mở đầu bằng code trên dòng của helper; helper mà line info không thấy bản chép thì không thử | `deinline::LineFilter`, `deinline/evidence.rs` |
 
 ### Dựa vào cách Luau cấp thanh ghi
@@ -57,10 +60,11 @@ có thể lấy thanh ghi của `x` đã hết dùng). Nên chỉ những luật
 |---|---|---|
 | Biến | Ghi vào thanh ghi R trước một lần đọc giá trị cũ của R ở phía dưới: là gán lại biến đó | `versions.rs::assigned_again` |
 | Biến | Giá trị đọc chính biến trong thanh ghi của nó (`x = x .. y`, `x = math.clamp(x, 0, 1)` qua thanh ghi tạm cùng dòng): gán lại | như trên |
+| Biến | Hằng nạp ở dòng trên lệnh cập nhật đọc nó, hay bản sao cho cập nhật cùng dòng (`text ..= x`): gán lại | như trên |
 | Biến | `a, b, x = f()` với một kết quả đi qua thanh ghi tạm: một phép gán | `fold_tuple_copies::stored` |
 | Cấu trúc | `return x` mà Luau đã gộp vào chỗ nhảy (cùng thanh ghi, dòng của lệnh trước, biến khai báo `local x` không giá trị): trả lại thành nhảy | `luau-lifter/src/unfold_returns.rs` |
 | Cấu trúc | `while true` mà RETURN cuối hàm là lối ra duy nhất: `break` rồi `return` sau vòng lặp | `cleanup_returns::return_after_loops` |
-| Định dạng | Hằng của nhiều biến đứng theo thứ tự thanh ghi, trên các câu lệnh vào thanh ghi cao hơn | `destruct.rs::loaded_at` |
+| Định dạng | Hằng của nhiều biến đứng theo thứ tự thanh ghi, trên các câu lệnh vào thanh ghi cao hơn; chuỗi nối hằng và bảng hằng (`local out, i = "" .. "x", 1`, `{ 1, 2 }`) cũng vậy | `destruct.rs::loaded_at`, `sequentialize` |
 
 ### Toán hạng `and`/`or`
 
@@ -86,6 +90,13 @@ trong `return` (`return (f())` không có trong mã gốc) là nhánh của `ret
   (`ast::set_list::Calls`), trước khi từ chối.
 - Hằng mà closure của bản chép giữ lại được khai báo ngay chỗ tạo closure (`literal_sharing` nhận `kept`).
 - Builtin trả đúng một kết quả không cần ngoặc `(f(x))` ở `-O2` (`untruncate_arguments`; trước đây thừa ~2.000 cặp ngoặc trên tập sạch).
+- Hàm Luau inline ở nơi khác được lift hai lần: một bản giữ dạng của bản chép (tắt mọi luật dòng và thanh ghi) để dựng lại lời gọi,
+  một bản như chưa bị inline, thay vào sau khi dựng xong (trừ hàm chứa bản chép của hàm khác: lời gọi dựng trong nó sẽ mất).
+- Chuỗi trong một chuỗi nối dài giữ riêng (`name .. " is a " .. "long text"`), vì Luau không gộp chúng; de-inline so một chuỗi nối
+  toàn hằng như một chuỗi.
+- De-inline: cờ cuối bỏ trống (`checkArgs(name, kind, v)`: Luau gộp `(v == nil and optional) or …` thành `type(v) == kind`);
+  helper trả nhiều giá trị mà nơi gọi chỉ lấy một; module có vòng quét frame `repeat s += 1 until debug.info(s, "s") ~= …`
+  với `error(msg, s)` nằm trong `if` vẫn dựng lại lời gọi.
 
 ## Kết quả so với V2.7
 
@@ -120,24 +131,24 @@ Chất lượng: biên dịch lại output rồi so với bytecode gốc; tên s
 | | A: V2.7 | A: V3 | B: V2.7 | B: V3 | Sạch: V2.7 | Sạch: V3 |
 |---|---:|---:|---:|---:|---:|---:|
 | Script bị từ chối | 3 | 0 | 14 | 0 | 6 | 0 |
-| File tương đương hoàn toàn | 66,8% | 86,0% | 73,0% | 87,7% | 46,6% | 69,0% |
-| Hàm khớp hoặc tương đương | 92,5% | 97,0% | 95,1% | 97,7% | 88,8% | 94,7% |
-| Hàm khớp từng lệnh | 79,6% | 89,7% | | 89,8% | 72,1% | 82,3% |
-| Lệnh khớp hoặc tương đương | 80,0% | 92,0% | 87,6% | 92,9% | 69,5% | 82,8% |
-| Lời gọi inline dựng lại | 69,9% | 92,0% | 81,0% | 88,0% | 76,9% | 85,3% |
-| Tên biến đúng (không biết tên file) | 32,5% | 36,7% | 23,3% | 34,4% | 24,9% | 28,6% |
-| Tên sinh chung chung (`v`, `p`, `k`) | 34,4% | 28,2% | 42,5% | 31,1% | 40,5% | 36,0% |
-| Giống mã gốc (token) | 0,916 | 0,945 | | 0,889 | 0,840 | 0,865 |
+| File tương đương hoàn toàn | 66,8% | 86,5% | 73,0% | 88,9% | 46,6% | 69,9% |
+| Hàm khớp hoặc tương đương | 92,5% | 97,2% | 95,1% | 98,0% | 88,8% | 95,0% |
+| Hàm khớp từng lệnh | 79,6% | 90,3% | | 90,3% | 72,1% | 83,0% |
+| Lệnh khớp hoặc tương đương | 80,0% | 92,3% | 87,6% | 93,5% | 69,5% | 83,3% |
+| Lời gọi inline dựng lại | 69,9% | 92,1% | 81,0% | 88,1% | 76,9% | 85,5% |
+| Tên biến đúng (không biết tên file) | 32,5% | 37,2% | 23,3% | 34,4% | 24,9% | 28,6% |
+| Tên sinh chung chung (`v`, `p`, `k`) | 34,4% | 28,5% | 42,5% | 30,9% | 40,5% | 36,0% |
+| Giống mã gốc (token) | 0,916 | 0,946 | | 0,891 | 0,840 | 0,866 |
 | Dòng trống đúng chỗ (giữ / đúng) | 89,3 / 79,9% | 95,9 / 97,1% | | | | |
 
 Mã roblox-ts (363 script của tập huấn luyện, nên **không phải** tập sạch):
 
 | | V2.7 | V3 |
 |---|---:|---:|
-| File tương đương hoàn toàn | 17,9% | 76,0% |
-| Hàm khớp hoặc tương đương | 85,2% | 96,7% |
-| Lệnh khớp hoặc tương đương | 48,2% | 91,0% |
-| Lời gọi inline dựng lại | 79,1% | 87,2% |
+| File tương đương hoàn toàn | 17,9% | 79,6% |
+| Hàm khớp hoặc tương đương | 85,2% | 97,1% |
+| Lệnh khớp hoặc tương đương | 48,2% | 91,6% |
+| Lời gọi inline dựng lại | 79,1% | 87,3% |
 | Tên biến đúng | 18,7% | 33,1% |
 | Tên sinh chung chung | 53,9% | 35,7% |
 
