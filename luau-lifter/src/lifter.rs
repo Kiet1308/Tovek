@@ -273,6 +273,7 @@ impl<'a> Lifter<'a> {
         if let (1, Some(moves), Some(first_id)) = (blocks.len(), &mut self.moves, versions)
             && moves.plan.captures_nothing()
             && !self.function_list[self.function.id].instructions.iter().any(keeps_apart)
+            && !crate::temporaries::updates_in_place(&self.function_list[self.function.id].instructions)
         {
             self.function.single_block = true;
             let only = self.blocks[0].unwrap();

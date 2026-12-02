@@ -222,4 +222,17 @@ function M.isa(node, name)
 	return (node.p and name == "M") or (not node.p and name == "F")
 end
 
+local function describe(config)
+	local text = ""
+	text ..= config.name
+	if config.lower then
+		text = string.lower(text)
+	end
+	return text
+end
+
+function M.readme(config)
+	return "# " .. describe(config)
+end
+
 return M

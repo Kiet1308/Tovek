@@ -71,6 +71,11 @@ struct Version {
     readers: u32,
     /// Starts as a table a constructor fills.
     table: bool,
+    /// The line of the statement defining it, and whether that loads a constant
+    /// or copies the version given.
+    line: u32,
+    constant: bool,
+    copy_of: u32,
     /// The version it stands for; itself unless it copies another.
     value: u32,
 }
@@ -211,7 +216,7 @@ impl<'a> Constructor<'a> {
 
     fn mint(&mut self, register: usize) -> u32 {
         let version = self.versions.len() as u32;
-        self.versions.push(Version { register, local: None, nil: false, reads: 0, joined: false, tested: false, copied: false, assigned: false, defined: 0, last_read: 0, readers: 0, table: false, value: version });
+        self.versions.push(Version { register, local: None, nil: false, reads: 0, joined: false, tested: false, copied: false, assigned: false, defined: 0, last_read: 0, readers: 0, table: false, line: 0, constant: false, copy_of: NONE, value: version });
         version
     }
 
@@ -363,6 +368,10 @@ impl<'a> Constructor<'a> {
                     let nil = matches!(value, ast::RValue::Literal(ast::Literal::Nil));
                     self.versions[version as usize].copied = copied;
                     self.versions[version as usize].table = matches!(value, ast::RValue::Table(_));
+                    if let Some(assign) = statement.as_assign() {
+                        self.versions[version as usize].line = assign.node_origin.1.first().unwrap_or(0);
+                    }
+                    self.versions[version as usize].constant = matches!(value, ast::RValue::Literal(_));
                     if let (Some(before), Some(&Copy { from, to, .. })) = (before, self.copies.last())
                         && from == version
                         && let Some(source) = self.computed_at(block, to)
@@ -471,14 +480,29 @@ impl<'a> Constructor<'a> {
         {
             let (to, from) = (self.operands[first], self.operands[first + 1]);
             self.copies.push(Copy { block, statement: index, from, to });
+            self.versions[from as usize].copy_of = to;
         }
         if let ast::Statement::Assign(assign) = statement
             && let [ast::LValue::Local(_)] = &assign.left[..]
             && let Some((&version, reads)) = self.operands[first..].split_last()
         {
             let register = self.versions[version as usize].register;
-            let before = reads.iter().find(|&&read| self.versions[read as usize].register == register);
-            self.updates.extend(before.map(|&before| (version, before, None)));
+            let line = assign.node_origin.1.first().unwrap_or(0);
+            // An interpolation formats the string it loaded on its first line.
+            let formats = matches!(&assign.right[..], [ast::RValue::MethodCall(call) | ast::RValue::Select(ast::Select::MethodCall(call))]
+                if call.method == "format" && matches!(*call.value, ast::RValue::Local(_)));
+            let before = reads.iter().find(|&&read| self.versions[read as usize].register == register).map(|&before| {
+                // A constant loaded on a line above was a variable's.
+                let constant = &self.versions[before as usize];
+                (before, (constant.constant && !formats && (1..line).contains(&constant.line)).then_some(NONE))
+            }).or_else(|| reads.iter().find_map(|&read| {
+                // So is one copied for the value, on its line: a temporary is
+                // computed where it goes.
+                let copy = &self.versions[read as usize];
+                (copy.copy_of != NONE && copy.line != 0 && copy.line == line
+                    && self.versions[copy.copy_of as usize].register == register).then_some((copy.copy_of, Some(NONE)))
+            }));
+            self.updates.extend(before.map(|(before, proven)| (version, before, proven)));
         }
     }
 
@@ -601,6 +625,7 @@ impl<'a> Constructor<'a> {
         replaced.extend(again);
         if in_place {
             if !self.captures_register { self.record_captured_upvalues(); }
+            self.record_assignments(replaced, stored);
             return self.finish_in_place(local_count, passed);
         }
 
@@ -622,6 +647,13 @@ impl<'a> Constructor<'a> {
             if version.assigned { version.local.as_ref().unwrap().0.lock().4.assigned = true; }
         }
         if !self.captures_register { self.record_captured_upvalues(); }
+        self.record_assignments(replaced, stored);
+        self.finish(local_count, passed)
+    }
+
+    /// The pairs of versions of one variable, `replaced` the values each
+    /// assignment replaces; `stored` the joins of what arms store.
+    fn record_assignments(&mut self, replaced: Vec<(u32, Vec<u32>)>, stored: Vec<u32>) {
         let assignments = replaced.into_iter().flat_map(|(version, replaced)| replaced.into_iter().map(move |before| (version, before)))
             .filter(|&(version, before)| {
                 let [value, before] = [version, before].map(|version| self.versions[version as usize].value);
@@ -648,7 +680,6 @@ impl<'a> Constructor<'a> {
             if !expression(version, before) { pair.1.0.lock().4.assigned = true; }
             pair
         }).collect();
-        self.finish(local_count, passed)
     }
 
     /// No loop variable is among the captures, so no certificate depends on
@@ -741,7 +772,7 @@ impl<'a> Constructor<'a> {
         }
         let mut variables = found.iter().flat_map(|(version, before)| before.iter().chain([version])).copied().collect::<FxHashSet<_>>();
         let mut updates = self.updates.iter()
-            .filter(|(_, _, temporary)| temporary.is_none_or(|temporary| readers[temporary as usize] == 1))
+            .filter(|(_, _, temporary)| temporary.is_none_or(|temporary| temporary == NONE || readers[temporary as usize] == 1))
             .map(|&(version, before, temporary)| (version, value(before), temporary.is_some()))
             .filter(|&(version, before, _)| ![version, before].iter().any(|&version| self.versions[version as usize].copied) && !kept(version))
             .collect::<Vec<_>>();

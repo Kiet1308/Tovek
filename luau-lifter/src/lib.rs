@@ -958,6 +958,11 @@ fn decompile_bytecode_internal(
                 root.bytecode_function_id = Some(root_function_id.clone());
             }
             let mut stack = vec![(root_function, chunk.main, root_function_id)];
+            // A function Luau inlined keeps the form of its copies until the
+            // calls are rebuilt; one lifted again as if it were none takes its
+            // place then. Lines of inlined functions are copies only in others.
+            let mut twins = Vec::new();
+            let twin_globals = std::sync::Arc::new(ast::ChunkGlobals { inlined_lines: Vec::new(), ..(*globals).clone() });
             let mut loaded_constants = ast::closure_identity::LoadedConstants::default();
             while let Some((ast_func, func_id, static_function_id)) = stack.pop() {
                 ast::reconstruction_search::register_function(Arc::as_ptr(&ast_func) as usize, func_id);
@@ -1001,7 +1006,29 @@ fn decompile_bytecode_internal(
                 function.may_hold_closures = !child_functions.is_empty();
                 // Unknown without line info.
                 function.inlined_elsewhere = inlined_prototypes[func_id] || !lines_known;
-                lifted.push((ast_func, function, upvalues));
+                // One holding copies of others would lose the calls rebuilt in it.
+                let twin = (inlined_prototypes[func_id] && lines_known && child_functions.is_empty() && !held_copies[func_id]).then(|| {
+                    let twin = Arc::<Mutex<ast::Function>>::default();
+                    {
+                        let (original, mut copy) = (ast_func.lock(), twin.lock());
+                        copy.bytecode_proto_id = original.bytecode_proto_id.or(Some(func_id));
+                        copy.parameter_annotations = original.parameter_annotations.clone();
+                        copy.parameter_name_hints = original.parameter_name_hints.clone();
+                        copy.source_lines = original.source_lines;
+                    }
+                    twin
+                });
+                lifted.push((ast_func.clone(), function, upvalues));
+                if let Some(twin) = twin {
+                    let lifted_start = ast::current_local_id();
+                    let (mut function, upvalues, _) = Lifter::lift(&chunk.functions, &chunk.string_table, chunk.version, func_id,
+                        None, &typed_locals, false, Some((lifted.len() as u64 + 1) * ID_STRIDE));
+                    function.lifted_ids = lifted_start..ast::current_local_id();
+                    function.globals = twin_globals.clone();
+                    function.may_hold_closures = false;
+                    twins.push((ast_func.clone(), twin.clone()));
+                    lifted.push((twin, function, upvalues));
+                }
                 // The whole-program decompile order determines the monotonic
                 // local-id assignment and thus the generated local names, so it
                 // must be deterministic. `child_functions` is already in bytecode
@@ -1060,7 +1087,9 @@ fn decompile_bytecode_internal(
                     // serial tail into a rayon region without an equivalent re-base.
                     ast::set_local_id_base((func_idx as u64 + 1) * ID_STRIDE);
                     let function_id = function.id;
-                    let live_self_updates = self_updates.get(function_id).copied().unwrap_or(false);
+                    let twin = !function.inlined_elsewhere && inlined_prototypes.get(function_id).copied().unwrap_or(false);
+                    let live_self_updates = self_updates.get(function_id).copied().unwrap_or(false)
+                        || twin && !held_copies.get(function_id).copied().unwrap_or(false);
                     let holds_copies = held_copies.get(function_id).copied().unwrap_or(false);
                     let readonly_upvalues = capture_effects.readonly.get(function_id)
                         .map(Vec::as_slice).unwrap_or(&[]);
@@ -1202,6 +1231,10 @@ fn decompile_bytecode_internal(
                     collect_linked_upvalue_bindings(&mut body, &mut linked_upvalue_bindings);
                 }
             }
+            let twins = twins.into_iter().filter_map(|(original, twin)| {
+                let inputs = upvalues.remove(&ByAddress(twin.clone()))?;
+                Some((original, twin, inputs))
+            }).collect::<Vec<_>>();
             // Keyed by every function body: kept, it would make each body look
             // shared to the passes that copy a shared one before changing it.
             drop(upvalues);
@@ -1298,6 +1331,7 @@ fn decompile_bytecode_internal(
                 }
             }
             dump_stage("statement_deinline", &body);
+            if ast::link_upvalues::take_twins(&body, twins) { ast::functions::refresh(&body); }
             ast::conditional_expressions::fold_boolean_operands(&mut body);
             // Tier-B fallback for terminal continuations that cannot be hoisted
             // through every structured branch. It has its own bounded fixed point;

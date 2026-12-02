@@ -36,6 +36,7 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\t\tv = Module.compare(p.major)\n\telse\n\t\tv = Module.compare(p, p2)\n\tend\n\treturn v\n",
         "\t\t\tbreak\n\t\tend\n\n\t\tif v < v4 - v3 then\n\t\t\tv = v4 - v3\n\t\tend\n\t\tv2 = v4 + 1\n\tend\n\treturn v\n",
         "\treturn p.p and p2 == \"M\" or not p.p and p2 == \"F\"\n",
+        "\tlocal v = \"\"\n\tv ..= name.name\n\tif name.lower then\n\t\tv = string.lower(v)\n\tend\n\treturn v\n",
     ] {
         assert!(source.contains(lines), "{lines}\n{source}");
     }

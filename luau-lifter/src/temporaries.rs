@@ -135,6 +135,34 @@ pub(crate) fn accesses(
     true
 }
 
+/// Whether an operator writes a register it reads, or one it reads a copy
+/// of: construction finds the variable assigned again (`x ..= y`).
+pub(crate) fn updates_in_place(instructions: &[Instruction]) -> bool {
+    let mut copied_from = [u8::MAX; 256];
+    let mut pc = 0;
+    while pc < instructions.len() {
+        let (mut reads, mut writes) = (Registers::default(), Registers::default());
+        let known = accesses(instructions, pc, None, &mut |access, register| match access {
+            Access::Write => writes.insert(register),
+            Access::Read | Access::Copy => {
+                reads.insert(register);
+                if copied_from[usize::from(register)] != u8::MAX { reads.insert(copied_from[usize::from(register)]); }
+            }
+        });
+        if !known { return true; }
+        let operation = matches!(instructions[pc], Instruction::BC { op_code: LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD
+            | LOP_POW | LOP_IDIV | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK
+            | LOP_DIVRK | LOP_CONCAT, .. });
+        if let Instruction::BC { op_code: LOP_MOVE, a, b, .. } = instructions[pc] {
+            copied_from[usize::from(a)] = b;
+        } else if operation && (0..=u8::MAX).any(|register| writes.contains(register) && reads.contains(register)) {
+            return true;
+        }
+        pc += unit_length(&instructions[pc]);
+    }
+    false
+}
+
 /// The registers from `first` of an operand that counts one more than its
 /// values, or 0 for all up to the open ones.
 fn values(access: Access, first: u8, count: u8, open: Option<u8>, visit: &mut impl FnMut(Access, u8)) -> bool {
@@ -682,11 +710,12 @@ mod tests {
     #[test]
     fn one_block_is_lifted_as_construction_writes_it() {
         for (instructions, statements) in [
-            // A value moved, a copy, a register written twice, an unread parameter.
-            (vec![bc(LOP_GETTABLEN, 2, 1, 0), bc(LOP_MOVE, 3, 1, 0), bc(LOP_CALL, 2, 2, 2), bc(LOP_ADD, 2, 2, 2),
-                bc(LOP_MOVE, 4, 2, 0), bc(LOP_CALL, 4, 1, 1), bc(LOP_RETURN, 2, 3, 0)], 5),
+            // A value moved, a copy, an unread
+            // parameter. Updates in place take construction's other way.
+            (vec![bc(LOP_GETTABLEN, 2, 1, 0), bc(LOP_MOVE, 3, 1, 0), bc(LOP_CALL, 2, 2, 2), bc(LOP_ADD, 5, 2, 2),
+                bc(LOP_MOVE, 4, 5, 0), bc(LOP_CALL, 4, 1, 1), bc(LOP_RETURN, 5, 3, 0)], 4),
             // The upvalue read, written and read again.
-            (vec![bc(LOP_GETUPVAL, 2, 0, 0), bc(LOP_ADD, 2, 2, 0), bc(LOP_SETUPVAL, 2, 0, 0), bc(LOP_GETUPVAL, 3, 0, 0),
+            (vec![bc(LOP_GETUPVAL, 2, 0, 0), bc(LOP_ADD, 3, 2, 0), bc(LOP_SETUPVAL, 3, 0, 0), bc(LOP_GETUPVAL, 3, 0, 0),
                 bc(LOP_CALL, 3, 1, 1), bc(LOP_RETURN, 0, 1, 0)], 3),
         ] {
             let general = constructed(&instructions, false);

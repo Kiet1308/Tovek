@@ -16,6 +16,44 @@ pub fn link_upvalues(body: &mut Block, upvalues: &mut Inputs) {
     link_block(body, upvalues, &FxHashMap::default(), &mut FxHashMap::default());
 }
 
+/// Gives each function of `twins` the body of its twin, linked to the
+/// captures of its closure, where one closure makes it. Whether any did.
+pub fn take_twins(body: &Block, twins: Vec<(Arc<Mutex<Function>>, Arc<Mutex<Function>>, Vec<RcLocal>)>) -> bool {
+    if twins.is_empty() { return false; }
+    let mut captures: FxHashMap<usize, Option<Vec<RcLocal>>> = twins.iter().map(|(original, _, _)| (Arc::as_ptr(original).addr(), None)).collect();
+    let mut shared = rustc_hash::FxHashSet::default();
+    crate::functions::each_ref(body, |body| {
+        body.any_statement(&mut |statement| {
+            crate::functions::closures(statement, &mut |closure| {
+                let at = Arc::as_ptr(&closure.function.0).addr();
+                let Some(found) = captures.get_mut(&at) else { return };
+                let locals = closure.upvalues.iter().map(|capture| {
+                    let (Upvalue::Copy(local) | Upvalue::Ref(local)) = capture;
+                    local.clone()
+                }).collect::<Vec<_>>();
+                if found.as_ref().is_some_and(|known| *known != locals) { shared.insert(at); }
+                found.get_or_insert(locals);
+            });
+            false
+        });
+    });
+    let mut taken = false;
+    for (original, twin, inputs) in twins {
+        let at = Arc::as_ptr(&original).addr();
+        let Some(Some(locals)) = captures.remove(&at).filter(|_| !shared.contains(&at)) else { continue };
+        if locals.len() != inputs.len() { continue; }
+        let mut twin = twin.lock();
+        if twin.body.0.is_empty() { continue; }
+        let renames = inputs.into_iter().zip(locals).collect::<FxHashMap<_, _>>();
+        link_block(&mut twin.body, &mut Inputs::default(), &renames, &mut Linked::default());
+        let mut original = original.lock();
+        original.body = std::mem::take(&mut twin.body);
+        original.parameters = std::mem::take(&mut twin.parameters);
+        taken = true;
+    }
+    taken
+}
+
 /// [`link_upvalues`] for the function literals a function kept aside, Luau
 /// having inlined every call of them ([`Function::orphans`]): their captures
 /// are locals of that function, as `locals` renames them, and their bodies

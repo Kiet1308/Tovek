@@ -822,8 +822,10 @@ impl<'a> Destructor<'a> {
         {
             return true;
         }
-        if self.register_groups.is_none() {
-            return false;
+        let Some(groups) = self.register_groups else { return false };
+        // Variables assigned again.
+        if !groups.assignments.is_empty() {
+            return true;
         }
         // What is left are updates of one register in place: the result of
         // a live one has a simple shape, of a dead one no read (in the
@@ -1701,6 +1703,8 @@ impl<'a> Destructor<'a> {
     /// reassigned source variable keeps one name (`x = min ... x = max`).
     fn coalesce_copies(&mut self) {
         if self.copying.is_empty() {
+            // Assignments to a variable may still join what they replace.
+            self.coalesce_assignments();
             return;
         }
         let graph = self.function.graph();
