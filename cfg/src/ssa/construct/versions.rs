@@ -623,8 +623,9 @@ impl<'a> Constructor<'a> {
         let joins = if passed.is_empty() { FxHashSet::default() } else {
             self.parameters.iter().flatten().map(|parameter| parameter.0).collect()
         };
+        let held = if self.assigned.is_empty() { FxHashSet::default() } else { self.loop_held() };
         let mut replaced = std::mem::take(&mut self.assigned).into_iter()
-            .filter_map(|assigned| Some((assigned.version, self.replaced(&assigned, &passed, &joins)?)))
+            .filter_map(|assigned| Some((assigned.version, self.replaced(&assigned, &passed, &joins, &held)?)))
             .collect::<Vec<_>>();
         self.join_assigned_cells(&replaced, &mut passed);
         let again = self.assigned_again(&passed);
@@ -725,12 +726,14 @@ impl<'a> Constructor<'a> {
         assigned: &Assigned,
         passed: &FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
         joins: &FxHashSet<u32>,
+        // [`Self::loop_held`].
+        held: &FxHashSet<u32>,
     ) -> Option<Vec<u32>> {
         let version = &self.versions[assigned.version as usize];
         let found = self.before(assigned)?;
         // `for i = 1, 10 do ... end; local n = 0.5`: a new variable in a
         // register the loop held, no earlier value of it.
-        if found.iter().any(|&before| self.loop_held(before)) { return None; }
+        if found.iter().any(|before| held.contains(before)) { return None; }
         let declared = matches!(&found[..], &[before] if self.versions[before as usize].nil && self.versions[before as usize].reads == 0 && !self.versions[before as usize].joined);
         let alone = || {
             let (local, register) = (version.local.as_ref()?, self.registers[version.register].as_ref()?);
@@ -810,24 +813,26 @@ impl<'a> Constructor<'a> {
         found
     }
 
-    /// The versions the register held before `assigned`. `None` where some
-    /// path gives it no value: no variable lived there.
-    /// Whether `version` is what a `for` loop holds in its register: its
-    /// control, or a join of those.
-    fn loop_held(&self, version: u32) -> bool {
-        let (mut pending, mut seen) = (vec![version], FxHashSet::default());
-        while let Some(version) = pending.pop() {
-            if !seen.insert(version) || seen.len() > 64 { continue; }
-            if self.versions[version as usize].loop_control { return true; }
+    /// The versions a `for` loop holds in its register: its control, and the
+    /// joins of those.
+    fn loop_held(&self) -> FxHashSet<u32> {
+        let mut held: FxHashSet<u32> = (0..self.versions.len() as u32).filter(|&version| self.versions[version as usize].loop_control).collect();
+        while !held.is_empty() {
+            let count = held.len();
             for (block, parameters) in self.parameters.iter().enumerate() {
-                if let Some(&(_, first)) = parameters.iter().find(|&&(parameter, _)| parameter == version) {
-                    pending.extend(&self.arguments[first..first + self.incoming_of[block].len()]);
+                for &(parameter, first) in parameters {
+                    if !held.contains(&parameter) && self.arguments[first..first + self.incoming_of[block].len()].iter().any(|argument| held.contains(argument)) {
+                        held.insert(parameter);
+                    }
                 }
             }
+            if held.len() == count { break; }
         }
-        false
+        held
     }
 
+    /// The versions the register held before `assigned`. `None` where some
+    /// path gives it no value: no variable lived there.
     fn before(&self, assigned: &Assigned) -> Option<Vec<u32>> {
         if let Some(before) = assigned.before { return Some(vec![before]); }
         let register = self.versions[assigned.version as usize].register;
