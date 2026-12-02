@@ -31,7 +31,7 @@ fn local_copies(body: &str) -> Vec<String> {
 fn a_rescan_timestamp_is_one_variable_with_one_copy() {
     let source = source();
     let rescan = &source[source.find("rescan").unwrap()..source.find("clamp").unwrap()];
-    assert_eq!(local_copies(rescan), ["v = now"], "{rescan}");
+    assert_eq!(local_copies(rescan), ["v2 = now"], "{rescan}");
     let body = &rescan[rescan.find("for i").unwrap()..];
     assert!(!body.contains("now"), "no copy survives inside the loop:\n{rescan}");
 }

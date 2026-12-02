@@ -206,6 +206,7 @@ impl Body<'_> {
 pub(crate) fn reads_first(value: &RValue, local: &RcLocal, register: bool, body: &Body) -> Option<bool> {
     match value {
         RValue::Literal(_) => None,
+        _ if concatenates_strings(value) => None,
         RValue::Local(read) if read == local => Some(true),
         // A read the code moved ahead cannot change may be passed over.
         RValue::Local(_) => (!body.unchanged(value)).then_some(false),
@@ -243,6 +244,12 @@ pub(crate) fn reads_first(value: &RValue, local: &RcLocal, register: bool, body:
             first.or(Some(false))
         }
     }
+}
+
+/// `"" .. "text"`: two strings concatenate without a metamethod.
+fn concatenates_strings(value: &RValue) -> bool {
+    matches!(value, RValue::Binary(binary) if binary.operation == BinaryOperation::Concat
+        && matches!((&*binary.left, &*binary.right), (RValue::Literal(crate::Literal::String(_)), RValue::Literal(crate::Literal::String(_)))))
 }
 
 /// [`reads_first`] of a call: its callee lookup may run before the arguments,
@@ -469,6 +476,7 @@ fn leading_reads(value: &RValue, params: &dyn Fn(&RcLocal) -> bool, register: bo
     reads: &mut Vec<RcLocal>) -> bool {
     match value {
         RValue::Literal(_) => true,
+        _ if concatenates_strings(value) => true,
         RValue::Local(read) if params(read) => {
             reads.push(read.clone());
             body.unchanged(value)

@@ -746,3 +746,29 @@ fn a_guarded_argument_keeps_its_local_and_a_function_its_blank_line() {
 
 local function near(items, x)"), "{source}");
 }
+
+/// Luau keeps the texts of a longer `..` chain apart (`name .. " is a " ..
+/// "long text"` loads both), so they print apart. A copy concatenating the
+/// constant a variable starts with (`out = ""; out ..= m .. "\n\t"`) is still
+/// the call whose helper folds that text, and a table of constants declared
+/// with it stays in its place.
+#[test]
+fn texts_of_a_concatenation_stay_apart() {
+    const TEXTS: &[u8] = include_bytes!("fixtures/concat_texts.luaubc");
+    let source = decompile(TEXTS);
+    for line in ["\tprint(name .. \" is a \" .. \"long text\")\n", "show(\"original\", { 1, 2 }) -- inferred equivalent call\n",
+        "show(\"sorted\", { 2, 1 }) -- inferred equivalent call"]
+    {
+        assert!(source.contains(line), "{line}\n{source}");
+    }
+}
+
+/// `warn("bad"); return default` ending a branch, then `return default`:
+/// two RETURNs on their own lines are two `return`s (one Luau folded from a
+/// jump has the line of the code before it).
+#[test]
+fn a_return_written_in_a_branch_stays() {
+    const RETURNS: &[u8] = include_bytes!("fixtures/written_value_return.luaubc");
+    let source = decompile(RETURNS);
+    assert!(source.contains("\t\twarn(\"bad\")\n\t\treturn p\n\tend\n\treturn p\n"), "{source}");
+}

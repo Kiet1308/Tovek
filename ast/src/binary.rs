@@ -231,14 +231,6 @@ impl<'a: 'b, 'b> Reduce for Binary {
                 RValue::Literal(Literal::Boolean(false)),
                 BinaryOperation::Or,
             ) => value,
-            // TODO: concat numbers
-            (
-                RValue::Literal(Literal::String(left)),
-                RValue::Literal(Literal::String(right)),
-                BinaryOperation::Concat,
-            ) => RValue::Literal(Literal::String(
-                left.into_iter().chain(right.into_iter()).collect(),
-            )),
             (left, right, operation) if repeats_last_operand(&left, &right, operation) => left,
             (left, right, operation) if repeats_first_operand(&left, &right, operation) => right,
             (left, right, operation) => {
@@ -331,14 +323,6 @@ impl<'a: 'b, 'b> Reduce for Binary {
                     Self { node_origin: Default::default(), left: left_box, right: right_box, operation }.into()
                 }
             },
-            // TODO: concat numbers
-            (
-                RValue::Literal(Literal::String(left)),
-                RValue::Literal(Literal::String(right)),
-                BinaryOperation::Concat,
-            ) => RValue::Literal(Literal::String(
-                left.into_iter().chain(right.into_iter()).collect(),
-            )),
             (left, right, operation) if repeats_last_operand(&left, &right, operation) => left,
             (left, right, operation) if repeats_first_operand(&left, &right, operation) => right,
             (left, right, operation) => {

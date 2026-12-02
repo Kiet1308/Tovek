@@ -25,3 +25,17 @@ fn folded_arguments_are_passed_again() {
         assert!(source.contains(call), "{call}\n{source}");
     }
 }
+
+/// `checkArgs(name, kind, v)` leaves its flag out: Luau folds `(v == nil and
+/// optional) or type(v) == kind` to `type(v) == kind` for a `nil` one, which
+/// the copy keeps alone, and the flag only admits more.
+#[test]
+fn an_optional_flag_left_out_is_left_out_again() {
+    const FLAG: &[u8] = include_bytes!("fixtures/deinline_optional_flag.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(FLAG, 1, None, Default::default())
+        .expect("fixture decompiles");
+    for call in ["checkArgs(\"t\", \"table\", list) --", "checkArgs(\"n\", \"number\", value, true)"] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+    assert_eq!(source.matches("error(").count(), 1, "{source}");
+}

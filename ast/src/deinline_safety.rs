@@ -990,11 +990,18 @@ fn frame_scan(statements: &[Statement], at: usize) -> Option<usize> {
     let blames = |statement: &Statement| matches!(statement, Statement::Call(call)
         if matches!(call.value.as_ref(), RValue::Global(crate::Global(name)) if name == b"error")
             && matches!(call.arguments.as_slice(), [message, blamed] if reads(blamed) && !crate::LocalRw::values_read(message).contains(&level)));
+    // `if warn then error(msg, level) else print(msg) end` blames it too.
+    fn only_blames(statement: &Statement, level: &crate::RcLocal, blames: &dyn Fn(&Statement) -> bool) -> bool {
+        blames(statement)
+            || crate::deinline::count_local_reads(std::slice::from_ref(statement), level) == 0
+            || matches!(statement, Statement::If(branch) if !crate::LocalRw::values_read(&branch.condition).contains(&level)
+                && [&branch.then_block, &branch.else_block].iter().all(|block| block.lock().iter().all(|statement| only_blames(statement, level, blames))))
+    }
     (test.operation == crate::BinaryOperation::NotEqual
         && next.operation == crate::BinaryOperation::Add
         && reads(&next.left) && one(&next.right)
         && statements[..at].iter().any(declared)
-        && statements[at + 1..].iter().all(|statement| blames(statement) || crate::deinline::count_local_reads(std::slice::from_ref(statement), level) == 0)
+        && statements[at + 1..].iter().all(|statement| only_blames(statement, level, &blames))
         && call(&test.right, &one).is_some())
     .then(|| call(&test.left, &reads))?
 }

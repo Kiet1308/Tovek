@@ -148,14 +148,6 @@ impl LegacyReduce for Binary {
             {
                 left
             }
-            // TODO: concat numbers
-            (
-                RValue::Literal(Literal::String(left)),
-                RValue::Literal(Literal::String(right)),
-                BinaryOperation::Concat,
-            ) => RValue::Literal(Literal::String(
-                left.into_iter().chain(right.into_iter()).collect(),
-            )),
             (left, right, operation) => Self {
                 node_origin: Default::default(),
                 left: reference_box(left),
@@ -245,14 +237,6 @@ impl LegacyReduce for Binary {
                     Binary::new(left, RValue::Literal(Literal::Boolean(right)), operation).into()
                 }
             },
-            // TODO: concat numbers
-            (
-                RValue::Literal(Literal::String(left)),
-                RValue::Literal(Literal::String(right)),
-                BinaryOperation::Concat,
-            ) => RValue::Literal(Literal::String(
-                left.into_iter().chain(right.into_iter()).collect(),
-            )),
             (left, right, operation) => Self {
                 node_origin: Default::default(),
                 left: reference_box(left),
@@ -729,9 +713,8 @@ fn repeated_reduction_still_has_legacy_non_idempotent_steps() {
     let once = value.reduce_condition();
     assert_eq!(once.to_string(), "-1");
     assert_eq!(once.reduce_condition().to_string(), "true");
+    // Luau keeps the texts of a longer `..` chain apart, so they stay apart.
     let value: RValue = Binary::new(Literal::String(b"a".to_vec()).into(),
         Literal::String(b"b".to_vec()).into(), BinaryOperation::Concat).into();
-    let once = value.reduce_condition();
-    assert_eq!(once.to_string(), "\"ab\"");
-    assert_eq!(once.reduce_condition().to_string(), "true");
+    assert_eq!(value.reduce_condition().to_string(), "\"a\" .. \"b\"");
 }

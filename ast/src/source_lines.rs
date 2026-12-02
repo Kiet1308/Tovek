@@ -255,6 +255,14 @@ pub(crate) fn ends_in_written_return(body: &crate::Block) -> bool {
         .is_some_and(|line| last_line(before, line).is_some_and(|end| end < line))
 }
 
+/// [`ends_in_written_return`] for a `return` with values or without: a
+/// branch Luau folded into a RETURN keeps the line of the code before it.
+pub(crate) fn ends_in_written_returns(body: &crate::Block) -> bool {
+    let mut items = body.iter().rev().filter(|item| !matches!(item, Statement::Empty(_) | Statement::Comment(_)));
+    let (Some(Statement::Return(ret)), Some(before)) = (items.next(), items.next()) else { return false };
+    !ret.site.last && ret.node_origin.1.first().is_some_and(|line| last_line(before, line).is_some_and(|end| end < line))
+}
+
 /// Whether a body is one simple statement on the line of its header.
 fn on_line(body: &crate::Block, header: Option<u32>) -> bool {
     let [item @ (Statement::Return(_) | Statement::Call(_) | Statement::MethodCall(_) | Statement::Assign(_))] = body.as_slice()

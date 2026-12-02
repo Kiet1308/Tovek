@@ -279,7 +279,7 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         let parent = &stmts[at + 1..];
         if !parent.is_empty() {
             let overlap = |arm: &Block| match terminal_parent_overlap(&arm.0, parent) {
-                1 if crate::source_lines::ends_in_written_return(arm) => 0,
+                1 if crate::source_lines::ends_in_written_returns(arm) => 0,
                 count => count,
             };
             let then_count = overlap(&then_block);
@@ -296,7 +296,7 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         }
 
         let common = common_suffix_len(&then_block.0, &else_block.0);
-        let written = common == 1 && [&then_block, &else_block].iter().any(|arm| crate::source_lines::ends_in_written_return(arm));
+        let written = common == 1 && [&then_block, &else_block].iter().any(|arm| crate::source_lines::ends_in_written_returns(arm));
         if common > 0 && !written && should_factor_tail(&then_block.0[then_block.len() - common..], mode) {
             let then_prefix = &then_block.0[..then_block.0.len() - common];
             let else_prefix = &else_block.0[..else_block.0.len() - common];

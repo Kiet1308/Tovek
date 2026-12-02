@@ -4610,6 +4610,18 @@ pub(crate) fn unify_rvalue(
     c: &RValue,
     b: &mut Bindings,
 ) -> Result<(), ()> {
+    // `" " .. "Gift Box" .. " around"`: texts a copy concatenates at run
+    // time (a variable's constant among them), which the helper's code
+    // folds to one once its arguments are constants.
+    if matches!(c, RValue::Binary(concat) if concat.operation == BinaryOperation::Concat)
+        && let Some(text) = joined_text(c)
+    {
+        let mut joined = b.clone();
+        if unify_rvalue(ctx, p, &RValue::Literal(Literal::String(text)), &mut joined).is_ok() {
+            *b = joined;
+            return Ok(());
+        }
+    }
     if let RValue::Local(pl) = p {
         if ctx.params.contains(pl) {
             if let Some(prev) = b.params.get(pl) {
@@ -4650,8 +4662,8 @@ pub(crate) fn unify_rvalue(
     }
     // A select on a bare parameter whose copy kept one arm: Luau folded it
     // for a constant truth (`flag and A or B` as `B`; as `A or B` for a
-    // truthy one). The parameter takes that truth, the site's arm the
-    // pattern's.
+    // truthy one; `if flag then A else B` as either arm). The parameter
+    // takes that truth, the site's arm the pattern's.
     if (ctx.fold.is_some() || ctx.statement)
         && let Some((param, positive, then_arm, else_arm)) = parameter_select(p, ctx.params)
         && (ctx.fold.is_some() || ![then_arm, else_arm].iter().any(|arm| matches!(arm, RValue::Local(local) if ctx.params.contains(local))))
@@ -11217,13 +11229,31 @@ fn try_truth(
 /// force`, `if active then ... else`, `visible and 0 or 1`) makes `false`
 /// the argument a reader expects (`bindJumpAction(false)`).
 fn enables_only(pattern: &[Statement], param: &RcLocal) -> bool {
+    // `if (v == nil and optional) or type(v) == kind then`, or its negation
+    // `(v ~= nil or not optional) and ...`: on, the flag admits more.
+    fn conjoined(condition: &RValue, param: &RcLocal) -> usize {
+        if let RValue::Unary(not) = condition && not.operation == UnaryOperation::Not {
+            return conjoined(&not.value, param);
+        }
+        let RValue::Binary(binary) = condition else { return 0 };
+        let own = match binary.operation {
+            BinaryOperation::And => matches!(&*binary.right, RValue::Local(local) if local == param),
+            BinaryOperation::Or => matches!(&*binary.right, RValue::Unary(not)
+                if not.operation == UnaryOperation::Not && matches!(&*not.value, RValue::Local(local) if local == param)),
+            _ => return 0,
+        };
+        usize::from(own) + conjoined(&binary.left, param) + conjoined(&binary.right, param)
+    }
     fn guards(stmts: &[Statement], param: &RcLocal) -> usize {
         stmts
             .iter()
             .map(|statement| {
-                let own = matches!(statement, Statement::If(branch)
-                    if matches!(&branch.condition, RValue::Local(local) if local == param) && branch.else_block.lock().0.is_empty());
-                usize::from(own) + nested_blocks(statement).iter().map(|block| guards(&block.lock().0, param)).sum::<usize>()
+                let own = match statement {
+                    Statement::If(branch) if matches!(&branch.condition, RValue::Local(local) if local == param) => usize::from(branch.else_block.lock().0.is_empty()),
+                    Statement::If(branch) => conjoined(&branch.condition, param),
+                    _ => 0,
+                };
+                own + nested_blocks(statement).iter().map(|block| guards(&block.lock().0, param)).sum::<usize>()
             })
             .sum()
     }
@@ -11578,6 +11608,19 @@ fn bare_truth_test<'a>(condition: &'a RValue, params: &FxHashSet<RcLocal>) -> Op
             RValue::Local(local) if params.contains(local) => Some((local, false)),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// The text a `..` chain of string literals gives.
+fn joined_text(value: &RValue) -> Option<Vec<u8>> {
+    match value {
+        RValue::Literal(Literal::String(text)) => Some(text.clone()),
+        RValue::Binary(concat) if concat.operation == BinaryOperation::Concat => {
+            let mut text = joined_text(&concat.left)?;
+            text.extend(joined_text(&concat.right)?);
+            Some(text)
+        }
         _ => None,
     }
 }
@@ -12028,6 +12071,16 @@ fn specialize_rvalue(value: &mut RValue, bindings: &FxHashMap<RcLocal, RValue>) 
                 _ => unreachable!(),
             }
         }
+        // `(p ~= nil or not flag) and Y` for a falsy `flag` is `Y`: a
+        // constant decided the left side's truth, and its `p ~= nil` only
+        // gives a value, so the copy keeps `Y` alone.
+        RValue::Binary(binary)
+            if substituted
+                && matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or)
+                && fixed_truth(&binary.left) == Some(binary.operation == BinaryOperation::And) =>
+        {
+            *binary.right
+        }
         // An interpolated string given constant strings, which Luau puts
         // in its text (`"... to {name} ({kind} expected"` with `name` and
         // `kind` constants is `"... to spr.target (Instance expected"`).
@@ -12205,6 +12258,38 @@ fn specialized_truth(value: &RValue) -> Option<bool> {
         RValue::Literal(Literal::Boolean(value)) => Some(*value),
         RValue::Literal(_) => Some(true),
         _ => None,
+    }
+}
+
+/// The truth `value` has whatever it reads: a constant's, or that of `X or
+/// K` / `X and K` where the constant `K` decides it and `X` only gives a
+/// value ([`inert`]).
+fn fixed_truth(value: &RValue) -> Option<bool> {
+    if let Some(truth) = specialized_truth(value) {
+        return Some(truth);
+    }
+    let RValue::Binary(binary) = value else { return None };
+    let right = specialized_truth(&binary.right)?;
+    match binary.operation {
+        BinaryOperation::Or if right && inert(&binary.left) => Some(true),
+        BinaryOperation::And if !right && inert(&binary.left) => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether evaluating `value` only gives a value: locals, constants, `not`,
+/// `and`/`or` of such, and their equality with a constant (no `__eq` runs).
+fn inert(value: &RValue) -> bool {
+    match value {
+        RValue::Local(_) | RValue::Literal(_) => true,
+        RValue::Unary(unary) => unary.operation == UnaryOperation::Not && inert(&unary.value),
+        RValue::Binary(binary) => match binary.operation {
+            BinaryOperation::And | BinaryOperation::Or => inert(&binary.left) && inert(&binary.right),
+            BinaryOperation::Equal | BinaryOperation::NotEqual => matches!((&*binary.left, &*binary.right),
+                (RValue::Local(_) | RValue::Literal(_), RValue::Literal(_)) | (RValue::Literal(_), RValue::Local(_))),
+            _ => false,
+        },
+        _ => false,
     }
 }
 

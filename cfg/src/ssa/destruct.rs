@@ -1107,8 +1107,18 @@ impl<'a> Destructor<'a> {
                                 }
                             }
 
+                            // `"" .. "text"`: constants Luau concatenates, never
+                            // folds; `{ 1, 2 }`: a table of constants.
+                            fn constant(value: &ast::RValue) -> bool {
+                                match value {
+                                    ast::RValue::Literal(_) => true,
+                                    ast::RValue::Binary(binary) => binary.operation == ast::BinaryOperation::Concat && constant(&binary.left) && constant(&binary.right),
+                                    ast::RValue::Table(table) => table.0.iter().all(|(key, item)| key.as_ref().is_none_or(constant) && constant(item)),
+                                    _ => false,
+                                }
+                            }
                             let number = |assign: &ast::Assign| match (&assign.left[..], &assign.right[..]) {
-                                ([ast::LValue::Local(local)], [ast::RValue::Literal(_)]) => numbers.get(&local.stable_id()).copied(),
+                                ([ast::LValue::Local(local)], [value]) if constant(value) => numbers.get(&local.stable_id()).copied(),
                                 _ => None,
                             };
                             if result_end.iter().all(|assign| number(assign).is_some()) { result_end.sort_by_key(number); }
