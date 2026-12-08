@@ -238,12 +238,19 @@ impl SsaConstructor<'_> {
                 self.sealed_blocks.insert(node);
             }
         }
+        let mut entry_nils = Vec::new();
         if let Some(mut incomplete_params) = self.incomplete_params.remove(&entry) {
             for param in &mut self.function.parameters {
                 let new = incomplete_params.remove(param).unwrap_or_default();
                 new.inherit_source_bindings(param);
                 *param = new;
             }
+            entry_nils = incomplete_params
+                .into_iter()
+                .filter(|(local, _)| !self.new_upvalues_in.contains_key(local))
+                .map(|(_, param_local)| param_local)
+                .collect();
+            entry_nils.sort_unstable_by_key(RcLocal::stable_id);
         }
         assert!(self.incomplete_params.is_empty());
         if self.function.provenance.is_some() { record_provenance(self.function); }
@@ -253,6 +260,20 @@ impl SsaConstructor<'_> {
         self.apply_pending_local_map();
         remove_unnecessary_params(self.function, &mut self.local_map, None, None);
         self.apply_pending_local_map();
+        if !entry_nils.is_empty() {
+            let mut prefix = entry_nils
+                .into_iter()
+                .filter(|local| !self.local_map.contains_key(local))
+                .map(|local| {
+                    ast::Assign::new(vec![local.into()], vec![ast::Literal::Nil.into()]).into()
+                })
+                .collect::<Vec<_>>();
+            if !prefix.is_empty() {
+                let block = self.function.block_mut(entry).unwrap();
+                prefix.extend(std::mem::take(&mut block.0));
+                block.0 = prefix;
+            }
+        }
         (
             self.old_locals,
             self.new_upvalues_in.into_iter().collect(),

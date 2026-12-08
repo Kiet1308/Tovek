@@ -543,7 +543,7 @@ fn scope_runs(block: &mut Block, trailing: Option<&RValue>) {
         };
         let start = index;
         let mut next = start;
-        while next < end {
+        while next < end && end + 1 < count {
             next += 1;
             end = end.max(declared_until(&block.0[next]).unwrap_or(next));
         }
@@ -1877,5 +1877,28 @@ mod tests {
             then_local, else_local,
             "sibling-arm temporary must not clobber local read after branch"
         );
+    }
+
+    #[test]
+    fn scope_runs_handles_repeat_local_read_by_until_condition() {
+        // In `repeat local x = 1; local y = 2 until x`, `x`'s last_use is `count`
+        // (the trailing `until` condition past `block.0.len()`). `scope_runs` must
+        // not index `&block.0[count]` when scanning a run that reaches the condition.
+        let x = RcLocal::default();
+        let y = RcLocal::default();
+        let mut a1 = Assign::new(
+            vec![LValue::Local(x.clone())],
+            vec![RValue::Literal(Literal::Number(1.0))],
+        );
+        a1.prefix = true;
+        let mut a2 = Assign::new(
+            vec![LValue::Local(y.clone())],
+            vec![RValue::Literal(Literal::Number(2.0))],
+        );
+        a2.prefix = true;
+        let mut body = Block::from(vec![a1.into(), a2.into()]);
+        let cond = RValue::Local(x.clone());
+        scope_runs(&mut body, Some(&cond));
+        assert_eq!(body.0.len(), 2);
     }
 }

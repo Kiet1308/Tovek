@@ -131,6 +131,10 @@ pub(super) struct Constructor<'a> {
     /// temporary that holds it first, if one does.
     updates: Vec<(u32, u32, Option<u32>)>,
     assignments: Vec<(RcLocal, RcLocal)>,
+    /// Entry-live-in non-parameter, non-upvalue versions that must be
+    /// initialized to `nil` in the entry block so SSA destruction always
+    /// sees a defining site.
+    entry_nils: Vec<u32>,
 }
 
 /// A version an assignment defines that may replace the value of a variable:
@@ -185,6 +189,7 @@ impl<'a> Constructor<'a> {
             assigned: Vec::new(),
             updates: Vec::new(),
             assignments: Vec::new(),
+            entry_nils: Vec::new(),
             function, dfs, incoming, incoming_of, starts,
         };
         for upvalue in upvalues_in {
@@ -415,16 +420,31 @@ impl<'a> Constructor<'a> {
         }
         // TODO: this is a bit meh, maybe don't use argument_map directly
         let incomplete = std::mem::take(&mut self.incomplete[0]);
+        let mut param_registers = Vec::with_capacity(self.function.parameters.len());
         // A captured parameter's cell holds its entry value, read or not.
         if !incomplete.is_empty() || self.captures_register {
             for index in 0..self.function.parameters.len() {
                 let parameter = self.function.parameters[index].clone();
                 let register = self.register(&parameter);
+                param_registers.push(register);
                 let version = incomplete.iter().copied().find(|&version| self.versions[version as usize].register == register)
                     .unwrap_or_else(|| self.mint(usize::MAX));
                 let new = self.local(version).clone();
                 new.inherit_source_bindings(&parameter);
                 self.function.parameters[index] = new;
+            }
+        }
+        // Any remaining entry-live-in version belongs to a non-parameter,
+        // non-upvalue register read before being written on some path. In Luau
+        // every frame slot starts as `nil` at function entry; materialize an
+        // explicit entry `nil` definition so SSA destruction never encounters
+        // an undefined local.
+        for &version in &incomplete {
+            let register = self.versions[version as usize].register;
+            if self.upvalues[register].is_none() && !param_registers.contains(&register) {
+                self.versions[version as usize].nil = true;
+                self.versions[version as usize].constant = true;
+                self.entry_nils.push(version);
             }
         }
         assert!(self.incomplete.iter().all(Vec::is_empty));
@@ -529,7 +549,18 @@ impl<'a> Constructor<'a> {
             let node = self.dfs[block];
             let mut statements = std::mem::take(&mut self.function.block_mut(node).unwrap().0);
             let mut dropped = false;
-            let mut at = 0;
+            let entry_prefix: Vec<ast::Statement> = if block == 0 && !keep_closes && !self.entry_nils.is_empty() {
+                let versions = self.entry_nils.clone();
+                versions.into_iter().filter_map(|version| {
+                    (self.versions[version as usize].value == version).then(|| {
+                        let local = self.local(version).clone();
+                        ast::Assign::new(vec![local.into()], vec![ast::Literal::Nil.into()]).into()
+                    })
+                }).collect()
+            } else {
+                Vec::new()
+            };
+            let mut at = entry_prefix.len();
             for (index, statement) in statements.iter_mut().enumerate() {
                 if gone.next_if_eq(&(block, index)).is_some() {
                     next.nth(1);
@@ -552,6 +583,11 @@ impl<'a> Constructor<'a> {
             if dropped || (self.closes && !keep_closes) {
                 statements.retain(|statement| !matches!(statement, ast::Statement::Empty(_))
                     && (keep_closes || !matches!(statement, ast::Statement::Close(_))));
+            }
+            if !entry_prefix.is_empty() {
+                let mut combined = entry_prefix;
+                combined.extend(statements);
+                statements = combined;
             }
             self.function.block_mut(node).unwrap().0 = statements;
 
@@ -1108,6 +1144,21 @@ impl<'a> Constructor<'a> {
         let mut map = FxHashMap::default();
         remove_unnecessary_params(self.function, &mut map, None, None);
         self.apply(map, &mut passed);
+        if !self.entry_nils.is_empty() {
+            let entry = self.dfs[0];
+            let versions = self.entry_nils.clone();
+            let mut prefix: Vec<ast::Statement> = versions.into_iter().filter_map(|version| {
+                (self.versions[version as usize].value == version).then(|| {
+                    let local = self.local(version).clone();
+                    ast::Assign::new(vec![local.into()], vec![ast::Literal::Nil.into()]).into()
+                })
+            }).collect();
+            if !prefix.is_empty() {
+                let block = self.function.block_mut(entry).unwrap();
+                prefix.extend(std::mem::take(&mut block.0));
+                block.0 = prefix;
+            }
+        }
         self.finish(local_count, passed)
     }
 
