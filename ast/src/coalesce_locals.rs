@@ -725,21 +725,86 @@ fn paths_are_exclusive(left: &[(usize, bool)], right: &[(usize, bool)]) -> bool 
     })
 }
 
+fn is_branch_prefix(prefix: &[(usize, bool)], path: &[(usize, bool)]) -> bool {
+    prefix.len() <= path.len() && path[..prefix.len()] == *prefix
+}
+
+fn has_dominating_kill(
+    var: &LocalInfo,
+    after_pos: usize,
+    before_pos: usize,
+    target_path: &[(usize, bool)],
+) -> bool {
+    var.occurrences.iter().any(|kill| {
+        kill.position > after_pos
+            && kill.position < before_pos
+            && kill.written
+            && !kill.read
+            && is_branch_prefix(&kill.branches, target_path)
+    })
+}
+
+fn is_loop_carried(var: &LocalInfo) -> bool {
+    var.occurrences.iter().any(|occ| {
+        occ.read
+            && !var.occurrences.iter().any(|def| {
+                def.position < occ.position
+                    && def.written
+                    && !def.read
+                    && is_branch_prefix(&def.branches, &occ.branches)
+            })
+    })
+}
+
+fn live_at_occurrence(var: &LocalInfo, pos: usize, branches: &[(usize, bool)]) -> bool {
+    var.occurrences.iter().any(|occ| {
+        if occ.position < pos || paths_are_exclusive(&occ.branches, branches) {
+            return false;
+        }
+        if occ.position == pos {
+            return true;
+        }
+        if !occ.read {
+            return false;
+        }
+        let deeper = if branches.len() >= occ.branches.len() {
+            branches
+        } else {
+            &occ.branches
+        };
+        !has_dominating_kill(var, pos, occ.position, deeper)
+    })
+}
+
 fn ranges_interfere(left: &LocalInfo, right: &LocalInfo) -> bool {
     if left.last < right.first || right.last < left.first {
         return false;
     }
-    // If every pair of occurrences is on opposite arms of at least one
-    // conditional, the values can never be live at the same time.
-    left.occurrences.iter().any(|left_occurrence| {
-        right.occurrences.iter().any(|right_occurrence| {
-            !paths_are_exclusive(&left_occurrence.branches, &right_occurrence.branches)
-                && !(left_occurrence.position < right_occurrence.position
-                    && left.last < right_occurrence.position)
-                && !(right_occurrence.position < left_occurrence.position
-                    && right.last < left_occurrence.position)
-        })
-    })
+    if !left.loop_scope.is_empty() && (is_loop_carried(left) || is_loop_carried(right)) {
+        // Loop-carried values can stay live across the back-edge; fall back to
+        // the conservative lexical-range overlap check on compatible branches.
+        return left.occurrences.iter().any(|left_occurrence| {
+            right.occurrences.iter().any(|right_occurrence| {
+                !paths_are_exclusive(&left_occurrence.branches, &right_occurrence.branches)
+                    && !(left_occurrence.position < right_occurrence.position
+                        && left.last < right_occurrence.position)
+                    && !(right_occurrence.position < left_occurrence.position
+                        && right.last < left_occurrence.position)
+            })
+        });
+    }
+    // Check whether either local can be live at any occurrence of the other
+    // along a compatible (non-exclusive) branch path. Using per-path kills
+    // avoids false interference when two disjoint temporaries are duplicated
+    // into mutually-exclusive arms of an `if`/`else`.
+    right
+        .occurrences
+        .iter()
+        .any(|occ| live_at_occurrence(left, occ.position, &occ.branches))
+        || left
+            .occurrences
+            .iter()
+            .any(|occ| live_at_occurrence(right, occ.position, &occ.branches))
 }
 
 /// `local = {...}`.
@@ -1690,5 +1755,127 @@ mod tests {
             let call = arm.0.last().expect("expected arm read");
             assert!(call.values_read().into_iter().any(|local| local == &value));
         }
+    }
+
+    #[test]
+    fn coalesces_branch_duplicated_disjoint_temporaries_across_arms() {
+        // Two arms of an `if`/`else` each define and consume 210 sequential
+        // temporaries in order, reusing the same `RcLocal` identities across
+        // both arms (as happens when a shared tail is duplicated into both
+        // arms). Global `[first, last]` intervals span both arms and overlap
+        // pairwise, yet on every compatible branch path the temporaries are
+        // strictly disjoint and should coalesce well below `LOCAL_LIMIT`.
+        let temps: Vec<RcLocal> = (0..210).map(|_| RcLocal::default()).collect();
+        let make_arm = |base: f64| {
+            let mut stmts = Vec::with_capacity(temps.len() * 2);
+            for (idx, temp) in temps.iter().enumerate() {
+                stmts.push(
+                    Assign::new(
+                        vec![LValue::Local(temp.clone())],
+                        vec![RValue::Literal(Literal::Number(base + idx as f64))],
+                    )
+                    .into(),
+                );
+                stmts.push(
+                    Call::new(
+                        RValue::Global(Global::from("sink")),
+                        vec![RValue::Local(temp.clone())],
+                    )
+                    .into(),
+                );
+            }
+            Block::from(stmts)
+        };
+        let mut block = Block::from(vec![
+            If::new(
+                RValue::Global(Global::from("cond")),
+                make_arm(1.0),
+                make_arm(1000.0),
+            )
+            .into(),
+        ]);
+
+        coalesce_generated_locals(&mut block, &FxHashSet::default());
+
+        let mut distinct = FxHashSet::default();
+        let Statement::If(if_stmt) = &block.0[0] else {
+            panic!("expected if");
+        };
+        for arm in [&if_stmt.then_block, &if_stmt.else_block] {
+            for stmt in &arm.lock().0 {
+                stmt.visit_local_writes(&mut |l| { distinct.insert(l.clone()); true });
+            }
+        }
+        assert!(
+            distinct.len() <= 2,
+            "expected disjoint duplicated temporaries to coalesce to <=2 slots, got {}",
+            distinct.len()
+        );
+    }
+
+    #[test]
+    fn preserves_initial_nil_across_sibling_arm_when_read_after_branch() {
+        // `carried` is written only in the `then` arm and read after the `if`,
+        // so in the `else` arm it must preserve its initial `nil` and MUST NOT
+        // share storage with `else_tmp` written in the `else` arm.
+        let carried = RcLocal::default();
+        let else_tmp = RcLocal::default();
+        let mut stmts = vec![
+            If::new(
+                RValue::Global(Global::from("cond")),
+                Block::from(vec![
+                    Assign::new(
+                        vec![LValue::Local(carried.clone())],
+                        vec![RValue::Literal(Literal::Number(1.0))],
+                    )
+                    .into(),
+                ]),
+                Block::from(vec![
+                    Assign::new(
+                        vec![LValue::Local(else_tmp.clone())],
+                        vec![RValue::Literal(Literal::Number(2.0))],
+                    )
+                    .into(),
+                    Call::new(
+                        RValue::Global(Global::from("sink")),
+                        vec![RValue::Local(else_tmp.clone())],
+                    )
+                    .into(),
+                ]),
+            )
+            .into(),
+            Call::new(
+                RValue::Global(Global::from("sink")),
+                vec![RValue::Local(carried.clone())],
+            )
+            .into(),
+        ];
+        for _ in 0..241 {
+            stmts.push(
+                Assign::new(
+                    vec![LValue::Local(RcLocal::default())],
+                    vec![RValue::Literal(Literal::Number(9.0))],
+                )
+                .into(),
+            );
+        }
+        let mut block = Block::from(stmts);
+        coalesce_generated_locals(&mut block, &FxHashSet::default());
+
+        let Statement::If(if_stmt) = &block.0[0] else {
+            panic!("expected if");
+        };
+        let then_local = match &if_stmt.then_block.lock().0[0] {
+            Statement::Assign(a) => a.left[0].as_local().unwrap().clone(),
+            _ => panic!("expected then assign"),
+        };
+        let else_local = match &if_stmt.else_block.lock().0[0] {
+            Statement::Assign(a) => a.left[0].as_local().unwrap().clone(),
+            _ => panic!("expected else assign"),
+        };
+        assert_ne!(
+            then_local, else_local,
+            "sibling-arm temporary must not clobber local read after branch"
+        );
     }
 }
