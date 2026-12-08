@@ -2849,10 +2849,17 @@ fn decompile_function(
                 &source_like_protected_locals,
             ),
         };
-        params = std::mem::take(&mut fallback_source.as_mut().unwrap().parameters);
         match source_like_attempt {
-            restructure::StructureAttempt::Structured(block) => (block, true, None),
+            restructure::StructureAttempt::Structured(block) => {
+                params = if trace.is_none() {
+                    std::mem::take(&mut fallback_source.as_mut().unwrap().parameters)
+                } else {
+                    fallback_source.as_ref().unwrap().parameters.clone()
+                };
+                (block, true, None)
+            }
             rejection => {
+                params = fallback_source.as_ref().unwrap().parameters.clone();
                 let rejection_description = match &rejection {
                     restructure::StructureAttempt::Unsupported => (
                         "source_like_unsupported".to_string(),
@@ -3143,6 +3150,82 @@ mod option_tests {
                 ControlFlowOutputPolicy::StrictNoSyntheticControl,
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn irreducible_fallback_preserves_parameters_for_synthetic_local_naming() {
+        use triomphe::Arc;
+
+        let mut function = Function::new(0);
+        let state_param = ast::RcLocal::default();
+        state_param.0.lock().add_source_binding(ast::SourceBinding {
+            origin: ast::BindingOrigin::DebugLocal {
+                prototype: 0,
+                register: 0,
+                start_pc: 0,
+                end_pc: 1,
+            },
+            name: "controlFlowState".into(),
+        });
+        let flag_param = ast::RcLocal::default();
+        function.parameters = vec![state_param.clone(), flag_param.clone()];
+
+        // Irreducible two-entry loop: entry branches to either `left` or `right`,
+        // `left` jumps to `right`, and `right` loops back to `left` or returns
+        // the `controlFlowState` parameter.
+        let entry = function.new_block();
+        let left = function.new_block();
+        let right = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(entry);
+
+        function.block_mut(entry).unwrap().push(
+            ast::If::new(ast::RValue::Local(flag_param.clone()), ast::Block::default(), ast::Block::default()).into(),
+        );
+        function.block_mut(left).unwrap().push(
+            ast::Call::new(ast::Global::from("stepLeft").into(), vec![]).into(),
+        );
+        function.block_mut(right).unwrap().push(
+            ast::Call::new(ast::Global::from("stepRight").into(), vec![]).into(),
+        );
+        function.block_mut(right).unwrap().push(
+            ast::If::new(ast::RValue::Local(flag_param.clone()), ast::Block::default(), ast::Block::default()).into(),
+        );
+        function.block_mut(exit).unwrap().push(
+            ast::Return::new(vec![ast::RValue::Local(state_param.clone())]).into(),
+        );
+
+        let edge_then = cfg::block::BlockEdge::new(cfg::block::BranchType::Then);
+        let edge_else = cfg::block::BlockEdge::new(cfg::block::BranchType::Else);
+        let edge_uncond = cfg::block::BlockEdge::new(cfg::block::BranchType::Unconditional);
+        function.set_edges(entry, vec![(left, edge_then.clone()), (right, edge_else.clone())]);
+        function.set_edges(left, vec![(right, edge_uncond)]);
+        function.set_edges(right, vec![(left, edge_then), (exit, edge_else)]);
+
+        let ast_function = Arc::new(parking_lot::Mutex::new(ast::Function::default()));
+        let (_, _, diagnostic, _) = super::decompile_function(
+            ast_function.clone(),
+            function,
+            Vec::new(),
+            ControlFlowOutputPolicy::AllowCertifiedDispatcher,
+            &[],
+            None,
+            ast::coalesce_locals::Sharing::Deferred,
+            false,
+            false,
+        );
+        assert!(diagnostic.is_none(), "unexpected fallback diagnostic: {diagnostic:?}");
+        let lowered = ast_function.lock();
+        assert_eq!(lowered.parameters.len(), 2);
+        let rendered = lowered.body.to_string();
+        assert!(
+            !rendered.contains("local controlFlowState ="),
+            "fallback synthetic state local shadowed named parameter:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("local controlFlowState_1 ="),
+            "expected collision-free synthetic state local:\n{rendered}"
         );
     }
 }

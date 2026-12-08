@@ -68,13 +68,58 @@ fn reconstruct_expressions(block: &mut Block, allow_if_expression: bool) {
 /// (`v = f(args)`) leaves it behind. `b` may not read `v`, which it would see
 /// before the store, nor make a closure.
 pub fn fold_self_guards(block: &mut Block) {
-    crate::functions::each(block, |body, _| fold_guards(body));
+    let mut has_candidate = false;
+    crate::functions::each(block, |body, _| {
+        has_candidate = has_candidate || has_self_guard_candidate(&body.0);
+    });
+    if !has_candidate {
+        return;
+    }
+    let safety = CaptureSafety::captures(block);
+    crate::functions::each(block, |body, _| fold_guards(body, &safety));
 }
 
-fn fold_guards(block: &mut Block) {
+fn has_self_guard_candidate(statements: &[Statement]) -> bool {
+    for index in 0..statements.len() {
+        if let Some(next) = statements.get(index + 1)
+            && is_self_guard_candidate(&statements[index], next)
+        {
+            return true;
+        }
+        let mut nested = false;
+        crate::functions::child_blocks(&statements[index], &mut |child| {
+            nested = nested || has_self_guard_candidate(&child.0);
+        });
+        if nested {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_self_guard_candidate(store: &Statement, guard: &Statement) -> bool {
+    let Statement::Assign(store) = store else { return false };
+    let ([LValue::Local(local)], [_]) = (store.left.as_slice(), store.right.as_slice()) else { return false };
+    let Statement::If(branch) = guard else { return false };
+    if store.parallel || store.compound || !branch.else_block.lock().0.is_empty() {
+        return false;
+    }
+    match &branch.condition {
+        RValue::Local(tested) if tested == local => true,
+        RValue::Unary(unary)
+            if unary.operation == UnaryOperation::Not
+                && matches!(&*unary.value, RValue::Local(tested) if tested == local) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn fold_guards(block: &mut Block, safety: &CaptureSafety) {
     let mut index = 0;
     while index + 1 < block.0.len() {
-        if let Some(folded) = self_guard(&block.0[index], &block.0[index + 1]) {
+        if let Some(folded) = self_guard(&block.0[index], &block.0[index + 1], safety) {
             block.0[index] = folded;
             block.0.remove(index + 1);
             continue;
@@ -84,13 +129,13 @@ fn fold_guards(block: &mut Block) {
     for statement in &mut block.0 {
         match statement {
             Statement::If(r#if) => {
-                fold_guards(&mut r#if.then_block.lock());
-                fold_guards(&mut r#if.else_block.lock());
+                fold_guards(&mut r#if.then_block.lock(), safety);
+                fold_guards(&mut r#if.else_block.lock(), safety);
             }
-            Statement::While(node) => fold_guards(&mut node.block.lock()),
-            Statement::Repeat(node) => fold_guards(&mut node.block.lock()),
-            Statement::NumericFor(node) => fold_guards(&mut node.block.lock()),
-            Statement::GenericFor(node) => fold_guards(&mut node.block.lock()),
+            Statement::While(node) => fold_guards(&mut node.block.lock(), safety),
+            Statement::Repeat(node) => fold_guards(&mut node.block.lock(), safety),
+            Statement::NumericFor(node) => fold_guards(&mut node.block.lock(), safety),
+            Statement::GenericFor(node) => fold_guards(&mut node.block.lock(), safety),
             _ => {}
         }
     }
@@ -242,7 +287,7 @@ fn chain_store(block: &Block) -> Option<(RcLocal, RValue)> {
     }
 }
 
-fn self_guard(store: &Statement, guard: &Statement) -> Option<Statement> {
+fn self_guard(store: &Statement, guard: &Statement, safety: &CaptureSafety) -> Option<Statement> {
     let Statement::Assign(store) = store else { return None };
     let ([LValue::Local(local)], [first]) = (store.left.as_slice(), store.right.as_slice()) else { return None };
     let Statement::If(branch) = guard else { return None };
@@ -258,6 +303,8 @@ fn self_guard(store: &Statement, guard: &Statement) -> Option<Statement> {
     let then_block = branch.then_block.lock();
     let [Statement::Assign(update)] = then_block.0.as_slice() else { return None };
     let ([LValue::Local(updated)], [second]) = (update.left.as_slice(), update.right.as_slice()) else { return None };
+    let mut first_makes_closure = false;
+    first.traverse_rvalues_ref(&mut |value| first_makes_closure |= matches!(value, RValue::Closure(_)));
     let mut makes_closure = false;
     second.traverse_rvalues_ref(&mut |value| makes_closure |= matches!(value, RValue::Closure(_)));
     if updated != local
@@ -267,6 +314,9 @@ fn self_guard(store: &Statement, guard: &Statement) -> Option<Statement> {
         || makes_closure
         || matches!(second, RValue::Closure(_))
         || second.any_local_read(&mut |read| read == local)
+        || ((!store.prefix || first_makes_closure)
+            && !safety.uncaptured(local)
+            && !crate::is_total_pure(second))
     {
         return None;
     }
@@ -1449,6 +1499,103 @@ mod tests {
         ]);
         super::fold_self_guards(&mut block);
         assert_eq!(block.0.len(), 2, "{block}");
+    }
+
+    #[test]
+    fn self_guards_do_not_defer_visible_upvalue_store_across_impure_second() {
+        use by_address::ByAddress;
+        use triomphe::Arc;
+        use crate::{Assign, Block, Call, Closure, Function, Global, If, LValue, Literal, RValue, RcLocal, Return, Statement, Upvalue};
+
+        let selected = local("selected");
+        let getter = local("getter");
+        let call = |name: &str, arguments: Vec<RValue>| RValue::from(Call::new(Global::from(name).into(), arguments));
+        let make_getter = |captured: &RcLocal| {
+            let func = Function {
+                body: Block(vec![Return::new(vec![RValue::Local(captured.clone())]).into()]),
+                ..Function::default()
+            };
+            let closure = Closure {
+                node_origin: Default::default(),
+                function: ByAddress(Arc::new(func.into())),
+                upvalues: vec![Upvalue::Ref(captured.clone())],
+            };
+            let mut decl = Assign::new(vec![LValue::Local(getter.clone())], vec![RValue::Closure(closure)]);
+            decl.prefix = true;
+            Statement::from(decl)
+        };
+
+        // Reassigning a captured local before an impure guarded update must keep
+        // the intermediate store visible to closures called inside `second`.
+        let mut block = Block(vec![
+            declare_empty(&selected),
+            make_getter(&selected),
+            Assign::new(vec![LValue::Local(selected.clone())], vec![call("first", vec![])]).into(),
+            If::new(
+                RValue::Local(selected.clone()),
+                Block(vec![Assign::new(
+                    vec![LValue::Local(selected.clone())],
+                    vec![call("publish", vec![RValue::Local(getter.clone())])],
+                ).into()]),
+                Block::default(),
+            ).into(),
+        ]);
+        super::fold_self_guards(&mut block);
+        assert_eq!(block.0.len(), 4, "captured upvalue store must not fold across impure call:\n{block}");
+
+        // Same check when the guarded update happens inside a nested closure
+        // mutating an incoming upvalue.
+        let runner = local("runner");
+        let inner_body = Block(vec![
+            Assign::new(vec![LValue::Local(selected.clone())], vec![call("first", vec![])]).into(),
+            If::new(
+                RValue::Local(selected.clone()),
+                Block(vec![Assign::new(
+                    vec![LValue::Local(selected.clone())],
+                    vec![call("publish", vec![RValue::Local(getter.clone())])],
+                ).into()]),
+                Block::default(),
+            ).into(),
+        ]);
+        let runner_fn = Arc::new(Function { body: inner_body, ..Function::default() }.into());
+        let runner_closure = Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::clone(&runner_fn)),
+            upvalues: vec![Upvalue::Ref(selected.clone()), Upvalue::Copy(getter.clone())],
+        };
+        let mut runner_decl = Assign::new(vec![LValue::Local(runner)], vec![RValue::Closure(runner_closure)]);
+        runner_decl.prefix = true;
+        let mut outer = Block(vec![
+            declare_empty(&selected),
+            make_getter(&selected),
+            runner_decl.into(),
+        ]);
+        super::fold_self_guards(&mut outer);
+        assert_eq!(
+            runner_fn.lock().body.0.len(),
+            2,
+            "incoming upvalue store inside nested closure must not fold across impure call:\n{}",
+            runner_fn.lock().body
+        );
+
+        // When `second` is total-pure, no closure can observe the intermediate
+        // store, so folding into `and` remains valid.
+        let mut pure_block = Block(vec![
+            declare_empty(&selected),
+            make_getter(&selected),
+            Assign::new(vec![LValue::Local(selected.clone())], vec![call("first", vec![])]).into(),
+            If::new(
+                RValue::Local(selected.clone()),
+                Block(vec![Assign::new(
+                    vec![LValue::Local(selected.clone())],
+                    vec![Literal::String(b"fallback".to_vec()).into()],
+                ).into()]),
+                Block::default(),
+            ).into(),
+        ]);
+        super::fold_self_guards(&mut pure_block);
+        assert_eq!(pure_block.0.len(), 3, "pure second operand should still fold:\n{pure_block}");
+        assert!(pure_block.0[2].to_string().contains("first() and \"fallback\""), "{}", pure_block.0[2]);
     }
 
     use super::reconstruct_conditional_expressions;
