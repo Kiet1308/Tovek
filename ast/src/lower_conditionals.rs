@@ -32,6 +32,7 @@ pub struct Report {
 
 struct Inventory {
     nodes: usize,
+    node_limit: usize,
     selects: usize,
     collect_names: bool,
     names: FxHashSet<String>,
@@ -44,7 +45,7 @@ struct Inventory {
 impl Inventory {
     fn tick(&mut self, depth: usize) -> Result<(), &'static str> {
         self.nodes += 1;
-        if self.nodes > NODE_LIMIT || depth > DEPTH_LIMIT {
+        if self.nodes > self.node_limit || depth > DEPTH_LIMIT {
             Err("tree_budget")
         } else {
             Ok(())
@@ -80,7 +81,7 @@ impl Inventory {
             }
             RValue::Closure(closure) => {
                 if let Some(captured) = &mut self.captured {
-                    if closure.upvalues.len() > NODE_LIMIT.saturating_sub(self.nodes) {
+                    if closure.upvalues.len() > self.node_limit.saturating_sub(self.nodes) {
                         return Err("tree_budget");
                     }
                     self.nodes += closure.upvalues.len();
@@ -92,7 +93,7 @@ impl Inventory {
                 let id = (&*closure.function.0 as *const _) as usize;
                 if self.functions.insert(id) {
                     let function = closure.function.lock();
-                    if function.parameters.len() > NODE_LIMIT.saturating_sub(self.nodes) {
+                    if function.parameters.len() > self.node_limit.saturating_sub(self.nodes) {
                         return Err("tree_budget");
                     }
                     self.nodes += function.parameters.len();
@@ -113,7 +114,7 @@ impl Inventory {
             }
             _ => 3,
         };
-        if width > NODE_LIMIT.saturating_sub(self.nodes) {
+        if width > self.node_limit.saturating_sub(self.nodes) {
             return Err("tree_budget");
         }
         let mut result = Ok(());
@@ -126,7 +127,7 @@ impl Inventory {
 
     fn block(&mut self, block: &Block, depth: usize) -> Result<(), &'static str> {
         self.tick(depth)?;
-        if block.0.len() > NODE_LIMIT.saturating_sub(self.nodes) { return Err("tree_budget"); }
+        if block.0.len() > self.node_limit.saturating_sub(self.nodes) { return Err("tree_budget"); }
         if !self.found && self.probe.is_some_and(|probe| probe(block)) {
             self.found = true;
         }
@@ -142,7 +143,7 @@ impl Inventory {
                 }
                 _ => 3,
             };
-            if width > NODE_LIMIT.saturating_sub(self.nodes) {
+            if width > self.node_limit.saturating_sub(self.nodes) {
                 return Err("tree_budget");
             }
             match statement {
@@ -203,6 +204,7 @@ pub fn lower_existing_conditionals(block: &mut Block) -> Report {
     };
     let mut inventory = Inventory {
         nodes: 0,
+        node_limit: NODE_LIMIT,
         selects: 0,
         collect_names: false,
         names: FxHashSet::default(),
@@ -254,6 +256,7 @@ pub(crate) struct RewriteInventory {
 pub(crate) fn validate_local_rewrite_tree(block: &Block) -> Result<(), &'static str> {
     Inventory {
         nodes: 0,
+        node_limit: NODE_LIMIT,
         selects: 0,
         collect_names: false,
         names: FxHashSet::default(),
@@ -270,8 +273,17 @@ pub(crate) fn prepare_local_rewrite(
     block: &Block,
     probe: fn(&Block) -> bool,
 ) -> Result<Option<RewriteInventory>, &'static str> {
+    prepare_local_rewrite_with_limit(block, probe, NODE_LIMIT)
+}
+
+pub(crate) fn prepare_local_rewrite_with_limit(
+    block: &Block,
+    probe: fn(&Block) -> bool,
+    node_limit: usize,
+) -> Result<Option<RewriteInventory>, &'static str> {
     let mut inventory = Inventory {
         nodes: 0,
+        node_limit,
         selects: 0,
         collect_names: false,
         names: FxHashSet::default(),
