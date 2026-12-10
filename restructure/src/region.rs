@@ -2517,9 +2517,6 @@ impl Analysis {
                     .predecessor_blocks(*node)
                     .any(|predecessor| !owned.contains(&predecessor))
         }) {
-            if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") && function.id == 679 && header.index() == 78 {
-                eprintln!("  RWC78 multi-entry owned={:?} nat={:?}", owned.iter().map(|n| n.index()).collect_vec(), natural.iter().map(|n| n.index()).collect_vec());
-            }
             return None;
         }
         // Keep ownership inside this candidate's natural interval.  A
@@ -4133,7 +4130,7 @@ impl<'a> Builder<'a> {
             dag_tried: FxHashSet::default(),
             dag_hint: FxHashMap::default(),
             cond_visits: FxHashMap::default(),
-            dag_refills_left: 128,
+            dag_refills_left: 256,
         }
     }
 
@@ -7849,7 +7846,12 @@ impl<'a> Builder<'a> {
                 .analysis
                 .while_loops_by_header
                 .get(&current)
-                .filter(|_| !entering)
+                .filter(|_| {
+                    !entering
+                        || context.is_some_and(|ctx| {
+                            ctx.info.header == NodeIndex::end() && current == ctx.info.init
+                        })
+                })
                 .or_else(|| self.analysis.loops_by_init.get(&current))
                 .or_else(|| self.analysis.numeric_loops_by_init.get(&current))
                 .cloned()
@@ -8835,18 +8837,61 @@ impl<'a> Builder<'a> {
                 ready.extend(newly_ready);
             }
         }
-        if topo.len() != dag_nodes.len() {
-            return None;
+        let is_cyclic = topo.len() != dag_nodes.len();
+        let mut cycle_cuts = FxHashSet::default();
+        if is_cyclic {
+            while topo.len() < dag_nodes.len() {
+                let Some(&cut) = dag_nodes
+                    .iter()
+                    .filter(|u| indeg.get(u).copied().unwrap_or(0) > 0)
+                    .max_by(|a, b| {
+                        let ka = (
+                            raw_preds.get(a).copied().unwrap_or(0),
+                            indeg.get(a).copied().unwrap_or(0),
+                            std::cmp::Reverse(a.index()),
+                        );
+                        let kb = (
+                            raw_preds.get(b).copied().unwrap_or(0),
+                            indeg.get(b).copied().unwrap_or(0),
+                            std::cmp::Reverse(b.index()),
+                        );
+                        ka.cmp(&kb)
+                    })
+                else {
+                    return None;
+                };
+                cycle_cuts.insert(cut);
+                indeg.insert(cut, 0);
+                ready.push(cut);
+                while let Some(u) = ready.pop() {
+                    topo.push(u);
+                    if let Some(list) = succs.get(&u) {
+                        let mut newly_ready = Vec::new();
+                        for &v in list {
+                            let d = indeg.get_mut(&v).unwrap();
+                            if *d > 0 {
+                                *d -= 1;
+                                if *d == 0 {
+                                    newly_ready.push(v);
+                                }
+                            }
+                        }
+                        newly_ready.sort_by_key(|v| std::cmp::Reverse(v.index()));
+                        ready.extend(newly_ready);
+                    }
+                }
+            }
         }
         // Minimal owner-cut: assign every node in topological order the single
         // segment owner that can reach it; promote a node to `shared_ordered`
-        // only when edges from at least two distinct owners meet there. This
-        // guarantees pairwise-disjoint segments (no cross-segment revisits)
-        // while keeping every single-owner diamond intact as structured `if`.
+        // only when edges from at least two distinct owners meet there (or it
+        // breaks a cycle inside an irreducible subregion). This guarantees
+        // pairwise-disjoint segments (no cross-segment revisits) while keeping
+        // every single-owner diamond intact as structured `if`.
         let (shared_ordered, shared_set) = if split_all_multipred {
             let ordered: Vec<NodeIndex> = topo
                 .into_iter()
-                .filter(|&u| raw_preds.get(&u).copied().unwrap_or(0) >= 2)
+                .filter(|u| cycle_cuts.contains(u) || raw_preds.get(u).copied().unwrap_or(0) >= 2)
                 .collect();
             let set: FxHashSet<NodeIndex> = ordered.iter().copied().collect();
             (ordered, set)
@@ -8864,7 +8909,7 @@ impl<'a> Builder<'a> {
             }
             for &u in &topo {
                 let mut single: Option<usize> = None;
-                let mut mixed = false;
+                let mut mixed = cycle_cuts.contains(&u);
                 let mut feed = |o: usize| match single {
                     None => single = Some(o),
                     Some(prev) if prev != o => mixed = true,
@@ -8878,7 +8923,7 @@ impl<'a> Builder<'a> {
                 }
                 if let Some(ps) = dag_preds.get(&u) {
                     for &p in ps {
-                        if shared_set.contains(&p) {
+                        if shared_set.contains(&p) || cycle_cuts.contains(&p) {
                             feed(p.index());
                         } else if let Some(&po) = owner.get(&p) {
                             feed(po);
@@ -8973,7 +9018,7 @@ impl<'a> Builder<'a> {
         // Prior backtracking in `build_transfer_arm` may have drained
         // `steps_left` right before this single-pass topological fallback.
         let is_loop_root = outer.info.header != sentinel && source == outer.info.header;
-        let min_dag_steps = region.len().saturating_mul(64).max(8192);
+        let min_dag_steps = region.len().saturating_mul(256).max(32768);
         if self.steps_left < min_dag_steps
             && (self.dag_refills_left > 16 || (is_loop_root && self.dag_refills_left > 0))
         {
@@ -8990,6 +9035,86 @@ impl<'a> Builder<'a> {
             })
         };
         let entry_nodes = collect_segment(&[then_target, else_target], None);
+        if is_cyclic {
+            let mut ref_caps = FxHashSet::<RcLocal>::default();
+            let mut written_in_region = FxHashSet::<RcLocal>::default();
+            let collect_rval_caps = |value: &RValue, out: &mut FxHashSet<RcLocal>| {
+                if let RValue::Closure(closure) = value {
+                    for upv in &closure.upvalues {
+                        if let ast::Upvalue::Ref(local) = upv {
+                            out.insert(local.clone());
+                        }
+                    }
+                }
+                value.traverse_rvalues_ref(&mut |nested| {
+                    if let RValue::Closure(closure) = nested {
+                        for upv in &closure.upvalues {
+                            if let ast::Upvalue::Ref(local) = upv {
+                                out.insert(local.clone());
+                            }
+                        }
+                    }
+                });
+            };
+            for &node in &region {
+                if let Some(block) = self.function.block(node) {
+                    for stmt in &block.0 {
+                        written_in_region.extend(stmt.values_written().into_iter().cloned());
+                        stmt.traverse_rvalues_ref(&mut |value| {
+                            if let RValue::Closure(closure) = value {
+                                for upv in &closure.upvalues {
+                                    if let ast::Upvalue::Ref(local) = upv {
+                                        ref_caps.insert(local.clone());
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                for edge in self.function.edges(node) {
+                    for (param, value) in &edge.weight().arguments {
+                        written_in_region.insert(param.clone());
+                        collect_rval_caps(value, &mut ref_caps);
+                    }
+                }
+            }
+            if !ref_caps.is_empty() {
+                let liveness = self.analysis.liveness(self.function);
+                let seg_sets: Vec<FxHashSet<NodeIndex>> = std::iter::once(entry_nodes.clone())
+                    .chain(shared_ordered.iter().map(|&u| collect_segment(&[u], Some(u))))
+                    .collect();
+                let seg_touches = |nodes: &FxHashSet<NodeIndex>, target: &RcLocal| {
+                    nodes.iter().any(|&node| {
+                        let in_block = self.function.block(node).is_some_and(|block| {
+                            block.0.iter().any(|stmt| {
+                                stmt.values_read().into_iter().any(|l| l == target)
+                                    || stmt.values_written().into_iter().any(|l| l == target)
+                            })
+                        });
+                        in_block
+                            || self.function.edges(node).any(|edge| {
+                                edge.weight().arguments.iter().any(|(p, v)| {
+                                    p == target || v.values_read().into_iter().any(|l| l == target)
+                                })
+                            })
+                    })
+                };
+                let max_internal = shared_ordered.len();
+                for local in &ref_caps {
+                    if !written_in_region.contains(local) || liveness.live_in(source, local) {
+                        continue;
+                    }
+                    let hits = seg_sets.iter().filter(|s| seg_touches(s, local)).count();
+                    let escapes = (join != sentinel && liveness.live_in(join, local))
+                        || all_dispatch[max_internal..]
+                            .iter()
+                            .any(|&(port, _)| port != sentinel && liveness.live_in(port, local));
+                    if hits > 1 || escapes {
+                        return None;
+                    }
+                }
+            }
+        }
         let entry_info = LoopInfo {
             header: sentinel,
             init: source,
@@ -9013,19 +9138,20 @@ impl<'a> Builder<'a> {
             adapter_entry: None,
             exit_dispatch: Some((selector.clone(), &all_dispatch)),
         };
+        let stop_opt = (join != sentinel).then_some(join);
         let mut entry_res = self.build_conditional_inner(
             source,
             statement,
             then_target,
             else_target,
             Some(&entry_ctx),
-            Some(join),
+            stop_opt,
         );
         if let Some(PathResult { block, next: Some(next) }) = &mut entry_res
             && entry_info.nodes.contains(next)
         {
             let mut body = std::mem::take(block);
-            entry_res = self.build_path(*next, Some(join), Some(&entry_ctx)).map(|rest| {
+            entry_res = self.build_path(*next, stop_opt, Some(&entry_ctx)).map(|rest| {
                 body.extend(rest.block.0);
                 PathResult { block: body, next: rest.next }
             });
@@ -9043,9 +9169,10 @@ impl<'a> Builder<'a> {
             Assign::new(vec![LValue::Local(selector.clone())], vec![Literal::Number(0.0).into()]).into(),
             ast::Repeat::new(Literal::Boolean(true).into(), entry_res.block).into(),
         ]);
+        let mut cyclic_arms: Vec<(usize, Block)> = Vec::new();
         for (i, &u) in shared_ordered.iter().enumerate() {
             let code = i + 1;
-            let later_dispatch = &all_dispatch[i + 1..];
+            let seg_dispatch = if is_cyclic { &all_dispatch[..] } else { &all_dispatch[i + 1..] };
             let seg_nodes = collect_segment(&[u], Some(u));
             let min_seg_steps = seg_nodes.len().saturating_mul(32).max(2048);
             if self.steps_left < min_seg_steps
@@ -9075,10 +9202,15 @@ impl<'a> Builder<'a> {
                 shared_adapters: &[],
                 results: &[],
                 adapter_entry: None,
-                exit_dispatch: Some((selector.clone(), later_dispatch)),
+                exit_dispatch: Some((selector.clone(), seg_dispatch)),
             };
-            let Some(seg_res) = self.build_path(u, Some(join), Some(&seg_ctx)).filter(|r| {
-                !has_live_rw_conflict(self, later_dispatch)
+            let built = if is_cyclic {
+                self.build_path_inner_with_entry(u, stop_opt, Some(&seg_ctx), true)
+            } else {
+                self.build_path(u, stop_opt, Some(&seg_ctx))
+            };
+            let Some(seg_res) = built.filter(|r| {
+                !has_live_rw_conflict(self, seg_dispatch)
                     && r.next.is_none_or(|n| n == join || n == sentinel)
             }) else {
                 self.visited.restore(&base_ckpt);
@@ -9090,13 +9222,104 @@ impl<'a> Builder<'a> {
                 Assign::new(vec![LValue::Local(selector.clone())], vec![Literal::Number(0.0).into()]).into(),
                 ast::Repeat::new(Literal::Boolean(true).into(), seg_res.block).into(),
             ]);
-            let test = ast::Binary::new(
-                RValue::Local(selector.clone()),
-                Literal::Number(code as f64).into(),
-                ast::BinaryOperation::Equal,
-            )
-            .into();
-            output.push(If::new(test, arm_block, Block::default()).into());
+            if is_cyclic {
+                cyclic_arms.push((code, arm_block));
+            } else {
+                let test = ast::Binary::new(
+                    RValue::Local(selector.clone()),
+                    Literal::Number(code as f64).into(),
+                    ast::BinaryOperation::Equal,
+                )
+                .into();
+                output.push(If::new(test, arm_block, Block::default()).into());
+            }
+        }
+        if is_cyclic && !cyclic_arms.is_empty() {
+            // Only wrap the minimal slice containing cyclic back-edges in a
+            // `while` loop so leading and trailing acyclic dispatch segments
+            // stay outside loop scope during local coalescing.
+            let n_int = shared_ordered.len();
+            let mut in_cycle_band = vec![false; n_int];
+            for (i, &u) in shared_ordered.iter().enumerate() {
+                if cycle_cuts.contains(&u) {
+                    in_cycle_band[i] = true;
+                }
+            }
+            let code_of: FxHashMap<NodeIndex, usize> = shared_ordered
+                .iter()
+                .enumerate()
+                .map(|(i, &u)| (u, i))
+                .collect();
+            for (i, &u) in shared_ordered.iter().enumerate() {
+                let seg = collect_segment(&[u], Some(u));
+                for &n in &seg {
+                    for s in self.function.successor_blocks(n) {
+                        if let Some(&j) = code_of.get(&rep(s))
+                            && j <= i
+                        {
+                            for k in j..=i {
+                                in_cycle_band[k] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let first_cyc = in_cycle_band.iter().position(|&b| b).unwrap_or(0);
+            let last_cyc = in_cycle_band.iter().rposition(|&b| b).unwrap_or(n_int - 1);
+            let mut mid_arms = Vec::new();
+            let mut post_arms = Vec::new();
+            for (idx, (code, arm_block)) in cyclic_arms.into_iter().enumerate() {
+                if idx < first_cyc {
+                    let test = ast::Binary::new(
+                        RValue::Local(selector.clone()),
+                        Literal::Number(code as f64).into(),
+                        ast::BinaryOperation::Equal,
+                    )
+                    .into();
+                    output.push(If::new(test, arm_block, Block::default()).into());
+                } else if idx <= last_cyc {
+                    mid_arms.push((code, arm_block));
+                } else {
+                    post_arms.push((code, arm_block));
+                }
+            }
+            if !mid_arms.is_empty() {
+                let mut body_chain = Block::default();
+                for (code, arm_block) in mid_arms.into_iter().rev() {
+                    let test = ast::Binary::new(
+                        RValue::Local(selector.clone()),
+                        Literal::Number(code as f64).into(),
+                        ast::BinaryOperation::Equal,
+                    )
+                    .into();
+                    body_chain = Block::from(vec![If::new(test, arm_block, body_chain).into()]);
+                }
+                let lo_code = (first_cyc + 1) as f64;
+                let hi_code = (last_cyc + 1) as f64;
+                let ge_lo: RValue = ast::Binary::new(
+                    RValue::Local(selector.clone()),
+                    Literal::Number(lo_code).into(),
+                    ast::BinaryOperation::GreaterThanOrEqual,
+                )
+                .into();
+                let le_hi: RValue = ast::Binary::new(
+                    RValue::Local(selector.clone()),
+                    Literal::Number(hi_code).into(),
+                    ast::BinaryOperation::LessThanOrEqual,
+                )
+                .into();
+                let cond = ast::Binary::new(ge_lo, le_hi, ast::BinaryOperation::And).into();
+                output.push(ast::While::new(cond, body_chain).into());
+            }
+            for (code, arm_block) in post_arms {
+                let test = ast::Binary::new(
+                    RValue::Local(selector.clone()),
+                    Literal::Number(code as f64).into(),
+                    ast::BinaryOperation::Equal,
+                )
+                .into();
+                output.push(If::new(test, arm_block, Block::default()).into());
+            }
         }
         if !outer_forwards.is_empty() {
             let mut chain = Block::default();
@@ -9113,7 +9336,7 @@ impl<'a> Builder<'a> {
         }
         Some(PathResult {
             block: output,
-            next: Some(join),
+            next: stop_opt,
         })
     }
 
@@ -9151,7 +9374,9 @@ impl<'a> Builder<'a> {
             {
                 let visits = self.cond_visits.entry(source).or_insert(0);
                 *visits = visits.saturating_add(1);
-                if self.dag_hint.contains_key(&source) || (!self.dag_hint.is_empty() && *visits >= 6) {
+                if self.dag_hint.contains_key(&source)
+                    || (!self.dag_hint.is_empty() && *visits >= 20)
+                {
                     let hint_join = stop
                         .filter(|&j| j != NodeIndex::end() && (j == ctx.info.header || ctx.info.nodes.contains(&j)))
                         .unwrap_or_else(|| if ctx.info.header != NodeIndex::end() { ctx.info.header } else { ctx.info.join });
@@ -9486,7 +9711,56 @@ impl<'a> Builder<'a> {
                     self.visited.restore(&base_visited);
                 }
             }
-            self.build_plain_conditional(source, statement, then_target, else_target, join, false)
+            let plain_base_rw = self.rewrite.clone();
+            let plain_base_vis = self.visited.checkpoint();
+            if let Some(res) =
+                self.build_plain_conditional(source, statement, then_target, else_target, join, false)
+            {
+                return Some(res);
+            }
+            if self.last_resort && self.allow_shared_tail {
+                self.rewrite = plain_base_rw;
+                self.visited.restore(&plain_base_vis);
+                let sentinel = NodeIndex::end();
+                let fallback_join = join.or(stop).unwrap_or(sentinel);
+                let root_info = LoopInfo {
+                    header: sentinel,
+                    init: sentinel,
+                    body_entry: source,
+                    normal_exit: sentinel,
+                    join: fallback_join,
+                    nodes: self
+                        .function
+                        .graph()
+                        .node_indices()
+                        .filter(|n| self.analysis.reachable.contains(n))
+                        .collect(),
+                    res_locals: Vec::new(),
+                    right: Vec::new(),
+                    origin: None,
+                    while_condition: None,
+                    whole_header: false,
+                    numeric: None,
+                };
+                let root_ctx = LoopContext {
+                    info: &root_info,
+                    exports: &[],
+                    exhaustion_flag: None,
+                    shared_adapters: &[],
+                    results: &[],
+                    adapter_entry: None,
+                    exit_dispatch: None,
+                };
+                return self.build_topological_dag_diamond(
+                    source,
+                    statement,
+                    then_target,
+                    else_target,
+                    fallback_join,
+                    &root_ctx,
+                );
+            }
+            None
         }
     }
 
@@ -16610,5 +16884,69 @@ mod tests {
 
         let analysis = Analysis::new(&function).expect("multi-entry CFG remains analyzable");
         assert!(!analysis.loops_by_header.contains_key(&header));
+    }
+
+    #[test]
+    fn irreducible_two_entry_cycle_restructures_cleanly() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let left = function.new_block();
+        let right = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(entry);
+
+        let sink = Global::from("sink");
+        let push_branch = |func: &mut Function, node: super::NodeIndex, tag: Option<f64>, cond_name: &str| {
+            let blk = func.block_mut(node).unwrap();
+            if let Some(v) = tag {
+                blk.push(
+                    Assign::new(
+                        vec![LValue::Global(sink.clone())],
+                        vec![RValue::Literal(Literal::Number(v))],
+                    )
+                    .into(),
+                );
+            }
+            blk.push(
+                If::new(
+                    RValue::Global(Global::from(cond_name)),
+                    Block::default(),
+                    Block::default(),
+                )
+                .into(),
+            );
+        };
+        push_branch(&mut function, entry, None, "enter_left");
+        push_branch(&mut function, left, Some(1.0), "go_right");
+        push_branch(&mut function, right, Some(2.0), "go_left");
+        function
+            .block_mut(exit)
+            .unwrap()
+            .push(Statement::Return(Default::default()).into());
+
+        function.set_edges(
+            entry,
+            vec![
+                (left, BlockEdge::new(BranchType::Then)),
+                (right, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(
+            left,
+            vec![
+                (right, BlockEdge::new(BranchType::Then)),
+                (exit, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(
+            right,
+            vec![
+                (left, BlockEdge::new(BranchType::Then)),
+                (exit, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+
+        let output = lift(function).expect("irreducible two-entry cycle must restructure without goto fallback");
+        assert!(!output.0.is_empty());
     }
 }
