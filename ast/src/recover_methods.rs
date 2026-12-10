@@ -489,6 +489,12 @@ fn try_convert_method(definition: &Definition, is_receiver: impl FnOnce(&crate::
     if block_mentions_self_name(&function.body) {
         return;
     }
+    // B4: no nested closure declaring its own `self` parameter captures/uses
+    // `p0`, otherwise renaming `p0` to `self` would be shadowed by that inner
+    // `self` parameter (changing upvalue reads of `p0` into inner `self` reads).
+    if block_shadows_p0_with_self(&function.body, p0_key) {
+        return;
+    }
     // B1: param[0] never reassigned in the body.
     if block_writes_local(&function.body, p0_key) {
         return;
@@ -730,6 +736,98 @@ fn rvalue_mentions_self_name(rvalue: &RValue) -> bool {
 
 fn local_is_named_self(local: &RcLocal) -> bool {
     local.0 .0.lock().0.as_deref() == Some("self")
+}
+
+/// `true` iff `block` (including any nested blocks or closures) reads or writes
+/// the local identified by `key`.
+fn block_uses_local(block: &Block, key: usize) -> bool {
+    block.iter().any(|s| statement_uses_local(s, key))
+}
+
+fn statement_uses_local(statement: &Statement, key: usize) -> bool {
+    if !statement.visit_local_reads(&mut |r| local_ptr(r) != key)
+        || !statement.visit_local_writes(&mut |w| local_ptr(w) != key)
+    {
+        return true;
+    }
+    if !statement.visit_rvalues(&mut |r| !rvalue_uses_local(r, key)) {
+        return true;
+    }
+    if let Statement::Assign(assign) = statement {
+        if assign.left.iter().any(|lv| lvalue_uses_local(lv, key)) {
+            return true;
+        }
+    }
+    let mut found = false;
+    for_each_child_block(statement, |child| {
+        found = found || block_uses_local(child, key);
+    });
+    found
+}
+
+fn lvalue_uses_local(lvalue: &LValue, key: usize) -> bool {
+    match lvalue {
+        LValue::Local(local) => local_ptr(local) == key,
+        LValue::Global(_) => false,
+        LValue::Index(index) => {
+            rvalue_uses_local(&index.left, key) || rvalue_uses_local(&index.right, key)
+        }
+    }
+}
+
+fn rvalue_uses_local(rvalue: &RValue, key: usize) -> bool {
+    match rvalue {
+        RValue::Local(local) => local_ptr(local) == key,
+        RValue::Closure(closure) => block_uses_local(&closure.function.lock().body, key),
+        _ => !rvalue.visit_rvalues(&mut |child| !rvalue_uses_local(child, key)),
+    }
+}
+
+/// `true` iff any nested closure inside `block` declares a parameter named
+/// `"self"` while referencing `p0_key` inside its body (directly or via deeper
+/// closures), which would shadow `p0` if `p0` were renamed to `"self"`.
+fn block_shadows_p0_with_self(block: &Block, p0_key: usize) -> bool {
+    block.iter().any(|s| statement_shadows_p0_with_self(s, p0_key))
+}
+
+fn statement_shadows_p0_with_self(statement: &Statement, p0_key: usize) -> bool {
+    if !statement.visit_rvalues(&mut |v| !rvalue_shadows_p0_with_self(v, p0_key)) {
+        return true;
+    }
+    if let Statement::Assign(assign) = statement {
+        if assign.left.iter().any(|lv| lvalue_shadows_p0_with_self(lv, p0_key)) {
+            return true;
+        }
+    }
+    let mut found = false;
+    for_each_child_block(statement, |child| {
+        found = found || block_shadows_p0_with_self(child, p0_key);
+    });
+    found
+}
+
+fn lvalue_shadows_p0_with_self(lvalue: &LValue, p0_key: usize) -> bool {
+    match lvalue {
+        LValue::Index(index) => {
+            rvalue_shadows_p0_with_self(&index.left, p0_key)
+                || rvalue_shadows_p0_with_self(&index.right, p0_key)
+        }
+        _ => false,
+    }
+}
+
+fn rvalue_shadows_p0_with_self(rvalue: &RValue, p0_key: usize) -> bool {
+    match rvalue {
+        RValue::Closure(closure) => {
+            let function = closure.function.lock();
+            if function.parameters.iter().any(local_is_named_self) {
+                block_uses_local(&function.body, p0_key)
+            } else {
+                block_shadows_p0_with_self(&function.body, p0_key)
+            }
+        }
+        _ => !rvalue.visit_rvalues(&mut |child| !rvalue_shadows_p0_with_self(child, p0_key)),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1300,5 +1398,49 @@ mod tests {
         };
         let inner_body = &outer.function.lock().body;
         assert_eq!(first_param_name(inner_body, 0).as_deref(), Some("self"));
+    }
+
+    #[test]
+    fn skips_method_conversion_when_inner_self_shadows_captured_p0() {
+        let t = global("T");
+        let p0 = local("p0");
+        let inner_self = local("self");
+        let inner_fn = Function {
+            parameters: vec![inner_self],
+            body: Block(vec![Assign::new(
+                vec![LValue::Index(Index::new(local_value(&p0), string("flag")))],
+                vec![RValue::Literal(Literal::Boolean(true))],
+            )
+            .into()]),
+            ..Default::default()
+        };
+        let inner_closure = RValue::Closure(Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::new(Mutex::new(inner_fn))),
+            upvalues: Vec::new(),
+        });
+        let mut block = Block(vec![method_assignment(
+            t,
+            "Make",
+            vec![p0.clone()],
+            Block(vec![
+                Assign::new(
+                    vec![LValue::Index(Index::new(local_value(&p0), string("x")))],
+                    vec![number(1.0)],
+                )
+                .into(),
+                Assign::new(
+                    vec![LValue::Index(Index::new(local_value(&p0), string("cb")))],
+                    vec![inner_closure],
+                )
+                .into(),
+            ]),
+        )]);
+        recover_methods(&mut block);
+        assert_eq!(
+            first_param_name(&block, 0).as_deref(),
+            Some("p0"),
+            "outer p0 must not be renamed to self when captured inside a closure with its own self param"
+        );
     }
 }

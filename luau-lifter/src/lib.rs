@@ -1690,7 +1690,10 @@ fn decompile_bytecode_internal(
             // has more locals at once than Luau allows, before the final names
             // see their scopes.
             if ast::coalesce_locals::declared_locals_exceed_limit(&body) {
-                ast::coalesce_locals::scope_declarations_over_limit(&mut body);
+                ast::coalesce_locals::recoalesce_over_limit_functions(&mut body, sharing);
+                if ast::coalesce_locals::declared_locals_exceed_limit(&body) {
+                    ast::coalesce_locals::scope_declarations_over_limit(&mut body);
+                }
             }
             let name_inference = {
                 ptime!(S_REFINE_NAMES);
@@ -2906,31 +2909,27 @@ fn decompile_function(
         ptime!(F_FACTOR_TAILS);
         ast::factor_common_tails::factor_function_tails(&mut lifted, &source_like_protected_locals);
     }
-    let coalesce_timer = prof::Timer::new(&prof::F_COALESCE);
-    // Keep large source-like functions below Luau's 200-local source limit by
-    // coalescing only proven-disjoint generated temporaries.  This pass is
-    // deliberately after structuring/fallback selection and before
-    // `name_locals`, so it cannot affect CFG proofs or declaration naming.
-    // Exhaustion adapters were already placed from CFG edge ownership.
-    // Neither nil-seed history nor a ForOrigin alone would prove their
-    // ordering in a later AST rewrite.
-    // Every local of the body but the parameters and incoming upvalues was
-    // minted for this function: too few of them cannot pass the limit.
-    let minted = ast::current_local_id().saturating_sub(minted_ids) as usize;
-    let apart = sharing == ast::coalesce_locals::Sharing::Apart;
-    if !(apart && holds_copies)
-        && (sharing > ast::coalesce_locals::Sharing::Deferred || minted + params.len() > ast::coalesce_locals::LOCAL_LIMIT) {
-        ast::coalesce_locals::coalesce_generated_locals_in_function(
-            &mut lifted, &source_like_protected_locals, &params, &upvalues_in, sharing,
-        );
-    }
-    drop(coalesce_timer);
     let checks_timer = prof::Timer::new(&prof::F_CHECKS);
     let mut residual = !took_terminal_block
         && (ast::simplify_gotos::block_has_goto_or_label(&lifted)
             || ast::simplify_gotos::block_has_unlowered_control(&lifted));
     drop(checks_timer);
-    if residual {
+    // Only coalesce linearly when the AST is already free of raw gotos/labels;
+    // functions that still need `structure_irreducible_dispatchers` coalesce
+    // right after their dispatchers are lowered into structured loops below.
+    let minted = ast::current_local_id().saturating_sub(minted_ids) as usize;
+    let apart = sharing == ast::coalesce_locals::Sharing::Apart;
+    let want_coalesce = !(apart && holds_copies)
+        && (sharing > ast::coalesce_locals::Sharing::Deferred
+            || minted + params.len() > ast::coalesce_locals::LOCAL_LIMIT);
+    let coalesce_timer = prof::Timer::new(&prof::F_COALESCE);
+    if !residual && want_coalesce {
+        ast::coalesce_locals::coalesce_generated_locals_in_function(
+            &mut lifted, &source_like_protected_locals, &params, &upvalues_in, sharing,
+        );
+    }
+    drop(coalesce_timer);
+    if residual && !used_certified_dispatcher {
         let locals_to_ignore = upvalues_in.iter().chain(params.iter()).cloned().collect();
         let source_like_end_id = ast::current_local_id();
         if used_source_like {
@@ -2998,8 +2997,61 @@ fn decompile_function(
         // Capture a typed reason at the function boundary. The final chunk-level
         // invariant still decides success/failure, but this preserves which
         // function and which proof stage produced the residual control flow.
-        let body = block.lock();
-        ast::simplify_gotos::function_tree_has_residual_control(&body)
+        let has_residual = {
+            let body = block.lock();
+            ast::simplify_gotos::function_tree_has_residual_control(&body)
+        };
+        if !has_residual && want_coalesce {
+            fn strip_own_declarations(block: &mut ast::Block) {
+                block.0.retain_mut(|stmt| match stmt {
+                    ast::Statement::Assign(assign) if assign.prefix => {
+                        if assign.right.is_empty() {
+                            return false;
+                        }
+                        assign.prefix = false;
+                        true
+                    }
+                    ast::Statement::If(node) => {
+                        strip_own_declarations(&mut node.then_block.lock());
+                        strip_own_declarations(&mut node.else_block.lock());
+                        true
+                    }
+                    ast::Statement::While(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    ast::Statement::Repeat(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    ast::Statement::NumericFor(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    ast::Statement::GenericFor(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    _ => true,
+                });
+            }
+            {
+                let mut body = block.lock();
+                strip_own_declarations(&mut body);
+                ast::coalesce_locals::coalesce_generated_locals_in_function(
+                    &mut body,
+                    &source_like_protected_locals,
+                    &params,
+                    &upvalues_in,
+                    sharing,
+                );
+            }
+            LocalDeclarer::new(minted_ids).declare_locals(
+                Arc::clone(&block),
+                upvalues_in.iter().chain(&params),
+            );
+        }
+        has_residual
         .then(|| DecompileDiagnostic {
             stage: "final_invariant".to_string(),
             code: source_like_rejection

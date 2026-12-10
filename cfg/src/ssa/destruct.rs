@@ -503,6 +503,12 @@ pub struct Destructor<'a> {
     /// Value classes a trivial block parameter shares with its one incoming
     /// value ([`Self::alias_trivial_param_values`]), by [`Self::copy_value`].
     value_alias: FxHashMap<u64, u64>,
+    /// Edge-split blocks minted by [`Self::lift_block_params`] or
+    /// [`Self::sink_for_step_copies`] solely to hold parallel phi copies.
+    /// Any that become empty once coalescing and sequentialization drop
+    /// redundant self-copies are collapsed back into direct edges so they
+    /// never fragment loop exits for the structurer.
+    split_blocks: Vec<NodeIndex>,
 }
 
 /// Terminal SSA still needs copy/capture coalescing and sequentialization,
@@ -662,6 +668,7 @@ impl<'a> Destructor<'a> {
             copy_captures: FxHashMap::default(),
             reach: FxHashMap::default(),
             value_alias: FxHashMap::default(),
+            split_blocks: Vec::new(),
         }
     }
 
@@ -913,6 +920,63 @@ impl<'a> Destructor<'a> {
         self.sink_for_step_copies();
         let _phase = ast::telemetry::Span::new("SSA_SEQUENTIALIZE");
         self.sequentialize();
+        self.collapse_empty_split_blocks();
+    }
+
+    /// Collapse edge-split blocks minted during SSA destruction whose copies
+    /// all coalesced away into redundant self-assignments, restoring the direct
+    /// edge `pred -> succ` without introducing parallel edges.
+    fn collapse_empty_split_blocks(&mut self) {
+        let splits = std::mem::take(&mut self.split_blocks);
+        for split in splits {
+            if *self.function.entry() == Some(split) {
+                continue;
+            }
+            let Some(block) = self.function.block(split) else {
+                continue;
+            };
+            if !block.iter().all(|s| matches!(s, ast::Statement::Empty(_))) {
+                continue;
+            }
+            let mut incoming = self
+                .function
+                .graph()
+                .edges_directed(split, Direction::Incoming);
+            let (Some(in_edge), None) = (incoming.next(), incoming.next()) else {
+                continue;
+            };
+            let pred = in_edge.source();
+            let in_weight = in_edge.weight().clone();
+            let mut outgoing = self
+                .function
+                .graph()
+                .edges_directed(split, Direction::Outgoing);
+            let (Some(out_edge), None) = (outgoing.next(), outgoing.next()) else {
+                continue;
+            };
+            let succ = out_edge.target();
+            let out_weight = out_edge.weight().clone();
+            if pred == split
+                || succ == split
+                || !in_weight.arguments.is_empty()
+                || out_weight.branch_type != BranchType::Unconditional
+                || !out_weight.arguments.is_empty()
+            {
+                continue;
+            }
+            if self
+                .function
+                .graph()
+                .edges_directed(pred, Direction::Outgoing)
+                .any(|e| e.target() == succ)
+            {
+                continue;
+            }
+            self.function.remove_block(split);
+            self.function
+                .graph_mut()
+                .add_edge(pred, succ, BlockEdge::new(in_weight.branch_type));
+        }
     }
 
     /// A `for` step opens its block: no source runs code between the end of
@@ -974,6 +1038,7 @@ impl<'a> Destructor<'a> {
                 } else {
                     let weight = self.function.graph_mut().remove_edge(edge).unwrap();
                     let split = self.function.new_block();
+                    self.split_blocks.push(split);
                     self.function.set_edges(split, vec![(
                         node,
                         BlockEdge { branch_type: BranchType::Unconditional, arguments: weight.arguments },
@@ -2696,6 +2761,7 @@ impl<'a> Destructor<'a> {
                     }
                     if !is_unconditional {
                         assign_block = self.function.new_block();
+                        self.split_blocks.push(assign_block);
                         if self.is_for_next(self.function.graph().edge_endpoints(edge).unwrap().0) {
                             self.undesirable_blocks.insert(assign_block);
                         }
@@ -3239,6 +3305,53 @@ mod copy_sharing_regressions {
         }
         println!("REVIEW full SSA variants=40 failures={failures}");
         assert_eq!(failures, 0);
+    }
+
+    #[test]
+    fn collapse_empty_split_blocks_restores_direct_edge() {
+        let mut f = Function::default();
+        let entry = f.new_block();
+        let split = f.new_block();
+        let kept_split = f.new_block();
+        let target_a = f.new_block();
+        let target_b = f.new_block();
+        f.set_entry(entry);
+        f.block_mut(kept_split).unwrap().push(
+            ast::Assign::new(
+                vec![ast::LValue::Global(ast::Global::from("g"))],
+                vec![ast::RValue::Literal(ast::Literal::Number(1.0))],
+            )
+            .into(),
+        );
+        f.block_mut(target_a)
+            .unwrap()
+            .push(ast::Return::new(vec![]).into());
+        f.block_mut(target_b)
+            .unwrap()
+            .push(ast::Return::new(vec![]).into());
+        f.set_edges(
+            entry,
+            vec![
+                (split, BlockEdge::new(BranchType::Then)),
+                (kept_split, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        f.set_edges(split, vec![(target_a, BlockEdge::new(BranchType::Unconditional))]);
+        f.set_edges(
+            kept_split,
+            vec![(target_b, BlockEdge::new(BranchType::Unconditional))],
+        );
+
+        let mut d = Destructor::new(&mut f, IndexMap::default(), FxHashSet::default());
+        d.split_blocks.push(split);
+        d.split_blocks.push(kept_split);
+        d.collapse_empty_split_blocks();
+
+        assert!(f.block(split).is_none(), "empty split block should be collapsed");
+        assert!(f.block(kept_split).is_some(), "non-empty split block must remain");
+        let (then_edge, else_edge) = f.conditional_edges(entry).unwrap();
+        assert_eq!(then_edge.target(), target_a);
+        assert_eq!(else_edge.target(), kept_split);
     }
 }
 

@@ -545,11 +545,12 @@ impl<'a> Constructor<'a> {
         let mut next = operands.iter();
         let mut gone = gone.iter().copied().peekable();
         let mut reads = vec![Reads::default(); if keep_closes { 0 } else { self.versions.len() }];
+        let has_block_params = self.parameters.iter().any(|params| !params.is_empty());
         for block in 0..self.dfs.len() {
             let node = self.dfs[block];
             let mut statements = std::mem::take(&mut self.function.block_mut(node).unwrap().0);
             let mut dropped = false;
-            let entry_prefix: Vec<ast::Statement> = if block == 0 && !keep_closes && !self.entry_nils.is_empty() {
+            let entry_prefix: Vec<ast::Statement> = if block == 0 && !keep_closes && has_block_params && !self.entry_nils.is_empty() {
                 let versions = self.entry_nils.clone();
                 versions.into_iter().filter_map(|version| {
                     (self.versions[version as usize].value == version).then(|| {
@@ -1144,7 +1145,9 @@ impl<'a> Constructor<'a> {
         let mut map = FxHashMap::default();
         remove_unnecessary_params(self.function, &mut map, None, None);
         self.apply(map, &mut passed);
-        if !self.entry_nils.is_empty() {
+        if !self.entry_nils.is_empty()
+            && self.function.graph().edge_weights().any(|edge| !edge.arguments.is_empty())
+        {
             let entry = self.dfs[0];
             let versions = self.entry_nils.clone();
             let mut prefix: Vec<ast::Statement> = versions.into_iter().filter_map(|version| {

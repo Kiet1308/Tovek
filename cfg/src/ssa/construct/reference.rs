@@ -260,7 +260,9 @@ impl SsaConstructor<'_> {
         self.apply_pending_local_map();
         remove_unnecessary_params(self.function, &mut self.local_map, None, None);
         self.apply_pending_local_map();
-        if !entry_nils.is_empty() {
+        if !entry_nils.is_empty()
+            && self.function.graph().edge_weights().any(|edge| !edge.arguments.is_empty())
+        {
             let mut prefix = entry_nils
                 .into_iter()
                 .filter(|local| !self.local_map.contains_key(local))

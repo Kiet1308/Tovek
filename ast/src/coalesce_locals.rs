@@ -410,6 +410,249 @@ pub fn declared_locals_exceed_limit(block: &Block) -> bool {
     exceeded && scope(&block.0, 0)
 }
 
+/// Re-coalesces any function still exceeding Luau's local limit after late AST
+/// passes (such as `final_guards`) have collapsed duplicated branches whose
+/// shared SSA locals originally forced `LocalDeclarer` to hoist hundreds of
+/// declarations into an outer scope and blocked earlier loop-scoped coalescing.
+pub fn recoalesce_over_limit_functions(block: &mut Block, sharing: Sharing) {
+    fn collect_own_locals(statements: &[Statement], out: &mut FxHashSet<RcLocal>) {
+        for statement in statements {
+            if let Statement::Assign(assign) = statement && assign.prefix {
+                for left in &assign.left {
+                    if let Some(local) = left.as_local() {
+                        out.insert(local.clone());
+                    }
+                }
+            }
+            match statement {
+                Statement::If(node) => {
+                    collect_own_locals(&node.then_block.lock().0, out);
+                    collect_own_locals(&node.else_block.lock().0, out);
+                }
+                Statement::While(node) => collect_own_locals(&node.block.lock().0, out),
+                Statement::Repeat(node) => collect_own_locals(&node.block.lock().0, out),
+                Statement::NumericFor(node) => {
+                    out.insert(node.counter.clone());
+                    collect_own_locals(&node.block.lock().0, out);
+                }
+                Statement::GenericFor(node) => {
+                    out.extend(node.res_locals.iter().cloned());
+                    collect_own_locals(&node.block.lock().0, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn strip_own_declarations(block: &mut Block, clear_synthetic_names: bool) {
+        fn clear_if_synthetic(local: &RcLocal) {
+            if !local.preserve_binding() {
+                let mut inner = local.0.lock();
+                if inner.source_name().is_none() {
+                    inner.0 = None;
+                }
+            }
+        }
+        block.0.retain_mut(|statement| match statement {
+            Statement::Assign(assign) if assign.prefix => {
+                if clear_synthetic_names {
+                    for left in &assign.left {
+                        if let Some(local) = left.as_local() {
+                            clear_if_synthetic(local);
+                        }
+                    }
+                }
+                if assign.right.is_empty() {
+                    return false;
+                }
+                assign.prefix = false;
+                true
+            }
+            Statement::If(node) => {
+                strip_own_declarations(&mut node.then_block.lock(), clear_synthetic_names);
+                strip_own_declarations(&mut node.else_block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::While(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::Repeat(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::NumericFor(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::GenericFor(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            _ => true,
+        });
+    }
+
+    fn collect_own_locals_ordered(
+        statements: &[Statement],
+        seen: &mut FxHashSet<RcLocal>,
+        out: &mut Vec<RcLocal>,
+    ) {
+        fn push(local: &RcLocal, seen: &mut FxHashSet<RcLocal>, out: &mut Vec<RcLocal>) {
+            if seen.insert(local.clone()) {
+                out.push(local.clone());
+            }
+        }
+        for statement in statements {
+            if let Statement::Assign(assign) = statement && assign.prefix {
+                for left in &assign.left {
+                    if let Some(local) = left.as_local() {
+                        push(local, seen, out);
+                    }
+                }
+            }
+            match statement {
+                Statement::If(node) => {
+                    collect_own_locals_ordered(&node.then_block.lock().0, seen, out);
+                    collect_own_locals_ordered(&node.else_block.lock().0, seen, out);
+                }
+                Statement::While(node) => collect_own_locals_ordered(&node.block.lock().0, seen, out),
+                Statement::Repeat(node) => collect_own_locals_ordered(&node.block.lock().0, seen, out),
+                Statement::NumericFor(node) => {
+                    push(&node.counter, seen, out);
+                    collect_own_locals_ordered(&node.block.lock().0, seen, out);
+                }
+                Statement::GenericFor(node) => {
+                    for local in &node.res_locals {
+                        push(local, seen, out);
+                    }
+                    collect_own_locals_ordered(&node.block.lock().0, seen, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_used_names(statements: &[Statement], used: &mut FxHashSet<String>) {
+        let record_local = |local: &RcLocal, used: &mut FxHashSet<String>| {
+            if let Some(name) = local.0.lock().0.as_ref() {
+                used.insert(name.clone());
+            }
+        };
+        for statement in statements {
+            if let Statement::Assign(assign) = statement {
+                for left in &assign.left {
+                    if let Some(local) = left.as_local() {
+                        record_local(local, used);
+                    }
+                }
+            }
+            statement.traverse_rvalues_ref(&mut |value| match value {
+                RValue::Local(local) => record_local(local, used),
+                RValue::Global(global) => {
+                    used.insert(global.to_string());
+                }
+                RValue::Closure(closure) => {
+                    let function = closure.function.0.lock();
+                    for param in &function.parameters {
+                        record_local(param, used);
+                    }
+                    collect_used_names(&function.body.0, used);
+                }
+                _ => {}
+            });
+            match statement {
+                Statement::If(node) => {
+                    collect_used_names(&node.then_block.lock().0, used);
+                    collect_used_names(&node.else_block.lock().0, used);
+                }
+                Statement::While(node) => collect_used_names(&node.block.lock().0, used),
+                Statement::Repeat(node) => collect_used_names(&node.block.lock().0, used),
+                Statement::NumericFor(node) => {
+                    record_local(&node.counter, used);
+                    collect_used_names(&node.block.lock().0, used);
+                }
+                Statement::GenericFor(node) => {
+                    for local in &node.res_locals {
+                        record_local(local, used);
+                    }
+                    collect_used_names(&node.block.lock().0, used);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn name_unnamed_own_locals(
+        body: &Block,
+        parameters: &[RcLocal],
+        enclosing: &FxHashSet<RcLocal>,
+    ) {
+        let mut used = FxHashSet::default();
+        for local in enclosing.iter().chain(parameters.iter()) {
+            if let Some(name) = local.0.lock().0.as_ref() {
+                used.insert(name.clone());
+            }
+        }
+        collect_used_names(&body.0, &mut used);
+        let mut seen = FxHashSet::default();
+        let mut ordered = Vec::new();
+        collect_own_locals_ordered(&body.0, &mut seen, &mut ordered);
+        let mut next_index = 1usize;
+        for local in ordered {
+            let mut inner = local.0.lock();
+            if inner.0.is_none() {
+                loop {
+                    let candidate = format!("v{next_index}");
+                    next_index += 1;
+                    if used.insert(candidate.clone()) {
+                        inner.set_counted_name(candidate, "v");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn visit_function(
+        body: &mut Block,
+        parameters: &[RcLocal],
+        enclosing: &FxHashSet<RcLocal>,
+        sharing: Sharing,
+    ) {
+        if own_locals_exceed_limit(&body.0, parameters.len()) {
+            let upvalues: Vec<RcLocal> = enclosing.iter().cloned().collect();
+            strip_own_declarations(body, true);
+            coalesce_generated_locals_in_function(
+                body,
+                &FxHashSet::default(),
+                parameters,
+                &upvalues,
+                sharing,
+            );
+            let taken = std::mem::take(body);
+            let wrapped = triomphe::Arc::new(parking_lot::Mutex::new(taken));
+            crate::local_declarations::LocalDeclarer::default().declare_locals(
+                triomphe::Arc::clone(&wrapped),
+                upvalues.iter().chain(parameters),
+            );
+            *body = triomphe::Arc::try_unwrap(wrapped).unwrap().into_inner();
+            // Refill synthetic names cleared before coalescing so huge functions
+            // that exceed `refine_final_names` budgets never fall back to `UNNAMED_<hash>`.
+            name_unnamed_own_locals(body, parameters, enclosing);
+        }
+        let mut child_enclosing = enclosing.clone();
+        child_enclosing.extend(parameters.iter().cloned());
+        collect_own_locals(&body.0, &mut child_enclosing);
+        for_each_closure(body, &mut |function| {
+            let params = function.parameters.clone();
+            visit_function(&mut function.body, &params, &child_enclosing, sharing);
+        });
+    }
+
+    visit_function(block, &[], &FxHashSet::default(), sharing);
+}
+
 /// Scopes the declarations of every function over Luau's local limit with
 /// `do ... end`, the way the source did before the output flattened its `do`
 /// blocks (`do local u = i; local function c() ... end; t[i] = c end`): each
@@ -1900,5 +2143,40 @@ mod tests {
         let cond = RValue::Local(x.clone());
         scope_runs(&mut body, Some(&cond));
         assert_eq!(body.0.len(), 2);
+    }
+
+    #[test]
+    fn recoalesce_over_limit_assigns_names_to_all_own_locals() {
+        let mut stmts = Vec::new();
+        for i in 0..215 {
+            let loc = RcLocal::default();
+            loc.0.lock().0 = Some(format!("tmp{i}").into());
+            let mut assign = Assign::new(
+                vec![LValue::Local(loc)],
+                vec![RValue::Literal(Literal::Number(i as f64))],
+            );
+            assign.prefix = true;
+            stmts.push(assign.into());
+        }
+        let mut block = Block(stmts);
+        recoalesce_over_limit_functions(&mut block, Sharing::Deferred);
+        assert!(
+            !declared_locals_exceed_limit(&block),
+            "expected recoalescing to bring non-overlapping locals back under the local limit"
+        );
+        for stmt in &block.0 {
+            if let Statement::Assign(assign) = stmt {
+                for lv in &assign.left {
+                    if let Some(loc) = lv.as_local() {
+                        let name = loc.0.lock().0.clone();
+                        assert!(name.is_some(), "recoalesced local must not remain unnamed");
+                        assert!(
+                            !name.as_deref().unwrap().starts_with("UNNAMED_"),
+                            "recoalesced local must not use UNNAMED_ fallback"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
