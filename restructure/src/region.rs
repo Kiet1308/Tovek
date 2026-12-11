@@ -10633,6 +10633,22 @@ fn is_reorderable_for_init_suffix(statement: &Statement) -> bool {
 /// Whether control cannot fall out of the end of `block`: its last real
 /// statement is `return`/`break`/`continue`, or an `if` whose two arms both
 /// end that way.
+fn contains_loop_exit_or_goto(block: &Block, in_nested_loop: bool) -> bool {
+    block.0.iter().any(|statement| match statement {
+        Statement::Break(_) => !in_nested_loop,
+        Statement::Goto(_) => true,
+        Statement::If(branch) => {
+            contains_loop_exit_or_goto(&branch.then_block.lock(), in_nested_loop)
+                || contains_loop_exit_or_goto(&branch.else_block.lock(), in_nested_loop)
+        }
+        Statement::While(node) => contains_loop_exit_or_goto(&node.block.lock(), true),
+        Statement::Repeat(node) => contains_loop_exit_or_goto(&node.block.lock(), true),
+        Statement::NumericFor(node) => contains_loop_exit_or_goto(&node.block.lock(), true),
+        Statement::GenericFor(node) => contains_loop_exit_or_goto(&node.block.lock(), true),
+        _ => false,
+    })
+}
+
 fn block_ends_terminal(block: &Block) -> bool {
     let Some(last) = block.iter().rev().find(|statement| !is_ignorable(statement)) else {
         return false;
@@ -10640,6 +10656,15 @@ fn block_ends_terminal(block: &Block) -> bool {
     match last {
         // A `goto` defers a block ending in a return.
         Statement::Return(_) | Statement::Break(_) | Statement::Continue(_) | Statement::Goto(_) => true,
+        // An unconditional loop with no `break` targeting it (or deferred `goto`) never falls through.
+        Statement::While(while_statement) => {
+            matches!(while_statement.condition, RValue::Literal(Literal::Boolean(true)))
+                && !contains_loop_exit_or_goto(&while_statement.block.lock(), false)
+        }
+        Statement::Repeat(repeat_statement) => {
+            matches!(repeat_statement.condition, RValue::Literal(Literal::Boolean(false)))
+                && !contains_loop_exit_or_goto(&repeat_statement.block.lock(), false)
+        }
         Statement::If(if_statement) => {
             let then_block = if_statement.then_block.lock();
             let else_block = if_statement.else_block.lock();
@@ -15284,6 +15309,61 @@ mod tests {
             .to_string();
         assert!(output.contains("while true do"), "{output}");
         assert!(output.contains("if condition then"), "{output}");
+    }
+
+    #[test]
+    fn shared_tail_merges_past_infinite_loop_guard() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let inner = function.new_block();
+        let trap = function.new_block();
+        let cont = function.new_block();
+        let join = function.new_block();
+        function.set_entry(entry);
+        let call_stmt = |name: &str| {
+            Statement::Call(Call::new(RValue::Global(Global::from(name)), Vec::new()))
+        };
+        function.block_mut(entry).unwrap().push(
+            If::new(RValue::Global(Global::from("outer")), Block::default(), Block::default()).into(),
+        );
+        function.block_mut(inner).unwrap().push(call_stmt("setup"));
+        function.block_mut(inner).unwrap().push(
+            If::new(RValue::Global(Global::from("guard")), Block::default(), Block::default()).into(),
+        );
+        function.block_mut(cont).unwrap().push(call_stmt("after_guard"));
+        function.block_mut(join).unwrap().push(call_stmt("tail_work"));
+        function.block_mut(join).unwrap().push(Statement::Return(Default::default()).into());
+        function.set_edges(entry, vec![
+            (join, BlockEdge::new(BranchType::Then)),
+            (inner, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(inner, vec![
+            (trap, BlockEdge::new(BranchType::Then)),
+            (cont, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(trap, vec![(trap, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(cont, vec![(join, BlockEdge::new(BranchType::Unconditional))]);
+
+        let output = lift(function)
+            .expect("infinite-loop guard should not block shared-tail join")
+            .to_string();
+        assert!(output.contains("while true do"), "{output}");
+        assert_eq!(output.matches("tail_work").count(), 1, "tail duplicated:\n{output}");
+
+        let loop_with_break = Block(vec![
+            ast::While::new(Literal::Boolean(true).into(), Block(vec![Statement::Break(ast::Break {})])).into(),
+        ]);
+        assert!(!super::block_ends_terminal(&loop_with_break));
+        let loop_with_inner_break = Block(vec![
+            ast::While::new(
+                Literal::Boolean(true).into(),
+                Block(vec![ast::While::new(
+                    RValue::Global(Global::from("c")),
+                    Block(vec![Statement::Break(ast::Break {})]),
+                ).into()]),
+            ).into(),
+        ]);
+        assert!(super::block_ends_terminal(&loop_with_inner_break));
     }
 
     #[test]
