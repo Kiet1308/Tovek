@@ -5979,9 +5979,28 @@ impl<'a> Builder<'a> {
             raw_targets.sort_by_key(|node| node.index());
             effective_join = promoted;
         }
-        // Promote any loop header outside `info` that multiple sibling exit
-        // targets can reach before `effective_join` into its own dispatch arm
-        // so neither arm swallows or duplicates the shared post-loop cycle.
+        let inside_inner_loop = |node: NodeIndex| {
+            self.analysis
+                .while_loops_by_header
+                .values()
+                .chain(self.analysis.loops_by_header.values())
+                .chain(self.analysis.numeric_loops_by_header.values())
+                .any(|l| {
+                    l.header != info.header
+                        && !l.nodes.contains(&info.header)
+                        && node != l.header
+                        && (l.nodes.contains(&node)
+                            || (self.analysis.dominators.dominates(l.header, node)
+                                && can_reach_outside(l.header, node, Some(effective_join))
+                                && can_reach_outside(node, l.header, Some(effective_join))
+                                && !self.visited.contains(&l.header)))
+                })
+        };
+        // Promote any outermost loop header outside `info` that multiple sibling
+        // exit targets can reach before `effective_join` into its own dispatch
+        // arm so neither arm swallows or duplicates the shared post-loop cycle.
+        // Skip nested loop headers (owned by an enclosing external loop), which
+        // would otherwise split the enclosing loop across two dispatch arms.
         let shared_headers = self
             .analysis
             .while_loops_by_header
@@ -5992,6 +6011,7 @@ impl<'a> Builder<'a> {
                     && !info.nodes.contains(&h)
                     && !raw_targets.contains(&h)
                     && !self.visited.contains(&h)
+                    && !inside_inner_loop(h)
                     && outer.is_none_or(|o| h != o.info.header && o.info.nodes.contains(&h))
                     && raw_targets.iter().filter(|&&t| can_reach_outside(t, h, Some(effective_join))).count() >= 2
             })
@@ -6007,19 +6027,6 @@ impl<'a> Builder<'a> {
         // interiors) reachable from at least two sibling exit targets before
         // `effective_join`, so sibling dispatch arms forward to it instead of
         // colliding on `revisited-node`.
-        let inside_inner_loop = |node: NodeIndex| {
-            self.analysis
-                .while_loops_by_header
-                .values()
-                .chain(self.analysis.loops_by_header.values())
-                .chain(self.analysis.numeric_loops_by_header.values())
-                .any(|l| {
-                    l.header != info.header
-                        && !l.nodes.contains(&info.header)
-                        && l.nodes.contains(&node)
-                        && node != l.header
-                })
-        };
         while raw_targets.len() < MAX_DISPATCH_TARGETS {
             let bfs_out = |start: NodeIndex| {
                 let mut dist = FxHashMap::<NodeIndex, usize>::default();
@@ -6139,15 +6146,61 @@ impl<'a> Builder<'a> {
             // loop and its downstream join), wrap just that region in a single-
             // shot `repeat ... until true` that forwards `selector` and breaks
             // at each downstream target so downstream loops are emitted once.
-            if reachable_downstream.len() >= 2 {
+            let sentinel = NodeIndex::end();
+            let mut fwd_dispatch = reachable_downstream.clone();
+            let mut outer_forwards: Vec<(usize, Block)> = Vec::new();
+            if let Some(outer) = outer {
+                if let Some((outer_sel, outer_targets)) = &outer.exit_dispatch {
+                    for &(ot, ocode) in *outer_targets {
+                        if ot != effective_join && !fwd_dispatch.iter().any(|&(t, _)| t == ot) {
+                            let fcode = targets.len() + 1 + outer_forwards.len();
+                            fwd_dispatch.push((ot, fcode));
+                            outer_forwards.push((
+                                fcode,
+                                Block::from(vec![
+                                    Assign::new(
+                                        vec![LValue::Local(outer_sel.clone())],
+                                        vec![Literal::Number(ocode as f64).into()],
+                                    )
+                                    .into(),
+                                    Statement::Break(ast::Break {}),
+                                ]),
+                            ));
+                        }
+                    }
+                }
+                if outer.info.header != sentinel
+                    && outer.info.header != effective_join
+                    && !fwd_dispatch.iter().any(|&(t, _)| t == outer.info.header)
+                {
+                    let fcode = targets.len() + 1 + outer_forwards.len();
+                    fwd_dispatch.push((outer.info.header, fcode));
+                    outer_forwards.push((fcode, Block::from(vec![Statement::Continue(ast::Continue {})])));
+                }
+                if outer.info.join != sentinel
+                    && outer.info.join != effective_join
+                    && !outer.info.nodes.contains(&outer.info.join)
+                    && outer.exports.is_empty()
+                    && outer.exhaustion_flag.is_none()
+                    && (outer.adapter_entry.is_none() || outer.adapter_entry == Some(outer.info.join))
+                    && !fwd_dispatch.iter().any(|&(t, _)| t == outer.info.join)
+                {
+                    let fcode = targets.len() + 1 + outer_forwards.len();
+                    fwd_dispatch.push((outer.info.join, fcode));
+                    outer_forwards.push((fcode, Block::from(vec![Statement::Break(ast::Break {})])));
+                }
+            }
+            if reachable_downstream.len() >= 2
+                || (!reachable_downstream.is_empty() && !outer_forwards.is_empty())
+            {
                 let mut fwd_nodes = FxHashSet::default();
                 let mut work = vec![target];
                 while let Some(node) = work.pop() {
                     if node == effective_join
-                        || reachable_downstream.iter().any(|&(dt, _)| dt == node)
+                        || fwd_dispatch.iter().any(|&(dt, _)| dt == node)
                         || !self.analysis.reachable.contains(&node)
                         || info.nodes.contains(&node)
-                        || self.visited.contains(&node)
+                        || (self.visited.contains(&node) && !is_copyable_block(self.function, node))
                         || is_return_block(self.function, node)
                         || outer.is_some_and(|o| node == o.info.header || !o.info.nodes.contains(&node))
                         || !fwd_nodes.insert(node)
@@ -6157,7 +6210,6 @@ impl<'a> Builder<'a> {
                     work.extend(self.function.successor_blocks(node));
                 }
                 if fwd_nodes.contains(&target) {
-                    let sentinel = NodeIndex::end();
                     let fwd_info = LoopInfo {
                         header: sentinel,
                         init: target,
@@ -6179,13 +6231,14 @@ impl<'a> Builder<'a> {
                         shared_adapters: &[],
                         results: &[],
                         adapter_entry: None,
-                        exit_dispatch: Some((selector.clone(), &reachable_downstream)),
+                        exit_dispatch: Some((selector.clone(), &fwd_dispatch)),
                     };
                     let res_opt = self.build_path(target, Some(effective_join), Some(&fwd_ctx));
                     let rw_conflict = self.rewrite.iter().any(|(local, export)| {
                         arm_rw.get(local) != Some(export)
                             && std::iter::once(effective_join)
-                                .chain(reachable_downstream.iter().map(|&(dt, _)| dt))
+                                .chain(fwd_dispatch.iter().map(|&(dt, _)| dt))
+                                .filter(|&port| port != sentinel)
                                 .any(|port| self.analysis.liveness(self.function).live_in(port, local))
                     });
                     if let Some(res) = res_opt
@@ -6193,9 +6246,19 @@ impl<'a> Builder<'a> {
                         && !rw_conflict
                     {
                         self.rewrite = arm_rw.clone();
-                        built = Some(Block(vec![
+                        let mut arm_stmts = vec![
                             ast::Repeat::new(Literal::Boolean(true).into(), res.block).into(),
-                        ]));
+                        ];
+                        for (fcode, fblock) in outer_forwards {
+                            let test = ast::Binary::new(
+                                RValue::Local(selector.clone()),
+                                Literal::Number(fcode as f64).into(),
+                                ast::BinaryOperation::Equal,
+                            )
+                            .into();
+                            arm_stmts.push(If::new(test, fblock, Block::default()).into());
+                        }
+                        built = Some(Block(arm_stmts));
                         uses_forwarding = true;
                     } else {
                         self.visited.restore(&arm_ckpt);
