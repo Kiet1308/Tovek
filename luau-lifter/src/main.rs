@@ -375,7 +375,7 @@ mod policy_tests {
 
 /// The single-file mode's usage line (`luau-lifter --help` lists the folder
 /// subcommands).
-const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [--script-name NAME] \
+const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
 [--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--assume-no-nan] \
 [--assume-standard-libraries] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
@@ -393,6 +393,8 @@ fn run_single_file() {
     let Some(file_name) = args.next() else { usage_error("expected a bytecode file") };
     let mut key = 1;
     let mut encoded = false;
+    let mut out_path: Option<PathBuf> = None;
+    let mut threads: usize = 0;
     let mut script_name: Option<String> = None;
     let mut stats_json = None;
     let mut options = luau_lifter::DecompileOptions::default();
@@ -402,6 +404,13 @@ fn run_single_file() {
             "-e" => {
                 key = 203;
                 encoded = true;
+            }
+            "-o" | "--output" => {
+                out_path = Some(PathBuf::from(args.next().unwrap_or_else(|| usage_error("-o/--output requires a path"))));
+            }
+            "-t" | "--threads" => {
+                let raw = args.next().unwrap_or_else(|| usage_error("--threads requires a number"));
+                threads = raw.parse::<usize>().unwrap_or_else(|_| usage_error(&format!("invalid --threads value: {raw}")));
             }
             "--dont-reuse-var" => options.dont_reuse_var = true,
             "--no-synth-helpers" => options.no_synth_helpers = true,
@@ -437,6 +446,12 @@ fn run_single_file() {
         }
     }
 
+    if threads > 0 {
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).build_global();
+    } else {
+        let cap = std::thread::available_parallelism().map(|n| n.get().min(16)).unwrap_or(8);
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(cap).build_global();
+    }
     if let Some(path) = stats_json {
         luau_lifter::stats::enable(path, file_name.clone());
     }
@@ -458,7 +473,16 @@ fn run_single_file() {
         result = Ok(source);
     }
     match result {
-        Ok(source) => println!("{source}"),
+        Ok(source) => {
+            if let Some(path) = out_path {
+                if let Err(error) = std::fs::write(&path, source.as_bytes()) {
+                    eprintln!("error: cannot write {}: {error}", path.display());
+                    finish(2);
+                }
+            } else {
+                println!("{source}");
+            }
+        }
         Err(err) => {
             eprintln!("{err}");
             finish(1);
