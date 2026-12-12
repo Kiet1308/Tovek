@@ -9469,7 +9469,10 @@ impl<'a> Builder<'a> {
             if let Some((inner, common_target, alternate_target, inner_then_is_common)) =
                 self.shared_tail_shape(source, then_target, else_target, ctx)
             {
-                return self.build_shared_tail_conditional(
+                let st_rw = self.rewrite.clone();
+                let st_vis = self.visited.checkpoint();
+                let st_sj = self.shared_joins.len();
+                if let Some(result) = self.build_shared_tail_conditional(
                     source,
                     statement,
                     then_target,
@@ -9478,7 +9481,12 @@ impl<'a> Builder<'a> {
                     alternate_target,
                     inner_then_is_common,
                     ctx,
-                );
+                ) {
+                    return Some(result);
+                }
+                self.rewrite = st_rw;
+                self.visited.restore(&st_vis);
+                self.shared_joins.truncate(st_sj);
             }
             let inside_join =
                 common_postdominator(&[then_target, else_target], &self.analysis.post_dominators)
@@ -17091,5 +17099,97 @@ mod tests {
 
         let output = lift(function).expect("irreducible two-entry cycle must restructure without goto fallback");
         assert!(!output.0.is_empty());
+    }
+
+    #[test]
+    fn nested_if_joining_noncopyable_tail_falls_through_to_inside_join() {
+        // Inside a loop: `if a then if b then sink = 1 end end; if c then sink = 2 end`
+        // `shared_tail_shape` matches `a -> b -> {body, join}` and `a -> join`, where `body`
+        // also flows into `join` (`if c ...`). Failing `build_shared_tail_conditional` must
+        // roll back visited/rewrite state and fall through to `inside_join` instead of failing.
+        let mut function = Function::new(0);
+        let header = function.new_block();
+        let outer = function.new_block();
+        let inner = function.new_block();
+        let body = function.new_block();
+        let join = function.new_block();
+        let join_then = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(header);
+
+        let sink = Global::from("sink");
+        let add_if = |func: &mut Function, node: super::NodeIndex, cond_name: &str| {
+            func.block_mut(node).unwrap().push(
+                If::new(
+                    RValue::Global(Global::from(cond_name)),
+                    Block::default(),
+                    Block::default(),
+                )
+                .into(),
+            );
+        };
+        let add_set = |func: &mut Function, node: super::NodeIndex, v: f64| {
+            func.block_mut(node).unwrap().push(
+                Assign::new(
+                    vec![LValue::Global(sink.clone())],
+                    vec![RValue::Literal(Literal::Number(v))],
+                )
+                .into(),
+            );
+        };
+
+        add_if(&mut function, header, "loop_cond");
+        add_if(&mut function, outer, "cond_a");
+        add_if(&mut function, inner, "cond_b");
+        add_set(&mut function, body, 1.0);
+        add_if(&mut function, join, "cond_c");
+        add_set(&mut function, join_then, 2.0);
+        function
+            .block_mut(exit)
+            .unwrap()
+            .push(Statement::Return(Default::default()).into());
+
+        function.set_edges(
+            header,
+            vec![
+                (outer, BlockEdge::new(BranchType::Then)),
+                (exit, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(
+            outer,
+            vec![
+                (inner, BlockEdge::new(BranchType::Then)),
+                (join, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(
+            inner,
+            vec![
+                (body, BlockEdge::new(BranchType::Then)),
+                (join, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(
+            body,
+            vec![(join, BlockEdge::new(BranchType::Unconditional))],
+        );
+        function.set_edges(
+            join,
+            vec![
+                (join_then, BlockEdge::new(BranchType::Then)),
+                (header, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(
+            join_then,
+            vec![(header, BlockEdge::new(BranchType::Unconditional))],
+        );
+
+        let attempt = lift_attempt_with_ignored_locals(function, &FxHashSet::default());
+        assert!(
+            matches!(attempt, StructureAttempt::Structured(_)),
+            "nested if joining a non-copyable sequential conditional inside a loop must structure cleanly, got {attempt:?}"
+        );
     }
 }
