@@ -1951,4 +1951,59 @@ mod tests {
         ));
         assert!(map.is_empty());
     }
+
+    #[test]
+    fn entry_live_in_uninitialized_register_materializes_nil_and_destructs_without_panic() {
+        let mut function = Function::new(0);
+        let [entry, branch, then_b, else_b, join] = std::array::from_fn(|_| function.new_block());
+        function.set_entry(entry);
+
+        let cond = RcLocal::default();
+        let uninit_reg = RcLocal::default();
+        let out_reg = RcLocal::default();
+
+        // Only `then_b` defines `uninit_reg`; `else_b` leaves it unwritten so
+        // `join`'s phi reads the entry-live-in non-parameter register.
+        function.block_mut(branch).unwrap().push(
+            ast::Assign::new(vec![cond.clone().into()], vec![ast::Literal::Boolean(true).into()])
+                .into(),
+        );
+        function.block_mut(branch).unwrap().push(
+            ast::If::new(cond.into(), ast::Block::default(), ast::Block::default()).into(),
+        );
+        function.block_mut(then_b).unwrap().push(
+            ast::Assign::new(vec![uninit_reg.clone().into()], vec![ast::Literal::Number(1.0).into()])
+                .into(),
+        );
+        function.block_mut(join).unwrap().push(
+            ast::Assign::new(vec![out_reg.clone().into()], vec![uninit_reg.into()]).into(),
+        );
+        function.block_mut(join).unwrap().push(ast::Return::new(vec![out_reg.into()]).into());
+
+        use crate::block::BranchType;
+        use crate::ssa::Destructor;
+
+        function.set_edges(entry, vec![(branch, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(
+            branch,
+            vec![
+                (then_b, BlockEdge::new(BranchType::Then)),
+                (else_b, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        function.set_edges(then_b, vec![(join, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(else_b, vec![(join, BlockEdge::new(BranchType::Unconditional))]);
+
+        let (_, groups, _, _) = construct(&mut function, &[]);
+        // Entry block must now define the uninitialized register as `nil`.
+        assert!(function.block(entry).unwrap().iter().any(|stmt| matches!(
+            stmt,
+            ast::Statement::Assign(a)
+                if a.left.len() == 1 && matches!(&a.right[..], [ast::RValue::Literal(ast::Literal::Nil)])
+        )));
+        // SSA destruction must succeed without panicking on `Point::NOWHERE`.
+        Destructor::new(&mut function, IndexMap::default(), FxHashSet::default())
+            .with_register_groups(&groups)
+            .destruct();
+    }
 }

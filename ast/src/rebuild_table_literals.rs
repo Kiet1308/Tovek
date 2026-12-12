@@ -654,13 +654,13 @@ pub fn create_large_allocations(block: &mut Block) {
 
 /// Late recovery for effectful prefix fields. The pipeline's final local and
 /// register checks also cover these introduced bindings; no cleanup may move them.
-// shortcut: bound recovery to 64 regions with 32 fields; expand with headroom and motion controls.
 pub fn snapshot_open_list_constructors(block: &mut Block) -> Option<crate::local_producers::Pass> {
-    let inventory = crate::lower_conditionals::prepare_local_rewrite(block, |block|
-        block.0.iter().any(|statement| matches!(statement, Statement::SetList(list) if list.tail.is_some()))
+    let inventory = crate::lower_conditionals::prepare_local_rewrite_with_limit(block, |block|
+        block.0.iter().any(|statement| matches!(statement, Statement::SetList(list) if list.tail.is_some())),
+        2_000_000,
     ).ok()??;
     let mut state = OpenListSnapshots { safety: crate::deinline_safety::CaptureSafety::captures(block),
-        inventory, visited: Default::default(), regions: 0,
+        inventory, visited: Default::default(), regions: 0, function_regions: Default::default(),
         pass: crate::local_producers::Pass { pass: "table_open_list_snapshots",
             rewrite_model: "private-prefix-snapshots-v1", introduced_locals: 0, ledger: Default::default() } };
     // A constructor passed to a call inside another's list keeps the outer one
@@ -679,6 +679,7 @@ struct OpenListSnapshots {
     inventory: crate::lower_conditionals::RewriteInventory,
     visited: rustc_hash::FxHashSet<usize>,
     regions: usize,
+    function_regions: rustc_hash::FxHashMap<Option<usize>, usize>,
     pass: crate::local_producers::Pass,
 }
 
@@ -746,7 +747,10 @@ impl OpenListSnapshots {
             }
         }
         let mut index = 0;
-        while index < block.0.len() && self.regions < 64 {
+        while index < block.0.len()
+            && self.regions < 4096
+            && self.function_regions.get(&function).copied().unwrap_or(0) < 256
+        {
             let Some(object) = table_constructor_local(&block.0[index]) else { index += 1; continue; };
             let original = block.0[index].as_assign().unwrap().right[0].as_table().unwrap();
             let crate::TableShape::NewTable { hash, array } = original.2 else { index += 1; continue; };
@@ -861,6 +865,7 @@ impl OpenListSnapshots {
             }
             block.0.splice(index..=index, prefix);
             self.regions += 1;
+            *self.function_regions.entry(function).or_default() += 1;
             index += inserted;
         }
     }
@@ -2362,6 +2367,47 @@ mod tests {
                 assert!(reserve(&mut block).is_ok());
             }
         }
+    }
+
+    #[test]
+    fn late_list_snapshots_cover_more_than_64_regions_across_closures() {
+        let mut closures = Vec::new();
+        for i in 0..80 {
+            let object = local(&format!("object{i}"));
+            let table = Table(
+                vec![(Some(string("first")), Call::new(global("first"), vec![]).into())],
+                Default::default(),
+                crate::TableShape::NewTable { hash: 1, array: 2 },
+            );
+            let body = Block(vec![
+                declare(&object, table.into()),
+                Call::new(global("middle"), vec![]).into(),
+                crate::SetList::new(
+                    object,
+                    1,
+                    vec![number(1.0)],
+                    Some(Call::new(global("tail"), vec![]).into()),
+                )
+                .into(),
+            ]);
+            closures.push(declare(
+                &local(&format!("fn{i}")),
+                Closure {
+                    node_origin: Default::default(),
+                    function: ByAddress(Arc::new(Mutex::new(Function {
+                        body,
+                        ..Default::default()
+                    }))),
+                    upvalues: vec![],
+                }
+                .into(),
+            ));
+        }
+        let mut block = Block(closures);
+        let pass = super::snapshot_open_list_constructors(&mut block).unwrap();
+        assert_eq!(pass.introduced_locals, 80);
+        assert!(reserve(&mut block).is_ok());
+        assert!(super::snapshot_open_list_constructors(&mut block).is_none());
     }
 
     #[test]
