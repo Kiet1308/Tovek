@@ -439,7 +439,7 @@ fn splits_cell(
     function: &Function,
     upvalue_to_group: Option<&IndexMap<RcLocal, RcLocal>>,
     registers: Option<&RegisterGroups>,
-    statement_writes: &mut Option<FxHashMap<RcLocal, NodeIndex>>,
+    statement_writes: &mut Option<(FxHashMap<RcLocal, NodeIndex>, FxHashMap<u64, usize>)>,
     param: &RcLocal,
     arg: &RcLocal,
 ) -> bool {
@@ -448,8 +448,18 @@ fn splits_cell(
     if holds_other_variable(upvalue_to_group, registers, param, arg) {
         return true;
     }
-    let written = statement_writes.get_or_insert_with(|| statement_definitions(function));
-    groups.iter().any(|(version, root)| root == cell && version != param && written.contains_key(version))
+    let (written, written_counts) = statement_writes.get_or_insert_with(|| {
+        let written = statement_definitions(function);
+        let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
+        for (version, root) in groups {
+            if written.contains_key(version) {
+                *counts.entry(root.stable_id()).or_insert(0) += 1;
+            }
+        }
+        (written, counts)
+    });
+    let total = written_counts.get(&cell.stable_id()).copied().unwrap_or(0);
+    total > usize::from(written.contains_key(param))
 }
 
 /// Whether the captured cell version `param` merges `arg`, a value outside
@@ -501,8 +511,9 @@ pub fn remove_unnecessary_params(
     // Values renamed into a captured cell below. A later block whose param is
     // one of them keys its dependency graph by the new name.
     let mut cell_renamed = FxHashSet::default();
-    // Locals a statement writes, collected once a cell phi asks.
+    // Locals a statement writes + per-cell written counts, collected once a cell phi asks.
     let mut statement_writes = None;
+    let mut group_member_counts: Option<FxHashMap<u64, usize>> = None;
     let mut graphs_built = 0u64;
     let mut graphs_skipped = 0u64;
     for node in function.blocks().map(|(i, _)| i).collect::<Vec<_>>() {
@@ -658,8 +669,17 @@ pub fn remove_unnecessary_params(
                             // other version is only read; the value can stand in.
                             let joins_cell = upvalue_to_group.is_some_and(|groups| {
                                 groups.get(param).is_some_and(|cell| {
-                                    !groups.contains_key(arg)
-                                        && groups.iter().any(|(version, root)| root == cell && version != param)
+                                    if groups.contains_key(arg) {
+                                        return false;
+                                    }
+                                    let counts = group_member_counts.get_or_insert_with(|| {
+                                        let mut c: FxHashMap<u64, usize> = FxHashMap::default();
+                                        for root in groups.values() {
+                                            *c.entry(root.stable_id()).or_insert(0) += 1;
+                                        }
+                                        c
+                                    });
+                                    counts.get(&cell.stable_id()).copied().unwrap_or(0) > 1
                                 })
                             }) && !function.parameters.contains(arg);
                             if joins_cell {
@@ -764,6 +784,7 @@ pub fn remove_unnecessary_params(
 
 // TODO: STYLE: rename function
 // TODO: STYLE: rename `uses_local`, we need a generic name for ast nodes, maybe `traversible`?
+#[cfg(test)]
 fn apply_local_map_to_values_referenced<T: LocalRw + Traverse>(
     uses_local: &mut T,
     local_map: &FxHashMap<RcLocal, RcLocal>,
@@ -791,6 +812,20 @@ fn apply_local_map_to_values_referenced<T: LocalRw + Traverse>(
     // });
 }
 
+fn apply_flat_local_map_to_values_referenced<T: LocalRw + Traverse>(
+    uses_local: &mut T,
+    flat_map: &FxHashMap<RcLocal, RcLocal>,
+) {
+    let mut replace = |from: &mut RcLocal| {
+        if let Some(to) = flat_map.get(from) {
+            *from = to.clone();
+        }
+        true
+    };
+    uses_local.visit_local_writes_mut(&mut replace);
+    uses_local.visit_local_reads_mut(&mut replace);
+}
+
 // does not replace locals in child closures
 pub fn apply_local_map(function: &mut Function, local_map: FxHashMap<RcLocal, RcLocal>) {
     if local_map.is_empty() {
@@ -802,8 +837,10 @@ pub fn apply_local_map(function: &mut Function, local_map: FxHashMap<RcLocal, Rc
         for (from, to) in entries { trace.local_map(trace.phase, from, to); }
     }
     super::close_provenance::apply_local_map(function, &local_map);
-    // A coalesced local inherits the bytecode-type naming hint of the versions
-    // it absorbs (first hint wins; the hints of one source local agree anyway).
+    // Flatten replacement chains once (matching the 64-hop cycle guard) so
+    // statement/edge updates do one hash lookup instead of walking chains.
+    let mut flat_map: FxHashMap<RcLocal, RcLocal> =
+        FxHashMap::with_capacity_and_hasher(local_map.len(), Default::default());
     for (old, new) in &local_map {
         let mut target = new;
         for _ in 0..64 {
@@ -812,29 +849,19 @@ pub fn apply_local_map(function: &mut Function, local_map: FxHashMap<RcLocal, Rc
                 _ => break,
             }
         }
+        // A coalesced local inherits the bytecode-type naming hint of the versions
+        // it absorbs (first hint wins; the hints of one source local agree anyway).
         target.inherit_source_bindings(old);
-        let Some(hint) = old.0.lock().type_hint().map(str::to_string) else {
-            continue;
-        };
-        let mut new = new;
-        // Bounded so a (malformed) cyclic map can never hang the pass.
-        for _ in 0..64 {
-            match local_map.get(new) {
-                Some(new_to) if new_to != new => new = new_to,
-                _ => break,
+        if let Some(hint) = old.0.lock().type_hint().map(str::to_string) {
+            let mut locked = target.0.lock();
+            if locked.type_hint().is_none() {
+                locked.1 = Some(hint);
             }
         }
-        let mut target = new.0.lock();
-        if target.type_hint().is_none() {
-            target.1 = Some(hint);
-        }
+        flat_map.insert(old.clone(), target.clone());
     }
     for param in &mut function.parameters {
-        if let Some(mut new_param) = local_map.get(param) {
-            // TODO: make sure this doesnt cycle if theres a li -> li entry
-            while let Some(new_to) = local_map.get(new_param) {
-                new_param = new_to;
-            }
+        if let Some(new_param) = flat_map.get(param) {
             *param = new_param.clone();
         }
     }
@@ -842,33 +869,28 @@ pub fn apply_local_map(function: &mut Function, local_map: FxHashMap<RcLocal, Rc
     for (_, closure) in &mut function.orphans {
         for capture in &mut closure.upvalues {
             let (ast::Upvalue::Copy(local) | ast::Upvalue::Ref(local)) = capture;
-            if let Some(mut new) = local_map.get(local) {
-                for _ in 0..64 {
-                    match local_map.get(new) {
-                        Some(next) if next != new => new = next,
-                        _ => break,
-                    }
-                }
+            if let Some(new) = flat_map.get(local) {
                 *local = new.clone();
             }
         }
     }
     for block in function.blocks_mut() {
         for stat in block.iter_mut() {
-            apply_local_map_to_values_referenced(stat, &local_map);
+            apply_flat_local_map_to_values_referenced(stat, &flat_map);
         }
     }
     // TODO: rename Stat::values, Expr::values to locals() and refer to locals as locals everywhere
     for (param, argument) in function.graph_mut().edge_weights_mut().flat_map(|edge| &mut edge.arguments) {
-        if let Some(mut new_param) = local_map.get(param) {
-            // TODO: make sure this doesnt cycle if theres a li -> li entry
-            // also see TODO in destruct.rs
-            while let Some(new_to) = local_map.get(new_param) {
-                new_param = new_to;
-            }
+        if let Some(new_param) = flat_map.get(param) {
             *param = new_param.clone();
         }
-        apply_local_map_to_values_referenced(argument, &local_map);
+        if let ast::RValue::Local(local) = argument {
+            if let Some(new_local) = flat_map.get(local) {
+                *local = new_local.clone();
+            }
+        } else {
+            apply_flat_local_map_to_values_referenced(argument, &flat_map);
+        }
     }
 }
 

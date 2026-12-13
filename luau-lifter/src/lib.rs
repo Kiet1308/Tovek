@@ -62,6 +62,9 @@ pub const COMPACT_ANNOTATIONS: u32 = 1 << 6;
 pub const COMPACT_STYLE: u32 = 1 << 7;
 /// Write folded library constants through Roblox's standard libraries.
 pub const ASSUME_STANDARD_LIBRARIES: u32 = 1 << 8;
+/// Opt-in: skip statement, arithmetic, and expression de-inlining passes
+/// (for bytecode that was never compiled with Luau `-O2` inlining).
+pub const NO_DEINLINE: u32 = 1 << 9;
 
 #[doc(hidden)]
 pub use ast::prof;
@@ -92,6 +95,8 @@ pub struct DecompileOptions {
     /// `Vector3.new(...)`. The exact default does not look anything up in the
     /// environment, which another script may replace at run time.
     pub assume_standard_libraries: bool,
+    /// Opt-in: skip statement, arithmetic, and expression de-inlining passes.
+    pub no_deinline: bool,
 }
 
 /// Controls whether the certified CFG dispatcher is an acceptable output
@@ -107,7 +112,7 @@ pub enum ControlFlowOutputPolicy {
 
 impl DecompileOptions {
     pub fn from_flag_bits(bits: u32) -> Option<Self> {
-        if bits & !(DONT_REUSE_VAR | NO_SYNTH_HELPERS | ASSUME_NO_NAN | STRICT_NO_SYNTHETIC_CONTROL | EMIT_BINDING_PROVENANCE | SYNTHESIZE_ARITHMETIC_LOOPS | COMPACT_ANNOTATIONS | COMPACT_STYLE | ASSUME_STANDARD_LIBRARIES)
+        if bits & !(DONT_REUSE_VAR | NO_SYNTH_HELPERS | ASSUME_NO_NAN | STRICT_NO_SYNTHETIC_CONTROL | EMIT_BINDING_PROVENANCE | SYNTHESIZE_ARITHMETIC_LOOPS | COMPACT_ANNOTATIONS | COMPACT_STYLE | ASSUME_STANDARD_LIBRARIES | NO_DEINLINE)
             != 0
         {
             return None;
@@ -121,6 +126,7 @@ impl DecompileOptions {
             compact_annotations: bits & COMPACT_ANNOTATIONS != 0,
             compact_style: bits & COMPACT_STYLE != 0,
             assume_standard_libraries: bits & ASSUME_STANDARD_LIBRARIES != 0,
+            no_deinline: bits & NO_DEINLINE != 0,
             control_flow_policy: if bits & STRICT_NO_SYNTHETIC_CONTROL != 0 {
                 ControlFlowOutputPolicy::StrictNoSyntheticControl
             } else {
@@ -138,6 +144,7 @@ impl DecompileOptions {
             | u32::from(self.compact_annotations) * COMPACT_ANNOTATIONS
             | u32::from(self.compact_style) * COMPACT_STYLE
             | u32::from(self.assume_standard_libraries) * ASSUME_STANDARD_LIBRARIES
+            | u32::from(self.no_deinline) * NO_DEINLINE
             | u32::from(
                 self.control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl,
             ) * STRICT_NO_SYNTHETIC_CONTROL
@@ -153,6 +160,7 @@ impl DecompileOptions {
             compact_annotations: self.compact_annotations || other.compact_annotations,
             compact_style: self.compact_style || other.compact_style,
             assume_standard_libraries: self.assume_standard_libraries || other.assume_standard_libraries,
+            no_deinline: self.no_deinline || other.no_deinline,
             control_flow_policy: if self.control_flow_policy
                 == ControlFlowOutputPolicy::StrictNoSyntheticControl
                 || other.control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl
@@ -1313,7 +1321,7 @@ fn decompile_bytecode_internal(
             loop {
                 ast::telemetry::count("deinline_factor_iterations", 1);
                 let mut rewritten = false;
-                if ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined {
+                if !options.no_deinline && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined {
                     let _t = crate::prof::Timer::new(&crate::prof::S_DEINLINE);
                     let span = ast::telemetry::Span::ast("S_DEINLINE", &body, true);
                     // A literal kept aside back in the tree is scanned again.
@@ -1390,7 +1398,7 @@ fn decompile_bytecode_internal(
                 loaded_constants.share(&mut body);
                 ast::materialize_value_captures::materialize_value_captures(&mut body);
             }
-            {
+            if !options.no_deinline {
                 ptime!(S_ARITH_DEINLINE);
                 let span = ast::telemetry::Span::ast("S_ARITHMETIC_DEINLINE_EARLY", &body, true);
                 ast::expr_deinline::arithmetic_deinline_early(&mut body);
@@ -1455,7 +1463,7 @@ fn decompile_bytecode_internal(
             // Expression helpers whose sites are already whole: rebuilt here,
             // the copies Luau made of their arguments fold into the call below
             // like any other argument temp. The later run takes the rest.
-            {
+            if !options.no_deinline {
                 ptime!(S_EXPR_DEINLINE);
                 ast::expr_deinline::expr_deinline(&mut body);
             }
@@ -1504,7 +1512,7 @@ fn decompile_bytecode_internal(
             // disjunction that no longer matches the conjunctive helper body. Run
             // here while both sides retain their reconstructed expression trees; the
             // emitted `not helperName(args)` is then preserved by normalize.
-            {
+            if !options.no_deinline {
                 ptime!(S_EXPR_DEINLINE);
                 ast::expr_deinline::expr_deinline(&mut body);
             }
@@ -3169,10 +3177,11 @@ mod option_tests {
     #[test]
     fn presentation_opt_ins_round_trip_and_union() {
         let defaults = DecompileOptions::default();
-        assert!(!defaults.compact_style && !defaults.assume_standard_libraries);
+        assert!(!defaults.compact_style && !defaults.assume_standard_libraries && !defaults.no_deinline);
         for (enabled, bit) in [
             (DecompileOptions { compact_style: true, ..defaults }, super::COMPACT_STYLE),
             (DecompileOptions { assume_standard_libraries: true, ..defaults }, super::ASSUME_STANDARD_LIBRARIES),
+            (DecompileOptions { no_deinline: true, ..defaults }, super::NO_DEINLINE),
         ] {
             assert_eq!(enabled.bits(), bit);
             assert_eq!(DecompileOptions::from_flag_bits(bit), Some(enabled));

@@ -272,12 +272,9 @@ fn main() {
             Cli::parse();
         }
         _ => {
-            // The per-function workers and this file's own passes get the
-            // decompile stack (a long `elseif` chain recurses once per arm).
-            // Starting a thread per CPU takes longer than most scripts.
-            let size = std::env::args_os().nth(1).and_then(|file| std::fs::metadata(file).ok()).map_or(0, |file| file.len());
-            let threads = std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(8));
-            let _ = luau_lifter::configure_thread_pool(if size < 16 << 10 { 1 } else { threads });
+            // Configure the rayon pool inside `run_single_file` once `--threads`
+            // has been parsed so an explicit thread count is never silently
+            // overridden by an earlier default pool.
             luau_lifter::with_decompile_stack(run_single_file);
         }
     }
@@ -377,7 +374,7 @@ mod policy_tests {
 /// subcommands).
 const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
-[--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--assume-no-nan] \
+[--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--no-deinline] [--assume-no-nan] \
 [--assume-standard-libraries] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
 
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
@@ -414,6 +411,7 @@ fn run_single_file() {
             }
             "--dont-reuse-var" => options.dont_reuse_var = true,
             "--no-synth-helpers" => options.no_synth_helpers = true,
+            "--no-deinline" => options.no_deinline = true,
             "--assume-no-nan" => options.assume_no_nan = true,
             "--assume-standard-libraries" => options.assume_standard_libraries = true,
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
@@ -446,12 +444,17 @@ fn run_single_file() {
         }
     }
 
-    if threads > 0 {
-        let _ = rayon::ThreadPoolBuilder::new().num_threads(threads).build_global();
+    let pool_threads = if threads > 0 {
+        threads
     } else {
-        let cap = std::thread::available_parallelism().map(|n| n.get().min(16)).unwrap_or(8);
-        let _ = rayon::ThreadPoolBuilder::new().num_threads(cap).build_global();
-    }
+        let size = std::fs::metadata(&file_name).map_or(0, |file| file.len());
+        if size < 16 << 10 {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(8, |n| n.get().min(16))
+        }
+    };
+    let _ = luau_lifter::configure_thread_pool(pool_threads);
     if let Some(path) = stats_json {
         luau_lifter::stats::enable(path, file_name.clone());
     }
