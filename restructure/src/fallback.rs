@@ -84,10 +84,16 @@ pub fn lift_certified_with_ignored_locals(
     function: Function,
     locals_to_ignore: &FxHashSet<RcLocal>,
 ) -> Option<CertifiedFallback> {
+    let rejected = |reason: &str| {
+        if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
+            eprintln!("dispatcher rejected function id={} reason={reason}", function.id);
+        }
+        None
+    };
     let entry = *function.entry().as_ref()?;
     let nodes = reachable_nodes(&function, entry);
     if nodes.is_empty() {
-        return None;
+        return rejected("no reachable states");
     }
 
     // The dispatcher only has a proven lowering for the flat, post-SSA CFG
@@ -103,7 +109,7 @@ pub fn lift_certified_with_ignored_locals(
             block.iter().any(statement_has_embedded_block)
         })
     }) {
-        return None;
+        return rejected("embedded block");
     }
 
     // Break/continue statements are source-level control transfers whose
@@ -119,7 +125,7 @@ pub fn lift_certified_with_ignored_locals(
             })
         })
     }) {
-        return None;
+        return rejected("loop transfer");
     }
 
     // A GenericForInit/GenericForNext pair is still a low-level VM protocol,
@@ -140,7 +146,7 @@ pub fn lift_certified_with_ignored_locals(
                     .any(|(_, value)| crate::region::rvalue_contains_unlowered_control(value))
             })
     }) {
-        return None;
+        return rejected("unlowered control");
     }
 
     let states: FxHashMap<NodeIndex, usize> = nodes
@@ -162,7 +168,9 @@ pub fn lift_certified_with_ignored_locals(
         state_successors.push(edges.iter().map(|(target, _)| *target).collect());
         state_facts.push(analyze_state(&statements, &edges));
 
-        let body = lower_block(statements, &edges, &states, &state_local)?;
+        let Some(body) = lower_block(statements, &edges, &states, &state_local) else {
+            return rejected("unproven state transition");
+        };
         plans.push(body);
     }
 
@@ -206,7 +214,7 @@ pub fn lift_certified_with_ignored_locals(
         &persistent_locals,
         locals_to_ignore,
     ) {
-        return None;
+        return rejected("reference capture lifetime");
     }
     if !persistent_locals.is_empty() {
         let mut declaration = Assign::new(

@@ -3705,6 +3705,90 @@ mod visited_regressions {
     }
 
     #[test]
+    fn bounded_retry_counts_deferred_statements_once_per_copy() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        function.set_entry(entry);
+        let source = function.block_mut(entry).unwrap();
+        for _ in 0..600 {
+            source.push(call("observe"));
+        }
+        source.push(
+            If::new(ast::Global::from("test").into(), Block::default(), Block::default()).into(),
+        );
+        let marker = deferred(entry, &source[..source.len() - 1]).unwrap();
+        let mut output = Block::from(vec![marker.clone(), marker, source.last().unwrap().clone()]);
+        let deferred_size = region_size(&function, &output, true).unwrap();
+        assert!(deferred_size > 2_048);
+        assert!(region_size(&function, &output, false).unwrap() < 2_048);
+        fill_deferred(&mut output, &mut |node| function.block(node).unwrap().clone());
+        assert_eq!(output.len(), 1_201);
+        assert_eq!(Some(deferred_size), region_size(&function, &output, false));
+    }
+
+    #[test]
+    fn bounded_retry_replaces_an_expanded_tree_with_one_proven_traversal() {
+        let function = diamonds(80, true);
+        let analysis = Analysis::new(&function).unwrap();
+        let protected = FxHashSet::default();
+        let base = ast::current_local_id();
+        let mut builder = Builder::new(&function, &analysis, &protected);
+        let StructureAttempt::Structured(original) = build_complete_region(&mut builder) else {
+            panic!("expected a structured sequence")
+        };
+        let expected = original.to_string();
+        // Simulate nested paths that each emit the same continuation.
+        let mut expanded = original;
+        for _ in 0..2 {
+            let branch = If::new(ast::Literal::Boolean(true).into(), expanded.clone(), expanded);
+            expanded = Block::from(vec![branch.into()]);
+        }
+        let compact = try_compact_region(
+            &function, &protected, false, base, StructureAttempt::Structured(expanded),
+            [(&analysis, true, true)],
+        );
+        let StructureAttempt::Structured(compact) = compact else {
+            panic!("lost original structure")
+        };
+        assert_eq!(compact.to_string(), expected);
+    }
+
+    #[test]
+    fn bounded_retry_skips_unproven_regions_and_restores_rejected_local_ids() {
+        let function = diamonds(80, true);
+        let analysis = Analysis::new(&function).unwrap();
+        let protected = FxHashSet::default();
+        let base = ast::current_local_id();
+        let skip = std::iter::from_fn(|| panic!("unsafe result must not be retried"));
+        let reason = UnsafeStructureReason::CapturedLoopResultRef;
+        assert!(matches!(
+            try_compact_region(&function, &protected, false, base, StructureAttempt::Unsafe(reason), skip),
+            StructureAttempt::Unsafe(UnsafeStructureReason::CapturedLoopResultRef)
+        ));
+
+        let entry = *function.entry().as_ref().unwrap();
+        let mut large = function.deep_clone();
+        let block = large.block_mut(entry).unwrap();
+        block.0.splice(0..0, (0..1_200).map(|_| call("observe")));
+        let mut builder = Builder::new(&large, &analysis, &protected);
+        let original = build_complete_region(&mut builder);
+        let StructureAttempt::Structured(ref block) = original else {
+            panic!("expected original diamonds")
+        };
+        let before = block.to_string();
+        let _reserved = RcLocal::default();
+        let saved = ast::current_local_id();
+        let attempt = try_compact_region(
+            &large, &protected, false, base, original, [(&analysis, true, true)],
+        );
+        let StructureAttempt::Structured(block) = attempt else {
+            panic!("discarded original")
+        };
+        assert_eq!(ast::current_local_id(), saved);
+        assert_eq!(before, block.to_string());
+    }
+
+    #[test]
     fn bounded_retry_does_not_change_disjoint_diamonds() {
         let function = diamonds(SHARED_ARM_BUDGET + 1, true);
         let StructureAttempt::Structured(block) = compare(&function, &FxHashSet::default()) else {
@@ -8920,7 +9004,11 @@ impl<'a> Builder<'a> {
             self.dag_hint.insert(source, false);
             return Some(res);
         }
-        if self.steps_left == 0 {
+        // With copying bounded, an internal join can have several owners
+        // even with steps left. Give each such join its own segment.
+        if self.steps_left == 0
+            || (self.last_resort && self.one_pass && self.arm_copies == ArmCopies::Bounded)
+        {
             self.dag_tried = saved_dag_tried;
             let res = self.build_topological_dag_diamond_mode(
                 source, statement, then_target, else_target, join, outer, true,
@@ -11568,10 +11656,43 @@ fn lift_attempt(
             }
         }
     }
+    // Even without a large overlap in a single branch, nested loops can
+    // visit the same continuation many times. Try a single-pass traversal
+    // with bounded copies only for oversized output.
+    if allow_shared_tail && analysis.nodes.len() > 4 * SHARED_ARM_BUDGET {
+        let strategies = std::iter::once(&analysis)
+            .chain(&fallback)
+            .cartesian_product([true, false])
+            .map(|(analysis, shared_tail)| (analysis, shared_tail, true));
+        attempt = try_compact_region(
+            function, protected_locals, defer, local_ids.base, attempt, strategies,
+        );
+    }
     if matches!(attempt, StructureAttempt::Structured(_)) {
         local_ids.committed = true;
     }
     attempt
+}
+
+/// Accept a traversal only if it accounts for the whole reachable graph
+/// and has not lost a required close or capture.
+fn build_complete_region(builder: &mut Builder<'_>) -> StructureAttempt {
+    let Some(entry) = builder.function.entry().as_ref().copied() else {
+        return StructureAttempt::Unsupported;
+    };
+    let path = builder.build_path(entry, None, None);
+    if let Some(reason) = builder.unsafe_reason {
+        return StructureAttempt::Unsafe(reason);
+    }
+    match path {
+        Some(result)
+            if result.next.is_none()
+                && builder.visited.matches(&builder.analysis.reachable) =>
+        {
+            StructureAttempt::Structured(result.block)
+        }
+        _ => StructureAttempt::Unsupported,
+    }
 }
 
 fn structure_once(
@@ -11583,68 +11704,90 @@ fn structure_once(
     one_pass: bool,
     defer: bool,
 ) -> StructureAttempt {
-    let Some(entry) = function.entry().as_ref().copied() else {
-        return StructureAttempt::Unsupported;
-    };
     let mut builder = Builder::new(function, analysis, protected_locals);
     builder.allow_shared_tail = allow_shared_tail;
     builder.last_resort = last_resort;
     builder.one_pass = one_pass;
     builder.defer = defer;
-    let build = |builder: &mut Builder<'_>| {
-        let path = builder.build_path(entry, None, None);
-        if let Some(reason) = builder.unsafe_reason {
-            return StructureAttempt::Unsafe(reason);
-        }
-        match path {
-            Some(result)
-                if result.next.is_none()
-                    && builder.visited.matches(&builder.analysis.reachable) =>
-            {
-                StructureAttempt::Structured(result.block)
-            }
-            _ => StructureAttempt::Unsupported,
-        }
-    };
     let base = ast::current_local_id();
-    let original = build(&mut builder);
+    let original = build_complete_region(&mut builder);
     if !allow_shared_tail || builder.arm_copies != ArmCopies::LargeOverlap {
         return original;
     }
-    // Only retry a proven output. In particular, a failed safety check must
-    // never become permission to choose a more permissive construction.
+    try_compact_region(
+        function, protected_locals, defer, base, original, [(analysis, true, one_pass)],
+    )
+}
+
+/// Count the statements a moving traversal will put back at each marker.
+/// The condition of a final if is already present in the structured tree.
+fn region_size(function: &Function, block: &Block, defer: bool) -> Option<u64> {
+    let size = if defer {
+        ast::telemetry::count_nodes_expanded(block, false, |statement| {
+            let source = function.block(deferred_node(statement)?)?;
+            let end = source.len() - usize::from(matches!(source.last(), Some(Statement::If(_))));
+            Some(&source[..end])
+        })
+    } else {
+        ast::telemetry::count_nodes(block, false)
+    };
+    (!size.incomplete).then_some(size.statements + size.values)
+}
+
+fn try_compact_region<'a>(
+    function: &Function,
+    protected_locals: &FxHashSet<RcLocal>,
+    defer: bool,
+    base: u64,
+    original: StructureAttempt,
+    strategies: impl IntoIterator<Item = (&'a Analysis, bool, bool)>,
+) -> StructureAttempt {
+    // A failed safety check must never grant permission for another shape.
     let StructureAttempt::Structured(ref block) = original else {
         return original;
     };
-    // Small regions often shrink again during tail factoring. Avoid adding
-    // selectors or paying for a second traversal for modest expansions.
-    let size = ast::telemetry::count_nodes(block, false);
-    if size.incomplete || size.statements + size.values < 2_048 {
+    let Some(size) = region_size(function, block, defer).filter(|&n| n >= 2_048) else {
         return original;
+    };
+    // A long function made of disjoint arms can be large without having
+    // grown. Do not pay for extra walks unless the output has expanded
+    // enough to justify a selector. Ignore unreachable input blocks.
+    let mut strategies = strategies.into_iter().peekable();
+    let Some((analysis, _, _)) = strategies.peek() else {
+        return original;
+    };
+    let mut input = 0;
+    for &node in &analysis.nodes {
+        let Some(block) = function.block(node) else {
+            return original;
+        };
+        let Some(cost) = region_size(function, block, false) else {
+            return original;
+        };
+        input += cost;
+        if input * 5 >= size * 3 {
+            return original;
+        }
     }
     let saved = ast::current_local_id();
-    ast::set_local_id_base(base);
-    let mut retry = Builder::new(function, analysis, protected_locals);
-    retry.arm_copies = ArmCopies::Bounded;
-    retry.allow_shared_tail = true;
-    retry.last_resort = true;
-    retry.one_pass = one_pass;
-    retry.defer = defer;
-    if let StructureAttempt::Structured(candidate) = build(&mut retry) {
-        let smaller = ast::telemetry::count_nodes(&candidate, false);
-        // Keep the ordinary shape on ties and modest differences.
-        if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
-            eprintln!(
-                "source-like bounded retry id={} nodes={} -> {}",
-                function.id,
-                size.statements + size.values,
-                smaller.statements + smaller.values
-            );
-        }
-        if !smaller.incomplete
-            && (smaller.statements + smaller.values) * 5 < (size.statements + size.values) * 3
+    for (analysis, shared_tail, one_pass) in strategies {
+        ast::set_local_id_base(base);
+        let mut builder = Builder::new(function, analysis, protected_locals);
+        builder.arm_copies = ArmCopies::Bounded;
+        builder.allow_shared_tail = shared_tail;
+        builder.last_resort = true;
+        builder.one_pass = one_pass;
+        builder.defer = defer;
+        if let StructureAttempt::Structured(candidate) = build_complete_region(&mut builder)
+            && let Some(other) = region_size(function, &candidate, defer)
         {
-            return StructureAttempt::Structured(candidate);
+            if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
+                eprintln!("source-like bounded retry id={} nodes={size} -> {other}", function.id);
+            }
+            // A selector has a cost. Keep the usual shape on modest wins.
+            if other * 5 < size * 3 {
+                return StructureAttempt::Structured(candidate);
+            }
         }
     }
     ast::set_local_id_base(saved);
