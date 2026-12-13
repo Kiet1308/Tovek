@@ -3419,6 +3419,39 @@ enum VisitedBranch {
     Reference(FxHashSet<NodeIndex>),
 }
 
+/// A few duplicated guard blocks are cheaper than a synthetic selector.
+/// Beyond this many *shared* CFG nodes, try a second, bounded construction.
+const SHARED_ARM_BUDGET: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmCopies {
+    Observe,
+    LargeOverlap,
+    Bounded,
+}
+
+impl VisitedBranch {
+    fn large_overlap(&self, other: &Visited, _prefix: &VisitCheckpoint) -> bool {
+        match self {
+            Self::Empty | Self::One(_) => false,
+            Self::Many(nodes) => {
+                nodes.len() > SHARED_ARM_BUDGET
+                    && nodes
+                        .iter()
+                        .filter(|n| other.contains(n))
+                        .nth(SHARED_ARM_BUDGET)
+                        .is_some()
+            }
+            #[cfg(test)]
+            Self::Reference(nodes) => nodes
+                .difference(_prefix.reference.as_ref().unwrap())
+                .filter(|n| other.contains(n))
+                .nth(SHARED_ARM_BUDGET)
+                .is_some(),
+        }
+    }
+}
+
 impl VisitedBranch {
     fn nodes(&self) -> Vec<NodeIndex> {
         match self {
@@ -3642,6 +3675,50 @@ mod visited_regressions {
 
     pub(super) fn compare(function: &Function, protected: &FxHashSet<RcLocal>) -> StructureAttempt {
         compare_with_work(function, protected).0
+    }
+
+    #[test]
+    fn copy_budget_counts_shared_arm_nodes_and_excludes_the_parent_path() {
+        for reference in [false, true] {
+            with_reference(reference, || {
+                let mut visited = Visited::new(256, 256);
+                for i in 0..64 {
+                    visited.insert(NodeIndex::new(i));
+                }
+                let prefix = visited.checkpoint();
+                for i in 64..128 {
+                    visited.insert(NodeIndex::new(i));
+                }
+                let left = visited.take_branch(&prefix);
+                for i in 128..192 {
+                    visited.insert(NodeIndex::new(i));
+                }
+                assert!(!left.large_overlap(&visited, &prefix));
+                for i in 64..64 + SHARED_ARM_BUDGET {
+                    visited.insert(NodeIndex::new(i));
+                }
+                assert!(!left.large_overlap(&visited, &prefix));
+                visited.insert(NodeIndex::new(64 + SHARED_ARM_BUDGET));
+                assert!(left.large_overlap(&visited, &prefix));
+            });
+        }
+    }
+
+    #[test]
+    fn bounded_retry_does_not_change_disjoint_diamonds() {
+        let function = diamonds(SHARED_ARM_BUDGET + 1, true);
+        let StructureAttempt::Structured(block) = compare(&function, &FxHashSet::default()) else {
+            panic!("expected sequential diamonds to structure");
+        };
+        let printed = block.to_string();
+        assert_eq!(
+            printed.matches("inner_left(").count(),
+            SHARED_ARM_BUDGET + 1
+        );
+        assert_eq!(
+            printed.matches("inner_right(").count(),
+            SHARED_ARM_BUDGET + 1
+        );
     }
 
     fn call(name: &str) -> Statement {
@@ -3971,6 +4048,7 @@ struct Builder<'a> {
     function: &'a Function,
     analysis: &'a Analysis,
     visited: Visited,
+    arm_copies: ArmCopies,
     rewrite: FxHashMap<RcLocal, RcLocal>,
     protected_locals: &'a FxHashSet<RcLocal>,
     unsafe_reason: Option<UnsafeStructureReason>,
@@ -4198,6 +4276,7 @@ impl<'a> Builder<'a> {
             local_blocks: OnceCell::new(),
             defer: false,
             open_loops: 0,
+            arm_copies: ArmCopies::Observe,
             steps_left: analysis.nodes.len().saturating_mul(64).max(1 << 14),
             dag_tried: FxHashSet::default(),
             dag_hint: FxHashMap::default(),
@@ -4205,6 +4284,19 @@ impl<'a> Builder<'a> {
             dag_refills_left: 256,
             tail_scratch: std::cell::RefCell::new(SharedTailScratch::default()),
         }
+    }
+
+    fn allow_arm_copy(&mut self, then_arm: &VisitedBranch, prefix: &VisitCheckpoint) -> bool {
+        if self.arm_copies == ArmCopies::LargeOverlap
+            || !then_arm.large_overlap(&self.visited, prefix)
+        {
+            return true;
+        }
+        if self.arm_copies == ArmCopies::Bounded {
+            return false;
+        }
+        self.arm_copies = ArmCopies::LargeOverlap;
+        true
     }
 
     /// Both arms of a conditional walked the nodes `then_visited` holds that
@@ -9745,6 +9837,9 @@ impl<'a> Builder<'a> {
                 return try_shared_loop_fallback(self, &base_rewrite, &base_visited);
             };
             let mut else_rewrite = self.rewrite.clone();
+            if !self.allow_arm_copy(&then_visited, &base_visited) {
+                return try_shared_loop_fallback(self, &base_rewrite, &base_visited);
+            }
             let copied_cells = self.copied_cell_renames(&then_visited);
             self.visited.merge(then_visited);
             let continuation = (then_result.next == Some(ctx.info.header)
@@ -9997,6 +10092,9 @@ impl<'a> Builder<'a> {
             // into; leave this shape to the ordinary arm builder.
             return None;
         }
+        if !self.allow_arm_copy(&then_visited, &base_visited) {
+            return None;
+        }
         let copied_cells = self.copied_cell_renames(&then_visited);
         self.visited.merge(then_visited);
         let mut then_block = then_transfer;
@@ -10073,6 +10171,9 @@ impl<'a> Builder<'a> {
         let both_reach =
             join.is_some_and(|join| then_result.next == Some(join) && else_result.next == Some(join));
         if shared_tail && !both_reach && then_rewrite != else_rewrite {
+            return None;
+        }
+        if !self.allow_arm_copy(&then_visited, &base_visited) {
             return None;
         }
         let copied_cells = self.copied_cell_renames(&then_visited);
@@ -11480,22 +11581,64 @@ fn structure_once(
     builder.last_resort = last_resort;
     builder.one_pass = one_pass;
     builder.defer = defer;
-    let Some(result) = builder.build_path(entry, None, None) else {
-        return builder
-            .unsafe_reason
-            .map(StructureAttempt::Unsafe)
-            .unwrap_or(StructureAttempt::Unsupported);
+    let build = |builder: &mut Builder<'_>| {
+        let path = builder.build_path(entry, None, None);
+        if let Some(reason) = builder.unsafe_reason {
+            return StructureAttempt::Unsafe(reason);
+        }
+        match path {
+            Some(result)
+                if result.next.is_none()
+                    && builder.visited.matches(&builder.analysis.reachable) =>
+            {
+                StructureAttempt::Structured(result.block)
+            }
+            _ => StructureAttempt::Unsupported,
+        }
     };
-    if let Some(reason) = builder.unsafe_reason {
-        return StructureAttempt::Unsafe(reason);
+    let base = ast::current_local_id();
+    let original = build(&mut builder);
+    if !allow_shared_tail || builder.arm_copies != ArmCopies::LargeOverlap {
+        return original;
     }
-    if result.next.is_some() || !builder.visited.matches(&builder.analysis.reachable) {
-        return builder
-            .unsafe_reason
-            .map(StructureAttempt::Unsafe)
-            .unwrap_or(StructureAttempt::Unsupported);
+    // Only retry a proven output. In particular, a failed safety check must
+    // never become permission to choose a more permissive construction.
+    let StructureAttempt::Structured(ref block) = original else {
+        return original;
+    };
+    // Small regions often shrink again during tail factoring. Avoid adding
+    // selectors or paying for a second traversal for modest expansions.
+    let size = ast::telemetry::count_nodes(block, false);
+    if size.incomplete || size.statements + size.values < 2_048 {
+        return original;
     }
-    StructureAttempt::Structured(result.block)
+    let saved = ast::current_local_id();
+    ast::set_local_id_base(base);
+    let mut retry = Builder::new(function, analysis, protected_locals);
+    retry.arm_copies = ArmCopies::Bounded;
+    retry.allow_shared_tail = true;
+    retry.last_resort = true;
+    retry.one_pass = one_pass;
+    retry.defer = defer;
+    if let StructureAttempt::Structured(candidate) = build(&mut retry) {
+        let smaller = ast::telemetry::count_nodes(&candidate, false);
+        // Keep the ordinary shape on ties and modest differences.
+        if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
+            eprintln!(
+                "source-like bounded retry id={} nodes={} -> {}",
+                function.id,
+                size.statements + size.values,
+                smaller.statements + smaller.values
+            );
+        }
+        if !smaller.incomplete
+            && (smaller.statements + smaller.values) * 5 < (size.statements + size.values) * 3
+        {
+            return StructureAttempt::Structured(candidate);
+        }
+    }
+    ast::set_local_id_base(saved);
+    original
 }
 
 /// Source-shaped structuring with an explicit set of function/closure-scope

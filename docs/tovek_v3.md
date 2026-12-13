@@ -177,3 +177,4 @@ diễn `RcLocal` 3%, allocator 0–3%, bộ đếm không atomic 6%, cache lạn
 ## Kiểm tra chất lượng đầu ra Luau
 
 - [x] Đã bỏ bốn gợi ý đoán tên `player` chỉ dựa vào từ `Invoke`. Vẫn giữ gợi ý riêng cho `OnServerInvoke`. Bài kiểm `cargo test -p ast --lib learned_names::` bao phủ bốn tên hàm với một đến bốn tham số. Đã đối chiếu thêm bytecode Luau có và không có tên debug.
+- [x] Khi hai nhánh lặp lại nhiều khối, Tovek thử dựng lại vùng chung có giới hạn. Chỉ chọn ứng viên qua kiểm tra quyền sở hữu và nhỏ hơn đáng kể. Một mẫu lớn giảm từ 121.651 xuống 7.745 dòng trên cùng bytecode, kết quả 1 và 16 luồng giống nhau. Bộ hồi quy 276 đầu vào không đổi output. Đã kiểm tra độc lập các closure giữ biến, có và không có nhánh thoát sớm.
