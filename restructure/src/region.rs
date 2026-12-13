@@ -4017,6 +4017,78 @@ struct Builder<'a> {
     /// Remaining one-time fuel top-ups granted to the DAG fallback so nested
     /// retries remain strictly bounded.
     dag_refills_left: usize,
+    /// Generation-stamped reachability scratch reused across `shared_tail_join`
+    /// queries to avoid per-candidate `FxHashSet` allocations.
+    tail_scratch: std::cell::RefCell<SharedTailScratch>,
+}
+
+#[derive(Default)]
+struct SharedTailScratch {
+    gen_all: u32,
+    then_all: Vec<u32>,
+    else_all: Vec<u32>,
+    gen_pre: u32,
+    pre_then: Vec<u32>,
+    pre_else: Vec<u32>,
+    gen_post: u32,
+    post: Vec<u32>,
+    gen_viable: u32,
+    viable: Vec<u32>,
+    work: Vec<NodeIndex>,
+    common: Vec<NodeIndex>,
+    pre_then_nodes: Vec<NodeIndex>,
+    pre_else_nodes: Vec<NodeIndex>,
+}
+
+impl SharedTailScratch {
+    fn ensure_len(&mut self, len: usize) {
+        if self.then_all.len() < len {
+            self.then_all.resize(len, 0);
+            self.else_all.resize(len, 0);
+            self.pre_then.resize(len, 0);
+            self.pre_else.resize(len, 0);
+            self.post.resize(len, 0);
+            self.viable.resize(len, 0);
+        }
+    }
+
+    fn next_all(&mut self) -> u32 {
+        self.gen_all = self.gen_all.wrapping_add(1);
+        if self.gen_all == 0 {
+            self.then_all.fill(0);
+            self.else_all.fill(0);
+            self.gen_all = 1;
+        }
+        self.gen_all
+    }
+
+    fn next_pre(&mut self) -> u32 {
+        self.gen_pre = self.gen_pre.wrapping_add(1);
+        if self.gen_pre == 0 {
+            self.pre_then.fill(0);
+            self.pre_else.fill(0);
+            self.gen_pre = 1;
+        }
+        self.gen_pre
+    }
+
+    fn next_post(&mut self) -> u32 {
+        self.gen_post = self.gen_post.wrapping_add(1);
+        if self.gen_post == 0 {
+            self.post.fill(0);
+            self.gen_post = 1;
+        }
+        self.gen_post
+    }
+
+    fn next_viable(&mut self) -> u32 {
+        self.gen_viable = self.gen_viable.wrapping_add(1);
+        if self.gen_viable == 0 {
+            self.viable.fill(0);
+            self.gen_viable = 1;
+        }
+        self.gen_viable
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -4131,6 +4203,7 @@ impl<'a> Builder<'a> {
             dag_hint: FxHashMap::default(),
             cond_visits: FxHashMap::default(),
             dag_refills_left: 256,
+            tail_scratch: std::cell::RefCell::new(SharedTailScratch::default()),
         }
     }
 
@@ -10051,51 +10124,113 @@ impl<'a> Builder<'a> {
                 && !self.visited.contains(&node)
                 && ctx.is_none_or(|ctx| node != ctx.info.header && ctx.info.nodes.contains(&node))
         };
-        // Forward reachability that records but never expands `stop` (the
-        // enclosing walk's end) and `candidate` (the join under test).
-        let reach = |start: NodeIndex, candidate: Option<NodeIndex>| {
+        let mut sc = self.tail_scratch.borrow_mut();
+        sc.ensure_len(self.function.graph().node_bound());
+        let g_all = sc.next_all();
+
+        // Forward reachability into a generation-stamped array, recording
+        // visited nodes (excluding `candidate`) into `out` when provided.
+        let reach_into = |start: NodeIndex,
+                          candidate: Option<NodeIndex>,
+                          stamp: &mut [u32],
+                          gen_mark: u32,
+                          work: &mut Vec<NodeIndex>,
+                          mut out: Option<&mut Vec<NodeIndex>>| {
             #[cfg(test)]
             SHARED_TAIL_REACH_CALLS.with(|count| count.set(count.get() + 1));
-            let mut seen = FxHashSet::default();
-            let mut work = vec![start];
+            if let Some(ref mut v) = out {
+                v.clear();
+            }
+            work.clear();
+            work.push(start);
             while let Some(node) = work.pop() {
                 #[cfg(test)]
                 SHARED_TAIL_NODE_POPS.with(|count| count.set(count.get() + 1));
-                if !allowed(node) || !seen.insert(node) {
+                let idx = node.index();
+                if !allowed(node) || stamp[idx] == gen_mark {
                     continue;
+                }
+                stamp[idx] = gen_mark;
+                if Some(node) != candidate
+                    && let Some(ref mut v) = out
+                {
+                    v.push(node);
                 }
                 if Some(node) == candidate || Some(node) == stop {
                     continue;
                 }
                 work.extend(self.function.successor_blocks(node));
             }
-            seen
+            if let Some(cand) = candidate {
+                stamp[cand.index()] = 0;
+            }
         };
-        let then_all = reach(then_target, None);
-        let else_all = reach(else_target, None);
-        let mut common = then_all.intersection(&else_all).copied().collect_vec();
-        if common.is_empty() {
+
+        {
+            let SharedTailScratch {
+                then_all,
+                else_all,
+                work,
+                common,
+                ..
+            } = &mut *sc;
+            reach_into(then_target, None, then_all, g_all, work, None);
+            // Collect `else_all` and `common = then_all ∩ else_all` in one pass.
+            #[cfg(test)]
+            SHARED_TAIL_REACH_CALLS.with(|count| count.set(count.get() + 1));
+            common.clear();
+            work.clear();
+            work.push(else_target);
+            while let Some(node) = work.pop() {
+                #[cfg(test)]
+                SHARED_TAIL_NODE_POPS.with(|count| count.set(count.get() + 1));
+                let idx = node.index();
+                if !allowed(node) || else_all[idx] == g_all {
+                    continue;
+                }
+                else_all[idx] = g_all;
+                if then_all[idx] == g_all {
+                    common.push(node);
+                }
+                if Some(node) == stop {
+                    continue;
+                }
+                work.extend(self.function.successor_blocks(node));
+            }
+        }
+
+        if sc.common.is_empty() {
             return None;
         }
-        common.sort_by_key(|node| node.index());
-        if common.len() > 256 {
+        sc.common.sort_by_key(|node| node.index());
+        if sc.common.len() > 256 {
             // Too many to try each: the join leads into the rest of the shared
             // code, so it is entered from outside of it.
             // shortcut: the first 256 entries, until a search linear in the tail replaces it.
+            let SharedTailScratch {
+                then_all,
+                else_all,
+                common,
+                ..
+            } = &mut *sc;
             common.retain(|&node| {
-                self.function.predecessor_blocks(node)
-                    .any(|predecessor| !(then_all.contains(&predecessor) && else_all.contains(&predecessor)))
+                self.function.predecessor_blocks(node).any(|predecessor| {
+                    let pi = predecessor.index();
+                    !(then_all[pi] == g_all && else_all[pi] == g_all)
+                })
             });
             common.truncate(256);
         }
         let mut best: Option<(usize, NodeIndex)> = None;
-        let mut viable: Option<FxHashSet<NodeIndex>> = None;
-        for candidate in common {
+        let mut g_viable: Option<u32> = None;
+        let n_common = sc.common.len();
+        for ci in 0..n_common {
+            let candidate = sc.common[ci];
             #[cfg(test)]
             let prune = !REFERENCE_SHARED_TAIL.with(std::cell::Cell::get);
             #[cfg(not(test))]
             let prune = true;
-            if prune && viable.as_ref().is_some_and(|nodes| !nodes.contains(&candidate)) {
+            if prune && g_viable.is_some_and(|gv| sc.viable[candidate.index()] != gv) {
                 continue;
             }
             // The continuation walk must be able to start at the join: a
@@ -10107,37 +10242,61 @@ impl<'a> Builder<'a> {
             {
                 continue;
             }
-            let mut pre_then = reach(then_target, Some(candidate));
-            let mut pre_else = reach(else_target, Some(candidate));
-            pre_then.remove(&candidate);
-            pre_else.remove(&candidate);
-            if pre_then.intersection(&pre_else).any(|&node| {
-                self.analysis.while_loops_by_header.contains_key(&node)
-                    || (!is_return_block(self.function, node)
-                        && !is_copyable_block(self.function, node))
-            }) {
+            let g_pre = sc.next_pre();
+            {
+                let SharedTailScratch {
+                    pre_then,
+                    pre_else,
+                    work,
+                    pre_then_nodes,
+                    pre_else_nodes,
+                    ..
+                } = &mut *sc;
+                reach_into(then_target, Some(candidate), pre_then, g_pre, work, Some(pre_then_nodes));
+                reach_into(else_target, Some(candidate), pre_else, g_pre, work, Some(pre_else_nodes));
+            }
+            let overlaps = sc.pre_else_nodes.iter().any(|&node| {
+                sc.pre_then[node.index()] == g_pre
+                    && (self.analysis.while_loops_by_header.contains_key(&node)
+                        || (!is_return_block(self.function, node)
+                            && !is_copyable_block(self.function, node)))
+            });
+            if overlaps {
                 continue;
             }
-            let may_rehit_pre = |node: NodeIndex| {
+            let may_rehit_pre = |node: NodeIndex, then_all: &[u32], else_all: &[u32]| {
+                let ni = node.index();
                 node != candidate
-                    && then_all.contains(&node)
-                    && else_all.contains(&node)
+                    && then_all[ni] == g_all
+                    && else_all[ni] == g_all
                     && (self.analysis.while_loops_by_header.contains_key(&node)
                         || (!is_return_block(self.function, node)
                             && !is_copyable_block(self.function, node)))
             };
-            if pre_then.iter().chain(&pre_else).copied().any(may_rehit_pre) {
-                let post = reach(candidate, None);
-                if pre_then
-                    .iter()
-                    .chain(&pre_else)
-                    .copied()
-                    .any(|node| may_rehit_pre(node) && post.contains(&node))
+            let needs_post = sc
+                .pre_then_nodes
+                .iter()
+                .chain(&sc.pre_else_nodes)
+                .any(|&node| may_rehit_pre(node, &sc.then_all, &sc.else_all));
+            if needs_post {
+                let g_post = sc.next_post();
                 {
+                    let SharedTailScratch { post, work, .. } = &mut *sc;
+                    reach_into(candidate, None, post, g_post, work, None);
+                }
+                let rehits = sc
+                    .pre_then_nodes
+                    .iter()
+                    .chain(&sc.pre_else_nodes)
+                    .any(|&node| {
+                        sc.post[node.index()] == g_post
+                            && may_rehit_pre(node, &sc.then_all, &sc.else_all)
+                    });
+                if rehits {
                     continue;
                 }
             }
-            let size = pre_then.len() + pre_else.len();
+            let size = sc.pre_then_nodes.len() + sc.pre_else_nodes.len();
             if best.is_none_or(|(best_size, _)| size < best_size) {
                 best = Some((size, candidate));
             }
@@ -10146,8 +10305,19 @@ impl<'a> Builder<'a> {
             // avoiding that other join, so their prefixes still overlap at c.
             // Keep the original node order and proof for every viable join;
             // cycles may expose several valid candidates with different sizes.
-            pre_then.extend(pre_else);
-            viable = Some(pre_then);
+            let gv = sc.next_viable();
+            {
+                let SharedTailScratch {
+                    viable,
+                    pre_then_nodes,
+                    pre_else_nodes,
+                    ..
+                } = &mut *sc;
+                for &node in pre_then_nodes.iter().chain(pre_else_nodes.iter()) {
+                    viable[node.index()] = gv;
+                }
+            }
+            g_viable = Some(gv);
         }
         best.map(|(_, join)| join)
     }
