@@ -139,10 +139,19 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
         let declared = index
             .checked_sub(1)
             .and_then(|previous| bare_declaration(&block.0[previous]));
-        // After freshness repair, removing a captured local's writes could make its closure shared.
-        if declared.as_ref().is_some_and(|target| safety.is_some_and(|safety| !safety.uncaptured(target))) {
-            index += 1;
-            continue;
+        // A single assignment can make a captured binding look immutable.
+        // Keep the stores unless another write in this function survives
+        // the fold, e.g. a swap in the following loop.
+        if let (Some(target), Some(safety)) = (declared.as_ref(), safety)
+            && !safety.uncaptured(target)
+        {
+            let targets = rustc_hash::FxHashSet::from_iter([target.clone()]);
+            if !safety.complete() || !block.0[index + 1..].iter().any(|stmt| {
+                crate::inline_temps::statement_writes_any_local(stmt, &targets)
+            }) {
+                index += 1;
+                continue;
+            }
         }
         // Luau loads the nil of a `local x`; where none is loaded, the source
         // had an `if` expression.
@@ -463,6 +472,37 @@ mod tests {
                     Block(vec![crate::Return::new(vec![Literal::Nil.into()]).into()])).into()]),
                 ..Default::default()
             }))) }.into()
+    }
+
+    #[test]
+    fn captured_result_of_a_select_stays_mutable_when_assigned_again() {
+        let mode = local("mode");
+        let closure = crate::Closure {
+            node_origin: Default::default(),
+            function: by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function {
+                body: Block(vec![crate::Return::new(vec![value(&mode)]).into()]),
+                ..Default::default()
+            }))),
+            upvalues: vec![crate::Upvalue::Ref(mode.clone())],
+        };
+        let mut block = Block(vec![
+            declare(&mode),
+            If::new(
+                Global::from("flag").into(),
+                Block(vec![assign(&mode, string("a"))]),
+                Block(vec![assign(&mode, string("b"))]),
+            ).into(),
+            If::new(
+                Global::from("replace").into(),
+                Block(vec![assign(&mode, string("later"))]),
+                Block::default(),
+            ).into(),
+            crate::Return::new(vec![closure.into()]).into(),
+        ]);
+        super::readable_conditionals(&mut block);
+        assert_eq!(block.0.len(), 3, "{block}");
+        assert_eq!(block.0[0].as_assign().unwrap().right.len(), 1);
+        assert!(matches!(block.0[1], crate::Statement::If(_)));
     }
 
     #[test]

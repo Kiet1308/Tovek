@@ -62,6 +62,81 @@ use crate::{
     Statement,
 };
 
+/// A nil-initialized temporary with no subsequent writes or captures
+/// contributes exactly one nil at every read, even in a return tail.
+/// Retain source bindings and declarations with implicit uses.
+pub fn inline_unwritten_nils(block: &mut Block) {
+    use crate::Traverse;
+    use rustc_hash::FxHashMap;
+
+    fn bare(statement: &Statement) -> Option<&RcLocal> {
+        let Statement::Assign(assign) = statement else { return None };
+        if !assign.prefix || assign.parallel || !matches!(assign.right.as_slice(), [] | [RValue::Literal(Literal::Nil)]) {
+            return None;
+        }
+        let [LValue::Local(local)] = assign.left.as_slice() else { return None };
+        Some(local)
+    }
+
+    fn candidates(block: &Block, ids: &mut FxHashSet<u64>) {
+        for statement in &block.0 {
+            if let Some(local) = bare(statement) {
+                let synthetic = {
+                    let info = local.0.lock();
+                    info.2.is_empty() && !info.4.parameter
+                };
+                if synthetic {
+                    ids.insert(local.stable_id());
+                }
+            }
+            crate::functions::child_blocks(statement, &mut |child| candidates(child, ids));
+        }
+    }
+
+    fn replace(block: &mut Block, remaining: &mut FxHashMap<u64, usize>) {
+        for statement in &mut block.0 {
+            statement.traverse_rvalues(&mut |value| {
+                if let RValue::Local(local) = value
+                    && let Some(count) = remaining.get_mut(&local.stable_id())
+                    && *count != 0
+                {
+                    *count -= 1;
+                    *value = RValue::Literal(Literal::Nil);
+                }
+            });
+            crate::functions::child_blocks(statement, &mut |child| replace(child, remaining));
+        }
+    }
+
+    fn remove(block: &mut Block, remaining: &FxHashMap<u64, usize>) {
+        block.0.retain(|statement| {
+            if bare(statement).is_some_and(|local| remaining.get(&local.stable_id()) == Some(&0)) {
+                return false;
+            }
+            crate::functions::child_blocks(statement, &mut |child| remove(child, remaining));
+            true
+        });
+    }
+
+    let mut ids = FxHashSet::default();
+    crate::functions::each(block, |body, _| candidates(body, &mut ids));
+    if ids.is_empty() {
+        return;
+    }
+    let mut remaining: FxHashMap<_, _> = collect_usage(block)
+        .into_iter()
+        .filter(|(local, usage)| {
+            ids.contains(&local.stable_id()) && usage.writes == 1 && usage.reads > 0 && !usage.captured
+        })
+        .map(|(local, usage)| (local.stable_id(), usage.reads))
+        .collect();
+    if remaining.is_empty() {
+        return;
+    }
+    crate::functions::each(block, |body, _| replace(body, &mut remaining));
+    crate::functions::each(block, |body, _| remove(body, &remaining));
+}
+
 /// Delete redundant `x = nil` stores throughout `block`, its nested blocks, and
 /// its closures. See the module docs for the soundness argument.
 pub fn eliminate_redundant_nil(block: &mut Block) {
@@ -407,6 +482,44 @@ mod tests {
 
     fn if_stmt(condition: RValue, then_block: Block, else_block: Block) -> Statement {
         If::new(condition, then_block, else_block).into()
+    }
+
+    #[test]
+    fn temporary_nil_values_keep_all_return_slots() {
+        for explicit in [false, true] {
+            let empty = local("empty");
+            let mut decl = declare_bare(&empty);
+            if explicit {
+                decl.as_assign_mut().unwrap().right.push(nil());
+            }
+            let mut code = Block(vec![
+                decl,
+                crate::Return::new(vec![
+                    empty.clone().into(),
+                    Literal::Boolean(false).into(),
+                    empty.into(),
+                ]).into(),
+            ]);
+            super::inline_unwritten_nils(&mut code);
+            assert_eq!(code.to_string(), "return nil, false, nil");
+        }
+    }
+
+    #[test]
+    fn captured_and_conditionally_assigned_nils_remain_bindings() {
+        let a = local("a");
+        let b = local("b");
+        let mut code = Block(vec![
+            declare_bare(&a),
+            declare_bare(&b),
+            print(closure_capturing(&a)),
+            if_stmt(global("condition"), Block(vec![store(&b, string("value"))]), Block::default()),
+            print(a.into()),
+            print(b.into()),
+        ]);
+        let before = code.to_string();
+        super::inline_unwritten_nils(&mut code);
+        assert_eq!(code.to_string(), before);
     }
 
     fn closure_capturing(local: &RcLocal) -> RValue {

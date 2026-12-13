@@ -1730,6 +1730,7 @@ fn decompile_bytecode_internal(
                     ast::coalesce_locals::scope_declarations_over_limit(&mut body);
                 }
             }
+            ast::eliminate_nil::inline_unwritten_nils(&mut body);
             let name_inference = {
                 ptime!(S_REFINE_NAMES);
                 ast::refine_names::refine_final_names(&body, ast::refine_names::Options {

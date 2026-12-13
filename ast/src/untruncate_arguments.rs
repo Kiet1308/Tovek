@@ -96,7 +96,12 @@ fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one
                 untruncate(call, arity);
             }
             Statement::MethodCall(call) => one_valued_last(&mut call.arguments, one),
-            Statement::Return(ret) => one_valued_last(&mut ret.values, one),
+            // A fixed-result FASTCALL can run its fallback when the
+            // environment changes. Preserve its arity at the return boundary
+            // even if a different optimization level would spread that call.
+            Statement::Return(ret) => one_valued_last(&mut ret.values, &|call| {
+                one(call) && !matches!(call.builtin_fastcall, Some((_, 2)))
+            }),
             Statement::Assign(assign) if assign.left.len() > assign.right.len() => one_valued_last(&mut assign.right, one),
             _ => {}
         }
@@ -238,6 +243,18 @@ mod tests {
         let census = crate::preserve_builtin_calls::Census::of(&block, false);
         untruncate_arguments(&mut block, false, Some(&census));
         block.to_string()
+    }
+
+    #[test]
+    fn fixed_result_builtin_stays_single_at_return() {
+        let mut call = Call::new(field("math", "max"), vec![global("a"), global("b")]);
+        call.builtin_fastcall = Some((18, 2));
+        let mut block = Block(vec![
+            crate::Return::new(vec![RValue::Select(Select::Call(call))]).into(),
+        ]);
+        untruncate_arguments(&mut block, true, None);
+        let Statement::Return(ret) = &block.0[0] else { unreachable!() };
+        assert!(matches!(ret.values.as_slice(), [RValue::Select(Select::Call(_))]));
     }
 
     #[test]
