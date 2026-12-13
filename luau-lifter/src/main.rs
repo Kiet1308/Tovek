@@ -272,12 +272,9 @@ fn main() {
             Cli::parse();
         }
         _ => {
-            // The per-function workers and this file's own passes get the
-            // decompile stack (a long `elseif` chain recurses once per arm).
-            // Starting a thread per CPU takes longer than most scripts.
-            let size = std::env::args_os().nth(1).and_then(|file| std::fs::metadata(file).ok()).map_or(0, |file| file.len());
-            let threads = std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(8));
-            let _ = luau_lifter::configure_thread_pool(if size < 16 << 10 { 1 } else { threads });
+            // Configure the rayon pool inside `run_single_file` once `--threads`
+            // has been parsed so an explicit thread count is never silently
+            // overridden by an earlier default pool.
             luau_lifter::with_decompile_stack(run_single_file);
         }
     }
@@ -375,9 +372,9 @@ mod policy_tests {
 
 /// The single-file mode's usage line (`luau-lifter --help` lists the folder
 /// subcommands).
-const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [--script-name NAME] \
+const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
-[--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--assume-no-nan] \
+[--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--no-deinline] [--assume-no-nan] \
 [--assume-standard-libraries] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
 
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
@@ -393,6 +390,8 @@ fn run_single_file() {
     let Some(file_name) = args.next() else { usage_error("expected a bytecode file") };
     let mut key = 1;
     let mut encoded = false;
+    let mut out_path: Option<PathBuf> = None;
+    let mut threads: usize = 0;
     let mut script_name: Option<String> = None;
     let mut stats_json = None;
     let mut options = luau_lifter::DecompileOptions::default();
@@ -403,8 +402,16 @@ fn run_single_file() {
                 key = 203;
                 encoded = true;
             }
+            "-o" | "--output" => {
+                out_path = Some(PathBuf::from(args.next().unwrap_or_else(|| usage_error("-o/--output requires a path"))));
+            }
+            "-t" | "--threads" => {
+                let raw = args.next().unwrap_or_else(|| usage_error("--threads requires a number"));
+                threads = raw.parse::<usize>().unwrap_or_else(|_| usage_error(&format!("invalid --threads value: {raw}")));
+            }
             "--dont-reuse-var" => options.dont_reuse_var = true,
             "--no-synth-helpers" => options.no_synth_helpers = true,
+            "--no-deinline" => options.no_deinline = true,
             "--assume-no-nan" => options.assume_no_nan = true,
             "--assume-standard-libraries" => options.assume_standard_libraries = true,
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
@@ -437,6 +444,17 @@ fn run_single_file() {
         }
     }
 
+    let pool_threads = if threads > 0 {
+        threads
+    } else {
+        let size = std::fs::metadata(&file_name).map_or(0, |file| file.len());
+        if size < 16 << 10 {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(8, |n| n.get().min(16))
+        }
+    };
+    let _ = luau_lifter::configure_thread_pool(pool_threads);
     if let Some(path) = stats_json {
         luau_lifter::stats::enable(path, file_name.clone());
     }
@@ -458,7 +476,16 @@ fn run_single_file() {
         result = Ok(source);
     }
     match result {
-        Ok(source) => println!("{source}"),
+        Ok(source) => {
+            if let Some(path) = out_path {
+                if let Err(error) = std::fs::write(&path, source.as_bytes()) {
+                    eprintln!("error: cannot write {}: {error}", path.display());
+                    finish(2);
+                }
+            } else {
+                println!("{source}");
+            }
+        }
         Err(err) => {
             eprintln!("{err}");
             finish(1);

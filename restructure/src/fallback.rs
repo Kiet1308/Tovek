@@ -416,8 +416,12 @@ fn remember_closure_names(
 }
 
 fn remember_local_name(local: &RcLocal, used_names: &mut FxHashSet<String>) {
-    if let Some(name) = local.0.0.lock().0.clone() {
+    let guard = local.0.0.lock();
+    if let Some(name) = guard.0.clone() {
         used_names.insert(name);
+    }
+    for binding in &guard.2 {
+        used_names.insert(binding.name.clone());
     }
 }
 

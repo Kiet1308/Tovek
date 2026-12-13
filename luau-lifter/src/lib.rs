@@ -62,6 +62,9 @@ pub const COMPACT_ANNOTATIONS: u32 = 1 << 6;
 pub const COMPACT_STYLE: u32 = 1 << 7;
 /// Write folded library constants through Roblox's standard libraries.
 pub const ASSUME_STANDARD_LIBRARIES: u32 = 1 << 8;
+/// Opt-in: skip statement, arithmetic, and expression de-inlining passes
+/// (for bytecode that was never compiled with Luau `-O2` inlining).
+pub const NO_DEINLINE: u32 = 1 << 9;
 
 #[doc(hidden)]
 pub use ast::prof;
@@ -92,6 +95,8 @@ pub struct DecompileOptions {
     /// `Vector3.new(...)`. The exact default does not look anything up in the
     /// environment, which another script may replace at run time.
     pub assume_standard_libraries: bool,
+    /// Opt-in: skip statement, arithmetic, and expression de-inlining passes.
+    pub no_deinline: bool,
 }
 
 /// Controls whether the certified CFG dispatcher is an acceptable output
@@ -107,7 +112,7 @@ pub enum ControlFlowOutputPolicy {
 
 impl DecompileOptions {
     pub fn from_flag_bits(bits: u32) -> Option<Self> {
-        if bits & !(DONT_REUSE_VAR | NO_SYNTH_HELPERS | ASSUME_NO_NAN | STRICT_NO_SYNTHETIC_CONTROL | EMIT_BINDING_PROVENANCE | SYNTHESIZE_ARITHMETIC_LOOPS | COMPACT_ANNOTATIONS | COMPACT_STYLE | ASSUME_STANDARD_LIBRARIES)
+        if bits & !(DONT_REUSE_VAR | NO_SYNTH_HELPERS | ASSUME_NO_NAN | STRICT_NO_SYNTHETIC_CONTROL | EMIT_BINDING_PROVENANCE | SYNTHESIZE_ARITHMETIC_LOOPS | COMPACT_ANNOTATIONS | COMPACT_STYLE | ASSUME_STANDARD_LIBRARIES | NO_DEINLINE)
             != 0
         {
             return None;
@@ -121,6 +126,7 @@ impl DecompileOptions {
             compact_annotations: bits & COMPACT_ANNOTATIONS != 0,
             compact_style: bits & COMPACT_STYLE != 0,
             assume_standard_libraries: bits & ASSUME_STANDARD_LIBRARIES != 0,
+            no_deinline: bits & NO_DEINLINE != 0,
             control_flow_policy: if bits & STRICT_NO_SYNTHETIC_CONTROL != 0 {
                 ControlFlowOutputPolicy::StrictNoSyntheticControl
             } else {
@@ -138,6 +144,7 @@ impl DecompileOptions {
             | u32::from(self.compact_annotations) * COMPACT_ANNOTATIONS
             | u32::from(self.compact_style) * COMPACT_STYLE
             | u32::from(self.assume_standard_libraries) * ASSUME_STANDARD_LIBRARIES
+            | u32::from(self.no_deinline) * NO_DEINLINE
             | u32::from(
                 self.control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl,
             ) * STRICT_NO_SYNTHETIC_CONTROL
@@ -153,6 +160,7 @@ impl DecompileOptions {
             compact_annotations: self.compact_annotations || other.compact_annotations,
             compact_style: self.compact_style || other.compact_style,
             assume_standard_libraries: self.assume_standard_libraries || other.assume_standard_libraries,
+            no_deinline: self.no_deinline || other.no_deinline,
             control_flow_policy: if self.control_flow_policy
                 == ControlFlowOutputPolicy::StrictNoSyntheticControl
                 || other.control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl
@@ -1175,9 +1183,36 @@ fn decompile_bytecode_internal(
                 };
             // Handing functions to other workers costs more than a small
             // script's take.
-            let parallel = chunk.functions.iter().map(|function| function.instructions.len()).sum::<usize>() >= PARALLEL_INSTRUCTIONS;
+            let total_instructions: usize = chunk.functions.iter().map(|function| function.instructions.len()).sum();
+            let parallel = total_instructions >= PARALLEL_INSTRUCTIONS;
             let decompiled: Vec<_> = if parallel {
-                lifted.into_par_iter().enumerate().map(decompile_one).collect()
+                // Schedule heaviest functions first via a work-stealing atomic cursor so a
+                // large function near the end of `lifted` never becomes a straggler, while
+                // keeping `func_idx` (local-id base) and result order 100% deterministic.
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                let total = lifted.len();
+                let mut indexed: Vec<(usize, _)> = lifted.into_iter().enumerate().collect();
+                indexed.sort_by(|a, b| {
+                    b.1.1.graph().node_count().cmp(&a.1.1.graph().node_count())
+                        .then_with(|| a.0.cmp(&b.0))
+                });
+                let tasks: Vec<Mutex<Option<_>>> = indexed.into_iter().map(|item| Mutex::new(Some(item))).collect();
+                let results: Vec<Mutex<Option<_>>> = (0..total).map(|_| Mutex::new(None)).collect();
+                let next = AtomicUsize::new(0);
+                let workers = rayon::current_num_threads().min(total).max(1);
+                (0..workers).into_par_iter().for_each(|_| {
+                    loop {
+                        let pos = next.fetch_add(1, Ordering::Relaxed);
+                        if pos >= total {
+                            break;
+                        }
+                        if let Some((func_idx, item)) = tasks[pos].lock().take() {
+                            let res = decompile_one((func_idx, item));
+                            *results[func_idx].lock() = Some(res);
+                        }
+                    }
+                });
+                results.into_iter().map(|slot| slot.into_inner().unwrap()).collect()
             } else {
                 lifted.into_iter().enumerate().map(decompile_one).collect()
             };
@@ -1286,7 +1321,7 @@ fn decompile_bytecode_internal(
             loop {
                 ast::telemetry::count("deinline_factor_iterations", 1);
                 let mut rewritten = false;
-                if ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined {
+                if !options.no_deinline && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined {
                     let _t = crate::prof::Timer::new(&crate::prof::S_DEINLINE);
                     let span = ast::telemetry::Span::ast("S_DEINLINE", &body, true);
                     // A literal kept aside back in the tree is scanned again.
@@ -1363,7 +1398,7 @@ fn decompile_bytecode_internal(
                 loaded_constants.share(&mut body);
                 ast::materialize_value_captures::materialize_value_captures(&mut body);
             }
-            {
+            if !options.no_deinline {
                 ptime!(S_ARITH_DEINLINE);
                 let span = ast::telemetry::Span::ast("S_ARITHMETIC_DEINLINE_EARLY", &body, true);
                 ast::expr_deinline::arithmetic_deinline_early(&mut body);
@@ -1428,7 +1463,7 @@ fn decompile_bytecode_internal(
             // Expression helpers whose sites are already whole: rebuilt here,
             // the copies Luau made of their arguments fold into the call below
             // like any other argument temp. The later run takes the rest.
-            {
+            if !options.no_deinline {
                 ptime!(S_EXPR_DEINLINE);
                 ast::expr_deinline::expr_deinline(&mut body);
             }
@@ -1477,7 +1512,7 @@ fn decompile_bytecode_internal(
             // disjunction that no longer matches the conjunctive helper body. Run
             // here while both sides retain their reconstructed expression trees; the
             // emitted `not helperName(args)` is then preserved by normalize.
-            {
+            if !options.no_deinline {
                 ptime!(S_EXPR_DEINLINE);
                 ast::expr_deinline::expr_deinline(&mut body);
             }
@@ -1690,7 +1725,10 @@ fn decompile_bytecode_internal(
             // has more locals at once than Luau allows, before the final names
             // see their scopes.
             if ast::coalesce_locals::declared_locals_exceed_limit(&body) {
-                ast::coalesce_locals::scope_declarations_over_limit(&mut body);
+                ast::coalesce_locals::recoalesce_over_limit_functions(&mut body, sharing);
+                if ast::coalesce_locals::declared_locals_exceed_limit(&body) {
+                    ast::coalesce_locals::scope_declarations_over_limit(&mut body);
+                }
             }
             let name_inference = {
                 ptime!(S_REFINE_NAMES);
@@ -1749,7 +1787,7 @@ fn decompile_bytecode_internal(
                     ast::formatter::format_with_emission_map_options(&body, Default::default(), options.emit_binding_provenance, options.compact_annotations)
                         .map_err(|_| DecompileFailure::message("formatting failed"))?
                 } else {
-                    let mut out = String::new();
+                    let mut out = String::with_capacity(total_instructions.saturating_mul(32).max(4096));
                     ast::formatter::Formatter::format(&body, &mut out, Default::default())
                         .expect("a Display implementation returned an error unexpectedly");
                     (out, Vec::new(), Default::default())
@@ -2849,10 +2887,17 @@ fn decompile_function(
                 &source_like_protected_locals,
             ),
         };
-        params = std::mem::take(&mut fallback_source.as_mut().unwrap().parameters);
         match source_like_attempt {
-            restructure::StructureAttempt::Structured(block) => (block, true, None),
+            restructure::StructureAttempt::Structured(block) => {
+                params = if trace.is_none() {
+                    std::mem::take(&mut fallback_source.as_mut().unwrap().parameters)
+                } else {
+                    fallback_source.as_ref().unwrap().parameters.clone()
+                };
+                (block, true, None)
+            }
             rejection => {
+                params = fallback_source.as_ref().unwrap().parameters.clone();
                 let rejection_description = match &rejection {
                     restructure::StructureAttempt::Unsupported => (
                         "source_like_unsupported".to_string(),
@@ -2899,31 +2944,27 @@ fn decompile_function(
         ptime!(F_FACTOR_TAILS);
         ast::factor_common_tails::factor_function_tails(&mut lifted, &source_like_protected_locals);
     }
-    let coalesce_timer = prof::Timer::new(&prof::F_COALESCE);
-    // Keep large source-like functions below Luau's 200-local source limit by
-    // coalescing only proven-disjoint generated temporaries.  This pass is
-    // deliberately after structuring/fallback selection and before
-    // `name_locals`, so it cannot affect CFG proofs or declaration naming.
-    // Exhaustion adapters were already placed from CFG edge ownership.
-    // Neither nil-seed history nor a ForOrigin alone would prove their
-    // ordering in a later AST rewrite.
-    // Every local of the body but the parameters and incoming upvalues was
-    // minted for this function: too few of them cannot pass the limit.
-    let minted = ast::current_local_id().saturating_sub(minted_ids) as usize;
-    let apart = sharing == ast::coalesce_locals::Sharing::Apart;
-    if !(apart && holds_copies)
-        && (sharing > ast::coalesce_locals::Sharing::Deferred || minted + params.len() > ast::coalesce_locals::LOCAL_LIMIT) {
-        ast::coalesce_locals::coalesce_generated_locals_in_function(
-            &mut lifted, &source_like_protected_locals, &params, &upvalues_in, sharing,
-        );
-    }
-    drop(coalesce_timer);
     let checks_timer = prof::Timer::new(&prof::F_CHECKS);
     let mut residual = !took_terminal_block
         && (ast::simplify_gotos::block_has_goto_or_label(&lifted)
             || ast::simplify_gotos::block_has_unlowered_control(&lifted));
     drop(checks_timer);
-    if residual {
+    // Only coalesce linearly when the AST is already free of raw gotos/labels;
+    // functions that still need `structure_irreducible_dispatchers` coalesce
+    // right after their dispatchers are lowered into structured loops below.
+    let minted = ast::current_local_id().saturating_sub(minted_ids) as usize;
+    let apart = sharing == ast::coalesce_locals::Sharing::Apart;
+    let want_coalesce = !(apart && holds_copies)
+        && (sharing > ast::coalesce_locals::Sharing::Deferred
+            || minted + params.len() > ast::coalesce_locals::LOCAL_LIMIT);
+    let coalesce_timer = prof::Timer::new(&prof::F_COALESCE);
+    if !residual && want_coalesce {
+        ast::coalesce_locals::coalesce_generated_locals_in_function(
+            &mut lifted, &source_like_protected_locals, &params, &upvalues_in, sharing,
+        );
+    }
+    drop(coalesce_timer);
+    if residual && !used_certified_dispatcher {
         let locals_to_ignore = upvalues_in.iter().chain(params.iter()).cloned().collect();
         let source_like_end_id = ast::current_local_id();
         if used_source_like {
@@ -2991,8 +3032,61 @@ fn decompile_function(
         // Capture a typed reason at the function boundary. The final chunk-level
         // invariant still decides success/failure, but this preserves which
         // function and which proof stage produced the residual control flow.
-        let body = block.lock();
-        ast::simplify_gotos::function_tree_has_residual_control(&body)
+        let has_residual = {
+            let body = block.lock();
+            ast::simplify_gotos::function_tree_has_residual_control(&body)
+        };
+        if !has_residual && want_coalesce {
+            fn strip_own_declarations(block: &mut ast::Block) {
+                block.0.retain_mut(|stmt| match stmt {
+                    ast::Statement::Assign(assign) if assign.prefix => {
+                        if assign.right.is_empty() {
+                            return false;
+                        }
+                        assign.prefix = false;
+                        true
+                    }
+                    ast::Statement::If(node) => {
+                        strip_own_declarations(&mut node.then_block.lock());
+                        strip_own_declarations(&mut node.else_block.lock());
+                        true
+                    }
+                    ast::Statement::While(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    ast::Statement::Repeat(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    ast::Statement::NumericFor(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    ast::Statement::GenericFor(node) => {
+                        strip_own_declarations(&mut node.block.lock());
+                        true
+                    }
+                    _ => true,
+                });
+            }
+            {
+                let mut body = block.lock();
+                strip_own_declarations(&mut body);
+                ast::coalesce_locals::coalesce_generated_locals_in_function(
+                    &mut body,
+                    &source_like_protected_locals,
+                    &params,
+                    &upvalues_in,
+                    sharing,
+                );
+            }
+            LocalDeclarer::new(minted_ids).declare_locals(
+                Arc::clone(&block),
+                upvalues_in.iter().chain(&params),
+            );
+        }
+        has_residual
         .then(|| DecompileDiagnostic {
             stage: "final_invariant".to_string(),
             code: source_like_rejection
@@ -3083,10 +3177,11 @@ mod option_tests {
     #[test]
     fn presentation_opt_ins_round_trip_and_union() {
         let defaults = DecompileOptions::default();
-        assert!(!defaults.compact_style && !defaults.assume_standard_libraries);
+        assert!(!defaults.compact_style && !defaults.assume_standard_libraries && !defaults.no_deinline);
         for (enabled, bit) in [
             (DecompileOptions { compact_style: true, ..defaults }, super::COMPACT_STYLE),
             (DecompileOptions { assume_standard_libraries: true, ..defaults }, super::ASSUME_STANDARD_LIBRARIES),
+            (DecompileOptions { no_deinline: true, ..defaults }, super::NO_DEINLINE),
         ] {
             assert_eq!(enabled.bits(), bit);
             assert_eq!(DecompileOptions::from_flag_bits(bit), Some(enabled));
@@ -3143,6 +3238,82 @@ mod option_tests {
                 ControlFlowOutputPolicy::StrictNoSyntheticControl,
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn irreducible_fallback_preserves_parameters_for_synthetic_local_naming() {
+        use triomphe::Arc;
+
+        let mut function = Function::new(0);
+        let state_param = ast::RcLocal::default();
+        state_param.0.lock().add_source_binding(ast::SourceBinding {
+            origin: ast::BindingOrigin::DebugLocal {
+                prototype: 0,
+                register: 0,
+                start_pc: 0,
+                end_pc: 1,
+            },
+            name: "controlFlowState".into(),
+        });
+        let flag_param = ast::RcLocal::default();
+        function.parameters = vec![state_param.clone(), flag_param.clone()];
+
+        // Irreducible two-entry loop: entry branches to either `left` or `right`,
+        // `left` jumps to `right`, and `right` loops back to `left` or returns
+        // the `controlFlowState` parameter.
+        let entry = function.new_block();
+        let left = function.new_block();
+        let right = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(entry);
+
+        function.block_mut(entry).unwrap().push(
+            ast::If::new(ast::RValue::Local(flag_param.clone()), ast::Block::default(), ast::Block::default()).into(),
+        );
+        function.block_mut(left).unwrap().push(
+            ast::Call::new(ast::Global::from("stepLeft").into(), vec![]).into(),
+        );
+        function.block_mut(right).unwrap().push(
+            ast::Call::new(ast::Global::from("stepRight").into(), vec![]).into(),
+        );
+        function.block_mut(right).unwrap().push(
+            ast::If::new(ast::RValue::Local(flag_param.clone()), ast::Block::default(), ast::Block::default()).into(),
+        );
+        function.block_mut(exit).unwrap().push(
+            ast::Return::new(vec![ast::RValue::Local(state_param.clone())]).into(),
+        );
+
+        let edge_then = cfg::block::BlockEdge::new(cfg::block::BranchType::Then);
+        let edge_else = cfg::block::BlockEdge::new(cfg::block::BranchType::Else);
+        let edge_uncond = cfg::block::BlockEdge::new(cfg::block::BranchType::Unconditional);
+        function.set_edges(entry, vec![(left, edge_then.clone()), (right, edge_else.clone())]);
+        function.set_edges(left, vec![(right, edge_uncond)]);
+        function.set_edges(right, vec![(left, edge_then), (exit, edge_else)]);
+
+        let ast_function = Arc::new(parking_lot::Mutex::new(ast::Function::default()));
+        let (_, _, diagnostic, _) = super::decompile_function(
+            ast_function.clone(),
+            function,
+            Vec::new(),
+            ControlFlowOutputPolicy::AllowCertifiedDispatcher,
+            &[],
+            None,
+            ast::coalesce_locals::Sharing::Deferred,
+            false,
+            false,
+        );
+        assert!(diagnostic.is_none(), "unexpected fallback diagnostic: {diagnostic:?}");
+        let lowered = ast_function.lock();
+        assert_eq!(lowered.parameters.len(), 2);
+        let rendered = lowered.body.to_string();
+        assert!(
+            !rendered.contains("local controlFlowState ="),
+            "fallback synthetic state local shadowed named parameter:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("local controlFlowState_1 ="),
+            "expected collision-free synthetic state local:\n{rendered}"
         );
     }
 }

@@ -16,6 +16,7 @@ use crate::{Block, LocalRw, RValue, RcLocal, Statement, Traverse};
 struct Occurrence {
     position: usize,
     branches: Vec<(usize, bool)>,
+    loop_scope: Vec<usize>,
     read: bool,
     written: bool,
     /// Written by a table constructor (`t = {...}`).
@@ -33,6 +34,7 @@ struct LocalInfo {
     loop_scope: Vec<usize>,
     branch_scope: Vec<(usize, bool)>,
     blocked: bool,
+    loop_crossed: bool,
 }
 
 /// A representative and every local already assigned to that storage slot.
@@ -55,6 +57,7 @@ impl LocalInfo {
             occurrences: vec![occurrence],
             loop_scope: loop_scope.to_vec(),
             blocked,
+            loop_crossed: false,
         }
     }
 
@@ -69,7 +72,7 @@ impl LocalInfo {
             .count();
         self.branch_scope.truncate(common);
         if self.loop_scope != loop_scope {
-            self.blocked = true;
+            self.loop_crossed = true;
             let common = self
                 .loop_scope
                 .iter()
@@ -216,6 +219,17 @@ pub fn coalesce_generated_locals_in_function(
     upvalues: &[RcLocal],
     sharing: Sharing,
 ) {
+    coalesce_generated_locals_in_function_ex(block, protected, parameters, upvalues, sharing, false);
+}
+
+fn coalesce_generated_locals_in_function_ex(
+    block: &mut Block,
+    protected: &FxHashSet<RcLocal>,
+    parameters: &[RcLocal],
+    upvalues: &[RcLocal],
+    sharing: Sharing,
+    allow_branch_ancestor: bool,
+) {
     let _phase = crate::telemetry::Span::new("GENERATED_LOCAL_COALESCE");
     // A retry (`Eager` on) also comes when the finished output needed more
     // registers than Luau has ([`crate::register_pressure`]): the locals
@@ -245,6 +259,7 @@ pub fn coalesce_generated_locals_in_function(
     let mut loop_id = 0;
     let mut captured = FxHashSet::default();
     let mut infos: FxHashMap<RcLocal, LocalInfo> = FxHashMap::default();
+    let mut loop_spans: FxHashMap<usize, (usize, usize, Vec<(usize, bool)>)> = FxHashMap::default();
     collect_block(
         block,
         &mut position,
@@ -255,12 +270,55 @@ pub fn coalesce_generated_locals_in_function(
         &mut captured,
         &mut infos,
         protected,
+        &mut loop_spans,
     );
     let owned_bindings = infos.keys().filter(|local|
         !parameter_set.contains(*local) && !external_set.contains(*local)).count();
     if owned_bindings.saturating_add(parameters.len()) <= limit { return; }
     for (local, info) in &mut infos {
         info.blocked |= captured.contains(local) || parameter_set.contains(local) || external_set.contains(local);
+        if !allow_branch_ancestor {
+            info.blocked |= info.loop_crossed;
+        } else if !info.blocked && info.loop_crossed {
+            // Project occurrences inside nested loops to conservative
+            // read+write brackets spanning the entire outermost crossed loop
+            // at its enclosing `branch_scope`, so storage stays reserved across
+            // the whole inner loop while remaining reusable before/after it.
+            let base_depth = info.loop_scope.len();
+            let mut projected = Vec::with_capacity(info.occurrences.len());
+            let mut seen_loops = FxHashSet::default();
+            for occ in &info.occurrences {
+                if occ.loop_scope.len() > base_depth {
+                    let outer_lid = occ.loop_scope[base_depth];
+                    if seen_loops.insert(outer_lid)
+                        && let Some(&(lstart, lend, ref lbranches)) = loop_spans.get(&outer_lid)
+                    {
+                        info.first = info.first.min(lstart);
+                        info.last = info.last.max(lend);
+                        for pos in [lstart, lend] {
+                            projected.push(Occurrence {
+                                position: pos,
+                                branches: lbranches.clone(),
+                                loop_scope: info.loop_scope.clone(),
+                                read: true,
+                                written: true,
+                                builds_table: false,
+                                stores_into: false,
+                            });
+                        }
+                    }
+                } else {
+                    projected.push(occ.clone());
+                }
+            }
+            projected.sort_by_key(|o| o.position);
+            info.occurrences = projected;
+            // Require a definite write dominating the crossed loop so we never
+            // carry a stale value from a prior slot occupant into an inner loop.
+            if is_loop_carried(info) {
+                info.blocked = true;
+            }
+        }
     }
 
     // Count declarations along a lexical scope chain, not across the entire
@@ -286,7 +344,7 @@ pub fn coalesce_generated_locals_in_function(
 
     let mut values = infos.into_values().collect::<Vec<_>>();
     values.sort_by_key(|info| (info.first, info.last, info.local.stable_id()));
-    let (replacements, mixed) = coalesce_values(values, sharing);
+    let (replacements, mixed) = coalesce_values(values, sharing, allow_branch_ancestor);
     if !replacements.is_empty() {
         crate::replace_locals::replace_locals(block, &replacements);
     }
@@ -408,6 +466,1064 @@ pub fn declared_locals_exceed_limit(block: &Block) -> bool {
         exceeded = exceeded || own_locals_exceed_limit(&function.body.0, function.parameters.len()));
     // Not for a function no longer in the tree.
     exceeded && scope(&block.0, 0)
+}
+
+/// Re-coalesces any function still exceeding Luau's local limit after late AST
+/// passes (such as `final_guards`) have collapsed duplicated branches whose
+/// shared SSA locals originally forced `LocalDeclarer` to hoist hundreds of
+/// declarations into an outer scope and blocked earlier loop-scoped coalescing.
+pub fn recoalesce_over_limit_functions(block: &mut Block, sharing: Sharing) {
+    fn collect_own_locals(statements: &[Statement], out: &mut FxHashSet<RcLocal>) {
+        for statement in statements {
+            if let Statement::Assign(assign) = statement && assign.prefix {
+                for left in &assign.left {
+                    if let Some(local) = left.as_local() {
+                        out.insert(local.clone());
+                    }
+                }
+            }
+            match statement {
+                Statement::If(node) => {
+                    collect_own_locals(&node.then_block.lock().0, out);
+                    collect_own_locals(&node.else_block.lock().0, out);
+                }
+                Statement::While(node) => collect_own_locals(&node.block.lock().0, out),
+                Statement::Repeat(node) => collect_own_locals(&node.block.lock().0, out),
+                Statement::NumericFor(node) => {
+                    out.insert(node.counter.clone());
+                    collect_own_locals(&node.block.lock().0, out);
+                }
+                Statement::GenericFor(node) => {
+                    out.extend(node.res_locals.iter().cloned());
+                    collect_own_locals(&node.block.lock().0, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn strip_own_declarations(block: &mut Block, clear_synthetic_names: bool) {
+        fn clear_if_synthetic(local: &RcLocal) {
+            if !local.preserve_binding() {
+                let mut inner = local.0.lock();
+                if inner.source_name().is_none() {
+                    inner.0 = None;
+                }
+            }
+        }
+        block.0.retain_mut(|statement| match statement {
+            Statement::Assign(assign) if assign.prefix => {
+                if clear_synthetic_names {
+                    for left in &assign.left {
+                        if let Some(local) = left.as_local() {
+                            clear_if_synthetic(local);
+                        }
+                    }
+                }
+                if assign.right.is_empty() {
+                    return false;
+                }
+                assign.prefix = false;
+                true
+            }
+            Statement::If(node) => {
+                strip_own_declarations(&mut node.then_block.lock(), clear_synthetic_names);
+                strip_own_declarations(&mut node.else_block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::While(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::Repeat(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::NumericFor(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            Statement::GenericFor(node) => {
+                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
+                true
+            }
+            _ => true,
+        });
+    }
+
+    fn collect_own_locals_ordered(
+        statements: &[Statement],
+        seen: &mut FxHashSet<RcLocal>,
+        out: &mut Vec<RcLocal>,
+    ) {
+        fn push(local: &RcLocal, seen: &mut FxHashSet<RcLocal>, out: &mut Vec<RcLocal>) {
+            if seen.insert(local.clone()) {
+                out.push(local.clone());
+            }
+        }
+        for statement in statements {
+            if let Statement::Assign(assign) = statement && assign.prefix {
+                for left in &assign.left {
+                    if let Some(local) = left.as_local() {
+                        push(local, seen, out);
+                    }
+                }
+            }
+            match statement {
+                Statement::If(node) => {
+                    collect_own_locals_ordered(&node.then_block.lock().0, seen, out);
+                    collect_own_locals_ordered(&node.else_block.lock().0, seen, out);
+                }
+                Statement::While(node) => collect_own_locals_ordered(&node.block.lock().0, seen, out),
+                Statement::Repeat(node) => collect_own_locals_ordered(&node.block.lock().0, seen, out),
+                Statement::NumericFor(node) => {
+                    push(&node.counter, seen, out);
+                    collect_own_locals_ordered(&node.block.lock().0, seen, out);
+                }
+                Statement::GenericFor(node) => {
+                    for local in &node.res_locals {
+                        push(local, seen, out);
+                    }
+                    collect_own_locals_ordered(&node.block.lock().0, seen, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_used_names(statements: &[Statement], used: &mut FxHashSet<String>) {
+        let record_local = |local: &RcLocal, used: &mut FxHashSet<String>| {
+            if let Some(name) = local.0.lock().0.as_ref() {
+                used.insert(name.clone());
+            }
+        };
+        for statement in statements {
+            if let Statement::Assign(assign) = statement {
+                for left in &assign.left {
+                    if let Some(local) = left.as_local() {
+                        record_local(local, used);
+                    }
+                }
+            }
+            statement.traverse_rvalues_ref(&mut |value| match value {
+                RValue::Local(local) => record_local(local, used),
+                RValue::Global(global) => {
+                    used.insert(global.to_string());
+                }
+                RValue::Closure(closure) => {
+                    let function = closure.function.0.lock();
+                    for param in &function.parameters {
+                        record_local(param, used);
+                    }
+                    collect_used_names(&function.body.0, used);
+                }
+                _ => {}
+            });
+            match statement {
+                Statement::If(node) => {
+                    collect_used_names(&node.then_block.lock().0, used);
+                    collect_used_names(&node.else_block.lock().0, used);
+                }
+                Statement::While(node) => collect_used_names(&node.block.lock().0, used),
+                Statement::Repeat(node) => collect_used_names(&node.block.lock().0, used),
+                Statement::NumericFor(node) => {
+                    record_local(&node.counter, used);
+                    collect_used_names(&node.block.lock().0, used);
+                }
+                Statement::GenericFor(node) => {
+                    for local in &node.res_locals {
+                        record_local(local, used);
+                    }
+                    collect_used_names(&node.block.lock().0, used);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn name_unnamed_own_locals(
+        body: &Block,
+        parameters: &[RcLocal],
+        enclosing: &FxHashSet<RcLocal>,
+    ) {
+        let mut used = FxHashSet::default();
+        for local in enclosing.iter().chain(parameters.iter()) {
+            if let Some(name) = local.0.lock().0.as_ref() {
+                used.insert(name.clone());
+            }
+        }
+        collect_used_names(&body.0, &mut used);
+        let mut seen = FxHashSet::default();
+        let mut ordered = Vec::new();
+        collect_own_locals_ordered(&body.0, &mut seen, &mut ordered);
+        let mut next_index = 1usize;
+        for local in ordered {
+            let mut inner = local.0.lock();
+            if inner.0.is_none() {
+                loop {
+                    let candidate = format!("v{next_index}");
+                    next_index += 1;
+                    if used.insert(candidate.clone()) {
+                        inner.set_counted_name(candidate, "v");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn visit_function(
+        body: &mut Block,
+        parameters: &[RcLocal],
+        enclosing: &FxHashSet<RcLocal>,
+        sharing: Sharing,
+    ) {
+        if own_locals_exceed_limit(&body.0, parameters.len()) {
+            let upvalues: Vec<RcLocal> = enclosing.iter().cloned().collect();
+            strip_own_declarations(body, true);
+            coalesce_generated_locals_in_function_ex(
+                body,
+                &FxHashSet::default(),
+                parameters,
+                &upvalues,
+                sharing,
+                true,
+            );
+            let taken = std::mem::take(body);
+            let wrapped = triomphe::Arc::new(parking_lot::Mutex::new(taken));
+            crate::local_declarations::LocalDeclarer::default().declare_locals(
+                triomphe::Arc::clone(&wrapped),
+                upvalues.iter().chain(parameters),
+            );
+            *body = triomphe::Arc::try_unwrap(wrapped).unwrap().into_inner();
+            // Refill synthetic names cleared before coalescing so huge functions
+            // that exceed `refine_final_names` budgets never fall back to `UNNAMED_<hash>`.
+            name_unnamed_own_locals(body, parameters, enclosing);
+        }
+        if own_locals_exceed_limit(&body.0, parameters.len())
+            && color_over_limit_function_cfg(body, parameters, enclosing, sharing)
+        {
+            let upvalues: Vec<RcLocal> = enclosing.iter().cloned().collect();
+            let taken = std::mem::take(body);
+            let wrapped = triomphe::Arc::new(parking_lot::Mutex::new(taken));
+            crate::local_declarations::LocalDeclarer::default().declare_locals(
+                triomphe::Arc::clone(&wrapped),
+                upvalues.iter().chain(parameters),
+            );
+            *body = triomphe::Arc::try_unwrap(wrapped).unwrap().into_inner();
+            name_unnamed_own_locals(body, parameters, enclosing);
+        }
+        let mut child_enclosing = enclosing.clone();
+        child_enclosing.extend(parameters.iter().cloned());
+        collect_own_locals(&body.0, &mut child_enclosing);
+        for_each_closure(body, &mut |function| {
+            let params = function.parameters.clone();
+            visit_function(&mut function.body, &params, &child_enclosing, sharing);
+        });
+    }
+
+    visit_function(block, &[], &FxHashSet::default(), sharing);
+}
+
+#[derive(Default)]
+struct CfgNode {
+    reads: Vec<u64>,
+    defs: Vec<u64>,
+    succs: Vec<usize>,
+    empty_decl_id: Option<usize>,
+}
+
+#[derive(Clone)]
+struct DispatchInfo {
+    sel: RcLocal,
+    bounds: Option<(i64, i64)>,
+    arms: FxHashMap<i64, usize>,
+    else_entry: Option<usize>,
+    after_while: usize,
+    cond_node: usize,
+}
+
+impl DispatchInfo {
+    fn resolve(&self, value: i64) -> usize {
+        if let Some((lo, hi)) = self.bounds
+            && (value < lo || value > hi)
+        {
+            return self.after_while;
+        }
+        if let Some(&target) = self.arms.get(&value) {
+            return target;
+        }
+        self.else_entry.unwrap_or(self.cond_node)
+    }
+}
+
+fn as_exact_int(value: &RValue) -> Option<i64> {
+    match value {
+        RValue::Literal(crate::Literal::Number(n))
+            if n.is_finite() && n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n < (i64::MAX as f64) =>
+        {
+            Some(*n as i64)
+        }
+        RValue::Unary(u) if u.operation == crate::UnaryOperation::Negate => {
+            as_exact_int(&u.value).and_then(i64::checked_neg)
+        }
+        _ => None,
+    }
+}
+
+fn match_local_eq_int(cond: &RValue) -> Option<(RcLocal, i64)> {
+    let RValue::Binary(bin) = cond else { return None };
+    if bin.operation != crate::BinaryOperation::Equal {
+        return None;
+    }
+    if let (RValue::Local(local), Some(k)) = (bin.left.as_ref(), as_exact_int(&bin.right)) {
+        return Some((local.clone(), k));
+    }
+    if let (Some(k), RValue::Local(local)) = (as_exact_int(&bin.left), bin.right.as_ref()) {
+        return Some((local.clone(), k));
+    }
+    None
+}
+
+fn match_while_range_bounds(cond: &RValue) -> Option<(RcLocal, Option<(i64, i64)>)> {
+    if let RValue::Binary(b) = cond {
+        if b.operation == crate::BinaryOperation::And {
+            let extract = |expr: &RValue| -> Option<(RcLocal, bool, i64)> {
+                let RValue::Binary(b) = expr else { return None };
+                match (b.left.as_ref(), b.operation, b.right.as_ref()) {
+                    (RValue::Local(l), crate::BinaryOperation::GreaterThanOrEqual, r) => Some((l.clone(), true, as_exact_int(r)?)),
+                    (RValue::Local(l), crate::BinaryOperation::GreaterThan, r) => Some((l.clone(), true, as_exact_int(r)?.checked_add(1)?)),
+                    (RValue::Local(l), crate::BinaryOperation::LessThanOrEqual, r) => Some((l.clone(), false, as_exact_int(r)?)),
+                    (RValue::Local(l), crate::BinaryOperation::LessThan, r) => Some((l.clone(), false, as_exact_int(r)?.checked_sub(1)?)),
+                    (l, crate::BinaryOperation::LessThanOrEqual, RValue::Local(r)) => Some((r.clone(), true, as_exact_int(l)?)),
+                    (l, crate::BinaryOperation::LessThan, RValue::Local(r)) => Some((r.clone(), true, as_exact_int(l)?.checked_add(1)?)),
+                    (l, crate::BinaryOperation::GreaterThanOrEqual, RValue::Local(r)) => Some((r.clone(), false, as_exact_int(l)?)),
+                    (l, crate::BinaryOperation::GreaterThan, RValue::Local(r)) => Some((r.clone(), false, as_exact_int(l)?.checked_sub(1)?)),
+                    _ => None,
+                }
+            };
+            let (l1, is_lo1, v1) = extract(&b.left)?;
+            let (l2, is_lo2, v2) = extract(&b.right)?;
+            if l1 != l2 || is_lo1 == is_lo2 {
+                return None;
+            }
+            let (lo, hi) = if is_lo1 { (v1, v2) } else { (v2, v1) };
+            return Some((l1, Some((lo, hi))));
+        }
+        return match (b.left.as_ref(), b.operation, b.right.as_ref()) {
+            (RValue::Local(l), crate::BinaryOperation::GreaterThanOrEqual, r) => Some((l.clone(), Some((as_exact_int(r)?, i64::MAX)))),
+            (RValue::Local(l), crate::BinaryOperation::GreaterThan, r) => Some((l.clone(), Some((as_exact_int(r)?.checked_add(1)?, i64::MAX)))),
+            (RValue::Local(l), crate::BinaryOperation::LessThanOrEqual, r) => Some((l.clone(), Some((i64::MIN, as_exact_int(r)?)))),
+            (RValue::Local(l), crate::BinaryOperation::LessThan, r) => Some((l.clone(), Some((i64::MIN, as_exact_int(r)?.checked_sub(1)?)))),
+            (RValue::Local(l), crate::BinaryOperation::NotEqual, r) => {
+                let _ = as_exact_int(r)?;
+                Some((l.clone(), None))
+            }
+            (l, crate::BinaryOperation::NotEqual, RValue::Local(r)) => {
+                let _ = as_exact_int(l)?;
+                Some((r.clone(), None))
+            }
+            _ => None,
+        };
+    }
+    if let RValue::Local(l) = cond {
+        return Some((l.clone(), None));
+    }
+    None
+}
+
+fn flatten_selector_if_chain(
+    block: &Block,
+    expected_sel: Option<&RcLocal>,
+) -> Option<(RcLocal, Vec<(i64, triomphe::Arc<parking_lot::Mutex<Block>>)>, Option<triomphe::Arc<parking_lot::Mutex<Block>>>)> {
+    let mut single_if = None;
+    for stmt in &block.0 {
+        match stmt {
+            Statement::Empty(_) | Statement::Comment(_) => {}
+            Statement::Assign(a) if a.prefix && a.right.is_empty() => {}
+            Statement::If(node) if single_if.is_none() => single_if = Some(node.clone()),
+            _ => return None,
+        }
+    }
+    let mut current = single_if?;
+    let mut sel: Option<RcLocal> = expected_sel.cloned();
+    let mut seen = FxHashSet::default();
+    let mut arms = Vec::new();
+    let else_block;
+    loop {
+        let (cond_sel, key) = match_local_eq_int(&current.condition)?;
+        if let Some(ref existing) = sel {
+            if *existing != cond_sel {
+                return None;
+            }
+        } else {
+            sel = Some(cond_sel);
+        }
+        if !seen.insert(key) {
+            return None;
+        }
+        arms.push((key, triomphe::Arc::clone(&current.then_block)));
+        let next_if = {
+            let guard = current.else_block.lock();
+            let mut found = None;
+            let mut count = 0usize;
+            for stmt in &guard.0 {
+                match stmt {
+                    Statement::Empty(_) | Statement::Comment(_) => {}
+                    Statement::If(node) => {
+                        found = Some(node.clone());
+                        count += 1;
+                    }
+                    _ => count += 1,
+                }
+            }
+            if count == 0 {
+                else_block = None;
+                break;
+            }
+            if count == 1 && found.is_some() {
+                found
+            } else {
+                else_block = Some(triomphe::Arc::clone(&current.else_block));
+                break;
+            }
+        };
+        current = next_if?;
+    }
+    if arms.len() < 2 {
+        return None;
+    }
+    Some((sel?, arms, else_block))
+}
+
+fn match_const_sel_assign(stmt: &Statement, sel: &RcLocal) -> Option<i64> {
+    let Statement::Assign(assign) = stmt else { return None };
+    if assign.compound || assign.left.len() != 1 || assign.right.len() != 1 {
+        return None;
+    }
+    if assign.left[0].as_local() != Some(sel) {
+        return None;
+    }
+    as_exact_int(&assign.right[0])
+}
+
+/// Exact backward AST-CFG liveness and greedy graph coloring fallback, run only
+/// when a structured function still declares more than [`LOCAL_LIMIT`] locals
+/// after lexical interval coalescing. Keeps captured, parameter, enclosing,
+/// preserved, and loop-control bindings separate, routes constant selector
+/// edges inside structured state-machine `while` loops directly to their target
+/// arm, and materializes `v = nil` for any coalesced empty `local v` that is
+/// live-out so uninitialized `nil` semantics stay exact even across loops.
+fn color_over_limit_function_cfg(
+    body: &mut Block,
+    parameters: &[RcLocal],
+    enclosing: &FxHashSet<RcLocal>,
+    sharing: Sharing,
+) -> bool {
+    const MAX_VARS: usize = 4096;
+    const MAX_NODES: usize = 131_072;
+
+    let mut blocked: FxHashSet<RcLocal> = enclosing.clone();
+    blocked.extend(parameters.iter().cloned());
+    let mut captured = FxHashSet::default();
+    let mut all_locals = Vec::new();
+    let mut seen_locals = FxHashSet::default();
+
+    fn scan_block(
+        block: &Block,
+        blocked: &mut FxHashSet<RcLocal>,
+        captured: &mut FxHashSet<RcLocal>,
+        seen: &mut FxHashSet<RcLocal>,
+        all: &mut Vec<RcLocal>,
+    ) -> bool {
+        fn record(local: &RcLocal, seen: &mut FxHashSet<RcLocal>, all: &mut Vec<RcLocal>) {
+            if seen.insert(local.clone()) {
+                all.push(local.clone());
+            }
+        }
+        for stmt in &block.0 {
+            if matches!(
+                stmt,
+                Statement::Goto(_)
+                    | Statement::Label(_)
+                    | Statement::NumForInit(_)
+                    | Statement::NumForNext(_)
+                    | Statement::GenericForInit(_)
+                    | Statement::GenericForNext(_)
+            ) {
+                return false;
+            }
+            collect_statement_captures(stmt, captured);
+            match stmt {
+                Statement::If(node) => {
+                    node.condition.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    if !scan_block(&node.then_block.lock(), blocked, captured, seen, all)
+                        || !scan_block(&node.else_block.lock(), blocked, captured, seen, all)
+                    {
+                        return false;
+                    }
+                }
+                Statement::While(node) => {
+                    node.condition.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    if !scan_block(&node.block.lock(), blocked, captured, seen, all) {
+                        return false;
+                    }
+                }
+                Statement::Repeat(node) => {
+                    node.condition.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    if !scan_block(&node.block.lock(), blocked, captured, seen, all) {
+                        return false;
+                    }
+                }
+                Statement::NumericFor(node) => {
+                    node.initial.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    node.limit.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    node.step.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    blocked.insert(node.counter.clone());
+                    if !scan_block(&node.block.lock(), blocked, captured, seen, all) {
+                        return false;
+                    }
+                }
+                Statement::GenericFor(node) => {
+                    for rv in &node.right {
+                        rv.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    }
+                    blocked.extend(node.res_locals.iter().cloned());
+                    if !scan_block(&node.block.lock(), blocked, captured, seen, all) {
+                        return false;
+                    }
+                }
+                _ => {
+                    stmt.visit_local_reads(&mut |l| { record(l, seen, all); true });
+                    stmt.visit_local_writes(&mut |l| { record(l, seen, all); true });
+                }
+            }
+        }
+        true
+    }
+
+    if !scan_block(body, &mut blocked, &mut captured, &mut seen_locals, &mut all_locals) {
+        return false;
+    }
+    blocked.extend(captured.iter().cloned());
+
+    let mut vars = Vec::new();
+    let mut var_index: FxHashMap<RcLocal, usize> = FxHashMap::default();
+    let mut palette_keys: Vec<Option<String>> = Vec::new();
+    for local in all_locals {
+        if blocked.contains(&local) || local.preserve_binding() {
+            continue;
+        }
+        let palette = {
+            let inner = local.0.lock();
+            if inner.4.conditional_result || inner.4.parameter {
+                continue;
+            }
+            if let Some(name) = inner.source_name() {
+                if sharing < Sharing::Eager
+                    || !inner.2.iter().all(|b| matches!(b.origin, crate::BindingOrigin::DebugLocal { .. }))
+                {
+                    continue;
+                }
+                if sharing == Sharing::AnyName { None } else { Some(name.to_owned()) }
+            } else {
+                None
+            }
+        };
+        let idx = vars.len();
+        if idx >= MAX_VARS {
+            return false;
+        }
+        var_index.insert(local.clone(), idx);
+        vars.push(local);
+        palette_keys.push(palette);
+    }
+    let nvars = vars.len();
+    if nvars <= 1 {
+        return false;
+    }
+    let words = nvars.div_ceil(64);
+
+    struct Builder<'a> {
+        words: usize,
+        var_index: &'a FxHashMap<RcLocal, usize>,
+        captured: &'a FxHashSet<RcLocal>,
+        nodes: Vec<CfgNode>,
+        dispatch_by_cond: FxHashMap<usize, DispatchInfo>,
+        next_empty_decl: usize,
+        overflow: bool,
+    }
+
+    impl<'a> Builder<'a> {
+        fn new_node(&mut self, succs: Vec<usize>) -> usize {
+            if self.nodes.len() >= MAX_NODES {
+                self.overflow = true;
+                return 0;
+            }
+            let id = self.nodes.len();
+            self.nodes.push(CfgNode {
+                reads: vec![0; self.words],
+                defs: vec![0; self.words],
+                succs,
+                empty_decl_id: None,
+            });
+            id
+        }
+
+        fn set_read(&mut self, nid: usize, local: &RcLocal) {
+            if let Some(&vi) = self.var_index.get(local) {
+                self.nodes[nid].reads[vi / 64] |= 1u64 << (vi % 64);
+            }
+        }
+
+        fn set_def(&mut self, nid: usize, local: &RcLocal) {
+            if let Some(&vi) = self.var_index.get(local) {
+                self.nodes[nid].defs[vi / 64] |= 1u64 << (vi % 64);
+            }
+        }
+
+        fn build_rvalue_reads(&mut self, nid: usize, rv: &RValue) {
+            rv.visit_local_reads(&mut |l| {
+                self.set_read(nid, l);
+                true
+            });
+        }
+
+        fn build_block(
+            &mut self,
+            block: &Block,
+            mut next: usize,
+            break_t: Option<usize>,
+            cont_t: Option<usize>,
+        ) -> usize {
+            for stmt in block.0.iter().rev() {
+                if self.overflow {
+                    return 0;
+                }
+                next = self.build_stmt(stmt, next, break_t, cont_t);
+            }
+            next
+        }
+
+        fn build_stmt(
+            &mut self,
+            stmt: &Statement,
+            next: usize,
+            break_t: Option<usize>,
+            cont_t: Option<usize>,
+        ) -> usize {
+            match stmt {
+                Statement::Empty(_) | Statement::Comment(_) => next,
+                Statement::Break(_) => break_t.unwrap_or(next),
+                Statement::Continue(_) => cont_t.unwrap_or(next),
+                Statement::Return(_) => {
+                    let nid = self.new_node(Vec::new());
+                    stmt.visit_local_reads(&mut |l| { self.set_read(nid, l); true });
+                    nid
+                }
+                Statement::If(node) => {
+                    let then_entry = self.build_block(&node.then_block.lock(), next, break_t, cont_t);
+                    let else_entry = self.build_block(&node.else_block.lock(), next, break_t, cont_t);
+                    let nid = self.new_node(vec![then_entry, else_entry]);
+                    self.build_rvalue_reads(nid, &node.condition);
+                    nid
+                }
+                Statement::While(node) => {
+                    let bounds_match = match_while_range_bounds(&node.condition).or_else(|| {
+                        matches!(node.condition, RValue::Literal(crate::Literal::Boolean(true)))
+                            .then_some(())
+                            .and_then(|()| None)
+                    });
+                    let expected = bounds_match.as_ref().map(|(s, _)| s);
+                    let chain = if bounds_match.is_some()
+                        || matches!(node.condition, RValue::Literal(crate::Literal::Boolean(true)))
+                    {
+                        flatten_selector_if_chain(&node.block.lock(), expected)
+                            .filter(|(sel, _, _)| !self.captured.contains(sel))
+                    } else {
+                        None
+                    };
+                    if let Some((sel, arms, else_blk)) = chain {
+                        let cond_node = self.new_node(Vec::new());
+                        self.build_rvalue_reads(cond_node, &node.condition);
+                        self.set_read(cond_node, &sel);
+                        let mut arm_map = FxHashMap::default();
+                        let mut arm_entries = Vec::with_capacity(arms.len());
+                        for (key, _) in &arms {
+                            let ae = self.new_node(Vec::new());
+                            arm_map.insert(*key, ae);
+                            arm_entries.push(ae);
+                        }
+                        let else_entry = else_blk.as_ref().map(|_| self.new_node(Vec::new()));
+                        let info = DispatchInfo {
+                            sel,
+                            bounds: bounds_match.and_then(|(_, b)| b),
+                            arms: arm_map,
+                            else_entry,
+                            after_while: next,
+                            cond_node,
+                        };
+                        self.dispatch_by_cond.insert(cond_node, info);
+                        let mut cond_succs = arm_entries.clone();
+                        if let Some(ee) = else_entry {
+                            cond_succs.push(ee);
+                        }
+                        cond_succs.push(next);
+                        self.nodes[cond_node].succs = cond_succs;
+                        for ((_, blk), ae) in arms.into_iter().zip(arm_entries) {
+                            let entry = self.build_block(&blk.lock(), cond_node, Some(next), Some(cond_node));
+                            self.nodes[ae].succs.push(entry);
+                        }
+                        if let (Some(blk), Some(ee)) = (else_blk, else_entry) {
+                            let entry = self.build_block(&blk.lock(), cond_node, Some(next), Some(cond_node));
+                            self.nodes[ee].succs.push(entry);
+                        }
+                        cond_node
+                    } else {
+                        let cond_node = self.new_node(Vec::new());
+                        self.build_rvalue_reads(cond_node, &node.condition);
+                        let body_entry = self.build_block(&node.block.lock(), cond_node, Some(next), Some(cond_node));
+                        self.nodes[cond_node].succs = vec![body_entry, next];
+                        cond_node
+                    }
+                }
+                Statement::Repeat(node) => {
+                    let is_one_shot = matches!(node.condition, RValue::Literal(crate::Literal::Boolean(true)));
+                    let cond_node = self.new_node(vec![next]);
+                    self.build_rvalue_reads(cond_node, &node.condition);
+                    let body_entry = self.build_block(&node.block.lock(), cond_node, Some(next), Some(cond_node));
+                    if !is_one_shot {
+                        self.nodes[cond_node].succs.push(body_entry);
+                    }
+                    body_entry
+                }
+                Statement::NumericFor(node) => {
+                    let hdr = self.new_node(Vec::new());
+                    let body_entry = self.build_block(&node.block.lock(), hdr, Some(next), Some(hdr));
+                    self.nodes[hdr].succs = vec![body_entry, next];
+                    let init = self.new_node(vec![hdr]);
+                    self.build_rvalue_reads(init, &node.initial);
+                    self.build_rvalue_reads(init, &node.limit);
+                    self.build_rvalue_reads(init, &node.step);
+                    init
+                }
+                Statement::GenericFor(node) => {
+                    let hdr = self.new_node(Vec::new());
+                    let body_entry = self.build_block(&node.block.lock(), hdr, Some(next), Some(hdr));
+                    self.nodes[hdr].succs = vec![body_entry, next];
+                    let init = self.new_node(vec![hdr]);
+                    for rv in &node.right {
+                        self.build_rvalue_reads(init, rv);
+                    }
+                    init
+                }
+                Statement::Assign(assign) => {
+                    let target = self
+                        .dispatch_by_cond
+                        .get(&next)
+                        .and_then(|info| match_const_sel_assign(stmt, &info.sel).map(|k| info.resolve(k)))
+                        .unwrap_or(next);
+                    let nid = self.new_node(vec![target]);
+                    stmt.visit_local_reads(&mut |l| { self.set_read(nid, l); true });
+                    for left in &assign.left {
+                        if let Some(local) = left.as_local() {
+                            self.set_def(nid, local);
+                        }
+                    }
+                    if assign.prefix && assign.right.is_empty() {
+                        let did = self.next_empty_decl;
+                        self.next_empty_decl += 1;
+                        self.nodes[nid].empty_decl_id = Some(did);
+                    }
+                    nid
+                }
+                _ => {
+                    let nid = self.new_node(vec![next]);
+                    stmt.visit_local_reads(&mut |l| { self.set_read(nid, l); true });
+                    nid
+                }
+            }
+        }
+    }
+
+    let mut builder = Builder {
+        words,
+        var_index: &var_index,
+        captured: &captured,
+        nodes: Vec::new(),
+        dispatch_by_cond: FxHashMap::default(),
+        next_empty_decl: 0,
+        overflow: false,
+    };
+    let exit_node = builder.new_node(Vec::new());
+    let entry_node = builder.build_block(body, exit_node, None, None);
+    if builder.overflow || builder.nodes.is_empty() {
+        return false;
+    }
+
+    let nnodes = builder.nodes.len();
+    let mut live_in = vec![0u64; nnodes * words];
+    let mut live_out = vec![0u64; nnodes * words];
+    let mut scratch_out = vec![0u64; words];
+    let mut changed = true;
+    let mut iters = 0usize;
+    while changed && iters < 256 {
+        changed = false;
+        iters += 1;
+        // Nodes are created post-order (successors generally have lower indices).
+        for nid in 0..nnodes {
+            scratch_out.fill(0);
+            for &succ in &builder.nodes[nid].succs {
+                let soff = succ * words;
+                for w in 0..words {
+                    scratch_out[w] |= live_in[soff + w];
+                }
+            }
+            let off = nid * words;
+            let node = &builder.nodes[nid];
+            for w in 0..words {
+                let new_out = scratch_out[w];
+                let new_in = node.reads[w] | (new_out & !node.defs[w]);
+                if live_out[off + w] != new_out || live_in[off + w] != new_in {
+                    live_out[off + w] = new_out;
+                    live_in[off + w] = new_in;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        return false;
+    }
+
+    let mut adj = vec![0u64; nvars * words];
+    let add_clique = |adj: &mut [u64], bits: &[u64]| {
+        for wu in 0..words {
+            let mut m = bits[wu];
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let u = wu * 64 + b;
+                let uoff = u * words;
+                for wv in 0..words {
+                    adj[uoff + wv] |= bits[wv];
+                }
+                adj[uoff + wu] &= !(1u64 << b);
+            }
+        }
+    };
+    let add_bipartite = |adj: &mut [u64], left: &[u64], right: &[u64]| {
+        for wu in 0..words {
+            let mut m = left[wu];
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let u = wu * 64 + b;
+                let uoff = u * words;
+                for wv in 0..words {
+                    let rv = right[wv] & if wv == wu { !(1u64 << b) } else { u64::MAX };
+                    if rv != 0 {
+                        adj[uoff + wv] |= rv;
+                        let mut mr = rv;
+                        while mr != 0 {
+                            let br = mr.trailing_zeros() as usize;
+                            mr &= mr - 1;
+                            let v = wv * 64 + br;
+                            adj[v * words + wu] |= 1u64 << b;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let mut live_defs = vec![0u64; words];
+    for nid in 0..nnodes {
+        let off = nid * words;
+        add_clique(&mut adj, &live_in[off..off + words]);
+        if builder.nodes[nid].empty_decl_id.is_some() {
+            // Only empty declarations that are actually live-out are kept as
+            // `v = nil`; dead hoisted `local v1, v2, ...` entries are dropped
+            // and must not form a false interference clique.
+            let mut any = false;
+            for w in 0..words {
+                let ld = builder.nodes[nid].defs[w] & live_out[off + w];
+                live_defs[w] = ld;
+                any |= ld != 0;
+            }
+            if any {
+                add_clique(&mut adj, &live_defs);
+                add_bipartite(&mut adj, &live_defs, &live_out[off..off + words]);
+            }
+        } else {
+            add_clique(&mut adj, &builder.nodes[nid].defs);
+            add_bipartite(&mut adj, &builder.nodes[nid].defs, &live_out[off..off + words]);
+        }
+    }
+    let eoff = entry_node * words;
+    add_clique(&mut adj, &live_in[eoff..eoff + words]);
+
+    let mut order: Vec<usize> = (0..nvars).collect();
+    let degrees: Vec<u32> = (0..nvars)
+        .map(|u| adj[u * words..(u + 1) * words].iter().map(|w| w.count_ones()).sum())
+        .collect();
+    order.sort_by(|&a, &b| degrees[b].cmp(&degrees[a]).then_with(|| vars[a].stable_id().cmp(&vars[b].stable_id())));
+
+    let mut color_of = vec![usize::MAX; nvars];
+    let mut color_palette: Vec<Option<String>> = Vec::new();
+    let mut color_rep: Vec<RcLocal> = Vec::new();
+    let mut color_size: Vec<usize> = Vec::new();
+    let mut used_colors = Vec::new();
+    for u in order {
+        used_colors.clear();
+        let uoff = u * words;
+        for w in 0..words {
+            let mut m = adj[uoff + w];
+            while m != 0 {
+                let b = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let c = color_of[w * 64 + b];
+                if c != usize::MAX {
+                    used_colors.push(c);
+                }
+            }
+        }
+        let wanted = &palette_keys[u];
+        let chosen = (0..color_rep.len()).find(|c| &color_palette[*c] == wanted && !used_colors.contains(c));
+        let c = match chosen {
+            Some(c) => {
+                color_size[c] += 1;
+                c
+            }
+            None => {
+                let c = color_rep.len();
+                color_palette.push(wanted.clone());
+                color_rep.push(vars[u].clone());
+                color_size.push(1);
+                c
+            }
+        };
+        color_of[u] = c;
+    }
+    if color_rep.len() >= nvars {
+        return false;
+    }
+
+    // Preserve explicit `v = nil` resets for any empty `local v` that is
+    // live-out and now shares storage with another variable.
+    let mut empty_decl_live: FxHashMap<usize, usize> = FxHashMap::default();
+    for (nid, node) in builder.nodes.iter().enumerate() {
+        if let Some(did) = node.empty_decl_id {
+            empty_decl_live.insert(did, nid);
+        }
+    }
+    let mut cursor = 0usize;
+    fn materialize_live_empty_decls(
+        block: &mut Block,
+        cursor: &mut usize,
+        empty_decl_live: &FxHashMap<usize, usize>,
+        live_out: &[u64],
+        words: usize,
+        var_index: &FxHashMap<RcLocal, usize>,
+        color_of: &[usize],
+        color_size: &[usize],
+    ) {
+        for stmt in block.0.iter_mut().rev() {
+            match stmt {
+                Statement::Empty(_) | Statement::Comment(_) | Statement::Break(_) | Statement::Continue(_) | Statement::Return(_) => {}
+                Statement::If(node) => {
+                    materialize_live_empty_decls(&mut node.then_block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.else_block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                }
+                Statement::While(node) => {
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                }
+                Statement::Repeat(node) => {
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                }
+                Statement::NumericFor(node) => {
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                }
+                Statement::GenericFor(node) => {
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                }
+                Statement::Assign(assign) if assign.prefix && assign.right.is_empty() => {
+                    let did = *cursor;
+                    *cursor += 1;
+                    if let Some(&nid) = empty_decl_live.get(&did) {
+                        let off = nid * words;
+                        let mut keep_left = Vec::new();
+                        for left in &assign.left {
+                            if let Some(local) = left.as_local()
+                                && let Some(&vi) = var_index.get(local)
+                                && color_size[color_of[vi]] > 1
+                                && (live_out[off + vi / 64] & (1u64 << (vi % 64))) != 0
+                            {
+                                keep_left.push(left.clone());
+                            }
+                        }
+                        if !keep_left.is_empty() {
+                            let n = keep_left.len();
+                            assign.prefix = false;
+                            assign.left = keep_left;
+                            assign.right = vec![crate::Literal::Nil.into(); n];
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !empty_decl_live.is_empty() {
+        materialize_live_empty_decls(body, &mut cursor, &empty_decl_live, &live_out, words, &var_index, &color_of, &color_size);
+    }
+
+    let mut replacements = FxHashMap::default();
+    let mut mixed = Vec::new();
+    for (u, local) in vars.iter().enumerate() {
+        let rep = &color_rep[color_of[u]];
+        if local != rep {
+            replacements.insert(local.clone(), rep.clone());
+            if sharing == Sharing::AnyName && !mixed.contains(rep) {
+                mixed.push(rep.clone());
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return false;
+    }
+    let strip_and_clear = |b: &mut Block| {
+        fn walk(block: &mut Block) {
+            block.0.retain_mut(|statement| match statement {
+                Statement::Assign(assign) if assign.prefix => {
+                    for left in &assign.left {
+                        if let Some(local) = left.as_local() && !local.preserve_binding() {
+                            let mut inner = local.0.lock();
+                            if inner.source_name().is_none() {
+                                inner.0 = None;
+                            }
+                        }
+                    }
+                    if assign.right.is_empty() {
+                        return false;
+                    }
+                    assign.prefix = false;
+                    true
+                }
+                _ => {
+                    for_each_nested_block(statement, &mut walk);
+                    true
+                }
+            });
+        }
+        walk(b);
+    };
+    strip_and_clear(body);
+    crate::replace_locals::replace_locals(body, &replacements);
+    for local in mixed {
+        local.0.lock().0 = None;
+    }
+    true
 }
 
 /// Scopes the declarations of every function over Luau's local limit with
@@ -543,7 +1659,7 @@ fn scope_runs(block: &mut Block, trailing: Option<&RValue>) {
         };
         let start = index;
         let mut next = start;
-        while next < end {
+        while next < end && end + 1 < count {
             next += 1;
             end = end.max(declared_until(&block.0[next]).unwrap_or(next));
         }
@@ -611,33 +1727,53 @@ fn folds_into_its_use(info: &LocalInfo) -> bool {
 }
 
 /// The replacements, and the slots that took locals of other names.
-fn coalesce_values(values: Vec<LocalInfo>, sharing: Sharing) -> (FxHashMap<RcLocal, RcLocal>, Vec<RcLocal>) {
+fn coalesce_values(
+    values: Vec<LocalInfo>,
+    sharing: Sharing,
+    allow_branch_ancestor: bool,
+) -> (FxHashMap<RcLocal, RcLocal>, Vec<RcLocal>) {
     let mut scopes: FxHashMap<(ScopeKey, Option<String>), ScopeGroups> = FxHashMap::default();
     let mut replacements = FxHashMap::default();
     let mut mixed = Vec::new();
     for info in values {
         if info.blocked || (sharing < Sharing::Eager && folds_into_its_use(&info)) { continue; }
-        // Storage is shared only between locals of one spelling: unnamed
-        // temporaries, or, when eager, source locals of the same name (`do
-        // local a = ... end` repeated past the limit, flattened into one
-        // scope, becomes one reassigned `a`); at `AnyName`, any.
         let Some(spelling) = storage_spelling(&info.local, sharing) else { continue; };
         let spelling = if sharing == Sharing::AnyName { None } else { spelling };
         let ready = if info.occurrences.iter().any(|occurrence|
             occurrence.position == info.first && occurrence.branches == info.branch_scope)
         { info.last + usize::from(sharing < Sharing::Eager) } else { 0 };
-        let scope = scopes.entry(((info.loop_scope.clone(), info.branch_scope.clone()), spelling)).or_default();
-        let mut start = 0;
+        let info_loop_carried = !info.loop_scope.is_empty() && is_loop_carried(&info);
+        let min_depth = if allow_branch_ancestor && !info_loop_carried {
+            0
+        } else {
+            info.branch_scope.len()
+        };
+        let mut chosen_key: Option<(ScopeKey, Option<String>)> = None;
         let mut selected = None;
-        while let Some(index) = scope.available.first_ready(start, info.first) {
-            let group = &mut scope.groups[index];
-            // First positions are monotone. Expired intervals cannot interfere
-            // with this or any later candidate, even on conditional branches.
-            group.members.retain(|member| member.last >= info.first);
-            if can_join_group(group, &info, sharing) { selected = Some(index); break; }
-            start = index + 1;
+        for depth in (min_depth..=info.branch_scope.len()).rev() {
+            let is_ancestor = depth < info.branch_scope.len();
+            let key = ((info.loop_scope.clone(), info.branch_scope[..depth].to_vec()), spelling.clone());
+            let Some(scope) = scopes.get_mut(&key) else { continue; };
+            let mut start = 0;
+            while let Some(index) = scope.available.first_ready(start, info.first) {
+                let group = &mut scope.groups[index];
+                if !is_ancestor {
+                    group.members.retain(|member| member.last >= info.first);
+                }
+                if can_join_group(group, &info, sharing, is_ancestor) {
+                    chosen_key = Some(key);
+                    selected = Some(index);
+                    break;
+                }
+                start = index + 1;
+            }
+            if selected.is_some() {
+                break;
+            }
         }
-        if let Some(index) = selected {
+        if let (Some(key), Some(index)) = (chosen_key, selected) {
+            let is_ancestor = key.0 .1.len() < info.branch_scope.len();
+            let scope = scopes.get_mut(&key).unwrap();
             let group = &mut scope.groups[index];
             if sharing == Sharing::AnyName
                 && storage_spelling(&info.local, sharing) != storage_spelling(&group.representative.local, sharing)
@@ -647,8 +1783,11 @@ fn coalesce_values(values: Vec<LocalInfo>, sharing: Sharing) -> (FxHashMap<RcLoc
             }
             replacements.insert(info.local.clone(), group.representative.local.clone());
             group.members.push(info);
-            scope.available.set(index, ready.max(scope.available.minimum[scope.available.size + index]));
+            let upd_ready = if is_ancestor { 0 } else { ready };
+            let cur_ready = scope.available.minimum[scope.available.size + index];
+            scope.available.set(index, if is_ancestor { cur_ready.min(upd_ready) } else { upd_ready.max(cur_ready) });
         } else {
+            let scope = scopes.entry(((info.loop_scope.clone(), info.branch_scope.clone()), spelling)).or_default();
             scope.groups.push(CoalesceGroup { representative: info.clone(), members: vec![info] });
             scope.available.push(ready);
         }
@@ -656,14 +1795,17 @@ fn coalesce_values(values: Vec<LocalInfo>, sharing: Sharing) -> (FxHashMap<RcLoc
     (replacements, mixed)
 }
 
-fn can_join_group(group: &CoalesceGroup, info: &LocalInfo, sharing: Sharing) -> bool {
+fn can_join_group(group: &CoalesceGroup, info: &LocalInfo, sharing: Sharing, is_ancestor: bool) -> bool {
     !group.representative.blocked
         && group.representative.loop_scope == info.loop_scope
-        // Separate lexical arms already reuse VM registers when compiled.
-        // Merging their source locals forces the declaration into their common
-        // parent, *increasing* live register pressure and preventing de-inline
-        // matching. Only reuse storage within the same declaration scope.
-        && group.representative.branch_scope == info.branch_scope
+        && if is_ancestor {
+            is_branch_prefix(&group.representative.branch_scope, &info.branch_scope)
+                && (info.loop_scope.is_empty()
+                    || (!is_loop_carried(info)
+                        && group.members.iter().all(|member| !is_loop_carried(member))))
+        } else {
+            group.representative.branch_scope == info.branch_scope
+        }
         && group
             .members
             .iter()
@@ -725,21 +1867,86 @@ fn paths_are_exclusive(left: &[(usize, bool)], right: &[(usize, bool)]) -> bool 
     })
 }
 
+fn is_branch_prefix(prefix: &[(usize, bool)], path: &[(usize, bool)]) -> bool {
+    prefix.len() <= path.len() && path[..prefix.len()] == *prefix
+}
+
+fn has_dominating_kill(
+    var: &LocalInfo,
+    after_pos: usize,
+    before_pos: usize,
+    target_path: &[(usize, bool)],
+) -> bool {
+    var.occurrences.iter().any(|kill| {
+        kill.position > after_pos
+            && kill.position < before_pos
+            && kill.written
+            && !kill.read
+            && is_branch_prefix(&kill.branches, target_path)
+    })
+}
+
+fn is_loop_carried(var: &LocalInfo) -> bool {
+    var.occurrences.iter().any(|occ| {
+        occ.read
+            && !var.occurrences.iter().any(|def| {
+                def.position < occ.position
+                    && def.written
+                    && !def.read
+                    && is_branch_prefix(&def.branches, &occ.branches)
+            })
+    })
+}
+
+fn live_at_occurrence(var: &LocalInfo, pos: usize, branches: &[(usize, bool)]) -> bool {
+    var.occurrences.iter().any(|occ| {
+        if occ.position < pos || paths_are_exclusive(&occ.branches, branches) {
+            return false;
+        }
+        if occ.position == pos {
+            return true;
+        }
+        if !occ.read {
+            return false;
+        }
+        let deeper = if branches.len() >= occ.branches.len() {
+            branches
+        } else {
+            &occ.branches
+        };
+        !has_dominating_kill(var, pos, occ.position, deeper)
+    })
+}
+
 fn ranges_interfere(left: &LocalInfo, right: &LocalInfo) -> bool {
     if left.last < right.first || right.last < left.first {
         return false;
     }
-    // If every pair of occurrences is on opposite arms of at least one
-    // conditional, the values can never be live at the same time.
-    left.occurrences.iter().any(|left_occurrence| {
-        right.occurrences.iter().any(|right_occurrence| {
-            !paths_are_exclusive(&left_occurrence.branches, &right_occurrence.branches)
-                && !(left_occurrence.position < right_occurrence.position
-                    && left.last < right_occurrence.position)
-                && !(right_occurrence.position < left_occurrence.position
-                    && right.last < left_occurrence.position)
-        })
-    })
+    if !left.loop_scope.is_empty() && (is_loop_carried(left) || is_loop_carried(right)) {
+        // Loop-carried values can stay live across the back-edge; fall back to
+        // the conservative lexical-range overlap check on compatible branches.
+        return left.occurrences.iter().any(|left_occurrence| {
+            right.occurrences.iter().any(|right_occurrence| {
+                !paths_are_exclusive(&left_occurrence.branches, &right_occurrence.branches)
+                    && !(left_occurrence.position < right_occurrence.position
+                        && left.last < right_occurrence.position)
+                    && !(right_occurrence.position < left_occurrence.position
+                        && right.last < left_occurrence.position)
+            })
+        });
+    }
+    // Check whether either local can be live at any occurrence of the other
+    // along a compatible (non-exclusive) branch path. Using per-path kills
+    // avoids false interference when two disjoint temporaries are duplicated
+    // into mutually-exclusive arms of an `if`/`else`.
+    right
+        .occurrences
+        .iter()
+        .any(|occ| live_at_occurrence(left, occ.position, &occ.branches))
+        || left
+            .occurrences
+            .iter()
+            .any(|occ| live_at_occurrence(right, occ.position, &occ.branches))
 }
 
 /// `local = {...}`.
@@ -795,6 +2002,7 @@ fn record_statement(
         let occurrence = Occurrence {
             position,
             branches: branches.to_vec(),
+            loop_scope: loop_scope.to_vec(),
             read: reads.contains(local),
             written: writes.contains(local),
             builds_table: builds_table(statement, local),
@@ -824,6 +2032,7 @@ fn collect_block(
     captured: &mut FxHashSet<RcLocal>,
     infos: &mut FxHashMap<RcLocal, LocalInfo>,
     protected: &FxHashSet<RcLocal>,
+    loop_spans: &mut FxHashMap<usize, (usize, usize, Vec<(usize, bool)>)>,
 ) {
     for statement in block.iter_mut() {
         let current_position = *position;
@@ -853,6 +2062,7 @@ fn collect_block(
                     captured,
                     infos,
                     protected,
+                    loop_spans,
                 );
                 branches.pop();
                 branches.push((id, false));
@@ -866,12 +2076,14 @@ fn collect_block(
                     captured,
                     infos,
                     protected,
+                    loop_spans,
                 );
                 branches.pop();
             }
             Statement::While(while_statement) => {
                 let id = *loop_id;
                 *loop_id += 1;
+                let lstart = current_position;
                 loop_scope.push(id);
                 collect_block(
                     &mut while_statement.block.lock(),
@@ -883,29 +2095,60 @@ fn collect_block(
                     captured,
                     infos,
                     protected,
+                    loop_spans,
                 );
                 loop_scope.pop();
+                loop_spans.insert(id, (lstart, position.saturating_sub(1), branches.clone()));
             }
             Statement::Repeat(repeat_statement) => {
-                let id = *loop_id;
-                *loop_id += 1;
-                loop_scope.push(id);
-                collect_block(
-                    &mut repeat_statement.block.lock(),
-                    position,
-                    branch_id,
-                    loop_id,
-                    branches,
-                    loop_scope,
-                    captured,
-                    infos,
-                    protected,
-                );
-                loop_scope.pop();
+                // `repeat ... until true` executes at most once (a breakable
+                // lexical block with no back-edge); pushing `branch_scope`
+                // preserves its distinct scope and prevents interior writes
+                // from acting as dominating kills across `break`, without
+                // falsely marking cross-block values loop-blocked or
+                // loop-carried.
+                if matches!(repeat_statement.condition, RValue::Literal(crate::Literal::Boolean(true))) {
+                    let id = *branch_id;
+                    *branch_id += 1;
+                    branches.push((id, true));
+                    collect_block(
+                        &mut repeat_statement.block.lock(),
+                        position,
+                        branch_id,
+                        loop_id,
+                        branches,
+                        loop_scope,
+                        captured,
+                        infos,
+                        protected,
+                        loop_spans,
+                    );
+                    branches.pop();
+                } else {
+                    let id = *loop_id;
+                    *loop_id += 1;
+                    let lstart = current_position;
+                    loop_scope.push(id);
+                    collect_block(
+                        &mut repeat_statement.block.lock(),
+                        position,
+                        branch_id,
+                        loop_id,
+                        branches,
+                        loop_scope,
+                        captured,
+                        infos,
+                        protected,
+                        loop_spans,
+                    );
+                    loop_scope.pop();
+                    loop_spans.insert(id, (lstart, position.saturating_sub(1), branches.clone()));
+                }
             }
             Statement::NumericFor(for_loop) => {
                 let id = *loop_id;
                 *loop_id += 1;
+                let lstart = current_position;
                 mark_blocked(&for_loop.counter, infos);
                 loop_scope.push(id);
                 collect_block(
@@ -918,12 +2161,15 @@ fn collect_block(
                     captured,
                     infos,
                     protected,
+                    loop_spans,
                 );
                 loop_scope.pop();
+                loop_spans.insert(id, (lstart, position.saturating_sub(1), branches.clone()));
             }
             Statement::GenericFor(for_loop) => {
                 let id = *loop_id;
                 *loop_id += 1;
+                let lstart = current_position;
                 for result in &for_loop.res_locals {
                     mark_blocked(result, infos);
                 }
@@ -938,8 +2184,10 @@ fn collect_block(
                     captured,
                     infos,
                     protected,
+                    loop_spans,
                 );
                 loop_scope.pop();
+                loop_spans.insert(id, (lstart, position.saturating_sub(1), branches.clone()));
             }
             _ => {}
         }
@@ -966,7 +2214,7 @@ mod tests {
     fn legacy_pressure(block: &mut Block, parameters: &[RcLocal], upvalues: &[RcLocal]) -> usize {
         let mut infos = FxHashMap::default();
         collect_block(block, &mut 0, &mut 0, &mut 0, &mut Vec::new(), &mut Vec::new(),
-            &mut FxHashSet::default(), &mut infos, &FxHashSet::default());
+            &mut FxHashSet::default(), &mut infos, &FxHashSet::default(), &mut FxHashMap::default());
         let parameters_set: FxHashSet<_> = parameters.iter().cloned().collect();
         let external_set: FxHashSet<_> = upvalues.iter().cloned().collect();
         infos.keys().filter(|local| !parameters_set.contains(*local) && !external_set.contains(*local))
@@ -1125,10 +2373,10 @@ mod tests {
                 };
                 let written = next() % 2 == 0;
                 let mut info = LocalInfo::new(RcLocal::default(), Occurrence {
-                    position: first, branches: path(next() % 6), read: !written, written,
+                    position: first, branches: path(next() % 6), loop_scope: Vec::new(), read: !written, written,
                     builds_table: false, stores_into: false,
                 }, &[], false);
-                info.add(Occurrence { position: last, branches: path(next() % 6), read: true, written: false,
+                info.add(Occurrence { position: last, branches: path(next() % 6), loop_scope: Vec::new(), read: true, written: false,
                     builds_table: false, stores_into: false }, &[], false);
                 values.push(info);
             }
@@ -1136,12 +2384,12 @@ mod tests {
             let mut expected = FxHashMap::default();
             let mut groups: Vec<CoalesceGroup> = Vec::new();
             for info in values.iter().cloned() {
-                if let Some(group) = groups.iter_mut().find(|group| can_join_group(group, &info, Sharing::Eager)) {
+                if let Some(group) = groups.iter_mut().find(|group| can_join_group(group, &info, Sharing::Eager, false)) {
                     expected.insert(info.local.clone(), group.representative.local.clone());
                     group.members.push(info);
                 } else { groups.push(CoalesceGroup { representative: info.clone(), members: vec![info] }); }
             }
-            assert_eq!(coalesce_values(values, Sharing::Eager).0, expected, "seed {seed}");
+            assert_eq!(coalesce_values(values, Sharing::Eager, false).0, expected, "seed {seed}");
         }
     }
 
@@ -1166,6 +2414,7 @@ mod tests {
         let occurrence = Occurrence {
             position: first,
             branches: Vec::new(),
+            loop_scope: Vec::new(),
             read: true,
             written: false,
             builds_table: false,
@@ -1177,6 +2426,7 @@ mod tests {
                 Occurrence {
                     position: last,
                     branches: Vec::new(),
+                    loop_scope: Vec::new(),
                     read: true,
                     written: false,
                     builds_table: false,
@@ -1206,9 +2456,9 @@ mod tests {
             representative: synthetic_info(0, 0),
             members: vec![synthetic_info(0, 0)],
         };
-        assert!(can_join_group(&representative_only, &first_later, Sharing::Deferred));
-        assert!(can_join_group(&representative_only, &overlapping_later, Sharing::Deferred));
-        assert!(!can_join_group(&group, &overlapping_later, Sharing::Deferred));
+        assert!(can_join_group(&representative_only, &first_later, Sharing::Deferred, false));
+        assert!(can_join_group(&representative_only, &overlapping_later, Sharing::Deferred, false));
+        assert!(!can_join_group(&group, &overlapping_later, Sharing::Deferred, false));
     }
 
     #[test]
@@ -1216,11 +2466,11 @@ mod tests {
         let last = synthetic_info(0, 2);
         let mut next = synthetic_info(2, 4);
         let group = CoalesceGroup { representative: last.clone(), members: vec![last] };
-        assert!(!can_join_group(&group, &next, Sharing::Eager));
+        assert!(!can_join_group(&group, &next, Sharing::Eager, false));
         next.occurrences[0].read = false;
         next.occurrences[0].written = true;
-        assert!(can_join_group(&group, &next, Sharing::Eager));
-        assert!(!can_join_group(&group, &next, Sharing::Deferred));
+        assert!(can_join_group(&group, &next, Sharing::Eager, false));
+        assert!(!can_join_group(&group, &next, Sharing::Deferred, false));
     }
 
     #[test]
@@ -1690,5 +2940,368 @@ mod tests {
             let call = arm.0.last().expect("expected arm read");
             assert!(call.values_read().into_iter().any(|local| local == &value));
         }
+    }
+
+    #[test]
+    fn coalesces_branch_duplicated_disjoint_temporaries_across_arms() {
+        // Two arms of an `if`/`else` each define and consume 210 sequential
+        // temporaries in order, reusing the same `RcLocal` identities across
+        // both arms (as happens when a shared tail is duplicated into both
+        // arms). Global `[first, last]` intervals span both arms and overlap
+        // pairwise, yet on every compatible branch path the temporaries are
+        // strictly disjoint and should coalesce well below `LOCAL_LIMIT`.
+        let temps: Vec<RcLocal> = (0..210).map(|_| RcLocal::default()).collect();
+        let make_arm = |base: f64| {
+            let mut stmts = Vec::with_capacity(temps.len() * 2);
+            for (idx, temp) in temps.iter().enumerate() {
+                stmts.push(
+                    Assign::new(
+                        vec![LValue::Local(temp.clone())],
+                        vec![RValue::Literal(Literal::Number(base + idx as f64))],
+                    )
+                    .into(),
+                );
+                stmts.push(
+                    Call::new(
+                        RValue::Global(Global::from("sink")),
+                        vec![RValue::Local(temp.clone())],
+                    )
+                    .into(),
+                );
+            }
+            Block::from(stmts)
+        };
+        let mut block = Block::from(vec![
+            If::new(
+                RValue::Global(Global::from("cond")),
+                make_arm(1.0),
+                make_arm(1000.0),
+            )
+            .into(),
+        ]);
+
+        coalesce_generated_locals(&mut block, &FxHashSet::default());
+
+        let mut distinct = FxHashSet::default();
+        let Statement::If(if_stmt) = &block.0[0] else {
+            panic!("expected if");
+        };
+        for arm in [&if_stmt.then_block, &if_stmt.else_block] {
+            for stmt in &arm.lock().0 {
+                stmt.visit_local_writes(&mut |l| { distinct.insert(l.clone()); true });
+            }
+        }
+        assert!(
+            distinct.len() <= 2,
+            "expected disjoint duplicated temporaries to coalesce to <=2 slots, got {}",
+            distinct.len()
+        );
+    }
+
+    #[test]
+    fn preserves_initial_nil_across_sibling_arm_when_read_after_branch() {
+        // `carried` is written only in the `then` arm and read after the `if`,
+        // so in the `else` arm it must preserve its initial `nil` and MUST NOT
+        // share storage with `else_tmp` written in the `else` arm.
+        let carried = RcLocal::default();
+        let else_tmp = RcLocal::default();
+        let mut stmts = vec![
+            If::new(
+                RValue::Global(Global::from("cond")),
+                Block::from(vec![
+                    Assign::new(
+                        vec![LValue::Local(carried.clone())],
+                        vec![RValue::Literal(Literal::Number(1.0))],
+                    )
+                    .into(),
+                ]),
+                Block::from(vec![
+                    Assign::new(
+                        vec![LValue::Local(else_tmp.clone())],
+                        vec![RValue::Literal(Literal::Number(2.0))],
+                    )
+                    .into(),
+                    Call::new(
+                        RValue::Global(Global::from("sink")),
+                        vec![RValue::Local(else_tmp.clone())],
+                    )
+                    .into(),
+                ]),
+            )
+            .into(),
+            Call::new(
+                RValue::Global(Global::from("sink")),
+                vec![RValue::Local(carried.clone())],
+            )
+            .into(),
+        ];
+        for _ in 0..241 {
+            stmts.push(
+                Assign::new(
+                    vec![LValue::Local(RcLocal::default())],
+                    vec![RValue::Literal(Literal::Number(9.0))],
+                )
+                .into(),
+            );
+        }
+        let mut block = Block::from(stmts);
+        coalesce_generated_locals(&mut block, &FxHashSet::default());
+
+        let Statement::If(if_stmt) = &block.0[0] else {
+            panic!("expected if");
+        };
+        let then_local = match &if_stmt.then_block.lock().0[0] {
+            Statement::Assign(a) => a.left[0].as_local().unwrap().clone(),
+            _ => panic!("expected then assign"),
+        };
+        let else_local = match &if_stmt.else_block.lock().0[0] {
+            Statement::Assign(a) => a.left[0].as_local().unwrap().clone(),
+            _ => panic!("expected else assign"),
+        };
+        assert_ne!(
+            then_local, else_local,
+            "sibling-arm temporary must not clobber local read after branch"
+        );
+    }
+
+    #[test]
+    fn scope_runs_handles_repeat_local_read_by_until_condition() {
+        // In `repeat local x = 1; local y = 2 until x`, `x`'s last_use is `count`
+        // (the trailing `until` condition past `block.0.len()`). `scope_runs` must
+        // not index `&block.0[count]` when scanning a run that reaches the condition.
+        let x = RcLocal::default();
+        let y = RcLocal::default();
+        let mut a1 = Assign::new(
+            vec![LValue::Local(x.clone())],
+            vec![RValue::Literal(Literal::Number(1.0))],
+        );
+        a1.prefix = true;
+        let mut a2 = Assign::new(
+            vec![LValue::Local(y.clone())],
+            vec![RValue::Literal(Literal::Number(2.0))],
+        );
+        a2.prefix = true;
+        let mut body = Block::from(vec![a1.into(), a2.into()]);
+        let cond = RValue::Local(x.clone());
+        scope_runs(&mut body, Some(&cond));
+        assert_eq!(body.0.len(), 2);
+    }
+
+    #[test]
+    fn recoalesce_over_limit_assigns_names_to_all_own_locals() {
+        let mut stmts = Vec::new();
+        for i in 0..215 {
+            let loc = RcLocal::default();
+            loc.0.lock().0 = Some(format!("tmp{i}").into());
+            let mut assign = Assign::new(
+                vec![LValue::Local(loc)],
+                vec![RValue::Literal(Literal::Number(i as f64))],
+            );
+            assign.prefix = true;
+            stmts.push(assign.into());
+        }
+        let mut block = Block(stmts);
+        recoalesce_over_limit_functions(&mut block, Sharing::Deferred);
+        assert!(
+            !declared_locals_exceed_limit(&block),
+            "expected recoalescing to bring non-overlapping locals back under the local limit"
+        );
+        for stmt in &block.0 {
+            if let Statement::Assign(assign) = stmt {
+                for lv in &assign.left {
+                    if let Some(loc) = lv.as_local() {
+                        let name = loc.0.lock().0.clone();
+                        assert!(name.is_some(), "recoalesced local must not remain unnamed");
+                        assert!(
+                            !name.as_deref().unwrap().starts_with("UNNAMED_"),
+                            "recoalesced local must not use UNNAMED_ fallback"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cfg_coloring_reuses_hoisted_empty_decls_without_false_clique() {
+        let mut stmts = Vec::new();
+        let mut locals = Vec::new();
+        for i in 0..215 {
+            let loc = RcLocal::default();
+            loc.0.lock().0 = Some(format!("h{i}").into());
+            let mut decl = Assign::new(vec![LValue::Local(loc.clone())], vec![]);
+            decl.prefix = true;
+            stmts.push(decl.into());
+            locals.push(loc);
+        }
+        let sink = Global::from("sink");
+        for (i, loc) in locals.iter().enumerate() {
+            stmts.push(
+                Assign::new(
+                    vec![LValue::Local(loc.clone())],
+                    vec![RValue::Literal(Literal::Number(i as f64))],
+                )
+                .into(),
+            );
+            stmts.push(
+                Assign::new(
+                    vec![LValue::Global(sink.clone())],
+                    vec![RValue::Local(loc.clone())],
+                )
+                .into(),
+            );
+        }
+        let mut block = Block(stmts);
+        let ok = color_over_limit_function_cfg(&mut block, &[], &FxHashSet::default(), Sharing::Deferred);
+        assert!(ok, "disjoint hoisted empty declarations should color under the local limit");
+        assert!(!declared_locals_exceed_limit(&block));
+    }
+
+    #[test]
+    fn cfg_coloring_materializes_nil_for_live_out_empty_decl() {
+        let a = RcLocal::default();
+        let b = RcLocal::default();
+        let cond = Global::from("cond");
+        let sink = Global::from("sink");
+
+        let mut decl_a = Assign::new(
+            vec![LValue::Local(a.clone())],
+            vec![RValue::Literal(Literal::Number(1.0))],
+        );
+        decl_a.prefix = true;
+        let use_a = Assign::new(
+            vec![LValue::Global(sink.clone())],
+            vec![RValue::Local(a.clone())],
+        );
+        let mut decl_b = Assign::new(vec![LValue::Local(b.clone())], vec![]);
+        decl_b.prefix = true;
+        let maybe_set_b = If::new(
+            RValue::Global(cond),
+            Block(vec![
+                Assign::new(
+                    vec![LValue::Local(b.clone())],
+                    vec![RValue::Literal(Literal::Number(2.0))],
+                )
+                .into(),
+            ]),
+            Block::default(),
+        );
+        let use_b = Assign::new(vec![LValue::Global(sink)], vec![RValue::Local(b.clone())]);
+        let mut block = Block(vec![
+            decl_a.into(),
+            use_a.into(),
+            decl_b.into(),
+            maybe_set_b.into(),
+            use_b.into(),
+        ]);
+
+        let ok = color_over_limit_function_cfg(&mut block, &[], &FxHashSet::default(), Sharing::Deferred);
+        assert!(ok);
+        let has_nil_reset = block.0.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Statement::Assign(assign)
+                    if !assign.prefix
+                        && assign.right.len() == 1
+                        && matches!(assign.right[0], RValue::Literal(Literal::Nil))
+            )
+        });
+        let distinct_slots = {
+            let mut set = FxHashSet::default();
+            for stmt in &block.0 {
+                if let Statement::Assign(assign) = stmt
+                    && let Some(loc) = assign.left.first().and_then(|lv| lv.as_local())
+                {
+                    set.insert(loc.clone());
+                }
+            }
+            set.len()
+        };
+        assert!(
+            distinct_slots >= 2 || has_nil_reset,
+            "reusing slot across an empty live-out decl must insert an explicit nil reset"
+        );
+    }
+
+    #[test]
+    fn cfg_coloring_preserves_cross_arm_live_value_in_selector_while() {
+        let sel = RcLocal::default();
+        sel.0.lock().0 = Some("state".into());
+        let x = RcLocal::default();
+        let y = RcLocal::default();
+        let z = RcLocal::default();
+        let sink = Global::from("sink");
+
+        let mut init_sel = Assign::new(
+            vec![LValue::Local(sel.clone())],
+            vec![RValue::Literal(Literal::Number(1.0))],
+        );
+        init_sel.prefix = true;
+        let mk_empty = |l: &RcLocal| {
+            let mut d = Assign::new(vec![LValue::Local(l.clone())], vec![]);
+            d.prefix = true;
+            Statement::from(d)
+        };
+        let eq_num = |n: f64| {
+            RValue::Binary(crate::Binary::new(
+                RValue::Local(sel.clone()),
+                RValue::Literal(Literal::Number(n)),
+                crate::BinaryOperation::Equal,
+            ))
+        };
+        let set_sel = |n: f64| {
+            Statement::from(Assign::new(
+                vec![LValue::Local(sel.clone())],
+                vec![RValue::Literal(Literal::Number(n))],
+            ))
+        };
+        let arm3 = Block(vec![
+            Assign::new(vec![LValue::Local(z.clone())], vec![RValue::Literal(Literal::Number(30.0))]).into(),
+            Assign::new(vec![LValue::Global(sink.clone())], vec![RValue::Local(z.clone())]).into(),
+            set_sel(0.0),
+        ]);
+        let arm2 = Block(vec![
+            Assign::new(vec![LValue::Local(y.clone())], vec![RValue::Literal(Literal::Number(20.0))]).into(),
+            Assign::new(vec![LValue::Global(sink.clone())], vec![RValue::Local(x.clone())]).into(),
+            Assign::new(vec![LValue::Global(sink.clone())], vec![RValue::Local(y.clone())]).into(),
+            set_sel(3.0),
+        ]);
+        let arm1 = Block(vec![
+            Assign::new(vec![LValue::Local(x.clone())], vec![RValue::Literal(Literal::Number(10.0))]).into(),
+            set_sel(2.0),
+        ]);
+        let dispatch = If::new(eq_num(1.0), arm1, Block(vec![If::new(eq_num(2.0), arm2, arm3).into()]));
+        let cond = RValue::Binary(crate::Binary::new(
+            RValue::Local(sel.clone()),
+            RValue::Literal(Literal::Number(0.0)),
+            crate::BinaryOperation::NotEqual,
+        ));
+        let loop_stmt = While::new(cond, Block(vec![dispatch.into()]));
+        let mut block = Block(vec![init_sel.into(), mk_empty(&x), mk_empty(&y), mk_empty(&z), loop_stmt.into()]);
+
+        assert!(color_over_limit_function_cfg(&mut block, &[], &FxHashSet::default(), Sharing::Deferred));
+        let Statement::While(w) = block.0.last().unwrap() else {
+            panic!("expected while statement");
+        };
+        let Statement::If(if1) = &w.block.lock().0[0] else {
+            panic!("expected dispatch if");
+        };
+        let Statement::Assign(set_x) = &if1.then_block.lock().0[0] else {
+            panic!("expected x assign in arm 1");
+        };
+        let Statement::If(if2) = &if1.else_block.lock().0[0] else {
+            panic!("expected nested arm 2 if");
+        };
+        let arm2_stmts = &if2.then_block.lock().0;
+        let Statement::Assign(set_y) = &arm2_stmts[0] else {
+            panic!("expected y assign in arm 2");
+        };
+        let Statement::Assign(read_x) = &arm2_stmts[1] else {
+            panic!("expected x read in arm 2");
+        };
+        let x_slot = set_x.left[0].as_local().unwrap();
+        let y_slot = set_y.left[0].as_local().unwrap();
+        assert_eq!(read_x.right[0].as_local(), Some(x_slot));
+        assert_ne!(x_slot, y_slot, "x carried from state 1 to state 2 must not share slot with y assigned before x is read");
     }
 }

@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use ast::LocalRw;
 use ast::FxIndexSet as IndexSet;
 use petgraph::stable_graph::NodeIndex;
+use petgraph::visit::NodeIndexable;
 use rangemap::RangeInclusiveMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -621,15 +622,17 @@ impl<'a> UpvaluesOpen<'a> {
             return;
         }
         // Seed: one entry per (block, captured local) — the lowest open
-        // statement index there and its location set. Collected into a Vec and
-        // sorted so processing order, and therefore the result, is independent
-        // of `FxHashMap`/`IndexSet` iteration order (determinism).
-        let mut starts: Vec<(NodeIndex, usize, ast::RcLocal, IndexSet<(NodeIndex, usize)>)> =
-            Vec::new();
+        // statement index there and its canonical single open site. Collected
+        // into a Vec and sorted so processing order, and therefore the result,
+        // is independent of `FxHashMap`/`IndexSet` iteration order (determinism).
+        let mut starts: Vec<(NodeIndex, usize, ast::RcLocal, (NodeIndex, usize))> = Vec::new();
         for (&node, locals) in &self.open {
             for (local, ranges) in locals {
                 if let Some((range, locs)) = ranges.iter().next() {
-                    starts.push((node, *range.start(), local.clone(), locs.clone()));
+                    debug_assert_eq!(locs.len(), 1);
+                    if let Some(&site) = locs.first() {
+                        starts.push((node, *range.start(), local.clone(), site));
+                    }
                 }
             }
         }
@@ -684,54 +687,69 @@ impl<'a> UpvaluesOpen<'a> {
             }
         }
 
-        // Predecessor blocks left to scan, from their end: (block, local,
-        // carried location set). `visited` makes each (block, local) processed
-        // at most once, which both bounds the work (no exponential re-walk over
-        // loop back-edges) and keeps the outcome deterministic.
-        let mut work: VecDeque<(NodeIndex, ast::RcLocal, IndexSet<(NodeIndex, usize)>)> =
-            VecDeque::new();
-        let mut visited: FxHashSet<(NodeIndex, ast::RcLocal)> = FxHashSet::default();
+        // Predecessor blocks left to scan, from their end: `(block, start_idx)`
+        // where `starts[start_idx]` holds `(.., local, site)`. `visited` makes
+        // each `(block, local.stable_id())` enqueued and processed at most once,
+        // which bounds the work, avoids cloning sets/locals for already-open
+        // predecessors, and keeps FIFO winner order identical to pop-time checks.
+        let mut work: VecDeque<(NodeIndex, usize)> = VecDeque::new();
+        let mut visited: FxHashSet<(NodeIndex, u64)> =
+            FxHashSet::with_capacity_and_hasher(starts.len(), Default::default());
+        for (node, _, local, _) in &starts {
+            visited.insert((*node, local.stable_id()));
+        }
 
         // Only walk back when the reaching definition is *not* in the capture's
         // own block (the cross-block case is the bug). A same-block definition
         // or `Close` means the cell originates here and the forward pass already
         // covers it.
-        for (node, sc, local, locs) in &starts {
+        let mut preds_buf: Vec<NodeIndex> = Vec::new();
+        for (si, (node, sc, local, _)) in starts.iter().enumerate() {
             // Skip locals captured across more than one block (cell may span a
             // merge — see `capture_blocks`).
             if capture_blocks.get(local).map_or(0, |b| b.len()) != 1 {
                 continue;
             }
+            let lid = local.stable_id();
+            preds_buf.clear();
+            for pred in function.predecessor_blocks(*node) {
+                if !visited.contains(&(pred, lid)) {
+                    preds_buf.push(pred);
+                }
+            }
+            if preds_buf.is_empty() {
+                continue;
+            }
             if self.block_defines_or_closes(function, *node, *sc, local) {
                 continue;
             }
-            Self::enqueue_predecessors(function, *node, local, locs, &mut work);
-        }
-        for (node, _, local, _) in &starts {
-            visited.insert((*node, local.clone()));
+            preds_buf.sort_by_key(|n| n.index());
+            for &pred in &preds_buf {
+                if visited.insert((pred, lid)) {
+                    work.push_back((pred, si));
+                }
+            }
         }
 
-        while let Some((node, local, locs)) = work.pop_front() {
-            if !visited.insert((node, local.clone())) {
-                continue;
-            }
+        while let Some((node, si)) = work.pop_front() {
+            let (_, _, ref local, site) = starts[si];
             let block = function.block(node).unwrap();
             let len = block.len();
             let mut decided = false;
             for i in (0..len).rev() {
                 match block.get(i).unwrap() {
                     ast::Statement::Close(close) => {
-                        if close.locals.contains(&local) {
+                        if close.locals.contains(local) {
                             decided = true; // cell boundary: stop, do not group
                             break;
                         }
                     }
-                    statement => match self.def_kind(statement, &local) {
+                    statement => match self.def_kind(statement, local) {
                         // Cross-block `nil` declaration whose value no real code
                         // consumes: the cell's initializer — group it.
                         DefKind::Nil(ref version) if !consumed
                             .get_or_init(|| self.consumed_versions(function)).contains(version) => {
-                            self.mark_open(node, &local, i, len, &locs);
+                            self.mark_open(node, local, i, len, site);
                             decided = true;
                             break;
                         }
@@ -755,11 +773,23 @@ impl<'a> UpvaluesOpen<'a> {
             // individual phi arms and group only the `nil` one (e.g. the `else`
             // of `if c then x = v else x = nil end`), splitting the merge and
             // making the out-of-SSA pass materialize the default.
-            if self.block_has_phi_def(function, node, &local) {
+            if self.block_has_phi_def(function, node, local) {
                 continue;
             }
             // Truly live-through: keep walking back toward the declaration.
-            Self::enqueue_predecessors(function, node, &local, &locs, &mut work);
+            let lid = local.stable_id();
+            preds_buf.clear();
+            for pred in function.predecessor_blocks(node) {
+                if !visited.contains(&(pred, lid)) {
+                    preds_buf.push(pred);
+                }
+            }
+            preds_buf.sort_by_key(|n| n.index());
+            for &pred in &preds_buf {
+                if visited.insert((pred, lid)) {
+                    work.push_back((pred, si));
+                }
+            }
         }
         if consumed.get().is_none() {
             ast::telemetry::count("ssa_upvalues_backward_consumed_skipped", 1);
@@ -790,59 +820,234 @@ impl<'a> UpvaluesOpen<'a> {
     fn extend_loop_carried_cells(
         &mut self,
         function: &Function,
-        starts: &[(NodeIndex, usize, ast::RcLocal, IndexSet<(NodeIndex, usize)>)],
+        starts: &[(NodeIndex, usize, ast::RcLocal, (NodeIndex, usize))],
     ) {
-        let last = |node: NodeIndex| function.block(node).map_or(0, |block| block.len().saturating_sub(1));
-        let mut carried = Vec::new();
-        for (node, start, local, locs) in starts {
-            if *start != 0
-                || function.edges_to_block(*node).any(|(_, edge)| {
-                    edge.arguments.iter().any(|(param, _)| self.old_locals.get(param) == Some(local))
-                })
-            {
+        let node_bound = function.graph().node_bound();
+        let mut block_last = vec![0usize; node_bound];
+        for (node, block) in function.blocks() {
+            block_last[node.index()] = block.len().saturating_sub(1);
+        }
+
+        // Precompute `(node, local_id)` pairs open at the end of `node` in one
+        // linear pass over `self.open` so predecessor checks avoid nested map
+        // + RangeInclusiveMap lookups.
+        let mut open_at_end: FxHashSet<(NodeIndex, u64)> =
+            FxHashSet::with_capacity_and_hasher(starts.len(), Default::default());
+        for (&node, locals) in &self.open {
+            let last_idx = block_last[node.index()];
+            for (local, ranges) in locals {
+                if ranges.contains_key(&last_idx) {
+                    open_at_end.insert((node, local.stable_id()));
+                }
+            }
+        }
+
+        // Lazily cache which original locals have any incoming phi parameter
+        // at a block, so a block with many open locals scans incoming edges
+        // at most once instead of once per open local.
+        let mut node_phi_cache: FxHashMap<NodeIndex, FxHashSet<u64>> = FxHashMap::default();
+
+        // First collect candidate `(start_index, entry_side)` grouped by local,
+        // checking cheap filters (`start == 0`, open-at-end, non-empty
+        // `entry_side`) before scanning incoming phi arguments.
+        let mut cands_by_local: FxHashMap<u64, Vec<(usize, Vec<NodeIndex>)>> = FxHashMap::default();
+        let mut local_order: Vec<u64> = Vec::new();
+        for (si, (node, start, local, _)) in starts.iter().enumerate() {
+            let lid = local.stable_id();
+            if *start != 0 || !open_at_end.contains(&(*node, lid)) {
+                continue;
+            }
+            let mut has_entry_side = false;
+            for pred in function.predecessor_blocks(*node) {
+                if !open_at_end.contains(&(pred, lid)) {
+                    has_entry_side = true;
+                    break;
+                }
+            }
+            if !has_entry_side {
+                continue;
+            }
+            let phi_set = node_phi_cache.entry(*node).or_insert_with(|| {
+                let mut set = FxHashSet::default();
+                for (_, edge) in function.edges_to_block(*node) {
+                    for (param, _) in &edge.arguments {
+                        if let Some(old) = self.old_locals.get(param) {
+                            set.insert(old.stable_id());
+                        }
+                    }
+                }
+                set
+            });
+            if phi_set.contains(&lid) {
                 continue;
             }
             let mut entry_side = function
                 .predecessor_blocks(*node)
-                .filter(|predecessor| !self.is_open_at(*predecessor, local, last(*predecessor)))
+                .filter(|pred| !open_at_end.contains(&(*pred, lid)))
                 .collect::<Vec<_>>();
-            if entry_side.is_empty() {
-                continue;
-            }
-            entry_side.sort_by_key(|predecessor| predecessor.index());
+            entry_side.sort_by_key(|pred| pred.index());
             entry_side.dedup();
-            // Is `node` on a cycle of the open region (open at a block's end,
-            // open at its successor's entry, back to `node`)?
-            let mut work = vec![*node];
-            let mut seen = FxHashSet::from_iter([*node]);
-            let mut cycle = false;
-            while let Some(block) = work.pop() {
-                if cycle || !self.is_open_at(block, local, last(block)) {
+            let list = cands_by_local.entry(lid).or_insert_with(|| {
+                local_order.push(lid);
+                Vec::new()
+            });
+            list.push((si, entry_side));
+        }
+
+        if cands_by_local.is_empty() {
+            return;
+        }
+
+        // For each local with >= 1 candidate, run one linear-time iterative
+        // Tarjan SCC pass over the open-edge subgraph reachable from its
+        // candidates: a node is on an open cycle iff it has a self-loop in the
+        // open subgraph or belongs to an SCC of size >= 2.
+        let mut carried_hits: Vec<(usize, Vec<NodeIndex>)> = Vec::new();
+        let mut open_stamp = vec![0u32; node_bound];
+        let mut open_flags = vec![0u8; node_bound]; // bit 0: open_at_0, bit 1: open_at_end
+        let mut disc = vec![0u32; node_bound];
+        let mut low = vec![0u32; node_bound];
+        let mut on_stack = vec![0u32; node_bound];
+        let mut on_cycle = vec![0u32; node_bound];
+        let mut scc_stack: Vec<NodeIndex> = Vec::new();
+        let mut dfs_stack: Vec<(NodeIndex, Vec<NodeIndex>, usize)> = Vec::new();
+        let mut epoch: u32 = 0;
+
+        for lid in local_order {
+            let list = cands_by_local.remove(&lid).unwrap();
+            let local = &starts[list[0].0].2;
+            epoch = epoch.wrapping_add(1);
+            if epoch == 0 {
+                open_stamp.fill(0);
+                on_stack.fill(0);
+                on_cycle.fill(0);
+                epoch = 1;
+            }
+            let mut next_disc: u32 = 0;
+            let mut touched: Vec<usize> = Vec::new();
+
+            let open_state = |u: NodeIndex,
+                              open_stamp: &mut [u32],
+                              open_flags: &mut [u8],
+                              epoch: u32| -> u8 {
+                let ui = u.index();
+                if open_stamp[ui] == epoch {
+                    return open_flags[ui];
+                }
+                let mut f = 0u8;
+                if let Some(ranges) = self.open.get(&u).and_then(|m| m.get(local)) {
+                    if ranges.contains_key(&0) {
+                        f |= 1;
+                    }
+                    if ranges.contains_key(&block_last[ui]) {
+                        f |= 2;
+                    }
+                }
+                open_stamp[ui] = epoch;
+                open_flags[ui] = f;
+                f
+            };
+
+            for &(si, _) in &list {
+                let root = starts[si].0;
+                if disc[root.index()] != 0 {
                     continue;
                 }
-                for successor in function.successor_blocks(block) {
-                    if successor == *node {
-                        cycle = true;
-                    } else if self.is_open_at(successor, local, 0) && seen.insert(successor) {
-                        work.push(successor);
+                let rf = open_state(root, &mut open_stamp, &mut open_flags, epoch);
+                if (rf & 3) != 3 {
+                    continue;
+                }
+                next_disc += 1;
+                disc[root.index()] = next_disc;
+                low[root.index()] = next_disc;
+                on_stack[root.index()] = epoch;
+                touched.push(root.index());
+                scc_stack.push(root);
+                let succs: Vec<NodeIndex> = function.successor_blocks(root).collect();
+                dfs_stack.push((root, succs, 0));
+
+                while let Some((u, succs, idx)) = dfs_stack.last_mut() {
+                    let u = *u;
+                    let ui = u.index();
+                    if *idx < succs.len() {
+                        let v = succs[*idx];
+                        *idx += 1;
+                        let vf = open_state(v, &mut open_stamp, &mut open_flags, epoch);
+                        if (vf & 1) == 0 {
+                            continue;
+                        }
+                        if v == u {
+                            on_cycle[ui] = epoch;
+                            continue;
+                        }
+                        let vi = v.index();
+                        if disc[vi] == 0 {
+                            next_disc += 1;
+                            disc[vi] = next_disc;
+                            low[vi] = next_disc;
+                            on_stack[vi] = epoch;
+                            touched.push(vi);
+                            scc_stack.push(v);
+                            let v_succs = if (vf & 2) != 0 {
+                                function.successor_blocks(v).collect()
+                            } else {
+                                Vec::new()
+                            };
+                            dfs_stack.push((v, v_succs, 0));
+                        } else if on_stack[vi] == epoch && disc[vi] < low[ui] {
+                            low[ui] = disc[vi];
+                        }
+                    } else {
+                        if low[ui] == disc[ui] {
+                            let scc_base = scc_stack
+                                .iter()
+                                .rposition(|&w| w == u)
+                                .expect("SCC root must be on stack");
+                            let scc_len = scc_stack.len() - scc_base;
+                            for &w in &scc_stack[scc_base..] {
+                                on_stack[w.index()] = 0;
+                                if scc_len >= 2 {
+                                    on_cycle[w.index()] = epoch;
+                                }
+                            }
+                            scc_stack.truncate(scc_base);
+                        }
+                        dfs_stack.pop();
+                        if let Some((parent, _, _)) = dfs_stack.last() {
+                            let pi = parent.index();
+                            if low[ui] < low[pi] {
+                                low[pi] = low[ui];
+                            }
+                        }
                     }
                 }
             }
-            if cycle {
-                carried.push((entry_side, local.clone(), locs.clone()));
+
+            for idx in touched.drain(..) {
+                disc[idx] = 0;
+            }
+            for (si, entry_side) in list {
+                let root = starts[si].0;
+                if on_cycle[root.index()] == epoch {
+                    carried_hits.push((si, entry_side));
+                }
             }
         }
-        if carried.is_empty() {
+
+        if carried_hits.is_empty() {
             return;
         }
-        ast::telemetry::count("ssa_upvalues_loop_carried_cells", carried.len() as u64);
+        carried_hits.sort_by_key(|(si, _)| *si);
+        ast::telemetry::count("ssa_upvalues_loop_carried_cells", carried_hits.len() as u64);
         let entry = function.entry().unwrap();
-        let mut visited: FxHashSet<(NodeIndex, ast::RcLocal)> = FxHashSet::default();
+        let mut visited: FxHashSet<(NodeIndex, u64)> = FxHashSet::default();
         let mut found = Vec::new();
-        for (entry_side, local, locs) in carried {
+        for (si, entry_side) in carried_hits {
+            let (_, _, ref local, site) = starts[si];
+            let lid = local.stable_id();
             let mut work: VecDeque<NodeIndex> = entry_side.into_iter().collect();
             while let Some(node) = work.pop_front() {
-                if !visited.insert((node, local.clone())) {
+                if !visited.insert((node, lid)) {
                     continue;
                 }
                 let block = function.block(node).unwrap();
@@ -851,18 +1056,18 @@ impl<'a> UpvaluesOpen<'a> {
                 for i in (0..len).rev() {
                     match block.get(i).unwrap() {
                         ast::Statement::Close(close) => {
-                            if close.locals.contains(&local) {
+                            if close.locals.contains(local) {
                                 decided = true;
                                 break;
                             }
                         }
                         statement => {
-                            if !matches!(self.def_kind(statement, &local), DefKind::NotDef) {
+                            if !matches!(self.def_kind(statement, local), DefKind::NotDef) {
                                 // Only the written version: the statement may
                                 // also read the register's earlier value (a
                                 // call's function, `x = x + 1`).
                                 statement.visit_local_writes(&mut |written| {
-                                    if self.old_locals.get(written) == Some(&local) {
+                                    if self.old_locals.get(written) == Some(local) {
                                         found.push(Some(written.clone()));
                                     }
                                     true
@@ -876,10 +1081,10 @@ impl<'a> UpvaluesOpen<'a> {
                 if decided {
                     continue;
                 }
-                if self.block_has_phi_def(function, node, &local) {
+                if self.block_has_phi_def(function, node, local) {
                     for (_, edge) in function.edges_to_block(node) {
                         for (param, _) in &edge.arguments {
-                            if self.old_locals.get(param) == Some(&local) {
+                            if self.old_locals.get(param) == Some(local) {
                                 found.push(Some(param.clone()));
                             }
                         }
@@ -896,16 +1101,9 @@ impl<'a> UpvaluesOpen<'a> {
                 work.extend(predecessors);
             }
             for version in found.drain(..) {
-                self.carried.push((local.clone(), locs.clone(), version));
+                self.carried.push((local.clone(), IndexSet::from_iter([site]), version));
             }
         }
-    }
-
-    fn is_open_at(&self, node: NodeIndex, local: &ast::RcLocal, index: usize) -> bool {
-        self.open
-            .get(&node)
-            .and_then(|locals| locals.get(local))
-            .is_some_and(|ranges| ranges.contains_key(&index))
     }
 
     /// True if `block` contains a definition or a `Close` of `local` that the
@@ -1022,16 +1220,28 @@ impl<'a> UpvaluesOpen<'a> {
         #[cfg(test)]
         CONSUMED_CENSUSES.with(|count| count.set(count.get() + 1));
         let mut consumed: FxHashSet<ast::RcLocal> = FxHashSet::default();
+        let mut captured_ids: Vec<u64> = Vec::new();
         for (_, block) in function.blocks() {
             for statement in block.iter() {
                 // By-ref upvalues captured directly on this statement (a
                 // `temp = function() ... end` assignment) are captures, not real
                 // reads — exclude them.
-                let captured: FxHashSet<&ast::RcLocal> = ref_upvalues(statement).collect();
-                for read in statement.values_read() {
-                    if !captured.contains(read) {
+                captured_ids.clear();
+                for upv in ref_upvalues(statement) {
+                    captured_ids.push(upv.stable_id());
+                }
+                if captured_ids.is_empty() {
+                    statement.visit_local_reads(&mut |read| {
                         consumed.insert(read.clone());
-                    }
+                        true
+                    });
+                } else {
+                    statement.visit_local_reads(&mut |read| {
+                        if !captured_ids.contains(&read.stable_id()) {
+                            consumed.insert(read.clone());
+                        }
+                        true
+                    });
                 }
             }
         }
@@ -1059,17 +1269,16 @@ impl<'a> UpvaluesOpen<'a> {
         consumed
     }
 
-    /// Mark `local` open over `[from, block_len - 1]` in `node`, carrying `locs`
-    /// (whose first element is the cell's first capture, the grouping key). Any
-    /// pre-existing locations at `from` are appended after, so the carried
-    /// first-open location stays the consumer's `.first()`.
+    /// Mark `local` open over `[from, block_len - 1]` in `node`, carrying `site`
+    /// (the cell's canonical first capture, the grouping key). Any pre-existing
+    /// locations at `from` are appended after, so `site` stays `.first()`.
     fn mark_open(
         &mut self,
         node: NodeIndex,
         local: &ast::RcLocal,
         from: usize,
         block_len: usize,
-        locs: &IndexSet<(NodeIndex, usize)>,
+        site: (NodeIndex, usize),
     ) {
         if block_len == 0 {
             return;
@@ -1080,25 +1289,10 @@ impl<'a> UpvaluesOpen<'a> {
             .or_default()
             .entry(local.clone())
             .or_default();
-        let mut new_locs = locs.clone();
+        let mut new_locs = IndexSet::from_iter([site]);
         if let Some(prev) = ranges.get(&from) {
             new_locs.extend(prev.iter().copied());
         }
         ranges.insert(from..=block_len - 1, new_locs);
-    }
-
-    fn enqueue_predecessors(
-        function: &Function,
-        node: NodeIndex,
-        local: &ast::RcLocal,
-        locs: &IndexSet<(NodeIndex, usize)>,
-        work: &mut VecDeque<(NodeIndex, ast::RcLocal, IndexSet<(NodeIndex, usize)>)>,
-    ) {
-        let mut preds: Vec<NodeIndex> = function.predecessor_blocks(node).collect();
-        // Stable order so the worklist (and therefore the result) is deterministic.
-        preds.sort_by_key(|n| n.index());
-        for pred in preds {
-            work.push_back((pred, local.clone(), locs.clone()));
-        }
     }
 }
