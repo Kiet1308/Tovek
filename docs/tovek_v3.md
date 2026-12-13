@@ -84,7 +84,7 @@ trong `return` (`return (f())` không có trong mã gốc) là nhánh của `ret
 
 ### Khác
 
-- `ast/src/learned_names.tsv` (1.389 luật, ~32 KB): ngữ cảnh của biến → tên, học từ ~20.700 script mã nguồn mở; chỉ giữ tên
+- `ast/src/learned_names.tsv` (1.385 luật, ~32 KB): ngữ cảnh của biến → tên, học từ ~20.700 script mã nguồn mở; chỉ giữ tên
   thấy ở từ 30 repo trở lên. Là bảng tra cứu, không có mô hình. Sinh lại bằng script ngoài repo, chưa đưa vào `scripts/`.
 - De-inline: danh sách hằng của bản chép, nhánh bị hằng cắt, chuỗi nội suy bị gộp, đối số là hàm, phần tử của danh sách.
 - Danh sách không khép lại được sau khi dựng lời gọi: thử lại với lời gọi để ngoài danh sách, rồi không dựng lời gọi nào
@@ -173,3 +173,7 @@ Không đạt và không thấy đường tới đó bằng các thuật toán h
 hàm nào tự chiếm quá ~5%. Cho phần dựng hàm miễn phí hoàn toàn cũng chỉ ra ~×3,6, nên ý tưởng "parse bytecode như
 ngôn ngữ" cho hàm không rẽ nhánh bị bỏ dựa trên profile, chưa làm prototype. Các hướng lớn đã đo riêng: đổi biểu
 diễn `RcLocal` 3%, allocator 0–3%, bộ đếm không atomic 6%, cache lạnh 5%. Xem `performance/dead_ends.md`.
+
+## Kiểm tra chất lượng đầu ra Luau
+
+- [x] Đã bỏ bốn gợi ý đoán tên `player` chỉ dựa vào từ `Invoke`. Vẫn giữ gợi ý riêng cho `OnServerInvoke`. Bài kiểm `cargo test -p ast --lib learned_names::` bao phủ bốn tên hàm với một đến bốn tham số. Đã đối chiếu thêm bytecode Luau có và không có tên debug.

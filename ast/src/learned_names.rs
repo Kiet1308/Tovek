@@ -327,6 +327,37 @@ mod tests {
     use crate::Local;
 
     #[test]
+    fn only_the_server_callback_implies_a_player_parameter() {
+        for (name, expected) in [
+            ("OnServerInvoke", Some("player")),
+            ("OnClientInvoke", None),
+            ("OnInvoke", None),
+            ("Calculate", None),
+        ] {
+            for arity in 1..=4 {
+                let parameters: Vec<_> =
+                    (0..arity).map(|_| RcLocal::new(Local::new(None))).collect();
+                let first = parameters[0].stable_id();
+                let function = crate::Function {
+                    name: Some(name.to_owned()),
+                    parameters,
+                    ..Default::default()
+                };
+                let closure = Closure {
+                    node_origin: Default::default(),
+                    function: by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(
+                        function,
+                    ))),
+                    upvalues: Vec::new(),
+                };
+                let block = Block(vec![crate::Return::new(vec![closure.into()]).into()]);
+                let found = names(&block, [(first, 'p')].into_iter().collect());
+                assert_eq!(found.get(&first).copied(), expected, "{name}/{arity}");
+            }
+        }
+    }
+
+    #[test]
     fn the_table_is_well_formed_and_names_what_it_lists() {
         assert_eq!(table().len(), TABLE.lines().count());
         assert!(table().values().all(|(name, percentage)| crate::valid_source_name(name) && *percentage >= 25));

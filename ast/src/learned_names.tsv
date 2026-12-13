@@ -936,9 +936,6 @@ p fnl int 0/2	lo	29
 p fnl int 1/3	lo	25
 p fnl int 2/3	hi	32
 p fnl integer 0/1	value	50
-p fnl invoke 0/1	player	26
-p fnl invoke 0/2	player	43
-p fnl invoke 0/3	player	25
 p fnl is 0/1	value	36
 p fnl it 0/2	name	63
 p fnl jsondecode 1/2	text	40
@@ -1148,7 +1145,6 @@ p fnw input 0	input	39
 p fnw insert 1	value	26
 p fnw inside 2	y	32
 p fnw int 2	hi	28
-p fnw invoke 0	player	30
 p fnw it 0	name	49
 p fnw json 0	value	25
 p fnw jsondecode 1	text	40
