@@ -259,7 +259,22 @@ fn an_allocation_past_nil_padding_is_spelled_table_create() {
 fn flattened_do_blocks_come_back_over_the_local_limit() {
     let source = decompile(SCOPED_OVER_LIMIT);
     assert_eq!(source.matches("\ndo\n").count(), 210, "{source}");
-    assert!(source.contains("\ndo\n\tlocal v3 = v + 209\n\tlocal function c209(p)\n"), "{source}");
+    // Check each declaration, capture and store in its own scope. The
+    // numbering of generated locals can change when slots are reused.
+    let first = source.lines().next().unwrap();
+    let base = first.strip_prefix("local ").unwrap().strip_suffix(" = tonumber(\"3\")").unwrap();
+    for (i, scope) in source.split("\ndo\n").skip(1).enumerate() {
+        let mut lines = scope.lines();
+        let declaration = lines.next().unwrap().strip_prefix("\tlocal ").unwrap();
+        let (name, expression) = declaration.split_once(" = ").unwrap();
+        assert_ne!(name, base);
+        assert_eq!(expression, format!("{base} + {i}"));
+        assert_eq!(lines.next().unwrap(), format!("\tlocal function c{i}(p)"));
+        assert_eq!(lines.next().unwrap(), format!("\t\treturn p + {name} * {}", i % 7));
+        assert_eq!(lines.next(), Some("\tend"));
+        assert_eq!(lines.next().unwrap(), format!("\tv[{i}] = c{i}"));
+        assert_eq!(lines.next(), Some("end"));
+    }
 }
 
 #[test]
@@ -548,7 +563,11 @@ fn constant_strings_folded_into_an_interpolated_string_are_arguments() {
 #[test]
 fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
     let source = decompile(GUARDED_TAIL_AND_TABLES);
-    for call in ["\tsetStatusWithSummary(player, p3, v2) -- inferred equivalent call\n",
+    // The first argument is a generic API object. No player is implied by
+    // the word Invoke in an ordinary helper name.
+    assert!(source.contains("local function invokeAction(p, p2, p3, p4)"), "{source}");
+    assert!(source.contains("p.invoke(p2, p3)"), "{source}");
+    for call in ["\tsetStatusWithSummary(p, p4, v2) -- inferred equivalent call\n",
         "\t\tinvokeAction(v2, \"fetch\", {}, \"Fetched\") -- inferred equivalent call\n",
         "invokeAction(v2, \"set\", { minutes = minutes }, string.format(",
         "print(invokeAction(v2, \"fail\", {}, \"Failed\")) -- inferred equivalent call\n"]

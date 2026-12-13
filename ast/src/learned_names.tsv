@@ -1228,7 +1228,6 @@ p fnw typeof 0	value	43
 p fnw udim 2	offset	27
 p fnw unreliable 0	id	29
 p fnw unreliable 2	data	31
-p fnw unsafe 0	instance	37
 p fnw user 1	userId	35
 p fnw userdata 0	value	25
 p fnw variadic 0	node	53

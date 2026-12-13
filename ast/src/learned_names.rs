@@ -327,12 +327,13 @@ mod tests {
     use crate::Local;
 
     #[test]
-    fn only_the_server_callback_implies_a_player_parameter() {
+    fn generic_words_do_not_imply_specific_parameter_types() {
         for (name, expected) in [
             ("OnServerInvoke", Some("player")),
             ("OnClientInvoke", None),
             ("OnInvoke", None),
             ("Calculate", None),
+            ("unsafe", None),
         ] {
             for arity in 1..=4 {
                 let parameters: Vec<_> =

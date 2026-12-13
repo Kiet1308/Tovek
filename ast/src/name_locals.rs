@@ -2221,6 +2221,13 @@ struct LocalUsage {
     /// `local = local + <non-unit>` running-sum updates (a `total`), with the
     /// invalidating write flag mirroring the counter facts.
     accumulator_updates: u32,
+    accumulator_seed: Option<usize>,
+    closure_assignment: bool,
+    dispatch_name: Agreed,
+    dispatch_arms: u8,
+    tested_labels: u8,
+    reads_by_index: bool,
+    indexed_source: bool,
     accumulator_invalid_write: bool,
     /// `local = math.max(local, E)` (or `min`) updates, a running extremum
     /// ([`extremum_update`]): which one, the noun of every `E` where they
@@ -2405,14 +2412,14 @@ fn is_accumulator_update(local: &RcLocal, value: &RValue) -> bool {
     let RValue::Binary(binary) = value else {
         return false;
     };
-    if binary.operation != BinaryOperation::Add {
+    if !matches!(binary.operation, BinaryOperation::Add | BinaryOperation::Sub) {
         return false;
     }
     let is_self = |side: &RValue| {
         matches!(side, RValue::Local(source) if local_ptr(source) == local_ptr(local))
     };
     (is_self(&binary.left) && !is_number(&binary.right, 1.0))
-        || (is_self(&binary.right) && !is_number(&binary.left, 1.0))
+        || (binary.operation == BinaryOperation::Add && is_self(&binary.right) && !is_number(&binary.left, 1.0))
 }
 
 /// A zero vector (`Vector3.zero`, `vector.create(0, 0, 0)`, `Vector3.new()`,
@@ -2534,8 +2541,24 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
         None if extremum_start(value) => {}
         _ => entry.extremum_invalid_write = true,
     }
+    if let RValue::Index(index) = value
+        && matches!(&*index.right, RValue::Literal(Literal::Number(_)))
+    {
+        entry.indexed_source = true;
+    }
+    if matches!(value, RValue::Closure(_)) {
+        entry.closure_assignment = true;
+    }
     if is_accumulator_update(local, value) {
-        entry.accumulator_updates += 1;
+        if matches!(value, RValue::Binary(b) if b.operation == BinaryOperation::Add) {
+            entry.accumulator_updates += 1;
+        }
+    } else if let RValue::Local(seed) = value
+        && entry.assignment_sources == 1
+        && entry.accumulator_updates == 0
+        && entry.accumulator_seed.is_none()
+    {
+        entry.accumulator_seed = Some(local_ptr(seed));
     } else if is_zero_vector(value, aliases) {
         entry.zero_vector_start = true;
     } else if !matches!(value, RValue::Literal(Literal::Number(_)))
@@ -3135,12 +3158,8 @@ fn note_object_name(key: &RValue, value: Option<&RValue>, entry: &mut LocalUsage
     }
 }
 
-/// Record that a param's value was stored into a named field (`obj.Key = param`):
-/// the destination key names the param. Only a bare `RValue::Local` RHS qualifies
-/// — a wrapped RHS (`obj.CFrame = CFrame.new(p5)`, `obj.X = f(p)`) is a
-/// `Call`/`Index` node, so `p5`/`p` is correctly skipped (it is not *the* value of
-/// that field). A string-literal key only (dynamic `t[i] = p` is excluded). Two
-/// distinct destination keys flag a conflict (refuse, mirroring `note_type_guard`).
+/// A direct store, assertion or literal fallback can name its source.
+/// Refuse dynamic keys, computed arguments and conflicting destinations.
 fn note_field_store(lvalue: &LValue, rvalue: Option<&RValue>, usage: &mut FxHashMap<usize, LocalUsage>) {
     let LValue::Index(index) = lvalue else {
         return;
@@ -3151,9 +3170,23 @@ fn note_field_store(lvalue: &LValue, rvalue: Option<&RValue>, usage: &mut FxHash
     let Some(key) = string_literal(&index.right) else {
         return;
     };
-    let Some(local) = rvalue.and_then(asserted_local) else {
+    let Some(local) = rvalue.and_then(field_parameter) else {
         return;
     };
+    note_parameter_key(local, key, usage);
+}
+
+fn field_parameter(value: &RValue) -> Option<&RcLocal> {
+    if let RValue::Binary(b) = value
+        && b.operation == BinaryOperation::Or
+        && matches!(&*b.right, RValue::Literal(_))
+    {
+        return b.left.as_local();
+    }
+    asserted_local(value)
+}
+
+fn note_parameter_key(local: &RcLocal, key: &str, usage: &mut FxHashMap<usize, LocalUsage>) {
     let entry = usage.entry(local_ptr(local)).or_default();
     match &entry.field_store_key {
         None => entry.field_store_key = Some(key.to_string()),
@@ -3266,6 +3299,47 @@ struct UsageContext<'a> {
     counters: Vec<usize>,
 }
 
+/// A string-dispatch arm can name a local helper only when the entire arm
+/// forwards its result. A call somewhere in a larger block is not evidence.
+fn note_dispatch(node: &crate::If, usage: &mut FxHashMap<usize, LocalUsage>) {
+    let RValue::Binary(test) = &node.condition else {
+        return;
+    };
+    let arm = match test.operation {
+        BinaryOperation::Equal => &node.then_block,
+        BinaryOperation::NotEqual => &node.else_block,
+        _ => return,
+    };
+    let (key, label) = match (&*test.left, &*test.right) {
+        (RValue::Local(key), value) | (value, RValue::Local(key)) => (key, value),
+        _ => return,
+    };
+    let Some(label) = string_literal(label) else {
+        return;
+    };
+    let tag = usage.entry(local_ptr(key)).or_default();
+    tag.tested_labels = tag.tested_labels.saturating_add(1);
+    let arm = arm.lock();
+    let [Statement::Return(ret)] = &arm[..] else {
+        return;
+    };
+    let [RValue::Call(call) | RValue::Select(Select::Call(call))] = &ret.values[..] else {
+        return;
+    };
+    let RValue::Local(callee) = &*call.value else {
+        return;
+    };
+    if callee == key {
+        return;
+    }
+    let selector = usage.entry(local_ptr(key)).or_default();
+    selector.dispatch_arms = selector.dispatch_arms.saturating_add(1);
+    let handler = usage.entry(local_ptr(callee)).or_default();
+    handler
+        .dispatch_name
+        .note((label.len() <= 32 && crate::valid_source_name(label)).then(|| label.to_owned()));
+}
+
 fn gather_usage_in(
     block: &mut Block,
     in_loop: bool,
@@ -3295,6 +3369,11 @@ fn gather_usage_in(
                                 }
                             }
                             None => {
+                                // Reading only the last element via sequence[#sequence]
+                                // is stack-like, not evidence for an indexed record set.
+                                if !matches!(&*index.right, RValue::Unary(u) if u.operation == UnaryOperation::Length) {
+                                    entry.reads_by_index = true;
+                                }
                                 entry.dynamic_indexed = true;
                                 let numeric_key = match &*index.right {
                                     RValue::Literal(Literal::Number(_)) => true,
@@ -3343,6 +3422,12 @@ fn gather_usage_in(
                 }
                 Either::Right(RValue::Table(table)) => {
                     for (key, val) in &table.0 {
+                        if let Some(key) = key.as_ref().and_then(string_literal)
+                            && matches!(val, RValue::Binary(_))
+                            && let Some(local) = field_parameter(val)
+                        {
+                            note_parameter_key(local, key, usage);
+                        }
                         if let (Some(key), RValue::Local(local)) = (key.as_ref(), val)
                             && let Some(key) = string_literal(key)
                             && is_callback_key(key)
@@ -3432,6 +3517,7 @@ fn gather_usage_in(
                 }
             }
             Statement::If(node) => {
+                note_dispatch(node, usage);
                 if let RValue::Local(local) = &node.condition {
                     usage.entry(local_ptr(local)).or_default().boolean_guarded = true;
                 }
@@ -4179,12 +4265,42 @@ impl Namer {
                 // slot or source role still outranks this neutral fallback.
                 candidates.push((ptr, "values".to_string(), 30, "collection_transform_values"));
             }
+            if usage.dispatch_arms >= 2 && usage.incoming_parameter {
+                candidates.push((ptr, "action".to_string(), 38, "dispatch_selector"));
+            } else if usage.tested_labels >= 3 && usage.indexed_source && !usage.used_as_callee && !usage.dynamic_indexed {
+                candidates.push((ptr, "kind".to_string(), 29, "string_discriminant"));
+            }
+            if usage.used_as_key && usage.counter_updates > 0 && usage.counter_invalid_write
+                && !usage.used_as_callee && !usage.dynamic_indexed && !usage.incoming_parameter
+            {
+                candidates.push((ptr, "index".to_string(), 29, "advancing_key"));
+            }
+            if usage.closure_assignment && usage.assignment_sources == 1
+                && let Some(name) = usage.dispatch_name.name()
+                && self.hints.get(&ptr).is_none_or(|h| h.name == "fn")
+            {
+                candidates.push((ptr, name.to_owned(), 61, "dispatch_arm"));
+            }
+            if usage.empty_table_writes == 1 && usage.assignment_sources == 1
+                && usage.reads_by_index && usage.string_fields_read.is_empty() && !usage.field_written
+            {
+                if usage.length_taken {
+                    candidates.push((ptr, "entries".to_string(), 29, "indexed_sequence"));
+                } else if usage.iterated {
+                    candidates.push((ptr, "valuesByKey".to_string(), 29, "iterated_map"));
+                }
+            }
             if usage.counter_updates > 0 && !usage.counter_invalid_write {
                 candidates.push((ptr, "count".to_string(), 46, "counter_updates"));
             }
             // A numeric cell that only ever accumulates (`v = v + dt`) is a
             // running sum; a unit-step-only cell stays `count` (above).
-            if usage.accumulator_updates > 0 && !usage.accumulator_invalid_write {
+            if usage.accumulator_updates > 0 && !usage.accumulator_invalid_write
+                && usage.accumulator_seed.is_none_or(|id| self.usage.get(&id).is_some_and(|src| src.incoming_parameter))
+            {
+                if let Some(seed) = usage.accumulator_seed {
+                    candidates.push((seed, "initial".to_string(), 33, "accumulator_seed"));
+                }
                 // `Vector3.zero` names only a type; summing into it names the role.
                 let score = if usage.zero_vector_start { 61 } else { 40 };
                 candidates.push((ptr, "total".to_string(), score, "accumulator_updates"));
@@ -5971,6 +6087,17 @@ impl Namer {
                 }
                 Statement::NumericFor(numeric_for) => {
                     self.set_hint_str(&numeric_for.counter, "i", 40);
+                    if let RValue::Local(limit) = &numeric_for.limit {
+                        let role = if is_number(&numeric_for.initial, 1.0) && is_number(&numeric_for.step, 1.0) {
+                            "count"
+                        } else {
+                            "limit"
+                        };
+                        self.set_hint_str(limit, role, 30);
+                    }
+                    if let RValue::Local(step) = &numeric_for.step {
+                        self.set_hint_str(step, "step", 30);
+                    }
                 }
                 Statement::GenericFor(generic_for) => {
                     let names = iterator_names(&generic_for.right, &self.callee_aliases);
@@ -12111,6 +12238,95 @@ mod tests {
         let mut block = Block(vec![declare(&bounded, number(0.0)), extremum(&bounded, number(1.0)), use_local(&bounded)]);
         name_locals(&mut block, true);
         assert_eq!(name_of(&bounded), "v");
+    }
+
+    #[test]
+    fn dispatched_helpers_need_unambiguous_string_labels() {
+        let key = RcLocal::default();
+        let fetch = RcLocal::default();
+        let shared = RcLocal::default();
+        let arm = |label: &str, target: &RcLocal| {
+            let cmp = Binary::new(
+                RValue::Local(key.clone()),
+                string(label),
+                BinaryOperation::Equal,
+            );
+            let call = Call::new(RValue::Local(target.clone()), vec![]);
+            Statement::If(If::new(
+                cmp.into(),
+                Block(vec![ret(vec![call.into()])]),
+                Block::default(),
+            ))
+        };
+        let mut block = Block(vec![
+            declare(&fetch, closure_of(Function::default())),
+            declare(&shared, closure_of(Function::default())),
+            use_local(&fetch),
+            arm("fetch", &fetch),
+            arm("left", &shared),
+            arm("right", &shared),
+        ]);
+        name_locals(&mut block, true);
+        assert_eq!(name_of(&fetch), "fetch");
+        assert!(!matches!(name_of(&shared).as_str(), "left" | "right"));
+    }
+
+    #[test]
+    fn a_sum_can_include_debits_but_a_reversed_subtraction_is_not_a_sum() {
+        let update = |item: &RcLocal, left, right, op| {
+            Statement::Assign(Assign::new(
+                vec![LValue::Local(item.clone())],
+                vec![Binary::new(left, right, op).into()],
+            ))
+        };
+        for reversed in [true, false] {
+            let sum = RcLocal::default();
+            let acc = RValue::Local(sum.clone());
+            let (left, right) = if reversed {
+                (global("cost"), acc.clone())
+            } else {
+                (acc.clone(), global("cost"))
+            };
+            let mut block = Block(vec![
+                declare(&sum, number(0.0)),
+                update(&sum, acc, global("credit"), BinaryOperation::Add),
+                update(&sum, left, right, BinaryOperation::Sub),
+                use_local(&sum),
+            ]);
+            name_locals(&mut block, true);
+            assert_eq!(name_of(&sum) == "total", !reversed);
+        }
+    }
+
+    #[test]
+    fn range_roles_do_not_overwrite_meaningful_debug_names() {
+        let bound = RcLocal::default();
+        let step = named_local("stride");
+        step.0.lock().add_source_binding(crate::SourceBinding {
+            name: "stride".into(),
+            origin: crate::BindingOrigin::DebugLocal {
+                prototype: 0,
+                register: 1,
+                start_pc: 0,
+                end_pc: 100,
+            },
+        });
+        let bind = NumericFor::new(
+            number(0.0),
+            RValue::Local(bound.clone()),
+            RValue::Local(step.clone()),
+            RcLocal::default(),
+            Block::default(),
+        );
+        let function = Function {
+            parameters: vec![bound.clone(), step.clone()],
+            body: Block(vec![bind.into()]),
+            ..Default::default()
+        };
+        let mut block = Block(vec![ret(vec![closure_of(function)])]);
+        name_locals(&mut block, true);
+        assert_eq!(name_of(&bound), "limit");
+        assert_eq!(name_of(&step), "stride");
     }
 
     /// `local v = parts[i]` -> `part`; a running sum (`v = v + dt`) -> `total`.

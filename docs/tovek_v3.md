@@ -84,7 +84,7 @@ trong `return` (`return (f())` không có trong mã gốc) là nhánh của `ret
 
 ### Khác
 
-- `ast/src/learned_names.tsv` (1.385 luật, ~32 KB): ngữ cảnh của biến → tên, học từ ~20.700 script mã nguồn mở; chỉ giữ tên
+- `ast/src/learned_names.tsv` (1.384 luật, ~32 KB): ngữ cảnh của biến → tên, học từ ~20.700 script mã nguồn mở; chỉ giữ tên
   thấy ở từ 30 repo trở lên. Là bảng tra cứu, không có mô hình. Sinh lại bằng script ngoài repo, chưa đưa vào `scripts/`.
 - De-inline: danh sách hằng của bản chép, nhánh bị hằng cắt, chuỗi nội suy bị gộp, đối số là hàm, phần tử của danh sách.
 - Danh sách không khép lại được sau khi dựng lời gọi: thử lại với lời gọi để ngoài danh sách, rồi không dựng lời gọi nào
@@ -178,3 +178,4 @@ diễn `RcLocal` 3%, allocator 0–3%, bộ đếm không atomic 6%, cache lạn
 
 - [x] Đã bỏ bốn gợi ý đoán tên `player` chỉ dựa vào từ `Invoke`. Vẫn giữ gợi ý riêng cho `OnServerInvoke`. Bài kiểm `cargo test -p ast --lib learned_names::` bao phủ bốn tên hàm với một đến bốn tham số. Đã đối chiếu thêm bytecode Luau có và không có tên debug.
 - [x] Khi hai nhánh lặp lại nhiều khối, Tovek thử dựng lại vùng chung có giới hạn. Chỉ chọn ứng viên qua kiểm tra quyền sở hữu và nhỏ hơn đáng kể. Một mẫu lớn giảm từ 121.651 xuống 7.745 dòng trên cùng bytecode, kết quả 1 và 16 luồng giống nhau. Bộ hồi quy 276 đầu vào không đổi output. Đã kiểm tra độc lập các closure giữ biến, có và không có nhánh thoát sớm.
+- [x] Gợi ý tên từ nhãn gọi hàm, biến cộng dồn, cận vòng lặp và cách truy cập bảng. Giữ tên debug, từ chối nhãn có xung đột và tên suy từ một từ quá chung. Kiểm tra từng phạm vi của bộ mẫu 210 closure thay vì dựa vào số thứ tự tên tạm.
