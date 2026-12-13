@@ -11546,6 +11546,16 @@ fn lift_attempt(
             }
         }
     }
+    // Try acyclic arms sharing a continuation before the more permissive
+    // loop/DAG machinery. The enclosing function may itself contain loops.
+    if matches!(attempt, StructureAttempt::Unsupported) && allow_shared_tail {
+        ast::set_local_id_base(local_ids.base);
+        attempt = structure_once(function, &analysis, protected_locals, true, false, true, defer);
+        if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
+            eprintln!("single-pass before fallback id={} structured={}", function.id,
+                matches!(attempt, StructureAttempt::Structured(_)));
+        }
+    }
     if matches!(attempt, StructureAttempt::Unsupported) {
         for ((one_pass, analysis), shared_tail) in [false, true].into_iter()
             .cartesian_product(std::iter::once(&analysis).chain(&fallback))

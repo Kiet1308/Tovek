@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 
 use crate::{
-    binary::is_boolean, Binary, BinaryOperation, Block, If, RValue, Statement, Traverse, Unary,
+    binary::is_boolean, Binary, BinaryOperation, Block, If, Literal, RValue, Statement, Traverse, Unary,
     UnaryOperation,
 };
 
@@ -425,6 +425,63 @@ fn flatten_tail_guards(block: &mut Block) {
         index += count;
     }
     invert_empty_then_arms(block);
+    join_dispatch_cases(block);
+}
+
+/// Reassemble equality cases left as a list of guards in the final else.
+/// Only a terminating arm can skip every later comparison. Keep the same
+/// local identity and never reorder conditions or pull work out of an arm.
+fn join_dispatch_cases(block: &mut Block) {
+    fn selector(test: &RValue) -> Option<&crate::RcLocal> {
+        let RValue::Binary(binary) = test else {
+            return None;
+        };
+        if binary.operation != BinaryOperation::Equal {
+            return None;
+        }
+        match (&*binary.left, &*binary.right) {
+            (RValue::Local(key), RValue::Literal(Literal::String(_) | Literal::Number(_)))
+            | (RValue::Literal(Literal::String(_) | Literal::Number(_)), RValue::Local(key)) => {
+                Some(key)
+            }
+            _ => None,
+        }
+    }
+    for statement in &mut block.0 {
+        let Statement::If(parent) = statement else {
+            continue;
+        };
+        let Some(key) = selector(&parent.condition) else {
+            continue;
+        };
+        let mut tail = parent.else_block.lock();
+        if tail.len() < 2 {
+            continue;
+        }
+        let mut cases = 0;
+        for stmt in &tail.0 {
+            let Statement::If(branch) = stmt else { break };
+            if selector(&branch.condition) != Some(key)
+                || !branch.else_block.lock().is_empty()
+                || !ends_in_terminator(&branch.then_block.lock())
+            {
+                break;
+            }
+            cases += 1;
+        }
+        if cases == 0 || cases > 32 || contains_goto_or_label(&tail.0) {
+            continue;
+        }
+        let mut rest = tail.0.split_off(cases);
+        while let Some(stmt) = tail.0.pop() {
+            let Statement::If(mut branch) = stmt else {
+                unreachable!()
+            };
+            branch.else_block = triomphe::Arc::new(parking_lot::Mutex::new(Block(rest)));
+            rest = vec![Statement::If(branch)];
+        }
+        tail.0 = rest;
+    }
 }
 
 /// `if c then else B end` becomes `if not c then B end`. Coalescing a common
@@ -495,6 +552,38 @@ mod tests {
 
     fn returning_branch() -> Block {
         Block(vec![call("prepare"), Return::default().into()])
+    }
+
+    #[test]
+    fn dispatch_arms_join_only_when_they_exit_and_test_the_same_binding() {
+        let key = local("opcode");
+        let case = |v: &RcLocal, tag: &str, body: Block| {
+            let value = RValue::Literal(Literal::String(tag.as_bytes().to_vec()));
+            let test = Binary::new(lv(v), value, BinaryOperation::Equal);
+            If::new(test.into(), body, Block::default())
+        };
+        let other = local("opcode");
+        for (id, exits, expected) in [
+            (&key, true, true),
+            (&key, false, false),
+            (&other, true, false),
+        ] {
+            let body = if exits {
+                returning_branch()
+            } else {
+                Block(vec![call("keepGoing")])
+            };
+            let head = case(&key, "first", returning_branch());
+            head.else_block.lock().0 = vec![case(id, "second", body).into(), call("fallback")];
+            let mut block = Block(vec![head.into()]);
+            super::join_dispatch_cases(&mut block);
+            let Statement::If(root) = &block.0[0] else {
+                panic!()
+            };
+            assert_eq!(root.else_block.lock().len() == 1, expected);
+            let printed = block.to_string();
+            assert_eq!(printed.matches("fallback(").count(), 1);
+        }
     }
 
     /// The compiler lays out an early `return` before what follows it.
