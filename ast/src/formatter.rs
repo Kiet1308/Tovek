@@ -110,6 +110,64 @@ impl IndentationMode {
     }
 }
 
+/// Read each source before its first write, so a chain of local copies
+/// can print as a short tuple assignment. Reject cycles and shadowing.
+fn local_shift(statements: &[Statement]) -> Option<Assign> {
+    const MIN: usize = 4;
+    const MAX: usize = 6;
+    if statements.len() < MIN {
+        return None;
+    }
+
+    fn copy(statement: &Statement) -> Option<(&RcLocal, &RcLocal)> {
+        let Statement::Assign(a) = statement else { return None };
+        if a.prefix || a.compound || a.parallel || a.node_origin.1.known() {
+            return None;
+        }
+        let ([LValue::Local(dst)], [RValue::Local(src)]) = (&a.left[..], &a.right[..]) else {
+            return None;
+        };
+        Some((dst, src))
+    }
+
+    let (first, _) = copy(&statements[0])?;
+    let mut chain = [first; MAX + 1];
+    let mut count = 0;
+    for stmt in statements.iter().take(MAX) {
+        let Some((dst, src)) = copy(stmt) else { break };
+        if dst != chain[count] || chain[..=count].contains(&src) {
+            break;
+        }
+        count += 1;
+        chain[count] = src;
+    }
+    if count < MIN {
+        return None;
+    }
+    let names = chain[..=count].iter().map(|l| l.to_string()).collect_vec();
+    let mut width = 0;
+    for i in 1..=count {
+        width += names[i - 1].len() + names[i].len() + if i == 1 { 3 } else { 4 };
+        if width > 88 || names[..i].contains(&names[i]) {
+            count = i - 1;
+            break;
+        }
+    }
+    if count < MIN {
+        return None;
+    }
+    let mut combined = Assign::new(
+        chain[..count].iter().map(|l| LValue::Local((*l).clone())).collect(),
+        chain[1..=count].iter().map(|l| RValue::Local((*l).clone())).collect(),
+    );
+    for stmt in &statements[..count] {
+        if let Statement::Assign(a) = stmt {
+            combined.node_origin.merge(&a.node_origin);
+        }
+    }
+    Some(combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +396,68 @@ mod tests {
             block.to_string(),
             "x = x == 1\nx = x and true\nx = x or false"
         );
+    }
+
+    #[test]
+    fn local_shift_keeps_sources_and_stops_at_a_cycle() {
+        let slots = ["a", "b", "c", "d", "e", "f"].map(local);
+        let mut statements = slots.windows(2)
+            .map(|w| reassign(&w[0], local_value(&w[1])))
+            .collect_vec();
+        statements.push(reassign(&slots[5], local_value(&slots[0])));
+        assert_eq!(Block(statements).to_string(), "a, b, c, d, e = b, c, d, e, f\nf = a");
+    }
+
+    #[test]
+    fn local_shift_respects_bindings_declarations_and_debug_lines() {
+        let slots = ["a", "b", "c", "d", "e"].map(local);
+        let statements = slots.windows(2)
+            .map(|w| reassign(&w[0], local_value(&w[1])))
+            .collect_vec();
+        assert_eq!(local_shift(&statements).unwrap().left.len(), 4);
+        for mode in 0..6 {
+            let mut body = statements.clone();
+            let Statement::Assign(a) = &mut body[3] else { unreachable!() };
+            match mode {
+                0 => a.right[0] = local_value(&local("a")),
+                1 => a.prefix = true,
+                2 => a.parallel = true,
+                3 => a.right[0] = global("external"),
+                4 => a.node_origin.1 = crate::source_lines::SourceLines::at(4),
+                _ => a.left[0] = LValue::Local(local("d")),
+            }
+            assert!(local_shift(&body).is_none(), "case {mode}");
+        }
+    }
+
+    #[test]
+    fn local_shift_preserves_short_chains_and_long_identifiers() {
+        for slots in [
+            vec!["a", "b", "c", "d"],
+            vec!["a", "b", "a", "d", "e"],
+            vec!["first_long_binding", "second_long_binding", "third_long_binding",
+                 "fourth_long_binding", "fifth_long_binding"],
+        ] {
+            let locals = slots.iter().map(|name| local(name)).collect_vec();
+            let statements = locals.windows(2)
+                .map(|w| reassign(&w[0], local_value(&w[1])))
+                .collect_vec();
+            let expected = slots.windows(2).map(|w| format!("{} = {}", w[0], w[1])).join("\n");
+            assert_eq!(Block(statements).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn local_shift_stays_short_and_preserves_statement_boundaries() {
+        let slots = (0..14).map(|i| local(&format!("s{i}"))).collect_vec();
+        let statements = slots.windows(2)
+            .map(|w| reassign(&w[0], local_value(&w[1])))
+            .collect_vec();
+        assert_eq!(Block(statements).to_string(), concat!(
+            "s0, s1, s2, s3, s4, s5 = s1, s2, s3, s4, s5, s6\n",
+            "s6, s7, s8, s9, s10, s11 = s7, s8, s9, s10, s11, s12\n",
+            "s12 = s13"
+        ));
     }
 
     #[test]
@@ -2194,7 +2314,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     fn format_block_no_indent(&mut self, block: &Block) -> fmt::Result {
         let mut next_non_comment = 0;
-        let mut defined = None;
+        let mut skip_until = 0;
         // The line a statement starts on, asked for while it and the one
         // before print.
         let mut known = (usize::MAX, None);
@@ -2203,7 +2323,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             known.1
         };
         for (i, statement) in block.iter().enumerate() {
-            if defined == Some(i) {
+            if i < skip_until {
                 continue;
             }
             // A trailing comment is appended to the PRECEDING statement's line
@@ -2228,16 +2348,23 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             }
             // `local f` then `f = function ... end` is what `local function f`
             // is defined as.
-            let definition = Self::local_function_definition(block, i);
-            let (i, statement) = if definition.is_some() { (i + 1, &block[i + 1]) } else { (i, statement) };
+            let (end, group) = if let Some(def) = Self::local_function_definition(block, i) {
+                (i + 1, Some(def))
+            } else if let Some(shift) = local_shift(&block[i..]) {
+                (i + shift.left.len() - 1, Some(shift))
+            } else {
+                (i, None)
+            };
+            // Separators and continuation checks belong to the last statement.
+            let (i, statement) = (end, &block[end]);
             // A block statement's header line carries its comment instead.
             let outer = self.inferred_calls.enter(!Self::has_header_line(statement) && self.inferred_calls.holds(statement));
             let outer_next = self.next_line;
             self.next_line = (i + 1..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)))
                 .map_or(outer_next.map(|line| line - 1), &mut start);
-            if let Some(definition) = definition {
-                self.format_statement(&definition.into())?;
-                defined = Some(i);
+            if let Some(group) = group {
+                self.format_statement(&group.into())?;
+                skip_until = i + 1;
             } else {
                 self.format_statement(statement)?;
             }
