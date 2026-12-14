@@ -4374,6 +4374,24 @@ impl Namer {
             .is_some_and(|name| name == "useState")
     }
 
+    // Yield receives the arguments passed by the next resume. The first
+    // value can be arbitrary data, even when there are multiple results.
+    fn apply_yield_tuple_hints(&mut self, assign: &crate::Assign, call: &Call, start: usize) {
+        if assign.left.len() <= start + 1
+            || static_callee_of(&call.value) != Some((Some("coroutine"), "yield"))
+        {
+            return;
+        }
+
+        for target in &assign.left[start..] {
+            if let Some(local) = target.as_local()
+                && self.counts.get(&local_ptr(local)).is_some_and(|usage| usage.writes == 1)
+            {
+                self.set_hint_str(local, "resumeValue", 35);
+            }
+        }
+    }
+
     /// `local success, result = pcall(f, ...)`, and the same for `xpcall`, whose
     /// handler argument comes before the callee's own arguments.
     fn apply_pcall_tuple_hints(&mut self, assign: &crate::Assign, call: &Call, left_start: usize) {
@@ -5884,6 +5902,7 @@ impl Namer {
                             && let RValue::Call(call) | RValue::Select(Select::Call(call)) = rvalue
                         {
                             self.apply_pcall_tuple_hints(assign, call, right_index);
+                            self.apply_yield_tuple_hints(assign, call, right_index);
                             self.apply_use_state_tuple_hints(assign, call, right_index);
                         }
                     }
@@ -7971,6 +7990,46 @@ mod tests {
         ]);
         name_locals(&mut block, true);
         assert_eq!(name_of(&value), "v");
+    }
+
+    #[test]
+    fn coroutine_yield_tuple_names_values_received_on_resume() {
+        fn names(namespace: &str, member: &str, followed_by_value: bool) -> (String, String) {
+            let first = RcLocal::default();
+            let second = RcLocal::default();
+            let mut values = vec![RValue::Call(Call::new(
+                RValue::Index(Index::new(global(namespace), string(member))),
+                vec![number(1.0)],
+            ))];
+            if followed_by_value {
+                values.push(number(2.0));
+            }
+            let mut assignment = Assign::new(
+                vec![LValue::Local(first.clone()), LValue::Local(second.clone())],
+                values,
+            );
+            assignment.prefix = true;
+            let mut block = Block(vec![
+                Statement::Assign(assignment),
+                use_local(&first),
+                use_local(&second),
+            ]);
+            name_locals(&mut block, true);
+            (name_of(&first), name_of(&second))
+        }
+
+        assert_eq!(
+            names("coroutine", "yield", false),
+            ("resumeValue".into(), "resumeValue2".into())
+        );
+        for (namespace, member, trailing) in [
+            ("coroutine", "resume", false),
+            ("scheduler", "yield", false),
+            ("coroutine", "yield", true),
+        ] {
+            let (first, second) = names(namespace, member, trailing);
+            assert!(!first.starts_with("resumeValue") && !second.starts_with("resumeValue"));
+        }
     }
 
     #[test]
