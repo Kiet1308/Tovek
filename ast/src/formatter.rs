@@ -14,6 +14,7 @@ use crate::{
     Statement, Table, Traverse, Unary, While,
 };
 
+mod data;
 mod layout;
 mod site_comments;
 use layout::Arguments;
@@ -2656,7 +2657,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         let (padding, padding_key) = table.hash_padding().map_err(|_| fmt::Error)?;
         let bracketed = if sequential_keys || padding > 0 { None } else { Self::keeps_new_table_at(table) };
         let should_space = !table.0.is_empty();
-        let entries = entries.filter(|_| should_format);
+        let entries = entries.filter(|_| should_format).or_else(|| {
+            if should_format && sequential_keys && padding == 0 { self.numeric_rows(table) } else { None }
+        });
         let outer_next = self.next_line;
         write!(self.output, "{{")?;
         if should_format {
@@ -3279,7 +3282,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             RValue::Binary(binary) => self.format_binary(binary),
             RValue::Closure(closure) => self.format_closure(closure),
             RValue::IfExpression(if_expression) => self.format_if_expression(if_expression),
-            RValue::Literal(literal) => write!(self.output, "{literal}"),
+            RValue::Literal(literal) => self.format_literal(literal),
             RValue::Global(global) => write!(self.output, "{global}"),
             _ => write!(self.output, "{}", rvalue),
         }
