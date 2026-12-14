@@ -8,6 +8,8 @@
 //! overlap.  Loop bindings and locals crossing a loop boundary remain
 //! untouched.
 
+mod pressure_scopes;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Block, LocalRw, RValue, RcLocal, Statement, Traverse};
@@ -1543,6 +1545,9 @@ fn scope_function(body: &mut Block, parameters: usize) {
         scope_runs(body, None);
         if own_locals_exceed_limit(&body.0, parameters) {
             scope_nested_runs(body);
+            if own_locals_exceed_limit(&body.0, parameters) {
+                pressure_scopes::recover(body, parameters);
+            }
         }
     }
     for_each_closure(body, &mut |function| {
