@@ -1329,6 +1329,41 @@ mod tests {
     }
 
     #[test]
+    fn nested_blocks_can_share_the_first_source_line() {
+        let tail = || Call::new(global("after"), vec![]).into();
+        let render = |line| {
+            let mut following: Statement = tail();
+            crate::source_lines::seed_statement(&mut following, crate::source_lines::SourceLines::at(line));
+            let mut body = Block(vec![Call::new(global("visit"), vec![]).into()]);
+            for _ in 0..3 {
+                body = Block(vec![crate::While::new(global("running"), body).into()]);
+            }
+            body.0.push(following);
+            body.to_string()
+        };
+        let text = render(1);
+        assert_eq!(text.matches("while running do").count(), 3);
+        assert!(text.contains("visit()"));
+        assert!(text.ends_with("after()"));
+    }
+
+    #[test]
+    fn nested_layout_handles_an_exhausted_line_hint() {
+        let mut output = String::new();
+        let mut formatter = Formatter {
+            indentation_level: 0, indentation_mode: IndentationMode::Tab,
+            output: &mut output, colon_method_calls: Default::default(), position_query: None,
+            closure_observer: None, emission_map: None, layout_budget: None, compact_annotations: false,
+            next_line: Some(0), inferred_calls: Default::default(),
+        };
+        let table = Table::new(vec![(None, boolean(true))]);
+        formatter.format_table_as(&table, None, true, true).unwrap();
+        formatter.format_arg_list(&[boolean(false)], &Default::default(), Arguments::Lines).unwrap();
+        assert_eq!(formatter.next_line, Some(0));
+        assert!(output.contains("true") && output.contains("false"));
+    }
+
+    #[test]
     fn source_gaps_keep_comments_and_merged_function_boundaries() {
         use crate::source_lines::{SourceLines, seed_statement};
         let call = |name, line| {
@@ -2361,7 +2396,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             let outer = self.inferred_calls.enter(!Self::has_header_line(statement) && self.inferred_calls.holds(statement));
             let outer_next = self.next_line;
             self.next_line = (i + 1..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)))
-                .map_or(outer_next.map(|line| line - 1), &mut start);
+                // Several closing delimiters can share the first debug line.
+                // Once its budget is exhausted, no layout hint remains.
+                .map_or_else(|| outer_next.and_then(|line| line.checked_sub(1)), &mut start);
             if let Some(group) = group {
                 self.format_statement(&group.into())?;
                 skip_until = i + 1;
@@ -2643,7 +2680,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 self.indent()?;
             }
             let is_last = index + 1 == table.0.len();
-            self.next_line = if is_last { outer_next.map(|line| line - u32::from(should_format)) }
+            self.next_line = if is_last { outer_next.and_then(|line| line.checked_sub(u32::from(should_format))) }
                 else { entries.as_ref().and_then(|entries| entries.lines[index + 1]) };
             if is_last && key.is_none() {
                 self.format_spread_tail(value)?;
@@ -3259,8 +3296,8 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             if multiline { self.indent()?; }
             self.next_line = match origin.parts().iter().find(|(part, _)| *part as usize == index + 1) {
                 // It may follow on the line this one ends on.
-                Some((_, line)) => Some(line + u32::from(!multiline)),
-                None if index + 1 == list.len() => outer_next.map(|line| line - u32::from(multiline)),
+                Some((_, line)) => line.checked_add(u32::from(!multiline)),
+                None if index + 1 == list.len() => outer_next.and_then(|line| line.checked_sub(u32::from(multiline))),
                 None => None,
             };
             if index + 1 == list.len() && layout == Arguments::Hug && let RValue::Table(table) = rvalue {
