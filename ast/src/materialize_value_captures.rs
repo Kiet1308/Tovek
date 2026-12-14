@@ -175,7 +175,12 @@ fn materialize_in_block(
         }
         // Snapshot mutated value-captures, declared right before the
         // statement that creates the closure.
-        let snapshots = if snapshots_needed {
+        // A self capture assigned to an existing binding must also get
+        // its own declaration. The fresh-binding case above has already
+        // converted the self capture to a reference.
+        let may_capture_self = captures_by_value && matches!(&block.0[index],
+            Statement::Assign(assign) if matches!(assign.right.as_slice(), [RValue::Closure(_)]));
+        let snapshots = if snapshots_needed || may_capture_self {
             snapshot_value_captures(&mut block.0[index], &mutated)
         } else {
             Vec::new()
@@ -241,7 +246,7 @@ fn collect_written_outside_closures(block: &Block, set: &mut FxHashSet<RcLocal>)
 /// `local snap = L` declarations to insert.
 fn snapshot_value_captures(statement: &mut Statement, mutated: &dyn Fn(&RcLocal) -> bool) -> Vec<Statement> {
     let mut snapshots = Vec::new();
-    if let Some(mut definition) = define_self_capture(statement, mutated) {
+    if let Some(mut definition) = define_self_capture(statement) {
         snapshots = snapshot_value_captures(&mut definition[1], mutated);
         snapshots.extend(definition);
         return snapshots;
@@ -337,13 +342,11 @@ fn count_writes(statements: &[Statement], local: &RcLocal, declares: &dyn Fn(&St
 /// nothing else assigns, `local own; own = function() ... own ... end`, and
 /// the statement assigns that (`L = own`). Returns the two statements to put
 /// before it.
-fn define_self_capture(statement: &mut Statement, mutated: &dyn Fn(&RcLocal) -> bool) -> Option<[Statement; 2]> {
+fn define_self_capture(statement: &mut Statement) -> Option<[Statement; 2]> {
     let Statement::Assign(assign) = statement else { return None };
     let [crate::LValue::Local(target)] = assign.left.as_slice() else { return None };
     let [RValue::Closure(closure)] = assign.right.as_mut_slice() else { return None };
-    if !mutated(target)
-        || !closure.upvalues.iter().any(|upvalue| matches!(upvalue, Upvalue::Copy(local) if local == target))
-    {
+    if !closure.upvalues.iter().any(|upvalue| matches!(upvalue, Upvalue::Copy(local) if local == target)) {
         return None;
     }
     let target = target.clone();
@@ -481,6 +484,32 @@ mod tests {
 
     fn number(value: f64) -> RValue {
         Literal::Number(value).into()
+    }
+
+    #[test]
+    fn recursive_value_assigned_into_an_outer_slot_keeps_its_own_identity() {
+        let slot = local("fallback");
+        let closure = Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::new(Mutex::new(Function {
+                body: Block(vec![Return::new(vec![RValue::Local(slot.clone())]).into()]),
+                ..Function::default()
+            }))),
+            upvalues: vec![Upvalue::Copy(slot.clone())],
+        };
+        let mut block = Block(vec![
+            Assign::new(vec![LValue::Local(slot.clone())], vec![closure.into()]).into(),
+        ]);
+        materialize_value_captures(&mut block);
+        assert_eq!(block.0.len(), 3);
+        let own = block.0[0].as_assign().unwrap().left[0].as_local().unwrap();
+        assert_ne!(own, &slot);
+        let definition = block.0[1].as_assign().unwrap();
+        let RValue::Closure(saved) = &definition.right[0] else { unreachable!() };
+        assert!(matches!(&saved.upvalues[0], Upvalue::Ref(local) if local == own));
+        let copy = block.0[2].as_assign().unwrap();
+        assert_eq!(copy.left[0].as_local(), Some(&slot));
+        assert!(matches!(&copy.right[0], RValue::Local(local) if local == own));
     }
 
     /// `local x; for i = 1, 3 do x = i; for j = 1, 3 do slot = function()

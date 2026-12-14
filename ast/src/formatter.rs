@@ -14,6 +14,7 @@ use crate::{
     Statement, Table, Traverse, Unary, While,
 };
 
+mod data;
 mod layout;
 mod site_comments;
 use layout::Arguments;
@@ -110,6 +111,64 @@ impl IndentationMode {
     }
 }
 
+/// Read each source before its first write, so a chain of local copies
+/// can print as a short tuple assignment. Reject cycles and shadowing.
+fn local_shift(statements: &[Statement]) -> Option<Assign> {
+    const MIN: usize = 4;
+    const MAX: usize = 6;
+    if statements.len() < MIN {
+        return None;
+    }
+
+    fn copy(statement: &Statement) -> Option<(&RcLocal, &RcLocal)> {
+        let Statement::Assign(a) = statement else { return None };
+        if a.prefix || a.compound || a.parallel || a.node_origin.1.known() {
+            return None;
+        }
+        let ([LValue::Local(dst)], [RValue::Local(src)]) = (&a.left[..], &a.right[..]) else {
+            return None;
+        };
+        Some((dst, src))
+    }
+
+    let (first, _) = copy(&statements[0])?;
+    let mut chain = [first; MAX + 1];
+    let mut count = 0;
+    for stmt in statements.iter().take(MAX) {
+        let Some((dst, src)) = copy(stmt) else { break };
+        if dst != chain[count] || chain[..=count].contains(&src) {
+            break;
+        }
+        count += 1;
+        chain[count] = src;
+    }
+    if count < MIN {
+        return None;
+    }
+    let names = chain[..=count].iter().map(|l| l.to_string()).collect_vec();
+    let mut width = 0;
+    for i in 1..=count {
+        width += names[i - 1].len() + names[i].len() + if i == 1 { 3 } else { 4 };
+        if width > 88 || names[..i].contains(&names[i]) {
+            count = i - 1;
+            break;
+        }
+    }
+    if count < MIN {
+        return None;
+    }
+    let mut combined = Assign::new(
+        chain[..count].iter().map(|l| LValue::Local((*l).clone())).collect(),
+        chain[1..=count].iter().map(|l| RValue::Local((*l).clone())).collect(),
+    );
+    for stmt in &statements[..count] {
+        if let Statement::Assign(a) = stmt {
+            combined.node_origin.merge(&a.node_origin);
+        }
+    }
+    Some(combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +195,24 @@ mod tests {
 
     fn boolean(value: bool) -> RValue {
         RValue::Literal(Literal::Boolean(value))
+    }
+
+    #[test]
+    fn empty_loop_bodies_close_on_the_next_line() {
+        let empty = Block::default;
+        let cases = [
+            Block(vec![While::new(boolean(true), empty()).into()]),
+            Block(vec![Repeat::new(global("done"), empty()).into()]),
+            Block(vec![NumericFor::new(number(1.0), number(3.0), number(1.0), local("i"), empty()).into()]),
+            Block(vec![GenericFor::new(vec![local("item")], vec![global("items")], empty()).into()]),
+        ];
+        assert_eq!(cases[0].to_string(), "while true do\nend");
+        assert_eq!(cases[1].to_string(), "repeat\nuntil done");
+        assert_eq!(cases[2].to_string(), "for i = 1, 3 do\nend");
+        assert_eq!(cases[3].to_string(), "for item in items do\nend");
+
+        let nested = Block(vec![While::new(global("live"), cases[0].clone()).into()]);
+        assert_eq!(nested.to_string(), "while live do\n\twhile true do\n\tend\nend");
     }
 
     #[test]
@@ -338,6 +415,68 @@ mod tests {
             block.to_string(),
             "x = x == 1\nx = x and true\nx = x or false"
         );
+    }
+
+    #[test]
+    fn local_shift_keeps_sources_and_stops_at_a_cycle() {
+        let slots = ["a", "b", "c", "d", "e", "f"].map(local);
+        let mut statements = slots.windows(2)
+            .map(|w| reassign(&w[0], local_value(&w[1])))
+            .collect_vec();
+        statements.push(reassign(&slots[5], local_value(&slots[0])));
+        assert_eq!(Block(statements).to_string(), "a, b, c, d, e = b, c, d, e, f\nf = a");
+    }
+
+    #[test]
+    fn local_shift_respects_bindings_declarations_and_debug_lines() {
+        let slots = ["a", "b", "c", "d", "e"].map(local);
+        let statements = slots.windows(2)
+            .map(|w| reassign(&w[0], local_value(&w[1])))
+            .collect_vec();
+        assert_eq!(local_shift(&statements).unwrap().left.len(), 4);
+        for mode in 0..6 {
+            let mut body = statements.clone();
+            let Statement::Assign(a) = &mut body[3] else { unreachable!() };
+            match mode {
+                0 => a.right[0] = local_value(&local("a")),
+                1 => a.prefix = true,
+                2 => a.parallel = true,
+                3 => a.right[0] = global("external"),
+                4 => a.node_origin.1 = crate::source_lines::SourceLines::at(4),
+                _ => a.left[0] = LValue::Local(local("d")),
+            }
+            assert!(local_shift(&body).is_none(), "case {mode}");
+        }
+    }
+
+    #[test]
+    fn local_shift_preserves_short_chains_and_long_identifiers() {
+        for slots in [
+            vec!["a", "b", "c", "d"],
+            vec!["a", "b", "a", "d", "e"],
+            vec!["first_long_binding", "second_long_binding", "third_long_binding",
+                 "fourth_long_binding", "fifth_long_binding"],
+        ] {
+            let locals = slots.iter().map(|name| local(name)).collect_vec();
+            let statements = locals.windows(2)
+                .map(|w| reassign(&w[0], local_value(&w[1])))
+                .collect_vec();
+            let expected = slots.windows(2).map(|w| format!("{} = {}", w[0], w[1])).join("\n");
+            assert_eq!(Block(statements).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn local_shift_stays_short_and_preserves_statement_boundaries() {
+        let slots = (0..14).map(|i| local(&format!("s{i}"))).collect_vec();
+        let statements = slots.windows(2)
+            .map(|w| reassign(&w[0], local_value(&w[1])))
+            .collect_vec();
+        assert_eq!(Block(statements).to_string(), concat!(
+            "s0, s1, s2, s3, s4, s5 = s1, s2, s3, s4, s5, s6\n",
+            "s6, s7, s8, s9, s10, s11 = s7, s8, s9, s10, s11, s12\n",
+            "s12 = s13"
+        ));
     }
 
     #[test]
@@ -1209,6 +1348,41 @@ mod tests {
     }
 
     #[test]
+    fn nested_blocks_can_share_the_first_source_line() {
+        let tail = || Call::new(global("after"), vec![]).into();
+        let render = |line| {
+            let mut following: Statement = tail();
+            crate::source_lines::seed_statement(&mut following, crate::source_lines::SourceLines::at(line));
+            let mut body = Block(vec![Call::new(global("visit"), vec![]).into()]);
+            for _ in 0..3 {
+                body = Block(vec![crate::While::new(global("running"), body).into()]);
+            }
+            body.0.push(following);
+            body.to_string()
+        };
+        let text = render(1);
+        assert_eq!(text.matches("while running do").count(), 3);
+        assert!(text.contains("visit()"));
+        assert!(text.ends_with("after()"));
+    }
+
+    #[test]
+    fn nested_layout_handles_an_exhausted_line_hint() {
+        let mut output = String::new();
+        let mut formatter = Formatter {
+            indentation_level: 0, indentation_mode: IndentationMode::Tab,
+            output: &mut output, colon_method_calls: Default::default(), position_query: None,
+            closure_observer: None, emission_map: None, layout_budget: None, compact_annotations: false,
+            next_line: Some(0), inferred_calls: Default::default(),
+        };
+        let table = Table::new(vec![(None, boolean(true))]);
+        formatter.format_table_as(&table, None, true, true).unwrap();
+        formatter.format_arg_list(&[boolean(false)], &Default::default(), Arguments::Lines).unwrap();
+        assert_eq!(formatter.next_line, Some(0));
+        assert!(output.contains("true") && output.contains("false"));
+    }
+
+    #[test]
     fn source_gaps_keep_comments_and_merged_function_boundaries() {
         use crate::source_lines::{SourceLines, seed_statement};
         let call = |name, line| {
@@ -1576,7 +1750,7 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in make(), nil do\n\nend");
+        assert_eq!(block.to_string(), "for value in make(), nil do\nend");
     }
 
     #[test]
@@ -1682,7 +1856,7 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in make() do\n\nend");
+        assert_eq!(block.to_string(), "for value in make() do\nend");
     }
 
     #[test]
@@ -1700,7 +1874,7 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in ... do\n\nend");
+        assert_eq!(block.to_string(), "for value in ... do\nend");
     }
 }
 
@@ -2194,7 +2368,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     fn format_block_no_indent(&mut self, block: &Block) -> fmt::Result {
         let mut next_non_comment = 0;
-        let mut defined = None;
+        let mut skip_until = 0;
         // The line a statement starts on, asked for while it and the one
         // before print.
         let mut known = (usize::MAX, None);
@@ -2203,7 +2377,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             known.1
         };
         for (i, statement) in block.iter().enumerate() {
-            if defined == Some(i) {
+            if i < skip_until {
                 continue;
             }
             // A trailing comment is appended to the PRECEDING statement's line
@@ -2228,16 +2402,25 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             }
             // `local f` then `f = function ... end` is what `local function f`
             // is defined as.
-            let definition = Self::local_function_definition(block, i);
-            let (i, statement) = if definition.is_some() { (i + 1, &block[i + 1]) } else { (i, statement) };
+            let (end, group) = if let Some(def) = Self::local_function_definition(block, i) {
+                (i + 1, Some(def))
+            } else if let Some(shift) = local_shift(&block[i..]) {
+                (i + shift.left.len() - 1, Some(shift))
+            } else {
+                (i, None)
+            };
+            // Separators and continuation checks belong to the last statement.
+            let (i, statement) = (end, &block[end]);
             // A block statement's header line carries its comment instead.
             let outer = self.inferred_calls.enter(!Self::has_header_line(statement) && self.inferred_calls.holds(statement));
             let outer_next = self.next_line;
             self.next_line = (i + 1..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)))
-                .map_or(outer_next.map(|line| line - 1), &mut start);
-            if let Some(definition) = definition {
-                self.format_statement(&definition.into())?;
-                defined = Some(i);
+                // Several closing delimiters can share the first debug line.
+                // Once its budget is exhausted, no layout hint remains.
+                .map_or_else(|| outer_next.and_then(|line| line.checked_sub(1)), &mut start);
+            if let Some(group) = group {
+                self.format_statement(&group.into())?;
+                skip_until = i + 1;
             } else {
                 self.format_statement(statement)?;
             }
@@ -2492,7 +2675,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         let (padding, padding_key) = table.hash_padding().map_err(|_| fmt::Error)?;
         let bracketed = if sequential_keys || padding > 0 { None } else { Self::keeps_new_table_at(table) };
         let should_space = !table.0.is_empty();
-        let entries = entries.filter(|_| should_format);
+        let entries = entries.filter(|_| should_format).or_else(|| {
+            if should_format && sequential_keys && padding == 0 { self.numeric_rows(table) } else { None }
+        });
         let outer_next = self.next_line;
         write!(self.output, "{{")?;
         if should_format {
@@ -2516,7 +2701,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 self.indent()?;
             }
             let is_last = index + 1 == table.0.len();
-            self.next_line = if is_last { outer_next.map(|line| line - u32::from(should_format)) }
+            self.next_line = if is_last { outer_next.and_then(|line| line.checked_sub(u32::from(should_format))) }
                 else { entries.as_ref().and_then(|entries| entries.lines[index + 1]) };
             if is_last && key.is_none() {
                 self.format_spread_tail(value)?;
@@ -3115,7 +3300,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             RValue::Binary(binary) => self.format_binary(binary),
             RValue::Closure(closure) => self.format_closure(closure),
             RValue::IfExpression(if_expression) => self.format_if_expression(if_expression),
-            RValue::Literal(literal) => write!(self.output, "{literal}"),
+            RValue::Literal(literal) => self.format_literal(literal),
             RValue::Global(global) => write!(self.output, "{global}"),
             _ => write!(self.output, "{}", rvalue),
         }
@@ -3132,8 +3317,8 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             if multiline { self.indent()?; }
             self.next_line = match origin.parts().iter().find(|(part, _)| *part as usize == index + 1) {
                 // It may follow on the line this one ends on.
-                Some((_, line)) => Some(line + u32::from(!multiline)),
-                None if index + 1 == list.len() => outer_next.map(|line| line - u32::from(multiline)),
+                Some((_, line)) => line.checked_add(u32::from(!multiline)),
+                None if index + 1 == list.len() => outer_next.and_then(|line| line.checked_sub(u32::from(multiline))),
                 None => None,
             };
             if index + 1 == list.len() && layout == Arguments::Hug && let RValue::Table(table) = rvalue {
@@ -3835,23 +4020,27 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         )
     }
 
+    fn format_loop_body(&mut self, body: &Block) -> fmt::Result {
+        if !body.is_empty() {
+            self.format_block(body)?;
+            writeln!(self.output)?;
+        }
+        self.indent()
+    }
+
     pub(crate) fn format_while(&mut self, r#while: &While) -> fmt::Result {
         let outer = self.begin_header_site(r#while);
         self.format_condition_header("while", &r#while.condition, Some("do"))?;
         self.end_site(outer)?;
         writeln!(self.output)?;
 
-        self.format_block(&r#while.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&r#while.block.lock())?;
         write!(self.output, "end")
     }
 
     pub(crate) fn format_repeat(&mut self, r#repeat: &Repeat) -> fmt::Result {
         writeln!(self.output, "repeat")?;
-        self.format_block(&repeat.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&repeat.block.lock())?;
         self.format_condition_header("until", &repeat.condition, None)
     }
 
@@ -3875,9 +4064,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, " do")?;
         self.end_site(outer)?;
         writeln!(self.output)?;
-        self.format_block(&numeric_for.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&numeric_for.block.lock())?;
         write!(self.output, "end")
     }
 
@@ -3914,9 +4101,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, " do")?;
         self.end_site(outer)?;
         writeln!(self.output)?;
-        self.format_block(&generic_for.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&generic_for.block.lock())?;
         write!(self.output, "end")
     }
 

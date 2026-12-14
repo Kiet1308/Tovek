@@ -77,7 +77,7 @@ impl<'v> Spine<'v> {
 impl<W: fmt::Write> Formatter<'_, W> {
     /// The display column the next character prints at: a tab of
     /// indentation counts four, as in an editor.
-    fn column(&self) -> usize {
+    pub(super) fn column(&self) -> usize {
         let indentation_width = match self.indentation_mode {
             IndentationMode::Spaces(n) => usize::from(n),
             IndentationMode::Tab => 4,

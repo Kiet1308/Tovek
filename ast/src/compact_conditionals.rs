@@ -139,10 +139,19 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
         let declared = index
             .checked_sub(1)
             .and_then(|previous| bare_declaration(&block.0[previous]));
-        // After freshness repair, removing a captured local's writes could make its closure shared.
-        if declared.as_ref().is_some_and(|target| safety.is_some_and(|safety| !safety.uncaptured(target))) {
-            index += 1;
-            continue;
+        // A single assignment can make a captured binding look immutable.
+        // Keep the stores unless another write in this function survives
+        // the fold, e.g. a swap in the following loop.
+        if let (Some(target), Some(safety)) = (declared.as_ref(), safety)
+            && !safety.uncaptured(target)
+        {
+            let targets = rustc_hash::FxHashSet::from_iter([target.clone()]);
+            if !safety.complete() || !block.0[index + 1..].iter().any(|stmt| {
+                crate::inline_temps::statement_writes_any_local(stmt, &targets)
+            }) {
+                index += 1;
+                continue;
+            }
         }
         // Luau loads the nil of a `local x`; where none is loaded, the source
         // had an `if` expression.
@@ -158,6 +167,10 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             index += 1;
             continue;
         };
+        if !compact && !readable_select(&value, declared.is_some()) {
+            index += 1;
+            continue;
+        }
         let mut assign = crate::Assign::new(vec![LValue::Local(target)], vec![value]);
         assign.prefix = declared.is_some();
         if if compact { !fits_one_line(&assign.right[0]) }
@@ -337,6 +350,23 @@ fn arm_value(block: &Block, target: &RcLocal, into_declaration: bool, compact: b
     (if compact { !contains_closure(value) } else { atomic(value) }).then(|| value.clone())
 }
 
+/// Keep ordinary calls in their branches. Preserve the layout of arithmetic,
+/// builtin calls and recovered helpers in declarations. A recovered call
+/// carries its annotation on the declaration. Short circuits are separate.
+fn readable_select(value: &RValue, declaration: bool) -> bool {
+    let RValue::IfExpression(node) = value else { return true };
+    let readable_arm = |arm: &RValue| {
+        atomic(arm) || match arm {
+            RValue::Binary(binary) => declaration || binary.operation.is_comparator(),
+            RValue::Call(call) | RValue::Select(crate::Select::Call(call)) => {
+                declaration && (call.rebuilt.is_some() || call.builtin_fastcall.is_some())
+            }
+            _ => false,
+        }
+    };
+    readable_arm(&node.then_value) && readable_arm(&node.else_value)
+}
+
 fn atomic(value: &RValue) -> bool {
     match value {
         RValue::Literal(_) | RValue::Local(_) | RValue::Global(_) => true,
@@ -391,6 +421,7 @@ fn returned_select(statement: &Statement, following: Option<&Statement>) -> Opti
     } else {
         crate::conditional_expressions::select_expression(branch.condition.clone(), yes, no)
     };
+    if !truncated && !chained && !readable_select(&value, false) { return None; }
     Some((crate::Return { site, ..crate::Return::new(vec![value]) }, consumes_next, truncated || chained || one_line))
 }
 
@@ -466,6 +497,37 @@ mod tests {
     }
 
     #[test]
+    fn captured_result_of_a_select_stays_mutable_when_assigned_again() {
+        let mode = local("mode");
+        let closure = crate::Closure {
+            node_origin: Default::default(),
+            function: by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function {
+                body: Block(vec![crate::Return::new(vec![value(&mode)]).into()]),
+                ..Default::default()
+            }))),
+            upvalues: vec![crate::Upvalue::Ref(mode.clone())],
+        };
+        let mut block = Block(vec![
+            declare(&mode),
+            If::new(
+                Global::from("flag").into(),
+                Block(vec![assign(&mode, string("a"))]),
+                Block(vec![assign(&mode, string("b"))]),
+            ).into(),
+            If::new(
+                Global::from("replace").into(),
+                Block(vec![assign(&mode, string("later"))]),
+                Block::default(),
+            ).into(),
+            crate::Return::new(vec![closure.into()]).into(),
+        ]);
+        super::readable_conditionals(&mut block);
+        assert_eq!(block.0.len(), 3, "{block}");
+        assert_eq!(block.0[0].as_assign().unwrap().right.len(), 1);
+        assert!(matches!(block.0[1], crate::Statement::If(_)));
+    }
+
+    #[test]
     fn declaration_and_chain_become_one_if_expression() {
         let flag = local("flag");
         let other = local("other");
@@ -536,6 +598,39 @@ mod tests {
         super::readable_conditionals(&mut block);
         assert_eq!(block.to_string(), "local mode = if flag then \"a\" else \"b\"");
         let mut block = Block(vec![chain(Call::new(Global::from("effect").into(), vec![]).into())]);
+        super::readable_conditionals(&mut block);
+        assert!(matches!(block.0[0], crate::Statement::If(_)));
+    }
+
+    #[test]
+    fn default_keeps_calls_in_their_branches_before_a_constructor() {
+        let choice = local("choice");
+        let side = |name: &str| assign(&choice, Call::new(Global::from(name).into(), vec![]).into());
+        let make = || Block(vec![
+            declare(&choice),
+            If::new(Global::from("flag").into(), Block(vec![side("first")]), Block(vec![side("second")])).into(),
+            crate::Return::new(vec![crate::Table::new(vec![(None, value(&choice))]).into()]).into(),
+        ]);
+        let mut branches = make();
+        let original = branches.to_string();
+        super::readable_conditionals(&mut branches);
+        assert_eq!(branches.to_string(), original);
+
+        let mut compact = make();
+        compact_conditionals(&mut compact);
+        assert!(compact.to_string().contains("if flag then first() else second()"));
+    }
+
+    #[test]
+    fn shared_source_line_does_not_force_arithmetic_into_a_return_select() {
+        let arm = |address, n| {
+            let ratio = Binary::new(Literal::Number(n).into(), Literal::Number(0.0).into(), BinaryOperation::Div);
+            let mut ret = crate::Return::new(vec![ratio.into()]);
+            ret.site.address = address;
+            ret.node_origin.1 = crate::source_lines::SourceLines::at(1);
+            Block(vec![ret.into()])
+        };
+        let mut block = Block(vec![If::new(Global::from("flag").into(), arm(1, 1.0), arm(2, -1.0)).into()]);
         super::readable_conditionals(&mut block);
         assert!(matches!(block.0[0], crate::Statement::If(_)));
     }

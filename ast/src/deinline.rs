@@ -13431,8 +13431,8 @@ fn collect_targets(
         shown.is_some_and(|shown| func.lock().bytecode_proto_id.is_none_or(|proto| !shown.contains(&proto)))
     };
     let mut targets = Vec::new();
+    let total = decls.len() + orphans.len();
     for (f_local, func) in decls {
-        crate::telemetry::count("candidate_binders", 1);
         // gate: the binder is written exactly once (its declaration) — never
         // reassigned, so `f(args)` is unambiguous (see the census note above).
         if write_counts.get(&f_local).copied().unwrap_or(0) != 1 {
@@ -13448,13 +13448,15 @@ fn collect_targets(
     // Orphans: functions only ever called where Luau inlined them, their
     // dead declarations kept aside ([`Orphan`]).
     for orphan in orphans {
-        crate::telemetry::count("candidate_binders", 1);
         if sets_aside(&orphan.function) {
             aside.push((orphan.binder.clone(), orphan.function.clone()));
             continue;
         }
         helper_targets(&orphan.binder, &orphan.function, facts, Some(orphan.scope), &mut targets, cache);
     }
+    // A deferred helper has neither been accepted nor refused here.
+    crate::telemetry::count("deferred_binders", aside.len() as u64);
+    crate::telemetry::count("candidate_binders", (total - aside.len()) as u64);
     (targets, aside)
 }
 
@@ -13558,7 +13560,9 @@ pub(crate) fn shown_helpers(body: &Block, chunk_orphans: &[(RcLocal, Closure)], 
 
 /// Whether what the de-inliners refuse is recorded.
 pub(crate) fn recorded() -> bool {
-    crate::call_origins::active() || crate::reconstruction_stats::active()
+    // Origin metadata logs committed calls. Only rejection statistics
+    // need the speculative analysis of helpers with no candidate sites.
+    crate::reconstruction_stats::active()
 }
 
 /// Whether `body` declares one of `helpers` (`local f = function`).

@@ -380,7 +380,8 @@ impl Binary {
         self.precedence() > self.left.precedence()
             || (self.precedence() == self.left.precedence() && self.right_associative())
             || (self.operation.is_comparator()
-                && matches!(self.left.as_ref(), RValue::Binary(left) if left.operation.is_comparator()))
+                && (matches!(self.left.as_ref(), RValue::Binary(left) if left.operation.is_comparator())
+                    || matches!(self.left.as_ref(), RValue::Unary(left) if left.operation == UnaryOperation::Not)))
     }
 
     pub fn right_group(&self) -> bool {
@@ -442,6 +443,14 @@ mod tests {
     }
     fn is_binary(r: &RValue, op: BinaryOperation) -> bool {
         matches!(r, RValue::Binary(b) if b.operation == op)
+    }
+
+    #[test]
+    fn comparison_groups_a_negated_left_operand() {
+        let negated: RValue = crate::Unary::new(global("active"), crate::UnaryOperation::Not).into();
+        let condition = Binary::new(negated, Literal::Boolean(false).into(), BinaryOperation::Equal);
+        assert!(condition.left_group());
+        assert_eq!(RValue::from(condition).to_string(), "(not active) == false");
     }
 
     // Pure non-local expressions keep their evaluation point when folded.

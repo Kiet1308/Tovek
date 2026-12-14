@@ -615,6 +615,16 @@ impl<'a> Constructor<'a> {
     /// What [`apply_local_map`] does to the source evidence of the versions in
     /// `renamed`, and to the sets of cell versions.
     fn inherit(&mut self, renamed: &[u32], passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>) {
+        if let Some(trace) = &mut self.function.provenance {
+            // Like apply_local_map, record each direct edge in stable ID
+            // order, before chasing chains for the final source evidence.
+            let mut ordered = renamed.to_vec();
+            ordered.sort_unstable();
+            for version in ordered {
+                let to = self.versions[version as usize].value;
+                trace.local_map_ids(trace.phase, self.first_id + u64::from(version), self.first_id + u64::from(to));
+            }
+        }
         for &version in renamed {
             if let Some(local) = self.versions[version as usize].local.clone() {
                 let value = self.value(version);
@@ -638,10 +648,10 @@ impl<'a> Constructor<'a> {
     }
 
     pub fn construct(mut self) -> Constructed {
-        let in_place = self.function.provenance.is_some() || !self.function.local_type_hints.is_empty();
+        let in_place = !self.function.local_type_hints.is_empty();
         self.rename();
         let local_count = self.versions.len();
-        if self.captures_register || in_place { self.write(&[], true); }
+        if self.captures_register || in_place || self.function.provenance.is_some() { self.write(&[], true); }
         if self.function.provenance.is_some() { super::record_provenance(self.function); }
 
         let mut passed = FxHashMap::default();

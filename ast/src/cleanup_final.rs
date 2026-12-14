@@ -73,6 +73,28 @@ fn tracks_constants(block: &Block) -> bool {
     })
 }
 
+/// A second read of the same binding, with no intervening statements, tests
+/// exactly the same truthiness. The value itself need not be a boolean.
+fn discard_repeated_tests(node: &mut crate::If) -> bool {
+    let RValue::Local(first) = &node.condition else { return false };
+    let mut changed = false;
+    for (arm, taken) in [(&mut node.then_block, true), (&mut node.else_block, false)] {
+        loop {
+            let selected = {
+                let block = arm.lock();
+                let [Statement::If(next)] = block.0.as_slice() else { break };
+                if !matches!(&next.condition, RValue::Local(local) if local == first) {
+                    break;
+                }
+                if taken { next.then_block.clone() } else { next.else_block.clone() }
+            };
+            *arm = selected;
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn simplify_constant_block(
     block: &mut Block,
     captured: &FxHashSet<RcLocal>,
@@ -92,6 +114,7 @@ fn simplify_constant_block(
                     RValue::Literal(Literal::Boolean(false)),
                 );
                 node.condition = old.reduce_condition();
+                changed |= discard_repeated_tests(node);
                 match node.condition {
                     RValue::Literal(Literal::Boolean(value)) => Some(value),
                     _ => None,
@@ -928,6 +951,47 @@ mod tests {
             function: ByAddress(Arc::new(Mutex::new(Function::default()))),
             upvalues: vec![],
         })
+    }
+
+    #[test]
+    fn repeated_local_guard_selects_the_matching_arm_without_changing_its_value() {
+        let flag = local("flag");
+        let nested = || If::new(
+            flag.clone().into(),
+            Block(vec![Call::new(global("yes"), vec![flag.clone().into()]).into()]),
+            Block(vec![Call::new(global("no"), vec![flag.clone().into()]).into()]),
+        );
+        let mut block = Block(vec![If::new(
+            flag.clone().into(),
+            Block(vec![nested().into()]),
+            Block(vec![nested().into()]),
+        ).into()]);
+        cleanup_final(&mut block, None);
+        let expected = Block(vec![nested().into()]).to_string();
+        assert_eq!(block.to_string(), expected);
+        cleanup_final(&mut block, None);
+        assert_eq!(block.to_string(), expected);
+    }
+
+    #[test]
+    fn repeated_guard_requires_the_same_binding_and_an_immediate_read() {
+        let flag = local("flag");
+        let effect = || RValue::Call(Call::new(global("observe"), vec![]));
+        for (first, second, prefix) in [
+            (flag.clone().into(), local("flag").into(), vec![]),
+            (effect(), effect(), vec![]),
+            (flag.clone().into(), flag.clone().into(), vec![call("mutate")]),
+            (flag.clone().into(), flag.clone().into(), vec![
+                Assign::new(vec![LValue::Local(flag.clone())], vec![global("other")]).into(),
+            ]),
+        ] {
+            let mut inner = Block(prefix);
+            inner.0.push(If::new(second, Block(vec![call("yes")]), Block(vec![call("no")])).into());
+            let mut block = Block(vec![If::new(first, Block(vec![call("outer")]), inner).into()]);
+            let before = block.to_string();
+            cleanup_final(&mut block, None);
+            assert_eq!(block.to_string(), before);
+        }
     }
 
     #[test]

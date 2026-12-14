@@ -350,15 +350,26 @@ pub fn count(name: &'static str, amount: u64) {
 /// declarations, types and implicit storage references are not value nodes.
 /// Child closure bodies are visited once only when the caller owns them.
 pub fn count_nodes(body: &Block, include_closures: bool) -> Nodes {
+    count_nodes_expanded(body, include_closures, |_| None)
+}
+
+/// Count a deferred block as its statements without materializing or
+/// cloning them. Replacements are expanded once per marker.
+pub fn count_nodes_expanded<'a>(
+    body: &Block,
+    include_closures: bool,
+    expansion: impl Fn(&Statement) -> Option<&'a [Statement]>,
+) -> Nodes {
     #[cfg(feature = "phase-allocation-trace")]
     let _allocations = allocation::Suppress::new();
-    struct Census {
+    struct Census<F> {
+        expansion: F,
         nodes: Nodes,
         include_closures: bool,
         closures: BTreeSet<usize>,
         blocks: BTreeSet<usize>,
     }
-    impl Census {
+    impl<'a, F: Fn(&Statement) -> Option<&'a [Statement]>> Census<F> {
         fn room(&mut self, depth: usize) -> bool {
             if depth > DEPTH_LIMIT || self.nodes.statements + self.nodes.values >= NODE_LIMIT as u64
             {
@@ -377,24 +388,33 @@ pub fn count_nodes(body: &Block, include_closures: bool) -> Nodes {
                 self.nodes.incomplete = true;
                 return;
             }
-            for statement in &body.0 {
+            for marker in &body.0 {
                 if !self.room(depth) {
                     break;
                 }
-                self.nodes.statements += 1;
-                for value in crate::deinline::stmt_rvalues(statement) {
-                    self.value(value, depth + 1);
-                }
-                match statement {
-                    Statement::If(node) => {
-                        self.locked_block(&node.then_block, depth + 1);
-                        self.locked_block(&node.else_block, depth + 1);
+                let statements = match (self.expansion)(marker) {
+                    Some(replacement) => replacement,
+                    None => std::slice::from_ref(marker),
+                };
+                for statement in statements {
+                    if !self.room(depth) {
+                        break;
                     }
-                    Statement::While(node) => self.locked_block(&node.block, depth + 1),
-                    Statement::Repeat(node) => self.locked_block(&node.block, depth + 1),
-                    Statement::NumericFor(node) => self.locked_block(&node.block, depth + 1),
-                    Statement::GenericFor(node) => self.locked_block(&node.block, depth + 1),
-                    _ => {}
+                    self.nodes.statements += 1;
+                    for value in crate::deinline::stmt_rvalues(statement) {
+                        self.value(value, depth + 1);
+                    }
+                    match statement {
+                        Statement::If(node) => {
+                            self.locked_block(&node.then_block, depth + 1);
+                            self.locked_block(&node.else_block, depth + 1);
+                        }
+                        Statement::While(node) => self.locked_block(&node.block, depth + 1),
+                        Statement::Repeat(node) => self.locked_block(&node.block, depth + 1),
+                        Statement::NumericFor(node) => self.locked_block(&node.block, depth + 1),
+                        Statement::GenericFor(node) => self.locked_block(&node.block, depth + 1),
+                        _ => {}
+                    }
                 }
             }
             self.blocks.remove(&address);
@@ -432,6 +452,7 @@ pub fn count_nodes(body: &Block, include_closures: bool) -> Nodes {
     let mut census = Census {
         nodes: Nodes::default(),
         include_closures,
+        expansion,
         closures: BTreeSet::new(),
         blocks: BTreeSet::new(),
     };

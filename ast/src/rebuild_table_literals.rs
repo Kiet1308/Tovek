@@ -885,12 +885,17 @@ fn lower_array_keys(table: &mut Table) -> Result<usize, &'static str> {
         return if table.0.len() <= hash as usize { Ok(0) }
             else { Err("nonsequential constructor stores into a preallocated array") };
     }
-    // Luau allocates `[1] = a, [2] = b` as an array too, where the other keys
-    // are names; list items would be one SETLIST.
+    // O0 gives explicit numeric fields hash slots, even for a bytecode
+    // array. A contiguous literal prefix can use list syntax at every
+    // level. Keep explicit stores for non-literals whose timing matters.
     let indices = table.0.iter().filter(|(key, _)| key.as_ref().is_some_and(|key| table.array_index(key).is_some())).count();
     let names = table.0.iter().filter(|(key, _)| matches!(key,
         Some(RValue::Literal(crate::Literal::String(key))) if crate::formatter::Formatter::<String>::is_valid_name(key))).count();
-    if indices == array as usize && indices + names == table.0.len() { return Ok(indices); }
+    if indices == array as usize && indices + names == table.0.len()
+        && table.0.iter().any(|(_, value)| !matches!(value, RValue::Literal(_)))
+    {
+        return Ok(indices);
+    }
     let mut slots = 0;
     for (key, value) in &mut table.0 {
         if let Some(RValue::Literal(crate::Literal::Number(index))) = key
@@ -912,6 +917,29 @@ fn lower_array_keys(table: &mut Table) -> Result<usize, &'static str> {
 /// from them as it did then (an unsized one it did not size from stores).
 fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[Statement], mentions: &mut LastMentions) -> bool {
     let crate::TableShape::NewTable { hash, .. } = table.2 else { return false };
+    // At O0, stores after an empty constructor do not reserve hash nodes.
+    // Fold a private run of plain data fields when it accounts for the
+    // allocation and the table is observed later. The normal constructor
+    // pass still checks escapes, aliases, evaluation order and replacements.
+    if hash > 1 {
+        let count = rest.iter().take(hash as usize).take_while(|statement| {
+            let Some((RValue::Literal(crate::Literal::String(_)), value)) =
+                statement.as_assign().and_then(|assign| field_assignment_parts(assign, object))
+            else {
+                return false;
+            };
+            match value {
+                RValue::Literal(_) | RValue::Local(_) => true,
+                RValue::Call(call) | RValue::Select(crate::Select::Call(call)) => {
+                    call.rebuilt.is_none() && matches!(call.value.as_ref(), RValue::Global(_))
+                }
+                _ => false,
+            }
+        }).count();
+        if count > hash as usize / 2 && count < mentions.until(object, rest, block).len() {
+            return false;
+        }
+    }
     crate::stores_record(table, object, rest)
         && (hash == 0 || {
             let mut prediction = ArrayPrediction { object, size: 0, loops: Default::default(), fields: Default::default() };
@@ -2057,6 +2085,46 @@ mod tests {
 
     fn print(value: RValue) -> crate::Statement {
         Call::new(global("print"), vec![value]).into()
+    }
+
+    #[test]
+    fn literal_array_reservation_survives_unoptimized_recompilation() {
+        let mut table = Table(
+            vec![
+                (Some(number(1.0)), nil()),
+                (Some(string("name")), number(10.0)),
+                (Some(number(2.0)), number(2.0)),
+            ],
+            Default::default(),
+            crate::TableShape::NewTable { hash: 1, array: 2 },
+        );
+        super::reserve_allocation_slots(&mut table).unwrap();
+        assert_eq!(table.0[0], (None, nil()));
+        assert_eq!(table.0[1], (Some(string("name")), number(10.0)));
+        assert_eq!(table.0[2], (None, number(2.0)));
+    }
+
+    #[test]
+    fn observed_data_record_keeps_its_hash_reservation() {
+        let t = local("t");
+        let empty = Table(
+            Vec::new(),
+            Default::default(),
+            crate::TableShape::NewTable { hash: 4, array: 0 },
+        );
+        let mut block = Block(vec![
+            declare(&t, empty.into()),
+            assign_field(&t, string("first"), nil()),
+            assign_field(&t, string("second"), number(2.0)),
+            assign_field(&t, string("third"), number(3.0)),
+            print(local_value(&t)),
+        ]);
+        rebuild_table_literals(&mut block);
+        assert_eq!(block.0.len(), 2, "{block}");
+        let table = block.0[0].as_assign().unwrap().right[0].as_table().unwrap();
+        assert_eq!(table.0.len(), 3);
+        assert_eq!(table.0[0], (Some(string("first")), nil()));
+        assert!(table.to_string().contains("[\"first\"]"));
     }
 
     /// `local t = {}; t.a = 1` keeps its store where the store alone sizes
