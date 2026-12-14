@@ -198,6 +198,24 @@ mod tests {
     }
 
     #[test]
+    fn empty_loop_bodies_close_on_the_next_line() {
+        let empty = Block::default;
+        let cases = [
+            Block(vec![While::new(boolean(true), empty()).into()]),
+            Block(vec![Repeat::new(global("done"), empty()).into()]),
+            Block(vec![NumericFor::new(number(1.0), number(3.0), number(1.0), local("i"), empty()).into()]),
+            Block(vec![GenericFor::new(vec![local("item")], vec![global("items")], empty()).into()]),
+        ];
+        assert_eq!(cases[0].to_string(), "while true do\nend");
+        assert_eq!(cases[1].to_string(), "repeat\nuntil done");
+        assert_eq!(cases[2].to_string(), "for i = 1, 3 do\nend");
+        assert_eq!(cases[3].to_string(), "for item in items do\nend");
+
+        let nested = Block(vec![While::new(global("live"), cases[0].clone()).into()]);
+        assert_eq!(nested.to_string(), "while live do\n\twhile true do\n\tend\nend");
+    }
+
+    #[test]
     fn shared_if_arms_and_nested_elseif_release_previous_block_guard() {
         let shared = Arc::new(Mutex::new(Block(vec![
             crate::Return::new(vec![Literal::Number(1.0).into()]).into(),
@@ -1732,7 +1750,7 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in make(), nil do\n\nend");
+        assert_eq!(block.to_string(), "for value in make(), nil do\nend");
     }
 
     #[test]
@@ -1838,7 +1856,7 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in make() do\n\nend");
+        assert_eq!(block.to_string(), "for value in make() do\nend");
     }
 
     #[test]
@@ -1856,7 +1874,7 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in ... do\n\nend");
+        assert_eq!(block.to_string(), "for value in ... do\nend");
     }
 }
 
@@ -4002,23 +4020,27 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         )
     }
 
+    fn format_loop_body(&mut self, body: &Block) -> fmt::Result {
+        if !body.is_empty() {
+            self.format_block(body)?;
+            writeln!(self.output)?;
+        }
+        self.indent()
+    }
+
     pub(crate) fn format_while(&mut self, r#while: &While) -> fmt::Result {
         let outer = self.begin_header_site(r#while);
         self.format_condition_header("while", &r#while.condition, Some("do"))?;
         self.end_site(outer)?;
         writeln!(self.output)?;
 
-        self.format_block(&r#while.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&r#while.block.lock())?;
         write!(self.output, "end")
     }
 
     pub(crate) fn format_repeat(&mut self, r#repeat: &Repeat) -> fmt::Result {
         writeln!(self.output, "repeat")?;
-        self.format_block(&repeat.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&repeat.block.lock())?;
         self.format_condition_header("until", &repeat.condition, None)
     }
 
@@ -4042,9 +4064,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, " do")?;
         self.end_site(outer)?;
         writeln!(self.output)?;
-        self.format_block(&numeric_for.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&numeric_for.block.lock())?;
         write!(self.output, "end")
     }
 
@@ -4081,9 +4101,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, " do")?;
         self.end_site(outer)?;
         writeln!(self.output)?;
-        self.format_block(&generic_for.block.lock())?;
-        writeln!(self.output)?;
-        self.indent()?;
+        self.format_loop_body(&generic_for.block.lock())?;
         write!(self.output, "end")
     }
 
