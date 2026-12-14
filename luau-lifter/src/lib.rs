@@ -4648,7 +4648,7 @@ mod correctness_regressions {
         assert_eq!(decompile(b"\0"), "-- Roblox could not compile this script");
     }
 
-    /// Diagnostics trace every lifted statement, so nothing moves while lifting.
+    /// Attaching instruction history must not change which temporaries move.
     #[test]
     fn moving_temporaries_while_lifting_changes_no_source() {
         let bytecode = BASE64_STANDARD.decode(NESTED_LOOP_UPVALUE_REBIND).unwrap();

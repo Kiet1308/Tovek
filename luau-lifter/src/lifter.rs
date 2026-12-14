@@ -73,6 +73,7 @@ pub struct Lifter<'a> {
 /// [`crate::temporaries`]).
 struct Moves {
     plan: Plan,
+    origins: Option<Box<MovedPcs>>,
     /// Evaluated in this order, with no statement since the first of them.
     pending: Vec<Pending>,
     literals: Vec<(u8, ast::Literal)>,
@@ -101,6 +102,30 @@ struct Moves {
     written: (usize, usize),
 }
 
+/// A deferred register either becomes an operand of its one reader or
+/// gets its own statement before that reader. Keep the instruction history
+/// with the value until that decision is final.
+#[derive(Default)]
+struct MovedPcs {
+    values: FxHashMap<u8, Vec<usize>>,
+    writing: Option<u8>,
+    inputs: Vec<usize>,
+    placed: Vec<Vec<usize>>,
+}
+
+impl MovedPcs {
+    fn read(&mut self, register: u8) {
+        if let Some(pcs) = self.values.remove(&register) {
+            self.inputs.extend(pcs);
+        }
+    }
+
+    fn flush(&mut self, register: u8) {
+        let pcs = self.values.remove(&register).expect("pending value has a defining instruction");
+        self.placed.push(pcs);
+    }
+}
+
 struct Pending {
     register: u8,
     value: ast::RValue,
@@ -114,8 +139,9 @@ struct Pending {
 const MAX_MOVED_DEPTH: usize = 64;
 
 impl Moves {
-    fn new(plan: Plan) -> Self {
+    fn new(plan: Plan, trace: bool) -> Self {
         Self {
+            origins: trace.then(Box::default),
             plan, pending: Vec::new(), literals: Vec::new(), copies: Vec::new(), named: [0; 8],
             versions: Vec::new(), placed: 0, moved: 0, takes_pending: false, taken: 0, closed: true, depth: 1,
             unnamed: Vec::new(), deferred: false, open: (false, 0), straight: None, written: (0, 0),
@@ -134,7 +160,10 @@ impl Moves {
     /// What the one reader of `register` reads instead, if it is a copy.
     fn copied(&mut self, register: u8) -> u8 {
         match self.copies.iter().position(|copy| copy.0 == register) {
-            Some(copy) => self.copies.swap_remove(copy).1,
+            Some(copy) => {
+                if let Some(trace) = &mut self.origins { trace.read(register); }
+                self.copies.swap_remove(copy).1
+            }
             None => register,
         }
     }
@@ -250,9 +279,9 @@ impl<'a> Lifter<'a> {
 
         self.function.is_variadic = self.function_list[self.function.id].is_vararg;
 
-        // Names and hints are recorded per definition, diagnostics per
-        // instruction, and an unknown line must not become its reader's.
-        if self.typed_locals.is_empty() && self.debug_bindings.is_empty() && self.function.provenance.is_none()
+        // A source binding or type hint still needs its own definition. A
+        // diagnostic follows the operand, including each consumed instruction.
+        if self.typed_locals.is_empty() && self.debug_bindings.is_empty()
             && self.source_lines.iter().all(|line| line.is_some_and(|line| line != 0))
         {
             let lines = Lines {
@@ -260,9 +289,11 @@ impl<'a> Lifter<'a> {
                 first: u32::try_from(self.function_list[self.function.id].line_defined).unwrap_or(u32::MAX),
             };
             self.moves = Plan::new(&self.function_list[self.function.id].instructions, lines, &blocks, self.register_map.len())
-                .map(|plan| Box::new(Moves::new(plan)));
+                .map(|plan| Box::new(Moves::new(plan, self.function.provenance.is_some())));
         }
 
+        // A function creating a closure publishes its binding IDs in the
+        // capture chain. Number them with the general SSA builder in all modes.
         // Without a jump there is one block, which leads nowhere. Construction
         // keeps some values of a declared nil and of a parameter apart.
         let keeps_apart = |instruction: &Instruction| match *instruction {
@@ -271,6 +302,9 @@ impl<'a> Lifter<'a> {
             _ => false,
         };
         if let (1, Some(moves), Some(first_id)) = (blocks.len(), &mut self.moves, versions)
+            && self.function.provenance.is_none()
+            && !self.function_list[self.function.id].instructions.iter().any(|ins| matches!(ins,
+                Instruction::AD { op_code: OpCode::LOP_NEWCLOSURE | OpCode::LOP_DUPCLOSURE, .. }))
             && moves.plan.captures_nothing()
             && !self.function_list[self.function.id].instructions.iter().any(keeps_apart)
             && !crate::temporaries::updates_in_place(&self.function_list[self.function.id].instructions)
@@ -1886,14 +1920,27 @@ impl<'a> Lifter<'a> {
                 statement_pcs.resize(statements.len(), pc);
                 debug_assert!(statement_pcs.len() >= lifted_before);
             }
-            if trace_origins && (statements.len() != lifted_before || set_pending) {
+            let moved = if trace_origins {
+                self.moves.as_mut().and_then(|moves| moves.origins.as_deref_mut()).and_then(|trace| {
+                    statement_origins.append(&mut trace.placed);
+                    consumed_pcs.append(&mut trace.inputs);
+                    trace.writing.take()
+                })
+            } else { None };
+            if trace_origins && (statements.len() != lifted_before || set_pending || moved.is_some()) {
                 let next_pc = iter.clone().next().map_or(block_end + 1, |(index, _)| block_start + index);
                 consumed_pcs.extend((pc..next_pc).filter(|&at| at == pc || !matches!(
                     self.function_list[self.function.id].instructions[at], Instruction::BC { op_code: OpCode::LOP_NOP, .. })));
                 consumed_pcs.sort_unstable();
                 consumed_pcs.dedup();
                 if set_pending { pending_pcs = consumed_pcs.clone(); }
-                statement_origins.resize(statements.len(), consumed_pcs);
+                if let Some(register) = moved {
+                    let trace = self.moves.as_mut().unwrap().origins.as_mut().unwrap();
+                    let previous = trace.values.insert(register, consumed_pcs);
+                    debug_assert!(previous.is_none() && statements.len() == lifted_before);
+                } else {
+                    statement_origins.resize(statements.len(), consumed_pcs);
+                }
             }
             self.write_in_versions(&mut statements);
             if stop { break; }
@@ -1910,6 +1957,11 @@ impl<'a> Lifter<'a> {
             }
             moves.placed = 0;
             moves.named = [0; 8];
+            if let Some(trace) = &mut moves.origins {
+                statement_origins.append(&mut trace.placed);
+                debug_assert!(trace.values.is_empty() && trace.inputs.is_empty());
+                debug_assert_eq!(statement_origins.len(), statements.len());
+            }
             debug_assert!(moves.literals.is_empty() && moves.copies.is_empty());
             if self.function.moved_versions.len() <= node.index() {
                 let nodes = self.function.graph().node_count();
@@ -1996,6 +2048,7 @@ impl<'a> Lifter<'a> {
             if !self.source_lines.is_empty() { ast::source_lines::seed_statement(&mut statement, pending.lines); }
             statements.insert(at, statement);
             let Some(moves) = &mut self.moves else { unreachable!() };
+            if let Some(trace) = &mut moves.origins { trace.flush(pending.register); }
             // The statement has its version.
             moves.versions.remove(pending.versions - lifted - 1);
             moves.place(pending.versions - lifted - 1, at);
@@ -2027,9 +2080,11 @@ impl<'a> Lifter<'a> {
         if let Some(literal) = moves.literals.iter().position(|literal| literal.0 == register) {
             moves.taken += 1;
             moves.moved += 1;
+            if let Some(trace) = &mut moves.origins { trace.read(register); }
             return moves.literals.swap_remove(literal).1.into();
         }
         if moves.takes_pending && moves.pending.last().is_some_and(|pending| pending.register == register) {
+            if let Some(trace) = &mut moves.origins { trace.read(register); }
             let pending = moves.pending.pop().unwrap();
             moves.taken += 1;
             moves.moved += 1;
@@ -2109,6 +2164,7 @@ impl<'a> Lifter<'a> {
             moves.name(local);
         }
         moves.versions.push((0, None));
+        if let Some(trace) = &mut moves.origins { trace.writing = Some(register); }
         moves.deferred = true;
         moves.pending.push(Pending {
             register, value, depth: moves.depth + 1, lines: Default::default(), versions: moves.versions.len(),
@@ -2126,6 +2182,7 @@ impl<'a> Lifter<'a> {
             && moves.plan.may_wait(instructions, register, reader, None, statements.is_empty())
         {
             moves.versions.push((0, None));
+            if let Some(trace) = &mut moves.origins { trace.writing = Some(register); }
             moves.literals.push((register, literal));
             return;
         }
@@ -2147,6 +2204,7 @@ impl<'a> Lifter<'a> {
             moves.name(source.into());
         }
         moves.versions.push((0, None));
+        if let Some(trace) = &mut moves.origins { trace.writing = Some(register); }
         moves.copies.push((register, source));
         true
     }
@@ -2580,6 +2638,40 @@ mod tests {
                 assert_eq!(parameter.0.lock().2.len(), usize::from(expected.len() == 1));
             }
         }
+    }
+
+    #[test]
+    fn provenance_moves_instruction_clusters_with_their_single_reader() {
+        let mut proto = prototype(1, vec![
+            Instruction::AD { op_code: OpCode::LOP_LOADN, a: 1, d: 7, aux: 0 },
+            instruction(OpCode::LOP_ADD, 2, 0, 1),
+            instruction(OpCode::LOP_MUL, 3, 2, 0),
+            instruction(OpCode::LOP_RETURN, 3, 2, 0),
+        ]);
+        proto.line_gap_log2 = Some(0);
+        proto.line_info_delta = Some(vec![0; 4]);
+        proto.abs_line_info_delta = Some(vec![9, 0, 0, 0]);
+        let (function, _, _) = Lifter::lift(&vec![proto], &[], 9, 0, Some("root:p0".into()), &[], true, None);
+        let trace = function.provenance.unwrap();
+        let sites: Vec<_> = trace.lifted.values().collect();
+        assert!(sites.len() < 4, "{sites:?}");
+        let mut pcs: Vec<_> = sites.iter().flat_map(|site| site.pcs.iter().copied()).collect();
+        pcs.sort_unstable();
+        assert_eq!(pcs, vec![0, 1, 2, 3]);
+        assert!(sites.iter().all(|s| s.lines == [9]));
+        assert!(sites.iter().any(|s| s.pcs.starts_with(&[0, 1])));
+    }
+
+    #[test]
+    fn provenance_flushes_only_the_values_that_did_not_move() {
+        let mut pcs = super::MovedPcs::default();
+        pcs.values.insert(0, vec![1, 2]);
+        pcs.values.insert(1, vec![4, 5]);
+        pcs.read(1);
+        pcs.flush(0);
+        assert_eq!(pcs.inputs, vec![4, 5]);
+        assert_eq!(pcs.placed, vec![vec![1, 2]]);
+        assert!(pcs.values.is_empty());
     }
 
     #[test]

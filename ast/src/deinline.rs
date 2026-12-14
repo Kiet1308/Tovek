@@ -13558,7 +13558,9 @@ pub(crate) fn shown_helpers(body: &Block, chunk_orphans: &[(RcLocal, Closure)], 
 
 /// Whether what the de-inliners refuse is recorded.
 pub(crate) fn recorded() -> bool {
-    crate::call_origins::active() || crate::reconstruction_stats::active()
+    // Origin metadata logs committed calls. Only rejection statistics
+    // need the speculative analysis of helpers with no candidate sites.
+    crate::reconstruction_stats::active()
 }
 
 /// Whether `body` declares one of `helpers` (`local f = function`).
