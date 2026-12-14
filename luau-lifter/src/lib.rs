@@ -837,6 +837,32 @@ enum DecompileAttempt {
     RetryCalls(ast::set_list::Calls),
 }
 
+/// Loaded bytecode can expose an individual function as its entry point.
+/// Luau source chunks receive every argument through ... . Bind a fixed
+/// prefix once. A variadic entry needs a function boundary so that reads of
+/// ... inside it still start after that prefix and preserve trailing nils.
+fn as_module_body(function: ast::Function) -> ast::Block {
+    if function.parameters.is_empty() {
+        return function.body;
+    }
+    let arguments = ast::RValue::VarArg(ast::VarArg);
+    if function.is_variadic {
+        let entry = ast::Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::new(Mutex::new(function))),
+            upvalues: Vec::new(),
+        };
+        let invocation = ast::Call::new(entry.into(), vec![arguments]);
+        return ast::Block(vec![ast::Return::new(vec![invocation.into()]).into()]);
+    }
+    let mut body = function.body;
+    let params = function.parameters.into_iter().map(ast::LValue::Local).collect();
+    let mut declaration = ast::Assign::new(params, vec![arguments]);
+    declaration.prefix = true;
+    body.0.insert(0, declaration.into());
+    body
+}
+
 /// `sharing`: which locals share storage before the passes that fold them
 /// (see `coalesce_generated_locals_in_function`); freer only when an attempt
 /// leaves a function over Luau's local limit.
@@ -1241,9 +1267,9 @@ fn decompile_bytecode_internal(
 
             let main = ByAddress(main);
             upvalues.remove(&main);
-            let main_function = Arc::try_unwrap(main.0).unwrap().into_inner();
-            let mut body = main_function.body;
-            let mut chunk_orphans = main_function.orphans;
+            let mut main_function = Arc::try_unwrap(main.0).unwrap().into_inner();
+            let mut chunk_orphans = std::mem::take(&mut main_function.orphans);
+            let mut body = as_module_body(main_function);
             // Whether a nested function kept an orphan aside for the
             // de-inliner, or left a function-name fold to it.
             let (nested_orphans, named_store_folds) = upvalues.keys().fold((false, false), |(orphans, folds), function| {
@@ -1335,16 +1361,20 @@ fn decompile_bytecode_internal(
                     }
                     span.finish_ast(&body, true);
                 }
-                if settled && !rewritten {
-                    break;
-                }
                 // Replacing an inlined region by a call can make formerly
                 // different branch tails identical. Cross-jump those fresh
                 // tails, then let de-inline consume any newly exposed site.
                 let changed = {
                     let _t = crate::prof::Timer::new(&crate::prof::S_FACTOR_FIXEDPOINT);
                     let span = ast::telemetry::Span::ast("S_FACTOR_FIXEDPOINT", &body, true);
-                    let changed = ast::factor_common_tails::factor_common_tails(&mut body);
+                    // The fixed-point check is part of each iteration. Keep
+                    // skipped walks distinct from a walk that changed nothing.
+                    let changed = if settled && !rewritten {
+                        ast::telemetry::count("skipped_settled", 1);
+                        false
+                    } else {
+                        ast::factor_common_tails::factor_common_tails(&mut body)
+                    };
                     ast::telemetry::count("changed_calls", u64::from(changed));
                     span.finish_ast(&body, true);
                     changed
@@ -3603,6 +3633,43 @@ mod v11_fixtures {
             feedback,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn fixed_entry_parameters_are_bound_from_the_module_arguments() {
+        for n in 1..=3 {
+            let root = Proto {
+                num_params: n,
+                max_stack: 5,
+                words: vec![abc(RETURN, 0, n + 1, 0)],
+                ..Default::default()
+            };
+            let output = decompile(&build_chunk(6, 1, &[], &[root], 0), 1, None).unwrap();
+            let (binding, result) = output.trim().split_once(" = ...\nreturn ").unwrap();
+            assert_eq!(binding.strip_prefix("local "), Some(result), "{output}");
+            assert_eq!(result.split(", ").count(), usize::from(n));
+            assert!(!output.contains("UNNAMED_"));
+        }
+    }
+
+    #[test]
+    fn variadic_entry_separates_fixed_parameters_from_open_results() {
+        use crate::op_code::OpCode;
+        let root = Proto {
+            num_params: 2,
+            is_vararg: 1,
+            max_stack: 5,
+            words: vec![
+                abc(OpCode::LOP_PREPVARARGS as u8, 2, 0, 0),
+                abc(OpCode::LOP_GETVARARGS as u8, 2, 0, 0),
+                abc(RETURN, 0, 0, 0),
+            ],
+            ..Default::default()
+        };
+        let output = decompile(&build_chunk(6, 1, &[], &[root], 0), 1, None).unwrap();
+        assert!(output.contains("function(p, p2, ...)"), "{output}");
+        assert!(output.contains("return p, p2, ..."), "{output}");
+        assert!(output.trim_end().ends_with("end)(...)"), "{output}");
     }
 
     #[test]
