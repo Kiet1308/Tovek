@@ -1,0 +1,253 @@
+//! Local, dense identities for one immutable function. A PC counts VM words,
+//! including AUX. An operation can own several PCs. A register denotes a
+//! location, a value one write, and a cell shared storage with a lifetime.
+
+use crate::{instruction::Instruction, op_code::OpCode};
+use std::ops::Range;
+
+macro_rules! id {
+    ($($name:ident),+) => {$(
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub(super) struct $name(pub u32);
+
+        impl $name {
+            pub fn index(self) -> usize {
+                self.0 as usize
+            }
+        }
+    )+};
+}
+id!(
+    ProtoId,
+    Pc,
+    OpId,
+    BlockId,
+    EdgeId,
+    ValueId,
+    CellId,
+    PackId,
+    ClosureSiteId,
+    BindingId
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Reg(pub u8);
+
+/// A range in a dense side table. All arena bounds are checked on admission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Span {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Span {
+    pub fn between(start: usize, end: usize) -> Self {
+        Self {
+            start: start as u32,
+            end: end as u32,
+        }
+    }
+
+    pub fn indices(self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+
+    pub fn len(self) -> usize {
+        self.indices().len()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    Unsupported(&'static str),
+    Unsafe(&'static str),
+    Budget(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Issue {
+    pub pc: Pc,
+    pub cause: Refusal,
+}
+
+impl Pc {
+    pub fn issue(self, cause: Refusal) -> Issue {
+        Issue { pc: self, cause }
+    }
+}
+
+/// The number of slots requested by the VM. The open tail is a single
+/// dependency on the producer, independent of max_stack_size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Demand {
+    Discard,
+    One,
+    Fixed(u8),
+    Open,
+}
+
+impl Demand {
+    pub fn decode(count: u8) -> Self {
+        match count {
+            0 => Self::Open,
+            1 => Self::Discard,
+            2 => Self::One,
+            _ => Self::Fixed(count - 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pack {
+    pub producer: OpId,
+    pub base: Reg,
+    pub demand: Demand,
+    pub open_consumer: Option<OpId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Capture {
+    Value(ValueId),
+    Reference(CellId),
+    Parent(CellId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cell {
+    Upvalue(u8),
+    Local { reg: Reg, first_site: ClosureSiteId },
+}
+
+/// A static creation site. Multiple executions of NEWCLOSURE at the same
+/// site can allocate distinct objects, including on successive iterations.
+#[derive(Debug)]
+pub(super) struct ClosureSite {
+    pub op: OpId,
+    pub child: ProtoId,
+    pub shared_constant: bool,
+    pub captures: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Definition {
+    Parameter,
+    Result(OpId),
+    Join {
+        block: BlockId,
+        inputs: Span,
+    },
+    /// Trivial block parameters preserve their identity for diagnostics.
+    Alias(ValueId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Value {
+    pub reg: Reg,
+    pub definition: Definition,
+    pub uses: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Incoming {
+    pub edge: EdgeId,
+    pub value: ValueId,
+}
+
+/// Observable operations retain their original order even if they have no
+/// readers. All cells may alias until a more precise fact proves otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Effect {
+    Pure,
+    Lookup,
+    Store,
+    Dynamic,
+    Call,
+    Allocate,
+    ReadCell(CellId),
+    WriteCell(CellId),
+    Close(Reg),
+    Control,
+    FastPath,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EdgeKind {
+    Next,
+    Taken,
+    Fallthrough,
+    Jump,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Edge {
+    pub source: BlockId,
+    pub target: BlockId,
+    pub kind: EdgeKind,
+}
+
+#[derive(Debug)]
+pub(super) struct Block {
+    pub ops: Span,
+    pub outgoing: Span,
+    pub incoming: Vec<EdgeId>,
+}
+
+#[derive(Debug)]
+pub(super) struct Op {
+    pub pc: Pc,
+    pub end: Pc,
+    pub block: BlockId,
+    pub reads: Span,
+    pub writes: Span,
+    pub effect: Effect,
+    pub consumes: Option<PackId>,
+    pub produces: Option<PackId>,
+    pub closure: Option<ClosureSiteId>,
+}
+
+#[derive(Debug)]
+pub(super) struct FunctionIr<'a> {
+    pub proto: ProtoId,
+    pub code: &'a [Instruction],
+    pub ops: Vec<Op>,
+    pub by_pc: Vec<OpId>,
+    pub blocks: Vec<Block>,
+    pub edges: Vec<Edge>,
+    pub reads: Vec<ValueId>,
+    pub values: Vec<Value>,
+    pub incoming: Vec<Incoming>,
+    pub packs: Vec<Pack>,
+    pub cells: Vec<Cell>,
+    pub closures: Vec<ClosureSite>,
+    pub captures: Vec<Capture>,
+}
+
+impl FunctionIr<'_> {
+    pub fn op(&self, id: OpId) -> &Op {
+        &self.ops[id.index()]
+    }
+
+    pub fn instruction(&self, id: OpId) -> Instruction {
+        self.code[self.op(id).pc.index()]
+    }
+
+    pub fn operands(&self, id: OpId) -> &[ValueId] {
+        &self.reads[self.op(id).reads.indices()]
+    }
+
+    pub fn successors(&self, block: BlockId) -> &[Edge] {
+        &self.edges[self.blocks[block.index()].outgoing.indices()]
+    }
+
+    pub fn value(&self, id: ValueId) -> &Value {
+        &self.values[id.index()]
+    }
+}
+
+pub(super) fn opcode(instruction: Instruction) -> OpCode {
+    match instruction {
+        Instruction::BC { op_code, .. }
+        | Instruction::AD { op_code, .. }
+        | Instruction::E { op_code, .. } => op_code,
+    }
+}

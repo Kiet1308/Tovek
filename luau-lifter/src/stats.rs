@@ -10,12 +10,13 @@ use std::{
 };
 
 use ast::reconstruction_stats::Stats;
+use crate::engine::EngineReport;
 
 struct Sink {
     path: PathBuf,
     /// The name of a script decompiled without one (the single-file CLI).
     unnamed: String,
-    scripts: Mutex<Vec<(String, Stats)>>,
+    scripts: Mutex<Vec<(String, Stats, EngineReport)>>,
 }
 
 static SINK: OnceLock<Sink> = OnceLock::new();
@@ -29,10 +30,10 @@ pub fn enabled() -> bool {
     SINK.get().is_some()
 }
 
-pub(crate) fn record(script: Option<&str>, stats: Stats) {
+pub(crate) fn record(script: Option<&str>, stats: Stats, engine: EngineReport) {
     if let Some(sink) = SINK.get() {
         let name = script.unwrap_or(&sink.unnamed).to_string();
-        sink.scripts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((name, stats));
+        sink.scripts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((name, stats, engine));
     }
 }
 
@@ -46,11 +47,12 @@ pub fn write_json() -> io::Result<()> {
         script: &'a str,
         #[serde(flatten)]
         stats: &'a Stats,
+        engine: &'a EngineReport,
     }
     let export = serde_json::json!({
         "schema": "tovek-stats/2",
         "contract": "reconstructed_calls counts the calls the de-inliners rebuilt in the final tree, per printed copy; calls_by_helper lists them per helper binding with the bytecode prototype its function was lifted from (null when unknown) and its printed name; refused_helpers counts helpers the statement de-inliner refused as targets and never rebuilt a call of; refused_sites counts refused site attempts (one site may be tried more than once).",
-        "scripts": scripts.iter().map(|(script, stats)| Script { script, stats }).collect::<Vec<_>>(),
+        "scripts": scripts.iter().map(|(script, stats, engine)| Script { script, stats, engine }).collect::<Vec<_>>(),
     });
     let mut writer = BufWriter::new(std::fs::File::create(&sink.path)?);
     serde_json::to_writer_pretty(&mut writer, &export)?;

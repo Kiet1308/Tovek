@@ -1,5 +1,6 @@
 //! Commit source spellings only after binding and result demand are known.
 
+pub(super) mod emit;
 use super::Libraries;
 use crate::{DecompileOptions, builtins, deserializer::chunk::Chunk};
 use ast::untruncate_arguments::BuiltinContract;

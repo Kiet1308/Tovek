@@ -16,7 +16,9 @@ use crate::decompile_core::{
     precreate_dirs, prepare_analysis_root, sha256_hex,
     size_pool, validate_analysis_root_for_write,
 };
-use luau_lifter::{DecompileDiagnostic, DecompileOptions};
+use luau_lifter::{DecompileDiagnostic, EngineOptions};
+#[cfg(test)]
+use luau_lifter::DecompileOptions;
 use rayon::prelude::*;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -45,7 +47,7 @@ pub fn run_with_cache(
     key: u8,
     threads: usize,
     verbose: bool,
-    options: DecompileOptions,
+    options: impl Into<EngineOptions>,
     emit_upvalue_analysis: bool,
     output_extension: &str,
     export_manifest: Option<&Path>,
@@ -53,6 +55,7 @@ pub fn run_with_cache(
     cache_max_mib: u64,
 ) -> i32 {
     let start = Instant::now();
+    let options = options.into();
 
     let (_src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
         Some(manifest) => {
@@ -578,6 +581,7 @@ struct SourceWriteProvenance<'a> {
 // original analysis-manifest shape. Production folder runs use the audited
 // variant below with corpus/tool hashes and command metadata.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn write_analysis_manifest(
     analysis_root: &Path,
     output_extension: &str,
@@ -593,7 +597,7 @@ fn write_analysis_manifest(
     write_analysis_manifest_with_audit(
         analysis_root,
         output_extension,
-        options,
+        options.into(),
         inventory,
         analysis_unavailable_scripts,
         skipped_scripts,
@@ -611,7 +615,7 @@ fn write_analysis_manifest(
 fn write_analysis_manifest_with_audit(
     analysis_root: &Path,
     output_extension: &str,
-    options: DecompileOptions,
+    options: EngineOptions,
     inventory: &ExportManifestInventory,
     analysis_unavailable_scripts: usize,
     skipped_scripts: usize,
@@ -666,7 +670,7 @@ fn write_analysis_manifest_with_audit(
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .filter(|head| !head.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
-    let control_flow_policy = if options.control_flow_policy
+    let control_flow_policy = if options.options().control_flow_policy
         == luau_lifter::ControlFlowOutputPolicy::StrictNoSyntheticControl
     {
         "StrictNoSyntheticControl"

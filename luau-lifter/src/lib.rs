@@ -1112,27 +1112,24 @@ pub fn decompile_batch_with_options(
     items: &[BatchInput<'_>],
     options: DecompileOptions,
 ) -> Vec<Result<String, String>> {
+    decompile_batch_with_settings(items, options.into())
+}
+
+/// Use a common engine and library contract for a batch, preserving input order.
+pub fn decompile_batch_with_settings(
+    items: &[BatchInput<'_>],
+    settings: EngineOptions,
+) -> Vec<Result<String, String>> {
     use rayon::prelude::*;
     let decompile = |item: &BatchInput<'_>| {
-            // `try_decompile_bytecode_with_script_name` already catches per-function
-            // panics internally; the outer guard here recovers the rarer panics in
-            // lifting or the serial tail so one bad script can't poison the batch.
-            // AssertUnwindSafe is sound because the only state the call mutates is
-            // the per-thread id counter, and the next item on this worker calls
-            // `reset_local_ids()` before minting any id (see `try_decompile_*`).
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                try_decompile_bytecode_with_options(
-                    item.bytecode,
-                    item.encode_key,
-                    item.script_name,
-                    options,
-                )
-            }));
-            match caught {
-                Ok(result) => result,
-                Err(payload) => Err(format!("panicked: {}", panic_payload_message(payload.as_ref()))),
-            }
-        };
+        Request {
+            bytecode: item.bytecode,
+            encode_key: item.encode_key,
+            script_name: item.script_name,
+            settings,
+            analysis: false,
+        }.execute().map(|result| result.source).map_err(|error| error.message)
+    };
     // A diagnostic run must execute each requested item so traces/counters keep
     // their input cardinality. Ordinary batches can share immutable results for
     // identical complete contexts without waiting inside nested Rayon work.

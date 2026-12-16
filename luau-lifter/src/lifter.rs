@@ -183,6 +183,40 @@ fn take_top(
     top.take().unwrap()
 }
 
+/// Scalar constants are shared by the general and planned emitters.
+pub(crate) fn scalar_literal(constant: &BytecodeConstant, strings: &[&[u8]]) -> Option<ast::Literal> {
+    Some(match constant {
+        BytecodeConstant::Nil => ast::Literal::Nil,
+        BytecodeConstant::Boolean(v) => ast::Literal::Boolean(*v),
+        BytecodeConstant::Number(v) => ast::Literal::Number(*v),
+        BytecodeConstant::String(v) => {
+            // A string-constant index of 0 is the "no string" sentinel (the
+            // same `== 0` convention the function-name path uses). `v - 1` would
+            // underflow and `string_table[usize::MAX]` panic the whole proto
+            // (L6); decode it as the empty string instead.
+            #[cfg(feature = "byte-storage-trace")]
+            {
+                // GETGLOBAL/SETGLOBAL/GETIMPORT and NAMECALL move this
+                // buffer into their final name type without another copy.
+                // Count their initial materialization here exactly once.
+                let length = if *v == 0 { 0 } else { strings[*v - 1].len() };
+                ast::telemetry::count("byte_lift_string_copy_calls", 1);
+                ast::telemetry::count("byte_lift_string_copy_bytes", length as u64);
+                ast::telemetry::count("byte_lift_string_copy_nonempty", u64::from(length != 0));
+            }
+            if *v == 0 {
+                ast::Literal::String(Vec::new())
+            } else {
+                ast::Literal::String(strings[*v - 1].to_vec())
+            }
+        }
+        BytecodeConstant::Vector(x, y, z, _) => ast::Literal::Vector(*x, *y, *z),
+        BytecodeConstant::VectorD(x, y, z, _) => ast::Literal::VectorD(*x, *y, *z),
+        BytecodeConstant::Integer(v) => ast::Literal::Integer(*v),
+        _ => return None,
+    })
+}
+
 impl<'a> Lifter<'a> {
     #[cfg(test)]
     pub fn lift(
@@ -2254,43 +2288,8 @@ impl<'a> Lifter<'a> {
     }
 
     fn constant(&self, index: usize) -> ast::Literal {
-        // Numeric conversions are copies, and each string use must own its
-        // bytes anyway. Caching a Literal adds a hash lookup and duplicates the
-        // first string allocation without sharing any subsequent AST storage.
-        match self.function_list[self.function.id]
-            .constants
-            .get(index)
-            .unwrap()
-        {
-            BytecodeConstant::Nil => ast::Literal::Nil,
-            BytecodeConstant::Boolean(v) => ast::Literal::Boolean(*v),
-            BytecodeConstant::Number(v) => ast::Literal::Number(*v),
-            BytecodeConstant::String(v) => {
-                // A string-constant index of 0 is the "no string" sentinel (the
-                // same `== 0` convention the function-name path uses). `v - 1` would
-                // underflow and `string_table[usize::MAX]` panic the whole proto
-                // (L6); decode it as the empty string instead.
-                #[cfg(feature = "byte-storage-trace")]
-                {
-                    // GETGLOBAL/SETGLOBAL/GETIMPORT and NAMECALL move this
-                    // buffer into their final name type without another copy.
-                    // Count their initial materialization here exactly once.
-                    let length = if *v == 0 { 0 } else { self.string_table[*v - 1].len() };
-                    ast::telemetry::count("byte_lift_string_copy_calls", 1);
-                    ast::telemetry::count("byte_lift_string_copy_bytes", length as u64);
-                    ast::telemetry::count("byte_lift_string_copy_nonempty", u64::from(length != 0));
-                }
-                if *v == 0 {
-                    ast::Literal::String(Vec::new())
-                } else {
-                    ast::Literal::String(self.string_table[*v - 1].to_vec())
-                }
-            }
-            BytecodeConstant::Vector(x, y, z, _) => ast::Literal::Vector(*x, *y, *z),
-            BytecodeConstant::VectorD(x, y, z, _) => ast::Literal::VectorD(*x, *y, *z),
-            BytecodeConstant::Integer(v) => ast::Literal::Integer(*v),
-            _ => unimplemented!(),
-        }
+        scalar_literal(&self.function_list[self.function.id].constants[index], self.string_table)
+            .expect("validated scalar literal")
     }
 
     /// The table a DUPTABLE copies, as a constructor. The loader builds

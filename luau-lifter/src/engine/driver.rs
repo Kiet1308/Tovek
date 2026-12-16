@@ -2,10 +2,19 @@
 //! preserve a list boundary can restart a plan. The input stays alive and
 //! every attempt owns its AST, diagnostics and reconstruction ledgers.
 
-use super::{Request, facts::Facts, input::Input};
+mod route;
+use super::{
+    Engine, EngineReport, Request,
+    facts::Facts,
+    input::Input,
+    ir::{Pc, Refusal},
+};
 use crate::*;
 
-pub(super) fn run(request: Request<'_>) -> Result<DecompileArtifact, DecompileFailure> {
+pub(super) fn run(
+    request: Request<'_>,
+    report: Option<&mut EngineReport>,
+) -> Result<DecompileArtifact, DecompileFailure> {
     let mut options = request.settings.options();
     if options.compact_annotations && !(request.analysis && options.emit_binding_provenance) {
         return Err(DecompileFailure::message(
@@ -32,8 +41,13 @@ pub(super) fn run(request: Request<'_>) -> Result<DecompileArtifact, DecompileFa
     };
     let mut sharing = Default::default();
     let mut calls = Default::default();
+    let mut stats_report = EngineReport::default();
+    let mut report = report.or_else(|| stats::enabled().then_some(&mut stats_report));
     loop {
         let _calls = ast::set_list::keep_calls_apart(calls);
+        if let Some(report) = report.as_deref_mut() {
+            report.attempts += 1;
+        }
         match attempt(
             &facts,
             request,
@@ -41,6 +55,7 @@ pub(super) fn run(request: Request<'_>) -> Result<DecompileArtifact, DecompileFa
             &mut raw,
             &profile_context,
             sharing,
+            report.as_deref_mut(),
         )? {
             DecompileAttempt::Complete(artifact) => return Ok(artifact),
             DecompileAttempt::Retry(next) => sharing = next,
@@ -58,6 +73,20 @@ enum DecompileAttempt {
     RetryCompact,
     /// A list constructor did not become one again: rebuild fewer calls.
     RetryCalls(ast::set_list::Calls),
+}
+
+enum Work {
+    General(Function),
+    Checked(Option<Box<cfg::provenance::FunctionTrace>>),
+}
+
+impl Work {
+    fn weight(&self) -> usize {
+        match self {
+            Self::General(graph) => graph.graph().node_count(),
+            Self::Checked(_) => 0,
+        }
+    }
 }
 
 /// Loaded bytecode can expose an individual function as its entry point.
@@ -97,6 +126,7 @@ fn attempt(
     raw_upvalue_analysis: &mut Option<upvalue_analysis::RawUpvalueAnalysis>,
     profile_context: &Option<ast::telemetry::Context>,
     sharing: ast::coalesce_locals::Sharing,
+    mut report: Option<&mut EngineReport>,
 ) -> Result<DecompileAttempt, DecompileFailure> {
     // The capture and search facts are immutable; the ledgers are per attempt.
     ast::reset_local_ids();
@@ -160,6 +190,38 @@ fn attempt(
             typed_local_hints_from_bytecode(proto.type_info.as_ref(), &chunk.userdata_type_names)
         };
         let lifted_start = ast::current_local_id();
+        let trace = emit_upvalue_analysis && options.emit_binding_provenance;
+        let region = if request.settings.engine == Engine::Adaptive {
+            route::lower(
+                facts,
+                func_id,
+                &lines,
+                static_function_id.as_deref().filter(|_| trace),
+                (lifted.len() as u64 + 1) * ID_STRIDE,
+            )
+        } else {
+            Err(Pc(0).issue(Refusal::Unsupported("general_requested")))
+        };
+        if let Some(report) = report.as_deref_mut() {
+            report.record(
+                lifted.len(),
+                func_id,
+                chunk.functions[func_id].instructions.len(),
+                region.as_ref().err().copied(),
+            );
+        }
+        if let Ok(output) = region {
+            ast::telemetry::count("region_functions", 1);
+            {
+                let mut target = ast_func.lock();
+                target.parameters = output.parameters;
+                target.is_variadic = chunk.functions[func_id].is_vararg;
+                target.body = output.body;
+            }
+            lifted.push((ast_func, Work::Checked(output.trace), output.upvalues));
+            continue;
+        }
+        ast::telemetry::count("cfg_functions", 1);
         let (mut function, upvalues, child_functions) = Lifter::lift_with_lines(
             &chunk.functions,
             &chunk.string_table,
@@ -195,7 +257,7 @@ fn attempt(
                 }
                 twin
             });
-        lifted.push((ast_func.clone(), function, upvalues));
+        lifted.push((ast_func.clone(), Work::General(function), upvalues));
         if let Some(twin) = twin {
             let lifted_start = ast::current_local_id();
             let (mut function, upvalues, _) = Lifter::lift_with_lines(
@@ -220,7 +282,7 @@ fn attempt(
                 .clone();
             function.may_hold_closures = false;
             twins.push((ast_func.clone(), twin.clone()));
-            lifted.push((twin, function, upvalues));
+            lifted.push((twin, Work::General(function), upvalues));
         }
         // The whole-program decompile order determines the monotonic
         // local-id assignment and thus the generated local names, so it
@@ -269,9 +331,13 @@ fn attempt(
     use rayon::prelude::*;
     let decompile_one = |(func_idx, (ast_function, function, upvalues_in)): (
         usize,
-        (Arc<Mutex<ast::Function>>, Function, Vec<ast::RcLocal>),
+        (Arc<Mutex<ast::Function>>, Work, Vec<ast::RcLocal>),
     )| {
         use std::{fmt::Write, panic};
+        let function = match function {
+            Work::General(function) => function,
+            Work::Checked(trace) => return (ByAddress(ast_function), upvalues_in, None, trace),
+        };
 
         // LOAD-BEARING for both single and batch determinism: every
         // closure that mints an `RcLocal` MUST re-base the thread-local
@@ -391,9 +457,8 @@ fn attempt(
         let mut indexed: Vec<(usize, _)> = lifted.into_iter().enumerate().collect();
         indexed.sort_by(|a, b| {
             b.1.1
-                .graph()
-                .node_count()
-                .cmp(&a.1.1.graph().node_count())
+                .weight()
+                .cmp(&a.1.1.weight())
                 .then_with(|| a.0.cmp(&b.0))
         });
         let tasks: Vec<Mutex<Option<_>>> = indexed
@@ -1091,7 +1156,11 @@ fn attempt(
         }
     };
     if stats::enabled() {
-        stats::record(script_name, stats_scope.finish(&body));
+        stats::record(
+            script_name,
+            stats_scope.finish(&body),
+            report.as_deref().cloned().unwrap_or_default(),
+        );
     }
     let upvalue_analysis = raw_upvalue_analysis.take().map(|raw| {
         let mut analysis = upvalue_analysis::reconcile_bindings(

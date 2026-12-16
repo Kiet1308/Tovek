@@ -1,0 +1,305 @@
+use super::*;
+
+fn function(params: u8, code: Vec<Instruction>) -> Function {
+    Function {
+        max_stack_size: 8,
+        num_parameters: params,
+        num_upvalues: 0,
+        is_vararg: false,
+        flags: 0,
+        instructions: code,
+        constants: vec![],
+        functions: vec![],
+        line_defined: 0,
+        function_name: 0,
+        line_gap_log2: None,
+        line_info_delta: None,
+        abs_line_info_delta: None,
+        has_debug_info: false,
+        debug_locals: vec![],
+        debug_upvalue_name_indices: vec![],
+        type_info: None,
+    }
+}
+
+fn bc(op_code: crate::op_code::OpCode, a: u8, b: u8, c: u8) -> Instruction {
+    Instruction::BC {
+        op_code,
+        a,
+        b,
+        c,
+        aux: 0,
+    }
+}
+
+fn ad(op_code: crate::op_code::OpCode, a: u8, d: i16) -> Instruction {
+    Instruction::AD {
+        op_code,
+        a,
+        d,
+        aux: 0,
+    }
+}
+
+#[test]
+fn joins_request_only_the_values_live_on_both_edges() {
+    let f = function(
+        2,
+        vec![
+            ad(LOP_JUMPIFNOT, 0, 2),
+            ad(LOP_LOADN, 1, 5),
+            ad(LOP_JUMP, 0, 1),
+            ad(LOP_LOADN, 1, 7),
+            bc(LOP_RETURN, 0, 3, 0),
+        ],
+    );
+    let ir = build(ProtoId(9), &f).unwrap();
+    assert_eq!(ir.proto, ProtoId(9));
+    let &[a, b] = ir.operands(OpId(4)) else {
+        panic!()
+    };
+    assert_eq!(a, ValueId(0));
+    assert_eq!(ir.value(a).definition, Definition::Parameter);
+    let Definition::Join { block, inputs } = ir.value(b).definition else {
+        panic!()
+    };
+    assert_eq!(block, BlockId(3));
+    assert_eq!(inputs.len(), 2);
+    let incoming = &ir.incoming[inputs.indices()];
+    assert_ne!(incoming[0].edge, incoming[1].edge);
+    assert_eq!(
+        ir.value(incoming[0].value).definition,
+        Definition::Result(OpId(1))
+    );
+    assert_eq!(
+        ir.value(incoming[1].value).definition,
+        Definition::Result(OpId(3))
+    );
+    assert_eq!(ir.value(ValueId(1)).uses, 0);
+}
+
+#[test]
+fn a_loop_keeps_its_update_and_eliminates_the_invariant_phi() {
+    let f = function(
+        2,
+        vec![
+            ad(LOP_LOADN, 2, 1),
+            ad(LOP_JUMPIFNOT, 0, 2),
+            bc(LOP_ADD, 1, 1, 2),
+            ad(LOP_JUMPBACK, 0, -3),
+            bc(LOP_RETURN, 1, 2, 0),
+        ],
+    );
+    let ir = build(ProtoId(0), &f).unwrap();
+    let [v, one] = ir.operands(OpId(2)) else {
+        panic!()
+    };
+    assert_eq!(ir.operands(OpId(1)), &[ValueId(0)]);
+    assert_eq!(ir.operands(OpId(4)), &[*v]);
+    assert_eq!(ir.value(*one).definition, Definition::Result(OpId(0)));
+    assert!(matches!(ir.value(*v).definition, Definition::Join { .. }));
+}
+
+#[test]
+fn open_tail_links_exactly_once_and_fixed_nil_is_a_separate_value() {
+    let f = function(
+        2,
+        vec![
+            bc(LOP_LOADNIL, 2, 0, 0),
+            bc(LOP_GETVARARGS, 3, 0, 0),
+            bc(LOP_CALL, 0, 0, 0),
+            bc(LOP_RETURN, 0, 0, 0),
+        ],
+    );
+    let ir = build(ProtoId(0), &f).unwrap();
+    assert_eq!(ir.operands(OpId(2)), &[ValueId(0), ValueId(1), ValueId(2)]);
+    assert_eq!(ir.op(OpId(2)).consumes, Some(PackId(0)));
+    assert_eq!(ir.op(OpId(2)).produces, Some(PackId(1)));
+    assert_eq!(ir.packs[0].open_consumer, Some(OpId(2)));
+    assert_eq!(ir.packs[1].open_consumer, Some(OpId(3)));
+    assert_eq!(ir.op(OpId(3)).reads.len(), 0);
+    assert_eq!(ir.op(OpId(2)).writes.len(), 0);
+    assert_eq!(Demand::decode(1), Demand::Discard);
+    assert_eq!(Demand::decode(2), Demand::One);
+    assert_eq!(Demand::decode(3), Demand::Fixed(2));
+}
+
+#[test]
+fn aux_and_method_call_belong_to_one_origin() {
+    let f = function(
+        1,
+        vec![
+            bc(LOP_NAMECALL, 0, 0, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_CALLFB, 0, 2, 2),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_RETURN, 0, 2, 0),
+        ],
+    );
+    let ir = build(ProtoId(0), &f).unwrap();
+    assert_eq!(ir.by_pc, [OpId(0), OpId(0), OpId(0), OpId(0), OpId(1)]);
+    assert_eq!(ir.op(OpId(0)).end, Pc(4));
+    assert_eq!(ir.operands(OpId(0)), &[ValueId(0)]);
+    assert_eq!(ir.operands(OpId(1)), &[ValueId(1)]);
+}
+
+#[test]
+fn two_created_closures_share_a_cell_only_until_it_closes() {
+    let mut f = function(
+        1,
+        vec![
+            ad(LOP_NEWCLOSURE, 1, 0),
+            bc(LOP_CAPTURE, 1, 0, 0),
+            ad(LOP_NEWCLOSURE, 2, 0),
+            bc(LOP_CAPTURE, 1, 0, 0),
+            bc(LOP_CLOSEUPVALS, 0, 0, 0),
+            ad(LOP_NEWCLOSURE, 3, 0),
+            bc(LOP_CAPTURE, 1, 0, 0),
+            bc(LOP_RETURN, 1, 4, 0),
+        ],
+    );
+    f.functions.push(12);
+    let ir = build(ProtoId(13), &f).unwrap();
+    assert_eq!(ir.closures.len(), 3);
+    assert!(ir.closures.iter().all(|site| site.child == ProtoId(12)));
+    assert_ne!(ir.op(OpId(0)).closure, ir.op(OpId(1)).closure);
+    assert_eq!(
+        ir.captures,
+        [
+            Capture::Reference(CellId(0)),
+            Capture::Reference(CellId(0)),
+            Capture::Reference(CellId(1))
+        ]
+    );
+}
+
+#[test]
+fn refuse_a_jump_into_the_middle_of_a_method_or_an_unknown_read() {
+    let bad = function(
+        1,
+        vec![
+            ad(LOP_JUMP, 0, 2),
+            bc(LOP_NAMECALL, 0, 0, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_CALL, 0, 2, 2),
+            bc(LOP_RETURN, 0, 2, 0),
+        ],
+    );
+    assert_eq!(
+        build(ProtoId(0), &bad).unwrap_err(),
+        Pc(1).issue(Refusal::Unsafe("split_operation"))
+    );
+    let bad = function(1, vec![bc(LOP_RETURN, 1, 2, 0)]);
+    assert!(matches!(
+        build(ProtoId(0), &bad).unwrap_err().cause,
+        Refusal::Unsupported("unbound_register")
+    ));
+}
+
+#[test]
+fn checked_guard_rejects_swapping_results_or_losing_a_tail() {
+    use super::super::{input::Input, plan, verify};
+    let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1).unwrap() else {
+        panic!()
+    };
+    let chunk = program.into_chunk();
+    let ir = build(ProtoId(0), &chunk.functions[0]).unwrap();
+    let candidate = || plan::propose(&ir).unwrap();
+    let checked = verify::check(&ir, candidate()).unwrap();
+    let (_, actions) = checked.parts();
+    assert_eq!(actions.binding_count, 3);
+    let call = ir
+        .ops
+        .iter()
+        .position(|op| op.effect == Effect::Call)
+        .unwrap();
+    let mut changed = candidate();
+    changed.steps[call].demand = Some(Demand::One);
+    assert_eq!(
+        verify::check(&ir, changed).err().unwrap().cause,
+        Refusal::Unsafe("result_adjustment")
+    );
+    let mut changed = candidate();
+    changed.steps[call].tail = None;
+    assert!(verify::check(&ir, changed).is_err());
+    let mut changed = candidate();
+    changed.steps[0].action = plan::Action::Guard { negate: false };
+    assert!(verify::check(&ir, changed).is_err());
+    let mut changed = candidate();
+    let ret = ir.ops.last().unwrap().reads.start as usize;
+    changed.inputs.swap(ret, ret + 1);
+    assert_eq!(
+        verify::check(&ir, changed).err().unwrap().cause,
+        Refusal::Unsafe("operand_identity")
+    );
+    let mut changed = candidate();
+    let outputs = ir.ops[call].writes.start as usize;
+    changed.bindings[outputs] = changed.bindings[outputs + 1];
+    assert_eq!(
+        verify::check(&ir, changed).err().unwrap().cause,
+        Refusal::Unsafe("overlapping_binding")
+    );
+}
+
+#[test]
+fn a_call_must_not_overtake_a_mutable_capture_read() {
+    use super::super::{plan, verify};
+    let mut f = function(
+        1,
+        vec![
+            bc(LOP_GETUPVAL, 1, 0, 0),
+            bc(LOP_CALL, 0, 1, 1),
+            bc(LOP_RETURN, 1, 2, 0),
+        ],
+    );
+    f.num_upvalues = 1;
+    let ir = build(ProtoId(0), &f).unwrap();
+    let rejected = verify::check(&ir, plan::propose(&ir).unwrap())
+        .err()
+        .unwrap();
+    assert_eq!(rejected, Pc(0).issue(Refusal::Unsafe("effect_order")));
+    let mut snapshot = plan::propose(&ir).unwrap();
+    snapshot.steps[0].action = plan::Action::Bind;
+    snapshot.bindings[1] = Some(BindingId(snapshot.binding_count as u32));
+    snapshot.binding_count += 1;
+    verify::check(&ir, snapshot).unwrap();
+}
+
+#[test]
+fn materialize_the_guarded_pack_with_pc_ancestry() {
+    use super::super::{input::Input, plan, present::emit, verify};
+    let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
+    let Input::Program(input) = Input::read(bytes, 1).unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    let f = &chunk.functions[0];
+    let ir = build(ProtoId(0), f).unwrap();
+    let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let lines = crate::upvalue_analysis::decode_source_lines(f);
+    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0")).unwrap();
+    assert_eq!(materialized.upvalues.len(), 2);
+    assert_eq!(materialized.parameters.len(), 1);
+    let call = ir.ops.iter().find(|op| op.effect == Effect::Call).unwrap();
+    let trace = materialized.trace.unwrap();
+    let stmt = trace
+        .lifted
+        .values()
+        .find(|stmt| stmt.pcs == [call.pc.index()])
+        .unwrap();
+    assert_eq!(stmt.written_registers.len(), 2);
+    assert_eq!(stmt.lines, [8]);
+    assert_eq!(
+        trace
+            .definitions
+            .values()
+            .filter(|def| def.block == stmt.block && def.statement == Some(stmt.index))
+            .count(),
+        2
+    );
+    let ast::Statement::Return(ret) = materialized.body.last().unwrap() else {
+        panic!()
+    };
+    assert_eq!(ret.values.len(), 3);
+}

@@ -109,6 +109,15 @@ struct FolderArgs {
     /// Assumes no other script replaces the libraries in its environment.
     #[arg(long)]
     assume_standard_libraries: bool,
+    /// Preserve builtin result adjustments when the environment can replace libraries.
+    #[arg(long, conflicts_with = "assume_standard_libraries")]
+    preserve_builtin_arity: bool,
+    /// Skip helper reconstruction, for diagnosing its effect on output.
+    #[arg(long)]
+    no_deinline: bool,
+    /// Select the checked region planner or force the general structurer.
+    #[arg(long, value_parser = ["general", "adaptive"])]
+    engine: Option<String>,
     /// Source extension written by the folder decompiler.
     #[arg(long, default_value = "luau", value_parser = ["lua", "luau"])]
     output_extension: String,
@@ -207,12 +216,19 @@ fn main() {
                     compact_annotations: a.compact_annotations,
                     compact_style: a.style == "compact",
                     assume_standard_libraries: a.assume_standard_libraries,
+                    no_deinline: a.no_deinline,
                     control_flow_policy: folder_control_flow_policy(
                         a.strict_no_synthetic_control,
                         a.allow_certified_dispatcher,
                     ),
-                    ..luau_lifter::DecompileOptions::default()
                 };
+                let mut options = luau_lifter::EngineOptions::from(options);
+                if a.preserve_builtin_arity {
+                    options = options.with_libraries(luau_lifter::Libraries::Replaceable);
+                }
+                if let Some(engine) = a.engine {
+                    options.engine = parse_engine(&engine);
+                }
                 let code = batch::run_with_cache(
                     &a.src,
                     &a.out,
@@ -375,7 +391,7 @@ mod policy_tests {
 const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
 [--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--no-deinline] [--assume-no-nan] \
-[--assume-standard-libraries | --preserve-builtin-arity] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
+[--assume-standard-libraries | --preserve-builtin-arity] [--engine general|adaptive] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
 
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
 /// swallows panic messages, so an `expect` here exited 101 with nothing said.
@@ -396,6 +412,7 @@ fn run_single_file() {
     let mut stats_json = None;
     let mut options = luau_lifter::DecompileOptions::default();
     let mut preserve_builtin_arity = false;
+    let mut engine = luau_lifter::engine::Engine::default();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -416,6 +433,9 @@ fn run_single_file() {
             "--assume-no-nan" => options.assume_no_nan = true,
             "--assume-standard-libraries" => options.assume_standard_libraries = true,
             "--preserve-builtin-arity" => preserve_builtin_arity = true,
+            "--engine" => {
+                engine = parse_engine(&args.next().unwrap_or_default());
+            }
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
             "--allow-certified-dispatcher" => {
                 options.control_flow_policy =
@@ -447,6 +467,7 @@ fn run_single_file() {
     }
 
     let mut settings = luau_lifter::EngineOptions::from(options);
+    settings.engine = engine;
     if preserve_builtin_arity {
         if options.assume_standard_libraries {
             usage_error("--preserve-builtin-arity conflicts with --assume-standard-libraries");
@@ -506,6 +527,14 @@ fn run_single_file() {
         }
     }
     finish(0);
+}
+
+fn parse_engine(value: &str) -> luau_lifter::engine::Engine {
+    match value {
+        "general" => luau_lifter::engine::Engine::General,
+        "adaptive" => luau_lifter::engine::Engine::Adaptive,
+        _ => usage_error("--engine requires general or adaptive"),
+    }
 }
 
 fn finish(code: i32) -> ! {

@@ -2,7 +2,9 @@
 //! output naming context and analysis mode are part of the key. Output paths
 //! and export identities are applied afresh by decompile_core after each hit.
 use crate::decompile_core::{atomic_write_contained, publish_contained_guarded, sha256_hex};
-use luau_lifter::{DecompileArtifact, DecompileOptions};
+use luau_lifter::{DecompileArtifact, EngineOptions};
+#[cfg(test)]
+use luau_lifter::DecompileOptions;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,7 +206,7 @@ impl Cache {
         bytecode: &[u8],
         decode_key: u8,
         script: &str,
-        options: DecompileOptions,
+        options: impl Into<EngineOptions>,
         analysis: bool,
     ) -> Key {
         Key {
@@ -214,7 +216,7 @@ impl Cache {
             executable_sha256: self.executable_sha256.clone(),
             bytecode_sha256: sha256_hex(bytecode),
             decode_key,
-            option_bits: options.bits(),
+            option_bits: options.into().bits(),
             module_hint: ast::name_locals::script_module_hint(script),
             analysis,
             no_shared_tail: self.no_shared_tail,
@@ -226,7 +228,7 @@ impl Cache {
         bytecode: &[u8],
         decode_key: u8,
         script: &str,
-        options: DecompileOptions,
+        options: impl Into<EngineOptions>,
         analysis: bool,
         compute: impl FnOnce() -> Result<DecompileArtifact, String>,
     ) -> Result<DecompileArtifact, String> {
@@ -528,8 +530,8 @@ mod tests {
             a,
             cache.key(b"input", 203, "A/Widget/init.lua", defaults(), true)
         );
-        for bits in [1, 2, 4, 8, 16, 32] {
-            let options = DecompileOptions::from_flag_bits(bits).unwrap();
+        for shift in 0..=11 {
+            let options = EngineOptions::from_flag_bits(1 << shift).unwrap();
             assert_ne!(
                 a,
                 cache.key(b"input", 203, "A/Widget/init.lua", options, false)

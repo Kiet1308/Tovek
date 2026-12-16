@@ -3,10 +3,17 @@
 //! The old public options struct is still accepted by value. New policy
 //! lives here so existing exhaustive struct literals continue to compile.
 
+mod analysis;
 mod driver;
 mod facts;
 mod input;
+mod ir;
+mod observe;
+mod plan;
 mod present;
+mod verify;
+
+pub use observe::{EngineReport, Route};
 
 use crate::{DecompileArtifact, DecompileFailure, DecompileOptions};
 
@@ -25,6 +32,17 @@ pub enum Libraries {
 
 /// Extended flags never share a bit with the original options.
 pub const PRESERVE_BUILTIN_ARITY: u32 = 1 << 10;
+/// Force the general CFG structurer for comparison and recovery.
+pub const FORCE_GENERAL_CFG: u32 = 1 << 11;
+
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub enum Engine {
+    /// Use the general CFG structurer throughout.
+    General,
+    /// Select checked regions before constructing general-purpose CFGs.
+    #[default]
+    Adaptive,
+}
 
 /// Settings covered by the artifact cache key. Analysis delivery and input
 /// identity are carried separately in the request.
@@ -32,6 +50,7 @@ pub const PRESERVE_BUILTIN_ARITY: u32 = 1 << 10;
 pub struct EngineOptions {
     options: DecompileOptions,
     replaceable: bool,
+    pub engine: Engine,
 }
 
 impl From<DecompileOptions> for EngineOptions {
@@ -39,6 +58,7 @@ impl From<DecompileOptions> for EngineOptions {
         Self {
             options,
             replaceable: false,
+            engine: Engine::default(),
         }
     }
 }
@@ -66,11 +86,19 @@ impl EngineOptions {
     }
 
     pub fn bits(self) -> u32 {
-        self.options.bits() | (u32::from(self.replaceable) * PRESERVE_BUILTIN_ARITY)
+        self.options.bits()
+            | (u32::from(self.replaceable) * PRESERVE_BUILTIN_ARITY)
+            | (u32::from(self.engine == Engine::General) * FORCE_GENERAL_CFG)
     }
 
     pub fn from_flag_bits(bits: u32) -> Option<Self> {
-        let options = DecompileOptions::from_flag_bits(bits & !PRESERVE_BUILTIN_ARITY)?;
+        let options =
+            DecompileOptions::from_flag_bits(bits & !(PRESERVE_BUILTIN_ARITY | FORCE_GENERAL_CFG))?;
+        let engine = if bits & FORCE_GENERAL_CFG != 0 {
+            Engine::General
+        } else {
+            Engine::Adaptive
+        };
         let replaceable = bits & PRESERVE_BUILTIN_ARITY != 0;
         if replaceable && options.assume_standard_libraries {
             return None;
@@ -78,6 +106,7 @@ impl EngineOptions {
         Some(Self {
             options,
             replaceable,
+            engine,
         })
     }
 }
@@ -104,15 +133,28 @@ impl<'a> Request<'a> {
     }
 
     pub fn execute(self) -> Result<DecompileArtifact, DecompileFailure> {
+        self.run(None)
+    }
+
+    /// Each decision includes its attempt, function occurrence and first
+    /// affected PC. No diagnostic operation can request additional rewrites.
+    pub fn execute_with_report(
+        self,
+        report: &mut EngineReport,
+    ) -> Result<DecompileArtifact, DecompileFailure> {
+        *report = EngineReport::default();
+        self.run(Some(report))
+    }
+
+    fn run(self, report: Option<&mut EngineReport>) -> Result<DecompileArtifact, DecompileFailure> {
         // Isolate every phase, including input validation and presentation.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver::run(self))).unwrap_or_else(
-            |payload| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver::run(self, report)))
+            .unwrap_or_else(|payload| {
                 Err(DecompileFailure::message(format!(
                     "panicked: {}",
                     crate::panic_payload_message(payload.as_ref())
                 )))
-            },
-        )
+            })
     }
 }
 
@@ -122,7 +164,7 @@ mod tests {
 
     #[test]
     fn flags_are_unambiguous_and_round_trip() {
-        for bits in 0..(PRESERVE_BUILTIN_ARITY << 1) {
+        for bits in 0..(FORCE_GENERAL_CFG << 1) {
             let parsed = EngineOptions::from_flag_bits(bits);
             let conflict =
                 bits & PRESERVE_BUILTIN_ARITY != 0 && bits & crate::ASSUME_STANDARD_LIBRARIES != 0;

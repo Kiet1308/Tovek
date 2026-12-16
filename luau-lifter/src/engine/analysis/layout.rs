@@ -1,0 +1,187 @@
+//! Partition VM words into indivisible operations before discovering blocks.
+//! The CFG keeps both edges of a conditional, even with one destination.
+
+use super::super::ir::*;
+use crate::{deserializer::function::Function, instruction::Instruction, op_code::OpCode::*};
+
+const MAX_WORDS: usize = 32 * 1024;
+const MAX_BLOCKS: usize = 4096;
+
+/// Taken offset from the word after the opcode, and whether a fallthrough
+/// exists. FORNPREP actually tests the initial index, even before the first
+/// iteration. This is the VM graph, before loop reconstruction.
+fn branch(instruction: Instruction) -> Option<(i32, bool)> {
+    match instruction {
+        Instruction::BC {
+            op_code: LOP_LOADB,
+            c,
+            ..
+        } if c != 0 => Some((i32::from(c), false)),
+        Instruction::AD {
+            op_code: LOP_JUMP | LOP_JUMPBACK | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT,
+            d,
+            ..
+        } => Some((i32::from(d), false)),
+        Instruction::AD {
+            op_code:
+                LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
+                | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
+                | LOP_JUMPXEQKN | LOP_JUMPXEQKS | LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGLOOP,
+            d,
+            ..
+        } => Some((i32::from(d), true)),
+        Instruction::E {
+            op_code: LOP_JUMPX,
+            e,
+        } => Some((e, false)),
+        _ => None,
+    }
+}
+
+fn after(code: &[Instruction], pc: Pc) -> Result<usize, Issue> {
+    let op = opcode(code[pc.index()]);
+    let mut end = pc.index() + 1 + usize::from(op.has_aux());
+    match op {
+        LOP_NAMECALL | LOP_NAMECALLUDATA => {
+            let Some(call @ (LOP_CALL | LOP_CALLFB)) = code.get(end).copied().map(opcode) else {
+                return Err(pc.issue(Refusal::Unsafe("method_without_call")));
+            };
+            end += 1 + usize::from(call.has_aux());
+        }
+        LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
+            while code.get(end).copied().map(opcode) == Some(LOP_CAPTURE) {
+                end += 1;
+            }
+        }
+        LOP_CAPTURE => return Err(pc.issue(Refusal::Unsafe("unowned_capture"))),
+        LOP_CMPPROTO | LOP_FASTPCALL | LOP_BREAK | LOP_NATIVECALL | LOP__COUNT => {
+            return Err(pc.issue(Refusal::Unsupported("specialized_opcode")));
+        }
+        _ => {}
+    }
+    if end > code.len() {
+        return Err(pc.issue(Refusal::Unsafe("truncated_operation")));
+    }
+    Ok(end)
+}
+
+fn edge(ir: &mut FunctionIr<'_>, source: BlockId, pc: usize, kind: EdgeKind) {
+    let target = ir.op(ir.by_pc[pc]).block;
+    let id = EdgeId(ir.edges.len() as u32);
+    ir.blocks[target.index()].incoming.push(id);
+    ir.edges.push(Edge {
+        source,
+        target,
+        kind,
+    });
+}
+
+pub(super) fn layout(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {
+    let code = &f.instructions;
+    if code.is_empty() || code.len() > MAX_WORDS {
+        return Err(Pc(0).issue(Refusal::Budget("words")));
+    }
+    let mut ops = Vec::with_capacity(code.len());
+    let mut by_pc = Vec::with_capacity(code.len());
+    let mut leaders = vec![false; code.len() + 1];
+    leaders[0] = true;
+    while by_pc.len() < code.len() {
+        let pc = Pc(by_pc.len() as u32);
+        let end = after(code, pc)?;
+        let instruction = code[pc.index()];
+        if let Some((offset, _)) = branch(instruction) {
+            let target = (pc.index() + 1).wrapping_add_signed(offset as isize);
+            if target >= code.len() {
+                return Err(pc.issue(Refusal::Unsafe("branch_target")));
+            }
+            leaders[target] = true;
+            leaders[end] = true;
+        } else if opcode(instruction) == LOP_RETURN {
+            leaders[end] = true;
+        }
+        by_pc.resize(end, OpId(ops.len() as u32));
+        ops.push(Op {
+            pc,
+            end: Pc(end as u32),
+            block: BlockId(0),
+            effect: Effect::Pure,
+            reads: Span::default(),
+            writes: Span::default(),
+            consumes: None,
+            produces: None,
+            closure: None,
+        });
+    }
+    let mut blocks = Vec::new();
+    for (i, op) in ops.iter_mut().enumerate() {
+        if leaders[op.pc.index()] {
+            if blocks.len() >= MAX_BLOCKS {
+                return Err(op.pc.issue(Refusal::Budget("blocks")));
+            }
+            blocks.push(Block {
+                ops: Span::between(i, i),
+                incoming: Vec::new(),
+                outgoing: Span::default(),
+            });
+        }
+        if leaders[op.pc.index() + 1..op.end.index()].contains(&true) {
+            return Err(op.pc.issue(Refusal::Unsafe("split_operation")));
+        }
+        op.block = BlockId((blocks.len() - 1) as u32);
+        blocks[op.block.index()].ops.end += 1;
+    }
+    let n = ops.len();
+    let mut ir = FunctionIr {
+        proto,
+        code,
+        ops,
+        by_pc,
+        edges: Vec::with_capacity(blocks.len()),
+        blocks,
+        values: Vec::with_capacity(n + usize::from(f.num_parameters)),
+        reads: Vec::with_capacity(n),
+        incoming: Vec::new(),
+        packs: Vec::new(),
+        cells: (0..f.num_upvalues).map(Cell::Upvalue).collect(),
+        closures: Vec::new(),
+        captures: Vec::new(),
+    };
+    for i in 0..ir.blocks.len() {
+        let source = BlockId(i as u32);
+        let last = OpId(ir.blocks[i].ops.end - 1);
+        let pc = ir.op(last).pc;
+        let instruction = ir.instruction(last);
+        let start = ir.edges.len();
+        let fallthrough = match branch(instruction) {
+            Some((offset, conditional)) => {
+                let target = (pc.index() + 1).wrapping_add_signed(offset as isize);
+                edge(
+                    &mut ir,
+                    source,
+                    target,
+                    if conditional {
+                        EdgeKind::Taken
+                    } else {
+                        EdgeKind::Jump
+                    },
+                );
+                conditional.then_some(EdgeKind::Fallthrough)
+            }
+            None if opcode(instruction) == LOP_RETURN => None,
+            None => Some(EdgeKind::Next),
+        };
+        if let Some(kind) = fallthrough {
+            let next = ir.op(last).end.index();
+            if next >= code.len() {
+                return Err(pc.issue(Refusal::Unsupported("implicit_exit")));
+            }
+            edge(&mut ir, source, next, kind);
+        }
+        ir.blocks[i].outgoing = Span::between(start, ir.edges.len());
+    }
+    if !ir.blocks[0].incoming.is_empty() {
+        // A virtual entry with separate initial arguments is required.
+        return Err(Pc(0).issue(Refusal::Unsupported("entry_backedge")));
+    }
+    Ok(ir)
+}

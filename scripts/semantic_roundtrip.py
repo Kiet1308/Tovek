@@ -62,6 +62,7 @@ def main() -> int:
     parser.add_argument("--compiler", required=True, help="luau-compile executable")
     parser.add_argument("--vm", required=True, help="benchmark-vm bytecode runner")
     parser.add_argument("--lifter", required=True, help="luau-lifter executable")
+    parser.add_argument("--engine", choices=("general", "adaptive"))
     parser.add_argument(
         "--fixtures",
         default=str(pathlib.Path(__file__).resolve().parent.parent
@@ -69,6 +70,7 @@ def main() -> int:
     )
     parser.add_argument("--keep", help="directory to keep the work tree in")
     args = parser.parse_args()
+    lifter_args = ["--engine", args.engine] if args.engine else []
     # Resolve tool paths up front: a relative executable path is not looked up
     # reliably by subprocess on every platform.
     for name in ("compiler", "vm", "lifter"):
@@ -136,6 +138,7 @@ def main() -> int:
     dec = run([
         args.lifter, "decompile-folder", str(inp), str(out),
         "--key", "1", "--threads", "1", "--verbose", "--strict-no-synthetic-control",
+        *lifter_args,
     ])
     for line in (dec.stdout + dec.stderr).splitlines():
         if line.startswith("FAIL"):
@@ -160,10 +163,10 @@ def main() -> int:
             bad += 1
             continue
         if not dst.exists():
-            single = run([args.lifter, str(bytecode), "--strict-no-synthetic-control"])
+            single = run([args.lifter, str(bytecode), "--strict-no-synthetic-control", *lifter_args])
             outcome = dict(exit_code=single.returncode, stdout=single.stdout, stderr=single.stderr)
             profile = dict(opt=opt, debug=1, bytecode_version=9,
-                           compiler_flags=["--fflags=false"], lifter_args=[])
+                           compiler_flags=["--fflags=false"], lifter_args=lifter_args)
             refusal = refusal_evidence(reviewed.get(src.name, {}), row["source_sha256"], profile, outcome)
             if refusal:
                 row.update(status="expected_refusal", refusal=refusal, output_bytes=0)
@@ -219,7 +222,7 @@ def main() -> int:
     report = dict(schema_version=1, fixtures_path=str(fixtures.resolve()),
                   manifest_path=str(refusal_manifest.resolve()),
                   manifest_sha256=hashlib.sha256(refusal_manifest.read_bytes()).hexdigest() if refusal_manifest.exists() else None,
-                  bytecode_version=9, compiler_flags=["--fflags=false"], lifter_args=[],
+                  bytecode_version=9, compiler_flags=["--fflags=false"], lifter_args=lifter_args,
                   empty_driver=dict(source_sha256=hashlib.sha256(driver_source.read_bytes()).hexdigest(),
                                     bytecode_sha256=hashlib.sha256(driver.read_bytes()).hexdigest(),
                                     optimization=0, debug=1, compiler_flags=["--fflags=false"]),

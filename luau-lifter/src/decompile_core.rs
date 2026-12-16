@@ -9,7 +9,7 @@
 //! Both drivers MUST go through here so they never drift apart.
 
 use base64::prelude::*;
-use luau_lifter::DecompileOptions;
+use luau_lifter::{DecompileOptions, EngineOptions};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1409,12 +1409,12 @@ impl DuplicateMemo {
 
 pub(crate) fn process_one_preloaded(
     w: &Work, text: &[u8], key: u8, b64: &mut Vec<u8>, verbose: bool,
-    options: DecompileOptions, analysis_root: Option<&Path>,
+    options: impl Into<EngineOptions>, analysis_root: Option<&Path>,
     cache: Option<&crate::decompile_cache::Cache>, memo: Option<&DuplicateMemo>,
     writer: Option<&OutputWriter>,
 ) -> (Outcome, Option<AnalysisManifestEntry>, Option<AnalysisUnavailable>, Option<GeneratedSourceRecord>) {
     let (outcome, _, entry, source_record) = decode_preloaded(
-        w, text, key, b64, true, false, verbose, options, analysis_root, cache, memo, writer,
+        w, text, key, b64, true, false, verbose, options.into(), analysis_root, cache, memo, writer,
     );
     if analysis_root.is_some() { finish_analysis(w, outcome, entry, source_record) }
     else { (outcome, None, None, None) }
@@ -1449,7 +1449,7 @@ fn decode_and_decompile(
         Err(e) => return (Outcome::Fail(format!("read: {e}")), None, None, None),
     };
 
-    decode_preloaded(w, &text, key, b64, write_skipped, capture, verbose, options, analysis_root, cache, None, None)
+    decode_preloaded(w, &text, key, b64, write_skipped, capture, verbose, options.into(), analysis_root, cache, None, None)
 }
 
 /// Replicate `grep -v '^--' | tr -d ' \t\r\n'` for both the folder scheduler
@@ -1476,7 +1476,7 @@ fn decode_preloaded(
     write_skipped: bool,
     capture: bool,
     verbose: bool,
-    options: DecompileOptions,
+    options: EngineOptions,
     analysis_root: Option<&Path>,
     cache: Option<&crate::decompile_cache::Cache>,
     memo: Option<&DuplicateMemo>,
@@ -1576,14 +1576,15 @@ fn decode_preloaded(
     // catch_unwind is the backstop for deep panics in the lifter/ssa/restructure
     // passes. The common deserialize-failure path already comes back as Err.
     let compute = || -> Result<luau_lifter::DecompileArtifact, String> {
-        if analysis_root.is_some() {
-            luau_lifter::try_decompile_bytecode_artifact_with_diagnostics(
-                &bytecode, key, Some(&w.rel), options,
-            ).map_err(|reason| reason.to_string())
-        } else {
-            luau_lifter::try_decompile_bytecode_with_options(&bytecode, key, Some(&w.rel), options)
-                .map(|source| luau_lifter::DecompileArtifact { source, upvalue_analysis: None })
-        }
+        luau_lifter::Request {
+            bytecode: &bytecode,
+            encode_key: key,
+            script_name: Some(&w.rel),
+            settings: options,
+            analysis: analysis_root.is_some(),
+        }.execute().map_err(|error| {
+            if analysis_root.is_some() { error.to_string() } else { error.message }
+        })
     };
     let cached_compute = || match cache {
         Some(cache) => cache.get_or_compute(&bytecode, key, &w.rel, options, analysis_root.is_some(), compute),
@@ -1694,7 +1695,7 @@ fn write_analysis_sidecar(
     analysis_root: &Path,
     work: &Work,
     key: u8,
-    options: DecompileOptions,
+    options: EngineOptions,
     bytecode: &[u8],
     source_bytes: &[u8],
     analysis: &luau_lifter::upvalue_analysis::ScriptUpvalueAnalysis,
