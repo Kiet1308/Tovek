@@ -352,6 +352,25 @@ Decompile **and** validate every output with Luau's own parser:
 luau-lifter validate-folder ./dump ./out
 ```
 
+The default `--engine adaptive` checks a source plan per function. A function
+outside its supported control, capture or register rules uses the general
+CFG path. Select `--engine general` to compare the two paths. This switch
+uses the current version of the general structurer. For an exact historical
+comparison use the older binary. The `engine.functions` array in
+`--stats-json` identifies the prototype, occurrence, attempt, chosen path,
+reason and the first relevant bytecode PC.
+
+The single-file, folder and validation commands accept the same library
+and call-frame settings.
+
+| Option | Contract |
+| --- | --- |
+| `--preserve-builtin-arity` | Keep explicit one-result adjustments even if a host replaces a library function. |
+| `--assume-standard-libraries` | Permit standard constant spellings and audited one-result forms such as `return math.abs(x)`. A one-result `math.modf` keeps its parentheses. Mutually exclusive with the preceding option. |
+| `--call-frames conservative` | Default. Check for observable changes to the call stack before recovering helpers. |
+| `--call-frames preserve` | Disable helper reconstruction and synthesis. |
+| `--call-frames relaxed` | Allow indirect debug observers outside guarded helpers to see a recovered frame. |
+
 Condition normalization is NaN-safe by default. `--assume-no-nan` permits the
 more aggressive rewrite `not (a < b)` → `a >= b` when static proof is unavailable;
 use it only when inputs cannot be NaN, because the two forms differ for NaN.
@@ -441,12 +460,33 @@ Once no request is running, the server returns the memory it freed.
   encodings, chosen by `Content-Type`:
   - `application/json` — `{ "key": 203, "scripts": [ { "id"?, "script_name"?, "bytecode": "<base64>" } ] }`
   - `application/octet-stream` — the binary **MDB1** framing (raw bytecode, no base64):
-    `"MDB1"` magic, `u8` version `1`, `u8` key, two zero bytes, `u32`-LE count, then per entry
+    `"MDB1"` magic, `u8` version `1`, `u8` key, flags byte, reserved zero byte, `u32`-LE count, then per entry
     a `u32`-LE-length-prefixed name and a `u32`-LE-length-prefixed bytecode blob (all little-endian).
   - Response: `{ "count", "ok_count", "results": [ { "index", "id"?, "script_name"?, "ok",
     "decompilation"?, "error"? } ] }`, in input order. **One bad script never fails the
     batch** — that item gets `ok:false` + an `error`; only a malformed request framing is a
     `400`.
+
+The server and Worker accept `X-Decompile-Flags` as a decimal mask or a
+list such as `PRESERVE_BUILTIN_ARITY|PRESERVE_CALL_FRAMES`. The JSON
+`flags` field accepts a list string or a number. Header and body flags
+combine, with conflicting library or frame settings rejected. Both
+single-file HTTP transports accept `X-Encode-Key` and default to 203.
+The Worker's WebSocket messages default to key 1 and accept a `key` field.
+
+MDB1 v1 retains its two flag bits, `DONT_REUSE_VAR` (1) and
+`STRICT_NO_SYNTHETIC_CONTROL` (8). Send the following options in the HTTP
+header when using MDB1.
+
+| Flag | Bit value |
+| --- | ---: |
+| `COMPACT_STYLE` | 128 |
+| `ASSUME_STANDARD_LIBRARIES` | 256 |
+| `NO_DEINLINE` | 512 |
+| `PRESERVE_BUILTIN_ARITY` | 1024 |
+| `FORCE_GENERAL_CFG` | 2048 |
+| `PRESERVE_CALL_FRAMES` | 4096 |
+| `RELAX_CALL_FRAMES` | 8192 |
 
 Load `decompile-batch.client.luau` to pre-walk every script, decompile them all in one batch
 (raw by default — flip `USE_RAW` if your executor mangles binary bodies), and drive
@@ -489,6 +529,18 @@ export PATH="$HOME/.cargo-shim:$PATH"
 cargo install worker-build --version 0.8.7 --locked
 cd luau-worker
 worker-build --release --panic-unwind --no-opt
+```
+
+Trên Windows, sau khi cài toolchain và `worker-build` đúng phiên bản ở trên,
+chạy từ thư mục gốc trong PowerShell. Script chỉ đổi môi trường trong lúc
+build Worker. Bản nightly đã ghim gặp lỗi liên kết wasm với cả LTO và
+ThinLTO trên Windows, nên script dùng 16 đơn vị biên dịch và tắt LTO riêng
+cho Worker. Cấu hình release native được giữ nguyên.
+
+```powershell
+./scripts/build_worker_windows.ps1
+npm install --prefix target/worker-runtime --no-audit --no-fund miniflare@5.20260925.0-alpha
+node scripts/check_worker_runtime.mjs target/worker-bundle target/worker-runtime
 ```
 
 Không dùng bản WASM mặc định `panic=abort`; source Worker sẽ từ chối build cấu
