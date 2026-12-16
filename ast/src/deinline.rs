@@ -25,6 +25,7 @@ mod alignment;
 mod canonical;
 mod constant_copies;
 mod guard_splits;
+mod hosted;
 pub mod guarded;
 pub(crate) mod kept_constants;
 mod local_pairs;
@@ -38,6 +39,7 @@ mod text;
 mod window_lines;
 mod windows;
 use order::Order;
+use hosted::MatchedRegion;
 use window_lines::LineFilter;
 pub(crate) use statement_values::{visit_stmt_rvalues, visit_stmt_rvalues_mut};
 
@@ -356,10 +358,10 @@ struct Target {
     /// `returnsOne`, read off its declaration before any rewrite): its call
     /// may stand where all of a value's results are taken (`return f(x)`).
     single_valued: bool,
-    /// The value `V` of a value helper whose whole body is `return V`, when
-    /// its copies may be rebuilt wherever the caller evaluates them
+    /// A value helper whose whole body is `return V` and for which
+    /// copies may be rebuilt wherever the caller evaluates them
     /// ([`match_hosted_value`]).
-    hosted: Option<RValue>,
+    hosted: bool,
     /// For a discard target: the outer local every leaf of the value helper
     /// returns (`return ignoreList`). Its copy leaves the value there, which
     /// the statement after it may read first ([`host_returned_cell`]).
@@ -569,6 +571,18 @@ pub(crate) struct MatchCtx<'a> {
 }
 
 impl Target {
+    fn returned_expression(&self) -> Option<&RValue> {
+        let [Statement::Return(ret)] = &self.pat[..] else { return None };
+        let [value] = &ret.values[..] else { return None };
+        Some(value)
+    }
+
+    /// Borrow the value used to build the eligibility decision. The
+    /// matcher and the evidence counter must see the same expression.
+    fn hosted_value(&self) -> Option<&RValue> {
+        if self.hosted { self.returned_expression() } else { None }
+    }
+
     /// Whether `binder` holds a shared literal no code but calls sees
     /// ([`Target::private_closures`]). The pattern of a helper returning
     /// several values ends in its results, not in the `return` reading them
@@ -6317,19 +6331,19 @@ fn try_match_at(
         // Every value of the statement a copy evaluated in place stands in
         // that may be another copy: the count oracle counts them all.
         let hit = hit.map(|mut hit| {
-            if t.evidence && hit.host.is_some() && let (Some(pattern), Some(statement)) = (&t.hosted, stmts.get(anchor)) {
-                let shaped = std::cell::Cell::new(0);
-                holds_shape(statement, &|value| {
+            if t.evidence && hit.host.is_some() && let (Some(pattern), Some(statement)) = (t.hosted_value(), stmts.get(anchor)) {
+                let mut shaped = 0;
+                holds_shape(statement, &mut |value| {
                     if value_kind(value) == value_kind(pattern) && {
                         let mut bindings = Bindings::default();
                         unify_returned_value(&t.ctx(), pattern, value, &mut bindings).is_ok()
                             && resolve_equations(t, &mut bindings, current_func).is_ok()
                     } {
-                        shaped.set(shaped.get() + 1);
+                        shaped += 1;
                     }
                     false
                 });
-                hit.shaped = shaped.get().max(1);
+                hit.shaped = shaped.max(1);
             }
             hit
         });
@@ -8241,23 +8255,22 @@ fn match_embedded_value(
 /// match it), and no smaller than the expression helpers' floor
 /// (`expr_deinline::NODE_COUNT_FLOOR`), a function literal counted with
 /// its body ([`value_nodes`]).
-fn hosted_pattern(t: &Target) -> Option<RValue> {
+fn can_host_value(t: &Target) -> bool {
     if t.kind != TKind::Value || t.loop_exit_at.is_some() || !t.returns.is_empty() {
-        return None;
+        return false;
     }
     // A parameter written here is written by a function literal of `V`
     // (`return function() name = name or "x" end`), whose copy captures a
     // local of its own ([`private_to_copy`]).
-    let [Statement::Return(ret)] = t.pat.as_slice() else { return None };
-    let [value] = ret.values.as_slice() else { return None };
+    let Some(value) = t.returned_expression() else { return false };
     if matches!(value, RValue::Local(local) if t.params.contains(local))
         || matches!(value, RValue::VarArg(_) | RValue::Select(Select::VarArg(_)))
     {
-        return None;
+        return false;
     }
     // Below the floor, line evidence admits it, and only the saving gate
     // of the matcher applies.
-    (t.evidence || value_nodes(value) >= crate::expr_deinline::NODE_COUNT_FLOOR).then(|| value.clone())
+    t.evidence || value_nodes(value) >= crate::expr_deinline::NODE_COUNT_FLOOR
 }
 
 /// How many statements `stmts` hold, those of their nested blocks too: the
@@ -8368,8 +8381,8 @@ fn match_hosted_value(
 ) -> Option<Hit> {
     // A helper whose constant arguments leave only the value it returns
     // last matches as that value specialized ([`specialized_host`]).
-    let specialized = t.hosted.is_none();
-    let pattern = match &t.hosted {
+    let specialized = !t.hosted;
+    let pattern = match t.hosted_value() {
         Some(pattern) => pattern,
         None => specialized_host(t)?,
     };
@@ -8381,10 +8394,23 @@ fn match_hosted_value(
     // No copy to build where no value of the statement has the pattern's
     // shape (the walk does not enter function bodies, as the visits below
     // do not).
-    let shaped = |value: &RValue| {
-        value_kind(value) == kind && (specialized || unify_returned_value(&t.ctx(), pattern, value, &mut Bindings::default()).is_ok())
+    // The first shape test already matched the right hand side of a
+    // single-result return against this exact expression. Its bindings
+    // are valid until this immutable statement scan ends. The leading
+    // and general slot walks may see values in a different order.
+    let mut first = None;
+    let bind = |value: &RValue| {
+        let mut bindings = Bindings::default();
+        if !specialized {
+            unify_returned_value(&t.ctx(), pattern, value, &mut bindings).ok()?;
+        }
+        Some(bindings)
     };
-    if !holds_shape(statement, &shaped) {
+    if !holds_shape(statement, &mut |value| {
+        if value_kind(value) != kind { return false; }
+        first = bind(value).map(|bindings| (value, bindings));
+        first.is_some()
+    }) {
         return None;
     }
     let function = current_func.map(|function| function as usize);
@@ -8403,20 +8429,45 @@ fn match_hosted_value(
         _ => None,
     };
     let placeholder = RcLocal::default();
-    let try_value = |value: &RValue, spread: Spread, whole: Option<*const RValue>| -> Option<(Unified, bool, usize)> {
+    let mut try_value = |value: &RValue, spread: Spread, whole: Option<*const RValue>| -> Option<(Unified, bool, usize)> {
         if value_kind(value) != kind || (!t.assigns && whole == Some(value as *const RValue)) {
             return None;
         }
         // Code on other lines than the helper's is no copy of it.
         let elsewhere = crate::node_origins::value(value)
             .is_some_and(|origin| origin.1.known() && t.own_lines.known() && !origin.1.overlaps(t.own_lines));
-        if elsewhere || !charge_unify(t, &[]) || !shaped(value) {
+        if elsewhere || !charge_unify(t, &[]) {
             return None;
         }
+        let bindings = if first.as_ref().is_some_and(|(seen, _)| std::ptr::eq(*seen, value)) {
+            first.take()?.1
+        } else {
+            bind(value)?
+        };
         let wrap = hosted_spread(t, pattern, value, spread)?;
         let result = RcLocal::default();
-        let window = [Statement::Assign(Assign::new(vec![LValue::Local(result.clone())], vec![value.clone()]))];
-        let u = if specialized { try_unify_specialized_site(t, &window, current_func)? } else { try_unify_site(t, &window, current_func)? };
+        // Keep the search charge and result id deterministic even on a
+        // refusal. Only materialize the synthetic statement when needed.
+        if specialized && !t.shape.prefix.get_or_init(|| required::Prefix::of(t)).allows_expression() {
+            #[cfg(debug_assertions)]
+            debug_assert!(t.search.probe(|| {
+                let store = Assign::new(vec![result.clone().into()], vec![value.clone()]);
+                specialize_site(t, &[store.into()], current_func).is_none()
+            }));
+            return None;
+        }
+        let u = if specialized || t.inferred.is_some() {
+            // Specialization compares statement prefixes and measures
+            // the resulting window. Keep that representation for it.
+            let window = [Statement::Assign(Assign::new(vec![LValue::Local(result.clone())], vec![value.clone()]))];
+            if specialized {
+                try_unify_specialized_site(t, &window, current_func)?
+            } else {
+                try_unify_site(t, &window, current_func)?
+            }
+        } else {
+            finish_hosted(t, value, &result, bindings, current_func)?
+        };
         let argument_nodes: usize = u.args.iter().map(value_nodes).sum();
         let nodes = value_nodes(value);
         // Where line evidence admits the helper, the call (itself, its
@@ -8552,8 +8603,8 @@ fn host_returned_cell(stmts: &[Statement], i: usize, mut hit: Hit, t: &Target, c
 
 /// Whether some value `statement` evaluates (its own, function bodies
 /// aside) passes `shaped`: a cheap gate before any copy is built.
-fn holds_shape(statement: &Statement, shaped: &dyn Fn(&RValue) -> bool) -> bool {
-    fn walk(value: &RValue, shaped: &dyn Fn(&RValue) -> bool) -> bool {
+fn holds_shape<'a>(statement: &'a Statement, shaped: &mut dyn FnMut(&'a RValue) -> bool) -> bool {
+    fn walk<'a>(value: &'a RValue, shaped: &mut dyn FnMut(&'a RValue) -> bool) -> bool {
         shaped(value) || !value.visit_rvalues(&mut |child| !walk(child, shaped))
     }
     match statement {
@@ -9519,6 +9570,22 @@ fn try_unify_site(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>) -
     try_unify_seeded(t, cwin, current_func, Bindings::default())
 }
 
+/// Close the exact single-store case of `unify_assignment`. The fresh
+/// result cell is never an input of `unify_returned_value`. Specialization,
+/// other store shapes and result packs still run the general matcher.
+fn finish_hosted(t: &Target, value: &RValue, result: &RcLocal, mut bindings: Bindings, current_func: Option<FnPtr>) -> Option<Unified> {
+    let pattern = t.hosted_value()?;
+    if t.kind != TKind::Value || !t.returns.is_empty() || t.inferred.is_some()
+        || bindings.assigned || bindings.result.is_some() || returned_text(pattern, value) {
+        return None;
+    }
+    dprof::inc(&dprof::UNIFY_CALLS, 1);
+    crate::telemetry::count("unify_calls", 1);
+    let _timer = dprof::T::new(&dprof::UNIFY_US);
+    bindings.result = Some(result.clone());
+    finish_unified_reading(t, MatchedRegion::Expression(value), bindings, current_func, t.leading())
+}
+
 /// [`try_unify_site`] from bindings fixed in advance (the result local, an
 /// elided identity parameter: [`match_assigned_value`]).
 fn try_unify_seeded(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>, mut b: Bindings) -> Option<Unified> {
@@ -9539,14 +9606,14 @@ fn refused<T>(reason: &'static str) -> Option<T> {
 }
 
 fn finish_unified(t: &Target, cwin: &[Statement], b: Bindings, current_func: Option<FnPtr>) -> Option<Unified> {
-    finish_unified_reading(t, cwin, b, current_func, t.leading())
+    finish_unified_reading(t, MatchedRegion::Statements(cwin), b, current_func, t.leading())
 }
 
 /// `leading`: the leading reads of the pattern `cwin` unified with, a
 /// specialization's own where the constants folded code away.
 fn finish_unified_reading(
     t: &Target,
-    cwin: &[Statement],
+    site: MatchedRegion<'_>,
     mut b: Bindings,
     // The function the site is in: its registers read alike across calls.
     current_func: Option<FnPtr>,
@@ -9645,17 +9712,17 @@ fn finish_unified_reading(
     // cleanup, so the proof holds even when matching a handwritten shape.
     if t.free_cells().iter().any(|local| {
         t.captures.register_of(local, current_func.map(|function| function as usize))
-            && crate::evaluation_order::region_late_read_conflict(cwin, local, &t.captures.may_change(local))
+            && site.late_read(local, &t.captures.may_change(local))
     }) {
         return refused("late_read_conflict");
     }
-    let mut region_writes: FxHashSet<RcLocal> = FxHashSet::default();
-    collect_written(cwin, &mut region_writes);
+    let mut region_writes = site.writes();
     // An assigned result is written only by the leaves, the last effect on
     // their paths, so every read of it in the region, an argument's
     // included, sees the value it had at the call; unless a closure writes
     // it meanwhile (the terminal-write exception).
     if b.assigned && let Some(result) = &b.result {
+        let cwin = site.statements()?;
         if !result_writes_are_terminal(cwin, result) {
             return refused("result_written_before_its_leaf");
         }
@@ -9726,7 +9793,7 @@ fn finish_unified_reading(
         return refused("returned_local_unbound");
     };
     // A closure of the copy holding a returned local shares the caller's.
-    if returned.iter().any(|local| !t.captures.never_reassigned(local)) && closures_capture_any(cwin, &returned) {
+    if returned.iter().any(|local| !t.captures.never_reassigned(local)) && closures_capture_any(site.statements()?, &returned) {
         return refused("returned_local_shared");
     }
     // A discard target's call hands back the written parameter every leaf
@@ -9747,7 +9814,7 @@ fn finish_unified_reading(
     if let Some((param, _)) = &t.inferred {
         // A `nil` stays written: Luau's inliner weighs a constant argument,
         // not one left out, and the copy has another shape only for one.
-        if !specialization_is_honest(t, cwin, &args) {
+        if !specialization_is_honest(t, site.statements()?, &args) {
             return refused("specialization_no_larger_than_call");
         }
         inferred = Some(param.clone());
@@ -10738,7 +10805,7 @@ fn try_seeded_specialization(t: &Target, cwin: &[Statement], current_func: Optio
     let mut reading = canon(&t.pat);
     specialize_block(&mut reading, &constants);
     let leading = if fold_constant_locals(&mut reading, &t.pat) { t.leading_reads_of(&reading) } else { t.leading().clone() };
-    let mut unified = finish_unified_reading(t, cwin, verified, current_func, &leading)?;
+    let mut unified = finish_unified_reading(t, MatchedRegion::Statements(cwin), verified, current_func, &leading)?;
     while matches!(unified.args.last(), Some(RValue::Literal(Literal::Nil)))
         && seed.left_out.contains(&t.param_order[unified.args.len() - 1])
     {
@@ -13596,7 +13663,7 @@ impl HelperCache {
         // throughout the corpus: keeping theirs cost scans and changed no
         // file.
         for (key, targets) in rewritten {
-            if targets.first().is_some_and(|target| target.hosted.is_some()) && !self.earlier.contains_key(&key) {
+            if targets.first().is_some_and(|target| target.hosted) && !self.earlier.contains_key(&key) {
                 self.earlier.insert(key, targets);
             }
         }
@@ -13859,7 +13926,7 @@ fn analyze_helper(
     target.returns = returns;
     target.identity_params = identity_params;
     target.single_valued = single_valued.contains(&f_local);
-    target.hosted = hosted_pattern(&target);
+    target.hosted = can_host_value(&target);
     // The outer local every leaf returns, if one.
     let returns_cell = match leaves.split_first() {
         Some((RValue::Local(cell), rest))
@@ -13888,10 +13955,10 @@ fn analyze_helper(
             twin.evidence = true;
             twin.hosted_only = true;
             twin.single_valued = target.single_valued;
-            twin.hosted = hosted_pattern(&twin);
+            twin.hosted = can_host_value(&twin);
             twin
         })
-        .filter(|twin| twin.hosted.is_some());
+        .filter(|twin| twin.hosted);
     // A select returning a call, evaluated in place where one value is
     // taken (`p / (not c and 1 or part:GetScale())`), by a twin returning
     // its `and`/`or` form: not `single_valued`, [`hosted_spread`] takes no
@@ -13910,10 +13977,10 @@ fn analyze_helper(
             twin.evidence = target.evidence;
             twin.hosted_only = twin.pat.len() == 1;
             twin.select_truthy = truthy;
-            twin.hosted = hosted_pattern(&twin);
+            twin.hosted = can_host_value(&twin);
             twin
         })
-        .filter(|twin| !twin.hosted_only || twin.hosted.is_some());
+        .filter(|twin| !twin.hosted_only || twin.hosted);
     // Copies whose constant arguments Luau folded match a variant of their
     // own, which line evidence admits.
     let folded = g.bytecode_proto_id.is_some_and(|proto| lines.is_some_and(|lines| lines.copies.constants_in_copies_anywhere(proto)));
@@ -13984,7 +14051,7 @@ fn fold_variant(t: &Target, common: &TargetCommon, raw: &[Statement], pure: &std
     variant.fold = Some(pure.clone());
     variant.folds_truth = folds_truth;
     variant.fold_roots = roots;
-    variant.hosted = hosted_pattern(&variant);
+    variant.hosted = can_host_value(&variant);
     Some(variant)
 }
 
@@ -14190,7 +14257,7 @@ impl TargetCommon<'_> {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures,
@@ -15873,7 +15940,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -16688,7 +16755,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -16792,7 +16859,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -16886,7 +16953,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -16995,7 +17062,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -17362,7 +17429,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -17479,7 +17546,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -17694,7 +17761,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -17768,7 +17835,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),
@@ -19171,7 +19238,7 @@ mod tests {
             assigns: false,
             returns_parameter: None,
             single_valued: false,
-            hosted: None,
+            hosted: false,
             returns_cell: None,
             inferred: None,
             private_closures: Default::default(),

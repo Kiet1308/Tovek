@@ -103,6 +103,15 @@ impl Prefix {
         Self::Unknown
     }
 
+    /// A copy embedded in an expression has a single synthetic store
+    /// with no declaration. Neither kind of mandatory prefix fits it.
+    pub(super) fn allows_expression(self) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Tuple { .. } | Self::Scalars => false,
+        }
+    }
+
     pub fn possible(self, statements: &[Statement], raw: bool) -> bool {
         // Check a bounded prefix. Stop the proof on long runs of trivia
         // or argument temporaries rather than scanning the whole suffix.
