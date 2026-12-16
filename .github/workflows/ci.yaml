@@ -127,6 +127,17 @@ jobs:
           cmake -S "$RUNNER_TEMP/luau" -B "$RUNNER_TEMP/luau-build" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI Luau.Repl.CLI Luau.Ast.CLI --parallel 2
 
+      - name: Check helper labels against unmodified Luau bytecode
+        run: |
+          python3 scripts/inline_oracle.py prepare "$RUNNER_TEMP/luau" "$RUNNER_TEMP/luau-labeled"
+          cmake -S "$RUNNER_TEMP/luau-labeled" -B "$RUNNER_TEMP/labeled-build" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/labeled-build" --target Luau.Compile.CLI --parallel 2
+          python3 scripts/inline_oracle.py check \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --labeled "$RUNNER_TEMP/labeled-build/luau-compile" \
+            --report "$RUNNER_TEMP/inline-events.json"
+
       - name: Check isolated benchmark VM (offline)
         run: |
           cmake -S scripts/benchmark_vm -B "$RUNNER_TEMP/benchmark-vm" \
