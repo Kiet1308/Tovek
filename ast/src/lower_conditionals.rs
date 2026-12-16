@@ -72,7 +72,7 @@ impl Inventory {
     fn value(&mut self, value: &RValue, depth: usize) -> Result<(), &'static str> {
         self.tick(depth)?;
         match value {
-            RValue::IfExpression(_) => self.selects += 1,
+            RValue::IfExpression(node) if !numeric_choice(node) => self.selects += 1,
             RValue::Local(local) => self.local(local),
             RValue::Global(global) => {
                 if let Ok(name) = std::str::from_utf8(&global.0) {
@@ -568,6 +568,17 @@ mod tests {
         assert_eq!(block.to_string(), before);
     }
 
+    #[test]
+    fn a_numeric_choice_at_a_call_site_needs_no_new_statement() {
+        let flag = RcLocal::new(Local::new(Some("enabled".into())));
+        let arg = crate::IfExpression::new(flag.into(), Literal::Number(1.0).into(), Literal::Number(0.0).into());
+        let call = crate::Call::new(crate::Global::from("write").into(), vec![arg.into()]);
+        let mut body = Block(vec![call.into()]);
+        let report = lower_existing_conditionals(&mut body);
+        assert_eq!(report.introduced_locals, 0);
+        assert_eq!(body.to_string(),"write(if enabled then 1 else 0)");
+    }
+
     /// Lowering a select out of a call's argument rewrites the call, which
     /// stays the call a de-inliner rebuilt: its site comment, its helper's
     /// count and `--stats-json` all read `rebuilt`.
@@ -609,8 +620,17 @@ mod tests {
     }
 }
 
+/// A local choosing between two finite numbers already occupies one
+/// scalar slot and neither arm can read a cell. Preserve the expression
+/// at its original evaluation point, e.g. WriteUInt8(if enabled then 1 else 0).
+fn numeric_choice(node: &crate::IfExpression) -> bool {
+    matches!(&*node.condition, RValue::Local(_))
+        && matches!(&*node.then_value, RValue::Literal(Literal::Number(n)) if n.is_finite())
+        && matches!(&*node.else_value, RValue::Literal(Literal::Number(n)) if n.is_finite())
+}
+
 fn contains(value: &RValue) -> bool {
-    matches!(value, RValue::IfExpression(_)) || value.rvalues().into_iter().any(contains)
+    matches!(value, RValue::IfExpression(node) if !numeric_choice(node)) || value.rvalues().into_iter().any(contains)
 }
 
 fn has_continue(block: &Block) -> bool {

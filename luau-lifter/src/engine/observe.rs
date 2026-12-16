@@ -107,10 +107,17 @@ impl Observer {
                 },
             );
         }
+        // A binding may receive many SSA definitions. Give each version
+        // its own trace id or the second write would overwrite the first.
+        let mut owners = vec![false; locals.len()];
         let values: Vec<_> = plan
             .bindings
             .iter()
-            .map(|id| id.map(|id| locals[id.index()].clone()).unwrap_or_default())
+            .map(|id| {
+                id.filter(|id| !std::mem::replace(&mut owners[id.index()], true))
+                    .map(|id| locals[id.index()].clone())
+                    .unwrap_or_default()
+            })
             .collect();
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
@@ -182,12 +189,76 @@ impl Observer {
                 );
             }
         }
-        trace.pre_destruct_bindings = locals
+        for merge in &plan.merges {
+            let value = ir.value(merge.output);
+            let Definition::Join { block, inputs } = value.definition else {
+                unreachable!()
+            };
+            trace.definition(
+                &values[merge.output.index()],
+                &slots[value.reg.0 as usize],
+                NodeIndex::new(block.index()),
+                None,
+                ir.incoming[inputs.indices()]
+                    .iter()
+                    .map(|arg| values[arg.value.index()].stable_id())
+                    .collect(),
+            );
+            let head = ir.op(merge.guard).block;
+            let predecessor = |arg: &Incoming| ir.edges[arg.edge.index()].source.index();
+            let [a, b] = &ir.incoming[inputs.indices()] else {
+                unreachable!()
+            };
+            let (yes, no) = if predecessor(a) == head.index() + 1 {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            trace.select_result(cfg::provenance::SelectResult {
+                phase: "checked_plan",
+                branch: head.index(),
+                join: block.index(),
+                binding: values[merge.output.index()].stable_id(),
+                condition_bindings: ir
+                    .operands(merge.guard)
+                    .iter()
+                    .map(|v| values[v.index()].stable_id())
+                    .collect(),
+                then_predecessor: predecessor(yes),
+                else_predecessor: predecessor(no),
+                then_value: values[yes.value.index()].stable_id(),
+                else_value: values[no.value.index()].stable_id(),
+            });
+        }
+        trace.pre_destruct_bindings = values
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !matches!(ir.values[*i].definition, Definition::Alias(_)))
+            .map(|(_, local)| local)
+            .chain(upvalues)
+            .map(RcLocal::stable_id)
+            .collect();
+        for (slot, value) in values.iter().enumerate() {
+            let dest = match ir.values[slot].definition {
+                Definition::Result(id)
+                    if let Action::StoreJoin(join) | Action::DeclareJoin(join) =
+                        plan.steps[id.index()].action =>
+                {
+                    plan.bindings[join.index()]
+                }
+                _ => plan.bindings[slot],
+            };
+            if let Some(binding) = dest {
+                let target = &locals[binding.index()];
+                trace.local_map("checked_binding", value, target);
+                target.inherit_source_bindings(value);
+            }
+        }
+        trace.post_destruct_bindings = locals
             .iter()
             .chain(upvalues)
             .map(RcLocal::stable_id)
             .collect();
-        trace.post_destruct_bindings = trace.pre_destruct_bindings.clone();
         Self {
             function: function.into(),
             trace,

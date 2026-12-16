@@ -3,6 +3,7 @@
 
 mod control;
 mod fastcall;
+mod joins;
 
 use super::{
     ir::*,
@@ -45,6 +46,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
         return Err(Pc(0).issue(Refusal::Budget("bindings")));
     }
     let scopes = control::check(ir, &plan)?;
+    let mut merged = 0usize;
     let mut storage = vec![None; plan.binding_count];
     let mut sources = (0..ir.values.len())
         .map(|v| ValueId(v as u32))
@@ -71,7 +73,13 @@ pub(super) fn check_with_imports<'ir, 'code>(
             }
             Definition::Result(op) => plan.steps[op.index()].action == Action::Bind,
             Definition::Alias(_) => false,
-            Definition::Join { .. } => return Err(Pc(0).issue(Refusal::Unsupported("live_join"))),
+            Definition::Join { block, inputs } => {
+                merged += 1;
+                if !joins::binding(ir, &plan, &scopes, ValueId(slot as u32), block, inputs)? {
+                    continue;
+                }
+                true
+            }
         };
         if needs_binding != plan.bindings[slot].is_some() {
             return Err(Pc(0).issue(Refusal::Unsafe("missing_binding")));
@@ -84,6 +92,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 return Err(Pc(0).issue(Refusal::Unsafe("overlapping_binding")));
             }
         }
+    }
+    if merged != plan.merges.len() {
+        return Err(Pc(0).issue(Refusal::Unsafe("unowned_join")));
     }
     if storage.contains(&None) {
         return Err(Pc(0).issue(Refusal::Unsafe("unassigned_binding")));
@@ -101,6 +112,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
     for (i, op) in ir.ops.iter().enumerate() {
         let id = OpId(i as u32);
         let step = plan.steps[i];
+        if matches!(step.action, Action::DeclareJoin(_) | Action::StoreJoin(_)) {
+            joins::site(ir, &plan, id, step.action)?;
+        }
         for index in op.reads.indices() {
             if sources[ir.reads[index].index()] != plan.inputs[index] {
                 return Err(op.pc.issue(Refusal::Unsafe("operand_identity")));
@@ -124,6 +138,8 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 dispatch = Some((fastcall::target(ir, &plan, id)?, id));
                 Some(Action::Omit)
             }
+            LOP_LOADNIL if matches!(step.action, Action::DeclareJoin(_)) => Some(step.action),
+            LOP_MOVE if matches!(step.action, Action::StoreJoin(_)) => None,
             LOP_MOVE => {
                 sources[op.writes.start as usize] = plan.inputs[op.reads.start as usize];
                 Some(Action::Forward)
@@ -152,7 +168,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
             }
         } else if !matches!(
             step.action,
-            Action::Bind | Action::Inline | Action::Update(_)
+            Action::Bind | Action::Inline | Action::Update(_) | Action::StoreJoin(_)
         ) || matches!(
             op.effect,
             Effect::Allocate
@@ -261,6 +277,7 @@ impl Replay<'_, '_> {
             }
             match self.ir.value(input).definition {
                 Definition::Parameter => {}
+                Definition::Join { block, .. } if self.scopes.visible(block, op.block) => {}
                 Definition::Result(source) if source < id => {
                     let parent = self.ir.op(source).block;
                     match self.plan.steps[source.index()].action {
@@ -282,6 +299,15 @@ impl Replay<'_, '_> {
                 .ok_or_else(|| op.pc.issue(Refusal::Unsafe("unbound_update")))?;
             if self.storage[binding.index()].replace(ValueId(op.writes.start)) != Some(old) {
                 return Err(op.pc.issue(Refusal::Unsafe("stale_update")));
+            }
+        }
+        if let Action::StoreJoin(output) = self.plan.steps[id.index()].action
+            && let Some(initial) = self.plan.merge(output).and_then(|m| m.initial)
+        {
+            let binding = self.plan.bindings[initial.index()]
+                .ok_or_else(|| op.pc.issue(Refusal::Unsafe("unbound_join")))?;
+            if self.storage[binding.index()].replace(output) != Some(initial) {
+                return Err(op.pc.issue(Refusal::Unsafe("stale_join")));
             }
         }
         if op.effect != Effect::Pure {

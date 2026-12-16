@@ -468,3 +468,59 @@ fn only_private_boolean_pairs_collapse_into_a_single_value() {
         Refusal::Unsafe("split_operation")
     );
 }
+
+#[test]
+fn joins_cannot_substitute_the_wrong_initial_value_or_lose_one_writer() {
+    use super::super::{input::Input, plan, verify};
+    let bytes = include_bytes!("../../../tests/fixtures/checked_branches.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    let chunk = program.into_chunk();
+    let ir = for_output(ProtoId(2), &chunk.functions[2]).unwrap();
+    let candidate = || plan::propose(&ir).unwrap();
+    verify::check(&ir, candidate()).unwrap();
+    let mut lost = candidate();
+    let writer = lost
+        .steps
+        .iter_mut()
+        .find(|s| matches!(s.action, plan::Action::StoreJoin(_)))
+        .unwrap();
+    writer.action = plan::Action::Forward;
+    assert_eq!(
+        verify::check(&ir, lost).err().unwrap().cause,
+        Refusal::Unsafe("join_transport")
+    );
+    let mut extra = candidate();
+    extra.steps[0].action = plan::Action::StoreJoin(extra.merges[0].output);
+    assert!(verify::check(&ir, extra).is_err());
+    let ir = for_output(ProtoId(4), &chunk.functions[4]).unwrap();
+    let candidate = || plan::propose(&ir).unwrap();
+    verify::check(&ir, candidate()).unwrap();
+    let mut wrong = candidate();
+    wrong.merges[0].initial = Some(ValueId(0));
+    assert_eq!(
+        verify::check(&ir, wrong).err().unwrap().cause,
+        Refusal::Unsafe("join_transport")
+    );
+}
+
+#[test]
+fn conditional_updates_cannot_overwrite_a_saved_copy() {
+    use super::super::{plan, verify};
+    let f = function(
+        2,
+        vec![
+            bc(LOP_MOVE, 2, 1, 0),
+            ad(LOP_JUMPIFNOT, 0, 1),
+            ad(LOP_LOADN, 1, 7),
+            bc(LOP_RETURN, 1, 3, 0),
+        ],
+    );
+    let ir = for_output(ProtoId(0), &f).unwrap();
+    let candidate = plan::propose(&ir).unwrap();
+    assert_eq!(
+        verify::check(&ir, candidate).err().unwrap().cause,
+        Refusal::Unsafe("overwritten_input")
+    );
+}

@@ -4,6 +4,8 @@
 use super::ir::*;
 use crate::op_code::OpCode::*;
 
+mod joins;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Omit,
@@ -12,6 +14,8 @@ pub(super) enum Action {
     Bind,
     /// A result immediately copied over a live local in the entry block.
     Update(ValueId),
+    DeclareJoin(ValueId),
+    StoreJoin(ValueId),
     Statement,
     /// Fallthrough is the then arm, [block + 1, split). The else arm
     /// occupies [split, after). Both can end in a return.
@@ -42,11 +46,63 @@ pub(super) struct RegionPlan {
     pub inputs: Vec<ValueId>,
     pub bindings: Vec<Option<BindingId>>,
     pub binding_count: usize,
+    pub merges: Vec<Merge>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Merge {
+    pub output: ValueId,
+    pub guard: OpId,
+    /// One arm only. The skipped edge carries the initial value.
+    pub initial: Option<ValueId>,
+    /// A LOADNIL that corresponds to a standalone source declaration.
+    pub declaration: Option<OpId>,
 }
 
 impl RegionPlan {
+    pub fn merge(&self, id: ValueId) -> Option<&Merge> {
+        self.merges.iter().find(|m| m.output == id)
+    }
+
     pub fn inputs(&self, op: &Op) -> &[ValueId] {
         &self.inputs[op.reads.indices()]
+    }
+
+    /// A single expression can straddle a choice. This planner binds
+    /// cross-block reads, so prefer general expression scheduling if that
+    /// would turn same-line operands into artificial declarations.
+    pub fn check_cost(&self, ir: &FunctionIr<'_>, lines: &[Option<u32>]) -> Result<(), Issue> {
+        for merge in &self.merges {
+            let guard = ir.op(merge.guard);
+            let Some(line) = lines.get(guard.pc.index()).copied().flatten() else {
+                continue;
+            };
+            let Definition::Join { block, .. } = ir.value(merge.output).definition else {
+                unreachable!()
+            };
+            for j in ir.blocks[block.index()].ops.indices() {
+                if lines.get(ir.ops[j].pc.index()) != Some(&Some(line)) {
+                    continue;
+                }
+                for &input in self.inputs(&ir.ops[j]) {
+                    let value = ir.value(input);
+                    if value.uses == 1
+                        && merge.initial != Some(input)
+                        && let Definition::Result(id) = value.definition
+                        && self.steps[id.index()].action == Action::Bind
+                        && let producer = ir.op(id)
+                        && producer.block == guard.block
+                        && producer.writes.len() == 1
+                        && lines.get(producer.pc.index()) == Some(&Some(line))
+                    {
+                        return Err(producer
+                            .pc
+                            .issue(Refusal::Unsupported("crossing_expression")));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn bind(&mut self, op: &Op, id: OpId) {
@@ -230,6 +286,7 @@ fn guard(
 }
 
 pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
+    let mut joins = joins::Joins::default();
     let mut bindings = vec![None; ir.values.len()];
     let mut binding_count = 0usize;
     let mut origin = Vec::with_capacity(ir.values.len());
@@ -239,9 +296,8 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                 bindings[i] = Some(BindingId(binding_count as u32));
                 binding_count += 1;
             }
-            Definition::Join { block, .. } => {
-                let pc = ir.ops[ir.blocks[block.index()].ops.start as usize].pc;
-                return Err(pc.issue(Refusal::Unsupported("nontrivial_join")));
+            Definition::Join { block, inputs } => {
+                joins.propose(ir, ValueId(i as u32), block, inputs)?;
             }
             _ => {}
         }
@@ -249,8 +305,17 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     }
     let mut inputs = Vec::with_capacity(ir.reads.len());
     let mut uses = vec![(0usize, BlockId(0)); ir.values.len()];
+    for merge in &joins.merges {
+        if let Some(initial) = merge.initial {
+            let Definition::Join { block, .. } = ir.value(merge.output).definition else {
+                unreachable!()
+            };
+            uses[initial.index()] = (1, block);
+        }
+    }
     for (i, op) in ir.ops.iter().enumerate() {
-        let copied = opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE;
+        let copied =
+            opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE && joins.action(i).is_none();
         for value in &ir.reads[op.reads.indices()] {
             let source = origin[value.index()];
             inputs.push(source);
@@ -275,6 +340,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         };
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
         let action = match code {
+            _ if let Some(action) = joins.action(i) => action,
             LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Action::Omit,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 marker = Some(OpId(i as u32));
@@ -353,11 +419,21 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             declared: false,
         });
     }
+    for merge in &joins.merges {
+        bindings[merge.output.index()] = if let Some(initial) = merge.initial {
+            bindings[initial.index()]
+        } else {
+            let binding = BindingId(binding_count as u32);
+            binding_count += 1;
+            Some(binding)
+        };
+    }
     Ok(RegionPlan {
         proto: ir.proto,
         steps,
         inputs,
         bindings,
         binding_count,
+        merges: joins.merges,
     })
 }

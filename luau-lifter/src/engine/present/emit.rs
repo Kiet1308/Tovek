@@ -8,6 +8,7 @@ use super::super::{
     plan::{Action, RegionPlan},
     verify::Checked,
 };
+use super::selections::{self, Alternative, Selection};
 use crate::{
     deserializer::chunk::Chunk, instruction::Instruction, lifter::scalar_literal,
     op_code::OpCode::*,
@@ -46,6 +47,7 @@ pub(in crate::engine) fn emit(
     let mut writer = Writer {
         ir,
         plan,
+        choices: selections::choices(checked, lines),
         chunk,
         lines,
         operand_lines: crate::source_layout::operand_lines(ir.code, lines),
@@ -67,6 +69,7 @@ pub(in crate::engine) fn emit(
 struct Writer<'a, 'code> {
     ir: &'a FunctionIr<'code>,
     plan: &'a RegionPlan,
+    choices: Vec<Selection>,
     chunk: &'a Chunk<'code>,
     lines: &'a [Option<u32>],
     operand_lines: rustc_hash::FxHashMap<usize, Vec<(u32, u32)>>,
@@ -110,6 +113,13 @@ impl Writer<'_, '_> {
     fn read(&mut self, id: OpId, operand: usize) -> Result<RValue, Issue> {
         let op = self.ir.op(id);
         let value = self.plan.inputs(op)[operand];
+        if let Some(&choice) = self
+            .choices
+            .iter()
+            .find(|choice| choice.inline_at == Some(id) && choice.output == value)
+        {
+            return self.selection(choice);
+        }
         if let Some(binding) = self.plan.bindings[value.index()] {
             return Ok(self.locals[binding.index()].clone().into());
         }
@@ -326,6 +336,32 @@ impl Writer<'_, '_> {
         Ok(Assign::new(vec![left], vec![value]).into())
     }
 
+    /// Only the tested SSA version, through the unique incoming edge.
+    /// A register number alone does not survive reassignment or a join.
+    fn nil_on_entry(&self, block: BlockId) -> Option<ValueId> {
+        let [edge] = self.ir.blocks[block.index()].incoming.as_slice() else {
+            return None;
+        };
+        let edge = self.ir.edges[edge.index()];
+        let guard = OpId(self.ir.blocks[edge.source.index()].ops.end - 1);
+        let Instruction::AD {
+            op_code: LOP_JUMPXEQKNIL,
+            aux,
+            ..
+        } = self.ir.instruction(guard)
+        else {
+            return None;
+        };
+        if !matches!(
+            (edge.kind, aux >> 31),
+            (EdgeKind::Taken, 0) | (EdgeKind::Fallthrough, 1)
+        ) || !self.ir.closures.is_empty()
+        {
+            return None;
+        }
+        Some(self.plan.inputs(self.ir.op(guard))[0])
+    }
+
     fn condition(&mut self, id: OpId, negate: bool) -> Result<RValue, Issue> {
         let pc = self.ir.op(id).pc;
         let Instruction::AD { op_code, aux, .. } = self.ir.instruction(id) else {
@@ -347,6 +383,20 @@ impl Writer<'_, '_> {
                 ),
                 _ => return Err(pc.issue(Refusal::Unsupported("condition_opcode"))),
             };
+            let (left, right) = if matches!(op_code, LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ)
+                && let Some(nil) = self.nil_on_entry(self.ir.op(id).block)
+                && let [a, b] = self.plan.inputs(self.ir.op(id))
+            {
+                if *a == nil && matches!(left, RValue::Local(_)) {
+                    (right, ast::Literal::Nil.into())
+                } else if *b == nil && matches!(right, RValue::Local(_)) {
+                    (left, ast::Literal::Nil.into())
+                } else {
+                    (left, right)
+                }
+            } else {
+                (left, right)
+            };
             ast::Binary::new(left, right, comparison).into()
         };
         if negate {
@@ -367,6 +417,44 @@ impl Writer<'_, '_> {
         Ok(())
     }
 
+    fn stored_value(&mut self, id: OpId) -> Result<RValue, Issue> {
+        if opcode(self.ir.instruction(id)) == LOP_MOVE {
+            self.read(id, 0)
+        } else {
+            self.expression(id)
+        }
+    }
+
+    fn selection(&mut self, choice: Selection) -> Result<RValue, Issue> {
+        let invert = matches!(choice.other, Alternative::Flag { value: true, .. });
+        let condition = self.condition(choice.guard, choice.negate != invert)?;
+        let then_value = self.stored_value(choice.then_value)?;
+        let mut value: RValue = match choice.other {
+            Alternative::Value(other) => {
+                let alternative = self.stored_value(other)?;
+                if matches!(then_value, RValue::Literal(ast::Literal::String(_))) {
+                    let accepted = ast::Binary::new(condition, then_value, Binary::And);
+                    ast::Binary::new(accepted.into(), alternative, Binary::Or).into()
+                } else {
+                    ast::IfExpression::new(condition, then_value, alternative).into()
+                }
+            }
+            Alternative::Flag { value, .. } => ast::Binary::new(
+                condition,
+                then_value,
+                if value { Binary::Or } else { Binary::And },
+            )
+            .into(),
+        };
+        if let Some(origin) = node_origins::value_mut(&mut value) {
+            origin.1 = self.lines(self.ir.op(choice.guard));
+            if let Some(observer) = &self.observer {
+                origin.set_input(observer.statement(self.ir, choice.guard));
+            }
+        }
+        Ok(value)
+    }
+
     fn block(&mut self, block: usize, body: &mut ast::Block) -> Result<(), Issue> {
         for i in self.ir.blocks[block].ops.indices() {
             let id = OpId(i as u32);
@@ -375,7 +463,24 @@ impl Writer<'_, '_> {
                 Action::Omit | Action::Inline | Action::Forward | Action::ImplicitReturn => {
                     continue;
                 }
+                Action::DeclareJoin(output) => self.declare(output, true),
+                Action::StoreJoin(output) => {
+                    let binding = self.plan.bindings[output.index()].unwrap();
+                    let value = self.stored_value(id)?;
+                    Assign::new(
+                        vec![self.locals[binding.index()].clone().into()],
+                        vec![value],
+                    )
+                    .into()
+                }
                 Action::Bind | Action::Update(_) => {
+                    if self
+                        .choices
+                        .iter()
+                        .any(|s| matches!(s.other, Alternative::Flag{init, ..} if init == id))
+                    {
+                        continue;
+                    }
                     let mut left = Vec::with_capacity(op.writes.len());
                     for value in op.writes.indices() {
                         let binding = self.plan.bindings[value]
@@ -411,11 +516,40 @@ impl Writer<'_, '_> {
                     }
                     .into()
                 }
+                Action::Guard { .. }
+                    if let Some(&choice) = self.choices.iter().find(|s| s.guard == id) =>
+                {
+                    if choice.inline_at.is_some() {
+                        continue;
+                    }
+                    let local = self.locals
+                        [self.plan.bindings[choice.output.index()].unwrap().index()]
+                    .clone();
+                    let used_later = self.lines(op).first().is_some_and(|line| {
+                        self.ir
+                            .ops
+                            .iter()
+                            .find(|reader| self.plan.inputs(reader).contains(&choice.output))
+                            .and_then(|reader| self.lines(reader).first())
+                            .is_some_and(|next| next > line)
+                    });
+                    local.0.lock().4.declared = used_later;
+                    let mut assign = Assign::new(vec![local.into()], vec![self.selection(choice)?]);
+                    assign.prefix = true;
+                    assign.into()
+                }
                 Action::Guard {
                     negate,
                     split,
                     after,
                 } => {
+                    if let Some(merge) =
+                        self.plan.merges.iter().find(|m| {
+                            m.guard == id && m.initial.is_none() && m.declaration.is_none()
+                        })
+                    {
+                        body.0.push(self.declare(merge.output, false));
+                    }
                     let condition = self.condition(id, negate)?;
                     let mut arm = ast::Block::default();
                     self.range(block + 1, split.index(), &mut arm)?;
@@ -452,5 +586,17 @@ impl Writer<'_, '_> {
             body.0.push(statement);
         }
         Ok(())
+    }
+
+    fn declare(&self, output: ValueId, explicit: bool) -> Statement {
+        let local = self.locals[self.plan.bindings[output.index()].unwrap().index()].clone();
+        {
+            let mut info = local.0.lock();
+            info.4.declared_nil = explicit;
+            info.4.conditional_result = self.ir.value(output).uses > 1;
+        }
+        let mut declaration = Assign::new(vec![local.into()], vec![]);
+        declaration.prefix = true;
+        declaration.into()
     }
 }

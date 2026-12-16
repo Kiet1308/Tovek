@@ -45,4 +45,12 @@ local function default(flag, value, get)
     return value
 end
 
-return {report = report, order = order, chosen = chosen, compare = compare, default = default}
+local function same(a, b, get)
+    if a == nil then
+        a = get()
+        return a == b
+    end
+    return a == b
+end
+
+return {report = report, order = order, chosen = chosen, compare = compare, default = default, same = same}

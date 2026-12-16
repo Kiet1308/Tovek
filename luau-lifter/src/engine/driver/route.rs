@@ -51,6 +51,7 @@ pub(super) fn lower(
     let ir = analysis::for_output(ProtoId(function as u32), proto)?;
     let mut proposed = plan::propose(&ir)?;
     proposed.preserve_layout(&ir, lines);
+    proposed.check_cost(&ir, lines)?;
     let checked = {
         let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
         verify::check_with_imports(&ir, proposed, stable_builtins)?

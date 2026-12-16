@@ -228,6 +228,10 @@ impl FunctionTrace {
         if self.room() { self.inlines.push(event); }
     }
 
+    pub fn select_result(&mut self, result: SelectResult) {
+        if self.room() { self.selects.push(result); }
+    }
+
     fn value(&mut self, value: &mut ast::RValue, block: usize, statement: usize,
              path: Vec<usize>, depth: usize, function: &std::sync::Arc<str>) -> Option<usize> {
         if depth >= 256 { self.dropped_records += 1; return None; }
@@ -336,7 +340,7 @@ pub fn record_selects(function: &mut Function, phase: &'static str) {
     let trace = function.provenance.as_mut().unwrap();
     trace.dropped_records += dropped_results;
     for result in results {
-        if trace.room() { trace.selects.push(result); }
+        trace.select_result(result);
     }
 }
 

@@ -166,3 +166,63 @@ fn a_limited_batch_retains_order_and_isolates_refusals() {
     assert!(results[0].as_ref().unwrap().contains("example"));
     assert!(results[1].as_ref().unwrap_err().contains("input_bytes"));
 }
+
+#[test]
+fn checked_diamonds_record_both_incoming_definitions_without_replacing_older_writes() {
+    let mut job = Request::new(include_bytes!("fixtures/checked_branches.luaubc"), 1);
+    let original = job.execute().unwrap();
+    let mut report = EngineReport::default();
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let observed = job.execute_with_report(&mut report).unwrap();
+    assert_eq!(observed.source, original.source);
+    assert_eq!(
+        report
+            .functions
+            .iter()
+            .filter(|r| r.prototype < 5 && r.path == "region")
+            .count(),
+        5
+    );
+    assert!(observed.source.contains("if not ("), "{}", observed.source);
+    let data = observed
+        .upvalue_analysis
+        .unwrap()
+        .binding_provenance
+        .unwrap();
+    for prototype in [2, 4] {
+        let f = data["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["prototype"] == prototype)
+            .unwrap();
+        let selects = f["conditional_results"].as_array().unwrap();
+        assert_eq!(selects.len(), 1);
+        let join = &selects[0];
+        assert_ne!(join["then_value"], join["else_value"]);
+        let definitions = f["definitions"].as_array().unwrap();
+        let output = definitions
+            .iter()
+            .find(|d| d["id"] == join["binding_id"])
+            .unwrap();
+        assert_eq!(output["kind"], "ssa_block_parameter");
+        let inputs = output["dependencies"].as_array().unwrap();
+        assert_eq!(inputs.len(), 2);
+        for key in ["then_value", "else_value"] {
+            assert!(inputs.contains(&join[key]));
+            assert!(
+                definitions.iter().any(|d| d["id"] == join[key])
+                    || f["registers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r["id"] == join[key])
+            );
+        }
+        assert!(!join["final_bindings"].as_array().unwrap().is_empty());
+    }
+}
