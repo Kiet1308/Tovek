@@ -15,6 +15,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::{apply_local_map, mark_upvalues, remove_unnecessary_params, RegisterGroups, SealSchedule};
 use crate::{function::Function, ssa::inline::{Reads, Usages}};
 
+mod reaching;
+
 const NONE: u32 = u32::MAX;
 
 /// More (block, register) pairs than this are hashed.
@@ -106,6 +108,7 @@ pub(super) struct Constructor<'a> {
     /// `arguments`, one per incoming edge.
     parameters: Vec<Vec<(u32, usize)>>,
     arguments: Vec<u32>,
+    pending: Vec<reaching::Pending>,
     /// Locals minted while lifting, numbered by id; any other follows them.
     lifted: Range<u64>,
     other_registers: FxHashMap<u64, usize>,
@@ -171,6 +174,7 @@ impl<'a> Constructor<'a> {
             incomplete: vec![Vec::new(); dfs.len()],
             parameters: vec![Vec::new(); dfs.len()],
             arguments: Vec::new(),
+            pending: Vec::new(),
             lifted,
             other_registers: FxHashMap::default(),
             registers: vec![None; registers],
@@ -301,46 +305,6 @@ impl<'a> Constructor<'a> {
         self.join_upvalue(version, register);
         self.definitions.set(block, register, version);
         version
-    }
-
-    fn find(&mut self, block: usize, register: usize) -> u32 {
-        if let Some(version) = self.definitions.get(block, register) { return version; }
-        let version = if !self.sealed[block] {
-            // Incomplete CFG
-            let version = self.phi(block, register);
-            self.incomplete[block].push(version);
-            version
-        } else if self.incoming_of[block].len() == 1 {
-            self.find(self.incoming[self.incoming_of[block].start].1, register)
-        } else {
-            let version = self.phi(block, register);
-            self.definitions.set(block, register, version);
-            self.add_arguments(block, version);
-            version
-        };
-        self.definitions.set(block, register, version);
-        version
-    }
-
-    fn add_arguments(&mut self, block: usize, parameter: u32) {
-        let register = self.versions[parameter as usize].register;
-        let edges = self.incoming_of[block].clone();
-        let first = self.arguments.len();
-        self.arguments.resize(first + edges.len(), NONE);
-        self.parameters[block].push((parameter, first));
-        for (index, edge) in edges.enumerate() {
-            let argument = self.find(self.incoming[edge].1, register);
-            self.versions[argument as usize].joined = true;
-            self.arguments[first + index] = argument;
-            if self.function.provenance.is_some() {
-                let (parameter, argument) = (self.local(parameter).stable_id(), self.local(argument).stable_id());
-                if let Some(record) = self.function.provenance.as_mut().unwrap().definitions.get_mut(&parameter) {
-                    record.dependencies.push(argument);
-                    record.dependencies.sort_unstable();
-                    record.dependencies.dedup();
-                }
-            }
-        }
     }
 
     fn rename(&mut self) {
