@@ -37,11 +37,6 @@ impl Drop for Scope {
     }
 }
 
-/// Whether refusals are recorded.
-pub(crate) fn active() -> bool {
-    STATE.with(|state| state.borrow().is_some())
-}
-
 fn with_state(record: impl FnOnce(&mut State)) {
     STATE.with(|state| {
         if let Some(state) = state.borrow_mut().as_mut() {

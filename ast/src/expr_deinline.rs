@@ -163,7 +163,7 @@ pub fn arithmetic_deinline_early(body: &mut Block) { run(body, true); }
 fn run(body: &mut Block, arithmetic_only: bool) {
     let copies = crate::deinline::evidence::current();
     // A helper line info shows nowhere is [`Walk::absent`] from every function.
-    if copies.as_ref().is_some_and(|copies| copies.shows_none()) && !crate::deinline::recorded() {
+    if copies.as_ref().is_some_and(|copies| copies.shows_none()) {
         return;
     }
     let _functions = crate::functions::Chunk::unless_known(body);
@@ -635,7 +635,7 @@ fn collect_expr_targets(
     }
     let mut candidates = helper_candidates(&declared, false, copies);
     if !candidates.iter().any(|candidate| is_shown(candidate.prototype))
-        || !crate::deinline::recorded() && !any_unifies(body, &candidates, arithmetic_only, copies)
+        || !any_unifies(body, &candidates, arithmetic_only, copies)
     {
         return Vec::new();
     }

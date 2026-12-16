@@ -651,6 +651,9 @@ impl<'a> Constructor<'a> {
         let in_place = !self.function.local_type_hints.is_empty();
         self.rename();
         let local_count = self.versions.len();
+        // defaults() reads register identities. The optional trace writes SSA
+        // locals into those same statements before copy propagation.
+        let defaults = if in_place { Vec::new() } else { self.defaults() };
         if self.captures_register || in_place || self.function.provenance.is_some() { self.write(&[], true); }
         if self.function.provenance.is_some() { super::record_provenance(self.function); }
 
@@ -687,7 +690,7 @@ impl<'a> Constructor<'a> {
             return self.finish_in_place(local_count, passed);
         }
 
-        let gone = self.propagate_copies(&passed, &replaced);
+        let gone = self.propagate_copies(&passed, &replaced, defaults);
         let copies = gone.iter().map(|&(_, from)| from).collect::<Vec<_>>();
         self.inherit(&copies, &mut passed);
         for argument in 0..self.arguments.len() { self.arguments[argument] = self.value(self.arguments[argument]); }
@@ -1024,6 +1027,7 @@ impl<'a> Constructor<'a> {
         &mut self,
         passed: &FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
         replaced: &[(u32, Vec<u32>)],
+        defaults: Vec<u32>,
     ) -> Vec<((usize, usize), u32)> {
         let _timer = ast::prof::Timer::new(&ast::prof::C_PROPAGATE);
         let _phase = ast::telemetry::Span::new("SSA_PROPAGATE_COPIES");
@@ -1039,7 +1043,7 @@ impl<'a> Constructor<'a> {
         // A variable assigned again keeps its values apart from what they copy,
         // as does one whose value joins another from a second variable.
         let variables = replaced.iter().flat_map(|(version, replaced)| replaced.iter().chain([version])).copied()
-            .chain(self.defaults()).collect::<FxHashSet<_>>();
+            .chain(defaults).collect::<FxHashSet<_>>();
         let cell = |version: u32| cells[self.versions[version as usize].register];
         // `a or b` tests a copy of `a`.
         let takes_over = |copy: &Copy| !self.function.inlined_elsewhere && self.versions[copy.from as usize].joined && !self.versions[copy.from as usize].tested

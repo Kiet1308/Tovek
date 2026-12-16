@@ -13529,7 +13529,8 @@ fn late_assign_phase(assign_phase: &mut bool, rounds: &mut usize, aside: &SetAsi
 
 /// The prototypes of the helpers line info shows a copy of, when it tells
 /// about every function: no target of another helper is tried anywhere.
-/// `None` also where refusals are recorded, which takes every helper.
+/// Statistics count only actual decisions. Expanding this set for a
+/// diagnostic run also changes which captured constants get rewritten.
 pub(crate) fn shown_helpers(body: &Block, chunk_orphans: &[(RcLocal, Closure)], copies: &evidence::Copies) -> Option<FxHashSet<usize>> {
     fn orphans_known(orphans: &[(RcLocal, Closure)]) -> bool {
         orphans.iter().all(|(_, orphan)| all_known(&orphan.function.0.lock()))
@@ -13547,8 +13548,7 @@ pub(crate) fn shown_helpers(body: &Block, chunk_orphans: &[(RcLocal, Closure)], 
                 unknown
             })
     }
-    if recorded()
-        || crate::functions::any_function(body, |_, function| function.bytecode_proto_id.is_none() || !orphans_known(&function.orphans))
+    if crate::functions::any_function(body, |_, function| function.bytecode_proto_id.is_none() || !orphans_known(&function.orphans))
         || !orphans_known(chunk_orphans)
     {
         return None;
@@ -13556,13 +13556,6 @@ pub(crate) fn shown_helpers(body: &Block, chunk_orphans: &[(RcLocal, Closure)], 
     let mut shown: FxHashSet<u32> = copies.copies.keys().chain(&copies.present).chain(copies.nested_copies.keys()).map(|&(_, helper)| helper).collect();
     shown.extend(copies.nested.iter().flat_map(|&(_, outer, inner)| [outer, inner]));
     Some(shown.into_iter().map(|helper| helper as usize).collect())
-}
-
-/// Whether what the de-inliners refuse is recorded.
-pub(crate) fn recorded() -> bool {
-    // Origin metadata logs committed calls. Only rejection statistics
-    // need the speculative analysis of helpers with no candidate sites.
-    crate::reconstruction_stats::active()
 }
 
 /// Whether `body` declares one of `helpers` (`local f = function`).

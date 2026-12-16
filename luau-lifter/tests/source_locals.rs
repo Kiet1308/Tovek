@@ -41,3 +41,24 @@ fn locals_and_returns_stand_as_in_the_source() {
         assert!(source.contains(lines), "{lines}\n{source}");
     }
 }
+
+#[test]
+fn tracing_preserves_the_guard_in_the_inlined_encoder() {
+    use luau_lifter::{DecompileOptions, try_decompile_bytecode_artifact_with_options};
+    let source = |emit_binding_provenance| {
+        try_decompile_bytecode_artifact_with_options(
+            BYTECODE,
+            1,
+            Some("source_locals.lua"),
+            DecompileOptions {
+                emit_binding_provenance,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .source
+    };
+    let baseline = source(false);
+    assert!(baseline.contains("encode(p.context)"));
+    assert_eq!(baseline, source(true));
+}

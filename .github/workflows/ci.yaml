@@ -3,7 +3,7 @@ name: Continuous Integration
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, v3-new-arch]
 
 jobs:
   rust:
@@ -397,6 +397,13 @@ jobs:
             --ast "$RUNNER_TEMP/luau-build/luau-ast" \
             --keep "$RUNNER_TEMP/roadmap-v2-public" \
             --report "$RUNNER_TEMP/roadmap-v2-public.json"
+
+      - name: V3 source stability with statistics and provenance
+        run: |
+          python3 scripts/check_engine.py \
+            --lifter target/release/luau-lifter \
+            --public-report "$RUNNER_TEMP/roadmap-v2-public.json" \
+            --report "$RUNNER_TEMP/engine-observers.json"
 
       - name: V2 static module summaries and require cycles
         run: |
