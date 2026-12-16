@@ -1,5 +1,7 @@
 //! Argument snapshots for call reconstruction. Local spelling and type hints
 //! cannot prove that a cell stays unchanged during a reconstructed helper body.
+mod capture_set;
+use capture_set::CaptureSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{Block, LValue, Literal, RValue, Statement, Traverse, Upvalue};
 
@@ -27,11 +29,11 @@ pub(crate) struct CaptureSafety {
     /// How the module reaches `debug.info`, which reads call frames.
     frames: FrameReads,
     /// The locals each function reads as upvalues, by its identity.
-    upvalues: FxHashMap<usize, std::rc::Rc<FxHashSet<u64>>>,
+    upvalues: FxHashMap<usize, CaptureSet>,
     /// Shared function bodies whose closure occurrences disagree on incoming locals.
     ambiguous_upvalues: FxHashSet<usize>,
     /// Value captures read a snapshot, not a later value of the same SSA-coalesced local.
-    copied_upvalues: FxHashMap<usize, FxHashSet<u64>>,
+    copied_upvalues: FxHashMap<usize, CaptureSet>,
     /// The walk's steps that tell when each local is written and copied, and
     /// what they come to ([`Self::copy_timing`]).
     events: Vec<Event>,
@@ -169,7 +171,7 @@ impl CaptureSafety {
 
     pub(crate) fn new(body: &Block) -> Self {
         let mut result = Self::default();
-        result.block::<FULL, 200_000>(&body.0, 0, &FxHashSet::default(), None);
+        result.block::<FULL, 200_000>(&body.0, 0, &CaptureSet::default(), None);
         result.visited.clear();
         result.frames.observers = result.frame_observers();
         result
@@ -181,7 +183,7 @@ impl CaptureSafety {
     /// [`Self::complete`] agrees with [`Self::new`] on the same body.
     pub(crate) fn captures(body: &Block) -> Self {
         let mut result = Self::default();
-        result.block::<CAPTURES, 200_000>(&body.0, 0, &FxHashSet::default(), None);
+        result.block::<CAPTURES, 200_000>(&body.0, 0, &CaptureSet::default(), None);
         result.visited.clear();
         result
     }
@@ -189,7 +191,7 @@ impl CaptureSafety {
     /// Capture identities and writes with the same bounds as read timing.
     pub(crate) fn writes_for_read_timing(body: &Block) -> Self {
         let mut result = Self::default();
-        result.block::<TIMING, 200_000>(&body.0, 0, &FxHashSet::default(), None);
+        result.block::<TIMING, 200_000>(&body.0, 0, &CaptureSet::default(), None);
         result.visited.clear();
         // The full walk also charges deep expressions and literal bytes.
         // Check the observable subset wherever both budgets allow it.
@@ -212,7 +214,7 @@ impl CaptureSafety {
     /// and stop as soon as the helper's smaller node limit is exceeded.
     pub(crate) fn helper_within_shape_budget(body: &Block) -> bool {
         let mut result = Self::default();
-        result.block::<SHAPE, 2048>(&body.0, 0, &FxHashSet::default(), None);
+        result.block::<SHAPE, 2048>(&body.0, 0, &CaptureSet::default(), None);
         !result.exhausted
     }
 
@@ -445,7 +447,7 @@ impl CaptureSafety {
     }
 
     /// Walk a loop's body: its writes to locals declared outside it count at its end.
-    fn loop_body<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &FxHashSet<u64>, owner: Option<usize>) {
+    fn loop_body<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &CaptureSet, owner: Option<usize>) {
         if FACTS >= FULL {
             self.events.push(Event::LoopStart(self.statement_order));
             self.loops += 1;
@@ -659,7 +661,7 @@ impl CaptureSafety {
 
     /// `upvalues`: the locals the function owning `statements` reads as
     /// upvalues; `owner`: its identity (`None`: the chunk).
-    fn block<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &FxHashSet<u64>, owner: Option<usize>) {
+    fn block<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &CaptureSet, owner: Option<usize>) {
         // Reuse one stack for all expression roots in this lexical block.
         // A nested body has its own lock and cannot lend references here.
         let mut pending = Vec::new();
@@ -902,12 +904,14 @@ impl CaptureSafety {
             let incoming = closure.upvalues.iter().map(|capture| {
                 let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
                 local.stable_id()
-            }).collect::<FxHashSet<_>>();
+            }).collect::<CaptureSet>();
             match self.upvalues.entry(identity) {
-                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(incoming.into()); }
+                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(incoming); }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if **entry.get() != incoming { self.ambiguous_upvalues.insert(identity); }
-                    std::rc::Rc::make_mut(entry.get_mut()).extend(incoming);
+                    if entry.get() != &incoming {
+                        self.ambiguous_upvalues.insert(identity);
+                        for &id in incoming.iter() { entry.get_mut().insert(id); }
+                    }
                 }
             }
         }
@@ -1587,7 +1591,7 @@ mod tests {
         let value = crate::Table::new(vec![(None, Literal::Nil.into()); 4]);
         let body = Block(vec![crate::Return::new(vec![value.into()]).into()]);
         let mut safety = CaptureSafety::default();
-        safety.block::<TIMING, 5>(&body.0, 0, &FxHashSet::default(), None);
+        safety.block::<TIMING, 5>(&body.0, 0, &CaptureSet::default(), None);
         assert!(!safety.complete());
     }
 
