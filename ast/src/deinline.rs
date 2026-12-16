@@ -25,6 +25,7 @@ mod alignment;
 mod constant_copies;
 pub mod guarded;
 pub(crate) mod kept_constants;
+mod local_pairs;
 mod local_queries;
 mod required;
 pub mod evidence;
@@ -487,8 +488,7 @@ impl Evidence {
 #[derive(Default, Clone)]
 pub(crate) struct Bindings {
     pub(crate) params: FxHashMap<RcLocal, RValue>,
-    locals: FxHashMap<RcLocal, RcLocal>,
-    locals_rev: FxHashMap<RcLocal, RcLocal>,
+    locals: local_pairs::LocalPairs,
     /// For Value targets: the single caller local that every `return X` in the
     /// pattern maps to (i.e. the inlined result local `RESULT`).
     result: Option<RcLocal>,
@@ -3250,8 +3250,8 @@ fn fuse_assign_diamond(statement: &mut Statement) {
 /// read only there, first, and not by `E`. Nested blocks only: the top-level
 /// statement count of a window is what the length gates measure.
 fn fold_select_temp(stmts: &mut Vec<Statement>) {
-    let real: Vec<usize> = (0..stmts.len()).filter(|&i| !is_match_trivia(&stmts[i])).collect();
-    let [.., decl_at, ret_at] = real[..] else { return };
+    let mut real = (0..stmts.len()).rev().filter(|&i| !is_match_trivia(&stmts[i]));
+    let (Some(ret_at), Some(decl_at)) = (real.next(), real.next()) else { return };
     let (Statement::Assign(decl), Statement::Return(ret)) = (&stmts[decl_at], &stmts[ret_at]) else {
         return;
     };
@@ -4865,17 +4865,7 @@ pub(crate) fn unify_local(
     b: &mut Bindings,
 ) -> Result<(), ()> {
     if ctx.locals.contains(pl) {
-        if let Some(prev) = b.locals.get(pl) {
-            return if prev == cl { Ok(()) } else { Err(()) };
-        }
-        if let Some(other) = b.locals_rev.get(cl) {
-            if other != pl {
-                return Err(()); // injectivity
-            }
-        }
-        b.locals.insert(pl.clone(), cl.clone());
-        b.locals_rev.insert(cl.clone(), pl.clone());
-        return Ok(());
+        return b.locals.bind(pl, cl);
     }
     // param-as-binder or external: identity
     if pl == cl { Ok(()) } else { Err(()) }
@@ -15071,77 +15061,33 @@ fn anchors_in_block(stmts: &[Statement]) -> usize {
     n
 }
 
-// Instrumentation only: count rvalue nodes + nested statements in a pattern stmt.
+/// Search charges include nested statement blocks and expression children.
+/// Visiting in place avoids allocating a child list at every expression.
 pub(crate) fn dbg_stmt_node_count(s: &Statement) -> usize {
-    let mut n = 1usize;
-    crate::deinline::visit_stmt_rvalues(s, &mut |rv| {
-        n += dbg_rvalue_node_count(rv);
+    let mut nodes = 1;
+    visit_stmt_rvalues(s, &mut |value| {
+        nodes += dbg_rvalue_node_count(value);
         true
     });
-    match s {
-        Statement::If(f) => {
-            n += f
-                .then_block
-                .lock()
-                .0
-                .iter()
-                .map(dbg_stmt_node_count)
-                .sum::<usize>();
-            n += f
-                .else_block
-                .lock()
-                .0
-                .iter()
-                .map(dbg_stmt_node_count)
-                .sum::<usize>();
-        }
-        Statement::While(w) => {
-            n += w
-                .block
-                .lock()
-                .0
-                .iter()
-                .map(dbg_stmt_node_count)
-                .sum::<usize>()
-        }
-        Statement::Repeat(r) => {
-            n += r
-                .block
-                .lock()
-                .0
-                .iter()
-                .map(dbg_stmt_node_count)
-                .sum::<usize>()
-        }
-        Statement::NumericFor(nf) => {
-            n += nf
-                .block
-                .lock()
-                .0
-                .iter()
-                .map(dbg_stmt_node_count)
-                .sum::<usize>()
-        }
-        Statement::GenericFor(gf) => {
-            n += gf
-                .block
-                .lock()
-                .0
-                .iter()
-                .map(dbg_stmt_node_count)
-                .sum::<usize>()
-        }
-        _ => {}
+    for block in nested_blocks(s) {
+        nodes += block.lock().0.iter().map(dbg_stmt_node_count).sum::<usize>();
     }
-    n
+    nodes
 }
 
-fn dbg_rvalue_node_count(rv: &RValue) -> usize {
-    1 + rv
-        .rvalues()
-        .iter()
-        .map(|c| dbg_rvalue_node_count(c))
-        .sum::<usize>()
+fn dbg_rvalue_node_count(value: &RValue) -> usize {
+    let mut nodes = 1;
+    #[cfg(debug_assertions)]
+    let mut reference = value.rvalues().into_iter();
+    value.visit_rvalues(&mut |child| {
+        #[cfg(debug_assertions)]
+        debug_assert!(reference.next().is_some_and(|old| std::ptr::eq(old, child)));
+        nodes += dbg_rvalue_node_count(child);
+        true
+    });
+    #[cfg(debug_assertions)]
+    debug_assert!(reference.next().is_none());
+    nodes
 }
 
 fn anchors_in_stmt(s: &Statement, n: &mut usize) {
@@ -15944,7 +15890,9 @@ mod tests {
         let mut target = void_target(vec![print_x()], [p.clone(), q.clone()].into_iter().collect());
         target.param_order = vec![p.clone(), q.clone()];
         target.written_params = target.param_order.clone();
-        let bindings = Bindings { locals: [(p, a.clone()), (q, b.clone())].into_iter().collect(), ..Default::default() };
+        let mut bindings = Bindings::default();
+        bindings.locals.bind(&p, &a).unwrap();
+        bindings.locals.bind(&q, &b).unwrap();
         let unified = finish_unified(&target, &[], bindings, None).unwrap();
         let first: RValue = Call::new(global("first"), vec![]).into();
         let last: RValue = Call::new(global("last"), vec![]).into();
@@ -18655,6 +18603,16 @@ mod tests {
         assert!(std::ptr::eq(same, &block[1..3]));
         cache.clear();
         assert!(cache.get(&block, 0, 4, || false).is_empty());
+        let unchanged = [if_stmt(global("flag"), vec![print_x()], vec![print_x()])];
+        assert!(std::ptr::eq(cache.get(&unchanged, 0, 1, || true), &unchanged[..]));
+        let local = local("temp");
+        let diamond = [if_stmt(global("flag"),
+            vec![assign_local(&local, number(1.0), false)],
+            vec![assign_local(&local, number(2.0), false)])];
+        cache.spliced(&diamond, 0, 1, 1);
+        let got = cache.get(&diamond, 0, 1, || true);
+        assert!(!std::ptr::eq(got, &diamond[..]));
+        assert_eq!(format!("{got:?}"), format!("{:?}", canon(&diamond)));
     }
 
     #[test]

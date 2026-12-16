@@ -17,10 +17,41 @@ enum Layout {
     Folded(Vec<Statement>),
 }
 
-fn direct(stmts: &[Statement]) -> bool {
-    stmts
-        .iter()
-        .all(|s| !is_match_trivia(s) && !crate::source_lines::compound(s))
+/// A read-only window may borrow a structured statement if none of the
+/// normalizations can change it. Nested returns participate in guard,
+/// return and select rewrites. A pair of single stores can fuse into a
+/// select even with no returns. Refuse both shapes without interpreting
+/// the condition. Closures are independent bodies, as in `canon`.
+fn unchanged(node: &Statement) -> bool {
+    if is_match_trivia(node) {
+        return false;
+    }
+    if let Statement::If(branch) = node {
+        let store = |block: &crate::Block| matches!(&block.0[..], [Statement::Assign(_)]);
+        let then_store = store(&branch.then_block.lock());
+        if then_store && store(&branch.else_block.lock()) {
+            return false;
+        }
+    }
+    super::nested_blocks(node).all(|block| {
+        block
+            .lock()
+            .0
+            .iter()
+            .all(|nested| !matches!(nested, Statement::Return(_)) && unchanged(nested))
+    })
+}
+
+fn direct(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<bool>>) -> bool {
+    range.into_iter().all(|i| {
+        if !crate::source_lines::compound(&stmts[i]) {
+            return !is_match_trivia(&stmts[i]);
+        }
+        if facts.len() <= i {
+            facts.resize(stmts.len(), None);
+        }
+        *facts[i].get_or_insert_with(|| unchanged(&stmts[i]))
+    })
 }
 
 fn void(statement: &Statement) -> bool {
@@ -28,7 +59,7 @@ fn void(statement: &Statement) -> bool {
 }
 
 impl Layout {
-    fn of(stmts: &[Statement], range: Range<usize>) -> Self {
+    fn of(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<bool>>) -> Self {
         // N2 removes placeholders. N1 drops a single trailing void return.
         let mut indices = range.clone().filter(|&i| !is_match_trivia(&stmts[i]));
         let Some(mut tail) = indices.next_back() else {
@@ -43,7 +74,7 @@ impl Layout {
         let previous = indices.next_back();
         let first = indices.next().or(previous).unwrap_or(tail);
         let real = first..tail + 1;
-        if direct(&stmts[real.clone()]) {
+        if direct(stmts, real.clone(), facts) {
             return Self::Source(real);
         }
         // A returning arm may absorb any suffix (N3). A final return may
@@ -65,6 +96,7 @@ impl Layout {
 pub(super) struct Windows {
     layouts: FxHashMap<(usize, usize), Layout>,
     forms: Forms,
+    unchanged: Vec<Option<bool>>,
     /// Return candidates always end at the end of the block. Keep the
     /// independently charged return cache separate from ordinary windows.
     returned: Option<Option<Vec<Statement>>>,
@@ -80,13 +112,15 @@ impl Windows {
 
     pub fn spliced(&mut self, stmts: &[Statement], start: usize, removed: usize, added: usize) {
         self.clear();
+        self.unchanged.truncate(start);
         self.forms.spliced(stmts, start, removed, added)
     }
 
     pub fn returned<'a>(&'a mut self, suffix: &'a [Statement]) -> &'a [Statement] {
         self.returned
             .get_or_insert_with(|| {
-                (!direct(suffix) || suffix.last().is_some_and(void)).then(|| canon(suffix))
+                (!suffix.iter().all(unchanged) || suffix.last().is_some_and(void))
+                    .then(|| canon(suffix))
             })
             .as_deref()
             .unwrap_or(suffix)
@@ -106,7 +140,7 @@ impl Windows {
                 if !charge() {
                     return &[];
                 }
-                entry.insert(Layout::of(stmts, start..start + width))
+                entry.insert(Layout::of(stmts, start..start + width, &mut self.unchanged))
             }
             Entry::Occupied(entry) => entry.into_mut(),
         };
