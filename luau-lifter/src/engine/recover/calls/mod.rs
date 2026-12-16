@@ -3,9 +3,12 @@
 //! operations remain available to the established structural de-inliners.
 
 mod evidence;
+#[cfg(test)]
+mod index_tests;
 mod nested;
 mod records;
 mod select;
+mod signature;
 mod summary;
 
 use super::super::{facts::Facts, ir::ProtoId};
@@ -21,6 +24,7 @@ struct Declaration {
     proto: ProtoId,
     summary: OnceCell<Option<Summary>>,
     omitted: OnceCell<Option<Summary>>,
+    shape: OnceCell<signature::Shape>,
 }
 
 impl Declaration {
@@ -91,6 +95,7 @@ fn declarations(body: &Block, chunk: &Chunk<'_>) -> Vec<Declaration> {
             proto: ProtoId(id as u32),
             summary: OnceCell::new(),
             omitted: OnceCell::new(),
+            shape: OnceCell::new(),
         });
     }
     declarations.retain(|d| !repeated.contains(&d.proto.index()));
@@ -102,24 +107,38 @@ fn proposals(decls: &[Declaration], facts: &Facts<'_>) -> Vec<Proposal> {
     let mut proposed = Vec::new();
     let mut fuel = 512usize;
     for (target, caller) in decls.iter().enumerate() {
-        let candidates = index.candidates(caller.proto, facts);
+        let candidates = (!facts.inlined[caller.proto.index()])
+            .then(|| index.candidates(caller.proto, facts))
+            .flatten();
         index.insert(target, caller, facts);
-        if facts.inlined[caller.proto.index()] {
-            continue;
-        }
-        let Some(candidates) = candidates else {
+        let Some(mut candidates) = candidates else {
             continue;
         };
         if candidates.is_empty() {
             continue;
         }
+        let Some(site) = caller.summary(&facts.chunk) else {
+            continue;
+        };
+        let request = signature::Shape::required(site);
+        candidates.retain(|&index| {
+            let helper = &decls[index];
+            helper
+                .shape
+                .get_or_init(|| {
+                    signature::Shape::offered(&facts.chunk.functions[helper.proto.index()])
+                })
+                .permits(request)
+        });
+        if candidates.is_empty() || candidates.len() > 32 {
+            continue;
+        }
+        // Budget the complete competition before matching its first
+        // participant. No prefix of an unresolved set may win.
         let Some(remaining) = fuel.checked_sub(candidates.len()) else {
             break;
         };
         fuel = remaining;
-        let Some(site) = caller.summary(&facts.chunk) else {
-            continue;
-        };
         let mut matches = candidates.iter().copied().filter_map(|helper| {
             let callee = &decls[helper];
             let h = &facts.chunk.functions[callee.proto.index()];

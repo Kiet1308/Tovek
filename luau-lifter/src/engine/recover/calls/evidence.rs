@@ -50,6 +50,10 @@ pub(super) struct Index {
     formals: FxHashMap<usize, Vec<usize>>,
 }
 
+// Before considering effects or arity, bound how much evidence one
+// ambiguous line or debug spelling may enumerate. Never truncate rivals.
+const NOMINATIONS: usize = 128;
+
 impl Index {
     /// Lists are in lexical declaration order. The caller searches only
     /// candidates already in scope and must consider the entire conflict set.
@@ -68,7 +72,10 @@ impl Index {
         if !f.debug_locals.is_empty() {
             for reg in 0..f.num_parameters {
                 if let Some(name) = parameter(f, reg) {
-                    self.formals.entry(name.name_index).or_default().push(index);
+                    let owners = self.formals.entry(name.name_index).or_default();
+                    if owners.last() != Some(&index) {
+                        owners.push(index);
+                    }
                 }
             }
         }
@@ -81,24 +88,27 @@ impl Index {
             if (line as usize) < f.line_defined
                 && let Some(owners) = self.lines.get(&line)
             {
-                if owners.len() > 32 {
+                if owners.len() > NOMINATIONS {
                     return None;
                 }
                 matched.extend(owners.iter().copied());
+                if matched.len() > NOMINATIONS {
+                    return None;
+                }
             }
         }
         for local in &f.debug_locals {
             if inner(f, local)
                 && let Some(owners) = self.formals.get(&local.name_index)
             {
-                if owners.len() > 32 {
+                if owners.len() > NOMINATIONS {
                     return None;
                 }
                 matched.extend(owners.iter().copied());
+                if matched.len() > NOMINATIONS {
+                    return None;
+                }
             }
-        }
-        if matched.len() > 32 {
-            return None;
         }
         let mut indices = matched.into_iter().collect::<Vec<_>>();
         indices.sort_unstable();

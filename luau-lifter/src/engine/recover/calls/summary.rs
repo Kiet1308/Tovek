@@ -34,7 +34,7 @@ impl Atom {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Operator {
+pub(super) enum Operator {
     Add,
     Sub,
     Mul,
@@ -49,10 +49,25 @@ enum Operator {
     LessEqual,
 }
 
+impl Operator {
+    pub(super) fn arithmetic(code: crate::op_code::OpCode) -> Option<Self> {
+        Some(match code {
+            LOP_ADD | LOP_ADDK => Self::Add,
+            LOP_SUB | LOP_SUBK | LOP_SUBRK => Self::Sub,
+            LOP_MUL | LOP_MULK => Self::Mul,
+            LOP_DIV | LOP_DIVK | LOP_DIVRK => Self::Div,
+            LOP_MOD | LOP_MODK => Self::Mod,
+            LOP_POW | LOP_POWK => Self::Pow,
+            LOP_IDIV | LOP_IDIVK => Self::IDiv,
+            _ => return None,
+        })
+    }
+}
+
 /// A pre-order decision tree. Otherwise / End delimit both subtrees. A
 /// computed value refers to the ordinal of its event on this path.
 #[derive(Debug, PartialEq, Eq)]
-enum Token {
+pub(super) enum Token {
     Compute(Operator, Atom, Option<Atom>),
     Method(usize, Vec<Atom>),
     Test(Atom),
@@ -65,9 +80,12 @@ enum Token {
 pub(super) struct Summary {
     parameters: u8,
     results: u8,
-    tokens: Vec<Token>,
+    pub(super) tokens: Vec<Token>,
     pub snapshot: Option<Vec<Atom>>,
-    open: bool,
+    pub(super) open: bool,
+    /// Per-result locations for a pure tuple. The matcher checks the
+    /// evidence for each slice separately before borrowing any result.
+    pub(super) result_pcs: Option<Vec<Pc>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +134,7 @@ impl Summary {
             tokens: vec![Token::Return(slots.to_vec())],
             snapshot: None,
             open: false,
+            result_pcs: None,
         }
     }
 
@@ -169,6 +188,7 @@ impl Summary {
             open: false,
             snapshot: None,
             folded: false,
+            result_pcs: None,
         };
         builder.walk(BlockId(0), None, values)?;
         if parameters != f.num_parameters && !builder.folded {
@@ -180,6 +200,7 @@ impl Summary {
             tokens: builder.tokens,
             snapshot: builder.snapshot,
             open: builder.open,
+            result_pcs: builder.result_pcs,
         })
     }
 
@@ -299,6 +320,7 @@ struct Builder<'a, 'code> {
     snapshot: Option<Vec<Atom>>,
     open: bool,
     folded: bool,
+    result_pcs: Option<Vec<Pc>>,
 }
 
 impl Builder<'_, '_> {
@@ -396,6 +418,18 @@ impl Builder<'_, '_> {
                     {
                         return None;
                     }
+                    if self.tokens.is_empty() && self.snapshot.is_none() && operands.len() >= 4 {
+                        self.result_pcs = operands
+                            .iter()
+                            .map(|&value| {
+                                let Definition::Result(producer) = ir.value(value).definition
+                                else {
+                                    return None;
+                                };
+                                Some(ir.op(producer).pc)
+                            })
+                            .collect();
+                    }
                     self.tokens.push(Token::Return(
                         (0..operands.len()).map(read).collect::<Option<_>>()?,
                     ));
@@ -435,16 +469,7 @@ impl Builder<'_, '_> {
                     op_code: LOP_NOT, ..
                 } => self.compute(Operator::Not, read(0)?, None),
                 Instruction::BC { op_code, b, c, .. } => {
-                    let operator = match op_code {
-                        LOP_ADD | LOP_ADDK => Operator::Add,
-                        LOP_SUB | LOP_SUBK | LOP_SUBRK => Operator::Sub,
-                        LOP_MUL | LOP_MULK => Operator::Mul,
-                        LOP_DIV | LOP_DIVK | LOP_DIVRK => Operator::Div,
-                        LOP_MOD | LOP_MODK => Operator::Mod,
-                        LOP_POW | LOP_POWK => Operator::Pow,
-                        LOP_IDIV | LOP_IDIVK => Operator::IDiv,
-                        _ => return None,
-                    };
+                    let operator = Operator::arithmetic(op_code)?;
                     let (lhs, rhs) = if matches!(op_code, LOP_SUBRK | LOP_DIVRK) {
                         (k(b.into())?, read(0)?)
                     } else if operands.len() == 1 {

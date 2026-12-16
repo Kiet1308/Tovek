@@ -3,11 +3,7 @@
 //! captures or observable evaluation. Partial and ambiguous covers abstain.
 
 use super::{Atom, Choice, Declaration, Projection, evidence::Evidence, summary::Summary};
-use crate::engine::{
-    analysis,
-    facts::Facts,
-    ir::{Definition, OpId, ProtoId},
-};
+use crate::engine::{facts::Facts, ir::ProtoId};
 
 const LIMIT: usize = 64;
 
@@ -82,19 +78,12 @@ fn select(mut offers: Vec<Interval>, slots: usize) -> Option<Vec<Choice>> {
 /// Demand an actual defining PC for each projected result, excluding an
 /// unchanged parameter. This prevents a private line for *one* tuple in a
 /// return from authenticating a hand-written tuple in the same statement.
-fn result_lines(facts: &Facts<'_>, owner: ProtoId) -> Option<Vec<u32>> {
-    let f = &facts.chunk.functions[owner.index()];
-    let ir = analysis::build(owner, f).ok()?;
+fn result_lines(facts: &Facts<'_>, owner: ProtoId, site: &Summary) -> Option<Vec<u32>> {
     let lines = facts.source_lines(owner.index());
-    let ret = OpId(ir.ops.len().checked_sub(1)? as u32);
-    ir.operands(ret)
+    site.result_pcs
+        .as_ref()?
         .iter()
-        .map(|&v| {
-            let Definition::Result(producer) = ir.value(v).definition else {
-                return None;
-            };
-            lines.get(ir.op(producer).pc.index()).copied().flatten()
-        })
+        .map(|pc| lines.get(pc.index()).copied().flatten())
         .collect()
 }
 
@@ -110,7 +99,7 @@ pub(super) fn pack(
         return None;
     }
     let caller = decls[target].proto;
-    let lines = result_lines(facts, caller)?;
+    let lines = result_lines(facts, caller, site)?;
     if lines.len() != values.len() {
         return None;
     }

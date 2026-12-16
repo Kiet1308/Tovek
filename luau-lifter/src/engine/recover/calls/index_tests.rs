@@ -1,0 +1,125 @@
+//! Slow, independent nominations: try every eligible earlier prototype.
+//! This deliberately uses no grouping by debug spelling, line or effects.
+//! Evidence is checked only *after* solving the substitution.
+use super::*;
+use crate::engine::input::Input;
+
+fn fixtures(bytes: &[u8]) -> Facts<'_> {
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    Facts::build(program, false).unwrap().0
+}
+
+fn declaration(i: usize) -> Declaration {
+    Declaration {
+        proto: ProtoId(i as u32),
+        binder: i as u64,
+        statement: i,
+        summary: OnceCell::new(),
+        omitted: OnceCell::new(),
+        shape: OnceCell::new(),
+    }
+}
+
+fn solve(
+    facts: &Facts<'_>,
+    site: &Summary,
+    caller: ProtoId,
+    helper: ProtoId,
+    pattern: &Summary,
+) -> bool {
+    let h = &facts.chunk.functions[helper.index()];
+    let c = &facts.chunk.functions[caller.index()];
+    let Some(args) = pattern.solve(site, |slot| evidence::erased_argument(h, c, slot)) else {
+        return false;
+    };
+    pattern.certifies(&args, site) && evidence::witness(facts, helper, caller, &args).is_some()
+}
+
+#[test]
+fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
+    let mut total = 0;
+    let mut omitted = 0;
+    let mut projected = 0;
+    let mut packs = 0;
+    let mut flat = 0;
+    for bytes in [
+        include_bytes!("../../../../tests/fixtures/inlined_pairs.luaubc").as_slice(),
+        include_bytes!("../../../../tests/fixtures/inlined_tuple.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_results.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_single_line.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
+        include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
+    ] {
+        let facts = fixtures(bytes);
+        let funcs = &facts.chunk.functions;
+        let decls = funcs
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| summary::eligible(f))
+            .map(|(id, _)| declaration(id))
+            .collect::<Vec<_>>();
+        let mut index = evidence::Index::default();
+        for (i, caller) in decls.iter().enumerate() {
+            let found = index
+                .candidates(caller.proto, &facts)
+                .expect("small competition");
+            index.insert(i, caller, &facts);
+            assert!(found.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(found.iter().all(|&helper| helper < i));
+            let Some(site) = caller.summary(&facts.chunk) else {
+                continue;
+            };
+            let request = signature::Shape::required(site);
+            let permitted = |helper: usize| {
+                found.contains(&helper)
+                    && signature::Shape::offered(&funcs[decls[helper].proto.index()])
+                        .permits(request)
+            };
+            for (h, helper) in decls[..i].iter().enumerate() {
+                let def = &funcs[helper.proto.index()];
+                let alternate = Summary::omitted(helper.proto, def);
+                for (specialized, pattern) in [
+                    (false, helper.summary(&facts.chunk)),
+                    (true, alternate.as_ref()),
+                ] {
+                    let Some(pattern) = pattern else { continue };
+                    if solve(&facts, site, caller.proto, helper.proto, pattern) {
+                        assert!(permitted(h), "omitted helper {h} at {i}");
+                        total += 1;
+                        omitted += usize::from(specialized);
+                        projected +=
+                            usize::from(pattern.projection(site) == Some(Projection::First));
+                        flat += usize::from(
+                            def.line_defined == funcs[caller.proto.index()].line_defined,
+                        );
+                    }
+                }
+            }
+            let exhaustive = (0..i).collect::<Vec<_>>();
+            if let Some(cover) = select::pack(&decls, i, &exhaustive, site, &facts) {
+                for choice in cover {
+                    assert!(permitted(choice.helper));
+                    packs += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        total >= 5 && omitted > 0 && projected > 0 && flat > 0 && packs >= 2,
+        "all={total}, omitted={omitted}, first={projected}, flat={flat}, subtuples={packs}"
+    );
+}
+
+#[test]
+fn a_hot_line_abstains_instead_of_truncating_the_last_rival() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_single_line.luaubc"
+    ));
+    let mut index = evidence::Index::default();
+    for i in 0..129 {
+        index.insert(i, &declaration(0), &facts);
+    }
+    assert!(index.candidates(ProtoId(1), &facts).is_none());
+}
