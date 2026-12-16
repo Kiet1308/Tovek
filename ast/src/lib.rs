@@ -539,6 +539,16 @@ impl DerefMut for Block {
 }
 
 impl Block {
+    /// Append an owned region in statement order. An empty transfer in
+    /// front of a branch can reuse its entire statement buffer.
+    pub fn extend_block(&mut self, tail: Self) {
+        if self.is_empty() && !tail.is_empty() {
+            *self = tail;
+        } else {
+            self.0.extend(tail.0);
+        }
+    }
+
     /// Whether `predicate` holds for a statement of this function body,
     /// including nested control-flow blocks but not nested closure bodies.
     pub fn any_statement(&self, predicate: &mut impl FnMut(&Statement) -> bool) -> bool {
@@ -576,5 +586,27 @@ impl Block {
 impl fmt::Display for Block {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         Formatter::format(self, f, Default::default())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn extending_an_empty_block_takes_the_branch_without_cloning_its_metadata() {
+    let statement = |name: &str| {
+        let mut call = Call::new(Global::from(name).into(), Vec::new());
+        call.node_origin = node_origins::Origin::synthesized("block_transfer");
+        Statement::Call(call)
+    };
+    let source = Block(vec![statement("first"), statement("second")]);
+    let buffer = source.as_ptr();
+    let mut dest = Block::default();
+    dest.extend_block(source);
+    assert_eq!(dest.as_ptr(), buffer);
+    dest.extend_block(Block::default());
+    assert_eq!(dest.as_ptr(), buffer);
+    dest.extend_block(Block(vec![statement("third")]));
+    assert_eq!(dest.to_string(), "first()\nsecond()\nthird()");
+    for item in &dest.0 {
+        assert!(!item.as_call().unwrap().node_origin.0.as_ref().unwrap().cloned);
     }
 }

@@ -5396,18 +5396,10 @@ impl<'a> Builder<'a> {
         let init_index = init_block
             .iter()
             .position(|statement| statement.as_num_for_init().is_some())?;
-        let mut output: Block = init_block
-            .iter()
-            .take(init_index)
-            .cloned()
-            .map(|statement| self.rewrite_statement(statement))
-            .collect_vec()
-            .into();
-        let init_edges = self.function.edges(info.init).collect_vec();
-        if init_edges.len() != 1
-            || init_edges[0].target() != info.header
-            || init_edges[0].weight().branch_type != BranchType::Unconditional
-            || !init_edges[0].weight().arguments.is_empty()
+        let init_edge = self.function.edges(info.init).exactly_one().ok()?;
+        if init_edge.target() != info.header
+            || init_edge.weight().branch_type != BranchType::Unconditional
+            || !init_edge.weight().arguments.is_empty()
         {
             return None;
         }
@@ -5416,13 +5408,7 @@ impl<'a> Builder<'a> {
         // the hidden limit/step destinations, or a value changed while the
         // bounds are evaluated.  Until numeric tuple staging carries exact
         // ordering/provenance, a non-trivia suffix is therefore unsafe.
-        let numeric_suffix = init_block
-            .iter()
-            .skip(init_index + 1)
-            .filter(|statement| !is_ignorable(statement))
-            .cloned()
-            .collect_vec();
-        if !numeric_suffix.is_empty() {
+        if init_block[init_index + 1..].iter().any(|statement| !is_ignorable(statement)) {
             return self.reject_unsafe(UnsafeStructureReason::ForInitSuffixOrder);
         }
         if init_block
@@ -5455,13 +5441,11 @@ impl<'a> Builder<'a> {
             return None;
         }
         let header = self.function.block(info.header)?;
-        let header_prefix = header
+        let header_prefix = || header
             .iter()
             .take(header.len().saturating_sub(1))
-            .filter(|statement| !is_ignorable(statement))
-            .cloned()
-            .collect_vec();
-        if header_prefix.iter().any(|statement| {
+            .filter(|statement| !is_ignorable(statement));
+        if header_prefix().any(|statement| {
             !matches!(statement,
             Statement::Assign(assign) if !assign.prefix && !assign.parallel
                 && assign.left.len() == 1 && assign.right.len() == 1
@@ -5515,12 +5499,11 @@ impl<'a> Builder<'a> {
         // the start of each body and once on normal exhaustion.  The numeric
         // test itself cannot observe it.  Counter/limit/step accesses cannot
         // cross that test because they would see a different step value.
-        if header_prefix.iter().any(|statement| {
-            statement.values().into_iter().any(|local| {
-                local == &numeric.counter
-                    || local == &numeric.initial_counter
-                    || hidden_operands.contains(local)
-            })
+        let protocol = |local: &RcLocal| local == &numeric.counter
+            || local == &numeric.initial_counter || hidden_operands.contains(local);
+        if header_prefix().any(|statement| {
+            statement.any_local_read(&mut |local| protocol(local))
+                || statement.any_local_write(&mut |local| protocol(local))
         }) {
             return None;
         }
@@ -5539,12 +5522,6 @@ impl<'a> Builder<'a> {
         }) || self.analysis.captured_in(self.function, &hidden_operands, false, |node| node != info.header) {
             return None;
         }
-        output.extend(
-            numeric_suffix
-                .iter()
-                .cloned()
-                .map(|statement| self.rewrite_statement(statement)),
-        );
         // Luau inlines `return i` from inside a numeric `for` as a copy of
         // the counter into the call's result register and a jump past the
         // rest of the helper; the destructor coalesces that register with
@@ -5585,8 +5562,13 @@ impl<'a> Builder<'a> {
         let initial = self.rewrite_rvalue(numeric.initial.clone());
         let limit = self.rewrite_rvalue(numeric.limit.clone());
         let step = self.rewrite_rvalue(numeric.step.clone());
-        let header_output: Block = header_prefix
-            .into_iter()
+        // Copy only the accepted prefix. Its rewrites are still the
+        // incoming ones, before exports from inside the body exist.
+        let mut output = Block(Vec::with_capacity(init_index + 1 + exports.len()));
+        output.extend(init_block[..init_index].iter().cloned()
+            .map(|statement| self.rewrite_statement(statement)));
+        let header_output: Block = header_prefix()
+            .cloned()
             .map(|statement| self.rewrite_statement(statement))
             .collect_vec()
             .into();
@@ -5637,15 +5619,15 @@ impl<'a> Builder<'a> {
             return None;
         }
         let mut body = header_output.clone();
-        body.extend(body_result.block.0);
+        body.extend_block(body_result.block);
         strip_trailing_continues(&mut body);
         output
             .push(ast::NumericFor::new(initial, limit, step, private_counter.unwrap_or(counter), body).into());
         if let Some(flag) = exhaustion_flag {
             let mut exhausted = header_output;
-            exhausted.extend(adapter_output.0);
+            exhausted.extend_block(adapter_output);
             if exhaustion_region {
-                exhausted.extend(self.build_exhaustion_region(info, outer)?.0);
+                exhausted.extend_block(self.build_exhaustion_region(info, outer)?);
             }
             if !exhausted.is_empty() {
                 output.push(If::new(RValue::Local(flag), exhausted, Block::default()).into());
@@ -5998,7 +5980,7 @@ impl<'a> Builder<'a> {
                 )
                 .into(),
             );
-            guarded.extend(body.0);
+            guarded.extend_block(body);
             body = guarded;
             loop_condition = Literal::Boolean(true).into();
             if !ends_with_break_test(&body) && let Some(ret) = self.join_return(info.join, info) {
@@ -6007,7 +5989,7 @@ impl<'a> Builder<'a> {
                 return Some(PathResult { block: output, next: None });
             }
         } else {
-            output.extend(prefix.0);
+            output.extend_block(prefix);
         }
         output.push(ast::While::new(loop_condition, body).into());
         Some(PathResult {
@@ -6108,11 +6090,11 @@ impl<'a> Builder<'a> {
                 Block::from(vec![Statement::Break(ast::Break {})]),
                 Block::default(),
             ).into());
-            guarded.extend(body.0);
+            guarded.extend_block(body);
             body = guarded;
             loop_condition = Literal::Boolean(true).into();
         } else {
-            output.extend(prefix.0);
+            output.extend_block(prefix);
         }
         output.push(ast::While::new(loop_condition, body).into());
         output.push(If::new(RValue::Local(flag), adapter, Block::default()).into());
@@ -6567,11 +6549,11 @@ impl<'a> Builder<'a> {
                     exit_block,
                     Block::default(),
                 ).into());
-                guarded.extend(body.0);
+                guarded.extend_block(body);
                 body = guarded;
                 Literal::Boolean(true).into()
             } else {
-                output.extend(prefix.0);
+                output.extend_block(prefix);
                 rewritten_condition
             }
         } else {
@@ -6597,7 +6579,7 @@ impl<'a> Builder<'a> {
                 ).into();
                 chain = Block::from(vec![If::new(test, arm_block, chain).into()]);
             }
-            output.extend(chain.0);
+            output.extend_block(chain);
         }
         Some(PathResult {
             block: output,
@@ -6870,7 +6852,7 @@ impl<'a> Builder<'a> {
                     .map(|statement| self.rewrite_statement(statement))
                     .collect_vec()
                     .into();
-                output.extend(result.block.0);
+                output.extend_block(result.block);
                 result.block = output;
                 Some(result)
             }
@@ -7380,7 +7362,7 @@ impl<'a> Builder<'a> {
             return None;
         }
         let mut body = generic;
-        body.extend(tail_result.block.0);
+        body.extend_block(tail_result.block);
         Some(PathResult {
             block: Block::from(vec![
                 ast::While::new(RValue::Literal(Literal::Boolean(true)), body).into(),
@@ -8040,7 +8022,7 @@ impl<'a> Builder<'a> {
             if let Some(flag) = exhaustion_flag {
                 output.push(If::new(RValue::Local(flag), adapter_output, Block::default()).into());
             } else {
-                output.extend(adapter_output.0);
+                output.extend_block(adapter_output);
             }
         }
         for (local, export) in exports.iter().filter(|_| !preserve_export_bindings) {
@@ -8236,7 +8218,7 @@ impl<'a> Builder<'a> {
                     Some(nested) => nested,
                     None => return None,
                 };
-                output.extend(nested.block.0);
+                output.extend_block(nested.block);
                 let Some(next) = nested.next else {
                     // A terminal structured loop (currently the proven
                     // generic-for re-entry wrapper) owns the remainder of
@@ -8348,7 +8330,7 @@ impl<'a> Builder<'a> {
                         return None;
                     }
                     self.copy_statements(current, block, context, &mut output);
-                    output.extend(self.edge_transfer(edges[0].weight(), &self.rewrite)?.0);
+                    output.extend_block(self.edge_transfer(edges[0].weight(), &self.rewrite)?);
                     if let Some(ctx) = context {
                         // A legitimate inner `break` may first land in a
                         // linear adapter block that belongs to an enclosing
@@ -8401,7 +8383,7 @@ impl<'a> Builder<'a> {
                         if !ctx.info.nodes.contains(target) {
                             if *target != ctx.info.join && is_return_block(self.function, *target) {
                                 let terminal = self.build_path(*target, None, Some(ctx))?;
-                                output.extend(terminal.block.0);
+                                output.extend_block(terminal.block);
                                 return Some(PathResult { block: output, next: None });
                             }
                             // This edge originates in the loop body, not in
@@ -8421,7 +8403,7 @@ impl<'a> Builder<'a> {
                                     return None;
                                 }
                             };
-                            output.extend(adapter.block.0);
+                            output.extend_block(adapter.block);
                             // A one-successor break path bypasses
                             // `build_transfer_arm_inner`, so it marks the
                             // explicit break itself.  Without the flag write
@@ -8471,7 +8453,7 @@ impl<'a> Builder<'a> {
                         context,
                         stop,
                     )?;
-                    output.extend(conditional.block.0);
+                    output.extend_block(conditional.block);
                     // A conditional consumes both arms up to their common
                     // post-dominator.  Continue at that join so a normal
                     // top-level diamond can be followed by its tail, and so a
@@ -8618,7 +8600,7 @@ impl<'a> Builder<'a> {
                     .cloned()
                     .map(|statement| self.rewrite_statement(statement)),
             );
-            output.extend(self.edge_transfer(edges[0].weight(), &self.rewrite)?.0);
+            output.extend_block(self.edge_transfer(edges[0].weight(), &self.rewrite)?);
             previous = Some(current);
             current = successors[0];
         }
@@ -8728,7 +8710,7 @@ impl<'a> Builder<'a> {
         if let Some(PathResult { block, next: Some(next) }) = &mut result && info.nodes.contains(next) {
             let mut body = std::mem::take(block);
             result = self.build_path(*next, Some(join), Some(&context)).map(|rest| {
-                body.extend(rest.block.0);
+                body.extend_block(rest.block);
                 PathResult { block: body, next: rest.next }
             });
         }
@@ -8928,7 +8910,7 @@ impl<'a> Builder<'a> {
         {
             let mut body = std::mem::take(block);
             res = self.build_path(*next, Some(join), Some(&fwd_ctx)).map(|rest| {
-                body.extend(rest.block.0);
+                body.extend_block(rest.block);
                 PathResult { block: body, next: rest.next }
             });
         }
@@ -9484,7 +9466,7 @@ impl<'a> Builder<'a> {
         {
             let mut body = std::mem::take(block);
             entry_res = self.build_path(*next, stop_opt, Some(&entry_ctx)).map(|rest| {
-                body.extend(rest.block.0);
+                body.extend_block(rest.block);
                 PathResult { block: body, next: rest.next }
             });
         }
@@ -9664,7 +9646,7 @@ impl<'a> Builder<'a> {
                 .into();
                 chain = Block::from(vec![If::new(ftest, fwd_block, chain).into()]);
             }
-            output.extend(chain.0);
+            output.extend_block(chain);
         }
         Some(PathResult {
             block: output,
@@ -9969,9 +9951,9 @@ impl<'a> Builder<'a> {
                 return self.reject_unsafe(UnsafeStructureReason::LiveBranchRewrite);
             }
             let mut then_block = then_transfer;
-            then_block.extend(then_result.block.0);
+            then_block.extend_block(then_result.block);
             let mut else_block = else_transfer;
-            else_block.extend(else_result.block.0);
+            else_block.extend_block(else_result.block);
             rename_copied_cells(&mut else_block, &copied_cells);
             self.materialize_optional_export_gaps(
                 &base_rewrite,
@@ -10202,9 +10184,9 @@ impl<'a> Builder<'a> {
         let copied_cells = self.copied_cell_renames(&then_visited);
         self.visited.merge(then_visited);
         let mut then_block = then_transfer;
-        then_block.extend(then_result.block.0);
+        then_block.extend_block(then_result.block);
         let mut else_block = else_transfer;
-        else_block.extend(else_result.block.0);
+        else_block.extend_block(else_result.block);
         rename_copied_cells(&mut else_block, &copied_cells);
         self.materialize_optional_export_gaps(
             &base_rewrite,
@@ -10283,9 +10265,9 @@ impl<'a> Builder<'a> {
         let copied_cells = self.copied_cell_renames(&then_visited);
         self.visited.merge(then_visited);
         let mut then_block = then_transfer;
-        then_block.extend(then_result.block.0);
+        then_block.extend_block(then_result.block);
         let mut else_block = else_transfer;
-        else_block.extend(else_result.block.0);
+        else_block.extend_block(else_result.block);
         if !copied_cells.is_empty() {
             fill_deferred(&mut else_block, &mut |node| self.function.block(node).unwrap().clone());
             rename_copied_cells(&mut else_block, &copied_cells);
@@ -10692,7 +10674,7 @@ impl<'a> Builder<'a> {
         // `normal_exit` is still a body-side break and must run that adapter;
         // only the header's Else edge represents implicit exhaustion.
         let adapter = self.build_exit_adapter(target, context.info.join, context, Some(source))?;
-        block.extend(adapter.block.0);
+        block.extend_block(adapter.block);
         self.push_body_break(&mut block, context);
         Some(PathResult {
             block,
