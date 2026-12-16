@@ -9,6 +9,8 @@ use triomphe::Arc;
 
 use crate::{Block, Call, Function, LValue, Literal, RValue, RcLocal, Select, Statement, Traverse, Upvalue};
 
+mod roles;
+
 #[derive(Clone, Copy)]
 pub struct Options {
     pub dont_reuse_var: bool,
@@ -72,6 +74,7 @@ pub struct Report {
 }
 
 struct Node {
+    signals: roles::Signals,
     local: RcLocal,
     name_tier: crate::NameTier,
     before: String,
@@ -466,6 +469,7 @@ impl Graph {
             self.nodes.insert(
                 id,
                 Node {
+                    signals: roles::Signals::default(),
                     local: local.clone(),
                     name_tier,
                     before,
@@ -593,6 +597,9 @@ impl Graph {
         let (Some(key), RValue::Local(local)) = (string(key), value) else {
             return;
         };
+        if key == "__index" {
+            return;
+        }
         let Some(name) = field_role(key) else {
             return;
         };
@@ -618,6 +625,10 @@ impl Graph {
     }
 
     fn call(&mut self, call: &Call) {
+        if let Some(id) = roles::require_root(call)
+            && let Some(node) = self.nodes.get_mut(&id) {
+            node.signals.import();
+        }
         if call.arguments.len() >= 2
             && let RValue::Local(base) = &call.arguments[0]
             && is_merge(&call.value)
@@ -698,11 +709,21 @@ impl Graph {
                 for (key, value) in &table.0 {
                     if let Some(key) = key {
                         self.key(key);
+                        if string(key) == Some("__index") && let RValue::Local(methods) = value
+                            && let Some(node) = self.node(methods) {
+                            node.signals.index_table();
+                        }
                         self.role(key, value);
                     }
                 }
             }
-            RValue::Index(index) => self.key(&index.right),
+            RValue::Index(index) => {
+                self.key(&index.right);
+                if let (RValue::Local(local), Some(field)) = (&*index.left, string(&index.right))
+                    && let Some(node) = self.nodes.get_mut(&local.stable_id()) {
+                    node.signals.field(field);
+                }
+            }
             RValue::Call(call) | RValue::Select(Select::Call(call)) => self.call(call),
             RValue::MethodCall(_) | RValue::Select(Select::MethodCall(_)) => {
                 self.report.unresolved_calls += 1
@@ -792,7 +813,30 @@ impl Graph {
                     }
                     for (left, right) in assign.left.iter().zip(&assign.right) {
                         match left {
-                            LValue::Index(index) => self.role(&index.right, right),
+                            LValue::Index(index) => {
+                                self.role(&index.right, right);
+                                // An existing public object with a separate backing
+                                // table has a stronger identity than a generic class.
+                                if string(&index.right) == Some("__index")
+                                    && let RValue::Local(internal) = right
+                                    && let Some(get) = as_call(&index.left)
+                                    && matches!(&*get.value, RValue::Global(g) if g.0 == b"getmetatable")
+                                    && let [RValue::Local(public)] = &get.arguments[..]
+                                    && public != internal
+                                    && self.tables.contains(&internal.stable_id())
+                                    && let Some(visible) = self.nodes.get(&public.stable_id())
+                                    && let name = base_name(visible)
+                                    && name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                                    && useful(name)
+                                {
+                                    self.candidate(internal.stable_id(), Candidate {
+                                        name: format!("{name}Internal"), priority: 90,
+                                        reason: "public_index_storage",
+                                        witness: report_witness(self.options.emit_report, || format!("__index of b{}", public.stable_id())),
+                                        from_binding: Some(public.stable_id()),
+                                    });
+                                }
+                            }
                             LValue::Local(local) => {
                                 if let RValue::Local(source) = right {
                                     self.copies.push((local.stable_id(), source.stable_id()));
@@ -835,6 +879,7 @@ impl Graph {
                                 }
                                 if let Some(node) = self.nodes.get_mut(&local.stable_id()) {
                                     node.module_leaf = module_leaf(right);
+                                    if assign.prefix { node.signals.initializer(right); }
                                 }
                                 if let RValue::Index(index) = right {
                                     if let Some(role) = string(&index.right).and_then(field_role) {
@@ -967,8 +1012,9 @@ impl Graph {
     fn best(&self, id: u64) -> Option<(String, u8)> {
         let candidates = &self.nodes[&id].candidates;
         let priority = candidates.iter().filter(|c| useful(&c.name)).map(|c| c.priority).max()?;
-        let names: BTreeSet<_> = candidates.iter().filter(|c| c.priority == priority).map(|c| &c.name).collect();
-        (priority >= 40 && names.len() == 1).then(|| ((*names.first().unwrap()).clone(), priority))
+        let mut names = candidates.iter().filter(|c| c.priority == priority).map(|c| &c.name);
+        let name = names.next()?;
+        (priority >= 40 && names.all(|other| other == name)).then(|| (name.clone(), priority))
     }
 
     fn propagate<const INCREMENTAL: bool>(&mut self) {
@@ -1285,6 +1331,11 @@ impl Graph {
     /// The names other scripts give locals used like those no rule names.
     fn propose_learned_names(&self, block: &Block, proposals: &mut BTreeMap<u64, String>) {
         let wanted = self.nodes.iter().filter_map(|(&id, node)| {
+            // A neutral name chosen for conflicting structural evidence
+            // must not be replaced by a single learned use-site hint.
+            if node.candidates.iter().any(|c| c.reason == "conflicting_field_roles") {
+                return None;
+            }
             let current = proposals.get(&id).map_or_else(|| base_name(node), String::as_str);
             let what = match node.kind {
                 "parameter" => 'p',
@@ -1359,6 +1410,18 @@ impl Graph {
                 }
             }
             self.name_rebuilt_results();
+            for position in 0..self.order.len() {
+                let id = self.order[position];
+                let node = &self.nodes[&id];
+                if !self.immutable(id) || node.source_protected { continue; }
+                if let Some((name, reason)) = node.signals.role(self.tables.contains(&id)) {
+                    self.candidate(id, Candidate {
+                        name: name.into(), priority: 92, reason,
+                        witness: report_witness(self.options.emit_report, || format!("binding b{id}: {reason}")),
+                        from_binding: None,
+                    });
+                }
+            }
         }
         let mut statuses = BTreeMap::new();
         let mut proposals = BTreeMap::new();
@@ -1393,7 +1456,11 @@ impl Graph {
                 "unknown_owner"
             } else if node.overflow {
                 "candidate_budget_exhausted"
-            } else if !(generated(&node.before) || generic_parameter || module_key || weak(node)) {
+            } else if !(generated(&node.before) || generic_parameter || module_key || weak(node)
+                || matches!(base_name(node), "parent" | "frozen" | "text")
+                    && node.candidates.iter().any(|c| c.priority == 92)
+                || matches!(base_name(node), "input" | "tweenInfo" | "raycastResult")
+                    && node.candidates.iter().any(|c| c.reason == "conflicting_field_roles")) {
                 "kept_existing_role"
             } else {
                 let floor = rename_floor(node);
@@ -1403,23 +1470,20 @@ impl Graph {
                     .filter(|c| c.priority >= floor && (c.reason != "retained_arithmetic_snapshot" || node.writes == 1))
                     .map(|c| c.priority)
                     .max();
-                let names: BTreeSet<_> = node
+                let mut names = node
                     .candidates
                     .iter()
                     .filter(|c| Some(c.priority) == best && (c.reason != "retained_arithmetic_snapshot" || node.writes == 1))
-                    .map(|c| &c.name)
-                    .collect();
-                if best.is_none() {
-                    "no_stronger_evidence"
-                } else if names.len() > 1 {
-                    self.report.conflicts += 1;
-                    "conflicting_evidence"
-                } else {
-                    let name = (*names.first().unwrap()).clone();
-                    if name == node.before {
-                        "kept_matching_role"
-                    } else {
-                        proposals.insert(id, name);
+                    .map(|c| &c.name);
+                match names.next() {
+                    None => "no_stronger_evidence",
+                    Some(name) if names.any(|other| other != name) => {
+                        self.report.conflicts += 1;
+                        "conflicting_evidence"
+                    }
+                    Some(name) if name == &node.before => "kept_matching_role",
+                    Some(name) => {
+                        proposals.insert(id, name.clone());
                         "proposed"
                     }
                 }
