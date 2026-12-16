@@ -31,10 +31,11 @@ fn solve(
 ) -> bool {
     let h = &facts.chunk.functions[helper.index()];
     let c = &facts.chunk.functions[caller.index()];
-    let Some(args) = pattern.solve(site, |slot| evidence::erased_argument(h, c, slot)) else {
+    let Some(args) = pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, site)) else {
         return false;
     };
-    pattern.certifies(&args, site) && evidence::witness(facts, helper, caller, &args).is_some()
+    pattern.certifies(&args, site)
+        && evidence::witness(facts, helper, caller, &args, site).is_some()
 }
 
 #[test]
@@ -51,6 +52,7 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_single_line.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_ordered_reads.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_reductions.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_eager_arguments.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
         include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
     ] {
@@ -112,6 +114,86 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         total >= 5 && omitted > 0 && projected > 0 && flat > 0 && packs >= 2,
         "all={total}, omitted={omitted}, first={projected}, flat={flat}, subtuples={packs}"
     );
+}
+
+#[test]
+fn argument_effects_are_bijective_ordered_and_verified_separately_from_the_uses() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_eager_arguments.luaubc"
+    ));
+    let funcs = &facts.chunk.functions;
+    let get = |i: usize| Summary::read(ProtoId(i as u32), &funcs[i]).unwrap();
+    let [a, b] = [Atom::Snapshot(0), Atom::Snapshot(1)];
+    let helper = get(0);
+    let site = get(1);
+    assert_eq!(helper.solve(&site, |_| None).unwrap(), [a, b]);
+    assert!(helper.certifies(&[a, b], &site));
+    let params: [RcLocal; 3] = std::array::from_fn(|_| RcLocal::default());
+    let emitted = arguments(&[a, b], &site, &params, &facts.chunk.string_table).unwrap();
+    for (i, value) in emitted.iter().enumerate() {
+        let RValue::Select(ast::Select::Call(call)) = value else {
+            panic!()
+        };
+        assert_eq!(call.value.as_local(), Some(&params[0]));
+        assert_eq!(call.arguments[0].as_local(), Some(&params[i + 1]));
+    }
+    for bad in [[b, a], [a, a], [a, Atom::Nil], [a, Atom::Snapshot(2)]] {
+        assert!(!helper.certifies(&bad, &site));
+        assert!(arguments(&bad, &site, &params, &facts.chunk.string_table).is_none());
+    }
+    for i in [2, 3] {
+        // Structural matching can bind the two callback results in reverse.
+        // Replaying that binding as arguments changes the order of effects.
+        let manual = get(i);
+        assert_eq!(helper.solve(&manual, |_| None).unwrap(), [b, a]);
+        assert!(!helper.certifies(&[b, a], &manual));
+        assert!(!helper.certifies(&[a, b], &manual));
+    }
+    assert!(get(4).certifies(&[a, b], &get(5)));
+    let unused = get(7);
+    let actual = get(6)
+        .solve(&unused, |slot| {
+            evidence::erased_argument(&funcs[6], &funcs[7], slot, &unused)
+        })
+        .unwrap();
+    assert_eq!(actual, [Atom::Argument(1), a]);
+    assert!(get(6).certifies(&actual, &unused));
+    assert!(!get(6).certifies(&[Atom::Argument(1), Atom::Nil], &unused));
+    for i in [8, 9] {
+        assert!(Summary::read(ProtoId(i), &funcs[i as usize]).is_none());
+    }
+}
+
+#[test]
+fn eager_lifetimes_nominate_the_original_direction_for_shared_source_lines() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_eager_arguments.luaubc"
+    ));
+    for (helper, caller) in [(0, 1), (4, 5), (6, 7)] {
+        assert!(
+            !facts.inlined[caller],
+            "reversed a shared line for p{caller}"
+        );
+        let h = &facts.chunk.functions[helper];
+        let c = &facts.chunk.functions[caller];
+        let helper = ProtoId(helper as u32);
+        let caller = ProtoId(caller as u32);
+        let site = Summary::read(caller, c).unwrap();
+        let pattern = Summary::read(helper, h).unwrap();
+        let args = pattern
+            .solve(&site, |slot| evidence::erased_argument(h, c, slot, &site))
+            .unwrap();
+        assert_eq!(
+            evidence::witness(&facts, helper, caller, &args, &site),
+            Some(evidence::Evidence::EagerArguments)
+        );
+        let mut shifted = site;
+        shifted.snapshots.last_mut().unwrap().after.0 -= 1;
+        assert_eq!(
+            evidence::witness(&facts, helper, caller, &args, &shifted),
+            None
+        );
+    }
 }
 
 #[test]
@@ -221,7 +303,13 @@ fn a_shared_line_does_not_reverse_the_witness_or_collapse_repeated_field_reads()
         let args = h.solve(&c, |_| None).unwrap();
         assert!(h.certifies(&args, &c));
         assert_eq!(
-            evidence::witness(&facts, ProtoId(helper as u32), ProtoId(site as u32), &args),
+            evidence::witness(
+                &facts,
+                ProtoId(helper as u32),
+                ProtoId(site as u32),
+                &args,
+                &c
+            ),
             Some(evidence::Evidence::InnerParameter)
         );
     }
@@ -229,7 +317,7 @@ fn a_shared_line_does_not_reverse_the_witness_or_collapse_repeated_field_reads()
     let args = [Atom::Argument(0)];
     assert!(square.certifies(&args, &get(6)));
     assert_eq!(
-        evidence::witness(&facts, ProtoId(0), ProtoId(6), &args),
+        evidence::witness(&facts, ProtoId(0), ProtoId(6), &args, &get(6)),
         None
     );
     assert!(

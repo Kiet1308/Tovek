@@ -191,8 +191,9 @@ fn proposals(
             let h = &facts.chunk.functions[callee.proto.index()];
             let c = &facts.chunk.functions[caller.proto.index()];
             let solve = |pattern: &Summary| {
-                let args = pattern.solve(site, |slot| evidence::erased_argument(h, c, slot))?;
-                let evidence = evidence::witness(facts, callee.proto, caller.proto, &args)?;
+                let args =
+                    pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, site))?;
+                let evidence = evidence::witness(facts, callee.proto, caller.proto, &args, site)?;
                 let projection = pattern.projection(site)?;
                 pattern.certifies(&args, site).then_some(Choice {
                     helper,
@@ -405,6 +406,7 @@ pub(in crate::engine) fn whole_functions(
             let counter = match choice.evidence {
                 evidence::Evidence::PrivateLine => "calls_private_line",
                 evidence::Evidence::InnerParameter => "calls_inner_parameter",
+                evidence::Evidence::EagerArguments => "calls_eager_arguments",
             };
             ast::telemetry::count(counter, 1);
             count += 1;
@@ -427,14 +429,19 @@ fn arguments(
     parameters: &[RcLocal],
     strings: &[&[u8]],
 ) -> Option<Vec<RValue>> {
+    if !summary.replays_arguments(args) {
+        return None;
+    }
     args.iter()
         .map(|&arg| {
-            if arg != Atom::Snapshot {
+            let Atom::Snapshot(index) = arg else {
                 return arg.argument(parameters, strings);
-            }
-            // Exactly one callback evaluation. The other arguments and the
-            // helper itself are immutable local reads or scalar literals.
-            let (callee, actuals) = summary.snapshot.as_ref()?.split_first()?;
+            };
+            let (callee, actuals) = summary
+                .snapshots
+                .get(usize::from(index))?
+                .inputs
+                .split_first()?;
             let arguments = actuals
                 .iter()
                 .map(|a| a.argument(parameters, strings))

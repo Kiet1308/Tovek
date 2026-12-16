@@ -21,7 +21,8 @@ pub(super) enum Atom {
     Text(usize),
     Boolean(bool),
     Nil,
-    Snapshot,
+    /// The fixed scalar result of the nth eager call, in evaluation order.
+    Snapshot(u8),
     Event(u16),
 }
 
@@ -35,7 +36,7 @@ impl Atom {
                 ast::Literal::String(strings.get(index.checked_sub(1)?)?.to_vec()).into()
             }
             Self::Nil => ast::Literal::Nil.into(),
-            Self::Event(_) | Self::Snapshot => return None,
+            Self::Event(_) | Self::Snapshot(_) => return None,
         })
     }
 }
@@ -91,12 +92,22 @@ pub(super) enum Token {
     End,
 }
 
+/// A callback completed before the helper's first observable operation.
+/// Only a parameter may be the callee. Its operands may not depend on
+/// another callback, so the calls can be spelled as sibling arguments.
+#[derive(Debug)]
+pub(super) struct Snapshot {
+    pub inputs: Vec<Atom>,
+    pub register: u8,
+    pub after: Pc,
+}
+
 #[derive(Debug)]
 pub(super) struct Summary {
     parameters: u8,
     results: u8,
     pub(super) tokens: Vec<Token>,
-    pub snapshot: Option<Vec<Atom>>,
+    pub snapshots: Vec<Snapshot>,
     pub(super) open: bool,
     /// Per-result locations for a pure tuple. The matcher checks the
     /// evidence for each slice separately before borrowing any result.
@@ -134,7 +145,7 @@ impl Summary {
     }
 
     pub fn tuple(&self) -> Option<&[Atom]> {
-        if self.open || self.snapshot.is_some() {
+        if self.open || !self.snapshots.is_empty() {
             return None;
         }
         let [Token::Return(values)] = self.tokens.as_slice() else {
@@ -148,7 +159,7 @@ impl Summary {
             parameters: self.parameters,
             results: slots.len() as u8,
             tokens: vec![Token::Return(slots.to_vec())],
-            snapshot: None,
+            snapshots: Vec::new(),
             open: false,
             result_pcs: None,
         }
@@ -186,7 +197,7 @@ impl Summary {
             };
         }
         let ir = analysis::build(id, f).ok()?;
-        if ir.packs.len() > 1 || !ir.closures.is_empty() || ir.values.len() > 128 {
+        if ir.packs.len() > 16 || !ir.closures.is_empty() || ir.values.len() > 128 {
             return None;
         }
         let mut values = vec![None; ir.values.len()];
@@ -212,7 +223,7 @@ impl Summary {
             results: None,
             remaining: PATH_BUDGET,
             open: false,
-            snapshot: None,
+            snapshots: Vec::new(),
             folded: false,
             result_pcs: None,
         };
@@ -224,7 +235,7 @@ impl Summary {
             parameters,
             results: builder.results?,
             tokens: builder.tokens,
-            snapshot: builder.snapshot,
+            snapshots: builder.snapshots,
             open: builder.open,
             result_pcs: builder.result_pcs,
         })
@@ -244,7 +255,7 @@ impl Summary {
     /// parameters are unknown even when passing nil would produce similar text.
     pub fn solve(&self, caller: &Self, erased: impl Fn(u8) -> Option<Atom>) -> Option<Vec<Atom>> {
         let projection = self.projection(caller)?;
-        if self.snapshot.is_some() || self.tokens.len() != caller.tokens.len() {
+        if !self.snapshots.is_empty() || self.tokens.len() != caller.tokens.len() {
             return None;
         }
         let mut bindings = vec![None; self.parameters as usize];
@@ -307,9 +318,12 @@ impl Summary {
             .enumerate()
             .map(|(i, value)| {
                 value.or_else(|| {
-                    (projection == Projection::First)
-                        .then(|| erased(i as u8))
-                        .flatten()
+                    if projection != Projection::First && caller.snapshots.is_empty() {
+                        return None;
+                    }
+                    let arg = erased(i as u8)?;
+                    (projection == Projection::First || matches!(arg, Atom::Snapshot(_)))
+                        .then_some(arg)
                 })
             })
             .collect()
@@ -320,9 +334,8 @@ impl Summary {
     pub fn certifies(&self, args: &[Atom], caller: &Self) -> bool {
         if args.len() != self.parameters as usize
             || self.projection(caller).is_none()
-            || self.snapshot.is_some()
-            || args.iter().filter(|&&a| a == Atom::Snapshot).count()
-                != usize::from(caller.snapshot.is_some())
+            || !self.snapshots.is_empty()
+            || !caller.replays_arguments(args)
             || self.tokens.len() != caller.tokens.len()
             || args.iter().any(|a| {
                 matches!(a, Atom::Event(_))
@@ -356,6 +369,20 @@ impl Summary {
     }
 }
 
+impl Summary {
+    /// Each eager evaluation must appear once in the argument list, in
+    /// bytecode order. A helper may read its parameter more than once, in
+    /// reverse order, on one path only or not at all.
+    pub fn replays_arguments(&self, args: &[Atom]) -> bool {
+        args.iter()
+            .filter_map(|arg| match arg {
+                Atom::Snapshot(i) => Some(usize::from(*i)),
+                _ => None,
+            })
+            .eq(0..self.snapshots.len())
+    }
+}
+
 struct Builder<'a, 'code> {
     ir: &'a FunctionIr<'code>,
     constants: &'a [Constant],
@@ -363,7 +390,7 @@ struct Builder<'a, 'code> {
     tokens: Vec<Token>,
     results: Option<u8>,
     remaining: usize,
-    snapshot: Option<Vec<Atom>>,
+    snapshots: Vec<Snapshot>,
     open: bool,
     folded: bool,
     result_pcs: Option<Vec<Pc>>,
@@ -418,12 +445,26 @@ impl Builder<'_, '_> {
                     c: 2,
                     ..
                 } if b != 0 && self.tokens.is_empty() && block == BlockId(0) => {
-                    let args = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
-                    if !matches!(args.first(), Some(Atom::Argument(_))) {
+                    let pack = ir.packs[op.produces?.index()];
+                    let inputs = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
+                    if op.consumes.is_some()
+                        || pack.demand != Demand::One
+                        // A later call frame must leave all earlier results below it.
+                        || self.snapshots.last().is_some_and(|v| v.register >= pack.base.0)
+                        || !matches!(inputs.first(), Some(Atom::Argument(_)))
+                        || inputs
+                            .iter()
+                            .any(|a| matches!(a, Atom::Snapshot(_) | Atom::Event(_)))
+                    {
                         return None;
                     }
-                    self.snapshot = Some(args);
-                    Atom::Snapshot
+                    let ordinal = u8::try_from(self.snapshots.len()).ok()?;
+                    self.snapshots.push(Snapshot {
+                        inputs,
+                        register: pack.base.0,
+                        after: op.end,
+                    });
+                    Atom::Snapshot(ordinal)
                 }
                 Instruction::BC {
                     op_code: LOP_NAMECALL,
@@ -464,7 +505,7 @@ impl Builder<'_, '_> {
                     {
                         return None;
                     }
-                    if self.tokens.is_empty() && self.snapshot.is_none() && operands.len() >= 4 {
+                    if self.tokens.is_empty() && self.snapshots.is_empty() && operands.len() >= 4 {
                         self.result_pcs = operands
                             .iter()
                             .map(|&value| {

@@ -1,22 +1,69 @@
 //! Lines and nested debug lifetimes nominate pairs. Neither proves the
 //! substitution. Search with no discriminating evidence returns no pair.
 
-use super::{Declaration, summary::Atom};
+use super::{
+    Declaration,
+    summary::{Atom, Summary},
+};
 use crate::deserializer::function::Function;
 use crate::engine::{facts::Facts, ir::ProtoId};
-use crate::reconstruction_candidates::parameters::inner;
 pub(super) use crate::reconstruction_candidates::parameters::parameter;
+use crate::reconstruction_candidates::parameters::{EagerSlots, inner};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Evidence {
     PrivateLine,
     InnerParameter,
+    EagerArguments,
+}
+
+/// Match a formal to a unique result register at the start of the copied
+/// body. All sibling arguments have finished evaluating by this boundary.
+fn snapshot_binding(h: &Function, c: &Function, slot: u8, site: &Summary) -> Option<(u8, usize)> {
+    let start = site.snapshots.last()?.after.index();
+    let name = parameter(h, slot)?.name_index;
+    let mut ranges = c.debug_locals.iter().filter(|d| {
+        d.name_index == name
+            && d.start_pc == start
+            && d.start_pc < d.end_pc
+            && d.end_pc < c.instructions.len()
+            && d.register >= c.num_parameters
+    });
+    let range = ranges.next()?;
+    if ranges.next().is_some()
+        || c.debug_locals.iter().any(|d| {
+            d.register == range.register
+                && d.name_index != name
+                && d.start_pc < range.end_pc
+                && d.end_pc > start
+        })
+    {
+        return None;
+    }
+    let mut sources = site
+        .snapshots
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| call.register == range.register);
+    let (index, _) = sources.next()?;
+    sources
+        .next()
+        .is_none()
+        .then_some((index as u8, range.end_pc))
 }
 
 /// A dropped result may erase the only instruction using an argument.
-/// Recover it only if a unique nested lifetime names a live outer parameter.
-pub(super) fn erased_argument(h: &Function, c: &Function, slot: u8) -> Option<Atom> {
+/// A callback can also be evaluated and passed to an unread formal.
+pub(super) fn erased_argument(
+    h: &Function,
+    c: &Function,
+    slot: u8,
+    site: &Summary,
+) -> Option<Atom> {
+    if let Some((index, _)) = snapshot_binding(h, c, slot, site) {
+        return Some(Atom::Snapshot(index));
+    }
     let name = parameter(h, slot)?.name_index;
     let mut matches = c.debug_locals.iter().filter(|local| {
         inner(c, local)
@@ -81,8 +128,11 @@ impl Index {
                 }
             }
         }
+        // Cheap over-approximation. The precise start, shared end and
+        // mapping to individual effects are checked after substitution.
+        let slots = EagerSlots::new(f);
         for local in &f.debug_locals {
-            if inner(f, local)
+            if (inner(f, local) || slots.contains(f, local))
                 && let Some(owners) = self.formals.get(&local.name_index)
             {
                 if owners.len() > NOMINATIONS {
@@ -105,6 +155,7 @@ pub(super) fn witness(
     helper: ProtoId,
     caller: ProtoId,
     args: &[Atom],
+    site: &Summary,
 ) -> Option<Evidence> {
     let h = &facts.chunk.functions[helper.index()];
     let c = &facts.chunk.functions[caller.index()];
@@ -122,8 +173,16 @@ pub(super) fn witness(
     {
         return Some(Evidence::PrivateLine);
     }
+    let mut interval_end = None;
     let mut distinct = false;
     for (i, &arg) in args.iter().enumerate() {
+        if let Atom::Snapshot(ordinal) = arg {
+            let (index, end) = snapshot_binding(h, c, i as u8, site)?;
+            if index != ordinal || *interval_end.get_or_insert(end) != end {
+                return None;
+            }
+            continue;
+        }
         let Atom::Argument(actual) = arg else {
             continue;
         };
@@ -139,5 +198,9 @@ pub(super) fn witness(
             distinct = true;
         }
     }
-    distinct.then_some(Evidence::InnerParameter)
+    if interval_end.is_some() {
+        Some(Evidence::EagerArguments)
+    } else {
+        distinct.then_some(Evidence::InnerParameter)
+    }
 }

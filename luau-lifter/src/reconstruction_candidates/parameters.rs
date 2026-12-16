@@ -3,6 +3,10 @@
 //! Ordered operations and the full substitution still need separate checks.
 
 use crate::deserializer::function::{DebugLocal, Function};
+use crate::{
+    instruction::Instruction,
+    op_code::OpCode::{LOP_CALL, LOP_CALLFB},
+};
 use rustc_hash::FxHashSet;
 
 fn outer(f: &Function, local: &DebugLocal) -> bool {
@@ -28,7 +32,46 @@ pub(crate) fn inner(f: &Function, local: &DebugLocal) -> bool {
         && local.end_pc < f.instructions.len()
 }
 
+/// A fixed call can evaluate an argument into a register outside the
+/// enclosing parameter slots. The inlined scope can start after a later
+/// sibling argument, so use this mask for nomination only. The exact
+/// lifetime and ordered replay are checked against the SSA summary.
+pub(crate) struct EagerSlots(u64);
+
+impl EagerSlots {
+    pub(crate) fn new(f: &Function) -> Self {
+        let mut returns = 0;
+        if !f.debug_locals.is_empty() && f.max_stack_size <= 64 && f.instructions.len() <= 64 {
+            for &code in &f.instructions {
+                if let Instruction::BC {
+                    op_code: LOP_CALL | LOP_CALLFB,
+                    a,
+                    b: 1..,
+                    c: 2,
+                    ..
+                } = code
+                    && a >= f.num_parameters
+                    && a < f.max_stack_size
+                {
+                    returns |= 1 << a;
+                }
+            }
+        }
+        Self(returns)
+    }
+
+    pub(crate) fn contains(&self, f: &Function, local: &DebugLocal) -> bool {
+        local.register < 64
+            && self.0 & (1 << local.register) != 0
+            && local.name_index != 0
+            && local.start_pc > 0
+            && local.start_pc < local.end_pc
+            && local.end_pc < f.instructions.len()
+    }
+}
+
 pub(super) fn aliases(f: &Function) -> FxHashSet<usize> {
+    let slots = EagerSlots::new(f);
     let mut outer_names = [0usize; 256];
     for local in f.debug_locals.iter().filter(|d| outer(f, d)) {
         let entry = &mut outer_names[local.register as usize];
@@ -41,6 +84,9 @@ pub(super) fn aliases(f: &Function) -> FxHashSet<usize> {
     f.debug_locals
         .iter()
         .filter_map(|local| {
+            if slots.contains(f, local) {
+                return Some(local.name_index);
+            }
             let name = outer_names[local.register as usize];
             (inner(f, local)
                 && local.start_pc == 0

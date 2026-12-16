@@ -18,6 +18,25 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_eager_arguments": """
+for _, name in {"run", "manual", "opposite", "twice", "skipped", "separate", "chained"} do
+    for _, fail in {0, 1, 2} do
+        local count = 0
+        local function tap(input, other)
+            count += 1
+            log(name, count, input, other)
+            if count == fail then error("tap failed", 0) end
+            return input * 10 + count, nil, "ignored"
+        end
+        log(pcall(f[name], tap, 3, 9))
+        log("total", count)
+    end
+end
+-- A fixed first result can be false or missing entirely. skipTail must
+-- still evaluate the call, and its own arity is independent of tap's.
+log(f.skipped(function(a) log("empty", a) end, 2, 9))
+log(f.skipped(function(a) log("false", a) return false, nil, 3 end, 2, 9))
+""",
     "conditional_values": """
 local function yes() log("yes") return false, "second", nil end
 local function no() log("no") return nil, false, 13 end
@@ -370,7 +389,7 @@ log(seen, f.lower(13))
 }
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
-EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1,
+EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
@@ -401,7 +420,8 @@ def main():
             driver_bc = work / "driver.luaubc"
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
             for opt in range(3):
-                debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions"} else 1
+                debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
+                                      "inlined_eager_arguments"} else 1
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
@@ -424,6 +444,11 @@ def main():
                 predicted = report[0]["reconstructed_calls"]["total"]
                 if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
                     raise ValueError(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")
+                if name == "inlined_eager_arguments" and opt == 2:
+                    owners = sorted((entry["caller"], callee) for entry in report[0]["engine"]["closed_helpers"]
+                                    for callee in entry["committed"])
+                    if owners != sorted((event["owner"], event["helper"]) for event in events):
+                        raise ValueError(f"wrong eager argument attribution: {owners}")
                 rebuilt = work / "output.luau"
                 rebuilt.write_bytes(source)
                 for target in range(3):

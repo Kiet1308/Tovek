@@ -178,6 +178,9 @@
       "require": [
         "add",
         "and_or",
+        "call_arg",
+        "call_arg_lhs",
+        "call_arg_order",
         "call_kept",
         "compare_constant",
         "constant_arg",
@@ -201,7 +204,8 @@
         "several",
         "signed",
         "table_read",
-        "two_values"
+        "two_values",
+        "unused_arg"
       ]
     },
     "O2g2-multi-manual": {
