@@ -27,13 +27,13 @@ pub(crate) fn operand_lines(instructions: &[Instruction], lines: &[Option<u32>])
     // The operands in `first..end`, evaluated from `begin` on.
     let operands = |written: &[usize; 256], begin: usize, first: usize, end: usize, start: Option<u32>| -> Option<Vec<(u32, u32)>> {
         let start = start?;
-        let mut below = false;
         let operands = (first..end.min(256)).enumerate().filter_map(|(index, register)| {
             let line = line(if index == 0 { begin } else { written[register - 1] }).filter(|line| *line >= start)?;
-            below |= line > start;
             Some((index as u32, line))
-        }).collect();
-        below.then_some(operands)
+        });
+        // Most sites fit one line. Only replay the register lookup and
+        // allocate a complete list if a later line actually needs it.
+        operands.clone().any(|(_, line)| line > start).then(|| operands.collect())
     };
     for (pc, instruction) in instructions.iter().enumerate() {
         match *instruction {
@@ -84,4 +84,44 @@ pub(crate) fn operand_lines(instructions: &[Instruction], lines: &[Option<u32>])
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bc(op_code: OpCode, a: u8, b: u8, c: u8) -> Instruction {
+        Instruction::BC { op_code, a, b, c, aux: 0 }
+    }
+
+    #[test]
+    fn call_and_list_hints_preserve_holes_and_the_full_prefix_before_a_break() {
+        let hints = [None, Some(1), Some(2), Some(3)];
+        for list in [false, true] {
+            for n in 0..=6 {
+                let mut code = vec![bc(if list { LOP_NEWTABLE } else { LOP_LOADNIL }, 0, 0, 0)];
+                if list { code.push(bc(LOP_NOP, 0, 0, 0)); }
+                let start = code.len();
+                code.extend((1..=n).map(|r| bc(LOP_LOADNIL, r, 0, 0)));
+                let pc = code.len();
+                code.push(if list { bc(LOP_SETLIST, 0, 1, n + 1) } else { bc(LOP_CALL, 0, n + 1, 2) });
+                let mut lines = vec![Some(2); code.len()];
+                for mut mask in 0..4usize.pow(u32::from(n)) {
+                    let mut expected = Vec::new();
+                    for i in 0..usize::from(n) {
+                        let line = hints[mask % 4];
+                        mask /= 4;
+                        lines[start + i] = line;
+                        if let Some(line) = line.filter(|&line| line >= 2) {
+                            expected.push((i as u32, line));
+                        }
+                    }
+                    let expected = expected.iter().any(|&(_, line)| line > 2).then_some(expected);
+                    let actual = operand_lines(&code, &lines);
+                    assert_eq!(actual.get(&pc), expected.as_ref(), "{lines:?}");
+                    assert_eq!(actual.len(), usize::from(expected.is_some()));
+                }
+            }
+        }
+    }
 }
