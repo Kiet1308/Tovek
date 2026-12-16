@@ -1,13 +1,17 @@
 //! Module-wide helper reconstruction, capture repairs and the transition
 //! from SSA binding identity to the first naming pass.
 
-use super::{Context, link::Helpers};
+use super::{
+    Context,
+    link::{Helpers, Lineage},
+};
 use crate::engine::Engine;
 
 pub(super) fn recover(
     ctx: &Context<'_, '_>,
     body: &mut ast::Block,
     helpers: Helpers,
+    lineage: &mut Lineage,
     functions: ast::functions::Chunk,
 ) -> Option<ast::functions::Chunk> {
     let Helpers {
@@ -15,6 +19,7 @@ pub(super) fn recover(
         nested_orphans,
         named_store_folds,
         twins,
+        twin_slots,
         loaded_constants,
     } = helpers;
     let options = ctx.options;
@@ -138,8 +143,18 @@ pub(super) fn recover(
         }
     }
     ctx.dump("statement_deinline", body);
-    if ast::link_upvalues::take_twins(body, twins) {
+    let traces = &mut lineage.traces;
+    if ast::link_upvalues::take_twins_observing(body, twins, |index| {
+        if let Some(&primary) = twin_slots.get(index) {
+            traces.install(primary);
+        }
+    }) {
         ast::functions::refresh(body);
+    }
+    // Keep the original ordering across all other occurrences. Never merge
+    // the definitions of the unused alternative into the chosen body.
+    for primary in twin_slots {
+        traces.bodies[primary + 1] = None;
     }
     ast::conditional_expressions::fold_boolean_operands(body);
     // Tier-B fallback for terminal continuations that cannot be hoisted

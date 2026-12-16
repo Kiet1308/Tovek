@@ -64,7 +64,7 @@ pub(super) fn assemble(
     } = printed;
     let Lineage {
         linked_upvalue_bindings,
-        function_traces,
+        traces,
     } = lineage;
     let Presentation {
         local_producers,
@@ -104,7 +104,8 @@ pub(super) fn assemble(
         analysis.table_open_list_snapshots = table_open_list_snapshots;
         if options.emit_binding_provenance {
             analysis.binding_provenance = Some(source_recovery::provenance_report(
-                function_traces,
+                traces.bodies.into_iter().flatten().collect(),
+                &traces.redirected,
                 &mut body,
                 emission_map,
                 local_producers,

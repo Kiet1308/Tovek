@@ -19,6 +19,16 @@ pub fn link_upvalues(body: &mut Block, upvalues: &mut Inputs) {
 /// Gives each function of `twins` the body of its twin, linked to the
 /// captures of its closure, where one closure makes it. Whether any did.
 pub fn take_twins(body: &Block, twins: Vec<(Arc<Mutex<Function>>, Arc<Mutex<Function>>, Vec<RcLocal>)>) -> bool {
+    take_twins_observing(body, twins, |_| {})
+}
+
+/// Report the input index only after a body and its parameters are both
+/// installed. A trace may follow that choice but cannot influence it.
+pub fn take_twins_observing(
+    body: &Block,
+    twins: Vec<(Arc<Mutex<Function>>, Arc<Mutex<Function>>, Vec<RcLocal>)>,
+    mut installed: impl FnMut(usize),
+) -> bool {
     if twins.is_empty() { return false; }
     let mut captures: FxHashMap<usize, Option<Vec<RcLocal>>> = twins.iter().map(|(original, _, _)| (Arc::as_ptr(original).addr(), None)).collect();
     let mut shared = rustc_hash::FxHashSet::default();
@@ -38,7 +48,7 @@ pub fn take_twins(body: &Block, twins: Vec<(Arc<Mutex<Function>>, Arc<Mutex<Func
         });
     });
     let mut taken = false;
-    for (original, twin, inputs) in twins {
+    for (index, (original, twin, inputs)) in twins.into_iter().enumerate() {
         let at = Arc::as_ptr(&original).addr();
         let Some(Some(locals)) = captures.remove(&at).filter(|_| !shared.contains(&at)) else { continue };
         if locals.len() != inputs.len() { continue; }
@@ -49,6 +59,7 @@ pub fn take_twins(body: &Block, twins: Vec<(Arc<Mutex<Function>>, Arc<Mutex<Func
         let mut original = original.lock();
         original.body = std::mem::take(&mut twin.body);
         original.parameters = std::mem::take(&mut twin.parameters);
+        installed(index);
         taken = true;
     }
     taken

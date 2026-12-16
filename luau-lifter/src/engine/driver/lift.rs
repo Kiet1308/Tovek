@@ -20,7 +20,8 @@ pub(super) const ID_STRIDE: u64 = 1 << 40;
 
 pub(super) struct Units {
     pub lifted: Vec<Unit>,
-    pub twins: Vec<(Handle, Handle)>,
+    /// Primary and presentation body, then the primary's position in lifted.
+    pub twins: Vec<(Handle, Handle, usize)>,
     pub loaded_constants: ast::closure_identity::LoadedConstants,
 }
 
@@ -162,14 +163,20 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
         lifted.push((ast_func.clone(), Work::General(function), upvalues));
         if let Some(twin) = twin {
             let lifted_start = ast::current_local_id();
+            let trace = emit_upvalue_analysis && options.emit_binding_provenance;
+            let identity = if trace {
+                ast_func.lock().bytecode_function_id.clone()
+            } else {
+                None
+            };
             let (mut function, upvalues, _) = Lifter::lift_with_lines(
                 &chunk.functions,
                 &chunk.string_table,
                 chunk.version,
                 func_id,
-                None,
+                identity,
                 &typed_locals,
-                false,
+                trace,
                 Some((lifted.len() as u64 + 1) * ID_STRIDE),
                 &lines,
             );
@@ -183,7 +190,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
                 })
                 .clone();
             function.may_hold_closures = false;
-            twins.push((ast_func.clone(), twin.clone()));
+            twins.push((ast_func.clone(), twin.clone(), lifted.len() - 1));
             lifted.push((twin, Work::General(function), upvalues));
         }
         enqueue(

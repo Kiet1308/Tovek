@@ -21,12 +21,15 @@ pub(super) struct Helpers {
     pub nested_orphans: bool,
     pub named_store_folds: bool,
     pub twins: Vec<(Handle, Handle, Vec<ast::RcLocal>)>,
+    pub twin_slots: Vec<usize>,
     pub loaded_constants: ast::closure_identity::LoadedConstants,
 }
 
 pub(super) struct Lineage {
     pub linked_upvalue_bindings: BTreeMap<String, Vec<Vec<ast::RcLocal>>>,
-    pub function_traces: Vec<Box<cfg::provenance::FunctionTrace>>,
+    // Both alternatives have the same function identity. Exactly one is
+    // published for a closure site, chosen together with its printed body.
+    pub traces: super::trace::Selection,
 }
 
 pub(super) struct Freshness {
@@ -230,7 +233,7 @@ pub(super) fn lower(
     let mut function_traces = Vec::new();
     let mut upvalues = FxHashMap::default();
     for (function, values, diagnostic, trace) in decompiled {
-        if let Some(trace) = trace {
+        if emit_upvalue_analysis && options.emit_binding_provenance {
             function_traces.push(trace);
         }
         if let Some(diagnostic) = diagnostic {
@@ -282,11 +285,18 @@ pub(super) fn lower(
             collect_linked_upvalue_bindings(&mut body, &mut linked_upvalue_bindings);
         }
     }
+    let mut twin_slots = Vec::new();
     let twins = twins
         .into_iter()
-        .filter_map(|(original, twin)| {
-            let inputs = upvalues.remove(&ByAddress(twin.clone()))?;
-            Some((original, twin, inputs))
+        .map(|(original, twin, primary)| {
+            // Every lowered unit published an entry, including a refused one.
+            let inputs = upvalues
+                .remove(&ByAddress(twin.clone()))
+                .expect("lifted presentation body");
+            if !function_traces.is_empty() {
+                twin_slots.push(primary);
+            }
+            (original, twin, inputs)
         })
         .collect::<Vec<_>>();
     // Keyed by every function body: kept, it would make each body look
@@ -299,12 +309,16 @@ pub(super) fn lower(
             nested_orphans,
             named_store_folds,
             twins,
+            twin_slots,
             loaded_constants,
         },
         diagnostics: function_diagnostics,
         lineage: Lineage {
             linked_upvalue_bindings,
-            function_traces,
+            traces: super::trace::Selection {
+                bodies: function_traces,
+                ..Default::default()
+            },
         },
         freshness: Freshness {
             copies: fresh_copies,

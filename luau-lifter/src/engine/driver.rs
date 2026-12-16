@@ -9,6 +9,7 @@ mod link;
 mod output;
 mod route;
 mod simplify;
+mod trace;
 
 use super::{EngineReport, Request, facts::Facts, input::Input};
 use crate::{
@@ -165,7 +166,7 @@ fn attempt(
         mut body,
         helpers,
         diagnostics,
-        lineage,
+        mut lineage,
         freshness,
     } = link::lower(ctx, units, profile);
     ctx.dump("linked", &body);
@@ -173,7 +174,7 @@ fn attempt(
     // The function index uses this root address. Keep the block stationary
     // until the guard is dropped and refresh only across topology changes.
     let functions = ast::functions::Chunk::of(&body);
-    let functions = calls::recover(ctx, &mut body, helpers, functions);
+    let functions = calls::recover(ctx, &mut body, helpers, &mut lineage, functions);
     let (functions, names) = simplify::run(ctx, &mut body, functions);
     finalize::check_control(&body, ctx.facts.chunk.main, diagnostics)?;
     let presentation = finalize::prepare(ctx, &mut body, freshness)?;

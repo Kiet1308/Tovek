@@ -61,6 +61,7 @@ pub(crate) fn naming_report(report: ast::refine_names::Report, legacy: ast::nami
 
 pub(crate) fn provenance_report(
     traces: Vec<Box<cfg::provenance::FunctionTrace>>,
+    redirected_inputs: &BTreeMap<u64, u64>,
     body: &mut ast::Block,
     emission_map: ast::emission_map::EmissionMap,
     local_producers: Vec<ast::local_producers::Pass>,
@@ -70,6 +71,25 @@ pub(crate) fn provenance_report(
     let ids = |items: &[u64]| items.iter().map(|&item| id(item)).collect::<Vec<_>>();
     let mut locals = BTreeMap::new();
     collect(body, &mut locals, &mut BTreeSet::new());
+    // Only diagnostic IDs change, after emission. An unmatched identity
+    // remains visible in unknown_origins and marks the lineage incomplete.
+    if !redirected_inputs.is_empty() {
+        for local in locals.values() {
+            if let Some(lineage) = &mut local.0.lock().3 {
+                let mut changed = false;
+                for origin in &mut lineage.definitions {
+                    if let Some(&new) = redirected_inputs.get(origin) {
+                        *origin = new;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    lineage.definitions.sort_unstable();
+                    lineage.definitions.dedup();
+                }
+            }
+        }
+    }
     let value_provenance = crate::value_provenance::report(&traces, &locals, &emission_map, &local_producers);
     let mut emitted_by_origin: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut emitted = Vec::new();
