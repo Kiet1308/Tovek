@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Validate selected helper, guard and pack contracts across Luau compilers.
+
+Only repository-owned fixtures and small deterministic drivers run in the
+isolated benchmark VM. Compiler labels are used solely by this test.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from inline_oracle import compile_labeled, digest
+
+FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
+
+DRIVERS = {
+    "guarded_results": """
+local g = f(function(a,b) return a,b,nil,91 end)
+log(g(false))
+log(g(true, 12, nil))
+log(g(true, nil, 15))
+log(g(false))
+""",
+    "inlined_pairs": """
+log(f.bundle(11, 12, 13, 14))
+log(f.bundle(nil, true, false, nil))
+log(f.handwritten(nil, true, false, nil))
+""",
+    "inlined_tuple": """
+log(f.read(1, 2, 3, 4))
+log(f.read(false, 17, nil, true))
+log(f.written(1, 2, 3, 4))
+""",
+    "inlined_single_line": """
+log(f.choose(true, nil))
+log(f.choose(false, 12))
+log(f.manual(true, nil))
+log(f.manual(false, 12))
+""",
+    "inlined_record": """
+local a,b,c = f.points()
+log(a.x, a.y, b.x, b.y, c.x, c.y, a == b, b == c)
+b.x = 22
+log(c.x, b.x)
+""",
+    "inlined_results": """
+local seen = 0
+local function tap(x)
+    seen += 1
+    return x, 100, nil
+end
+local object = {send = function(self, x) return x, nil, 11 end}
+log(f.onlyFirst(object, 13))
+log(f.onlyFirst(object, nil))
+log(f.observe(false, tap, 20))
+log(f.observe(true, tap, nil))
+log(f.observe(true, tap, 14))
+log(seen, f.lower(13))
+""",
+}
+# Minimum labeled calls in the pinned O2 profile, including the negative
+# controls in the same file. No more calls can be claimed than observed.
+EXPECTED = {"inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
+            "inlined_results": 3, "inlined_single_line": 1}
+
+
+def run(cmd):
+    return subprocess.run(cmd, capture_output=True, check=True, timeout=25).stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("compiler", "labeled", "vm", "lifter", "report"):
+        parser.add_argument("--" + flag, type=Path, required=True)
+    args = parser.parse_args()
+    rows = []
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        for name, driver in DRIVERS.items():
+            path = FIXTURES / (name + ".luau")
+            harness = work / "driver.luau"
+            harness.write_text("local function log(...) print(select('#', ...), ...) end\n" + driver,
+                               encoding="utf-8")
+            driver_bc = work / "driver.luaubc"
+            driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
+            for opt in range(3):
+                debug = 2 if name == "inlined_single_line" else 1
+                raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
+                if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
+                    raise ValueError(f"{name}: committed bytecode differs")
+                original = work / (name + ".luaubc")
+                original.write_bytes(raw)
+                expected = run([args.vm, original, driver_bc])
+                if not expected:
+                    raise ValueError(f"{name}: driver has no observations")
+                stats = work / "stats.json"
+                cli = [args.lifter, original, "--strict-no-synthetic-control"]
+                source = run(cli)
+                observed = run([*cli, "--stats-json", stats])
+                if observed != source:
+                    raise ValueError(f"{name}: source changed under observation")
+                report = json.loads(stats.read_bytes())["scripts"]
+                if len(report) != 1:
+                    raise ValueError(f"{name}: incomplete statistics")
+                predicted = report[0]["reconstructed_calls"]["total"]
+                if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
+                    raise ValueError(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")
+                rebuilt = work / "output.luau"
+                rebuilt.write_bytes(source)
+                for target in range(3):
+                    compiled = work / "output.luaubc"
+                    compiled.write_bytes(run([args.compiler, "--binary", "--fflags=false",
+                                              f"-O{target}", "-g1", rebuilt]))
+                    actual = run([args.vm, compiled, driver_bc])
+                    row = dict(name=name, opt=opt, target=target, debug=debug, calls=predicted,
+                               events=events, input=digest(raw), source=digest(source),
+                               expected=digest(expected), actual=digest(actual), match=expected == actual)
+                    rows.append(row)
+                    if expected != actual:
+                        print(f"{name} O{opt} to O{target}: {expected!r} vs {actual!r}")
+    args.report.write_text(json.dumps(dict(schema=1, rows=rows), indent=2) + "\n", encoding="utf-8")
+    ok = sum(row["match"] for row in rows)
+    print(f"Helper semantics: {ok}/{len(rows)} observations matched")
+    return int(ok != len(rows))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

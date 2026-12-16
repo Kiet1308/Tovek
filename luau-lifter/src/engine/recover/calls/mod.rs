@@ -4,6 +4,7 @@
 
 mod evidence;
 mod records;
+mod select;
 mod summary;
 
 use super::super::{facts::Facts, ir::ProtoId};
@@ -11,12 +12,14 @@ use crate::deserializer::{chunk::Chunk, function::Function};
 use ast::{Block, LValue, RValue, RcLocal, Statement};
 use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
-use summary::{Atom, Summary};
+use summary::{Atom, Projection, Summary};
 
 struct Declaration {
+    binder: u64,
     statement: usize,
     proto: ProtoId,
     summary: OnceCell<Option<Summary>>,
+    omitted: OnceCell<Option<Summary>>,
 }
 
 impl Declaration {
@@ -29,9 +32,16 @@ impl Declaration {
 
 struct Proposal {
     target: usize,
+    calls: Vec<Choice>,
+}
+
+#[derive(Clone, Debug)]
+struct Choice {
     helper: usize,
+    outputs: usize,
     args: Vec<Atom>,
     evidence: evidence::Evidence,
+    projection: Projection,
 }
 
 fn binding(statement: &Statement) -> Option<(&RcLocal, &ast::Closure)> {
@@ -51,7 +61,7 @@ fn declarations(body: &Block, chunk: &Chunk<'_>) -> Vec<Declaration> {
     let mut repeated = FxHashSet::default();
     let mut declarations = Vec::new();
     for (statement, item) in body.iter().enumerate() {
-        let Some((_, closure)) = binding(item) else {
+        let Some((local, closure)) = binding(item) else {
             continue;
         };
         let f = closure.function.lock();
@@ -75,9 +85,11 @@ fn declarations(body: &Block, chunk: &Chunk<'_>) -> Vec<Declaration> {
             continue;
         }
         declarations.push(Declaration {
+            binder: local.stable_id(),
             statement,
             proto: ProtoId(id as u32),
             summary: OnceCell::new(),
+            omitted: OnceCell::new(),
         });
     }
     declarations.retain(|d| !repeated.contains(&d.proto.index()));
@@ -107,23 +119,41 @@ fn proposals(decls: &[Declaration], facts: &Facts<'_>) -> Vec<Proposal> {
         let Some(site) = caller.summary(&facts.chunk) else {
             continue;
         };
-        let mut matches = candidates.into_iter().filter_map(|helper| {
+        let mut matches = candidates.iter().copied().filter_map(|helper| {
             let callee = &decls[helper];
-            let pattern = callee.summary(&facts.chunk)?;
-            let args = pattern.solve(site)?;
-            let evidence = evidence::witness(facts, callee.proto, caller.proto, &args)?;
-            pattern.certifies(&args, site).then_some(Proposal {
-                target,
-                helper,
-                args,
-                evidence,
+            let h = &facts.chunk.functions[callee.proto.index()];
+            let c = &facts.chunk.functions[caller.proto.index()];
+            let solve = |pattern: &Summary| {
+                let args = pattern.solve(site, |slot| evidence::erased_argument(h, c, slot))?;
+                let evidence = evidence::witness(facts, callee.proto, caller.proto, &args)?;
+                let projection = pattern.projection(site)?;
+                pattern.certifies(&args, site).then_some(Choice {
+                    helper,
+                    outputs: site.width(),
+                    args,
+                    evidence,
+                    projection,
+                })
+            };
+            callee.summary(&facts.chunk).and_then(solve).or_else(|| {
+                callee
+                    .omitted
+                    .get_or_init(|| Summary::omitted(callee.proto, h))
+                    .as_ref()
+                    .and_then(solve)
             })
         });
-        if let Some(only) = matches.next()
-            && matches.next().is_none()
-        {
-            proposed.push(only);
-        }
+        let calls = match matches.next() {
+            Some(only) if matches.next().is_none() => vec![only],
+            Some(_) => continue,
+            None => {
+                let Some(group) = select::pack(decls, target, &candidates, site, facts) else {
+                    continue;
+                };
+                group
+            }
+        };
+        proposed.push(Proposal { target, calls });
     }
     proposed
 }
@@ -190,7 +220,10 @@ pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) ->
     if proposed.is_empty() || !ast::functions::unshared(body) {
         return 0;
     }
-    let used = proposed.iter().map(|p| p.helper).collect::<FxHashSet<_>>();
+    let used = proposed
+        .iter()
+        .flat_map(|p| p.calls.iter().map(|choice| choice.helper))
+        .collect::<FxHashSet<_>>();
     let writes = ast::expr_deinline::chunk_write_counts(body);
     let mut count = 0;
     for proposal in proposed {
@@ -198,53 +231,100 @@ pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) ->
         if used.contains(&proposal.target) {
             continue;
         }
-        let helper = &decls[proposal.helper];
         let site = &decls[proposal.target];
-        if helper.statement >= site.statement {
-            continue;
-        }
-        let Some((callee, function)) = binding(&body[helper.statement]) else {
-            continue;
-        };
-        if writes.get(callee) != Some(&1)
-            || function.function.lock().bytecode_proto_id != Some(helper.proto.index())
-        {
-            continue;
-        }
         let Some((target, closure)) = binding(&body[site.statement]) else {
             continue;
         };
-        if writes.get(target) != Some(&1) {
+        if target.stable_id() != site.binder || writes.get(target) != Some(&1) {
             continue;
         }
         let mut caller = closure.function.lock();
         if caller.bytecode_proto_id != Some(site.proto.index())
             || caller.is_variadic
             || !caller.orphans.is_empty()
-            || caller.parameters.iter().any(|param| param == callee)
         {
             continue;
         }
-        let Some(arguments) = proposal
-            .args
-            .iter()
-            .map(|arg| arg.argument(&caller.parameters))
-            .collect::<Option<Vec<_>>>()
-        else {
+        let Some(summary) = site.summary(chunk) else {
             continue;
         };
+        // Revalidate every participant against the same module revision.
+        // Neither bindings nor producer events change until the last passes.
+        let validated = proposal
+            .calls
+            .iter()
+            .map(|choice| {
+                let helper = &decls[choice.helper];
+                if helper.statement >= site.statement {
+                    return None;
+                }
+                let (local, function) = binding(&body[helper.statement])?;
+                if local.stable_id() != helper.binder
+                    || local == target
+                    || writes.get(local) != Some(&1)
+                    || caller.parameters.contains(local)
+                    || function.function.lock().bytecode_proto_id != Some(helper.proto.index())
+                {
+                    return None;
+                }
+                let args = arguments(&choice.args, summary, &caller.parameters)?;
+                Some((local.clone(), helper.proto.index(), args))
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(validated) = validated else { continue };
         let f = &chunk.functions[site.proto.index()];
         restore_parameters(chunk, f, site.proto.index(), &caller.parameters);
-        let call = ast::Call::inferred_helper(callee.clone(), helper.proto.index(), arguments);
-        // The summary has one fixed arity on every exit. A bare tail call
-        // therefore returns exactly those slots, including any trailing nil.
-        caller.body = Block(vec![ast::Return::new(vec![call.into()]).into()]);
-        let counter = match proposal.evidence {
-            evidence::Evidence::PrivateLine => "calls_private_line",
-            evidence::Evidence::InnerParameter => "calls_inner_parameter",
-        };
-        ast::telemetry::count(counter, 1);
-        count += 1;
+        let mut statements = Vec::with_capacity(validated.len());
+        let mut results = Vec::with_capacity(summary.width());
+        for (i, ((callee, proto, args), choice)) in
+            validated.into_iter().zip(&proposal.calls).enumerate()
+        {
+            let call = ast::Call::inferred_helper(callee, proto, args);
+            if i + 1 == proposal.calls.len() {
+                results.push(match choice.projection {
+                    Projection::All => call.into(),
+                    Projection::First => RValue::Select(call.into()),
+                });
+            } else {
+                // Only the last expression can deliver more than one value.
+                let mut names = Vec::with_capacity(choice.outputs);
+                for _ in 0..choice.outputs {
+                    let result = RcLocal::default();
+                    names.push(result.clone().into());
+                    results.push(result.into());
+                }
+                let mut assign = ast::Assign::new(names, vec![call.into()]);
+                assign.prefix = true;
+                statements.push(assign.into());
+            }
+            let counter = match choice.evidence {
+                evidence::Evidence::PrivateLine => "calls_private_line",
+                evidence::Evidence::InnerParameter => "calls_inner_parameter",
+            };
+            ast::telemetry::count(counter, 1);
+            count += 1;
+        }
+        statements.push(ast::Return::new(results).into());
+        caller.body = Block(statements);
     }
     count
+}
+
+fn arguments(args: &[Atom], summary: &Summary, parameters: &[RcLocal]) -> Option<Vec<RValue>> {
+    args.iter()
+        .map(|&arg| {
+            if arg != Atom::Snapshot {
+                return arg.argument(parameters);
+            }
+            // Exactly one callback evaluation. The other arguments and the
+            // helper itself are immutable local reads or scalar literals.
+            let (callee, actuals) = summary.snapshot.as_ref()?.split_first()?;
+            let arguments = actuals
+                .iter()
+                .map(|a| a.argument(parameters))
+                .collect::<Option<_>>()?;
+            let call = ast::Call::new(callee.argument(parameters)?, arguments);
+            Some(RValue::Select(call.into()))
+        })
+        .collect()
 }

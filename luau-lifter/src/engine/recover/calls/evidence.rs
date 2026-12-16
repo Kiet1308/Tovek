@@ -30,6 +30,20 @@ fn inner(f: &Function, local: &DebugLocal) -> bool {
         && local.end_pc < f.instructions.len()
 }
 
+/// A dropped result may erase the only instruction using an argument.
+/// Recover it only if a unique nested lifetime names a live outer parameter.
+pub(super) fn erased_argument(h: &Function, c: &Function, slot: u8) -> Option<Atom> {
+    let name = parameter(h, slot)?.name_index;
+    let mut matches = c.debug_locals.iter().filter(|local| {
+        inner(c, local)
+            && local.name_index == name
+            && local.start_pc == 0
+            && parameter(c, local.register).is_some_and(|outer| outer.name_index != name)
+    });
+    let actual = matches.next()?.register;
+    matches.next().is_none().then_some(Atom::Argument(actual))
+}
+
 #[derive(Default)]
 pub(super) struct Index {
     lines: FxHashMap<u32, Vec<usize>>,

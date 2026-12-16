@@ -60,3 +60,33 @@ fn overlapping_debug_ranges_explain_the_inlined_parameters_only() {
     );
     assert_eq!(output, recover(bytes, true, true));
 }
+
+#[test]
+fn project_method_return_and_keep_an_eager_callback() {
+    let bytes = include_bytes!("fixtures/inlined_results.luaubc");
+    let source = recover(bytes, false, true);
+    for text in [
+        "return (send(object, p))",
+        "return choose(p, callback(p2))",
+        "return optional(p)",
+    ] {
+        assert!(source.contains(text), "{source}");
+    }
+    assert_eq!(source.matches("callback(p2)").count(), 1);
+    assert_eq!(source, recover(bytes, true, true));
+}
+
+#[test]
+fn two_disjoint_projections_restore_both_calls_in_order() {
+    let bytes = include_bytes!("fixtures/inlined_pairs.luaubc");
+    let source = recover(bytes, false, true);
+    assert!(source.contains("= swap(p, p2)"), "{source}");
+    assert!(source.contains("swap(p3, p4)"), "{source}");
+    assert!(source.contains("return p2, p, p4, p3"), "{source}");
+    assert_eq!(
+        source.matches("inferred equivalent call").count(),
+        2,
+        "{source}"
+    );
+    assert_eq!(source, recover(bytes, true, true));
+}

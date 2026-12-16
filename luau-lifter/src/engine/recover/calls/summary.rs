@@ -17,6 +17,7 @@ pub(super) enum Atom {
     Number(u64),
     Boolean(bool),
     Nil,
+    Snapshot,
     Event(u16),
 }
 
@@ -27,7 +28,7 @@ impl Atom {
             Self::Boolean(b) => ast::Literal::Boolean(b).into(),
             Self::Number(bits) => ast::Literal::Number(f64::from_bits(bits)).into(),
             Self::Nil => ast::Literal::Nil.into(),
-            Self::Event(_) => return None,
+            Self::Event(_) | Self::Snapshot => return None,
         })
     }
 }
@@ -53,6 +54,7 @@ enum Operator {
 #[derive(Debug, PartialEq, Eq)]
 enum Token {
     Compute(Operator, Atom, Option<Atom>),
+    Method(usize, Vec<Atom>),
     Test(Atom),
     Return(Vec<Atom>),
     Otherwise,
@@ -64,6 +66,14 @@ pub(super) struct Summary {
     parameters: u8,
     results: u8,
     tokens: Vec<Token>,
+    pub snapshot: Option<Vec<Atom>>,
+    open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Projection {
+    All,
+    First,
 }
 
 fn constant(c: &Constant) -> Option<Atom> {
@@ -85,19 +95,66 @@ pub(super) fn eligible(f: &Function) -> bool {
 }
 
 impl Summary {
+    pub fn width(&self) -> usize {
+        usize::from(self.results)
+    }
+
+    pub fn tuple(&self) -> Option<&[Atom]> {
+        if self.open || self.snapshot.is_some() {
+            return None;
+        }
+        let [Token::Return(values)] = self.tokens.as_slice() else {
+            return None;
+        };
+        Some(values)
+    }
+
+    pub fn project(&self, slots: &[Atom]) -> Self {
+        Self {
+            parameters: self.parameters,
+            results: slots.len() as u8,
+            tokens: vec![Token::Return(slots.to_vec())],
+            snapshot: None,
+            open: false,
+        }
+    }
+
     pub fn read(id: ProtoId, f: &Function) -> Option<Self> {
+        Self::read_parameters(id, f, f.num_parameters)
+    }
+
+    /// A missing trailing parameter is nil at entry. Only specialize where
+    /// that fact eliminates a branch, leaving a complete checkable trace.
+    pub fn omitted(id: ProtoId, f: &Function) -> Option<Self> {
+        let last = f.num_parameters.checked_sub(1)?;
+        if !f.instructions.iter().any(|insn| {
+            matches!(insn, Instruction::AD {
+            op_code: LOP_JUMPIF | LOP_JUMPIFNOT, a, .. } if *a == last)
+        }) {
+            return None;
+        }
+        Self::read_parameters(id, f, last)
+    }
+
+    fn read_parameters(id: ProtoId, f: &Function, parameters: u8) -> Option<Self> {
         if !eligible(f) {
             return None;
         }
         let ir = analysis::build(id, f).ok()?;
-        if !ir.packs.is_empty() || !ir.closures.is_empty() || ir.values.len() > 128 {
+        if ir.packs.len() > 1 || !ir.closures.is_empty() || ir.values.len() > 128 {
             return None;
         }
         let mut values = vec![None; ir.values.len()];
         let mut joins = Vec::new();
         for (slot, v) in ir.values.iter().enumerate() {
             match v.definition {
-                Definition::Parameter => values[slot] = Some(Atom::Argument(v.reg.0)),
+                Definition::Parameter => {
+                    values[slot] = Some(if v.reg.0 < parameters {
+                        Atom::Argument(v.reg.0)
+                    } else {
+                        Atom::Nil
+                    })
+                }
                 Definition::Join { block, inputs } => joins.push((block, slot, inputs)),
                 _ => {}
             }
@@ -109,19 +166,38 @@ impl Summary {
             tokens: Vec::new(),
             results: None,
             remaining: PATH_BUDGET,
+            open: false,
+            snapshot: None,
+            folded: false,
         };
         builder.walk(BlockId(0), None, values)?;
+        if parameters != f.num_parameters && !builder.folded {
+            return None;
+        }
         Some(Self {
-            parameters: f.num_parameters,
+            parameters,
             results: builder.results?,
             tokens: builder.tokens,
+            snapshot: builder.snapshot,
+            open: builder.open,
         })
+    }
+
+    pub fn projection(&self, caller: &Self) -> Option<Projection> {
+        if self.open == caller.open && self.results == caller.results {
+            Some(Projection::All)
+        } else if !caller.open && caller.results == 1 && (self.open || self.results > 1) {
+            Some(Projection::First)
+        } else {
+            None
+        }
     }
 
     /// Infer one simultaneous substitution, shared by every path. Unused
     /// parameters are unknown even when passing nil would produce similar text.
-    pub fn solve(&self, caller: &Self) -> Option<Vec<Atom>> {
-        if self.results != caller.results || self.tokens.len() != caller.tokens.len() {
+    pub fn solve(&self, caller: &Self, erased: impl Fn(u8) -> Option<Atom>) -> Option<Vec<Atom>> {
+        let projection = self.projection(caller)?;
+        if self.snapshot.is_some() || self.tokens.len() != caller.tokens.len() {
             return None;
         }
         let mut bindings = vec![None; self.parameters as usize];
@@ -145,7 +221,16 @@ impl Summary {
                     }
                 }
                 (Token::Test(a), Token::Test(x)) => bind(*a, *x)?,
-                (Token::Return(a), Token::Return(x)) if a.len() == x.len() => {
+                (Token::Method(a, inputs), Token::Method(b, args))
+                    if a == b && inputs.len() == args.len() =>
+                {
+                    for (&formal, &actual) in inputs.iter().zip(args) {
+                        bind(formal, actual)?;
+                    }
+                }
+                (Token::Return(a), Token::Return(x))
+                    if a.len() == x.len() || projection == Projection::First =>
+                {
                     for (&a, &x) in a.iter().zip(x) {
                         bind(a, x)?;
                     }
@@ -154,14 +239,27 @@ impl Summary {
                 _ => return None,
             }
         }
-        bindings.into_iter().collect()
+        bindings
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| {
+                value.or_else(|| {
+                    (projection == Projection::First)
+                        .then(|| erased(i as u8))
+                        .flatten()
+                })
+            })
+            .collect()
     }
 
     /// Reconstruct the proposed helper expansion independently and compare
     /// the exact stream, rather than trusting the solver's partial matches.
     pub fn certifies(&self, args: &[Atom], caller: &Self) -> bool {
         if args.len() != self.parameters as usize
-            || self.results != caller.results
+            || self.projection(caller).is_none()
+            || self.snapshot.is_some()
+            || args.iter().filter(|&&a| a == Atom::Snapshot).count()
+                != usize::from(caller.snapshot.is_some())
             || self.tokens.len() != caller.tokens.len()
             || args.iter().any(|a| {
                 matches!(a, Atom::Event(_))
@@ -182,8 +280,10 @@ impl Summary {
                     Token::Compute(*op, substitute(*a), b.map(substitute)) == *other
                 }
                 Token::Test(a) => Token::Test(substitute(*a)) == *other,
+                Token::Method(name, inputs) => matches!(other, Token::Method(target, args)
+                    if name == target && inputs.iter().copied().map(substitute).eq(args.iter().copied())),
                 Token::Return(values) => matches!(other, Token::Return(outputs)
-                if values.iter().copied().map(substitute).eq(outputs.iter().copied())),
+                if values.iter().take(usize::from(caller.results)).copied().map(substitute).eq(outputs.iter().copied())),
                 other_token => other_token == other,
             })
     }
@@ -196,6 +296,9 @@ struct Builder<'a, 'code> {
     tokens: Vec<Token>,
     results: Option<u8>,
     remaining: usize,
+    snapshot: Option<Vec<Atom>>,
+    open: bool,
+    folded: bool,
 }
 
 impl Builder<'_, '_> {
@@ -241,6 +344,48 @@ impl Builder<'_, '_> {
                 | Instruction::E {
                     op_code: LOP_JUMPX, ..
                 } => continue,
+                Instruction::BC {
+                    op_code: LOP_CALL | LOP_CALLFB,
+                    b,
+                    c: 2,
+                    ..
+                } if b != 0 && self.tokens.is_empty() && block == BlockId(0) => {
+                    let args = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
+                    if !matches!(args.first(), Some(Atom::Argument(_))) {
+                        return None;
+                    }
+                    self.snapshot = Some(args);
+                    Atom::Snapshot
+                }
+                Instruction::BC {
+                    op_code: LOP_NAMECALL,
+                    aux,
+                    ..
+                } if self.tokens.is_empty() && ir.blocks.len() == 1 && i + 2 == ir.ops.len() => {
+                    let Constant::String(name) = *self.constants.get(aux as usize)? else {
+                        return None;
+                    };
+                    let args = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
+                    let pack = ir.packs[op.produces?.index()];
+                    let ret = OpId(id.0 + 1);
+                    if opcode(ir.instruction(ret)) != LOP_RETURN || op.consumes.is_some() {
+                        return None;
+                    }
+                    match pack.demand {
+                        Demand::Open
+                            if ir.op(ret).consumes == op.produces
+                                && ir.operands(ret).is_empty() =>
+                        {
+                            self.open = true;
+                        }
+                        Demand::One if ir.operands(ret) == [ValueId(op.writes.start)] => {}
+                        _ => return None,
+                    }
+                    self.tokens.push(Token::Method(name, args));
+                    self.tokens.push(Token::Return(vec![Atom::Event(0)]));
+                    self.results = Some(1);
+                    return Some(());
+                }
                 Instruction::BC {
                     op_code: LOP_RETURN,
                     b,
@@ -347,6 +492,14 @@ impl Builder<'_, '_> {
             (Some((test, inverted)), [_, _]) => {
                 let yes = usize::from(inverted);
                 let no = 1 - yes;
+                if test == Atom::Nil {
+                    self.folded = true;
+                    return self.walk(
+                        successors[no].target,
+                        Some(EdgeId(first + no as u32)),
+                        values,
+                    );
+                }
                 self.tokens.push(Token::Test(test));
                 self.walk(
                     successors[yes].target,
