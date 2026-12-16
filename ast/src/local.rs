@@ -54,6 +54,9 @@ impl NameTier {
 #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd, Ord, Eq, Hash)]
 pub struct BindingRoles {
     pub name_tier: NameTier,
+    /// The compiler predicted no hash fields for this binding's empty
+    /// constructor. Only data stores use this spelling, never a read.
+    pub bracket_stores: bool,
     pub parameter: bool,
     pub conditional_result: bool,
     /// Luau loaded a nil nothing reads before the branches that store into

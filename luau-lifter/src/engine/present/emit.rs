@@ -36,6 +36,7 @@ pub(in crate::engine) fn emit(
     lines: &[Option<u32>],
     parent: Option<&str>,
     trace: bool,
+    predicts_fields: bool,
 ) -> Result<Materialized, Issue> {
     let (ir, plan) = checked.parts();
     let f = &chunk.functions[ir.proto.index()];
@@ -55,6 +56,7 @@ pub(in crate::engine) fn emit(
         ir,
         plan,
         choices: selections::choices(checked, lines),
+        predicts_fields,
         children: closures::instantiate(checked, chunk, parent),
         chunk,
         lines,
@@ -79,6 +81,7 @@ struct Writer<'a, 'code> {
     ir: &'a FunctionIr<'code>,
     plan: &'a RegionPlan,
     choices: Vec<Selection>,
+    predicts_fields: bool,
     children: Vec<Child>,
     chunk: &'a Chunk<'code>,
     lines: &'a [Option<u32>],
@@ -586,12 +589,29 @@ impl Writer<'_, '_> {
                     {
                         continue;
                     }
+                    // Luau sizes a standalone empty constructor from dotted
+                    // field stores only. Printing t["k"] as t.k would change
+                    // hash allocation, and possibly iteration order.
+                    let unsized_fields = self.predicts_fields
+                        && self.plan.steps[i].action == Action::Bind
+                        && matches!(
+                            self.ir.instruction(id),
+                            Instruction::BC {
+                                op_code: LOP_NEWTABLE,
+                                b: 0,
+                                aux: 0,
+                                ..
+                            }
+                        );
                     let mut left = Vec::with_capacity(op.writes.len());
                     for value in op.writes.indices() {
                         let binding = self.plan.bindings[value]
                             .ok_or_else(|| op.pc.issue(Refusal::Unsafe("missing_binding")))?;
                         if self.plan.steps[i].declared {
                             self.locals[binding.index()].0.lock().4.declared = true;
+                        }
+                        if unsized_fields {
+                            self.locals[binding.index()].0.lock().4.bracket_stores = true;
                         }
                         left.push(self.locals[binding.index()].clone().into());
                     }

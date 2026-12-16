@@ -13,10 +13,20 @@ import subprocess
 import tempfile
 
 from inline_oracle import compile_labeled, digest
+from bytecode_roundtrip import OPCODES, parse_chunk
 
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "store_hash": """
+for _, make in {f.make, f.dotted} do
+    for _, keys in {{a="one", b="two"}, {a="default", b="one"}, {a=1,b="x"}} do
+        local t=make(keys)
+        log(t.default, t[keys.a], t[keys.b])
+    end
+    log(pcall(make, {}))
+end
+""",
     "checked_exits": """
 f.numeric(1, 7, log, function(i) log("stop?",i) return i == 6 end)
 f.numeric(2, 1, log, function() error("unreachable") end)
@@ -259,6 +269,11 @@ def run(cmd):
     return subprocess.run(cmd, capture_output=True, check=True, timeout=25).stdout
 
 
+def allocations(data):
+    return [(f.id, b, aux) for f in parse_chunk(data, 1).protos
+            for _, op, _, b, _, _, _, aux in f.insns if OPCODES[op] == "NEWTABLE"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("compiler", "labeled", "vm", "lifter", "report"):
@@ -304,6 +319,10 @@ def main():
                     compiled = work / "output.luaubc"
                     compiled.write_bytes(run([args.compiler, "--binary", "--fflags=false",
                                               f"-O{target}", "-g1", rebuilt]))
+                    if name == "store_hash" and target == opt:
+                        before, after = allocations(raw), allocations(compiled.read_bytes())
+                        if not before or before != after:
+                            raise ValueError(f"{name} O{opt} allocation changed from {before} to {after}")
                     actual = run([args.vm, compiled, driver_bc])
                     row = dict(name=name, opt=opt, target=target, debug=debug, calls=predicted,
                                events=events, input=digest(raw), source=digest(source),

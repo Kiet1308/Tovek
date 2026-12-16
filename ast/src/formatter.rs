@@ -3967,6 +3967,13 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             }
             if assign.prefix && let LValue::Local(local) = lvalue {
                 self.format_local(local, "declaration")?;
+            } else if let LValue::Index(index) = lvalue
+                && matches!(&*index.right, RValue::Literal(Literal::String(_)))
+                && let RValue::Local(local) = &*index.left
+                && local.0.lock().4.bracket_stores
+            {
+                self.format_rvalue(&index.left)?;
+                self.format_bracketed_key(&index.right)?;
             } else {
                 self.format_lvalue(lvalue)?;
             }

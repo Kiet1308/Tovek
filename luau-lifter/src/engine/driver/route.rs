@@ -66,6 +66,7 @@ pub(super) fn lower(
         lines,
         static_name,
         context.options.emit_binding_provenance,
+        facts.chunk.version == 9 && facts.globals.sized_by_stores,
     );
     ast::set_local_id_base(outer);
     emitted

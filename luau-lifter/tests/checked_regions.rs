@@ -512,3 +512,21 @@ fn cfg_keeps_a_module_import_result_only_when_the_bytecode_requests_it() {
     assert_eq!(trace["summary"]["unlocated_final_bindings"], 0);
     assert_eq!(trace["summary"]["incomplete_lineages"], 0);
 }
+
+#[test]
+fn a_zero_hash_allocation_preserves_bracketed_data_stores() {
+    let mut job = Request::new(include_bytes!("fixtures/store_hash.luaubc"), 1);
+    let source = job.execute().unwrap().source;
+    assert_eq!(
+        source.matches("[\"default\"] = \"last\"").count(),
+        1,
+        "{source}"
+    );
+    assert_eq!(source.matches(".default = \"last\"").count(), 1, "{source}");
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    assert_eq!(source, job.execute().unwrap().source);
+}
