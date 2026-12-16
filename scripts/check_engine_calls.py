@@ -18,6 +18,12 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_capture_before_return": """
+log(f(true, 10))
+log(f(false, 10))
+log(f(true, -3))
+log(f(false, -4))
+""",
     "inlined_returned_closure": """
 local item = {count = 1}
 local original = f.reader(item)
@@ -514,6 +520,7 @@ log(seen, f.lower(13))
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
+            "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
             "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,

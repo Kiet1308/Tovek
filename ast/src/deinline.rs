@@ -1979,13 +1979,16 @@ fn deinline_targets(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)
         {
             let _t = dprof::T::new(&dprof::COLLAPSE_US);
             let _span = crate::telemetry::Span::new("D_COLLAPSE_RESULTS");
-            // The collapse reads the final tree's registers and stable values.
-            let captures = current_captures
-                .unwrap_or_else(|| std::rc::Rc::new(census(body)));
             let holders = crate::functions::unshared(body).then(|| crate::functions::marked(body, |body| body.any_statement(&mut |statement|
                 matches!(statement, Statement::Assign(assign) if value_call_decl(assign).is_some()))));
-            let facts = Collapse { single_valued: &single_valued, captures: &captures, function: None, holders: holders.as_ref() };
             if holders.as_ref().is_none_or(|holders| !holders.is_empty()) {
+                // Detached helpers are absent from the matching census. Once
+                // restored, they may write a caller cell before a following
+                // read. Never fold across that read using the earlier facts.
+                let captures = current_captures
+                    .filter(|_| !materialized && unfolded.is_empty() && !reordered)
+                    .unwrap_or_else(|| std::rc::Rc::new(census(body)));
+                let facts = Collapse { single_valued: &single_valued, captures: &captures, function: None, holders: holders.as_ref() };
                 collapse_value_results(&mut body.0, &facts, &FxHashSet::default());
                 crate::functions::refresh(body);
             }
@@ -19893,6 +19896,38 @@ mod tests {
         ];
         assert!(returned_before(&mixed).is_none());
         assert!(returned_before(&[return_one(local_value(&a))]).is_none());
+    }
+
+    #[test]
+    fn restored_writer_must_run_before_the_caller_reads_its_captured_local() {
+        for writes in [true, false] {
+            let (f, x, v) = (local("pick"), local("x"), local("result"));
+            let prefix = || if writes {
+                assign_local(&x, number(2.0), false)
+            } else {
+                Statement::Call(global_call("watch", vec![local_value(&x)]))
+            };
+            let value = |a: f64| bin(global("base"), BinaryOperation::Add, number(a));
+            let branch = |leaf: &dyn Fn(RValue) -> Statement| if_stmt(
+                global("test"), vec![leaf(value(3.0))], vec![leaf(value(4.0))],
+            );
+            let helper = closure_of(42, false, vec![Upvalue::Ref(x.clone())], vec![
+                prefix(), branch(&return_one),
+            ]).into_closure().unwrap();
+            let mut aside = vec![(f.clone(), helper)];
+            let mut caller = Block(vec![
+                assign_local(&x, number(1.0), true),
+                prefix(), init_less_decl(&v),
+                branch(&|value| assign_local(&v, value, false)),
+                Return::new(vec![local_value(&x), local_value(&v)]).into(),
+            ]);
+            deinline_with_orphans(&mut caller, &mut aside);
+            let text = caller.to_string();
+            assert!(aside.is_empty(), "{writes}: {text}");
+            assert_eq!(text.contains("local result = pick()"), writes, "{text}");
+            assert_eq!(text.contains("return x, result"), writes, "{text}");
+            assert_eq!(text.contains("return x, pick()"), !writes, "{text}");
+        }
     }
 
     #[test]
