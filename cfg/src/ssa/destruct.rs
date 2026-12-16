@@ -4,7 +4,7 @@ use ast::{LocalRw, RcLocal, Traverse};
 use ast::FxIndexMap as IndexMap;
 use itertools::Itertools;
 use petgraph::{
-    stable_graph::NodeIndex,
+    stable_graph::{EdgeIndex, NodeIndex},
     visit::{Dfs, DfsPostOrder, EdgeRef, NodeIndexable, Walker},
     Direction,
 };
@@ -27,6 +27,41 @@ type Id = u32;
 const NONE: u32 = u32::MAX;
 /// The value class of a local alone in it.
 const ALONE: u32 = NONE - 1;
+
+/// A block is lifted once. The destination number tags each predecessor
+/// visited while splitting its edges, so parallel edges stay one group.
+#[derive(Default)]
+struct Transfers {
+    visited_for: Vec<u32>,
+    edges: Vec<EdgeIndex>,
+    origins: Vec<(u64, u64)>,
+}
+
+impl Transfers {
+    fn visit(&mut self, predecessor: NodeIndex, target: NodeIndex) -> bool {
+        let index = predecessor.index();
+        if self.visited_for.len() <= index {
+            self.visited_for.resize(index + 1, NONE);
+        }
+        let tag = target.index() as u32;
+        std::mem::replace(&mut self.visited_for[index], tag) != tag
+    }
+}
+
+/// Remove the same ordered positions from both sides of a parallel copy.
+fn remove_positions<T>(operands: &mut Vec<T>, copies: &[(usize, Id, Id)]) {
+    if let [(index, _, _)] = copies {
+        operands.remove(*index);
+        return;
+    }
+    let mut removed = copies.iter().map(|c| c.0).peekable();
+    let mut index = 0;
+    operands.retain(|_| {
+        let keep = removed.next_if_eq(&index).is_none();
+        index += 1;
+        keep
+    });
+}
 
 /// Where a value comes to be: its block's place in dominator preorder, then
 /// its place in the block, parameters before statements.
@@ -1611,47 +1646,36 @@ impl<'a> Destructor<'a> {
         self.definition(a) < self.definition(b)
     }
 
-    // coalesces all params in congruence classes
+    // Transport classes are joined in node order, then incoming-edge
+    // order. Only argument lists change, never the graph topology here.
     fn coalesce_params(&mut self) {
-        if self.function.graph().edge_weights().all(|edge| edge.arguments.is_empty()) {
+        let graph = self.function.graph();
+        if graph.edge_weights().all(|edge| edge.arguments.is_empty()) {
             return;
         }
-        for node in self.function.graph().node_indices().collect::<Vec<_>>() {
-            for edge in self
-                .function
-                .graph()
-                .edges_directed(node, Direction::Incoming)
-                .map(|e| e.id())
-                .collect::<Vec<_>>()
-            {
-                let args = std::mem::take(
-                    &mut self
-                        .function
-                        .graph_mut()
-                        .edge_weight_mut(edge)
-                        .unwrap()
-                        .arguments,
-                );
-
-                for (param, arg) in args {
-                    let arg = self.locals.number(&arg.into_local().unwrap());
-                    let param = self.locals.number(&param);
-                    let class = self.class_of(param);
-                    // A cell's transport already sits in the cell's class; the
-                    // parameter is one of its versions and joins it whole, or
-                    // the two classes would each keep part of the cell.
-                    let cell = self.locals[arg].class;
-                    if cell != NONE {
-                        if cell != class {
-                            self.merge_congruence_classes(cell, class);
-                        }
-                        continue;
+        let edges = graph.node_indices()
+            .flat_map(|node| graph.edges_directed(node, Direction::Incoming))
+            .filter(|edge| !edge.weight().arguments.is_empty())
+            .map(|edge| edge.id())
+            .collect::<Vec<_>>();
+        for edge in edges {
+            let args = std::mem::take(&mut self.function.graph_mut().edge_weight_mut(edge).unwrap().arguments);
+            for (param, arg) in args {
+                let arg = self.locals.number(&arg.into_local().unwrap());
+                let param = self.locals.number(&param);
+                let class = self.class_of(param);
+                // A cell's transport already sits in the cell's class; the
+                // parameter is one of its versions and joins it whole.
+                let cell = self.locals[arg].class;
+                if cell != NONE {
+                    if cell != class {
+                        self.merge_congruence_classes(cell, class);
                     }
-
-                    let point = self.definition(arg);
-                    self.classes[class as usize].insert(point, arg, &self.locals.names);
-                    self.locals[arg].class = class;
+                    continue;
                 }
+                let point = self.definition(arg);
+                self.classes[class as usize].insert(point, arg, &self.locals.names);
+                self.locals[arg].class = class;
             }
         }
     }
@@ -1703,68 +1727,47 @@ impl<'a> Destructor<'a> {
             .unwrap_or(false)
     }
 
-    fn coalesce_copies_for_block(&mut self, node: NodeIndex, same_register_only: bool) {
+    /// Return true only for a redundant transport. The read counts stay
+    /// unchanged until all decisions for this parallel assignment are made.
+    fn redundant_copy(&mut self, left: Id, right: Id, same_register_only: bool) -> bool {
+        let (dest, source) = (&self.locals[left], &self.locals[right]);
+        debug_assert!(!(dest.parameter && source.incoming) || source.parameter && dest.incoming);
+        if dest.cell || source.cell {
+            return self.coalesce_unwritten_cell_copy(left, right);
+        }
+        if same_register_only {
+            if !self.group(left).is_some_and(|group| self.group(right) == Some(group)) {
+                return false;
+            }
+        } else if self.locals.name(left).0.lock().4.assigned {
+            return false;
+        }
+        !self.would_make_loop_result_a_cell(left, right)
+            && (self.try_coalesce_copy_by_value(left, right) || self.try_coalesce_copy_by_sharing(left, right))
+    }
+
+    fn coalesce_copies_for_block(&mut self, node: NodeIndex, same_register_only: bool, copies: &mut Vec<(usize, Id, Id)>) {
         for stat_index in 0..self.function.block(node).unwrap().len() {
             let ast::Statement::Assign(assign) = &self.function.block(node).unwrap()[stat_index] else { continue };
-            let copies = assign.left.iter().zip(&assign.right).enumerate()
-                .filter_map(|(i, (left, right))| {
-                    let number = |local| self.locals.find(local).unwrap();
-                    Some((i, number(left.as_local()?), number(right.as_local()?)))
-                })
-                .collect::<Vec<_>>();
-            let mut to_remove = Vec::new();
-            for (i, left, right) in copies {
-                let (left_info, right_info) = (&self.locals[left], &self.locals[right]);
-                // upvalues in and parameters cannot be coalesced
-                debug_assert!(
-                    !(left_info.parameter && right_info.incoming)
-                        || right_info.parameter && left_info.incoming
-                );
-
-                if left_info.cell || right_info.cell {
-                    if self.coalesce_unwritten_cell_copy(left, right) {
-                        to_remove.push((i, right));
-                    }
-                    continue;
-                }
-                // An assignment of one variable to another.
-                if !same_register_only && self.locals.name(left).0.lock().4.assigned {
-                    continue;
-                }
-                if same_register_only
-                    && !self.group(left).is_some_and(|group| self.group(right) == Some(group))
-                {
-                    continue;
-                }
-
-                if self.would_make_loop_result_a_cell(left, right) {
-                    continue;
-                }
-                if self.try_coalesce_copy_by_value(left, right)
-                    || self.try_coalesce_copy_by_sharing(left, right)
-                {
-                    to_remove.push((i, right));
-                }
-            }
-            if to_remove.is_empty() {
-                continue;
-            }
+            copies.clear();
+            copies.extend(assign.left.iter().zip(&assign.right).enumerate().filter_map(|(i, (left, right))| {
+                let number = |local| self.locals.find(local).unwrap();
+                Some((i, number(left.as_local()?), number(right.as_local()?)))
+            }));
+            copies.retain(|&(_, left, right)| self.redundant_copy(left, right, same_register_only));
+            if copies.is_empty() { continue; }
             let block = self.function.block_mut(node).unwrap();
             let assign = block[stat_index].as_assign_mut().unwrap();
-            for (i, right) in to_remove.into_iter().rev() {
-                assign.left.remove(i);
-                assign.right.remove(i);
+            for &(_, _, right) in copies.iter() {
                 self.locals[right].reads -= 1;
             }
+            remove_positions(&mut assign.left, copies);
+            remove_positions(&mut assign.right, copies);
             if assign.left.is_empty() {
                 block[stat_index] = ast::Empty {}.into();
             }
         }
-
-        // we check block.ast.len() elsewhere and do `i - ` elsewhere so we need to get rid of empty statements
-        // TODO: fix here and elsewhere, see inline.rs
-        let block = self.function.block_mut(node).unwrap();
-        block.retain(|s| s.as_empty().is_none());
+        self.function.block_mut(node).unwrap().retain(|s| s.as_empty().is_none());
     }
 
     /// Greedy copy coalescing; every merge is still checked for interference,
@@ -1787,15 +1790,16 @@ impl<'a> Destructor<'a> {
             .filter(|node| self.copying.contains(node))
             .collect::<Vec<_>>();
         let sweeps: &[bool] = if self.register_groups.is_some() { &[true, false] } else { &[false] };
+        let mut copies = Vec::new();
         for &same_register_only in sweeps {
             for &node in &nodes {
                 if self.undesirable_blocks.contains(&node) {
-                    self.coalesce_copies_for_block(node, same_register_only);
+                    self.coalesce_copies_for_block(node, same_register_only, &mut copies);
                 }
             }
 
             for &node in &nodes {
-                self.coalesce_copies_for_block(node, same_register_only);
+                self.coalesce_copies_for_block(node, same_register_only, &mut copies);
             }
             if same_register_only && !self.function.inlined_elsewhere {
                 self.coalesce_parameters();
@@ -2585,6 +2589,7 @@ impl<'a> Destructor<'a> {
     }
 
     fn lift_params(&mut self) {
+        let mut scratch = Transfers::default();
         for node in self.function.graph().node_indices().collect::<Vec<_>>() {
             let incoming = || self.function.graph().edges_directed(node, Direction::Incoming);
             if incoming().all(|edge| edge.weight().arguments.is_empty()) {
@@ -2592,14 +2597,14 @@ impl<'a> Destructor<'a> {
                 assert!(incoming().all(|edge| edge.weight().branch_type == BranchType::Unconditional
                     || self.function.edges(edge.source()).count() != 1));
             } else {
-                self.lift_block_params(node);
+                self.lift_block_params(node, &mut scratch);
             }
         }
     }
 
     // Note that the phi-functions do not have a circular dependency and are ordered accordingly (we have to do this before),
     // i.e., no variable that is defined by a Phi-function is used in a 'later' phi-function.
-    fn lift_block_params(&mut self, node: NodeIndex) {
+    fn lift_block_params(&mut self, node: NodeIndex, scratch: &mut Transfers) {
         let mut param_map = FxHashMap::default();
         if let Some((_, BlockEdge { arguments, .. })) = self.function.edges_to_block(node).next() {
             for param in arguments.iter().map(|(p, _)| p) {
@@ -2636,30 +2641,27 @@ impl<'a> Destructor<'a> {
             );
         }
 
-        let mut visited = FxHashSet::default();
         let mut preds = self.function.predecessor_blocks(node).detach();
         while let Some((_, pred)) = preds.next(self.function.graph()) {
-            // if there are multiple edges from b0 -> b1, b0 will occur more than once.
-            if visited.contains(&pred) {
+            if !scratch.visit(pred, node) {
                 continue;
             }
-            visited.insert(pred);
-
-            let edges = self.function.edges(pred).collect::<Vec<_>>();
-            let is_unconditional = edges.len() == 1;
-            if is_unconditional {
-                assert!(edges[0].weight().branch_type == BranchType::Unconditional);
+            // Snapshot IDs in outgoing order before mutating the graph.
+            // Count all outgoing edges, including the ones to other blocks.
+            scratch.edges.clear();
+            let mut outgoing = 0;
+            let mut has_branch = false;
+            for edge in self.function.edges(pred) {
+                outgoing += 1;
+                has_branch |= edge.weight().branch_type != BranchType::Unconditional;
+                if edge.target() == node { scratch.edges.push(edge.id()); }
             }
-
-            let edges_to_node = edges
-                .iter()
-                .filter(|e| e.target() == node)
-                .map(|e| e.id())
-                .collect::<Vec<_>>();
-
-            for &edge in &edges_to_node {
+            let is_unconditional = outgoing == 1;
+            assert!(!is_unconditional || !has_branch);
+            for i in 0..scratch.edges.len() {
+                let edge = scratch.edges[i];
                 let trace_enabled = self.function.provenance.is_some();
-                let mut transport_origins = Vec::new();
+                let transport_origins = &mut scratch.origins;
                 let mut omitted_transports = 0;
                 let args = self
                     .function
@@ -2723,7 +2725,7 @@ impl<'a> Destructor<'a> {
 
                 if let Some(trace) = &mut self.function.provenance {
                     trace.dropped_records += omitted_transports;
-                    for (from, to) in transport_origins {
+                    for (from, to) in transport_origins.drain(..) {
                         trace.local_map_ids("phi_edge_transport", from, to);
                     }
                 }
@@ -2782,7 +2784,7 @@ impl<'a> Destructor<'a> {
                             assign_block,
                             BlockEdge::new(edge.branch_type),
                         );
-                        visited.insert(assign_block);
+                        scratch.visit(assign_block, node);
                     }
 
                     let block = self.function.block_mut(assign_block).unwrap();
@@ -2879,6 +2881,68 @@ impl<'a> Destructor<'a> {
 #[cfg(test)]
 mod copy_sharing_regressions {
     use super::*;
+
+    #[test]
+    fn remove_matching_copy_positions_preserves_both_unpaired_tails() {
+        for left in 0..=7 {
+            for right in 0..=7 {
+                for mask in 0..1 << left.min(right) {
+                    let mut lhs = (0..left).collect::<Vec<usize>>();
+                    let mut rhs = (100..100 + right).collect::<Vec<usize>>();
+                    let copies = (0..left.min(right))
+                        .filter(|&i| mask & (1 << i) != 0)
+                        .map(|i| (i, 1, 2))
+                        .collect::<Vec<_>>();
+                    let (mut old_lhs, mut old_rhs) = (lhs.clone(), rhs.clone());
+                    for &(i, _, _) in copies.iter().rev() {
+                        old_lhs.remove(i);
+                        old_rhs.remove(i);
+                    }
+                    remove_positions(&mut lhs, &copies);
+                    remove_positions(&mut rhs, &copies);
+                    assert_eq!((lhs, rhs), (old_lhs, old_rhs));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_edges_split_exactly_once_and_keep_their_own_inputs() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        function.set_entry(entry);
+        let join = function.new_block();
+        let param = RcLocal::default();
+        let inputs = [RcLocal::default(), RcLocal::default()];
+        let kinds = [BranchType::Then, BranchType::Else];
+        let edges = kinds.iter().zip(&inputs).map(|(branch_type, input)| {
+            (join, BlockEdge {
+                branch_type: branch_type.clone(),
+                arguments: vec![(param.clone(), input.clone().into())],
+            })
+        }).collect();
+        function.set_edges(entry, edges);
+        let mut destructor = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
+        destructor.lift_params();
+        assert_eq!(destructor.split_blocks.len(), 2);
+        let graph = destructor.function;
+        let phi = graph.block(join).unwrap()[0].as_assign().unwrap();
+        assert_eq!(phi.left[0].as_local(), Some(&param));
+        for (kind, input) in kinds.iter().zip(&inputs) {
+            let edge = graph.edges(entry).find(|edge| edge.weight().branch_type == *kind).unwrap();
+            assert!(edge.weight().arguments.is_empty());
+            let split = edge.target();
+            let copy = graph.block(split).unwrap();
+            assert_eq!(copy.len(), 1);
+            let copy = copy[0].as_assign().unwrap();
+            assert_eq!(copy.right[0].as_local(), Some(input));
+            let edge = graph.edges(split).exactly_one().ok().unwrap();
+            assert_eq!(edge.target(), join);
+            let [(dest, source)] = edge.weight().arguments.as_slice() else { panic!() };
+            assert_eq!(Some(dest), phi.right[0].as_local());
+            assert_eq!(source.as_local(), copy.left[0].as_local());
+        }
+    }
 
     thread_local! {
         /// Makes [`Destructor::check_interfere`] walk every member.
