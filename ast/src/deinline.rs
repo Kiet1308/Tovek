@@ -4142,8 +4142,9 @@ fn unify_stmt(t: &Target, p: &Statement, c: &Statement, b: &mut Bindings) -> Res
             // as `not v or v.P ~= c`, as SSA leaves a copy's): truthiness is
             // all a condition gives, and the reduction keeps it (NaN-safe).
             let reduced = pf.condition.clone().reduce_condition();
+            let site_condition = cf.condition.clone().reduce_condition();
             let mut br = b.clone();
-            let direct = unify_rvalue(&ctx, &reduced, &cf.condition.clone().reduce_condition(), &mut br)
+            let direct = unify_rvalue(&ctx, &reduced, &site_condition, &mut br)
                 .and_then(|_| unify_block(t, &pf.then_block.lock().0, &cf.then_block.lock().0, &mut br))
                 .and_then(|_| unify_block(t, &pf.else_block.lock().0, &cf.else_block.lock().0, &mut br));
             if direct.is_ok() {
@@ -4157,7 +4158,6 @@ fn unify_stmt(t: &Target, p: &Statement, c: &Statement, b: &mut Bindings) -> Res
             // arm unifies with the site's one.
             if let Some((joined, inner, others)) = guard_chain(pf) {
                 let joined = joined.reduce_condition();
-                let site_condition = cf.condition.clone().reduce_condition();
                 for (condition, then_block, else_block) in [(&site_condition, &cf.then_block, &cf.else_block), (&negated, &cf.else_block, &cf.then_block)] {
                     let mut bg = b.clone();
                     let joined_ok = unify_rvalue(&ctx, &joined, condition, &mut bg)
@@ -4368,19 +4368,29 @@ pub(crate) fn unify_lvalue(
 /// An `if` whose then arm is one `if`, and so on (two at least): their
 /// conditions joined by `and`, the innermost then arm, and every else arm.
 fn guard_chain(branch: &If) -> Option<(RValue, Vec<Statement>, Vec<Vec<Statement>>)> {
-    let mut conditions = vec![branch.condition.clone()];
-    let mut others = vec![branch.else_block.lock().0.clone()];
-    let mut inner = branch.then_block.lock().0.clone();
-    while let [Statement::If(nested)] = inner.as_slice() {
-        conditions.push(nested.condition.clone());
-        others.push(nested.else_block.lock().0.clone());
-        let next = nested.then_block.lock().0.clone();
-        inner = next;
+    // A failed comparison of two ordinary branches gets here too. Walk
+    // handles first and copy only the leaves of a real chain. Release the
+    // current lock before inspecting another (possibly shared) arm.
+    let mut current = branch.then_block.clone();
+    let mut conditions = Vec::new();
+    let mut alternatives = Vec::new();
+    loop {
+        let next = {
+            let block = current.lock();
+            let [Statement::If(nested)] = block.0.as_slice() else { break };
+            if conditions.is_empty() {
+                conditions.push(branch.condition.clone());
+                alternatives.push(branch.else_block.clone());
+            }
+            conditions.push(nested.condition.clone());
+            alternatives.push(nested.else_block.clone());
+            nested.then_block.clone()
+        };
+        current = next;
     }
-    if conditions.len() < 2 {
-        return None;
-    }
-    let last = conditions.pop().unwrap();
+    let last = conditions.pop()?;
+    let inner = current.lock().0.clone();
+    let others = alternatives.into_iter().map(|block| block.lock().0.clone()).collect();
     let joined = conditions.into_iter().rev().fold(last, |right, left| RValue::Binary(Binary::new(left, right, BinaryOperation::And)));
     Some((joined, inner, others))
 }
@@ -15312,6 +15322,20 @@ mod tests {
 
     fn global(name: &str) -> RValue {
         RValue::Global(Global::from(name))
+    }
+
+    #[test]
+    fn joined_guard_keeps_test_order_and_every_alternative() {
+        let leaf = |v| vec![Statement::Return(Return::new(vec![number(v)]))];
+        let branch = if_stmt(global("c"), leaf(0.0), leaf(3.0));
+        assert!(guard_chain(branch.as_if().unwrap()).is_none());
+        let branch = if_stmt(global("b"), vec![branch], leaf(2.0));
+        let branch = if_stmt(global("a"), vec![branch], leaf(1.0));
+        let (test, body, others) = guard_chain(branch.as_if().unwrap()).unwrap();
+        let expected = bin(global("a"), BinaryOperation::And, bin(global("b"), BinaryOperation::And, global("c")));
+        assert!(rvalue_exact_eq(&test, &expected));
+        assert_eq!(body, leaf(0.0));
+        assert_eq!(others, vec![leaf(1.0), leaf(2.0), leaf(3.0)]);
     }
 
     fn string(value: &str) -> RValue {
