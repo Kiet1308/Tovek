@@ -152,6 +152,7 @@ struct Graph {
     functions: BTreeMap<u64, FunctionRoles>,
     results: Vec<ResultUse>,
     reads: Vec<(u64, String)>,
+    derived: Vec<(u64, String, &'static str)>,
     joins: Vec<(u64, u64, u64)>,
     calls: Vec<(Option<u64>, Vec<Option<u64>>)>,
     /// `local value = use(state)`: (value, state).
@@ -393,7 +394,7 @@ impl Graph {
             options, nodes: Default::default(), order: Vec::new(), scopes: vec![None],
             clock: 0, scope_declarations: vec![Vec::new()], global_references: FxHashMap::default(),
             globals: BTreeSet::new(), copies: Vec::new(), functions: BTreeMap::new(),
-            results: Vec::new(), reads: Vec::new(), joins: Vec::new(), calls: Vec::new(),
+            results: Vec::new(), reads: Vec::new(), derived: Vec::new(), joins: Vec::new(), calls: Vec::new(),
             state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(),
             rebuilt_results: Vec::new(), closures: BTreeMap::new(),
             report: Report::default(),
@@ -603,7 +604,9 @@ impl Graph {
         let Some(name) = field_role(key) else {
             return;
         };
-        self.node(local);
+        if let Some(node) = self.node(local) && name == "instance" {
+            node.signals.as_instance();
+        }
         self.candidate(
             local.stable_id(),
             Candidate {
@@ -625,6 +628,11 @@ impl Graph {
     }
 
     fn call(&mut self, call: &Call) {
+        if let [RValue::Local(object), _] = call.arguments.as_slice()
+            && matches!(&*call.value, RValue::Global(g) if g.0 == b"setmetatable")
+            && let Some(node) = self.nodes.get_mut(&object.stable_id()) {
+            node.signals.given_metatable();
+        }
         if let Some(id) = roles::require_root(call)
             && let Some(node) = self.nodes.get_mut(&id) {
             node.signals.import();
@@ -725,7 +733,12 @@ impl Graph {
                 }
             }
             RValue::Call(call) | RValue::Select(Select::Call(call)) => self.call(call),
-            RValue::MethodCall(_) | RValue::Select(Select::MethodCall(_)) => {
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                if let [RValue::Local(arg)] = call.arguments.as_slice()
+                    && call.method.starts_with("Get") && call.method.contains("By") && call.method.ends_with("Id")
+                    && let Some(node) = self.nodes.get_mut(&arg.stable_id()) {
+                    node.signals.by_id();
+                }
                 self.report.unresolved_calls += 1
             }
             _ => {}
@@ -840,6 +853,12 @@ impl Graph {
                             LValue::Local(local) => {
                                 if let RValue::Local(source) = right {
                                     self.copies.push((local.stable_id(), source.stable_id()));
+                                }
+                                if assign.prefix && assign.left.len() == 1 && assign.right.len() == 1
+                                    && let Some((name,reason)) = roles::derived(right, |id| self.nodes.get(&id)
+                                        .is_some_and(|node| node.module_leaf.as_deref() == Some("Symbol")))
+                                {
+                                    self.derived.push((local.stable_id(),name,reason));
                                 }
                                 if assign.prefix && !assign.parallel && assign.left.len() == 1 && assign.right.len() == 1
                                     && let Some(name) = arithmetic_snapshot_role(right)
@@ -1410,6 +1429,14 @@ impl Graph {
                 }
             }
             self.name_rebuilt_results();
+            for (id,name,reason) in std::mem::take(&mut self.derived) {
+                if !self.immutable(id) { continue; }
+                self.candidate(id, Candidate {
+                    name, priority: 92, reason,
+                    witness: report_witness(self.options.emit_report, || format!("binding b{id}: {reason}")),
+                    from_binding: None,
+                });
+            }
             for position in 0..self.order.len() {
                 let id = self.order[position];
                 let node = &self.nodes[&id];
@@ -1460,7 +1487,9 @@ impl Graph {
                 || matches!(base_name(node), "parent" | "frozen" | "text")
                     && node.candidates.iter().any(|c| c.priority == 92)
                 || matches!(base_name(node), "input" | "tweenInfo" | "raycastResult")
-                    && node.candidates.iter().any(|c| c.reason == "conflicting_field_roles")) {
+                    && node.candidates.iter().any(|c| c.reason == "conflicting_field_roles")
+                || base_name(node) == "named" && node.candidates.iter().any(|c| c.reason == "symbol_label")
+                || base_name(node) == "class" && node.candidates.iter().any(|c| c.reason == "metatable_instance_field")) {
                 "kept_existing_role"
             } else {
                 let floor = rename_floor(node);

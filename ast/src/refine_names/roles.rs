@@ -1,7 +1,7 @@
 //! Small, independent observations attached to a stable binding. Individual
 //! field names never establish a concrete type. Competing roles abstain.
 
-use super::{as_call, string};
+use super::{as_call, field_role, module_leaf, string, useful};
 use crate::{BinaryOperation, Call, RValue};
 
 #[derive(Default)]
@@ -12,6 +12,10 @@ pub(super) struct Signals {
     metatable: bool,
     index_table: bool,
     predicate: Option<Predicate>,
+    instance_field: bool,
+    given_metatable: bool,
+    id_pair: bool,
+    by_id: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +91,21 @@ impl Signals {
         self.parent_chain = script_ancestor(value);
         self.metatable = frozen_index(value);
         self.predicate = comparison(value);
+        self.id_pair = fields(value).is_some_and(|(a, b)| {
+            a.strip_suffix("Id") == Some(b) || b.strip_suffix("Id") == Some(a)
+        });
+    }
+
+    pub fn as_instance(&mut self) {
+        self.instance_field = true;
+    }
+
+    pub fn given_metatable(&mut self) {
+        self.given_metatable = true;
+    }
+
+    pub fn by_id(&mut self) {
+        self.by_id = true;
     }
 
     pub fn import(&mut self) {
@@ -121,6 +140,12 @@ impl Signals {
         if table && self.index_table {
             accept("class", "method_index_table")?;
         }
+        if table && self.instance_field && self.given_metatable && !self.index_table {
+            accept("instance", "metatable_instance_field")?;
+        }
+        if self.id_pair && self.by_id {
+            accept("id", "identifier_field_and_lookup")?;
+        }
         let tween = (all(REPEAT | REVERSE) && any(DURATION | DELAY | STYLE))
             || (all(STYLE | DIRECTION) && any(DURATION | DELAY | REPEAT));
         let input = all(INPUT_TYPE) && any(INPUT_STATE | KEY_CODE);
@@ -137,6 +162,74 @@ impl Signals {
             accept("raycastResult", "raycast_fields")?;
         }
         result
+    }
+}
+
+/// Two static property reads from the very same receiver.
+fn fields(value: &RValue) -> Option<(&str, &str)> {
+    let RValue::Binary(or) = value else {
+        return None;
+    };
+    if or.operation != BinaryOperation::Or {
+        return None;
+    }
+    let (RValue::Index(left), RValue::Index(right)) = (&*or.left, &*or.right) else {
+        return None;
+    };
+    let (RValue::Local(a), RValue::Local(b)) = (&*left.left, &*right.left) else {
+        return None;
+    };
+    if a != b {
+        return None;
+    }
+    Some((string(&left.right)?, string(&right.right)?))
+}
+
+/// Hints from syntax that retains a name. These observations never
+/// participate in method resolution or evaluation order.
+pub(super) fn derived(
+    value: &RValue,
+    imported: impl Fn(u64) -> bool,
+) -> Option<(String, &'static str)> {
+    if let Some((a, b)) = fields(value) {
+        for (qualified, base) in [(a, b), (b, a)] {
+            if ["original", "default", "fallback", "custom"]
+                .iter()
+                .any(|prefix| {
+                    qualified.strip_prefix(prefix).is_some_and(|tail| {
+                        tail.starts_with(|c: char| c.is_ascii_uppercase())
+                            && tail.eq_ignore_ascii_case(base)
+                    })
+                })
+            {
+                return Some((field_role(base)?, "fallback_property"));
+            }
+        }
+        return None;
+    }
+    let call = as_call(value)?;
+    let RValue::Index(member) = &*call.value else {
+        return None;
+    };
+    match (string(&member.right)?, call.arguments.as_slice()) {
+        ("get" | "Get", []) => {
+            let source = module_leaf(&member.left)?;
+            let name = ["Config", "Settings", "Options"]
+                .iter()
+                .find(|suffix| source.ends_with(**suffix))?;
+            Some((name.to_ascii_lowercase(), "module_settings_getter"))
+        }
+        ("named", [arg]) => {
+            let RValue::Local(symbols) = &*member.left else {
+                return None;
+            };
+            let label = string(arg)?;
+            (label.starts_with(|c: char| c.is_ascii_uppercase())
+                && useful(label)
+                && imported(symbols.stable_id()))
+            .then(|| (label.to_owned(), "symbol_label"))
+        }
+        _ => None,
     }
 }
 
@@ -187,6 +280,55 @@ fn frozen_index(value: &RValue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_only_names_a_confirmed_symbol_and_fallbacks_must_share_a_receiver() {
+        use crate::{Binary, Index, Literal, RcLocal};
+        let field = |v, key: &str| {
+            RValue::Index(Index::new(
+                v,
+                Literal::String(key.as_bytes().to_vec()).into(),
+            ))
+        };
+        let owner = RcLocal::default();
+        let label: RValue = Call::new(
+            field(owner.clone().into(), "named"),
+            vec![Literal::String(b"Token".to_vec()).into()],
+        )
+        .into();
+        assert_eq!(derived(&label, |_| false), None);
+        assert_eq!(
+            derived(&label, |id| id == owner.stable_id()),
+            Some(("Token".into(), "symbol_label"))
+        );
+        let fallback = |other: RcLocal| {
+            RValue::Binary(Binary::new(
+                field(owner.clone().into(), "originalContext"),
+                field(other.into(), "context"),
+                BinaryOperation::Or,
+            ))
+        };
+        assert_eq!(derived(&fallback(RcLocal::default()), |_| false), None);
+        assert_eq!(
+            derived(&fallback(owner.clone()), |_| false),
+            Some(("context".into(), "fallback_property"))
+        );
+    }
+
+    #[test]
+    fn a_metatable_needs_independent_instance_evidence() {
+        let mut signals = Signals::default();
+        signals.given_metatable();
+        assert_eq!(signals.role(true), None);
+        signals.as_instance();
+        assert_eq!(signals.role(false), None);
+        assert_eq!(
+            signals.role(true),
+            Some(("instance", "metatable_instance_field"))
+        );
+        signals.index_table();
+        assert_eq!(signals.role(true), Some(("class", "method_index_table")));
+    }
 
     #[test]
     fn predicates_require_the_right_comparison_and_status_group() {
