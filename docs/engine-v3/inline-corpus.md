@@ -14,6 +14,16 @@ python3 scripts/check_inline_corpus.py \
 
 For a failure, locate the row by `group` and `case`. The retained directory contains the original Luau, the original bytecode, the base64 input, the emitted source, the recompiled bytecode and the stats for the group. Compiler events and the VM observation digests are in the report. A label identifies a specific caller and helper prototype. The compiler may separately inline another call in the same file.
 
+## Captured reads after call recovery
+
+Keep the small regression in `luau-lifter/tests/fixtures/inlined_capture_before_return.luau` and its O2g1 bytecode together. The helper writes to the first returned local. The later read must observe the write even when the helper declaration was temporarily detached for matching.
+
+The separate order check generates 17 use sites, three cell behaviors and two declaration forms. It covers all three input debug levels at O2 and recompiles the output at O0, O1 and O2. These 918 VM comparisons are separate from the call-recovery score. A read-only capture still permits the short form when safe.
+
+```sh
+python scripts/check_capture_order.py --compiler luau-compile --labeled labeled/luau-compile --vm benchmark-vm --lifter target/release/luau-lifter --report target/capture-order.json
+```
+
 ## What the checks establish
 
 - The 768 development programs pair 48 source families with manual versions in multiline and single-line layouts. The profiles are O1g1 and O2g0 through O2g2.

@@ -155,6 +155,15 @@ jobs:
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --lifter target/release/luau-lifter --report "$RUNNER_TEMP/engine-calls.json"
 
+      - name: Check read order around helpers that write a captured local
+        run: |
+          python3 scripts/check_capture_order.py \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --labeled "$RUNNER_TEMP/labeled-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --workers 2 \
+            --report "$RUNNER_TEMP/engine-capture-order.json"
+
       - name: Replay the paired inline corpus with compiler labels and binding checks
         run: |
           python3 scripts/check_inline_corpus.py \
