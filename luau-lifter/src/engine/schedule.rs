@@ -3,6 +3,8 @@
 //! pending job that fits after each completion.
 
 mod admission;
+mod jobs;
+pub(crate) use jobs::requests;
 
 use parking_lot::Mutex;
 use rayon::prelude::*;
@@ -12,18 +14,27 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-/// Admission is based on input bytes, independent of the limits on any one
-/// request. An oversize job can run alone and retains its full logical budget.
+/// Concurrency limits are independent of the limits on any one request.
+/// An oversize job can run alone and retains its full logical budget.
 #[derive(Clone, Copy, Debug)]
 pub struct BatchLimits {
     pub request: super::Limits,
     pub parallel_input_bytes: usize,
+    /// Combined reservation for active recovery jobs, estimated from
+    /// validated closure expansion. This is not an RSS limit. Use zero
+    /// for exclusive execution or usize::MAX for input-byte scheduling only.
+    pub parallel_work_bytes: usize,
 }
 
 impl Default for BatchLimits {
     fn default() -> Self {
         Self {
             request: super::Limits::default(),
+            parallel_work_bytes: if cfg!(target_arch = "wasm32") {
+                32 << 20
+            } else {
+                256 << 20
+            },
             parallel_input_bytes: if cfg!(target_arch = "wasm32") {
                 4 << 20
             } else {

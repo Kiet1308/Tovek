@@ -601,3 +601,69 @@ fn checked_relations_spell_the_evaluation_order_and_keep_negation() {
         "{text}"
     );
 }
+
+#[test]
+fn decoded_windows_keep_every_slot_and_diagnostic_across_mixed_budgets() {
+    use luau_lifter::{BatchInput, decompile_batch_with_limits, engine::BatchLimits};
+    let a = include_bytes!("fixtures/guarded_results.luaubc");
+    let b = include_bytes!("fixtures/checked_branches.luaubc");
+    let items = [
+        (a.as_slice(), 1, "Alpha"),
+        (&[99, 1, 2][..], 1, "bad"),
+        (b.as_slice(), 1, "Beta"),
+        (b"\0example".as_slice(), 1, "message"),
+        (a, 1, "Alpha"),
+        (b, 1, "Gamma"),
+        (a, 203, "wrong_key"),
+        (&[][..], 1, "empty"),
+        (a, 1, "Delta"),
+    ]
+    .map(|(bytecode, encode_key, name)| BatchInput {
+        bytecode,
+        encode_key,
+        script_name: Some(name),
+    });
+    let settings = EngineOptions::default();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .stack_size(8 << 20)
+        .build()
+        .unwrap();
+    for cap in [usize::MAX, 16] {
+        let mut limits = BatchLimits::default();
+        limits.request.output_bytes = cap;
+        let expected = items
+            .iter()
+            .map(|item| {
+                Request {
+                    bytecode: item.bytecode,
+                    encode_key: item.encode_key,
+                    script_name: item.script_name,
+                    settings,
+                    analysis: false,
+                }
+                .execute_with_limits(limits.request, None)
+                .map(|r| r.source)
+                .map_err(|e| e.message)
+            })
+            .collect::<Vec<_>>();
+        assert!(expected[1].is_err());
+        assert_eq!(expected[0].is_ok(), cap > 16);
+        for (bytes, working) in [
+            (0, 0),
+            (1 << 20, 0),
+            (250, 96 << 10),
+            (1 << 20, 128 << 10),
+            (1 << 20, 8 << 20),
+            (usize::MAX, usize::MAX),
+        ] {
+            limits.parallel_input_bytes = bytes;
+            limits.parallel_work_bytes = working;
+            let actual = pool.install(|| decompile_batch_with_limits(&items, settings, limits));
+            assert_eq!(
+                actual, expected,
+                "input={bytes} working={working} output={cap}"
+            );
+        }
+    }
+}

@@ -192,17 +192,18 @@ impl<'a> Request<'a> {
         if let Some(report) = report.as_deref_mut() {
             *report = EngineReport::default();
         }
-        // Isolate every phase, including input validation and presentation.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            driver::run(self, limits, report)
-        }))
-        .unwrap_or_else(|payload| {
-            Err(DecompileFailure::message(format!(
-                "panicked: {}",
-                crate::panic_payload_message(payload.as_ref())
-            )))
-        })
+        isolated(|| driver::run(self, limits, report, None))
     }
+}
+
+// A parse or recovery panic must fail only its original batch slot.
+fn isolated<T>(work: impl FnOnce() -> Result<T, DecompileFailure>) -> Result<T, DecompileFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|payload| {
+        Err(DecompileFailure::message(format!(
+            "panicked: {}",
+            crate::panic_payload_message(payload.as_ref())
+        )))
+    })
 }
 
 #[cfg(test)]

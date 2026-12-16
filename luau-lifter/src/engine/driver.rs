@@ -18,10 +18,11 @@ use crate::{
 };
 use ast::coalesce_locals::Sharing;
 
-pub(super) fn run(
-    request: Request<'_>,
+pub(super) fn run<'a>(
+    request: Request<'a>,
     limits: super::Limits,
     report: Option<&mut EngineReport>,
+    prepared: Option<Result<Input<'a>, DecompileFailure>>,
 ) -> Result<DecompileArtifact, DecompileFailure> {
     let mut options = request.settings.options();
     if request.settings.frames == super::CallFrames::Preserve {
@@ -41,7 +42,9 @@ pub(super) fn run(
     let (facts, mut raw) = {
         let _span = ast::telemetry::Span::new("DESER_LIFT");
         let _timer = prof::Timer::new(&prof::DESER_LIFT);
-        match Input::read(request.bytecode, request.encode_key, limits)? {
+        match prepared
+            .unwrap_or_else(|| Input::read(request.bytecode, request.encode_key, limits))?
+        {
             Input::CompilerMessage(msg) => {
                 let mut output = super::budget::Output::new(msg.len(), limits.output_bytes);
                 compile_error_source(&msg, &mut output).map_err(|_| output.error())?;

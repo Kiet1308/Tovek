@@ -9,7 +9,7 @@ use crate::{
 };
 pub(crate) use graph::validate_graph;
 
-pub(super) struct VerifiedChunk<'a>(Chunk<'a>);
+pub(super) struct VerifiedChunk<'a>(Chunk<'a>, budget::Expansion);
 
 pub(super) enum Input<'a> {
     CompilerMessage(String),
@@ -40,18 +40,22 @@ impl<'a> Input<'a> {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        validate_graph(&chunk.functions, chunk.main)
-            .map_err(|err| rejected("prototype_graph", err))?
-            .admit(limits)?;
+        let expansion = validate_graph(&chunk.functions, chunk.main)
+            .map_err(|err| rejected("prototype_graph", err))?;
+        expansion.admit(limits)?;
         validate_source_spellings(&chunk).map_err(|err| rejected("unspellable", err))?;
         bytecode_validate::validate(&chunk).map_err(|err| rejected("instruction", err))?;
         bytecode_validate::admit_open_call_order(&chunk)
             .map_err(|err| rejected("open_call_order", err))?;
-        Ok(Self::Program(VerifiedChunk(chunk)))
+        Ok(Self::Program(VerifiedChunk(chunk, expansion)))
     }
 }
 
 impl<'a> VerifiedChunk<'a> {
+    pub fn expansion(&self) -> budget::Expansion {
+        self.1
+    }
+
     pub(super) fn into_chunk(self) -> Chunk<'a> {
         self.0
     }

@@ -1008,26 +1008,25 @@ pub fn decompile_batch_with_limits(
     settings: EngineOptions,
     limits: engine::BatchLimits,
 ) -> Vec<Result<String, String>> {
-    let decompile = |item: &BatchInput<'_>| {
+    let request = |index: usize| {
+        let item = &items[index];
         Request {
             bytecode: item.bytecode,
             encode_key: item.encode_key,
             script_name: item.script_name,
             settings,
             analysis: false,
-        }.execute_with_limits(limits.request, None).map(|result| result.source).map_err(|error| error.message)
+        }
     };
     // A diagnostic run must execute each requested item so traces/counters keep
     // their input cardinality. Ordinary batches can share immutable results for
     // identical complete contexts without waiting inside nested Rayon work.
     if items.len() < 2 || requires_fresh_decompilation() {
-        let sizes = items.iter().map(|item| item.bytecode.len()).collect::<Vec<_>>();
-        return engine::schedule::files(&sizes, limits.parallel_input_bytes, |i| decompile(&items[i]));
+        return engine::schedule::requests(items.len(), limits, request);
     }
     let (representatives, slots, mut remaining) = batch_layout(items);
-    let sizes = representatives.iter().map(|&index| items[index].bytecode.len()).collect::<Vec<_>>();
-    let mut results = engine::schedule::files(&sizes, limits.parallel_input_bytes,
-        |at| Some(decompile(&items[representatives[at]])));
+    let mut results = engine::schedule::requests(representatives.len(), limits, |at| request(representatives[at]))
+        .into_iter().map(Some).collect::<Vec<_>>();
     slots.into_iter().map(|slot| {
         remaining[slot] -= 1;
         if remaining[slot] == 0 { results[slot].take().unwrap() }
