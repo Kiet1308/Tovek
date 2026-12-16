@@ -552,8 +552,7 @@ fn helper_candidates(
         if !may_be_one_return(&g.body) {
             return;
         }
-        let shape = crate::deinline_safety::CaptureSafety::new(&g.body);
-        if !shape.complete() || shape.nodes() > 2048 { return; }
+        if !crate::deinline_safety::CaptureSafety::helper_within_shape_budget(&g.body) { return; }
         let pat = canon(&g.body.0);
         let expr = match pat.as_slice() {
             [Statement::Return(r)] if r.values.len() == 1 => r.values[0].clone(),

@@ -47,8 +47,6 @@ pub(crate) struct CaptureSafety {
     visited: FxHashSet<usize>,
     nodes: usize,
     literal_bytes: usize,
-    /// Read timing ignores literal contents and walks expression children iteratively.
-    read_timing: bool,
     /// The caller guarantees that numbers will not be respelled through libraries.
     literal_numbers: bool,
     /// The constants out of the tree while copies are matched.
@@ -133,11 +131,13 @@ enum Event {
 }
 
 /// How much a census traversal records: [`SHAPE`] only its size, depth and
-/// literal bounds; [`CAPTURES`] also captured locals and upvalues; [`FULL`]
-/// everything [`CaptureSafety::new`] answers.
+/// literal bounds; [`CAPTURES`] also captured locals and upvalues. [`TIMING`]
+/// records assignments and bound closures without reading literal contents
+/// or building the event log. [`FULL`] answers all helper queries.
 const SHAPE: u8 = 0;
 const CAPTURES: u8 = 1;
-const FULL: u8 = 2;
+const TIMING: u8 = 2;
+const FULL: u8 = 3;
 
 /// A local's writes against the closures capturing it, within its declaring
 /// function: every copy holds its final value when no write follows a
@@ -182,9 +182,23 @@ impl CaptureSafety {
 
     /// Capture identities and writes with the same bounds as read timing.
     pub(crate) fn writes_for_read_timing(body: &Block) -> Self {
-        let mut result = Self { read_timing: true, ..Default::default() };
-        result.block::<FULL, 200_000>(&body.0, 0, &FxHashSet::default(), None);
+        let mut result = Self::default();
+        result.block::<TIMING, 200_000>(&body.0, 0, &FxHashSet::default(), None);
         result.visited.clear();
+        // The full walk also charges deep expressions and literal bytes.
+        // Check the observable subset wherever both budgets allow it.
+        #[cfg(debug_assertions)]
+        if result.complete() {
+            let full = Self::new(body);
+            if full.complete() {
+                debug_assert_eq!(result.nodes, full.nodes);
+                debug_assert_eq!(result.rebound, full.rebound);
+                debug_assert_eq!(result.closure_written, full.closure_written);
+                debug_assert_eq!(result.upvalues, full.upvalues);
+                debug_assert_eq!(result.ambiguous_upvalues, full.ambiguous_upvalues);
+                debug_assert_eq!(result.calls.bound, full.calls.bound);
+            }
+        }
         result
     }
 
@@ -556,6 +570,7 @@ impl CaptureSafety {
             && import_cannot_raise(value)
     }
 
+    #[cfg(test)]
     pub(crate) fn nodes(&self) -> usize { self.nodes }
 
     /// Whether `local`, read in `function` (`None`: the chunk), is one of its
@@ -640,6 +655,9 @@ impl CaptureSafety {
     /// `upvalues`: the locals the function owning `statements` reads as
     /// upvalues; `owner`: its identity (`None`: the chunk).
     fn block<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, statements: &[Statement], depth: usize, upvalues: &FxHashSet<u64>, owner: Option<usize>) {
+        // Reuse one stack for all expression roots in this lexical block.
+        // A nested body has its own lock and cannot lend references here.
+        let mut pending = Vec::new();
         if FACTS >= FULL {
             self.frames.scans.extend((0..statements.len()).filter_map(|at| frame_scan(statements, at)));
         }
@@ -659,17 +677,17 @@ impl CaptureSafety {
             let statement_order = self.order + 1;
             self.order = statement_order;
             self.statement_order = statement_order;
-            if FACTS >= FULL {
+            if FACTS >= TIMING {
                 match statement {
                     Statement::NumericFor(node) => { self.rebound.insert(node.counter.stable_id()); }
                     Statement::GenericFor(node) => {
                         self.rebound.extend(node.res_locals.iter().map(crate::RcLocal::stable_id));
                     }
-                    Statement::Call(call) => self.call(call, owner),
+                    Statement::Call(call) if FACTS >= FULL => self.call(call, owner),
                     // `local function f` / `local f = function`: the closure's name.
                     Statement::Assign(assign) if assign.prefix => {
                         for left in &assign.left {
-                            if let LValue::Local(local) = left {
+                            if FACTS >= FULL && let LValue::Local(local) = left {
                                 self.events.push(Event::Declared { local: local.stable_id(), owner, parameter: false });
                             }
                         }
@@ -685,14 +703,14 @@ impl CaptureSafety {
                     _ => {}
                 }
             }
-            if FACTS >= FULL && let Statement::Assign(assign) = statement {
+            if FACTS >= TIMING && let Statement::Assign(assign) = statement {
                 for left in &assign.left {
                     match left {
-                        LValue::Global(global) => {
+                        LValue::Global(global) if FACTS >= FULL => {
                             self.written_globals.insert(global.0.clone());
                         }
                         // `math.foo = f` replaces a library member.
-                        LValue::Index(index) => {
+                        LValue::Index(index) if FACTS >= FULL => {
                             self.dynamic_environment |= names_environment_function(&index.right);
                             let mut base = &*index.left;
                             while let RValue::Index(inner) = base {
@@ -704,16 +722,18 @@ impl CaptureSafety {
                         }
                         LValue::Local(local) if !assign.prefix => {
                             self.rebound.insert(local.stable_id());
-                            self.assigned.insert(local.stable_id());
-                            // NEWCLOSURE stores the closure before running its
-                            // captures, so `f = function() f() end` captures the new `f`.
-                            let self_capture = matches!(assign.right.as_slice(), [RValue::Closure(closure)]
-                                if assign.left.len() == 1 && closure.upvalues.iter().any(|capture|
-                                    matches!(capture, Upvalue::Ref(captured) | Upvalue::Copy(captured) if captured == local)));
-                            self.events.push(Event::Written { local: local.stable_id(), owner, order: statement_order - u32::from(self_capture) });
+                            if FACTS >= FULL {
+                                self.assigned.insert(local.stable_id());
+                                // NEWCLOSURE stores the closure before running its
+                                // captures, so `f = function() f() end` captures the new `f`.
+                                let self_capture = matches!(assign.right.as_slice(), [RValue::Closure(closure)]
+                                    if assign.left.len() == 1 && closure.upvalues.iter().any(|capture|
+                                        matches!(capture, Upvalue::Ref(captured) | Upvalue::Copy(captured) if captured == local)));
+                                self.events.push(Event::Written { local: local.stable_id(), owner, order: statement_order - u32::from(self_capture) });
+                            }
                             if upvalues.contains(&local.stable_id()) {
                                 self.closure_written.insert(local.stable_id());
-                                if let Some(owner) = owner {
+                                if FACTS >= FULL && let Some(owner) = owner {
                                     self.calls.writers.entry(local.stable_id()).or_default().insert(owner);
                                 }
                             }
@@ -736,7 +756,11 @@ impl CaptureSafety {
             if self.exhausted { return; }
             self.statement_order = statement_order;
             crate::deinline::visit_stmt_rvalues(statement, &mut |value| {
-                self.value::<FACTS, NODE_LIMIT>(value, depth + 1, owner);
+                if FACTS == TIMING {
+                    self.timing_value::<NODE_LIMIT>(value, depth + 1, owner, &mut pending);
+                } else {
+                    self.value::<FACTS, NODE_LIMIT>(value, depth + 1, owner);
+                }
                 !self.exhausted
             });
             if self.exhausted { return; }
@@ -756,19 +780,20 @@ impl CaptureSafety {
     }
 
     fn value<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, value: &RValue, depth: usize, owner: Option<usize>) {
-        if !self.read_timing {
-            self.value_node::<FACTS, NODE_LIMIT>(value, depth, owner);
-            if !self.exhausted && !matches!(value, RValue::Closure(_)) {
-                value.visit_rvalues(&mut |child| {
-                    self.value::<FACTS, NODE_LIMIT>(child, depth + 1, owner);
-                    !self.exhausted
-                });
-            }
-            return;
+        self.value_node::<FACTS, NODE_LIMIT>(value, depth, owner);
+        if !self.exhausted && !matches!(value, RValue::Closure(_)) {
+            value.visit_rvalues(&mut |child| {
+                self.value::<FACTS, NODE_LIMIT>(child, depth + 1, owner);
+                !self.exhausted
+            });
         }
-        let mut pending = vec![value];
-        while let Some(value) = pending.pop() {
-            self.value_node::<FACTS, NODE_LIMIT>(value, depth, owner);
+    }
+
+    fn timing_value<'a, const NODE_LIMIT: usize>(&mut self, value: &'a RValue, depth: usize, owner: Option<usize>, pending: &mut Vec<&'a RValue>) {
+        debug_assert!(pending.is_empty());
+        let mut next = Some(value);
+        while let Some(value) = next.take().or_else(|| pending.pop()) {
+            self.value_node::<TIMING, NODE_LIMIT>(value, depth, owner);
             if self.exhausted { return; }
             if matches!(value, RValue::Closure(_)) { continue; }
             let start = pending.len();
@@ -798,7 +823,7 @@ impl CaptureSafety {
                 if FACTS >= FULL {
                     self.environment_text |= names_environment_function(value);
                 }
-                if !self.read_timing {
+                if FACTS != TIMING {
                     self.literal_bytes = self.literal_bytes.saturating_add(bytes.len());
                     if self.literal_bytes > 8 * 1024 * 1024 { self.exhausted = true; }
                 }
@@ -857,8 +882,10 @@ impl CaptureSafety {
 
     fn closure<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, closure: &crate::Closure, depth: usize, owner: Option<usize>) {
         let identity = triomphe::Arc::as_ptr(&closure.function.0) as usize;
-        if FACTS >= FULL {
+        if FACTS >= TIMING {
             *self.calls.closures.entry(identity).or_default() += 1;
+        }
+        if FACTS >= FULL {
             self.created.entry(identity).or_insert((owner, self.statement_order, self.loops));
         }
         if FACTS >= CAPTURES {
@@ -891,8 +918,8 @@ impl CaptureSafety {
             }
         }
         if self.visited.insert(identity) {
-            // Only the full census reads a function's upvalues (writes to them).
-            let upvalues = if FACTS >= FULL { self.upvalues[&identity].clone() } else { Default::default() };
+            // The two write censuses need the function's incoming cells.
+            let upvalues = if FACTS >= TIMING { self.upvalues[&identity].clone() } else { Default::default() };
             let (loops, statement_order) = (std::mem::take(&mut self.loops), self.statement_order);
             let function = closure.function.0.lock();
             if FACTS >= FULL {
@@ -1412,6 +1439,34 @@ mod tests {
     }
 
     #[test]
+    fn timing_tracks_aliases_and_captured_writers_without_the_helper_event_log() {
+        let cell = crate::RcLocal::default();
+        let name = crate::RcLocal::default();
+        let closure = crate::Closure {
+            node_origin: Default::default(),
+            function: by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function {
+                body: Block(vec![crate::Assign::new(vec![cell.clone().into()], vec![Literal::Nil.into()]).into()]),
+                ..Default::default()
+            }))),
+            upvalues: vec![Upvalue::Ref(cell.clone())],
+        };
+        let mut bind = crate::Assign::new(vec![name.clone().into()], vec![closure.clone().into()]);
+        bind.prefix = true;
+        let body = Block(vec![
+            bind.into(), crate::Call::new(name.clone().into(), vec![cell.clone().into()]).into(),
+            crate::Return::new(vec![closure.into(), cell.clone().into()]).into(),
+        ]);
+        let full = CaptureSafety::new(&body);
+        let timing = CaptureSafety::writes_for_read_timing(&body);
+        assert!(timing.complete() && timing.never_reassigned(&name));
+        assert!(timing.closure_written(&cell) && !timing.never_reassigned(&cell));
+        assert_eq!(timing.mutable_capture_users(), full.mutable_capture_users());
+        assert!(timing.mutable_capture_users().contains(&name.stable_id()));
+        assert!(!full.events.is_empty() && !full.calls.called.is_empty());
+        assert!(timing.events.is_empty() && timing.calls.called.is_empty() && timing.calls.reads.is_empty());
+    }
+
+    #[test]
     fn read_timing_census_keeps_facts_inside_deep_expressions_and_shared_cycles() {
         let cell = crate::RcLocal::default();
         let closure = crate::Closure {
@@ -1478,8 +1533,8 @@ mod tests {
         // A tiny instance of the same node bound also limits pending children.
         let value = crate::Table::new(vec![(None, Literal::Nil.into()); 4]);
         let body = Block(vec![crate::Return::new(vec![value.into()]).into()]);
-        let mut safety = CaptureSafety { read_timing: true, ..Default::default() };
-        safety.block::<CAPTURES, 5>(&body.0, 0, &FxHashSet::default(), None);
+        let mut safety = CaptureSafety::default();
+        safety.block::<TIMING, 5>(&body.0, 0, &FxHashSet::default(), None);
         assert!(!safety.complete());
     }
 
