@@ -3894,27 +3894,35 @@ const GUARDED_TAIL_LEAD: usize = 4;
 /// few statements without an `if`, the same `x` last in the block, reading
 /// nothing declared before it from `P` on): `P; if c then A else B end`,
 /// the same control before that `return x`, and the return.
-fn guarded_tail(stmts: &[Statement], i: usize) -> Option<(Vec<Statement>, Return)> {
+fn guarded_tail(stmts: &[Statement], i: usize) -> Option<(Vec<Statement>, &Return)> {
     let at = (i..stmts.len().min(i + 1 + GUARDED_TAIL_LEAD)).find(|&at| matches!(stmts[at], Statement::If(_)))?;
     let Statement::If(branch) = &stmts[at] else { return None };
     let Some(Statement::Return(last)) = stmts.last() else { return None };
     if stmts.len() < at + 3 || !branch.else_block.lock().0.is_empty() {
         return None;
     }
-    let then_block = branch.then_block.lock().0.clone();
-    let Some((Statement::Return(guard), arm)) = then_block.split_last() else { return None };
-    if guard.values.len() != last.values.len() || !guard.values.iter().zip(&last.values).all(|(a, b)| rvalue_exact_eq(a, b)) {
-        return None;
+    let arm = {
+        let then_block = branch.then_block.lock();
+        let Some((Statement::Return(guard), arm)) = then_block.split_last() else { return None };
+        if guard.values.len() != last.values.len() || !guard.values.iter().zip(&last.values).all(|(a, b)| rvalue_exact_eq(a, b)) {
+            return None;
+        }
+        arm.to_vec()
+    };
+    // Moving the two returns out of the window must leave every read
+    // in scope. Neither return can itself introduce a local.
+    if last.values.iter().any(|value| value.any_local_read(&mut |_| true)) {
+        let mut declared = FxHashSet::default();
+        collect_declared_locals(&stmts[i..stmts.len() - 1], &mut declared);
+        if last.values.iter().any(|value| value.any_local_read(&mut |read| declared.contains(read))) {
+            return None;
+        }
     }
     let rest = stmts[at + 1..stmts.len() - 1].to_vec();
-    let mut window = stmts[i..at].to_vec();
-    window.push(If::new(branch.condition.clone(), Block(arm.to_vec()), Block(rest)).into());
-    let mut declared = FxHashSet::default();
-    collect_declared_locals(&window, &mut declared);
-    if last.values.iter().any(|value| value.values_read().iter().any(|read| declared.contains(*read))) {
-        return None;
-    }
-    Some((window, last.clone()))
+    let mut window = Vec::with_capacity(at - i + 1);
+    window.extend_from_slice(&stmts[i..at]);
+    window.push(If::new(branch.condition.clone(), Block(arm), Block(rest)).into());
+    Some((window, last))
 }
 
 /// A constructor of literal keys and `stable` values (`{}`, `{ minutes =
@@ -5468,7 +5476,7 @@ fn deinline_block(
                 && !hit.returns_value
             {
                 found = Some((hit, None));
-                joined_tail = Some(tail);
+                joined_tail = Some(tail.clone());
             }
         }
         if let Some((hit, guard)) = found {
@@ -15286,6 +15294,38 @@ mod tests {
 
     fn global(name: &str) -> RValue {
         RValue::Global(Global::from(name))
+    }
+
+    #[test]
+    fn duplicated_return_guard_checks_all_declarations_before_rebuilding_the_window() {
+        let held = local("held");
+        for location in 0..=4 {
+            let read = || return_one(local_value(&held));
+            let write = |here| if location == here {
+                assign_local(&held, number(1.0), true)
+            } else {
+                print_x()
+            };
+            let candidate = vec![
+                write(1),
+                if_stmt(global("condition"), vec![write(2), read()], vec![]),
+                if_stmt(global("other"), vec![write(3)], vec![]),
+                write(4), read(),
+            ];
+            let result = guarded_tail(&candidate, 0);
+            assert_eq!(result.is_some(), location == 0, "{location}");
+            if let Some((window, last)) = result {
+                assert!(std::ptr::eq(last, candidate.last().unwrap().as_return().unwrap()));
+                let split = window.last().unwrap().as_if().unwrap();
+                assert_eq!(split.then_block.lock().len(), 1);
+                assert_eq!(split.else_block.lock().len(), 2);
+            }
+        }
+        let differing = vec![
+            if_stmt(global("condition"), vec![return_one(number(-0.0))], vec![]),
+            print_x(), return_one(number(0.0)),
+        ];
+        assert!(guarded_tail(&differing, 0).is_none());
     }
 
     #[test]
