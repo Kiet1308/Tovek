@@ -117,7 +117,8 @@ impl Census {
     /// Whether [`State::call`] could group `call`, as far as is known here.
     fn judge(&mut self, call: &Call) {
         if call.group_callee || matches!(call.builtin_fastcall, Some((54, _))) { return; }
-        let gains = gains_fastcall(call, self.input_fastcalls);
+        let alias = matches!(&*call.value, RValue::Local(local) if self.aliases.contains(&local.stable_id()));
+        let gains = gains_fastcall(call, self.input_fastcalls || alias);
         let mut dependencies = Vec::new();
         if !gains && (call.arguments.is_empty()
             || !call.arguments.iter().all(|argument| self.constant(argument, &mut dependencies))) { return; }
@@ -278,7 +279,13 @@ fn gains_fastcall(call: &Call, input_fastcalls: bool) -> bool {
     // Luau fast-calls `select` only as `select(n, ...)`.
     let fast_select = !matches!(&*call.value, RValue::Global(global) if global.0 == b"select")
         || matches!(call.arguments.as_slice(), [_, RValue::VarArg(_) | RValue::Select(Select::VarArg(_))]);
-    input_fastcalls && call.builtin_fastcall.is_none() && fast_select
+    // Even a chunk with no FASTCALL can be recompiled above O0. A
+    // newly recognized builtin fetches its fallback after the arguments.
+    // Preserve the ordinary lookup if an argument can invoke user code.
+    call.builtin_fastcall.is_none() && fast_select && (input_fastcalls
+        || fast_builtin_path(&call.value) && call.arguments.iter().any(|value| {
+            crate::effects::summarize(value, &|_| false).effects.contains(crate::effects::Effects::CALL)
+        }))
 }
 
 /// At O2 Luau compiles these open returns with exactly one result.
@@ -458,7 +465,10 @@ impl State<'_> {
                 None => return,
             },
         };
-        let gains_fastcall = gains_fastcall(call, self.input_fastcalls);
+        // The compiler follows immutable builtin aliases at O2. It may
+        // request one result even when the original call had open arity.
+        let alias = matches!(&*call.value, RValue::Local(local) if self.aliases.contains_key(&local.stable_id()));
+        let gains_fastcall = gains_fastcall(call, self.input_fastcalls || alias);
         let weakest = if crate::deinline::fold::specialization_folds(call) { Source::Parameter } else { Source::Inferred };
         let folds = foldable && !call.arguments.is_empty()
             && call.arguments.iter().all(|argument| self.constant(argument).is_some_and(|source| source <= weakest));

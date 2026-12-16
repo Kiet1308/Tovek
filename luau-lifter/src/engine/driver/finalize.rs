@@ -75,7 +75,11 @@ pub(super) fn prepare(
     // The final naming graph must not keep RcLocal references alive
     // during earlier cleanup (some passes inspect reference counts).
     // Import cleanup must precede the committed local introductions below.
-    ast::fold_import_callees::fold_import_callees(body);
+    if crate::engine::present::standard_libraries(options, globals) {
+        ast::fold_import_callees::fold_import_callees(body);
+    } else {
+        ast::fold_import_callees::fold_ordered_import_callees(body);
+    }
     // Lower remaining scalar selects at their evaluation point. Only
     // literal `not` break guards are introduced; comparisons are never
     // complemented. No expression cleanup may erase these snapshots.

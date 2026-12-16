@@ -19,6 +19,27 @@ from bytecode_dataflow import compare_dataflow
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "import_argument_order": """
+local function exercise(lookup)
+    local env = {}
+    local function before(v) return v .. "-before", 1 end
+    local function after(v) return v .. "-after", 2 end
+    env.require = before
+    env.math = { abs = before }
+    env.game = {
+        GetService = function(self, key)
+            env.require = after
+            env.math.abs = after
+            return { Contents = { Helper = key } }
+        end,
+    }
+    setfenv(lookup, env)
+    log(lookup())
+    log(lookup())
+end
+exercise(f.fetch)
+exercise(f.magnitude)
+""",
     "constructor_positions": """
 local function step(index)
     log("step", index)
@@ -632,6 +653,23 @@ def check_decisions(data, engine):
                         raise ValueError("closure sites refer to different child prototypes")
 
 
+def profiles(name):
+    if name == "import_argument_order":
+        # The stripped version can use the direct engine even when a
+        # named input goes through the general CFG path.
+        for opt in range(3):
+            for debug in range(3):
+                for engine in ("adaptive", "general"):
+                    yield opt, debug, engine
+        return
+    debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
+                          "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
+                          "inlined_store_readback", "inlined_scalar_slices",
+                          "inlined_returned_closure"} else 1
+    for opt in range(3):
+        yield opt, debug, "adaptive"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("compiler", "labeled", "vm", "lifter", "report"):
@@ -647,13 +685,10 @@ def main():
                                encoding="utf-8")
             driver_bc = work / "driver.luaubc"
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
-            for opt in range(3):
-                debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
-                                      "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
-                                      "inlined_store_readback", "inlined_scalar_slices",
-                                      "inlined_returned_closure"} else 1
+            for opt, debug, engine in profiles(name):
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
-                if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
+                pinned = name != "import_argument_order" or debug == 1
+                if opt == 2 and pinned and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
                 original = work / (name + ".luaubc")
                 original.write_bytes(raw)
@@ -662,6 +697,8 @@ def main():
                     raise ValueError(f"{name}: driver has no observations")
                 stats = work / "stats.json"
                 cli = [args.lifter, original, "--strict-no-synthetic-control"]
+                if engine == "general":
+                    cli.extend(["--engine", "general"])
                 if name == "inlined_recursive_capture":
                     cli.append("--assume-standard-libraries")
                 source = run(cli)
@@ -714,12 +751,12 @@ def main():
                         if not before or before != after:
                             raise ValueError(f"{name} O{opt} allocation changed from {before} to {after}")
                     actual = run([args.vm, compiled, driver_bc])
-                    row = dict(name=name, opt=opt, target=target, debug=debug, calls=predicted,
+                    row = dict(name=name, opt=opt, target=target, debug=debug, engine=engine, calls=predicted,
                                events=events, input=digest(raw), source=digest(source),
                                expected=digest(expected), actual=digest(actual), match=expected == actual)
                     rows.append(row)
                     if expected != actual:
-                        print(f"{name} O{opt} to O{target}: {expected!r} vs {actual!r}")
+                        print(f"{name} {engine} O{opt} g{debug} to O{target}: {expected!r} vs {actual!r}")
     args.report.write_text(json.dumps(dict(schema=1, rows=rows), indent=2) + "\n", encoding="utf-8")
     ok = sum(row["match"] for row in rows)
     print(f"Helper semantics: {ok}/{len(rows)} observations matched")

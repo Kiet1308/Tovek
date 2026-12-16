@@ -1,12 +1,30 @@
-//! A callee read into a local before the arguments run, because they may
-//! run code: `local new = Vector2.new; ...; return new(f(x), g(y))`. Luau
-//! resolves a global path the script never assigns once, when it loads
-//! (`deinline_safety::CaptureSafety::constant_import`), so the call may name
-//! it in place: `Vector2.new(f(x), g(y))`. Other builtin imports fold only at
-//! an adjacent call whose evaluation-order proof preserves their lookup.
+//! Luau may fetch the callee before evaluating its arguments. In a
+//! replaceable environment those arguments can change what the same
+//! lookup returns. Reassemble calls in evaluation order. Only the stable
+//! library profile may move a lookup across unrelated statements.
 use crate::{Block, LValue, RValue, RcLocal, Select, Statement, Traverse};
 
+mod argument;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Imports {
+    Stable,
+    Ordered,
+    LiteralNumbers,
+}
+
+/// For callers with the historical, fixed-library environment contract.
 pub fn fold_import_callees(body: &mut Block) {
+    fold(body, Imports::Stable)
+}
+
+/// The caller can replace a global outside this module. Its lookup must
+/// stay before every argument and every intervening effect.
+pub fn fold_ordered_import_callees(body: &mut Block) {
+    fold(body, Imports::Ordered)
+}
+
+fn fold(body: &mut Block, imports: Imports) {
     // Every fold starts at an alias read once.
     if !crate::functions::any(body, |body| holds_alias(&body.0)) {
         return;
@@ -15,14 +33,14 @@ pub fn fold_import_callees(body: &mut Block) {
     if census.dynamic_environment() {
         return;
     }
-    crate::functions::each_inner_first(body, |body| { block(&mut body.0, &census, false, false); });
+    crate::functions::each_inner_first(body, |body| { block(&mut body.0, &census, false, imports); });
 }
 
 /// Whether [`block`] finds an alias to fold in one function's statements.
 fn holds_alias(stmts: &[Statement]) -> bool {
     stmts.iter().enumerate().any(|(index, statement)| {
         let mut found = import_alias(statement).is_some_and(|(alias, _)| {
-            crate::deinline::reads_once(&stmts[index + 1..], &alias) && !crate::deinline::block_writes_local(&stmts[index + 1..], &alias)
+            crate::deinline::reads_once(&stmts[index + 1..], alias) && !crate::deinline::block_writes_local(&stmts[index + 1..], alias)
         });
         crate::functions::child_blocks(statement, &mut |child| found = found || holds_alias(&child.0));
         found
@@ -36,7 +54,7 @@ pub(crate) fn fold_literal_number_import_callees(body: &mut Block,
     if !census.literal_numbers() || !census.unique_function_bodies() || census.dynamic_environment() {
         return false;
     }
-    block(&mut body.0, census, true, true)
+    block(&mut body.0, census, true, Imports::LiteralNumbers)
 }
 
 /// A specialized matching pattern owns its statement blocks, but closure
@@ -44,45 +62,59 @@ pub(crate) fn fold_literal_number_import_callees(body: &mut Block,
 /// untouched, and use the full module census for its remaining captured reads.
 pub(crate) fn fold_specialized_import_callees(stmts: &mut Vec<Statement>, census: &crate::deinline_safety::CaptureSafety) -> bool {
     if census.dynamic_environment() { return false; }
-    block(stmts, census, false, false)
+    block(stmts, census, false, Imports::Ordered)
 }
 
 fn block(stmts: &mut Vec<Statement>, census: &crate::deinline_safety::CaptureSafety,
-    descend_functions: bool, literal_only: bool) -> bool {
+    descend_functions: bool, imports: Imports) -> bool {
     let mut changed = false;
     for statement in stmts.iter_mut() {
-        nested_blocks(statement, &mut |nested| { changed |= block(nested, census, descend_functions, literal_only); });
+        nested_blocks(statement, &mut |nested| { changed |= block(nested, census, descend_functions, imports); });
         if descend_functions {
             statement.traverse_rvalues(&mut |value| {
                 if let RValue::Closure(closure) = value {
-                    changed |= block(&mut closure.function.0.lock().body.0, census, true, literal_only);
+                    changed |= block(&mut closure.function.0.lock().body.0, census, true, imports);
                 }
             });
         }
     }
     let mut i = 0;
     while i < stmts.len() {
-        if let Some((alias, path)) = import_alias(&stmts[i])
-            && (!literal_only || !alias.preserve_binding())
-            && crate::deinline::reads_once(&stmts[i + 1..], &alias)
-            && !crate::deinline::block_writes_local(&stmts[i + 1..], &alias)
-            && if !literal_only && census.constant_import(&path) {
-                // Resolved once when the script loads, it names the same value at any later call.
-                stmts[i + 1..].iter_mut().any(|statement| name_callee(statement, &alias, &path))
-            } else {
-                // shortcut: only cross comments/empty statements; extend with an explicit intervening-motion proof.
-                (i + 1..stmts.len()).find(|&at| !matches!(stmts[at], Statement::Comment(_) | Statement::Empty(_)))
-                    .is_some_and(|next| can_fold(&stmts[next], &alias, &path, census, literal_only)
-                        && name_callee(&mut stmts[next], &alias, &path))
-            }
-        {
-            stmts.remove(i);
+        let (head, rest) = stmts.split_at_mut(i + 1);
+        let removed = fold_at(&head[i], rest, census, imports);
+        if removed == 0 {
+            i += 1;
+        } else {
+            stmts.drain(i..i + removed);
             changed = true;
-            continue;
         }
-        i += 1;
     }
     changed
+}
+
+/// Number of declarations the rewritten call has absorbed. A refusal
+/// must leave the entire suffix untouched.
+fn fold_at(statement: &Statement, rest: &mut [Statement], census: &crate::deinline_safety::CaptureSafety,
+    imports: Imports) -> usize {
+    let Some((alias, path)) = import_alias(statement) else { return 0 };
+    let literal_only = imports == Imports::LiteralNumbers;
+    if (literal_only && alias.preserve_binding()) || alias.has_source_binding()
+        || !crate::deinline::reads_once(rest, alias) || crate::deinline::block_writes_local(rest, alias) {
+        return 0;
+    }
+    if !literal_only && argument::restore(rest, alias, path, census, imports == Imports::Ordered) {
+        return 2;
+    }
+    if imports == Imports::Stable && census.constant_import(path) {
+        return usize::from(rest.iter_mut().any(|next| name_callee(next, alias, path)));
+    }
+    let Some(next) = rest.iter_mut().find(|s| !matches!(s, Statement::Comment(_) | Statement::Empty(_)))
+        else { return 0 };
+    if can_fold(next, alias, path, census, literal_only) {
+        usize::from(name_callee(next, alias, path))
+    } else {
+        usize::from(imports == Imports::Ordered && argument::grouped(next, alias, path))
+    }
 }
 
 fn can_fold(statement: &Statement, alias: &RcLocal, path: &RValue,
@@ -95,12 +127,12 @@ fn can_fold(statement: &Statement, alias: &RcLocal, path: &RValue,
 }
 
 /// Restrict this presentation pass to builtin names; this is no purity proof.
-fn import_alias(statement: &Statement) -> Option<(RcLocal, RValue)> {
+fn import_alias(statement: &Statement) -> Option<(&RcLocal, &RValue)> {
     let Statement::Assign(assign) = statement else { return None };
     let ([LValue::Local(alias)], [path]) = (assign.left.as_slice(), assign.right.as_slice()) else {
         return None;
     };
-    (assign.prefix && crate::deinline_safety::library_import(path)).then(|| (alias.clone(), path.clone()))
+    (assign.prefix && !assign.compound && !assign.parallel && crate::deinline_safety::library_import(path)).then_some((alias, path))
 }
 
 /// Replaces the call of `alias` outside closures with a call of `path`;
