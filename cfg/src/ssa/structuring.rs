@@ -3,8 +3,7 @@ use ast::{LocalRw, Reduce, UnaryOperation};
 use itertools::Itertools;
 use petgraph::{
     stable_graph::{EdgeIndex, NodeIndex},
-    visit::{DfsPostOrder, EdgeRef},
-    Direction,
+    visit::{DfsPostOrder, EdgeRef, NodeIndexable},
 };
 use rustc_hash::FxHashMap;
 use tuple::Map;
@@ -717,60 +716,27 @@ fn structure_bool_conditional(
     //todo!();
 }
 
-// TODO: STYLE: better argument names
-// `before -> skip -> after` to `before -> after`.
-// multiple `before -> skip` edges can exist.
-// multiple `skip -> after` edges can exist, but we decide which to use based on
-// the edge index
-// updates edges
-fn skip_over_node(
-    function: &mut Function,
-    before_node: NodeIndex,
-    skip_to_after: EdgeIndex,
-    // params from (skip_node, after_node)
-    // parameters: &[(ast::RcLocal, ast::RValue)],
-) -> bool {
-    let (skip_node, after_node) = function.graph().edge_endpoints(skip_to_after).unwrap();
-    let mut did_structure = false;
-    let skip_to_after_args = function
-        .graph()
-        .edge_weight(skip_to_after)
-        .unwrap()
-        .arguments
-        .clone();
-    for edge in function
-        .graph()
-        .edges_directed(before_node, Direction::Outgoing)
-        .filter(|e| e.target() == skip_node)
-        .map(|e| e.id())
-        .collect::<Vec<_>>()
-    {
-        let mut new_arguments = function
-            .graph()
-            .edge_weight(edge)
-            .unwrap()
-            .arguments
-            .clone();
-        new_arguments.extend(skip_to_after_args.iter().cloned());
-        // TODO: eliminate duplicate arguments where possible
-
-        // all arguments in edges to a block must have the same parameters
-        // TODO: make arguments a map so order doesnt matter
-        if !new_arguments
-            .iter()
-            .map(|(p, _)| p)
-            .eq(skip_to_after_args.iter().map(|(p, _)| p))
-        {
+/// Redirect each eligible `before -> skip` edge through the selected
+/// `skip -> after` edge. Concatenating the two lists preserves the exact
+/// parameter sequence of the latter iff the first list is empty. In
+/// particular never discard a value on one arm of a parallel branch.
+fn skip_over_node(function: &mut Function, before: NodeIndex, outgoing: EdgeIndex) -> bool {
+    let (skip, after) = function.graph().edge_endpoints(outgoing).unwrap();
+    let mut edges = function.successor_blocks(before).detach();
+    let mut changed = false;
+    while let Some((incoming, target)) = edges.next(function.graph()) {
+        if target != skip || !function.graph()[incoming].arguments.is_empty() {
             continue;
         }
-
-        let mut edge = function.graph_mut().remove_edge(edge).unwrap();
-        edge.arguments = new_arguments.into_iter().collect();
-        function.graph_mut().add_edge(before_node, after_node, edge);
-        did_structure = true;
+        // The cursor has advanced. Reattach at the head, leaving every
+        // unvisited edge (including another edge to `skip`) in place.
+        let arguments = function.graph()[outgoing].arguments.clone();
+        let mut edge = function.graph_mut().remove_edge(incoming).unwrap();
+        edge.arguments = arguments;
+        function.graph_mut().add_edge(before, after, edge);
+        changed = true;
     }
-
-    did_structure
+    changed
 }
 
 fn try_remove_unnecessary_condition(function: &mut Function, node: NodeIndex) -> bool {
@@ -812,16 +778,17 @@ fn try_remove_unnecessary_condition(function: &mut Function, node: NodeIndex) ->
             _ => None,
         };
         function.block_mut(node).unwrap().extend(new_stat);
-        let arguments = function
-            .remove_edges(node)
-            .into_iter()
-            .next()
-            .unwrap()
-            .1
-            .arguments;
-        let mut new_edge = BlockEdge::new(BranchType::Unconditional);
-        new_edge.arguments = arguments;
-        function.set_edges(node, vec![(target, new_edge)]);
+        // Keep the first outgoing edge's exact expressions and origins.
+        // Removal order also determines the next stable edge index.
+        let [first, second] = {
+            let mut edges = function.edges(node);
+            std::array::from_fn(|_| edges.next().unwrap().id())
+        };
+        let graph = function.graph_mut();
+        let mut kept = graph.remove_edge(first).unwrap();
+        graph.remove_edge(second).unwrap();
+        kept.branch_type = BranchType::Unconditional;
+        graph.add_edge(node, target, kept);
         true
     } else {
         false
@@ -859,12 +826,11 @@ fn joins_loop_exits(function: &Function, dominators: &Dominators, node: NodeInde
     let dominated_by = |node: NodeIndex, by: NodeIndex| {
         dominators.dominators(node).is_some_and(|mut chain| chain.any(|dominator| dominator == by))
     };
-    let predecessors = function.predecessor_blocks(node).collect_vec();
-    predecessors.len() > 1
-        && predecessors.iter().any(|&header| {
-            function.predecessor_blocks(header).any(|latch| dominated_by(latch, header))
-                && predecessors.iter().any(|&exit| exit != header && dominated_by(exit, header))
-        })
+    let predecessors = || function.predecessor_blocks(node);
+    predecessors().any(|header| {
+        function.predecessor_blocks(header).any(|latch| dominated_by(latch, header))
+            && predecessors().any(|exit| exit != header && dominated_by(exit, header))
+    })
 }
 
 /// `dominators` are those of `function`; missing, they are computed when first
@@ -878,8 +844,11 @@ pub fn structure_jumps(function: &mut Function, dominators: &mut Option<Dominato
         })
     }
     let mut did_structure = false;
-    for node in function.graph().node_indices().collect_vec() {
-        // we call function.remove_block, that might've resulted in node being removed
+    // This pass only removes nodes. Scan the initial bound in stable
+    // index order and reuse one predecessor snapshot across rewrites.
+    let mut predecessors = Vec::new();
+    for index in 0..function.graph().node_bound() {
+        let node = NodeIndex::new(index);
         if function.block(node).is_some()
             && let Some(jump) = function.unconditional_edge(node)
             && let jump_target = jump.target()
@@ -894,11 +863,14 @@ pub fn structure_jumps(function: &mut Function, dominators: &mut Option<Dominato
             // into the next phi) holds the copies once; skipped, both the
             // `break` and the loop's own exit would carry them, which no
             // structure can place.
-            let shared_transfer = !function.graph().edge_weight(jump_edge).unwrap().arguments.is_empty()
+            let shared_transfer = block.is_empty() && !jump.weight().arguments.is_empty()
+                && function.predecessor_blocks(node).nth(1).is_some()
                 && joins_loop_exits(function, known(function, dominators), node);
             if block.is_empty() && !shared_transfer {
                 let mut remove = true;
-                for pred in function.predecessor_blocks(node).collect_vec() {
+                predecessors.clear();
+                predecessors.extend(function.predecessor_blocks(node));
+                for &pred in &predecessors {
                     known(function, dominators);
                     // An empty block immediately after FORGLOOP/FORNLOOP is the
                     // compiler's unconditional-break body.  Collapsing it
@@ -1121,6 +1093,48 @@ mod tests {
 #[cfg(test)]
 mod edge_argument_regressions {
     use super::*;
+
+    #[test]
+    fn redirect_only_empty_incoming_rows_even_with_parallel_edges_and_self_loops() {
+        let local = ast::RcLocal::default();
+        for count in 1..=5 {
+            for mask in 0..1usize << count {
+                for cycle in [false, true] {
+                    let mut f = Function::new(0);
+                    let [before, skip, exit] = std::array::from_fn(|_| f.new_block());
+                    let after = if cycle { before } else { exit };
+                    f.set_entry(before);
+                    let next = BlockEdge {
+                        arguments: vec![(local.clone(), ast::Literal::Number(-1.0).into())],
+                        ..Default::default()
+                    };
+                    let outgoing = f.graph_mut().add_edge(skip, after, next);
+                    let mut incoming = Vec::new();
+                    for i in 0..count {
+                        let mut edge = BlockEdge::new(if i % 2 == 0 { BranchType::Then } else { BranchType::Else });
+                        if mask & (1 << i) != 0 {
+                            edge.arguments.push((local.clone(), ast::Literal::Number(i as f64).into()));
+                        }
+                        incoming.push(f.graph_mut().add_edge(before, skip, edge));
+                    }
+                    let untouched = f.graph_mut().add_edge(before, exit, BlockEdge::default());
+                    let changed = skip_over_node(&mut f, before, outgoing);
+                    assert_eq!(changed, mask.count_ones() != count as u32);
+                    assert_eq!(f.graph().edge_endpoints(untouched), Some((before, exit)));
+                    assert_eq!(f.graph().edge_endpoints(outgoing), Some((skip, after)));
+                    for (i, edge) in incoming.into_iter().enumerate() {
+                        let moved = mask & (1 << i) == 0;
+                        let target = if moved { after } else { skip };
+                        assert_eq!(f.graph().edge_endpoints(edge), Some((before, target)));
+                        let weight = &f.graph()[edge];
+                        assert_eq!(weight.branch_type, if i % 2 == 0 { BranchType::Then } else { BranchType::Else });
+                        let number = if moved { -1.0 } else { i as f64 };
+                        assert_eq!(weight.arguments, vec![(local.clone(), ast::Literal::Number(number).into())]);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn borrowed_argument_maps_preserve_duplicate_destinations_and_match_choice() {

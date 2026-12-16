@@ -5,7 +5,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use petgraph::{
     Direction,
     stable_graph::{EdgeReference, Neighbors, NodeIndex, StableDiGraph},
-    visit::{EdgeRef, IntoEdgesDirected},
 };
 
 use crate::block::{BlockEdge, BranchType};
@@ -287,17 +286,16 @@ impl Function {
         })
     }
 
-    pub fn edges(&self, node: NodeIndex) -> impl Iterator<Item = EdgeReference<BlockEdge>> {
+    pub fn edges(&self, node: NodeIndex) -> impl Iterator<Item = EdgeReference<'_, BlockEdge>> {
         self.graph.edges_directed(node, Direction::Outgoing)
     }
 
     pub fn remove_edges(&mut self, node: NodeIndex) -> Vec<(NodeIndex, BlockEdge)> {
         let mut edges = Vec::new();
-        for (target, edge) in self
-            .edges(node)
-            .map(|e| (e.target(), e.id()))
-            .collect::<Vec<_>>()
-        {
+        // Advance the detached cursor before removing its current edge.
+        // Outgoing order matters when the caller reattaches parallel edges.
+        let mut cursor = self.successor_blocks(node).detach();
+        while let Some((edge, target)) = cursor.next(&self.graph) {
             edges.push((target, self.graph.remove_edge(edge).unwrap()));
         }
         edges
@@ -319,7 +317,7 @@ impl Function {
     pub fn conditional_edges(
         &self,
         node: NodeIndex,
-    ) -> Option<(EdgeReference<BlockEdge>, EdgeReference<BlockEdge>)> {
+    ) -> Option<(EdgeReference<'_, BlockEdge>, EdgeReference<'_, BlockEdge>)> {
         let mut edges = self
             .graph
             .edges_directed(node, Direction::Outgoing);
@@ -333,7 +331,7 @@ impl Function {
         }
     }
 
-    pub fn unconditional_edge(&self, node: NodeIndex) -> Option<EdgeReference<BlockEdge>> {
+    pub fn unconditional_edge(&self, node: NodeIndex) -> Option<EdgeReference<'_, BlockEdge>> {
         let mut edges = self
             .graph
             .edges_directed(node, Direction::Outgoing);
@@ -376,6 +374,35 @@ mod tests {
     use crate::block::{BlockEdge, BranchType};
     use ast::{Block, Comment, If, Literal, Statement};
     use petgraph::visit::EdgeRef;
+
+    #[test]
+    fn removing_outgoing_edges_preserves_snapshot_order_with_holes_loops_and_parallel_edges() {
+        let mut function = Function::new(0);
+        let [source, other, third] = std::array::from_fn(|_| function.new_block());
+        let incoming = function.graph.add_edge(other, source, BlockEdge::default());
+        let local = ast::RcLocal::default();
+        for n in 0..=20 {
+            let edges = (0..n).map(|i| {
+                let target = [other, source, source, third][i % 4];
+                let transfer = (local.clone(), Literal::Number(i as f64).into());
+                function.graph.add_edge(source, target, BlockEdge {
+                    arguments: vec![transfer],
+                    ..Default::default()
+                })
+            }).collect::<Vec<_>>();
+            for &id in edges.iter().skip(2).step_by(5) {
+                function.graph.remove_edge(id).unwrap();
+            }
+            let expected = function.edges(source)
+                .map(|edge| (edge.target(), edge.weight().arguments.clone()))
+                .collect::<Vec<_>>();
+            let actual = function.remove_edges(source).into_iter()
+                .map(|(target, edge)| (target, edge.arguments)).collect::<Vec<_>>();
+            assert_eq!(actual, expected);
+            assert_eq!(function.graph.edge_count(), 1);
+            assert_eq!(function.graph.edge_endpoints(incoming), Some((other, source)));
+        }
+    }
 
     #[test]
     fn single_copy_deep_clone_matches_reference_origins_owners_and_sparse_graph() {
