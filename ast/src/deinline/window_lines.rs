@@ -1,7 +1,8 @@
 //! Per-block line evidence for helper windows. A plain scalar statement
 //! answers most queries by itself. Only uncertain heads need the lines
 //! of their nested arms and the remaining suffix. No target-by-statement
-//! matrix is allocated. A splice drops this index before the next query.
+//! matrix is allocated. After a forward replacement the unchanged suffix
+//! keeps the same distances from the end of the block.
 
 use super::{Statement, Traverse, nested_blocks, statement_lines};
 use crate::source_lines::{self, SourceLines};
@@ -15,7 +16,6 @@ pub(super) struct LineFilter {
 }
 
 struct Suffix {
-    start: usize,
     rows: Vec<Row>,
     nested: OnceCell<Descendants>,
 }
@@ -103,34 +103,52 @@ impl Descendants {
 }
 
 impl LineFilter {
-    fn suffix(&self, nodes: &[Statement], index: usize) -> &Suffix {
+    /// A direct replacement consumes a prefix ending just before `first`.
+    /// A retry can move statements outside that prefix. A rescan can
+    /// revisit the new call. Neither may use the previous index.
+    pub fn spliced(&mut self, first: usize, next: usize, direct: bool) {
+        if !direct || next < first {
+            self.block.take();
+        }
+    }
+
+    fn suffix(&self, nodes: &[Statement], index: usize) -> (&Suffix, usize) {
         let suffix = self.block.get_or_init(|| Suffix {
-            start: index,
             rows: nodes[index..].iter().map(Row::of).collect(),
             nested: OnceCell::new(),
         });
-        debug_assert!(index >= suffix.start);
-        debug_assert_eq!(suffix.start + suffix.rows.len(), nodes.len());
-        suffix
+        (suffix, suffix.rows.len() - (nodes.len() - index))
     }
 
     pub fn reach(&self, nodes: &[Statement], index: usize, lines: SourceLines) -> usize {
         if !lines.known() {
             return nodes.len();
         }
-        let suffix = self.suffix(nodes, index);
-        suffix.rows[index - suffix.start..]
+        let (suffix, at) = self.suffix(nodes, index);
+        let end = suffix.rows[at..]
             .iter()
             .position(|r| r.head.known() && !r.head.overlaps(lines))
-            .map_or(nodes.len(), |offset| index + offset)
+            .map_or(nodes.len(), |offset| index + offset);
+        #[cfg(debug_assertions)]
+        if nodes.len() <= 128 {
+            debug_assert_eq!(
+                end,
+                (index..nodes.len())
+                    .find(|&i| {
+                        let head = Row::of(&nodes[i]).head;
+                        head.known() && !head.overlaps(lines)
+                    })
+                    .unwrap_or(nodes.len())
+            );
+        }
+        end
     }
 
     pub fn rules_out(&self, nodes: &[Statement], index: usize, lines: SourceLines) -> bool {
         if !lines.known() {
             return false;
         }
-        let suffix = self.suffix(nodes, index);
-        let at = index - suffix.start;
+        let (suffix, at) = self.suffix(nodes, index);
         let row = &suffix.rows[at];
         let different = row.head.known() && !row.head.overlaps(lines);
         let rejected = if row.own.known() && different {
@@ -140,7 +158,11 @@ impl LineFilter {
         } else {
             let coverage = suffix
                 .nested
-                .get_or_init(|| Descendants::of(&suffix.rows, &nodes[suffix.start..]));
+                .get_or_init(|| Descendants::of(&suffix.rows[at..], &nodes[index..]));
+            // Descendants may have been indexed later than the heads.
+            // A stale last occurrence in an already consumed prefix is
+            // necessarily before this query, just like no occurrence.
+            let at = coverage.ends.len() - 1 - (nodes.len() - index);
             coverage.ends[at] != coverage.ends[at + 1] && (different || at >= coverage.last(lines))
         };
         // Independently walk the whole suffix without either index. Keep
@@ -172,6 +194,58 @@ mod tests {
         let mut node = Statement::Return(Return::default());
         source_lines::seed_statement(&mut node, SourceLines::at(line));
         node
+    }
+
+    #[test]
+    fn rebased_heads_and_lazy_descendants_match_fresh_indices_after_edits() {
+        let branch = |line| {
+            Statement::If(If::new(
+                Literal::Boolean(true).into(),
+                Block(vec![result(line)]),
+                Block::default(),
+            ))
+        };
+        for early in [false, true] {
+            let mut nodes = vec![
+                result(5),
+                branch(4),
+                branch(8),
+                result(3),
+                branch(6),
+                result(12),
+                result(0),
+                branch(3),
+            ];
+            let mut filter = LineFilter::default();
+            assert_eq!(filter.reach(&nodes, 0, SourceLines::at(4)), 0);
+            if early {
+                assert!(!filter.rules_out(&nodes, 1, SourceLines::at(4)));
+            }
+            let pointer = filter.block.get().unwrap().rows.as_ptr();
+            for (from, remove, add) in [(0, 2, 1), (1, 1, 3), (3, 2, 1)] {
+                let first = from + add;
+                nodes.splice(from..from + remove, (0..add).map(|_| result(40)));
+                filter.spliced(first, first, true);
+                assert_eq!(filter.block.get().unwrap().rows.as_ptr(), pointer);
+                let fresh = LineFilter::default();
+                for line in 0..=14 {
+                    let lines = SourceLines::at(line);
+                    assert_eq!(
+                        filter.rules_out(&nodes, first, lines),
+                        fresh.rules_out(&nodes, first, lines)
+                    );
+                    assert_eq!(
+                        filter.reach(&nodes, first, lines),
+                        fresh.reach(&nodes, first, lines)
+                    );
+                }
+            }
+            filter.spliced(3, 2, true);
+            assert!(filter.block.get().is_none());
+            filter.reach(&nodes, 0, SourceLines::at(1));
+            filter.spliced(1, 1, false);
+            assert!(filter.block.get().is_none());
+        }
     }
 
     #[test]

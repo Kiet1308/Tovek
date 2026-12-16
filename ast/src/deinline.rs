@@ -5173,7 +5173,7 @@ fn deinline_block(
     // `Rc` is fine; the whole `deinline` pass never runs inside the parallel
     // region.
     let mut canon_cache = CanonCache::default();
-    // Dropped wherever the block may have changed.
+    // The unchanged suffix survives a direct forward replacement.
     let mut filter = LineFilter::default();
     while i < stmts.len() {
         let ordered = &order.tried;
@@ -5228,6 +5228,7 @@ fn deinline_block(
         {
             found = None;
         }
+        let direct = found.is_some();
         // A caller's `local y = <literal>` (or `nil`) Luau set inside a copy,
         // where its register is written (`local h = 2166136302; local color
         // = nil; for ...` of `hashInt`, or the `0` loaded for `Vector3.new(x,
@@ -5505,7 +5506,6 @@ fn deinline_block(
                 i += if hit.mode == "site_embedded" { hit.consume - 1 } else { hit.consume }.max(1);
                 continue;
             }
-            filter = LineFilter::default();
             // Another copy may stand in the statement a rebuilt one stays in.
             let again = hit.evidence && hit.host.is_some() && matches!(round, EvidenceRound::Admit(_));
             let mut args = hit.args;
@@ -5566,6 +5566,7 @@ fn deinline_block(
                 let mut declared = FxHashSet::default();
                 crate::literal_sharing::declared_locals(&replacement, &mut declared);
                 if !crate::literal_sharing::admit(current_func, &gone, &new, &declared) {
+                    filter = LineFilter::default();
                     newly.reordered = true;
                     if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
                         Order::declare(&mut order, &body_targets, declared);
@@ -5584,6 +5585,7 @@ fn deinline_block(
             newly.splices += 1;
             newly.bodies.insert(current_func);
             i = if again { start } else { start + advance };
+            filter.spliced(start + added, i, direct);
             canon_cache.spliced(stmts, start, removed, added);
             last_occ.spliced(stmts, start, removed, added);
             anchor = i;
