@@ -5,7 +5,7 @@ use ast::FxIndexMap as IndexMap;
 use itertools::Itertools;
 use petgraph::{
     stable_graph::{EdgeIndex, NodeIndex},
-    visit::{Dfs, DfsPostOrder, EdgeRef, NodeIndexable, Walker},
+    visit::{Dfs, EdgeRef, NodeIndexable, Walker},
     Direction,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -18,8 +18,10 @@ use crate::{
 
 mod liveness;
 mod bindings;
+mod values;
 
 use bindings::BindingSummary;
+use values::Values;
 use self::liveness::{Facts, Liveness, Uses};
 
 /// A local's number: its place in [`Locals`].
@@ -198,12 +200,17 @@ impl std::ops::IndexMut<Id> for Locals {
     }
 }
 
+fn local_copies(assign: &ast::Assign) -> impl Iterator<Item = (usize, &RcLocal, &RcLocal)> {
+    assign.left.iter().zip(&assign.right).enumerate().filter_map(|(i, (left, right))| {
+        Some((i, left.as_local()?, right.as_local()?))
+    })
+}
+
 /// Whether `statement` copies a local to a local, or is an empty one such a
 /// copy may leave: what coalescing copies changes.
 fn copies(statement: &ast::Statement) -> bool {
     match statement {
-        ast::Statement::Assign(assign) => assign.left.iter().zip(&assign.right)
-            .any(|(left, right)| left.as_local().is_some() && right.as_local().is_some()),
+        ast::Statement::Assign(assign) => local_copies(assign).next().is_some(),
         ast::Statement::Empty(_) => true,
         _ => false,
     }
@@ -486,7 +493,7 @@ pub struct Destructor<'a> {
     locals: Locals,
     classes: Vec<CongruenceClass>,
     /// Value classes of several locals, by number.
-    values: Vec<FxHashSet<RcLocal>>,
+    values: Values,
     /// Dominating (local, side of the comparison) pairs for one walk.
     interference_stack: Vec<(Id, usize)>,
     equal_ancestor_out: FxHashMap<Id, Id>,
@@ -505,7 +512,8 @@ pub struct Destructor<'a> {
     liveness: Liveness,
     /// The reachable blocks that copy a local to a local or hold an empty
     /// statement: coalescing copies changes no other.
-    copying: FxHashSet<NodeIndex>,
+    /// Indexed in dominator preorder, empty if there are no such blocks.
+    copying: Vec<bool>,
     undesirable_blocks: FxHashSet<NodeIndex>,
     terminal_block: Option<NodeIndex>,
     /// Bytecode register (lifter local) of each SSA version, when known.
@@ -684,7 +692,7 @@ impl<'a> Destructor<'a> {
             upvalues_in,
             locals: Locals::default(),
             classes: Vec::new(),
-            values: Vec::new(),
+            values: Values::default(),
             interference_stack: Vec::new(),
             equal_ancestor_out: FxHashMap::default(),
             blocks: Vec::new(),
@@ -692,7 +700,7 @@ impl<'a> Destructor<'a> {
             dominator_parent: Vec::new(),
             subtree_end: Vec::new(),
             liveness: Liveness::default(),
-            copying: FxHashSet::default(),
+            copying: Vec::new(),
             undesirable_blocks: FxHashSet::default(),
             terminal_block,
             register_groups: None,
@@ -929,7 +937,6 @@ impl<'a> Destructor<'a> {
         drop(phase);
 
         let phase = ast::telemetry::Span::new("SSA_VALUE_INTERFERENCE");
-        self.compute_value_interference();
         if !self.copy_captures.is_empty() {
             self.alias_trivial_param_values();
         }
@@ -1507,7 +1514,6 @@ impl<'a> Destructor<'a> {
 
     /// Finds every definition and use; without `coalesces`, only the
     /// definitions of captured cells, all the classes there will be.
-    // TODO: combine with compute value interference
     fn build_def_use(&mut self, coalesces: bool) {
         self.order_blocks();
         let function = &*self.function;
@@ -1559,6 +1565,7 @@ impl<'a> Destructor<'a> {
                     if *value == NONE { *value = ALONE; }
                 }
             }
+            let mut copying = false;
             for (index, statement) in function.block(node).unwrap().iter().enumerate() {
                 let mut writes_local = false;
                 statement.visit_local_writes(&mut |local| {
@@ -1586,9 +1593,21 @@ impl<'a> Destructor<'a> {
                     locals.read(local, order, index);
                     true
                 });
-                if copies(statement) {
-                    self.copying.insert(node);
+                if let ast::Statement::Assign(assign) = statement {
+                    for (_, left, right) in local_copies(assign) {
+                        copying = true;
+                        let [left, right] = [left, right].map(|local| locals.find(local).unwrap());
+                        self.values.record(locals, left, right);
+                    }
+                } else if statement.as_empty().is_some() {
+                    copying = true;
                 }
+            }
+            if copying {
+                if self.copying.is_empty() {
+                    self.copying.resize(self.blocks.len(), false);
+                }
+                self.copying[order as usize] = true;
             }
         }
         if !coalesces {
@@ -1753,9 +1772,9 @@ impl<'a> Destructor<'a> {
         for stat_index in 0..self.function.block(node).unwrap().len() {
             let ast::Statement::Assign(assign) = &self.function.block(node).unwrap()[stat_index] else { continue };
             copies.clear();
-            copies.extend(assign.left.iter().zip(&assign.right).enumerate().filter_map(|(i, (left, right))| {
+            copies.extend(local_copies(assign).map(|(i, left, right)| {
                 let number = |local| self.locals.find(local).unwrap();
-                Some((i, number(left.as_local()?), number(right.as_local()?)))
+                (i, number(left), number(right))
             }));
             copies.retain(|&(_, left, right)| self.redundant_copy(left, right, same_register_only));
             if copies.is_empty() { continue; }
@@ -1790,7 +1809,7 @@ impl<'a> Destructor<'a> {
         }
         let graph = self.function.graph();
         let nodes = Dfs::new(graph, self.function.entry().unwrap()).iter(graph)
-            .filter(|node| self.copying.contains(node))
+            .filter(|node| self.copying[self.order[node.index()] as usize])
             .collect::<Vec<_>>();
         let sweeps: &[bool] = if self.register_groups.is_some() { &[true, false] } else { &[false] };
         let mut copies = Vec::new();
@@ -2059,12 +2078,8 @@ impl<'a> Destructor<'a> {
         let class_y = self.class_of(local_b);
 
         let value = self.value_class(local_a);
-        let values = if value == ALONE {
-            Vec::new()
-        } else {
-            self.values[value as usize].iter().map(|local| self.locals.find(local).unwrap()).collect()
-        };
-        for local_c in values {
+        let mut members = self.values.members(value);
+        while let Some(local_c) = members.next(&self.values) {
             if local_c == local_b
                 || local_c == local_a
                 || !self.check_pre_dom_order(local_c, local_a)
@@ -2527,56 +2542,6 @@ impl<'a> Destructor<'a> {
         ast::telemetry::count("destruct_ancestor_updates", updates);
     }
 
-    fn compute_value_interference(&mut self) {
-        if self.copying.is_empty() {
-            return;
-        }
-        // TODO: STYLE: rename to dom_dfs_post_order, along with other dominator_dfs
-        let graph = self.function.graph();
-        for node in DfsPostOrder::new(graph, self.function.entry().unwrap()).iter(graph) {
-            if !self.copying.contains(&node) {
-                continue;
-            }
-            for statement in graph[node].iter() {
-                let ast::Statement::Assign(assign) = statement else { continue };
-                for (left, right) in assign.left.iter().zip(&assign.right) {
-                    let (Some(left), Some(right)) = (left.as_local(), right.as_local()) else { continue };
-                    let [left, right] = [left, right].map(|local| self.locals.find(local).unwrap());
-                    // A cell's versions are one variable, which closures and
-                    // other definitions change: two copies of it are equal
-                    // only while nothing does.
-                    if !self.locals[left].unstable && !self.locals[right].unstable {
-                        Self::join_values(&mut self.locals, &mut self.values, left, right);
-                    }
-                }
-            }
-        }
-    }
-
-    /// `left = right`: both hold one value, and so does what held `left`'s.
-    fn join_values(locals: &mut Locals, values: &mut Vec<FxHashSet<RcLocal>>, left: Id, right: Id) {
-        let alone = |locals: &Locals, local| {
-            let mut class = FxHashSet::default();
-            class.insert(locals.name(local).clone());
-            class
-        };
-        if locals[right].value >= ALONE {
-            values.push(alone(locals, right));
-            locals[right].value = values.len() as u32 - 1;
-        }
-        let class = locals[right].value;
-        values[class as usize].insert(locals.name(left).clone());
-        let previous = std::mem::replace(&mut locals[left].value, class);
-        if previous != NONE {
-            let previous = if previous == ALONE { alone(locals, left) } else { std::mem::take(&mut values[previous as usize]) };
-            for local in &previous {
-                let local = locals.find(local).unwrap();
-                locals[local].value = class;
-            }
-            values[class as usize].extend(previous);
-        }
-    }
-
     fn value_class(&mut self, local: Id) -> u32 {
         let value = &mut self.locals[local].value;
         if *value == NONE { *value = ALONE; }
@@ -3016,7 +2981,6 @@ mod copy_sharing_regressions {
 
             let mut destructor = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
             destructor.build_def_use(true);
-            destructor.compute_value_interference();
             let mut classes = locals.iter().map(|local| {
                 let local = destructor.locals.find(local).unwrap();
                 destructor.class_of(local)
@@ -3151,7 +3115,6 @@ mod copy_sharing_regressions {
                 ast::Return::new(locals.iter().cloned().map(Into::into).collect()).into());
             let mut destructor = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
             destructor.build_def_use(true);
-            destructor.compute_value_interference();
             let mut classes = [CongruenceClass::default(), CongruenceClass::default()];
             for (index, local) in locals.iter().enumerate() {
                 let local = destructor.locals.find(local).unwrap();
@@ -3185,7 +3148,6 @@ mod copy_sharing_regressions {
             ]);
             let mut destructor = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
             destructor.build_def_use(true);
-            destructor.compute_value_interference();
             let [a, b] = [a, b].map(|local| destructor.locals.find(&local).unwrap());
             assert_eq!(destructor.try_coalesce_copy_by_value(b, a), equal_values);
             let first = destructor.class_of(a);
