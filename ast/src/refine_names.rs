@@ -12,6 +12,7 @@ use crate::{Block, Call, Function, LValue, Literal, RValue, RcLocal, Select, Sta
 mod roles;
 mod path;
 mod choices;
+mod callbacks;
 
 // One of the 24 slots belongs to the prior spelling stored in Node::before.
 const ADDITIONAL_CANDIDATES: usize = 24 - 1;
@@ -168,6 +169,7 @@ struct Graph {
     merge_bases: Vec<u64>,
     walks: Vec<path::Walk>,
     choices: Vec<choices::Evidence>,
+    callbacks: callbacks::Callbacks,
     /// `local a, b = helper(...)` calls the de-inliner rebuilt: (helper,
     /// result locals, the constant arguments by position).
     rebuilt_results: Vec<(u64, Vec<Option<u64>>, Vec<Option<RValue>>)>,
@@ -400,6 +402,7 @@ impl Graph {
             globals: BTreeSet::new(), copies: Vec::new(), functions: BTreeMap::new(),
             results: Vec::new(), reads: Vec::new(), derived: Vec::new(), joins: Vec::new(), calls: Vec::new(),
             state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(), walks: Vec::new(), choices: Vec::new(),
+            callbacks: Default::default(),
             rebuilt_results: Vec::new(), closures: BTreeMap::new(),
             report: Report::default(),
         }
@@ -634,6 +637,7 @@ impl Graph {
     }
 
     fn call(&mut self, call: &Call) {
+        self.callbacks.observe(call);
         if let [RValue::Local(object), _] = call.arguments.as_slice()
             && matches!(&*call.value, RValue::Global(g) if g.0 == b"setmetatable")
             && let Some(node) = self.nodes.get_mut(&object.stable_id()) {
@@ -826,6 +830,10 @@ impl Graph {
                     }
                     if assign.right.len() == 1 {
                         if let Some(call) = as_call(&assign.right[0]) {
+                            if assign.prefix && !assign.parallel && !assign.compound
+                                && let [LValue::Local(local)] = &assign.left[..] {
+                                self.callbacks.import(local.stable_id(), call);
+                            }
                             // In assignment position the lifter also uses
                             // Select::Call for a fixed multi-result CALL. The
                             // formatter emits it bare; the LHS fixes its arity.
@@ -1039,13 +1047,16 @@ impl Graph {
         })
     }
 
-    fn resolvable_function(&self, id: u64) -> bool {
-        // A Ref capture alone does not rebind a function. Resolve only a
-        // lexically owned closure declaration with exactly one write in the
-        // entire graph, including nested closures. Value-role copy edges still
-        // use the stricter immutable() gate and never unify capture cells.
-        self.functions.contains_key(&id) && self.nodes.get(&id).is_some_and(|node|
+    /// A Ref capture alone does not rebind an imported or local function.
+    /// Count writes in nested closures too. Value-role copies still require
+    /// immutable() and never unify capture cells.
+    fn single_definition(&self, id: u64) -> bool {
+        self.nodes.get(&id).is_some_and(|node|
             node.kind == "local" && node.writes == 1 && node.scope.is_some() && !node.ambiguous_owner)
+    }
+
+    fn resolvable_function(&self, id: u64) -> bool {
+        self.functions.contains_key(&id) && self.single_definition(id)
     }
 
     /// The one name the best useful candidates of `id` agree on, if they rank
@@ -1454,6 +1465,7 @@ impl Graph {
             self.name_rebuilt_results();
             self.apply_walks();
             self.apply_choices();
+            self.apply_callbacks();
             for (id,name,reason) in std::mem::take(&mut self.derived) {
                 if !self.immutable(id) { continue; }
                 self.candidate(id, Candidate {
@@ -2379,6 +2391,105 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.into())))
+    }
+
+    #[test]
+    fn scoped_callbacks_require_related_imports_and_both_parameter_uses() {
+        use crate::Index;
+        for case in [
+            "valid",
+            "other_root",
+            "wrong_import",
+            "write",
+            "not_called",
+            "wrong_binding",
+            "swap",
+            "recorded",
+            "other_builder",
+            "unrelated_field",
+            "rebound_cleanup",
+        ] {
+            let (root, other, make, clean) = (local("pkg"), local("other"), local("make"), local("clean"));
+            let (use_, scope) = (local("callback"), local("p"));
+            let import = |package: &RcLocal, group: &str, member: &str| {
+                let field: RValue = Index::new(package.clone().into(), text(group)).into();
+                Call::new(global("require"), vec![Index::new(field, text(member)).into()]).into()
+            };
+            let mut body = vec![
+                declare(
+                    &make,
+                    import(
+                        &root,
+                        "State",
+                        if case == "other_builder" { "Other" } else { "Computed" },
+                    ),
+                ),
+                declare(
+                    &clean,
+                    import(
+                        if case == "other_root" { &other } else { &root },
+                        if case == "unrelated_field" { "Logging" } else { "Memory" },
+                        if case == "wrong_import" { "reset" } else { "doCleanup" },
+                    ),
+                ),
+            ];
+            if case == "write" {
+                body.push(Assign::new(vec![make.clone().into()], vec![global("replace")]).into());
+            }
+            if case == "recorded" {
+                scope.0.lock().add_source_binding(SourceBinding {
+                    name: "p".into(),
+                    origin: BindingOrigin::DebugLocal {
+                        prototype: 1,
+                        register: 1,
+                        start_pc: 0,
+                        end_pc: 15,
+                    },
+                });
+            }
+            let mut inner = Block::default();
+            if case != "not_called" {
+                inner.push(Call::new(use_.clone().into(), vec![global("state")]).into());
+            }
+            inner.push(
+                Call::new(
+                    clean.clone().into(),
+                    vec![
+                        if case == "wrong_binding" {
+                            other.clone()
+                        } else {
+                            scope.clone()
+                        }
+                        .into(),
+                    ],
+                )
+                .into(),
+            );
+            let mut params = vec![use_.clone(), scope.clone()];
+            if case == "swap" {
+                params.reverse();
+            }
+            if case == "rebound_cleanup" {
+                inner.push(Assign::new(vec![clean.clone().into()], vec![global("replace")]).into());
+            }
+            let mut argument = closure(params, inner);
+            if let RValue::Closure(callback) = &mut argument {
+                callback.upvalues.push(Upvalue::Ref(clean.clone()));
+            }
+            body.push(Call::new(make.clone().into(), vec![global("owner"), argument]).into());
+            let report = run(&function(vec![root, other], body));
+            let expected = matches!(case, "valid" | "recorded");
+            assert_eq!(use_.to_string() == "use", expected, "{case}");
+            assert_eq!(scope.to_string() == "scope", case == "valid", "{case}");
+            assert_eq!(
+                report.bindings.iter().any(|b| b
+                    .candidates
+                    .iter()
+                    .any(|c| c.reason == "scoped_callback" && c.from_binding == Some(make.stable_id()))),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

@@ -2699,12 +2699,11 @@ fn note_call_usage(
             (b"task", "delay") => &["duration", "callback"],
             (b"task", "spawn" | "defer") | (b"coroutine", "wrap" | "create") => &["callback"],
             (b"string", "format") => &["formatString"],
-            // The sequence-taking `table` operations: the first argument is an
-            // array (`list`), never a record.
+            // Only APIs that use the sequence part suggest a list.
+            // clear, freeze and isfrozen apply just as well to a dictionary.
             (
                 b"table",
-                "insert" | "remove" | "sort" | "concat" | "unpack" | "find" | "clear" | "freeze"
-                | "isfrozen" | "maxn",
+                "insert" | "remove" | "sort" | "concat" | "unpack" | "find" | "maxn",
             ) => &["list"],
             (b"Instance", "new") => &["className", "parent"],
             (b"CFrame", "new") if call.arguments.len() == 1 => &["position"],
@@ -10185,6 +10184,19 @@ mod tests {
             ))],
         );
         assert_eq!(name_of(&p), "player");
+    }
+
+    #[test]
+    fn table_state_operations_do_not_claim_sequence_roles() {
+        for member in ["clear", "freeze", "isfrozen", "sort"] {
+            let param = RcLocal::default();
+            let callee = RValue::Index(Index::new(global("table"), string(member)));
+            name_param_fn(
+                vec![param.clone()],
+                vec![Statement::Call(Call::new(callee, vec![param.clone().into()]))],
+            );
+            assert_eq!(name_of(&param) == "list", member == "sort", "{member}");
+        }
     }
 
     #[test]
