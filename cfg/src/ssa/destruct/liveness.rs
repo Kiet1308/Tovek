@@ -1,4 +1,5 @@
-use std::cell::{OnceCell, RefCell};
+use crate::live_blocks::{Blocks, Rows};
+use std::cell::RefCell;
 
 /// The blocks reading each local, ascending, with the last statement of each
 /// that does.
@@ -60,11 +61,11 @@ pub struct Liveness {
     uses: Uses,
     facts: Facts,
     /// Where each local is live in and out, once asked.
-    rows: Vec<OnceCell<Box<Row>>>,
+    rows: Rows,
     scratch: RefCell<Scratch>,
 }
 
-type Row = (Box<[u32]>, Box<[u32]>);
+type Row = (Blocks, Blocks);
 
 /// What a function's blocks write and pass on, per `(local, block)`.
 #[derive(Debug, Default)]
@@ -99,6 +100,7 @@ fn blocks_of(facts: &[(u32, u32)], local: u32) -> impl Iterator<Item = u32> + '_
 impl Liveness {
     pub fn new(uses: Uses, mut facts: Facts) -> Self {
         facts.params.sort_unstable();
+        facts.rewritten.sort_unstable();
         facts.arguments.sort_unstable();
         let blocks = facts.predecessors.len();
         let scratch = Scratch {
@@ -108,7 +110,7 @@ impl Liveness {
             exited: vec![0; blocks],
             work: Vec::new(),
         };
-        let rows = facts.written.iter().map(|_| OnceCell::new()).collect();
+        let rows = Rows::new(facts.written.len(), blocks);
         Self { uses, facts, rows, scratch: RefCell::new(scratch) }
     }
 
@@ -118,15 +120,11 @@ impl Liveness {
     }
 
     pub fn live_in(&self, block: u32, local: u32) -> bool {
-        self.row(local).0.binary_search(&block).is_ok()
+        self.rows.contains(local, block, false, || self.walk(local))
     }
 
     pub fn live_out(&self, block: u32, local: u32) -> bool {
-        self.row(local).1.binary_search(&block).is_ok()
-    }
-
-    fn row(&self, local: u32) -> &Row {
-        self.rows[local as usize].get_or_init(|| Box::new(self.walk(local)))
+        self.rows.contains(local, block, true, || self.walk(local))
     }
 
     /// The blocks `local` is live in and the blocks it is live out of. A block
@@ -140,19 +138,17 @@ impl Liveness {
         if written != u32::MAX {
             defined[written as usize] = mark;
         }
-        for &(other, block) in &self.facts.rewritten {
-            if other == local {
-                defined[block as usize] = mark;
-            }
+        for block in blocks_of(&self.facts.rewritten, local) {
+            defined[block as usize] = mark;
         }
         for block in blocks_of(&self.facts.params, local) {
             parameter[block as usize] = mark;
         }
-        let (mut live_in, mut live_out) = (Vec::new(), Vec::new());
+        let (mut live_in, mut live_out) = (Blocks::default(), Blocks::default());
         for block in blocks_of(&self.facts.arguments, local) {
             if exited[block as usize] != mark {
                 exited[block as usize] = mark;
-                live_out.push(block);
+                live_out.insert(block);
             }
             work.push(block);
         }
@@ -163,21 +159,19 @@ impl Liveness {
                 continue;
             }
             entered[at] = mark;
-            live_in.push(block);
+            live_in.insert(block);
             if parameter[at] == mark {
                 continue;
             }
             for &predecessor in &self.facts.predecessors[at] {
                 if exited[predecessor as usize] != mark {
                     exited[predecessor as usize] = mark;
-                    live_out.push(predecessor);
+                    live_out.insert(predecessor);
+                    work.push(predecessor);
                 }
-                work.push(predecessor);
             }
         }
-        live_in.sort_unstable();
-        live_out.sort_unstable();
-        (live_in.into(), live_out.into())
+        (live_in, live_out)
     }
 }
 

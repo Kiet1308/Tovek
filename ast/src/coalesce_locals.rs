@@ -9,6 +9,7 @@
 //! untouched.
 
 mod pressure_scopes;
+mod interference;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -729,8 +730,8 @@ pub fn recoalesce_over_limit_functions(block: &mut Block, sharing: Sharing) {
 
 #[derive(Default)]
 struct CfgNode {
-    reads: Vec<u64>,
-    defs: Vec<u64>,
+    reads: Vec<u16>,
+    defs: Vec<u16>,
     succs: Vec<usize>,
     empty_decl_id: Option<usize>,
 }
@@ -1047,7 +1048,7 @@ fn color_over_limit_function_cfg(
     let words = nvars.div_ceil(64);
 
     struct Builder<'a> {
-        words: usize,
+        facts_left: usize,
         var_index: &'a FxHashMap<RcLocal, usize>,
         captured: &'a FxHashSet<RcLocal>,
         nodes: Vec<CfgNode>,
@@ -1064,8 +1065,8 @@ fn color_over_limit_function_cfg(
             }
             let id = self.nodes.len();
             self.nodes.push(CfgNode {
-                reads: vec![0; self.words],
-                defs: vec![0; self.words],
+                reads: Vec::new(),
+                defs: Vec::new(),
                 succs,
                 empty_decl_id: None,
             });
@@ -1074,13 +1075,23 @@ fn color_over_limit_function_cfg(
 
         fn set_read(&mut self, nid: usize, local: &RcLocal) {
             if let Some(&vi) = self.var_index.get(local) {
-                self.nodes[nid].reads[vi / 64] |= 1u64 << (vi % 64);
+                if self.facts_left == 0 {
+                    self.overflow = true;
+                    return;
+                }
+                self.facts_left -= 1;
+                self.nodes[nid].reads.push(vi as u16);
             }
         }
 
         fn set_def(&mut self, nid: usize, local: &RcLocal) {
             if let Some(&vi) = self.var_index.get(local) {
-                self.nodes[nid].defs[vi / 64] |= 1u64 << (vi % 64);
+                if self.facts_left == 0 {
+                    self.overflow = true;
+                    return;
+                }
+                self.facts_left -= 1;
+                self.nodes[nid].defs.push(vi as u16);
             }
         }
 
@@ -1249,7 +1260,8 @@ fn color_over_limit_function_cfg(
     }
 
     let mut builder = Builder {
-        words,
+        // At most eight MiB of packed read/write indices before Vec slack.
+        facts_left: 4 * 1024 * 1024,
         var_index: &var_index,
         captured: &captured,
         nodes: Vec::new(),
@@ -1258,112 +1270,17 @@ fn color_over_limit_function_cfg(
         overflow: false,
     };
     let exit_node = builder.new_node(Vec::new());
-    let entry_node = builder.build_block(body, exit_node, None, None);
+    builder.build_block(body, exit_node, None, None);
     if builder.overflow || builder.nodes.is_empty() {
         return false;
     }
 
-    let nnodes = builder.nodes.len();
-    let mut live_in = vec![0u64; nnodes * words];
-    let mut live_out = vec![0u64; nnodes * words];
-    let mut scratch_out = vec![0u64; words];
-    let mut changed = true;
-    let mut iters = 0usize;
-    while changed && iters < 256 {
-        changed = false;
-        iters += 1;
-        // Nodes are created post-order (successors generally have lower indices).
-        for nid in 0..nnodes {
-            scratch_out.fill(0);
-            for &succ in &builder.nodes[nid].succs {
-                let soff = succ * words;
-                for w in 0..words {
-                    scratch_out[w] |= live_in[soff + w];
-                }
-            }
-            let off = nid * words;
-            let node = &builder.nodes[nid];
-            for w in 0..words {
-                let new_out = scratch_out[w];
-                let new_in = node.reads[w] | (new_out & !node.defs[w]);
-                if live_out[off + w] != new_out || live_in[off + w] != new_in {
-                    live_out[off + w] = new_out;
-                    live_in[off + w] = new_in;
-                    changed = true;
-                }
-            }
-        }
-    }
-    if changed {
+    let Some(interference::Interference { adjacency: adj, live_resets: empty_decl_live }) =
+        interference::build(&builder.nodes, nvars) else {
+        crate::telemetry::count("coalescing_graph_budget", 1);
         return false;
-    }
-
-    let mut adj = vec![0u64; nvars * words];
-    let add_clique = |adj: &mut [u64], bits: &[u64]| {
-        for wu in 0..words {
-            let mut m = bits[wu];
-            while m != 0 {
-                let b = m.trailing_zeros() as usize;
-                m &= m - 1;
-                let u = wu * 64 + b;
-                let uoff = u * words;
-                for wv in 0..words {
-                    adj[uoff + wv] |= bits[wv];
-                }
-                adj[uoff + wu] &= !(1u64 << b);
-            }
-        }
     };
-    let add_bipartite = |adj: &mut [u64], left: &[u64], right: &[u64]| {
-        for wu in 0..words {
-            let mut m = left[wu];
-            while m != 0 {
-                let b = m.trailing_zeros() as usize;
-                m &= m - 1;
-                let u = wu * 64 + b;
-                let uoff = u * words;
-                for wv in 0..words {
-                    let rv = right[wv] & if wv == wu { !(1u64 << b) } else { u64::MAX };
-                    if rv != 0 {
-                        adj[uoff + wv] |= rv;
-                        let mut mr = rv;
-                        while mr != 0 {
-                            let br = mr.trailing_zeros() as usize;
-                            mr &= mr - 1;
-                            let v = wv * 64 + br;
-                            adj[v * words + wu] |= 1u64 << b;
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    let mut live_defs = vec![0u64; words];
-    for nid in 0..nnodes {
-        let off = nid * words;
-        add_clique(&mut adj, &live_in[off..off + words]);
-        if builder.nodes[nid].empty_decl_id.is_some() {
-            // Only empty declarations that are actually live-out are kept as
-            // `v = nil`; dead hoisted `local v1, v2, ...` entries are dropped
-            // and must not form a false interference clique.
-            let mut any = false;
-            for w in 0..words {
-                let ld = builder.nodes[nid].defs[w] & live_out[off + w];
-                live_defs[w] = ld;
-                any |= ld != 0;
-            }
-            if any {
-                add_clique(&mut adj, &live_defs);
-                add_bipartite(&mut adj, &live_defs, &live_out[off..off + words]);
-            }
-        } else {
-            add_clique(&mut adj, &builder.nodes[nid].defs);
-            add_bipartite(&mut adj, &builder.nodes[nid].defs, &live_out[off..off + words]);
-        }
-    }
-    let eoff = entry_node * words;
-    add_clique(&mut adj, &live_in[eoff..eoff + words]);
+    drop(builder);
 
     let mut order: Vec<usize> = (0..nvars).collect();
     let degrees: Vec<u32> = (0..nvars)
@@ -1413,19 +1330,11 @@ fn color_over_limit_function_cfg(
 
     // Preserve explicit `v = nil` resets for any empty `local v` that is
     // live-out and now shares storage with another variable.
-    let mut empty_decl_live: FxHashMap<usize, usize> = FxHashMap::default();
-    for (nid, node) in builder.nodes.iter().enumerate() {
-        if let Some(did) = node.empty_decl_id {
-            empty_decl_live.insert(did, nid);
-        }
-    }
     let mut cursor = 0usize;
     fn materialize_live_empty_decls(
         block: &mut Block,
         cursor: &mut usize,
-        empty_decl_live: &FxHashMap<usize, usize>,
-        live_out: &[u64],
-        words: usize,
+        empty_decl_live: &FxHashMap<usize, Vec<u16>>,
         var_index: &FxHashMap<RcLocal, usize>,
         color_of: &[usize],
         color_size: &[usize],
@@ -1434,32 +1343,31 @@ fn color_over_limit_function_cfg(
             match stmt {
                 Statement::Empty(_) | Statement::Comment(_) | Statement::Break(_) | Statement::Continue(_) | Statement::Return(_) => {}
                 Statement::If(node) => {
-                    materialize_live_empty_decls(&mut node.then_block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
-                    materialize_live_empty_decls(&mut node.else_block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.then_block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.else_block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
                 }
                 Statement::While(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
                 }
                 Statement::Repeat(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
                 }
                 Statement::NumericFor(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
                 }
                 Statement::GenericFor(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, live_out, words, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
                 }
                 Statement::Assign(assign) if assign.prefix && assign.right.is_empty() => {
                     let did = *cursor;
                     *cursor += 1;
-                    if let Some(&nid) = empty_decl_live.get(&did) {
-                        let off = nid * words;
+                    if let Some(live) = empty_decl_live.get(&did) {
                         let mut keep_left = Vec::new();
                         for left in &assign.left {
                             if let Some(local) = left.as_local()
                                 && let Some(&vi) = var_index.get(local)
                                 && color_size[color_of[vi]] > 1
-                                && (live_out[off + vi / 64] & (1u64 << (vi % 64))) != 0
+                                && live.contains(&(vi as u16))
                             {
                                 keep_left.push(left.clone());
                             }
@@ -1477,7 +1385,7 @@ fn color_over_limit_function_cfg(
         }
     }
     if !empty_decl_live.is_empty() {
-        materialize_live_empty_decls(body, &mut cursor, &empty_decl_live, &live_out, words, &var_index, &color_of, &color_size);
+        materialize_live_empty_decls(body, &mut cursor, &empty_decl_live, &var_index, &color_of, &color_size);
     }
 
     let mut replacements = FxHashMap::default();

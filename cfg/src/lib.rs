@@ -8,6 +8,7 @@ pub mod block;
 pub mod dominators;
 pub mod dot;
 pub mod function;
+pub mod live_blocks;
 pub mod pattern;
 pub mod provenance;
 pub mod source_bindings;
