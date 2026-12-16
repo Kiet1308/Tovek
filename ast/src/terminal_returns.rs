@@ -38,7 +38,7 @@ pub fn reconstruct_terminal_returns(block: &mut Block) {
 /// Whether some block ends in a return `rewrite_block` may start with.
 fn holds_candidate(block: &Block) -> bool {
     let mut found = (block.0.len() >= 2 && tail_local(block).is_some_and(|local| generated_result(&local)))
-        || guard_kind(block).is_some();
+        || guard_kind(block, false).is_some();
     for statement in &block.0 {
         visit_blocks(statement, &mut |child| found = found || holds_candidate(child));
     }
@@ -133,7 +133,7 @@ fn rewrite_block(block: &mut Block, facts: &Facts, marked: &crate::functions::Ma
     for _ in 0..32 {
         if *budget == 0 { break; }
         if direct_return(block, facts, removed, budget, depth) { continue; }
-        if fold_guard(block) { *budget -= 1; continue; }
+        if fold_guard(block, false) { *budget -= 1; continue; }
         break;
     }
 }
@@ -178,6 +178,7 @@ fn direct_return(block: &mut Block, facts: &Facts, removed: &mut FxHashSet<RcLoc
         ret.values = vec![value];
         removed.insert(local);
         *budget -= 1;
+        fold_after_propagation(block, budget);
         return true;
     }
     let Some(Statement::Return(ret)) = block.0.last() else { return false; };
@@ -202,6 +203,7 @@ fn return_from_branch(block: &mut Block, local: &RcLocal, site: crate::ReturnSit
         let value = take_assignment_value(block.0.pop().unwrap());
         block.0.push(Return { site, ..Return::new(vec![value]) }.into());
         *budget -= 1;
+        fold_after_propagation(block, budget);
         return (true, true);
     }
     match last {
@@ -209,6 +211,7 @@ fn return_from_branch(block: &mut Block, local: &RcLocal, site: crate::ReturnSit
         Statement::If(branch) => {
             let (a, x) = return_from_branch(&mut branch.then_block.lock(), local, site, budget, depth + 1);
             let (b, y) = return_from_branch(&mut branch.else_block.lock(), local, site, budget, depth + 1);
+            if a && b && (x || y) { fold_after_propagation(block, budget); }
             (a && b, x || y)
         }
         _ => (false, false),
@@ -275,6 +278,13 @@ fn take_return(block: &mut Block) -> Return {
     ret
 }
 
+fn take_arm(block: triomphe::Arc<parking_lot::Mutex<Block>>) -> Return {
+    match triomphe::Arc::try_unwrap(block) {
+        Ok(owned) => take_return(&mut owned.into_inner()),
+        Err(shared) => shared.lock()[0].as_return().unwrap().clone(),
+    }
+}
+
 fn build_chain(kind: Chain, condition: RValue, yes: RValue, no: RValue) -> RValue {
     let not = |value| Unary::new(value, UnaryOperation::Not).into();
     let binary = |left, right, op| Binary::new(left, right, op).into();
@@ -295,14 +305,15 @@ fn build_chain(kind: Chain, condition: RValue, yes: RValue, no: RValue) -> RValu
 
 /// The chain the guard ending `block` is, and whether the other value returns
 /// after it.
-fn guard_kind(block: &Block) -> Option<(Chain, bool)> {
+fn guard_kind(block: &Block, propagated: bool) -> Option<(Chain, bool)> {
     let len = block.0.len();
     if len == 0 { return None; }
     let (index, outer) = if matches!(block.0.last(), Some(Statement::Return(_))) && len >= 2 {
         (len - 2, true)
     } else { (len - 1, false) };
     let Statement::If(branch) = &block.0[index] else { return None; };
-    let kind = {
+    let (kind, split) = {
+        if triomphe::Arc::ptr_eq(&branch.then_block, &branch.else_block) { return None; }
         let then_block = branch.then_block.lock();
         let else_block = branch.else_block.lock();
         let Some((yes, yes_site)) = one_scalar_return(&then_block) else { return None; };
@@ -314,21 +325,38 @@ fn guard_kind(block: &Block) -> Option<(Chain, bool)> {
         } else if !outer {
             one_scalar_return(&else_block)?
         } else { return None; };
-        // `return a and b` is one RETURN.
-        if yes_site.differs(no_site) { return None; }
         let kind = chain_kind(&branch.condition, yes, no)?;
+        // Optimized boolean expressions may have one RETURN per path.
+        // Keep separate statements unless a single-line guard and a
+        // common result register support the short-circuit spelling.
+        let split = yes_site.differs(no_site);
+        if split && (!propagated || !outer || yes_site.register != no_site.register || yes_site.address >= no_site.address) {
+            return None;
+        }
+        if propagated && (!matches!(kind, Chain::And | Chain::Or)
+            || !crate::binary::is_boolean(yes) || !crate::binary::is_boolean(no)) {
+            return None;
+        }
         if !compact_chain(&branch.condition, yes, no) { return None; }
-        kind
+        (kind, split)
     };
+    if split && !crate::source_lines::branch_on_line(branch) { return None; }
     Some((kind, outer))
 }
 
-fn fold_guard(block: &mut Block) -> bool {
-    let Some((kind, outer)) = guard_kind(block) else { return false; };
+// Only the step that just removed a result write can join distinct PCs.
+// Later iterations must not reinterpret an ordinary hand-written guard.
+fn fold_after_propagation(block: &mut Block, budget: &mut usize) {
+    if *budget != 0 && fold_guard(block, true) { *budget -= 1; }
+}
+
+fn fold_guard(block: &mut Block, propagated: bool) -> bool {
+    let Some((kind, outer)) = guard_kind(block, propagated) else { return false; };
     let outer_value = outer.then(|| take_return(block));
     let Statement::If(branch) = block.0.pop().unwrap() else { unreachable!() };
-    let Return { site, values: mut yes, .. } = take_return(&mut branch.then_block.lock());
-    let mut no = outer_value.unwrap_or_else(|| take_return(&mut branch.else_block.lock())).values;
+    let Return { mut site, values: mut yes, .. } = take_arm(branch.then_block);
+    let Return { site: other, values: mut no, .. } = outer_value.unwrap_or_else(|| take_arm(branch.else_block));
+    if site.differs(other) { site = Default::default(); }
     let mut value = build_chain(kind, branch.condition, yes.remove(0), no.remove(0));
     // `local v = a; return v and b`, `v` read nowhere else: `return a and b`,
     // `a` still evaluated first.
@@ -448,6 +476,61 @@ mod tests {
                 assert_eq!(actual.parameters, expected.parameters);
                 assert_eq!(actual.declared, expected.declared);
             }
+        }
+    }
+
+    #[test]
+    fn one_line_boolean_guard_folds_only_after_an_inferred_result_write() {
+        use crate::source_lines::SourceLines;
+        let compare = |x: &RcLocal| Binary::new(value(x), value(x), BinaryOperation::NotEqual).into();
+        for case in [
+            "one",
+            "different_line",
+            "other_register",
+            "original",
+            "reverse_sites",
+            "multiple",
+            "nil",
+        ] {
+            let (x, y, v) = (local("x"), local("y"), local("v"));
+            let mut yes = Return::new(vec![compare(&y)]);
+            yes.site = crate::ReturnSite {
+                address: 12,
+                register: 4,
+                last: false,
+            };
+            if case == "multiple" {
+                yes.values.push(Literal::Nil.into());
+            }
+            yes.node_origin.1 = SourceLines::at(if case == "different_line" { 8 } else { 7 });
+            let mut guard = If::new(compare(&x), Block(vec![yes.into()]), Block::default());
+            guard.node_origin.1 = SourceLines::at(7);
+            let shared = guard.then_block.clone();
+            let mut block = Block(vec![guard.into()]);
+            let last: RValue = if case == "nil" {
+                Literal::Nil.into()
+            } else {
+                Literal::Boolean(false).into()
+            };
+            let mut no = if case == "original" {
+                Return::new(vec![last])
+            } else {
+                block.push(assign(&v, last, true));
+                Return::new(vec![value(&v)])
+            };
+            no.site = crate::ReturnSite {
+                address: if case == "reverse_sites" { 9 } else { 19 },
+                register: if case == "other_register" { 5 } else { 4 },
+                last: true,
+            };
+            block.push(no.into());
+            reconstruct_terminal_returns(&mut block);
+            assert_eq!(
+                block.to_string() == "return x ~= x and y ~= y",
+                case == "one",
+                "{case}: {block}"
+            );
+            assert!(matches!(&shared.lock()[..], [Statement::Return(_)]));
         }
     }
 

@@ -20,6 +20,7 @@
 use crate::{Block, LValue, Literal, LocalRw, RValue, RcLocal, Statement, Traverse};
 use crate::deinline_safety::CaptureSafety;
 use crate::functions::Marked;
+mod return_chain;
 
 /// Longest one-line if-expression (condition and arms) this style writes.
 const MAX_WIDTH: usize = 90;
@@ -49,7 +50,8 @@ pub fn readable_conditionals(block: &mut Block) {
 /// Whether [`compact_block`] finds a select in one function's statements.
 fn holds_select(block: &Block) -> bool {
     block.0.iter().enumerate().any(|(index, statement)| {
-        let mut found = matches!(statement, Statement::If(_)) && (returned_select(statement, block.0.get(index + 1)).is_some() || {
+        let mut found = matches!(statement, Statement::If(_)) && (return_chain::candidate(&block[index..])
+            || returned_select(statement, block.0.get(index + 1)).is_some() || {
             let declared = index.checked_sub(1).and_then(|previous| bare_declaration(&block.0[previous]));
             let target = declared.clone().or_else(|| first_assigned_local(statement));
             target.is_some_and(|target| select_value(statement, &target, declared.is_some(), 0, declared.is_some()).is_some())
@@ -125,6 +127,12 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             index += 1;
             continue;
         };
+        if !compact && let Some(choice) = return_chain::choice(&block[index..])
+            && lays_out(&choice, depth) {
+            block.truncate(index);
+            block.push(choice);
+            break;
+        }
         if !compact && let Some((value, consumes_next, truncates)) = returned_select(&block.0[index], block.0.get(index + 1)) {
             let replacement: Statement = value.into();
             if readable_width(&replacement, depth) || truncates && lays_out(&replacement, depth) {
@@ -501,12 +509,16 @@ fn returned_select(statement: &Statement, following: Option<&Statement>) -> Opti
 /// One line, or one per keyword of the `if` expression, and those of a
 /// value it spans.
 fn lays_out(statement: &Statement, depth: usize) -> bool {
-    let text = Block(vec![statement.clone()]).to_string();
+    let mut text = String::new();
+    let preview = Block(vec![statement.clone()]);
+    if crate::formatter::Formatter::format_at_depth(&preview, &mut text, Default::default(), depth).is_err() {
+        return false;
+    }
     text.lines().enumerate().all(|(index, line)| {
         let indent = line.len() - line.trim_start_matches('\t').len();
         let line = line.trim_start();
-        line.chars().count() + (depth + indent) * 4 <= 120
-            && (index == 0 || indent > 1 || line.starts_with([')', '}', ']'])
+        line.chars().count() + indent * 4 <= 120
+            && (index == 0 || indent > depth + 1 || line.starts_with([')', '}', ']'])
                 || ["then ", "elseif ", "else "].iter().any(|keyword| line.starts_with(keyword)))
     })
 }

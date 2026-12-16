@@ -2197,10 +2197,20 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         output: &'a mut W,
         indentation_mode: IndentationMode,
     ) -> fmt::Result {
+        Self::format_at_depth(main, output, indentation_mode, 0)
+    }
+
+    /// Layout probes must choose breaks with the same indentation as emission.
+    pub(crate) fn format_at_depth(
+        main: &Block,
+        output: &'a mut W,
+        indentation_mode: IndentationMode,
+        depth: usize,
+    ) -> fmt::Result {
         // Layout must see the same column with and without source-map output.
         let mut tracked = PositionTrackingWriter::new(output);
         let mut formatter = Formatter {
-            indentation_level: 0,
+            indentation_level: depth,
             indentation_mode,
             output: &mut tracked,
             colon_method_calls: collect_colon_method_calls(main),
@@ -2546,7 +2556,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     /// `hanging`: each `then`, `elseif` and `else` on a line of its own, but
-    /// the `then` of an `elseif` unless the source has it so.
+    /// keep a short `elseif` arm together when the source also did.
     fn format_if_expression_parts(&mut self, if_expression: &IfExpression, hanging: bool) -> fmt::Result {
         fn format_part<W: fmt::Write>(
             formatter: &mut Formatter<'_, W>,
@@ -2580,8 +2590,14 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, "if ")?;
         let mut arm = if_expression;
         loop {
+            let split = hanging && (std::ptr::eq(arm, if_expression) || below(arm)
+                || self.layout_budget.is_none() && !self.fits_flat(|preview| {
+                    format_part(preview, &arm.condition)?;
+                    fmt::Write::write_str(preview.output, " then ")?;
+                    format_part(preview, &arm.then_value)
+                }));
             format_part(self, &arm.condition)?;
-            keyword(self, "then", hanging && (std::ptr::eq(arm, if_expression) || below(arm)))?;
+            keyword(self, "then", split)?;
             format_part(self, &arm.then_value)?;
             // A nested else arm is the `elseif` chain it parses back to.
             let RValue::IfExpression(next) = arm.else_value.as_ref() else { break };

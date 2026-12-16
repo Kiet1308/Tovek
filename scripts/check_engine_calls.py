@@ -18,6 +18,32 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "boolean_choice": """
+local calls = 0
+local function inspect(a, b)
+    calls += 1
+    log("inspect", calls, typeof(a), typeof(b))
+    return calls % 2 == 0, "unused"
+end
+local mt = { __eq = function(a, b)
+    log("eq", calls, a.key, b.key)
+    return a.key == b.key
+end }
+local a, b = setmetatable({key = 1}, mt), setmetatable({key = 1}, mt)
+log(f(nil, nil, inspect))
+log(f(false, nil, inspect))
+log(f(0/0, 0/0, inspect))
+log(f(0/0, 42, inspect))
+log(f(a, 1, inspect))
+log(f(a, b, inspect))
+log(f(a, b, inspect))
+log(f(a, a, inspect))
+b.key = 2
+log(f(a, b, inspect))
+log(f(inspect, log, inspect))
+log(f(inspect, inspect, inspect))
+log(calls)
+""",
     "inlined_capture_before_return": """
 log(f(true, 10))
 log(f(false, 10))
@@ -617,6 +643,9 @@ def main():
                 observed = run([*cli, "--stats-json", stats])
                 if observed != source:
                     raise ValueError(f"{name}: source changed under observation")
+                if name == "boolean_choice" and not all(token in source for token in
+                        (b"local isTable =", b"local isFunction =", b"return if ", b"elseif ", b"else false")):
+                    raise ValueError(f"{name} O{opt}: lost the type flags or the Boolean return chain")
                 report = json.loads(stats.read_bytes())["scripts"]
                 if len(report) != 1:
                     raise ValueError(f"{name}: incomplete statistics")
