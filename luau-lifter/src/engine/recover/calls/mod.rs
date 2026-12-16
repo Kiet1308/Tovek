@@ -38,6 +38,7 @@ impl Declaration {
 struct Proposal {
     target: usize,
     calls: Vec<Choice>,
+    candidates: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,22 +103,57 @@ fn declarations(body: &Block, chunk: &Chunk<'_>) -> Vec<Declaration> {
     declarations
 }
 
-fn proposals(decls: &[Declaration], facts: &Facts<'_>) -> Vec<Proposal> {
+// Record only numeric identities. An observer never holds an AST node
+// or invokes a solver, and never changes the order of the competitors.
+struct Audit<'a> {
+    report: Option<&'a mut crate::engine::EngineReport>,
+    declarations: &'a [Declaration],
+}
+
+impl Audit<'_> {
+    fn decision(
+        &mut self,
+        target: usize,
+        candidates: &[usize],
+        calls: &[Choice],
+        reason: &'static str,
+    ) {
+        if let Some(report) = &mut self.report {
+            let proto = |i: usize| self.declarations[i].proto.index();
+            report.helper(
+                proto(target),
+                candidates.iter().copied().map(proto),
+                calls.iter().map(|c| proto(c.helper)),
+                reason,
+            );
+        }
+    }
+}
+
+fn proposals(
+    decls: &[Declaration],
+    facts: &Facts<'_>,
+    audit: &mut Audit<'_>,
+    mut fuel: usize,
+) -> Vec<Proposal> {
     let mut index = evidence::Index::default();
     let mut proposed = Vec::new();
-    let mut fuel = 512usize;
     for (target, caller) in decls.iter().enumerate() {
         let candidates = (!facts.inlined[caller.proto.index()])
             .then(|| index.candidates(caller.proto, facts))
             .flatten();
         index.insert(target, caller, facts);
         let Some(mut candidates) = candidates else {
+            if !facts.inlined[caller.proto.index()] {
+                audit.decision(target, &[], &[], "nomination_budget");
+            }
             continue;
         };
         if candidates.is_empty() {
             continue;
         }
         let Some(site) = caller.summary(&facts.chunk) else {
+            audit.decision(target, &[], &[], "unsupported_summary");
             continue;
         };
         let request = signature::Shape::required(site);
@@ -131,11 +167,22 @@ fn proposals(decls: &[Declaration], facts: &Facts<'_>) -> Vec<Proposal> {
                 .permits(request)
         });
         if candidates.is_empty() || candidates.len() > 32 {
+            audit.decision(
+                target,
+                &[],
+                &[],
+                if candidates.is_empty() {
+                    "incompatible_shape"
+                } else {
+                    "competition_budget"
+                },
+            );
             continue;
         }
         // Budget the complete competition before matching its first
         // participant. No prefix of an unresolved set may win.
         let Some(remaining) = fuel.checked_sub(candidates.len()) else {
+            audit.decision(target, &candidates, &[], "search_budget");
             break;
         };
         fuel = remaining;
@@ -165,15 +212,23 @@ fn proposals(decls: &[Declaration], facts: &Facts<'_>) -> Vec<Proposal> {
         });
         let calls = match matches.next() {
             Some(only) if matches.next().is_none() => vec![only],
-            Some(_) => continue,
+            Some(_) => {
+                audit.decision(target, &candidates, &[], "ambiguous_helper");
+                continue;
+            }
             None => {
                 let Some(group) = select::pack(decls, target, &candidates, site, facts) else {
+                    audit.decision(target, &candidates, &[], "no_unique_expansion");
                     continue;
                 };
                 group
             }
         };
-        proposed.push(Proposal { target, calls });
+        proposed.push(Proposal {
+            target,
+            calls,
+            candidates,
+        });
     }
     proposed
 }
@@ -234,14 +289,25 @@ pub(in crate::engine) fn nested(body: &Block, facts: &Facts<'_>) -> usize {
     nested::restore(body, facts)
 }
 
-pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) -> usize {
+pub(in crate::engine) fn whole_functions(
+    body: &mut Block,
+    facts: &Facts<'_>,
+    report: Option<&mut crate::engine::EngineReport>,
+) -> usize {
     let chunk = &facts.chunk;
     let decls = declarations(body, chunk);
     if decls.len() < 2 {
         return 0;
     }
-    let proposed = proposals(&decls, facts);
+    let mut audit = Audit {
+        report,
+        declarations: &decls,
+    };
+    let proposed = proposals(&decls, facts, &mut audit, 512);
     if proposed.is_empty() || !ast::functions::unshared(body) {
+        for p in &proposed {
+            audit.decision(p.target, &p.candidates, &[], "shared_body");
+        }
         return 0;
     }
     let used = proposed
@@ -251,15 +317,20 @@ pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) ->
     let writes = ast::expr_deinline::chunk_write_counts(body);
     let mut count = 0;
     for proposal in proposed {
+        let mut refused =
+            |reason| audit.decision(proposal.target, &proposal.candidates, &[], reason);
         // Do not simultaneously rewrite a helper needed by another proof.
         if used.contains(&proposal.target) {
+            refused("overlapping_helper");
             continue;
         }
         let site = &decls[proposal.target];
         let Some((target, closure)) = binding(&body[site.statement]) else {
+            refused("changed_binding");
             continue;
         };
         if target.stable_id() != site.binder || writes.get(target) != Some(&1) {
+            refused("changed_binding");
             continue;
         }
         let mut caller = closure.function.lock();
@@ -267,9 +338,11 @@ pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) ->
             || caller.is_variadic
             || !caller.orphans.is_empty()
         {
+            refused("changed_caller");
             continue;
         }
         let Some(summary) = site.summary(chunk) else {
+            refused("unsupported_summary");
             continue;
         };
         // Revalidate every participant against the same module revision.
@@ -295,7 +368,10 @@ pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) ->
                 Some((local.clone(), helper.proto.index(), args))
             })
             .collect::<Option<Vec<_>>>();
-        let Some(validated) = validated else { continue };
+        let Some(validated) = validated else {
+            refused("invalidated_expansion");
+            continue;
+        };
         let f = &chunk.functions[site.proto.index()];
         restore_parameters(chunk, f, site.proto.index(), &caller.parameters);
         let mut statements = Vec::with_capacity(validated.len());
@@ -330,6 +406,12 @@ pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) ->
         }
         statements.push(ast::Return::new(results).into());
         caller.body = Block(statements);
+        audit.decision(
+            proposal.target,
+            &proposal.candidates,
+            &proposal.calls,
+            "committed",
+        );
     }
     count
 }

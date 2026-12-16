@@ -359,6 +359,11 @@ uses the current version of the general structurer. For an exact historical
 comparison use the older binary. The `engine.functions` array in
 `--stats-json` identifies the prototype, occurrence, attempt, chosen path,
 reason and the first relevant bytecode PC.
+For the closed-helper bytecode matcher, `engine.closed_helpers` records
+the caller, compatible candidates, decision and committed prototypes in
+result order. A helper can appear twice in one pack. The first 1,024
+decisions are retained per request, with further entries counted in
+`omitted_helper_decisions`. Use `calls_by_helper` for what survived printing.
 
 #### Local release comparison and rollback
 

@@ -14,6 +14,44 @@ use std::sync::Arc;
 pub struct EngineReport {
     pub attempts: usize,
     pub functions: Vec<Route>,
+    /// Decisions of the bytecode matcher only. Subsequent AST passes can
+    /// remove calls, so final call counts still come from the emitter.
+    pub closed_helpers: Vec<HelperDecision>,
+    pub omitted_helper_decisions: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HelperDecision {
+    pub attempt: usize,
+    pub caller: usize,
+    /// Complete list after evidence, arity and effect filtering. Absent
+    /// for a nomination or budget rejection before this list exists.
+    pub candidates: Vec<usize>,
+    /// In result order, possibly several occurrences of the same helper.
+    pub committed: Vec<usize>,
+    pub reason: &'static str,
+}
+
+impl EngineReport {
+    pub(super) fn helper(
+        &mut self,
+        caller: usize,
+        candidates: impl Iterator<Item = usize>,
+        committed: impl Iterator<Item = usize>,
+        reason: &'static str,
+    ) {
+        if self.closed_helpers.len() >= 1024 {
+            self.omitted_helper_decisions += 1;
+            return;
+        }
+        self.closed_helpers.push(HelperDecision {
+            attempt: self.attempts,
+            caller,
+            candidates: candidates.collect(),
+            committed: committed.collect(),
+            reason,
+        });
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

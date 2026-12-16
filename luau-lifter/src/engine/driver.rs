@@ -174,7 +174,14 @@ fn attempt(
     // The function index uses this root address. Keep the block stationary
     // until the guard is dropped and refresh only across topology changes.
     let functions = ast::functions::Chunk::of(&body);
-    let functions = calls::recover(ctx, &mut body, helpers, &mut lineage, functions);
+    let functions = calls::recover(
+        ctx,
+        &mut body,
+        helpers,
+        &mut lineage,
+        functions,
+        report.as_deref_mut(),
+    );
     let mut local_producers = Vec::new();
     let (functions, names) = simplify::run(ctx, &mut body, functions, &mut local_producers);
     finalize::check_control(&body, ctx.facts.chunk.main, diagnostics)?;

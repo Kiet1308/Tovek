@@ -13,6 +13,7 @@ pub(super) fn recover(
     helpers: Helpers,
     lineage: &mut Lineage,
     functions: ast::functions::Chunk,
+    report: Option<&mut crate::engine::EngineReport>,
 ) -> Option<ast::functions::Chunk> {
     let Helpers {
         mut chunk_orphans,
@@ -33,7 +34,7 @@ pub(super) fn recover(
     let recover_calls = adaptive_calls && crate::engine::recover::calls::eligible(body, facts);
     if recover_calls {
         let _span = ast::telemetry::Span::new("RECOVER_CLOSED_CALLS");
-        let changed = crate::engine::recover::calls::whole_functions(body, facts);
+        let changed = crate::engine::recover::calls::whole_functions(body, facts, report);
         ast::telemetry::count("closed_helper_calls", changed as u64);
     }
     // `r = c and x or d and y or r` from the jumps Luau compiles it

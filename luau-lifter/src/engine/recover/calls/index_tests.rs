@@ -123,3 +123,56 @@ fn a_hot_line_abstains_instead_of_truncating_the_last_rival() {
     }
     assert!(index.candidates(ProtoId(1), &facts).is_none());
 }
+
+#[test]
+fn fuel_never_admits_a_partial_competition() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_tuple.luaubc"
+    ));
+    // Deliberately supply two indistinguishable, independently bound
+    // declarations, bypassing the production duplicate-prototype check.
+    let mut twin = declaration(0);
+    twin.binder = 99;
+    let decls = [declaration(0), twin, declaration(1)];
+    for (fuel, reason) in [(1, "search_budget"), (2, "ambiguous_helper")] {
+        let mut report = crate::engine::EngineReport::default();
+        let mut audit = Audit {
+            report: Some(&mut report),
+            declarations: &decls,
+        };
+        assert!(proposals(&decls, &facts, &mut audit, fuel).is_empty());
+        let decision = report.closed_helpers.last().unwrap();
+        assert_eq!(decision.caller, 1);
+        assert_eq!(decision.reason, reason);
+        assert_eq!(decision.candidates, [0, 0]);
+        assert!(decision.committed.is_empty());
+    }
+}
+
+#[test]
+fn audit_capacity_cannot_turn_an_unchecked_guess_into_a_call() {
+    use crate::engine::EngineReport;
+    let mut report = EngineReport::default();
+    for i in 0..1024 {
+        report.helper(i, std::iter::empty(), std::iter::empty(), "test");
+    }
+    report.helper(
+        1024,
+        std::iter::once_with(|| panic!("already full")),
+        std::iter::empty(),
+        "test",
+    );
+    assert_eq!(report.omitted_helper_decisions, 1);
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_pairs.luaubc"
+    ));
+    let decls = [declaration(0), declaration(1)];
+    let mut audit = Audit {
+        report: Some(&mut report),
+        declarations: &decls,
+    };
+    let plans = proposals(&decls, &facts, &mut audit, 1);
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].calls.len(), 2);
+    assert_eq!(report.closed_helpers.len(), 1024);
+}

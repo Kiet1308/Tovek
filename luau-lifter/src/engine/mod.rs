@@ -21,7 +21,7 @@ mod verify;
 
 pub use budget::Limits;
 pub(crate) use input::validate_graph;
-pub use observe::{EngineReport, Route};
+pub use observe::{EngineReport, HelperDecision, Route};
 
 use crate::{DecompileArtifact, DecompileFailure, DecompileOptions};
 
