@@ -4,6 +4,7 @@
 //! lives here so existing exhaustive struct literals continue to compile.
 
 mod analysis;
+mod budget;
 mod driver;
 mod facts;
 mod input;
@@ -12,8 +13,12 @@ mod observe;
 mod plan;
 mod present;
 mod recover;
+pub(crate) mod schedule;
+pub use schedule::BatchLimits;
 mod verify;
 
+pub use budget::Limits;
+pub(crate) use input::validate_graph;
 pub use observe::{EngineReport, Route};
 
 use crate::{DecompileArtifact, DecompileFailure, DecompileOptions};
@@ -134,7 +139,7 @@ impl<'a> Request<'a> {
     }
 
     pub fn execute(self) -> Result<DecompileArtifact, DecompileFailure> {
-        self.run(None)
+        self.execute_with_limits(Limits::default(), None)
     }
 
     /// Each decision includes its attempt, function occurrence and first
@@ -143,19 +148,28 @@ impl<'a> Request<'a> {
         self,
         report: &mut EngineReport,
     ) -> Result<DecompileArtifact, DecompileFailure> {
-        *report = EngineReport::default();
-        self.run(Some(report))
+        self.execute_with_limits(Limits::default(), Some(report))
     }
 
-    fn run(self, report: Option<&mut EngineReport>) -> Result<DecompileArtifact, DecompileFailure> {
+    /// Run with caller-supplied limits. A refusal never returns partial source.
+    pub fn execute_with_limits(
+        self,
+        limits: Limits,
+        mut report: Option<&mut EngineReport>,
+    ) -> Result<DecompileArtifact, DecompileFailure> {
+        if let Some(report) = report.as_deref_mut() {
+            *report = EngineReport::default();
+        }
         // Isolate every phase, including input validation and presentation.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver::run(self, report)))
-            .unwrap_or_else(|payload| {
-                Err(DecompileFailure::message(format!(
-                    "panicked: {}",
-                    crate::panic_payload_message(payload.as_ref())
-                )))
-            })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            driver::run(self, limits, report)
+        }))
+        .unwrap_or_else(|payload| {
+            Err(DecompileFailure::message(format!(
+                "panicked: {}",
+                crate::panic_payload_message(payload.as_ref())
+            )))
+        })
     }
 }
 

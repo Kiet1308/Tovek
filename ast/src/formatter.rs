@@ -2132,7 +2132,22 @@ pub fn format_with_emission_map_options(
     compact_annotations: bool,
 ) -> Result<(String, Vec<ClosureSourceOccurrence>, crate::emission_map::EmissionMap), fmt::Error> {
     let mut output = String::new();
-    let mut tracked = PositionTrackingWriter::new(&mut output);
+    let (occurrences, emission_map) = write_with_emission_map(
+        main, &mut output, indentation_mode, detailed, compact_annotations,
+    )?;
+    Ok((output, occurrences, emission_map))
+}
+
+/// Emit directly into the caller's writer. A failed write invalidates
+/// the entire span map as well as the partial source.
+pub fn write_with_emission_map<W: fmt::Write>(
+    main: &Block,
+    output: &mut W,
+    indentation_mode: IndentationMode,
+    detailed: bool,
+    compact_annotations: bool,
+) -> Result<(Vec<ClosureSourceOccurrence>, crate::emission_map::EmissionMap), fmt::Error> {
+    let mut tracked = PositionTrackingWriter::new(output);
     let mut occurrences = Vec::new();
     let mut emission_map = crate::emission_map::EmissionMap::default();
     {
@@ -2142,7 +2157,7 @@ pub fn format_with_emission_map_options(
             indentation_mode,
             output: &mut tracked,
             colon_method_calls: collect_colon_method_calls(main),
-            position_query: Some(tracked_position::<String>),
+            position_query: Some(tracked_position::<W>),
             closure_observer: Some(&mut observer),
             emission_map: detailed.then_some(&mut emission_map),
             layout_budget: None,
@@ -2154,7 +2169,7 @@ pub fn format_with_emission_map_options(
     }
     occurrences.sort_by_key(|occurrence| occurrence.span.start.byte_offset);
     emission_map.sort();
-    Ok((output, occurrences, emission_map))
+    Ok((occurrences, emission_map))
 }
 
 fn collect_colon_method_calls(block: &Block) -> ColonMethodCalls {

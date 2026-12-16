@@ -13,6 +13,7 @@ use crate::*;
 
 pub(super) fn run(
     request: Request<'_>,
+    limits: super::Limits,
     report: Option<&mut EngineReport>,
 ) -> Result<DecompileArtifact, DecompileFailure> {
     let mut options = request.settings.options();
@@ -29,10 +30,12 @@ pub(super) fn run(
     let (facts, mut raw) = {
         let _span = ast::telemetry::Span::new("DESER_LIFT");
         let _timer = prof::Timer::new(&prof::DESER_LIFT);
-        match Input::read(request.bytecode, request.encode_key)? {
+        match Input::read(request.bytecode, request.encode_key, limits)? {
             Input::CompilerMessage(msg) => {
+                let mut output = super::budget::Output::new(msg.len(), limits.output_bytes);
+                compile_error_source(&msg, &mut output).map_err(|_| output.error())?;
                 return Ok(DecompileArtifact {
-                    source: compile_error_source(&msg),
+                    source: output.source,
                     upvalue_analysis: None,
                 });
             }
@@ -42,8 +45,12 @@ pub(super) fn run(
     let mut sharing = Default::default();
     let mut calls = Default::default();
     let mut stats_report = EngineReport::default();
+    let mut remaining = limits.attempts;
     let mut report = report.or_else(|| stats::enabled().then_some(&mut stats_report));
     loop {
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| super::budget::exceeded("attempts"))?;
         let _calls = ast::set_list::keep_calls_apart(calls);
         if let Some(report) = report.as_deref_mut() {
             report.attempts += 1;
@@ -55,6 +62,7 @@ pub(super) fn run(
             &mut raw,
             &profile_context,
             sharing,
+            limits.output_bytes,
             report.as_deref_mut(),
         )? {
             DecompileAttempt::Complete(artifact) => return Ok(artifact),
@@ -126,6 +134,7 @@ fn attempt(
     raw_upvalue_analysis: &mut Option<upvalue_analysis::RawUpvalueAnalysis>,
     profile_context: &Option<ast::telemetry::Context>,
     sharing: ast::coalesce_locals::Sharing,
+    output_limit: usize,
     mut report: Option<&mut EngineReport>,
 ) -> Result<DecompileAttempt, DecompileFailure> {
     // The capture and search facts are immutable; the ledgers are per attempt.
@@ -328,7 +337,6 @@ fn attempt(
     // failure instead of accepting a comment-only body.
     // Collect into an index-ordered Vec first so the result is
     // deterministic regardless of completion order, then build the map.
-    use rayon::prelude::*;
     let decompile_one = |(func_idx, (ast_function, function, upvalues_in)): (
         usize,
         (Arc<Mutex<ast::Function>>, Work, Vec<ast::RcLocal>),
@@ -447,46 +455,12 @@ fn attempt(
     // Handing functions to other workers costs more than a small
     // script's take.
     let total_instructions = facts.pc_count;
-    let parallel = total_instructions >= PARALLEL_INSTRUCTIONS;
-    let decompiled: Vec<_> = if parallel {
-        // Schedule heaviest functions first via a work-stealing atomic cursor so a
-        // large function near the end of `lifted` never becomes a straggler, while
-        // keeping `func_idx` (local-id base) and result order 100% deterministic.
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let total = lifted.len();
-        let mut indexed: Vec<(usize, _)> = lifted.into_iter().enumerate().collect();
-        indexed.sort_by(|a, b| {
-            b.1.1
-                .weight()
-                .cmp(&a.1.1.weight())
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        let tasks: Vec<Mutex<Option<_>>> = indexed
-            .into_iter()
-            .map(|item| Mutex::new(Some(item)))
-            .collect();
-        let results: Vec<Mutex<Option<_>>> = (0..total).map(|_| Mutex::new(None)).collect();
-        let next = AtomicUsize::new(0);
-        let workers = rayon::current_num_threads().min(total).max(1);
-        (0..workers).into_par_iter().for_each(|_| {
-            loop {
-                let pos = next.fetch_add(1, Ordering::Relaxed);
-                if pos >= total {
-                    break;
-                }
-                if let Some((func_idx, item)) = tasks[pos].lock().take() {
-                    let res = decompile_one((func_idx, item));
-                    *results[func_idx].lock() = Some(res);
-                }
-            }
-        });
-        results
-            .into_iter()
-            .map(|slot| slot.into_inner().unwrap())
-            .collect()
-    } else {
-        lifted.into_iter().enumerate().map(decompile_one).collect()
-    };
+    let decompiled = super::schedule::functions(
+        lifted,
+        total_instructions,
+        |(_, work, _)| work.weight(),
+        decompile_one,
+    );
     drop(par_timer);
     drop(profile_parallel);
     let mut function_diagnostics = Vec::new();
@@ -1156,20 +1130,25 @@ fn attempt(
     drop(functions);
     let (out, source_occurrences, emission_map) = {
         ptime!(S_FORMAT);
-        if emit_upvalue_analysis {
-            ast::formatter::format_with_emission_map_options(
+        let mut output = super::budget::Output::new(
+            total_instructions.saturating_mul(24).max(256),
+            output_limit,
+        );
+        let (occurrences, emission_map) = if emit_upvalue_analysis {
+            ast::formatter::write_with_emission_map(
                 &body,
+                &mut output,
                 Default::default(),
                 options.emit_binding_provenance,
                 options.compact_annotations,
             )
-            .map_err(|_| DecompileFailure::message("formatting failed"))?
+            .map_err(|_| output.error())?
         } else {
-            let mut out = String::with_capacity(total_instructions.saturating_mul(32).max(4096));
-            ast::formatter::Formatter::format(&body, &mut out, Default::default())
-                .expect("a Display implementation returned an error unexpectedly");
-            (out, Vec::new(), Default::default())
-        }
+            ast::formatter::Formatter::format(&body, &mut output, Default::default())
+                .map_err(|_| output.error())?;
+            (Vec::new(), Default::default())
+        };
+        (output.source, occurrences, emission_map)
     };
     if stats::enabled() {
         stats::record(

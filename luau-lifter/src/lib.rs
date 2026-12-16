@@ -604,37 +604,10 @@ pub fn configure_thread_pool(threads: usize) -> Result<(), rayon::ThreadPoolBuil
 /// The instructions from which a script's functions are decompiled in parallel.
 const PARALLEL_INSTRUCTIONS: usize = 1024;
 
-/// `work` on every index of `sizes`, and its results in index order. The
-/// largest start first: a script is mostly serial code, and one left to the
-/// end of a run keeps every other worker waiting for it. The smallest go with
-/// them, as many as keep the results coming evenly, since the writing of their
-/// outputs is serial too.
+/// Schedule by input bytes, returning results in the original input order.
 #[doc(hidden)]
 pub fn par_by_size<R: Send>(sizes: &[usize], work: impl Fn(usize) -> R + Sync) -> Vec<R> {
-    let mut by_size = (0..sizes.len()).collect::<std::collections::VecDeque<_>>();
-    by_size.make_contiguous().sort_by_key(|&index| std::cmp::Reverse(sizes[index]));
-    let total = sizes.iter().sum::<usize>().max(1) as f64;
-    let mut order = Vec::with_capacity(sizes.len());
-    let mut started = 0usize;
-    while !by_size.is_empty() {
-        let behind = (order.len() as f64) * total < (started as f64) * sizes.len() as f64;
-        let index = if behind { by_size.pop_back() } else { by_size.pop_front() }.expect("not empty");
-        started += sizes[index];
-        order.push(index);
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results = Mutex::new((0..sizes.len()).map(|_| None).collect::<Vec<Option<R>>>());
-    rayon::scope(|scope| {
-        for _ in 0..rayon::current_num_threads().min(sizes.len()) {
-            scope.spawn(|_| {
-                while let Some(&index) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    let result = work(index);
-                    results.lock()[index] = Some(result);
-                }
-            });
-        }
-    });
-    results.into_inner().into_iter().map(|result| result.expect("every index ran")).collect()
+    engine::schedule::files(sizes, engine::BatchLimits::default().parallel_input_bytes, work)
 }
 
 /// Run `work` on a thread with a [`DECOMPILE_STACK_BYTES`] stack and return
@@ -662,7 +635,14 @@ pub fn analyze_upvalues_raw(
         .map_err(|error| format!("deserialize: {error}"))?
     {
         Bytecode::Error(message) => Err(message),
-        Bytecode::Chunk(chunk) => Ok(upvalue_analysis::RawUpvalueAnalysis::build(&chunk)),
+        Bytecode::Chunk(chunk) => {
+            // The raw analyzer can describe malformed references. For a
+            // valid graph, enforce the same instance bound before expanding.
+            if let Ok(expansion) = engine::validate_graph(&chunk.functions, chunk.main) {
+                expansion.admit(Default::default()).map_err(|err| err.message)?;
+            }
+            Ok(upvalue_analysis::RawUpvalueAnalysis::build(&chunk))
+        }
     }
 }
 
@@ -818,18 +798,19 @@ fn try_decompile_bytecode_internal(
 /// A script Roblox could not compile is stored as a zero version byte and the
 /// compiler's message, which is not Luau. Written as comments, one per line:
 /// a lone `\r` ends a Luau comment as `\n` does, so both split lines.
-fn compile_error_source(message: &str) -> String {
+fn compile_error_source(message: &str, output: &mut impl std::fmt::Write) -> std::fmt::Result {
+    output.write_str("-- Roblox could not compile this script")?;
     let message = message.replace("\r\n", "\n");
     let message = message.trim_end_matches(['\n', '\r']);
     if message.is_empty() {
-        return "-- Roblox could not compile this script".to_string();
+        return Ok(());
     }
-    let mut source = String::from("-- Roblox could not compile this script:");
+    output.write_str(":")?;
     for line in message.split(['\n', '\r']) {
-        source.push_str(if line.is_empty() { "\n--" } else { "\n-- " });
-        source.push_str(line);
+        output.write_str(if line.is_empty() { "\n--" } else { "\n-- " })?;
+        output.write_str(line)?;
     }
-    source
+    Ok(())
 }
 
 /// Rejects, before lifting, what no source spells, instead of printing
@@ -960,119 +941,11 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_prototype_graph(
-    functions: &[deserializer::function::Function],
-    main: usize,
+    functions: &[deserializer::function::Function], main: usize,
 ) -> Result<(), String> {
-    if main >= functions.len() {
-        return Err(format!(
-            "malformed prototype graph: main prototype {main} is outside {} prototypes",
-            functions.len()
-        ));
-    }
-
-    // Build the graph from both the serialized child table and the closure
-    // constructors that actually instantiate prototypes. DUPCLOSURE edges live
-    // in Constant::Closure and are not represented by Function::functions.
-    let mut adjacency = vec![Vec::new(); functions.len()];
-    for (parent, function) in functions.iter().enumerate() {
-        for &child in &function.functions {
-            if child >= functions.len() {
-                return Err(format!(
-                    "malformed prototype graph: prototype {parent} references out-of-range child {child}"
-                ));
-            }
-            adjacency[parent].push(child);
-        }
-        for instruction in &function.instructions {
-            let crate::instruction::Instruction::AD { op_code, d, .. } = instruction else {
-                continue;
-            };
-            if !matches!(
-                op_code,
-                crate::op_code::OpCode::LOP_NEWCLOSURE | crate::op_code::OpCode::LOP_DUPCLOSURE
-            ) {
-                continue;
-            }
-            let index = usize::try_from(*d).map_err(|_| {
-                format!(
-                    "malformed prototype graph: prototype {parent} has negative {op_code:?} index {d}"
-                )
-            })?;
-            let child = match op_code {
-                crate::op_code::OpCode::LOP_NEWCLOSURE => {
-                    function.functions.get(index).ok_or_else(|| {
-                        format!(
-                            "malformed prototype graph: prototype {parent} NEWCLOSURE references out-of-range child-table index {index}"
-                        )
-                    })?;
-                    // Every serialized child was already range-checked and
-                    // added above. NEWCLOSURE validates the table slot but
-                    // cannot add another graph edge; DUPCLOSURE still can.
-                    continue;
-                }
-                crate::op_code::OpCode::LOP_DUPCLOSURE => {
-                    match function.constants.get(index) {
-                        Some(deserializer::constant::Constant::Closure(child)) => *child,
-                        Some(_) => {
-                            return Err(format!(
-                                "malformed prototype graph: prototype {parent} DUPCLOSURE constant {index} is not a closure"
-                            ));
-                        }
-                        None => {
-                            return Err(format!(
-                                "malformed prototype graph: prototype {parent} DUPCLOSURE references out-of-range constant {index}"
-                            ));
-                        }
-                    }
-                }
-                _ => continue,
-            };
-            if child >= functions.len() {
-                return Err(format!(
-                    "malformed prototype graph: prototype {parent} closure constructor references out-of-range child {child}"
-                ));
-            }
-            adjacency[parent].push(child);
-        }
-        adjacency[parent].sort_unstable();
-        adjacency[parent].dedup();
-    }
-
-    // Validate every prototype, including unreachable ones, so malformed chunks
-    // cannot become dangerous if a later pass changes traversal roots.
-    let mut state = vec![0u8; functions.len()];
-    for start in 0..functions.len() {
-        if state[start] != 0 {
-            continue;
-        }
-        state[start] = 1;
-        let mut stack = vec![(start, 0usize)];
-        while let Some((proto, next_child)) = stack.last_mut() {
-            let children = &adjacency[*proto];
-            if *next_child == children.len() {
-                state[*proto] = 2;
-                stack.pop();
-                continue;
-            }
-            let parent = *proto;
-            let child = children[*next_child];
-            *next_child += 1;
-            match state[child] {
-                0 => {
-                    state[child] = 1;
-                    stack.push((child, 0));
-                }
-                1 => {
-                    return Err(format!(
-                        "malformed prototype graph: cycle from prototype {parent} to ancestor {child}"
-                    ));
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
+    engine::validate_graph(functions, main).map(|_| ())
 }
 
 /// One script to decompile as part of a [`decompile_batch`] call.
@@ -1120,7 +993,16 @@ pub fn decompile_batch_with_settings(
     items: &[BatchInput<'_>],
     settings: EngineOptions,
 ) -> Vec<Result<String, String>> {
-    use rayon::prelude::*;
+    decompile_batch_with_limits(items, settings, engine::BatchLimits::default())
+}
+
+/// Apply identical per-script limits across a batch. A refusal affects
+/// only matching slots and never cancels independent scripts.
+pub fn decompile_batch_with_limits(
+    items: &[BatchInput<'_>],
+    settings: EngineOptions,
+    limits: engine::BatchLimits,
+) -> Vec<Result<String, String>> {
     let decompile = |item: &BatchInput<'_>| {
         Request {
             bytecode: item.bytecode,
@@ -1128,17 +1010,19 @@ pub fn decompile_batch_with_settings(
             script_name: item.script_name,
             settings,
             analysis: false,
-        }.execute().map(|result| result.source).map_err(|error| error.message)
+        }.execute_with_limits(limits.request, None).map(|result| result.source).map_err(|error| error.message)
     };
     // A diagnostic run must execute each requested item so traces/counters keep
     // their input cardinality. Ordinary batches can share immutable results for
     // identical complete contexts without waiting inside nested Rayon work.
     if items.len() < 2 || requires_fresh_decompilation() {
-        return items.par_iter().map(decompile).collect();
+        let sizes = items.iter().map(|item| item.bytecode.len()).collect::<Vec<_>>();
+        return engine::schedule::files(&sizes, limits.parallel_input_bytes, |i| decompile(&items[i]));
     }
     let (representatives, slots, mut remaining) = batch_layout(items);
     let sizes = representatives.iter().map(|&index| items[index].bytecode.len()).collect::<Vec<_>>();
-    let mut results = par_by_size(&sizes, |at| Some(decompile(&items[representatives[at]])));
+    let mut results = engine::schedule::files(&sizes, limits.parallel_input_bytes,
+        |at| Some(decompile(&items[representatives[at]])));
     slots.into_iter().map(|slot| {
         remaining[slot] -= 1;
         if remaining[slot] == 0 { results[slot].take().unwrap() }

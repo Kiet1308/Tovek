@@ -65,3 +65,104 @@ fn a_checked_function_links_into_its_general_parent() {
         .count();
     assert_eq!(results, 2);
 }
+
+#[test]
+fn request_limits_reject_before_returning_a_partial_artifact() {
+    use luau_lifter::engine::Limits;
+    let bytes = include_bytes!("fixtures/guarded_results.luaubc");
+    let mut job = Request::new(bytes, 1);
+    let mut report = EngineReport::default();
+    for trace in [false, true] {
+        job.analysis = trace;
+        job.settings = DecompileOptions {
+            emit_binding_provenance: trace,
+            ..Default::default()
+        }
+        .into();
+        let normal = job.execute().unwrap();
+        let size = normal.source.len();
+        let limits = Limits {
+            output_bytes: size,
+            input_bytes: bytes.len(),
+            ..Default::default()
+        };
+        let at_limit = job.execute_with_limits(limits, Some(&mut report)).unwrap();
+        assert_eq!(at_limit, normal);
+        assert_eq!(report.attempts, 1);
+        for (code, budget) in [
+            (
+                "output_bytes",
+                Limits {
+                    output_bytes: size - 1,
+                    ..limits
+                },
+            ),
+            (
+                "input_bytes",
+                Limits {
+                    input_bytes: bytes.len() - 1,
+                    ..limits
+                },
+            ),
+            (
+                "expanded_words",
+                Limits {
+                    expanded_words: 2,
+                    ..limits
+                },
+            ),
+            (
+                "instances",
+                Limits {
+                    instances: 2,
+                    ..limits
+                },
+            ),
+            (
+                "closure_depth",
+                Limits {
+                    closure_depth: 2,
+                    ..limits
+                },
+            ),
+            (
+                "attempts",
+                Limits {
+                    attempts: 0,
+                    ..limits
+                },
+            ),
+        ] {
+            let failure = job
+                .execute_with_limits(budget, Some(&mut report))
+                .unwrap_err();
+            assert_eq!(failure.diagnostics[0].stage, "budget");
+            assert_eq!(failure.diagnostics[0].code, code);
+            if code != "output_bytes" {
+                assert_eq!(report.attempts, 0);
+            }
+        }
+        assert_eq!(normal, job.execute().unwrap());
+    }
+}
+
+#[test]
+fn a_limited_batch_retains_order_and_isolates_refusals() {
+    use luau_lifter::{BatchInput, decompile_batch_with_limits, engine::BatchLimits};
+    let sample = include_bytes!("fixtures/guarded_results.luaubc");
+    let small = b"\0example";
+    let items =
+        [small.as_slice(), sample.as_slice(), small.as_slice()].map(|bytecode| BatchInput {
+            bytecode,
+            encode_key: 1,
+            script_name: Some("Job"),
+        });
+    let mut limits = BatchLimits::default();
+    limits.parallel_input_bytes = 4;
+    limits.request.input_bytes = small.len();
+    let results = decompile_batch_with_limits(&items, EngineOptions::default(), limits);
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0], results[2]);
+    assert!(results[0].as_ref().unwrap().contains("example"));
+    assert!(results[1].as_ref().unwrap_err().contains("input_bytes"));
+}

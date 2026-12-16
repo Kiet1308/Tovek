@@ -200,7 +200,7 @@ fn refuse_a_jump_into_the_middle_of_a_method_or_an_unknown_read() {
 fn checked_guard_rejects_swapping_results_or_losing_a_tail() {
     use super::super::{input::Input, plan, verify};
     let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1).unwrap() else {
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
         panic!()
     };
     let chunk = program.into_chunk();
@@ -270,7 +270,7 @@ fn a_call_must_not_overtake_a_mutable_capture_read() {
 fn materialize_the_guarded_pack_with_pc_ancestry() {
     use super::super::{input::Input, plan, present::emit, verify};
     let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
-    let Input::Program(input) = Input::read(bytes, 1).unwrap() else {
+    let Input::Program(input) = Input::read(bytes, 1, Default::default()).unwrap() else {
         panic!()
     };
     let chunk = input.into_chunk();
