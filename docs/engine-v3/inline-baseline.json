@@ -178,6 +178,7 @@
       "require": [
         "add",
         "and_or",
+        "boolean_context",
         "builtin",
         "builtin_pack",
         "call_arg",
@@ -203,6 +204,7 @@
         "negated",
         "nested_callee",
         "nested_condition",
+        "nested_expr",
         "nil_arm",
         "nil_default",
         "nil_hole",
@@ -215,7 +217,9 @@
         "step_log",
         "store",
         "store_callback",
+        "table",
         "table_read",
+        "tail_list",
         "two_values",
         "unused_arg"
       ]

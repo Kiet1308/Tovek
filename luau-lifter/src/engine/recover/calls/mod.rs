@@ -2,6 +2,7 @@
 //! match a single immutable lexical declaration. Partial slices and unknown
 //! operations remain available to the established structural de-inliners.
 
+mod embedded;
 mod evidence;
 #[cfg(test)]
 mod index_tests;
@@ -154,19 +155,24 @@ fn proposals(
         if candidates.is_empty() {
             continue;
         }
-        let Some(site) = caller.summary(&facts.chunk) else {
+        let c = &facts.chunk.functions[caller.proto.index()];
+        let embedded = embedded::possible(c);
+        let site = caller.summary(&facts.chunk);
+        if site.is_none() && !embedded {
             audit.decision(target, &[], &[], "unsupported_summary");
             continue;
         };
-        let request = signature::Shape::required(site);
-        let before_read = site.before_read.as_deref();
+        let request = site.map(signature::Shape::required);
+        let before_read = site.and_then(|s| s.before_read.as_deref());
         let statement = before_read.map(|(effects, _)| signature::Shape::required(effects));
         candidates.retain(|&index| {
             let helper = &decls[index];
             let shape = helper.shape.get_or_init(|| {
                 signature::Shape::offered(&facts.chunk.functions[helper.proto.index()])
             });
-            shape.permits(request) || statement.is_some_and(|s| shape.permits(s))
+            request.is_some_and(|s| shape.permits(s))
+                || statement.is_some_and(|s| shape.permits(s))
+                || embedded && embedded::eligible(&facts.chunk.functions[helper.proto.index()], c)
         });
         if candidates.is_empty() || candidates.len() > 32 {
             audit.decision(
@@ -191,11 +197,10 @@ fn proposals(
         let mut matches = candidates.iter().copied().filter_map(|helper| {
             let callee = &decls[helper];
             let h = &facts.chunk.functions[callee.proto.index()];
-            let c = &facts.chunk.functions[caller.proto.index()];
             let solve = |pattern: &Summary| {
                 let (site, read_after) = match (pattern.width(), before_read) {
                     (0, Some((effects, tail))) => (effects, Some(*tail)),
-                    _ => (site, None),
+                    _ => (site?, None),
                 };
                 let prefix = pattern.prefix(site)?;
                 let args =
@@ -217,13 +222,22 @@ fn proposals(
                     projection,
                 })
             };
-            callee.summary(&facts.chunk).and_then(solve).or_else(|| {
-                callee
-                    .omitted
-                    .get_or_init(|| Summary::omitted(callee.proto, h))
-                    .as_ref()
-                    .and_then(solve)
-            })
+            callee
+                .summary(&facts.chunk)
+                .and_then(solve)
+                .or_else(|| {
+                    callee
+                        .omitted
+                        .get_or_init(|| Summary::omitted(callee.proto, h))
+                        .as_ref()
+                        .and_then(solve)
+                })
+                .or_else(|| {
+                    if !embedded {
+                        return None;
+                    }
+                    embedded::candidate(helper, h, c, callee.proto, caller.proto)
+                })
         });
         let calls = match matches.next() {
             Some(only) if matches.next().is_none() => vec![only],
@@ -232,7 +246,9 @@ fn proposals(
                 continue;
             }
             None => {
-                let Some(group) = select::pack(decls, target, &candidates, site, facts) else {
+                let Some(group) =
+                    site.and_then(|s| select::pack(decls, target, &candidates, s, facts))
+                else {
                     audit.decision(target, &candidates, &[], "no_unique_expansion");
                     continue;
                 };
@@ -248,9 +264,15 @@ fn proposals(
     proposed
 }
 
-/// Deleting a complete inlined interval also removes its private aliases.
-/// Keep only the enclosing parameter's own debug lifetime on that binding.
-fn restore_parameters(chunk: &Chunk<'_>, f: &Function, id: usize, parameters: &[RcLocal]) {
+/// Removing an inlined interval retires its private aliases. An embedded
+/// expression must not clear a different copy's unrelated debug interval.
+fn restore_parameters(
+    chunk: &Chunk<'_>,
+    f: &Function,
+    id: usize,
+    parameters: &[RcLocal],
+    removed: Option<(usize, usize)>,
+) {
     for (slot, parameter) in parameters.iter().enumerate() {
         let Some(debug) = evidence::parameter(f, slot as u8) else {
             continue;
@@ -265,7 +287,10 @@ fn restore_parameters(chunk: &Chunk<'_>, f: &Function, id: usize, parameters: &[
             continue;
         }
         let mut local = parameter.0.lock();
-        local.2.retain(|b| !matches!(b.origin, ast::BindingOrigin::DebugLocal { prototype, .. } if prototype == id));
+        local.2.retain(|b| {
+            !matches!(b.origin, ast::BindingOrigin::DebugLocal { prototype,start_pc,end_pc,.. }
+          if prototype == id && removed.is_none_or(|span|span==(start_pc,end_pc)))
+        });
         local.add_source_binding(ast::SourceBinding {
             name: name.into(),
             origin: ast::BindingOrigin::DebugLocal {
@@ -356,6 +381,51 @@ pub(in crate::engine) fn whole_functions(
             refused("changed_caller");
             continue;
         }
+        let live_helper = |choice: &Choice| {
+            let helper = &decls[choice.helper];
+            let (local, child) = binding(&body[helper.statement])?;
+            if helper.statement >= site.statement
+                || helper.binder != local.stable_id()
+                || writes.get(local) != Some(&1)
+                || local == target
+                || caller.parameters.contains(local)
+                || std::ptr::eq(&*closure.function.0, &*child.function.0)
+            {
+                return None;
+            }
+            Some((local, child, helper.proto.index()))
+        };
+        if let [choice] = &proposal.calls[..]
+            && let evidence::Evidence::Embedded { start, end } = choice.evidence
+        {
+            let Some((local, child, proto)) = live_helper(choice) else {
+                refused("changed_binding");
+                continue;
+            };
+            let pattern = child.function.lock();
+            if pattern.bytecode_proto_id != Some(proto)
+                || !embedded::replace(&mut caller, &pattern, local, proto, &choice.args)
+            {
+                refused("changed_expression");
+                continue;
+            }
+            restore_parameters(
+                chunk,
+                &chunk.functions[site.proto.index()],
+                site.proto.index(),
+                &caller.parameters,
+                Some((start, end)),
+            );
+            ast::telemetry::count("calls_embedded", 1);
+            count += 1;
+            audit.decision(
+                proposal.target,
+                &proposal.candidates,
+                &proposal.calls,
+                "committed",
+            );
+            continue;
+        }
         let Some(summary) = site.summary(chunk) else {
             refused("unsupported_summary");
             continue;
@@ -366,17 +436,8 @@ pub(in crate::engine) fn whole_functions(
             .calls
             .iter()
             .map(|choice| {
-                let helper = &decls[choice.helper];
-                if helper.statement >= site.statement {
-                    return None;
-                }
-                let (local, function) = binding(&body[helper.statement])?;
-                if local.stable_id() != helper.binder
-                    || local == target
-                    || writes.get(local) != Some(&1)
-                    || caller.parameters.contains(local)
-                    || function.function.lock().bytecode_proto_id != Some(helper.proto.index())
-                {
+                let (local, function, proto) = live_helper(choice)?;
+                if function.function.lock().bytecode_proto_id != Some(proto) {
                     return None;
                 }
                 let args = arguments(
@@ -393,7 +454,7 @@ pub(in crate::engine) fn whole_functions(
                     Some(_) => return None,
                     None => None,
                 };
-                Some((local.clone(), helper.proto.index(), args, read))
+                Some((local.clone(), proto, args, read))
             })
             .collect::<Option<Vec<_>>>();
         let Some(validated) = validated else {
@@ -401,7 +462,7 @@ pub(in crate::engine) fn whole_functions(
             continue;
         };
         let f = &chunk.functions[site.proto.index()];
-        restore_parameters(chunk, f, site.proto.index(), &caller.parameters);
+        restore_parameters(chunk, f, site.proto.index(), &caller.parameters, None);
         let mut statements = Vec::with_capacity(validated.len());
         let mut results = Vec::with_capacity(summary.width());
         for (i, ((callee, proto, args, read), choice)) in
@@ -432,6 +493,9 @@ pub(in crate::engine) fn whole_functions(
                 evidence::Evidence::PrivateLine => "calls_private_line",
                 evidence::Evidence::InnerParameter => "calls_inner_parameter",
                 evidence::Evidence::EagerArguments => "calls_eager_arguments",
+                evidence::Evidence::Embedded { .. } => {
+                    unreachable!("embedded expression already committed")
+                }
             };
             ast::telemetry::count(counter, 1);
             count += 1;

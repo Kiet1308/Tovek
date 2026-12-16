@@ -75,7 +75,7 @@ impl EagerSlots {
     }
 }
 
-pub(super) fn aliases(f: &Function) -> FxHashSet<usize> {
+fn aliases(f: &Function) -> FxHashSet<usize> {
     let slots = EagerSlots::new(f);
     let mut outer_names = [0usize; 256];
     for local in f.debug_locals.iter().filter(|d| outer(f, d)) {
@@ -94,7 +94,9 @@ pub(super) fn aliases(f: &Function) -> FxHashSet<usize> {
             }
             let name = outer_names[local.register as usize];
             (inner(f, local)
-                && local.start_pc == 0
+                // An expression inside a larger caller can follow other
+                // operands. Its private alias ends before the continuation.
+                && (local.start_pc == 0 || local.end_pc + 1 < f.instructions.len())
                 && name != 0
                 && name != usize::MAX
                 && name != local.name_index)
@@ -103,9 +105,48 @@ pub(super) fn aliases(f: &Function) -> FxHashSet<usize> {
         .collect()
 }
 
-pub(super) fn contributes(f: &Function, names: &FxHashSet<usize>) -> bool {
-    !names.is_empty()
-        && f.debug_locals
-            .iter()
-            .any(|d| outer(f, d) && names.contains(&d.name_index))
+pub(super) struct SharedLine {
+    private: FxHashSet<usize>,
+    earlier: FxHashSet<usize>,
+}
+
+impl SharedLine {
+    pub(super) fn new(owner: &Function) -> Self {
+        let mut private = aliases(owner);
+        // A formal also declared by the line owner cannot tell the two
+        // roles apart. Leave it to the regular competition.
+        for param in owner.debug_locals.iter().filter(|p| outer(owner, p)) {
+            private.remove(&param.name_index);
+        }
+        Self {
+            private,
+            earlier: FxHashSet::default(),
+        }
+    }
+
+    pub(super) fn contributes(&mut self, f: &Function) -> bool {
+        if self.private.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        for d in &f.debug_locals {
+            if outer(f, d) && self.private.contains(&d.name_index) {
+                self.earlier.insert(d.name_index);
+                found = true;
+            }
+        }
+        found
+    }
+
+    pub(super) fn also_copied(&self, f: &Function, pc: usize) -> bool {
+        !self.earlier.is_empty()
+            && f.instructions.len() <= 64
+            && f.debug_locals.len() <= 128
+            && f.debug_locals.iter().any(|d| {
+                inner(f, d)
+                    && d.start_pc <= pc
+                    && pc < d.end_pc
+                    && self.earlier.contains(&d.name_index)
+            })
+    }
 }

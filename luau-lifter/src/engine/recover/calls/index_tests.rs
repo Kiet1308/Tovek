@@ -60,6 +60,7 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_callback_bodies.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_dispatch.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_store_readback.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_scalar_slices.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
         include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
     ] {
@@ -79,6 +80,15 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
             index.insert(i, caller, &facts);
             assert!(found.windows(2).all(|pair| pair[0] < pair[1]));
             assert!(found.iter().all(|&helper| helper < i));
+            let c = &funcs[caller.proto.index()];
+            for (h, helper) in decls[..i].iter().enumerate() {
+                let f = &funcs[helper.proto.index()];
+                if embedded::candidate(h, f, c, helper.proto, caller.proto).is_some() {
+                    assert!(
+                        found.contains(&h) && embedded::possible(c) && embedded::eligible(f, c)
+                    );
+                }
+            }
             let Some(site) = caller.summary(&facts.chunk) else {
                 continue;
             };
@@ -407,6 +417,60 @@ fn a_statement_cut_keeps_exact_value_effects_and_requires_every_exit_to_reach_th
     assert!(!solve(&facts, prefix, ProtoId(10), ProtoId(0), &get(0)));
     assert!(get(11).before_read.is_none(), "different key");
     assert!(get(12).before_read.is_none(), "a path bypasses the read");
+}
+
+#[test]
+fn embedded_results_keep_their_only_exit_and_require_exact_immediates() {
+    use crate::deserializer::constant::Constant;
+    use crate::instruction::Instruction;
+    let mut facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_scalar_slices.luaubc"
+    ));
+    let matches = |facts: &Facts<'_>, def: usize, site: usize| {
+        let functions = &facts.chunk.functions;
+        embedded::candidate(
+            def,
+            &functions[def],
+            &functions[site],
+            ProtoId(def as u32),
+            ProtoId(site as u32),
+        )
+        .is_some()
+    };
+    for i in (0..8).step_by(2) {
+        assert!(!facts.inlined[i + 1], "assigned shared line to p{}", i + 1);
+        assert!(matches(&facts, i, i + 1));
+    }
+    assert!(
+        !matches(&facts, 0, 8),
+        "same expression without private aliases"
+    );
+    // Let the suffix observe the other scratch register as well.
+    let old = facts.chunk.functions[1].instructions[3];
+    let Instruction::BC { c, .. } = &mut facts.chunk.functions[1].instructions[3] else {
+        panic!()
+    };
+    *c = 6;
+    assert!(!matches(&facts, 0, 1));
+    facts.chunk.functions[1].instructions[3] = old;
+    facts.chunk.functions[1].constants[1] = Constant::Number(2.5);
+    assert!(!matches(&facts, 0, 1));
+    let Instruction::AD { aux, .. } = &mut facts.chunk.functions[3].instructions[4] else {
+        panic!()
+    };
+    *aux = 0;
+    assert!(!matches(&facts, 2, 3), "branch reads different input");
+    let Constant::Table(keys) = &mut facts.chunk.functions[7].constants[2] else {
+        panic!()
+    };
+    keys.swap(0, 1);
+    assert!(!matches(&facts, 6, 7), "template order");
+    let inner = &mut facts.chunk.functions[5].debug_locals[0];
+    inner.start_pc -= 1;
+    assert!(
+        !matches(&facts, 4, 5),
+        "interval begins at a different instruction"
+    );
 }
 
 #[test]

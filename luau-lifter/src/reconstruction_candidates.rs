@@ -115,6 +115,14 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
             }
             let helper = helper as usize;
             let Some((start, end)) = spans[helper] else { continue };
+            // The line owner may itself contain an earlier helper. Another
+            // interval carrying that earlier formal is ambiguous evidence
+            // for the owner, even when the opcodes coincide.
+            if caller > helper && start == end && aliases.get(&helper).is_some_and(
+                |names: &parameters::SharedLine| names.also_copied(&functions[caller],pc))
+            {
+                continue;
+            }
             let own_code = (start < line && line < end) || {
                 let Some(opcode) = instructions.get(pc).map(opcode_of) else { continue };
                 let bit = opcode as usize & 255;
@@ -137,8 +145,8 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
                 && caller < helper && !functions[caller].debug_locals.is_empty()
                 && !functions[helper].debug_locals.is_empty()
                 && *reversed.get_or_insert_with(|| {
-                    let nested = aliases.entry(helper).or_insert_with(|| parameters::aliases(&functions[helper]));
-                    parameters::contributes(&functions[caller], nested)
+                    let nested = aliases.entry(helper).or_insert_with(|| parameters::SharedLine::new(&functions[helper]));
+                    nested.contributes(&functions[caller])
                 })
             {
                 continue;

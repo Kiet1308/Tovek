@@ -18,6 +18,32 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_scalar_slices": """
+for _, n in {-3, -0.0, 0, 1, 9, 0/0} do
+    log(f.nested(n, 3))
+    log(f.branch(n, 2))
+    log(f.list(n))
+    log(f.duplicated(n))
+    log(f.manual(n, -4))
+    log(f.different(n, 10))
+end
+local seen = 0
+local mt = {
+    __mul = function(_, b) seen += 1 log("mul", seen, b) return seen end,
+    __add = function(_, b) seen += 1 log("add", seen, b) return nil end,
+}
+local x = setmetatable({}, mt)
+log(f.nested(x, 7))
+log(f.list(x))
+log(f.duplicated(x))
+local a, b = f.fields(x, x)
+log(a == b, a == x)
+log(f.fields(nil, false))
+log(f.fields(false, nil))
+local left, right = f.pack(1, 2), f.pack(1, 2)
+left.one = 5
+log(left ~= right, right.one, left.one, left.two)
+""",
     "inlined_store_readback": """
 local function proxy(failure)
     local current = 10
@@ -473,6 +499,7 @@ log(seen, f.lower(13))
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
+            "inlined_scalar_slices": 4,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
@@ -505,7 +532,7 @@ def main():
             for opt in range(3):
                 debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
                                       "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
-                                      "inlined_store_readback"} else 1
+                                      "inlined_store_readback", "inlined_scalar_slices"} else 1
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
@@ -537,6 +564,13 @@ def main():
                     accepted = [(e["caller"], h) for e in report[0]["engine"]["closed_helpers"] for h in e["committed"]]
                     if sorted(accepted) != [(1, 0), (3, 2), (5, 4), (7, 6), (9, 8)]:
                         raise ValueError(f"readback cut assigned to wrong body: {accepted}")
+                if name == "inlined_scalar_slices" and opt == 2:
+                    actions = report[0]["engine"]["closed_helpers"]
+                    pairs = sorted((e["caller"], h) for e in actions for h in e["committed"])
+                    if pairs != [(1, 0), (3, 2), (5, 4), (7, 6)] or predicted != 4:
+                        raise ValueError(f"unexpected embedded calls: {pairs}")
+                    if not any(e["caller"] == 10 and e["reason"] == "changed_expression" for e in actions):
+                        raise ValueError("duplicate expression escaped revalidation")
                 rebuilt = work / "output.luau"
                 rebuilt.write_bytes(source)
                 for target in range(3):
