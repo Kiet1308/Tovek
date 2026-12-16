@@ -27,7 +27,8 @@ const MAX_WIDTH: usize = 90;
 const MAX_ARMS: usize = 4;
 
 pub fn compact_conditionals(block: &mut Block) {
-    rewrite(block, true, 0, None, None);
+    let safety = CaptureSafety::captures(block);
+    rewrite(block, true, 0, Some(&safety), None);
 }
 
 /// Default presentation: two atomic arms in a value position, at most 72
@@ -167,6 +168,14 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             index += 1;
             continue;
         };
+        if let (Some(local), Some(safety)) = (declared.as_ref(), safety)
+            && index > 0 && !loads_nil
+            && let Some(store) = direct_field_store(&block.0, index, local, &value, safety, depth)
+        {
+            block.0[index - 1] = store;
+            block.0.drain(index..=index + 1);
+            continue;
+        }
         if !compact && !readable_select(&value, declared.is_some()) {
             index += 1;
             continue;
@@ -184,7 +193,7 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             let declaration = block.0[index - 1].as_assign_mut().unwrap();
             declaration.right = assign.right;
             block.0.remove(index);
-            let stored = stored_at_once(block, index - 1);
+            let stored = stored_at_once(block, index - 1, safety);
             index -= if stored == 0 { taken_where_read(block, index - 1, depth) } else { stored };
         } else {
             block.0[index] = assign.into();
@@ -193,10 +202,68 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
     }
 }
 
+fn stable_address(index: &crate::Index, safety: &CaptureSafety) -> bool {
+    let stable = |value: &RValue| match value {
+        RValue::Local(local) => safety.stable_register(local),
+        RValue::Literal(_) => true,
+        _ => false,
+    };
+    stable(&index.left) && stable(&index.right)
+}
+
+/// A single-line selection can be written directly to a field if every
+/// operand of the target address is stable across the test and both arms.
+/// Moving a getter, a computed key or a mutable cell here would evaluate
+/// it before the branch and could change the destination.
+fn direct_field_store(
+    stmts: &[Statement], at: usize, local: &RcLocal, value: &RValue,
+    safety: &CaptureSafety, depth: usize,
+) -> Option<Statement> {
+    let RValue::IfExpression(select) = value else { return None };
+    let Statement::Assign(store) = stmts.get(at + 1)? else { return None };
+    let ([LValue::Index(index)], [RValue::Local(read)]) = (&store.left[..], &store.right[..]) else { return None };
+    if read != local || store.parallel || store.prefix || store.compound || local.has_source_binding()
+        || !safety.uncaptured(local) || !stable_address(index, safety)
+        || !matches!(&*index.right, RValue::Literal(Literal::String(_)))
+        || index.left.as_local() == Some(local) {
+        return None;
+    }
+    let line = store.node_origin.1.first()?;
+    let Statement::If(branch) = &stmts[at] else { return None };
+    let mut aligned = false;
+    for arm in [&branch.then_block, &branch.else_block] {
+        let arm = arm.lock();
+        let [only] = arm.0.as_slice() else { return None };
+        let source = crate::source_lines::statement(only);
+        if source.known() {
+            if source.first() != Some(line) || source.last() != Some(line) { return None; }
+            aligned = true;
+        } else if !matches!(only, Statement::Assign(assign) if matches!(&assign.right[..], [RValue::Literal(_)])) {
+            return None;
+        }
+    }
+    if !aligned { return None; }
+    let method = |arm: &RValue| matches!(arm, RValue::MethodCall(_) | RValue::Select(crate::Select::MethodCall(_)));
+    if !(method(&select.then_value) && atomic(&select.else_value)
+        || atomic(&select.then_value) && method(&select.else_value)) { return None; }
+    let mentions = |s: &Statement| s.any_local_read(&mut |v| v == local)
+        || s.any_local_write(&mut |v| v == local);
+    for stmt in &stmts[at + 2..] {
+        if mentions(stmt) { return None; }
+        let mut found = false;
+        crate::functions::child_blocks(stmt, &mut |child| found |= child.any_statement(&mut |s| mentions(s)));
+        if found { return None; }
+    }
+    let mut replacement = store.clone();
+    replacement.right[0] = value.clone();
+    let replacement: Statement = replacement.into();
+    lays_out(&replacement, depth).then_some(replacement)
+}
+
 /// `local k = #t + 1; local v = if ...; t[k] = v` on the line of the store is
 /// `t[#t + 1] = if ...`: Luau evaluates the key before the value. How many
 /// declarations went.
-fn stored_at_once(block: &mut Block, at: usize) -> usize {
+fn stored_at_once(block: &mut Block, at: usize, safety: Option<&CaptureSafety>) -> usize {
     let generated = |local: &RcLocal| !local.has_source_binding() && !local.preserve_binding();
     let declared = |statement: &Statement| match statement {
         Statement::Assign(assign) if assign.prefix && !assign.parallel => match (&assign.left[..], &assign.right[..]) {
@@ -208,6 +275,7 @@ fn stored_at_once(block: &mut Block, at: usize) -> usize {
     let Some((value_local, value, _)) = declared(&block.0[at]) else { return 0 };
     let Some(Statement::Assign(store)) = block.0.get(at + 1) else { return 0 };
     let ([LValue::Index(index)], [RValue::Local(stored)]) = (&store.left[..], &store.right[..]) else { return 0 };
+    if !safety.is_some_and(|safety| stable_address(index, safety)) { return 0; }
     let key = at.checked_sub(1).and_then(|before| declared(&block.0[before]))
         .filter(|(key, _, lines)| matches!(&*index.right, RValue::Local(read) if read == key)
             && lines.first().is_some_and(|line| store.node_origin.1.first() == Some(line)));
@@ -241,6 +309,11 @@ fn taken_where_read(block: &mut Block, at: usize, depth: usize) -> usize {
     let ([LValue::Local(local)], [value @ RValue::IfExpression(_)]) = (&declaration.left[..], &declaration.right[..]) else { return 0 };
     if local.has_source_binding() || local.preserve_binding() { return 0; }
     let Some(next) = block.0.get(at + 1) else { return 0 };
+    // This walk reasons about RHS operands only. An indexed store has an
+    // earlier address evaluation and belongs to stored_at_once.
+    if matches!(next, Statement::Assign(a) if a.left.iter().any(|t| matches!(t, LValue::Index(_)))) {
+        return 0;
+    }
     let lines = crate::source_lines::value(value);
     let statement_lines = crate::source_lines::statement(next);
     let within = lines.first().zip(statement_lines.first()).zip(statement_lines.last())
@@ -494,6 +567,27 @@ mod tests {
                     Block(vec![crate::Return::new(vec![Literal::Nil.into()]).into()])).into()]),
                 ..Default::default()
             }))) }.into()
+    }
+
+    #[test]
+    fn moving_a_select_never_overtakes_a_dynamic_store_address() {
+        for getter_in_key in [false, true] {
+            let result = local("v");
+            let object = local("object");
+            let call = || RValue::Call(Call::new(Global::from("effect").into(), vec![]));
+            let (base, key) = if getter_in_key { (value(&object), call()) } else { (call(), string("field")) };
+            let target = crate::Index::new(base, key);
+            let mut block = Block(vec![
+                declare(&result),
+                If::new(Global::from("choose").into(), Block(vec![assign(&result, call())]),
+                    Block(vec![assign(&result, string("fallback"))])).into(),
+                Assign::new(vec![target.into()], vec![value(&result)]).into(),
+            ]);
+            compact_conditionals(&mut block);
+            assert_eq!(block.len(), 2, "{block}");
+            assert!(matches!(block[1], crate::Statement::Assign(ref a)
+                if a.right[0].as_local() == Some(&result)), "{block}");
+        }
     }
 
     #[test]

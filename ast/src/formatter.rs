@@ -2657,38 +2657,10 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         self.format_table_as(table, entries, sequential_keys, should_format)
     }
 
-    /// The entry whose key prints bracketed (`["Parent"] = ...`) so that a
-    /// table the bytecode built with NEWTABLE and stores compiles that way
-    /// again. Printed with record fields only (at most 32), Luau compiles it
-    /// as a DUPTABLE template, whose keys all exist before any store: a key
-    /// stored `nil` can have its node reused during NEWTABLE stores, and `pairs`
-    /// visits the other keys in another order (fr-t1110 F1: `Parent =
-    /// visible and "p" or nil`). A bracketed key keeps the constructor a
-    /// NEWTABLE of the same size, filled in the same order. Locals, calls and
-    /// metamethod results can be nil too; only proven non-nil values may use
-    /// a template's pre-existing nodes without changing collision placement.
-    fn keeps_new_table_at(table: &Table) -> Option<usize> {
-        if !matches!(table.2, crate::TableShape::NewTable { .. }) || table.0.is_empty() || table.0.len() > 32 {
-            return None;
-        }
-        let records = table.0.iter().all(|(key, _)| {
-            matches!(key, Some(RValue::Literal(Literal::String(field))) if Self::is_valid_name(field))
-        });
-        if !records {
-            return None;
-        }
-        // DUPTABLE deduplicates record keys, which can shrink the hash part.
-        if table.0.iter().enumerate().any(|(index, (key, _))| table.0[..index].iter().any(|(earlier, _)| earlier == key)) {
-            return Some(0);
-        }
-        // With non-nil earlier values, the last key gets the template's layout.
-        table.0[..table.0.len() - 1].iter().position(|(_, value)| !crate::return_types::is_proven_non_nil(value))
-    }
-
     /// `should_format`: one entry per line.
     fn format_table_as(&mut self, table: &Table, entries: Option<crate::source_lines::Entries>, sequential_keys: bool, should_format: bool) -> fmt::Result {
         let (padding, padding_key) = table.hash_padding().map_err(|_| fmt::Error)?;
-        let bracketed = if sequential_keys || padding > 0 { None } else { Self::keeps_new_table_at(table) };
+        let bracketed = if sequential_keys || padding > 0 { 0 } else { table.bracketed_record_keys(entries.as_ref()) };
         let should_space = !table.0.is_empty();
         let entries = entries.filter(|_| should_format).or_else(|| {
             if should_format && sequential_keys && padding == 0 { self.numeric_rows(table) } else { None }
@@ -2726,7 +2698,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                     if let Some(key) = key {
                         match key {
                             RValue::Literal(Literal::String(field))
-                                if Self::is_valid_name(field) && bracketed != Some(index) =>
+                                if Self::is_valid_name(field) && (index >= 32 || bracketed & (1 << index) == 0) =>
                             {
                                 write!(self.output, "{} = ", std::str::from_utf8(field).unwrap())?;
                             }

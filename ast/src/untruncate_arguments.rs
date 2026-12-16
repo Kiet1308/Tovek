@@ -44,12 +44,20 @@ impl BuiltinContract {
     fn can_relax_return(self, call: &Call) -> bool {
         // Verified signatures from Luau 0.736. All other fixed-result calls
         // retain the existing adjustment at a return.
-        const ABS: u8 = 2;
-        const MAX: u8 = 18;
-        const MIN: u8 = 19;
-        self == Self::Standard
-            && !call.group_callee
-            && matches!(call.builtin_fastcall, Some((ABS | MAX | MIN, 2)))
+        if self != Self::Standard || call.group_callee { return false; }
+        match call.builtin_fastcall {
+            // Math (except frexp/modf), bit32, type, the single-result
+            // string functions, typeof, raw access and metatable functions.
+            Some((2..=13 | 15..=19 | 21..=40 | 42..=51 | 55..=56 | 58 | 60..=64, 2)) => true,
+            // The host can configure the vector constructor. Its numeric
+            // identity alone does not establish a standard binding.
+            Some((54, 2)) => matches!(&*call.value, RValue::Index(index)
+                if matches!((&*index.left, &*index.right),
+                    (RValue::Global(root), RValue::Literal(crate::Literal::String(field)))
+                    if (root.0 == b"vector" && field == b"create")
+                        || (root.0 == b"Vector3" && field == b"new"))),
+            _ => false,
+        }
     }
 }
 
@@ -271,6 +279,18 @@ mod tests {
     }
 
     #[test]
+    fn vector_return_requires_the_standard_constructor() {
+        for (library, method, allowed) in [
+            ("vector", "create", true), ("Vector3", "new", true), ("Factory", "create", false),
+        ] {
+            let mut call = Call::new(field(library, method), vec![]);
+            call.builtin_fastcall = Some((54, 2));
+            assert_eq!(BuiltinContract::Standard.can_relax_return(&call), allowed);
+            assert!(!BuiltinContract::Replaceable.can_relax_return(&call));
+        }
+    }
+
+    #[test]
     fn standard_math_adjustments_are_contextual() {
         for (id, library, results, expected) in [
             (2, BuiltinContract::Replaceable, 2, false),
@@ -279,6 +299,12 @@ mod tests {
             (18, BuiltinContract::Standard, 2, true),
             (19, BuiltinContract::Standard, 2, true),
             (20, BuiltinContract::Standard, 2, false),
+            (14, BuiltinContract::Standard, 2, false),
+            (25, BuiltinContract::Standard, 2, true),
+            (41, BuiltinContract::Standard, 2, false),
+            (52, BuiltinContract::Standard, 2, false),
+            (53, BuiltinContract::Standard, 2, false),
+            (61, BuiltinContract::Standard, 2, true),
             (2, BuiltinContract::Standard, 0, false),
             (255, BuiltinContract::Standard, 2, false),
         ] {

@@ -442,6 +442,12 @@ impl CaptureSafety {
         !self.exhausted && !self.captured.contains(&local.stable_id())
     }
 
+    /// A call cannot change the register through a by-value capture. A
+    /// reference capture anywhere requires a stronger write-timing proof.
+    pub(crate) fn stable_register(&self, local: &crate::RcLocal) -> bool {
+        !self.exhausted && !self.references.contains(&local.stable_id())
+    }
+
     pub(crate) fn complete(&self) -> bool { !self.exhausted }
 
     /// Whether a call of `callee` the de-inliners did not rebuild may pass a

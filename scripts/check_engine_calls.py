@@ -17,6 +17,18 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "shape_and_select": """
+local service = {allows = function(self, target)
+    log("allowed", target)
+    return target == 19, "unused"
+end}
+local obj = {}
+log(f.apply(obj, service, false))
+log(f.apply(obj, service, 17))
+log(f.apply(obj, service, 19))
+log(f.frozen.__index.kind, f.frozen.__index.cycle)
+log(table.concat(f.keys, ","))
+""",
     "guarded_capture": """
 local owner = { locks = {a=17, b=20} }
 function owner:build(key)

@@ -3,7 +3,7 @@
 //! varargs and open arguments all require the general matcher.
 
 use crate::{
-    BinaryOperation, Block, LValue, Literal, RValue, RcLocal, Select, Statement, UnaryOperation,
+    BinaryOperation, LValue, Literal, RValue, RcLocal, Select, Statement, UnaryOperation,
     deinline_safety::CaptureSafety,
 };
 use rustc_hash::{FxHashMap, FxHashSet};

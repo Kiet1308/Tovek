@@ -936,7 +936,9 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
                 _ => false,
             }
         }).count();
-        if count > hash as usize / 2 && count < mentions.until(object, rest, block).len() {
+        if count > hash as usize / 2 && count < mentions.until(object, rest, block).len()
+            && !rest.get(count).is_some_and(|statement| installs_method_table(statement, object))
+        {
             return false;
         }
     }
@@ -946,6 +948,21 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
             prediction.block(mentions.until(object, rest, block));
             prediction.fields.len().next_power_of_two() == hash as usize
         })
+}
+
+/// A table installed as another table's __index often has fields and
+/// methods added in separate statements. Preserve those stores when the
+/// verified allocation can be reproduced by them.
+fn installs_method_table(statement: &Statement, object: &RcLocal) -> bool {
+    let mut installed = false;
+    statement.traverse_rvalues_ref(&mut |value| {
+        if let RValue::Table(table) = value {
+            installed |= table.0.iter().any(|(key, value)| matches!(
+                key, Some(RValue::Literal(crate::Literal::String(k))) if k == b"__index"
+            ) && value.as_local() == Some(object));
+        }
+    });
+    installed
 }
 
 /// How far from the end of a block each local last occurs, found on first use.
