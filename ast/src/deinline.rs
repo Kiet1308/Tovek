@@ -27,6 +27,7 @@ pub mod guarded;
 pub(crate) mod kept_constants;
 mod local_pairs;
 mod local_queries;
+mod order;
 mod required;
 pub mod evidence;
 pub(crate) mod fold;
@@ -34,6 +35,7 @@ mod statement_values;
 mod text;
 mod window_lines;
 mod windows;
+use order::Order;
 use window_lines::LineFilter;
 pub(crate) use statement_values::{visit_stmt_rvalues, visit_stmt_rvalues_mut};
 
@@ -744,6 +746,7 @@ struct BodyTargets {
     roles: Vec<Role>,
     keys: Option<Vec<bool>>,
     any_tried: bool,
+    continuations: bool,
 }
 
 impl BodyTargets {
@@ -785,7 +788,8 @@ impl BodyTargets {
                 Some(keys)
             })
             .flatten();
-        Self { roles, keys, any_tried }
+        let continuations = any_tried && targets.iter().any(|t| t.cps_loop_return);
+        Self { roles, keys, any_tried, continuations }
     }
 
     /// Those of one body, worked out once per iteration.
@@ -800,6 +804,7 @@ impl BodyTargets {
 
     /// The targets of `active` to try, in `reconstruction_search::prioritize`
     /// order (a stable partition by the body's keys), and their rivals.
+    #[cfg(test)]
     fn prioritize(&self, active: &[usize]) -> (Vec<usize>, Vec<usize>) {
         let with = |role: Role| active.iter().copied().filter(move |&i| self.roles[i] == role);
         let tried = match &self.keys {
@@ -924,11 +929,20 @@ pub(crate) fn count_rebuilt_calls(
     function: Option<FnPtr>,
     out: &mut FxHashMap<(Option<FnPtr>, RcLocal), usize>,
 ) {
-    fn visit(value: &RValue, binders: &FxHashSet<RcLocal>, function: Option<FnPtr>, out: &mut FxHashMap<(Option<FnPtr>, RcLocal), usize>) {
+    count_rebuilt_by(stmts, &|binder| binders.contains(binder), function, out);
+}
+
+fn count_rebuilt_by(
+    stmts: &[Statement],
+    binders: &impl Fn(&RcLocal) -> bool,
+    function: Option<FnPtr>,
+    out: &mut FxHashMap<(Option<FnPtr>, RcLocal), usize>,
+) {
+    fn visit(value: &RValue, binders: &impl Fn(&RcLocal) -> bool, function: Option<FnPtr>, out: &mut FxHashMap<(Option<FnPtr>, RcLocal), usize>) {
         if let RValue::Call(call) | RValue::Select(Select::Call(call)) = value
             && call.rebuilt.is_some()
             && let RValue::Local(callee) = call.value.as_ref()
-            && binders.contains(callee)
+            && binders(callee)
         {
             *out.entry((function, callee.clone())).or_default() += 1;
         }
@@ -944,7 +958,7 @@ pub(crate) fn count_rebuilt_calls(
         if let Statement::Call(call) = statement
             && call.rebuilt.is_some()
             && let RValue::Local(callee) = call.value.as_ref()
-            && binders.contains(callee)
+            && binders(callee)
         {
             *out.entry((function, callee.clone())).or_default() += 1;
         }
@@ -1832,6 +1846,7 @@ fn deinline_targets(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)
                     &targets,
                     &decl_map,
                     &chunk_orphans_active,
+                    None,
                     &[],
                     &Enclosing::function(&[]),
                     None,
@@ -3029,6 +3044,7 @@ fn scan_orphan_bodies(
             targets,
             decl_map,
             &active,
+            None,
             &[],
             &Enclosing::function(&function.parameters),
             Some(fp),
@@ -5001,6 +5017,7 @@ fn deinline_block(
     targets: &[Target],
     decl_map: &FxHashMap<RcLocal, std::ops::Range<usize>>,
     outer_active: &[usize],
+    inherited: Option<&Order>,
     outer_continuation: &[&[Statement]],
     // Where this block sits, for the locals read after it.
     around: &Enclosing<'_>,
@@ -5029,13 +5046,19 @@ fn deinline_block(
         scan_closures(stmts, targets, decl_map, outer_active, newly);
         return;
     }
+    if stmts.is_empty() { return; }
+    let initial = match inherited {
+        Some(order) => std::borrow::Cow::Borrowed(order),
+        None => std::borrow::Cow::Owned(Order::initial(&body_targets, outer_active)),
+    };
     // Rewrites below this block and in it change what its windows hold.
     let splices_before = newly.splices;
     let (last_statement, child_tails) = void_return_tails(stmts);
     {
         // An `if`'s continuation is the statements after it, which the
         // recursion into the statements before them leaves as they are.
-        let continuations = targets.iter().any(|target| target.cps_loop_return);
+        let continuations = body_targets.continuations;
+        let mut children = std::borrow::Cow::Borrowed(initial.as_ref());
         let mut active = std::borrow::Cow::Borrowed(outer_active);
         for j in 0..stmts.len() {
             let child_tail = child_tails.contains(&j) || (is_func_tail && j + 1 == stmts.len());
@@ -5060,6 +5083,7 @@ fn deinline_block(
                             targets,
                             decl_map,
                             &active,
+                            Some(&children),
                             &continuation,
                             &Enclosing { guard, ..nested },
                             current_func,
@@ -5075,6 +5099,7 @@ fn deinline_block(
                     targets,
                     decl_map,
                     &active,
+                    Some(&children),
                     &[],
                     &Enclosing { looping: true, ..nested },
                     current_func,
@@ -5090,6 +5115,7 @@ fn deinline_block(
                     targets,
                     decl_map,
                     &active,
+                    Some(&children),
                     &[],
                     &Enclosing { looping: true, until: Some(&r.condition), ..nested },
                     current_func,
@@ -5103,6 +5129,7 @@ fn deinline_block(
                     targets,
                     decl_map,
                     &active,
+                    Some(&children),
                     &[],
                     &Enclosing { looping: true, vars: std::slice::from_ref(&nf.counter), ..nested },
                     current_func,
@@ -5116,6 +5143,7 @@ fn deinline_block(
                     targets,
                     decl_map,
                     &active,
+                    Some(&children),
                     &[],
                     &Enclosing { looping: true, vars: &gf.res_locals, ..nested },
                     current_func,
@@ -5136,32 +5164,23 @@ fn deinline_block(
                 true
             });
             if let Some(declared) = target_decl_index(s, decl_map, targets) {
+                Order::declare(&mut children, &body_targets, declared.clone());
                 active.to_mut().extend(declared);
             }
         }
     }
 
     // 2. scan this block left to right, activating each target after its decl.
-    let mut active = std::borrow::Cow::Borrowed(outer_active);
-    // A position tries the focused active targets in priority order, and the
-    // rest only where one of those matches (two matches refuse the site). Both
-    // depend only on this function and the active set: compute them when the
-    // set grows, not at every position.
+    let mut order = initial;
     let round = newly.evidence.clone();
     let lines = newly.lines.clone();
-    let (mut ordered, mut rivals) = body_targets.prioritize(&active);
     if matches!(round, EvidenceRound::Probe) {
-        // The calls of the evidence helpers tried here already rebuilt in
-        // this block: the count oracle counts them with the matches.
-        let binders: FxHashSet<RcLocal> = targets
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| body_targets.roles[i] == Role::Tried)
-            .map(|(_, target)| target.f_local.clone())
-            .collect();
-        if !binders.is_empty() {
-            count_rebuilt_calls(stmts, &binders, current_func, &mut newly.rebuilt);
-        }
+        // Reuse the declaration ranges. No set or extra RcLocal owners
+        // are needed: only a rebuilt call asks about its callee.
+        let tried = |callee: &RcLocal| decl_map.get(callee).is_some_and(|range| {
+            range.clone().any(|i| body_targets.roles[i] == Role::Tried && targets[i].f_local == *callee)
+        });
+        count_rebuilt_by(stmts, &tried, current_func, &mut newly.rebuilt);
     }
     // Whether line info shows copies in this function: only there may a
     // caller's declaration stand inside one.
@@ -5182,11 +5201,12 @@ fn deinline_block(
     // Dropped wherever the block may have changed.
     let mut filter = LineFilter::default();
     while i < stmts.len() {
+        let ordered = &order.tried;
+        let rivals = &order.rivals;
         // Nothing in scope is tried here, until a declaration below.
         if ordered.is_empty() {
             if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
-                active.to_mut().extend(declared);
-                (ordered, rivals) = body_targets.prioritize(&active);
+                Order::declare(&mut order, &body_targets, declared);
             }
             i += 1;
             continue;
@@ -5204,8 +5224,8 @@ fn deinline_block(
             i,
             anchor,
             targets,
-            &ordered,
-            &rivals,
+            ordered,
+            rivals,
             Some(&filter),
             newly,
             splices_before,
@@ -5262,8 +5282,8 @@ fn deinline_block(
                 i + 1,
                 next,
                 targets,
-                &ordered,
-                &rivals,
+                ordered,
+                rivals,
                 None,
                 newly,
                 splices_before,
@@ -5342,8 +5362,8 @@ fn deinline_block(
                 i,
                 anchor,
                 targets,
-                &ordered,
-                &rivals,
+                ordered,
+                rivals,
                 None,
                 newly,
                 splices_before,
@@ -5390,7 +5410,7 @@ fn deinline_block(
         // after the next copy): the declaration is tried right after the
         // copy, where it stays only with the call. Nothing between reads it.
         if found.is_none() && holds_copies {
-            for (end, at) in distant_literal_results(stmts, i, &ordered, targets) {
+            for (end, at) in distant_literal_results(stmts, i, ordered, targets) {
                 let declaration = stmts.remove(at);
                 stmts.insert(end, declaration);
                 canon_cache.spliced(stmts, end, at + 1 - end, at + 1 - end);
@@ -5400,8 +5420,8 @@ fn deinline_block(
                     i,
                     anchor,
                     targets,
-                    &ordered,
-                    &rivals,
+                    ordered,
+                    rivals,
                     None,
                     newly,
                     splices_before,
@@ -5439,8 +5459,8 @@ fn deinline_block(
                     0,
                     0,
                     targets,
-                    &ordered,
-                    &rivals,
+                    ordered,
+                    rivals,
                     None,
                     newly,
                     splices_before,
@@ -5478,8 +5498,8 @@ fn deinline_block(
                 0,
                 0,
                 targets,
-                &ordered,
-                &rivals,
+                ordered,
+                rivals,
                 None,
                 newly,
                 splices_before,
@@ -5573,7 +5593,7 @@ fn deinline_block(
                 if !crate::literal_sharing::admit(current_func, &gone, &new, &declared) {
                     newly.reordered = true;
                     if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
-                        active.to_mut().extend(declared);
+                        Order::declare(&mut order, &body_targets, declared);
                     }
                     i += 1;
                     continue;
@@ -5596,8 +5616,7 @@ fn deinline_block(
             // A target declared inside a matched window went with it and is never
             // activated; one reached here unmatched is in scope from here on.
             if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
-                active.to_mut().extend(declared);
-                (ordered, rivals) = body_targets.prioritize(&active);
+                Order::declare(&mut order, &body_targets, declared);
             }
             i += 1;
         }
@@ -5736,6 +5755,7 @@ fn recurse_into_closures(
                 targets,
                 decl_map,
                 active,
+                None,
                 &[],
                 &Enclosing::function(&function.parameters),
                 Some(fp),
