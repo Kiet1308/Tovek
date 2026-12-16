@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use crate::source_lines::Start;
 use crate::{
-    Assign, Binary, BinaryOperation, Block, Call, Closure, GenericFor, If, IfExpression, Index,
+    Assign, Binary, Block, Call, Closure, GenericFor, If, IfExpression, Index,
     LValue, Literal, LocalRw, MethodCall, NumericFor, RValue, RcLocal, Repeat, Return, Select,
     Statement, Table, Traverse, Unary, While,
 };
@@ -18,77 +18,12 @@ mod data;
 mod layout;
 mod site_comments;
 use layout::Arguments;
+use crate::statement_plan::{Statements, Form, Definition, compound_assignment_operator, declares_nil, should_wrap_left_rvalue};
+pub(crate) use crate::statement_plan::prints_as_compound;
+#[cfg(test)]
+use crate::statement_plan::local_shift;
 pub(crate) use site_comments::{InferredCalls, SITE_COMMENT};
 use site_comments::Site;
-
-/// The Luau compound-assignment operator for a binary operation, or `None` for
-/// operations that have no compound form (the comparisons and `and`/`or`).
-fn compound_assignment_operator(operation: BinaryOperation) -> Option<&'static str> {
-    Some(match operation {
-        BinaryOperation::Add => "+=",
-        BinaryOperation::Sub => "-=",
-        BinaryOperation::Mul => "*=",
-        BinaryOperation::Div => "/=",
-        BinaryOperation::IDiv => "//=",
-        BinaryOperation::Mod => "%=",
-        BinaryOperation::Pow => "^=",
-        BinaryOperation::Concat => "..=",
-        BinaryOperation::Equal
-        | BinaryOperation::NotEqual
-        | BinaryOperation::LessThanOrEqual
-        | BinaryOperation::GreaterThanOrEqual
-        | BinaryOperation::LessThan
-        | BinaryOperation::GreaterThan
-        | BinaryOperation::And
-        | BinaryOperation::Or => return None,
-    })
-}
-
-/// True when the assignment LHS and the binary's left operand denote the SAME
-/// storage location and can be safely collapsed into a compound assignment.
-///
-/// * `LValue::Local(t)` matches `RValue::Local(t)` by id-based handle equality —
-///   no re-evaluation is possible, so this is unconditionally safe.
-/// * `LValue::Global(g)` matches `RValue::Global(g)`: both spellings read the
-///   global once, before the right operand, and write it once.
-/// * `LValue::Index(i)` matches `RValue::Index(j)` when the two indexes are
-///   structurally identical AND both the base and key are [`pure_repeatable`].
-///   Compound `t.k op= e` evaluates base+key once; the expanded form evaluates
-///   them twice, so they coincide only when re-evaluation is unobservable.
-fn compound_assign_target_matches(target: &LValue, binary_left: &RValue) -> bool {
-    match (target, binary_left) {
-        (LValue::Local(t), RValue::Local(l)) => t == l,
-        // Both spellings read the global once before the right operand and
-        // write it once (GETGLOBAL, op, SETGLOBAL).
-        (LValue::Global(t), RValue::Global(g)) => t == g,
-        (LValue::Index(lhs), RValue::Index(rhs)) => {
-            pure_repeatable(&lhs.left) && pure_repeatable(&lhs.right) && lhs == rhs
-        }
-        _ => false,
-    }
-}
-
-/// Whether `assign` prints as `target op= value` (see `format_assign`).
-pub(crate) fn prints_as_compound(assign: &Assign) -> bool {
-    !assign.prefix
-        && !assign.parallel
-        && assign.left.len() == 1
-        && assign.right.len() == 1
-        && matches!(&assign.right[0], RValue::Binary(binary)
-            if compound_assignment_operator(binary.operation).is_some()
-                // A `compound` assignment's base is evaluated once and must
-                // never be expanded (`compound_bases`).
-                && (assign.compound || compound_assign_target_matches(&assign.left[0], binary.left.as_ref())))
-}
-
-/// Whether an index base/key can be repeated without observing any operation
-/// between its evaluations. A field read can invoke __index; arithmetic, length
-/// and unary operators can invoke metamethods or throw. Bytecode type hints are
-/// not proofs that either evaluation is pure, so only local/literal leaves are
-/// accepted here. This predicate does not classify general expression purity.
-fn pure_repeatable(rvalue: &RValue) -> bool {
-    matches!(rvalue, RValue::Local(_) | RValue::Literal(_))
-}
 
 pub enum IndentationMode {
     Spaces(u8),
@@ -109,64 +44,6 @@ impl IndentationMode {
         }
         Ok(())
     }
-}
-
-/// Read each source before its first write, so a chain of local copies
-/// can print as a short tuple assignment. Reject cycles and shadowing.
-fn local_shift(statements: &[Statement]) -> Option<Assign> {
-    const MIN: usize = 4;
-    const MAX: usize = 6;
-    if statements.len() < MIN {
-        return None;
-    }
-
-    fn copy(statement: &Statement) -> Option<(&RcLocal, &RcLocal)> {
-        let Statement::Assign(a) = statement else { return None };
-        if a.prefix || a.compound || a.parallel || a.node_origin.1.known() {
-            return None;
-        }
-        let ([LValue::Local(dst)], [RValue::Local(src)]) = (&a.left[..], &a.right[..]) else {
-            return None;
-        };
-        Some((dst, src))
-    }
-
-    let (first, _) = copy(&statements[0])?;
-    let mut chain = [first; MAX + 1];
-    let mut count = 0;
-    for stmt in statements.iter().take(MAX) {
-        let Some((dst, src)) = copy(stmt) else { break };
-        if dst != chain[count] || chain[..=count].contains(&src) {
-            break;
-        }
-        count += 1;
-        chain[count] = src;
-    }
-    if count < MIN {
-        return None;
-    }
-    let names = chain[..=count].iter().map(|l| l.to_string()).collect_vec();
-    let mut width = 0;
-    for i in 1..=count {
-        width += names[i - 1].len() + names[i].len() + if i == 1 { 3 } else { 4 };
-        if width > 88 || names[..i].contains(&names[i]) {
-            count = i - 1;
-            break;
-        }
-    }
-    if count < MIN {
-        return None;
-    }
-    let mut combined = Assign::new(
-        chain[..count].iter().map(|l| LValue::Local((*l).clone())).collect(),
-        chain[1..=count].iter().map(|l| RValue::Local((*l).clone())).collect(),
-    );
-    for stmt in &statements[..count] {
-        if let Statement::Assign(a) = stmt {
-            combined.node_origin.merge(&a.node_origin);
-        }
-    }
-    Some(combined)
 }
 
 #[cfg(test)]
@@ -1575,6 +1452,46 @@ end");
     }
 
     #[test]
+    fn grouped_local_function_borrows_the_closure_and_keeps_both_statement_origins() {
+        use crate::node_origins::{Input, Origin};
+        let f = local("run");
+        let origin = |statement| Origin::input(Input {
+            function: "root:p0".into(), block: 0, statement, value: None,
+        });
+        let mut declaration = Assign::new(vec![f.clone().into()], Vec::new());
+        declaration.prefix = true;
+        declaration.node_origin = origin(1);
+        let closure = Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::new(Mutex::new(Function {
+                bytecode_proto_id: Some(1),
+                bytecode_function_id: Some("root:p0/p0@pc1:p1".to_string()),
+                ..Default::default()
+            }))),
+            upvalues: Vec::new(),
+        };
+        let function = closure.function.clone();
+        let mut definition = Assign::new(vec![f.into()], vec![closure.into()]);
+        definition.node_origin = origin(2);
+        let block = Block(vec![declaration.into(), definition.into()]);
+        let owners = Arc::strong_count(&function.0);
+        let mut items = Statements::new(&block, None);
+        let first = items.next().unwrap();
+        assert!(matches!(first.form, Form::Function(_)));
+        assert_eq!(Arc::strong_count(&function.0), owners);
+        assert!(items.next().is_none());
+        let (text, closures, map) = format_with_emission_map(&block, IndentationMode::Tab, true).unwrap();
+        assert_eq!(text, "local function run() end");
+        assert_eq!(closures.len(), 1);
+        let statement = map.regions.iter().find(|r| r.kind == "statement").unwrap();
+        assert_eq!(&text[statement.span.start.byte_offset..statement.span.end.byte_offset], text);
+        let data = statement.origin.0.as_ref().unwrap();
+        assert!(!data.cloned);
+        assert_eq!(data.inputs.iter().map(|i| i.statement).collect_vec(), vec![1, 2]);
+        assert_eq!(block.to_string(), text);
+    }
+
+    #[test]
     fn source_map_records_assigned_callback_identity_and_final_binding() {
         let remote = local("remote");
         let captured = local("state");
@@ -2303,57 +2220,6 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             .display(&mut self.output, self.indentation_level)
     }
 
-    // (function() end)()
-    // (function() end)[1]
-    fn should_wrap_left_rvalue(value: &RValue) -> bool {
-        // A format call can be printed as a backtick literal, which is not a
-        // prefix expression in Luau. Classify the emitted syntax, not just
-        // the original Select::MethodCall node.
-        if matches!(value, RValue::Select(Select::MethodCall(call))
-            if call.method == "format" && matches!(call.value.as_ref(), RValue::Literal(Literal::String(_)))) {
-            return true;
-        }
-        !matches!(
-            value,
-            RValue::Local(_)
-                | RValue::Global(_)
-                | RValue::Index(_)
-                | RValue::Select(Select::Call(_) | Select::MethodCall(_))
-        )
-    }
-
-    /// Whether this expression, printed as the prefix a statement starts
-    /// with (a callee, a method receiver, an assigned table), begins with
-    /// `(`: it is wrapped itself, or so is the expression it indexes or
-    /// calls (`(a or b).x.y = 3`). Luau would read such a line as arguments
-    /// to the line before.
-    fn prefix_starts_with_parenthesis(value: &RValue) -> bool {
-        Self::should_wrap_left_rvalue(value)
-            || match value {
-                RValue::Index(index) => Self::prefix_starts_with_parenthesis(&index.left),
-                RValue::Call(call) | RValue::Select(Select::Call(call)) => {
-                    call.group_callee || Self::prefix_starts_with_parenthesis(&call.value)
-                }
-                RValue::MethodCall(method_call) | RValue::Select(Select::MethodCall(method_call)) => {
-                    Self::prefix_starts_with_parenthesis(&method_call.value)
-                }
-                _ => false,
-            }
-    }
-
-    fn statement_starts_with_parenthesis(statement: &Statement) -> bool {
-        match statement {
-            Statement::Call(call) => call.group_callee || Self::prefix_starts_with_parenthesis(&call.value),
-            Statement::MethodCall(method_call) => Self::prefix_starts_with_parenthesis(&method_call.value),
-            Statement::Assign(assign) if !assign.prefix => assign
-                .left
-                .first()
-                .and_then(LValue::as_index)
-                .is_some_and(|index| Self::prefix_starts_with_parenthesis(&index.left)),
-            _ => false,
-        }
-    }
-
     fn format_block(&mut self, block: &Block) -> fmt::Result {
         self.indentation_level += 1;
         self.format_block_no_indent(block)?;
@@ -2361,140 +2227,31 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         Ok(())
     }
 
-    // Statements that span multiple lines read better with blank lines around
-    // them. Control-flow blocks and function definitions qualify.
-    fn is_block_statement(statement: &Statement) -> bool {
-        match statement {
-            Statement::If(_)
-            | Statement::While(_)
-            | Statement::Repeat(_)
-            | Statement::NumericFor(_)
-            | Statement::GenericFor(_) => true,
-            Statement::Assign(assign) => {
-                assign.right.iter().any(|r| matches!(r, RValue::Closure(_)))
-            }
-            _ => false,
-        }
-    }
-
-    // Separate large statements from their neighbours with a blank line, but
-    // keep comments attached to the statement they document: a leading
-    // comment takes the blank line that statement would get, and nothing
-    // separates it from the statement.
-    fn wants_blank_line(block: &Block, index: usize, start: &mut impl FnMut(usize) -> Option<u32>) -> bool {
-        // A trailing comment sits on the line of the statement before it.
-        let mut at = index - 1;
-        while at > 0 && matches!(&block[at], Statement::Comment(comment) if comment.trailing) {
-            at -= 1;
-        }
-        let prev = &block[at];
-        if matches!(prev, Statement::Comment(_)) {
-            return false;
-        }
-        let next = (index..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)));
-        next.is_some_and(|next| {
-            // A bare declaration with no line of its own stands above what
-            // the block goes on with.
-            let bare = |at: usize| matches!(&block[at], Statement::Assign(assign)
-                if Self::declares_nil(assign) && !assign.node_origin.1.known());
-            if bare(next) && next + 1 < block.len() && !bare(next + 1)
-                && let Some(blank) = crate::source_lines::blank_between(prev, start(next + 1), 1)
-            {
-                return blank;
-            }
-            crate::source_lines::blank_between(prev, start(next), 0)
-                .unwrap_or_else(|| Self::is_block_statement(prev) || Self::is_block_statement(&block[next]))
-        })
-    }
-
     fn format_block_no_indent(&mut self, block: &Block) -> fmt::Result {
-        let mut next_non_comment = 0;
-        let mut skip_until = 0;
-        // The line a statement starts on, asked for while it and the one
-        // before print.
-        let mut known = (usize::MAX, None);
-        let mut start = |index: usize| {
-            if known.0 != index { known = (index, crate::source_lines::first_line(&block[index])); }
-            known.1
-        };
-        for (i, statement) in block.iter().enumerate() {
-            if i < skip_until {
-                continue;
-            }
-            // A trailing comment is appended to the PRECEDING statement's line
-            // (` -- text`): no leading newline, no indentation. Guarded on `i != 0`
-            // so a comment with nothing before it falls back to its own line. The
-            // preceding statement already wrote its separating `;` (a line comment
-            // is not a statement separator in Lua), so `f(); -- text` stays
-            // correctly separated.
-            if i != 0
-                && let Statement::Comment(comment) = statement
-                && comment.trailing
-            {
-                write!(self.output, " ")?;
-                self.format_comment(comment)?;
-                continue;
-            }
-            if i != 0 {
-                writeln!(self.output)?;
-                if Self::wants_blank_line(block, i, &mut start) {
-                    writeln!(self.output)?;
+        for item in Statements::new(block, self.next_line) {
+            let (shift, header) = match item.form {
+                Form::Trailing(comment) => {
+                    write!(self.output, " ")?;
+                    self.format_comment(comment)?;
+                    continue;
                 }
-            }
-            // `local f` then `f = function ... end` is what `local function f`
-            // is defined as.
-            let (end, group) = if let Some(def) = Self::local_function_definition(block, i) {
-                (i + 1, Some(def))
-            } else if let Some(shift) = local_shift(&block[i..]) {
-                (i + shift.left.len() - 1, Some(shift))
-            } else {
-                (i, None)
+                Form::Original => (None, None),
+                Form::Function(header) => (None, Some(header)),
+                Form::Shift(shift) => (Some(Statement::Assign(shift)), None),
             };
-            // Separators and continuation checks belong to the last statement.
-            let (i, statement) = (end, &block[end]);
-            // A block statement's header line carries its comment instead.
-            let outer = self.inferred_calls.enter(!Self::has_header_line(statement) && self.inferred_calls.holds(statement));
-            let outer_next = self.next_line;
-            self.next_line = (i + 1..block.len()).find(|&next| !matches!(&block[next], Statement::Comment(_)))
-                // Several closing delimiters can share the first debug line.
-                // Once its budget is exhausted, no layout hint remains.
-                .map_or_else(|| outer_next.and_then(|line| line.checked_sub(1)), &mut start);
-            if let Some(group) = group {
-                self.format_statement(&group.into())?;
-                skip_until = i + 1;
-            } else {
-                self.format_statement(statement)?;
+            for _ in 0..item.breaks {
+                writeln!(self.output)?;
             }
+            let outer = self.inferred_calls.enter(!item.header && self.inferred_calls.holds(item.last));
+            let outer_next = std::mem::replace(&mut self.next_line, item.next_line);
+            self.format_statement(shift.as_ref().unwrap_or(item.last), header)?;
             self.next_line = outer_next;
-            if statement.as_comment().is_some() {
-                continue;
-            }
-            if next_non_comment <= i {
-                next_non_comment = i + 1;
-                while block.get(next_non_comment).is_some_and(|s| s.as_comment().is_some()) {
-                    next_non_comment += 1;
-                }
-            }
-            // Luau would read a next line starting with `(` as arguments to
-            // a name, `)` or `]` this statement ends with. Any statement may
-            // end in `;` (a block may not start with one).
-            if block.get(next_non_comment).is_some_and(Self::statement_starts_with_parenthesis)
-                && Self::statement_may_continue(statement)
-            {
+            if item.separator {
                 write!(self.output, ";")?;
             }
             self.end_site(outer)?;
         }
         Ok(())
-    }
-
-    /// A statement whose own values print on a header line (`if ... then`,
-    /// `while ... do`, `for ... do`) ahead of its block.
-    fn has_header_line(statement: &Statement) -> bool {
-        matches!(
-            statement,
-            Statement::If(_) | Statement::While(_) | Statement::NumericFor(_) | Statement::GenericFor(_)
-        )
     }
 
     /// ` -- inferred equivalent call`, ending the current line.
@@ -2529,30 +2286,6 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             self.site_comment()?;
         }
         writeln!(self.output)
-    }
-
-    /// Luau compiles `local x = nil` as `local x`, the usual spelling.
-    fn declares_nil(assign: &Assign) -> bool {
-        assign.prefix && assign.right.len() <= assign.left.len()
-            && assign.right.iter().all(|value| matches!(value, RValue::Literal(Literal::Nil)))
-    }
-
-    /// A bare `local f` and right after it `f = function ... end`, as the one
-    /// declaration `local function f` (whose body sees `f`).
-    fn local_function_definition(block: &Block, index: usize) -> Option<Assign> {
-        let Statement::Assign(declaration) = &block[index] else { return None };
-        let [LValue::Local(local)] = declaration.left.as_slice() else { return None };
-        let Some(Statement::Assign(definition)) = block.0.get(index + 1) else { return None };
-        let ([LValue::Local(target)], [RValue::Closure(_)]) = (definition.left.as_slice(), definition.right.as_slice())
-        else {
-            return None;
-        };
-        if !Self::declares_nil(declaration) || definition.prefix || target != local || Self::is_callback_property(&definition.left[0]) {
-            return None;
-        }
-        let mut definition = definition.clone();
-        definition.prefix = true;
-        Some(definition)
     }
 
     fn format_lvalue(&mut self, lvalue: &LValue) -> fmt::Result {
@@ -3509,7 +3242,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     pub(crate) fn format_index(&mut self, index: &Index) -> fmt::Result {
-        let wrap = Self::should_wrap_left_rvalue(&index.left);
+        let wrap = should_wrap_left_rvalue(&index.left);
         if wrap {
             write!(self.output, "(")?;
         }
@@ -3557,7 +3290,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             self.inferred_calls.call_printed();
         }
         let start = self.current_position();
-        let wrap = call.group_callee || Self::should_wrap_left_rvalue(&call.value);
+        let wrap = call.group_callee || should_wrap_left_rvalue(&call.value);
         if wrap {
             write!(self.output, "(")?;
         }
@@ -3610,7 +3343,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     /// `receiver:method(arguments)`, the arguments laid out as given.
     fn format_method_call_arguments(&mut self, method_call: &MethodCall, layout: Arguments) -> fmt::Result {
-        let wrap = Self::should_wrap_left_rvalue(&method_call.value);
+        let wrap = should_wrap_left_rvalue(&method_call.value);
         if wrap {
             write!(self.output, "(")?;
         }
@@ -3632,36 +3365,6 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, ")")?;
         if next_line { self.indentation_level -= 1; }
         Ok(())
-    }
-
-    /// Whether `statement`, as printed, ends in a token a following `(`
-    /// would continue as a call: a name (`continue` too, which Luau may read
-    /// as one), `)` or `]`; not a keyword, a number, a string, `}`. Read off
-    /// the tree, never by printing it: a block ends in `end` however deep.
-    fn statement_may_continue(statement: &Statement) -> bool {
-        match statement {
-            Statement::If(_) | Statement::While(_) | Statement::NumericFor(_) | Statement::GenericFor(_) => false,
-            Statement::Repeat(repeat) => Self::rvalue_may_continue(&repeat.condition),
-            // `local a, b` ends a name list, which no call continues.
-            Statement::Assign(assign) => assign.right.last().is_some_and(Self::rvalue_may_continue),
-            Statement::Return(r#return) => r#return.values.last().is_some_and(Self::rvalue_may_continue),
-            Statement::Break(_) | Statement::Label(_) | Statement::Comment(_) | Statement::Empty(_) => false,
-            _ => true,
-        }
-    }
-
-    /// [`Self::statement_may_continue`] for the expression a statement ends
-    /// with; an operand the formatter parenthesizes ends in `)`.
-    fn rvalue_may_continue(value: &RValue) -> bool {
-        match value {
-            // `(0 / 0)`, `-(0 / 0)`; other numbers end in a digit.
-            RValue::Literal(Literal::Number(number)) => number.is_nan(),
-            RValue::Literal(Literal::Vector(..) | Literal::VectorD(..)) => true,
-            RValue::Literal(_) | RValue::Table(_) | RValue::Closure(_) | RValue::VarArg(_) => false,
-            RValue::Unary(unary) => unary.group() || Self::rvalue_may_continue(&unary.value),
-            RValue::Binary(binary) => binary.right_group() || Self::rvalue_may_continue(&binary.right),
-            _ => true,
-        }
     }
 
     /// The escaped static text of `("<fmt>"):format(<args>)` as a backtick
@@ -3876,6 +3579,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, "end")
     }
 
+    fn format_function_definition(&mut self, left: &LValue, closure: &Closure, local: bool) -> fmt::Result {
+        if closure.function.lock().native {
+            write!(self.output, "@native ")?;
+        }
+        if local {
+            write!(self.output, "local ")?;
+        }
+        self.format_named_function(left, closure, local)
+    }
+
     pub(crate) fn format_assign(&mut self, assign: &Assign) -> fmt::Result {
         if assign.left.len() == 1
             && assign.right.len() == 1
@@ -3913,14 +3626,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                     false
                 }
             } {
-                // An attribute precedes `local function f`.
-                if closure.function.lock().native {
-                    write!(self.output, "@native ")?;
-                }
-                if assign.prefix {
-                    write!(self.output, "local ")?;
-                }
-                return self.format_named_function(left, closure, assign.prefix);
+                return self.format_function_definition(left, closure, assign.prefix);
             }
         }
 
@@ -3979,7 +3685,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             }
         }
 
-        let bare = Self::declares_nil(assign);
+        let bare = declares_nil(assign);
         if !bare {
             write!(self.output, " = ")?;
         }
@@ -4137,27 +3843,34 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         Ok(())
     }
 
-    fn format_statement(&mut self, statement: &Statement) -> fmt::Result {
+    fn format_statement(&mut self, statement: &Statement, header: Option<Definition<'_>>) -> fmt::Result {
         let start = self.emission_map.as_ref().and_then(|_| self.current_position());
-        let result = self.format_statement_inner(statement);
-        self.record_statement(statement, start, result)
+        let result = self.format_statement_inner(statement, header);
+        self.record_statement(statement, start, result, header.map(|h| h.declaration))
     }
 
-    fn record_statement(&mut self, statement: &Statement, start: Option<SourcePosition>, result: fmt::Result) -> fmt::Result {
+    fn record_statement(&mut self, statement: &Statement, start: Option<SourcePosition>, result: fmt::Result, declaration: Option<&crate::node_origins::Origin>) -> fmt::Result {
         if result.is_ok() {
             if let (Some(start), Some(end)) = (start, self.current_position()) {
                 if let Some(map) = self.emission_map.as_mut() {
+                    let mut combined;
+                    let mut origin = crate::node_origins::statement(statement);
+                    if let (Some(header),Some(body)) = (declaration,origin) {
+                        combined = body.snapshot();
+                        combined.merge(header);
+                        origin = Some(&combined);
+                    }
                     map.region("statement", || {
                         statement.values().into_iter().map(RcLocal::stable_id)
                             .collect::<std::collections::BTreeSet<_>>().into_iter().collect()
-                    }, SourceSpan { start, end }, crate::node_origins::statement(statement));
+                    }, SourceSpan { start, end }, origin);
                 }
             }
         }
         result
     }
 
-    fn format_statement_inner(&mut self, statement: &Statement) -> fmt::Result {
+    fn format_statement_inner(&mut self, statement: &Statement, header: Option<Definition<'_>>) -> fmt::Result {
         #[cfg(test)]
         FORMAT_WORK.with(|work| {
             let mut count = work.get();
@@ -4165,14 +3878,18 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             work.set(count);
         });
         self.indent()?;
-        self.format_statement_text(statement)
+        if let Some(header) = header {
+            self.format_function_definition(header.name, header.closure, true)
+        } else {
+            self.format_statement_text(statement)
+        }
     }
 
     /// A statement that continues the current line.
     fn format_statement_on_line(&mut self, statement: &Statement) -> fmt::Result {
         let start = self.emission_map.as_ref().and_then(|_| self.current_position());
         let result = self.format_statement_text(statement);
-        self.record_statement(statement, start, result)
+        self.record_statement(statement, start, result, None)
     }
 
     fn format_statement_text(&mut self, statement: &Statement) -> fmt::Result {

@@ -108,6 +108,7 @@ mod side_effects;
 pub mod simplify_gotos;
 pub mod spell_constants;
 pub mod source_lines;
+mod statement_plan;
 pub mod synthesize_terminal_helpers;
 mod table;
 mod traverse;
