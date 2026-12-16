@@ -8,6 +8,7 @@
 use super::summary::{Operator, Summary, Token};
 use crate::{deserializer::function::Function, instruction::Instruction, op_code::OpCode::*};
 
+const IMPORT: u32 = 1 << 27;
 const INVOKE: u32 = 1 << 28;
 const TEST: u32 = 1 << 29;
 const METHOD: u32 = 1 << 30;
@@ -42,6 +43,7 @@ impl Shape {
                 LOP_JUMPIFLE | LOP_JUMPIFNOTLE => TEST | (1 << Operator::LessEqual as u8),
                 LOP_JUMPIFLT | LOP_JUMPIFNOTLT => TEST | (1 << Operator::Less as u8),
                 LOP_NAMECALL => METHOD,
+                LOP_GETIMPORT => IMPORT,
                 LOP_CALL | LOP_CALLFB => INVOKE,
                 LOP_FORNPREP => REDUCTION,
                 LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => 1 << Operator::Index as u8,
@@ -66,6 +68,7 @@ impl Shape {
                     Token::Reduction { operator, .. } => REDUCTION | (1 << *operator as u8),
                     Token::Test(_) => TEST,
                     Token::Method(..) => METHOD,
+                    Token::Import(..) => IMPORT,
                     Token::Invoke(..) => INVOKE,
                     _ => 0,
                 }

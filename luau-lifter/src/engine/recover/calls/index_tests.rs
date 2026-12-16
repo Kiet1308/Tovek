@@ -58,6 +58,7 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_reductions.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_eager_arguments.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_callback_bodies.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_dispatch.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
         include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
     ] {
@@ -273,6 +274,77 @@ fn invoke_boundaries_match_body_calls_and_preserve_exact_result_adjustment() {
         &[Atom::Argument(0), Atom::Number(17f64.to_bits())],
         &get(11)
     ));
+}
+
+#[test]
+fn builtin_markers_import_names_and_fallback_operands_must_all_agree() {
+    use super::summary::Token;
+    use crate::instruction::Instruction;
+    let mut facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_dispatch.luaubc"
+    ));
+    let funcs = &facts.chunk.functions;
+    let get = |i: usize| Summary::read(ProtoId(i as u32), &funcs[i]).unwrap();
+    for helper in (0..10).step_by(2) {
+        let pattern = get(helper);
+        let site = get(helper + 1);
+        let args = pattern.solve(&site, |_| None).unwrap();
+        assert!(pattern.certifies(&args, &site));
+        assert_eq!(
+            pattern.projection(&site),
+            Some(if helper == 2 {
+                Projection::First
+            } else {
+                Projection::All
+            })
+        );
+    }
+    let magnitude = get(0);
+    let args = [Atom::Argument(0)];
+    for change_path in [false, true] {
+        let mut changed = get(1);
+        let Token::Import(id, path) = &mut changed.tokens[0] else {
+            panic!()
+        };
+        if change_path {
+            path[1] += 1;
+        } else {
+            *id += 1;
+        }
+        assert!(!magnitude.certifies(&args, &changed));
+        assert!(magnitude.solve(&changed, |_| None).is_none());
+    }
+    assert!(!solve(
+        &facts,
+        &get(10),
+        ProtoId(10),
+        ProtoId(0),
+        &magnitude
+    ));
+    assert_eq!(
+        get(8).solve(&get(9), |_| None).unwrap(),
+        [Atom::Snapshot(0), Atom::Snapshot(1)]
+    );
+    assert!(!get(8).certifies(&[Atom::Snapshot(1), Atom::Snapshot(0)], &get(11)));
+    let f = &mut facts.chunk.functions[0];
+    let marker = f.instructions[0];
+    let Instruction::BC { b, .. } = &mut f.instructions[0] else {
+        panic!()
+    };
+    *b += 1;
+    assert!(
+        Summary::read(ProtoId(0), f).is_none(),
+        "fallback copied a different argument"
+    );
+    f.instructions[0] = marker;
+    let Instruction::AD { aux, .. } = &mut f.instructions[2] else {
+        panic!()
+    };
+    *aux ^= 1;
+    assert!(
+        Summary::read(ProtoId(0), f).is_none(),
+        "resolved import constant disagreed with the lookup"
+    );
 }
 
 #[test]

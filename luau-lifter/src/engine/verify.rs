@@ -4,7 +4,7 @@
 mod carried;
 mod closures;
 mod control;
-mod fastcall;
+pub(super) mod fastcall;
 mod joins;
 mod loops;
 

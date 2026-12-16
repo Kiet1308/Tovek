@@ -5,7 +5,7 @@
 use crate::deserializer::function::{DebugLocal, Function};
 use crate::{
     instruction::Instruction,
-    op_code::OpCode::{LOP_CALL, LOP_CALLFB},
+    op_code::OpCode::{LOP_CALL, LOP_CALLFB, LOP_GETTABLE, LOP_GETTABLEKS, LOP_GETTABLEN},
 };
 use rustc_hash::FxHashSet;
 
@@ -32,7 +32,7 @@ pub(crate) fn inner(f: &Function, local: &DebugLocal) -> bool {
         && local.end_pc < f.instructions.len()
 }
 
-/// A fixed call can evaluate an argument into a register outside the
+/// A fixed call or table read can evaluate an argument outside the
 /// enclosing parameter slots. The inlined scope can start after a later
 /// sibling argument, so use this mask for nomination only. The exact
 /// lifetime and ordered replay are checked against the SSA summary.
@@ -48,6 +48,11 @@ impl EagerSlots {
                     a,
                     b: 1..,
                     c: 2,
+                    ..
+                }
+                | Instruction::BC {
+                    op_code: LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN,
+                    a,
                     ..
                 } = code
                     && a >= f.num_parameters

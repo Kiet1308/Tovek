@@ -14,6 +14,20 @@ enum Argument {
 }
 
 pub(super) fn target(ir: &FunctionIr<'_>, plan: &RegionPlan, marker: OpId) -> Result<OpId, Issue> {
+    let call = checked_target(ir, marker)?;
+    if plan.steps[call.index() - 1].action != Action::Inline {
+        return Err(ir
+            .op(marker)
+            .pc
+            .issue(Refusal::Unsupported("builtin_fallback")));
+    }
+    Ok(call)
+}
+
+/// Validate the operand protocol independently of a particular source
+/// spelling. The region emitter also needs to inline the import. A helper
+/// comparison retains an explicit lookup event instead.
+pub(in crate::engine) fn checked_target(ir: &FunctionIr<'_>, marker: OpId) -> Result<OpId, Issue> {
     use Argument::{Constant, Register};
     let op = ir.op(marker);
     let pc = op.pc;
@@ -61,7 +75,6 @@ pub(super) fn target(ir: &FunctionIr<'_>, plan: &RegionPlan, marker: OpId) -> Re
     }
     let load = OpId(call.0 - 1);
     if !matches!(ir.instruction(load), Instruction::AD { op_code: LOP_GETIMPORT, a, .. } if a == base)
-        || plan.steps[load.index()].action != Action::Inline
     {
         return Err(unsupported());
     }

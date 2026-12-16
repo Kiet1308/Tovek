@@ -442,13 +442,7 @@ fn arguments(
             let Atom::Snapshot(index) = arg else {
                 return arg.argument(parameters, strings);
             };
-            let (callee, actuals) = summary.argument_inputs(index)?;
-            let arguments = actuals
-                .iter()
-                .map(|a| a.argument(parameters, strings))
-                .collect::<Option<_>>()?;
-            let call = ast::Call::new(callee.argument(parameters, strings)?, arguments);
-            Some(RValue::Select(call.into()))
+            summary.argument_value(index, parameters, strings)
         })
         .collect()
 }

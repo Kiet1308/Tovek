@@ -2,7 +2,7 @@
 //! dynamic operations and all returned values, including nil. Register numbers
 //! disappear. An operation is never commuted, removed or evaluated twice.
 
-use super::super::super::{analysis, ir::*};
+use super::super::super::{analysis, ir::*, verify};
 use crate::{
     deserializer::{constant::Constant, function::Function},
     instruction::Instruction,
@@ -100,6 +100,9 @@ pub(super) enum Token {
         args: Box<[Atom; 4]>,
     },
     Method(usize, Vec<Atom>),
+    /// Verified fast path and the exact name read on its fallback path.
+    /// Numbers here are one-based indices into the shared string table.
+    Import(u8, [usize; 3]),
     Invoke(Demand, Vec<Atom>),
     Test(Atom),
     Return(Vec<Atom>),
@@ -141,6 +144,28 @@ fn constant(c: &Constant) -> Option<Atom> {
         Constant::Nil => Some(Atom::Nil),
         _ => None,
     }
+}
+
+fn import_path(constants: &[Constant], slot: i16, aux: u32) -> Option<[usize; 3]> {
+    if !matches!(constants.get(usize::try_from(slot).ok()?), Some(Constant::Import(path)) if *path == aux as usize)
+    {
+        return None;
+    }
+    let count = (aux >> 30) as usize;
+    if count == 0 {
+        return None;
+    }
+    let mut path = [0; 3];
+    for (segment, shift) in path[..count].iter_mut().zip([20, 10, 0]) {
+        let Constant::String(name) = constants.get(((aux >> shift) & 1023) as usize)? else {
+            return None;
+        };
+        if *name == 0 {
+            return None;
+        }
+        *segment = *name;
+    }
+    Some(path)
 }
 
 pub(super) fn eligible(f: &Function) -> bool {
@@ -294,6 +319,7 @@ impl Builder<'_, '_> {
             }
         }
         let mut predicate = None;
+        let mut builtin = None;
         for i in ir.blocks[block.index()].ops.indices() {
             self.remaining = self.remaining.checked_sub(1)?;
             let id = OpId(i as u32);
@@ -312,6 +338,31 @@ impl Builder<'_, '_> {
                     op_code: LOP_JUMPX, ..
                 } => continue,
                 Instruction::BC {
+                    op_code:
+                        LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3,
+                    a,
+                    ..
+                } => {
+                    let target = verify::fastcall::checked_target(ir, id).ok()?;
+                    builtin = Some((target, a));
+                    continue;
+                }
+                Instruction::AD {
+                    op_code: LOP_GETIMPORT,
+                    d,
+                    aux,
+                    ..
+                } => {
+                    let (target, fast) = builtin?;
+                    if target.index() != i + 1 {
+                        return None;
+                    }
+                    let load = Atom::Event(self.tokens.len() as u16);
+                    self.tokens
+                        .push(Token::Import(fast, import_path(self.constants, d, aux)?));
+                    load
+                }
+                Instruction::BC {
                     op_code: LOP_CALL | LOP_CALLFB,
                     b: 1..,
                     ..
@@ -321,27 +372,16 @@ impl Builder<'_, '_> {
                         return None;
                     }
                     let inputs = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
-                    if !matches!(inputs.first(), Some(Atom::Argument(_))) {
-                        return None;
+                    match (builtin.take(), inputs.first()) {
+                        (None, Some(Atom::Argument(_))) => {}
+                        (Some((target, fast)), Some(Atom::Event(at)))
+                            if target == id
+                                && usize::from(*at) + 1 == self.tokens.len()
+                                && matches!(self.tokens.last(),Some(Token::Import(n,_)) if *n==fast) =>
+                            {}
+                        _ => return None,
                     }
                     let ordinal = self.tokens.len();
-                    // Keep the longest independent prefix as potential
-                    // arguments. These *same* events can instead belong to
-                    // the helper body. Only matching fixes that boundary.
-                    if block == BlockId(0)
-                        && self.snapshots.len() == ordinal
-                        && pack.demand == Demand::One
-                        && self
-                            .snapshots
-                            .last()
-                            .is_none_or(|last| last.register < pack.base.0)
-                        && !inputs.iter().any(|a| matches!(a, Atom::Event(_)))
-                    {
-                        self.snapshots.push(Snapshot {
-                            register: pack.base.0,
-                            after: op.end,
-                        });
-                    }
                     self.tokens.push(Token::Invoke(pack.demand, inputs));
                     let result = Atom::Event(ordinal as u16);
                     match pack.demand {
@@ -528,6 +568,26 @@ impl Builder<'_, '_> {
             };
             if op.writes.len() != 1 {
                 return None;
+            }
+            // Each independent leading event can belong to the caller or
+            // to the helper. A MOVE of its value is never a second event.
+            if block == BlockId(0)
+                && let Atom::Event(ordinal) = value
+                && self.snapshots.len() == ordinal as usize
+                && matches!(op.effect, Effect::Call | Effect::Lookup)
+                && self.tokens[ordinal as usize].argument_effect()
+            {
+                let register = ir.values[op.writes.start as usize].reg.0;
+                if self
+                    .snapshots
+                    .last()
+                    .is_none_or(|last| last.register < register)
+                {
+                    self.snapshots.push(Snapshot {
+                        register,
+                        after: op.end,
+                    });
+                }
             }
             values[op.writes.start as usize] = Some(value);
         }

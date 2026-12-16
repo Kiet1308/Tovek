@@ -2,7 +2,24 @@
 //! Certification expands in the opposite direction and checks each effect
 //! and each returned slot. Neither operation consults names or line numbers.
 
-use super::{Atom, Demand, Projection, Snapshot, Summary, Token};
+use super::{Atom, Demand, Operator, Projection, Snapshot, Summary, Token};
+
+impl Token {
+    pub(super) fn argument_effect(&self) -> bool {
+        match self {
+            Self::Invoke(Demand::One, inputs) => {
+                matches!(inputs.first(), Some(Atom::Argument(_)))
+                    && inputs
+                        .iter()
+                        .all(|a| !matches!(a, Atom::Event(_) | Atom::Snapshot(_)))
+            }
+            Self::Compute(Operator::Index, Atom::Argument(_), Some(key)) => {
+                !matches!(key, Atom::Event(_) | Atom::Snapshot(_))
+            }
+            _ => false,
+        }
+    }
+}
 
 impl Summary {
     pub fn projection(&self, caller: &Self) -> Option<Projection> {
@@ -71,6 +88,7 @@ impl Summary {
                     }
                 }
                 (Token::Test(a), Token::Test(x)) => bind(*a, *x)?,
+                (Token::Import(..), _) if pattern == actual => (),
                 (Token::Invoke(a, inputs), Token::Invoke(b, args))
                     if inputs.len() == args.len()
                         && (a == b
@@ -177,6 +195,10 @@ impl Summary {
     /// reverse order, on one path only or not at all.
     pub fn replays_arguments(&self, args: &[Atom], prefix: usize) -> bool {
         prefix <= self.snapshots.len()
+            && self
+                .tokens
+                .get(..prefix)
+                .is_some_and(|tokens| tokens.iter().all(Token::argument_effect))
             && args
                 .iter()
                 .filter_map(|arg| match arg {
@@ -186,10 +208,26 @@ impl Summary {
                 .eq(0..prefix)
     }
 
-    pub fn argument_inputs(&self, index: u8) -> Option<(&Atom, &[Atom])> {
-        let Token::Invoke(Demand::One, inputs) = self.tokens.get(index as usize)? else {
-            return None;
-        };
-        inputs.split_first()
+    pub fn argument_value(
+        &self,
+        index: u8,
+        parameters: &[ast::RcLocal],
+        strings: &[&[u8]],
+    ) -> Option<ast::RValue> {
+        let read = |a: &Atom| a.argument(parameters, strings);
+        match self.tokens.get(index as usize)? {
+            Token::Invoke(Demand::One, inputs) => {
+                let (callee, actuals) = inputs.split_first()?;
+                let call = ast::Call::new(
+                    read(callee)?,
+                    actuals.iter().map(read).collect::<Option<_>>()?,
+                );
+                Some(ast::RValue::Select(call.into()))
+            }
+            Token::Compute(Operator::Index, base, Some(key)) => {
+                Some(ast::Index::new(read(base)?, read(key)?).into())
+            }
+            _ => None,
+        }
     }
 }

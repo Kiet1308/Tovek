@@ -18,6 +18,32 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_dispatch": """
+for _, n in {-7, -0.0, 0.25, 15} do
+    log(f.absolute(n))
+    log(f.manual(n))
+    log(f.split(n))
+    log(f.integral(n))
+    log(f.clamped(n, 2))
+    log(f.clamped(2, n))
+end
+local count = 0
+local obj = setmetatable({}, {__index = function(_, key)
+    count += 1
+    log("index", key, count)
+    if key == "error" then error("lookup failed", 0) end
+    if key == "name" then return "node" end
+    return count + 1
+end})
+local function read(value) log("call", value == obj, count) return count + 8, -3 end
+log(f.label(obj))
+for _, fn in {f.both, f.opposite} do
+    log(fn(obj, "field", read))
+    log(pcall(fn, obj, "error", read))
+    log(pcall(fn, obj, "field", function() log("failed") error("call failed", 0) end))
+end
+log(count)
+""",
     "inlined_callback_bodies": """
 local function many(n) log("many", n) return n, nil, false, n + 3 end
 local function empty(n) log("empty", n) end
@@ -410,7 +436,7 @@ log(seen, f.lower(13))
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
-            "inlined_callback_bodies": 7,
+            "inlined_callback_bodies": 7, "inlined_dispatch": 5,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
@@ -442,7 +468,7 @@ def main():
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
             for opt in range(3):
                 debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
-                                      "inlined_eager_arguments", "inlined_callback_bodies"} else 1
+                                      "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch"} else 1
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
@@ -465,7 +491,7 @@ def main():
                 predicted = report[0]["reconstructed_calls"]["total"]
                 if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
                     raise ValueError(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")
-                if name in {"inlined_eager_arguments", "inlined_callback_bodies"} and opt == 2:
+                if name in {"inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch"} and opt == 2:
                     owners = sorted((entry["caller"], callee) for entry in report[0]["engine"]["closed_helpers"]
                                     for callee in entry["committed"])
                     if owners != sorted((event["owner"], event["helper"]) for event in events):
