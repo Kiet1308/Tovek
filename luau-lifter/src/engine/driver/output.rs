@@ -70,6 +70,7 @@ pub(super) fn assemble(
         local_producers,
         name_inference,
         conditional_lowering,
+        evaluation_order,
         materialize_vectors,
         table_open_list_snapshots,
     } = presentation;
@@ -98,6 +99,7 @@ pub(super) fn assemble(
         }
         analysis.capture_effects = Some(capture_effects.report());
         analysis.conditional_lowering = conditional_lowering;
+        analysis.evaluation_order = evaluation_order;
         analysis.materialize_vectors = materialize_vectors;
         analysis.table_open_list_snapshots = table_open_list_snapshots;
         if options.emit_binding_provenance {

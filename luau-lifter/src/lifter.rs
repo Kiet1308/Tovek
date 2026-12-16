@@ -783,7 +783,7 @@ impl<'a> Lifter<'a> {
 
         let mut top: Option<(ast::RValue, u8)> = None;
         // CALL target and builtin ID; FASTPCALL's A is a register, not a builtin.
-        let mut fastcall_target: Option<(usize, Option<u8>)> = None;
+        let mut fastcall_target: Option<(usize, Option<u8>, Option<u8>)> = None;
         let trace_origins = self.function.provenance.is_some();
         let mut pending_pcs = Vec::new();
         let mut statement_origins = Vec::new();
@@ -1037,7 +1037,8 @@ impl<'a> Lifter<'a> {
                     | OpCode::LOP_FASTCALL3
                     | OpCode::LOP_FASTPCALL => {
                         fastcall_target = Some((pc + 1 + c as usize,
-                            (op_code != OpCode::LOP_FASTPCALL).then_some(a)));
+                            (op_code != OpCode::LOP_FASTPCALL).then_some(a),
+                            (!matches!(op_code, OpCode::LOP_FASTCALL | OpCode::LOP_FASTPCALL)).then_some(b)));
                     }
                     OpCode::LOP_NAMECALL | OpCode::LOP_NAMECALLUDATA => {
                         let namecall_base = a;
@@ -1130,7 +1131,7 @@ impl<'a> Lifter<'a> {
                     // source-level call. The aux slot id carries no meaning and its injected
                     // NOP is consumed by the LOP_NOP arm on the next iteration.
                     OpCode::LOP_CALL | OpCode::LOP_CALLFB => {
-                        let fastcall = fastcall_target.take_if(|(target, _)| *target == pc);
+                        let fastcall = fastcall_target.take_if(|(target, ..)| *target == pc);
                         let (range, tail) = if b != 0 {
                             ((a + 1).into()..(a + b).into(), None)
                         } else {
@@ -1142,8 +1143,9 @@ impl<'a> Lifter<'a> {
                         self.need(a);
                         let callee = callee.unwrap_or_else(|| self.value(a));
                         let mut call = ast::Call::new(callee, arguments);
-                        if let Some((_, builtin)) = fastcall {
+                        if let Some((_, builtin, first)) = fastcall {
                             call.callee_after_arguments = true;
+                            call.first_argument_saved = first.is_some_and(|register| register < a);
                             call.builtin_fastcall = builtin.map(|builtin| (builtin, c));
                         }
                         self.note_operand_lines(&mut call.node_origin, pc);

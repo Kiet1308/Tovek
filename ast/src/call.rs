@@ -18,6 +18,9 @@ pub struct Call {
     /// fetch the callee first, so observable argument/callee snapshots must stay
     /// explicit. Not part of equality; rebuilt calls start without it.
     pub callee_after_arguments: bool,
+    /// The first argument came from a register below the call frame.
+    /// A source declaration can survive here even without a line table.
+    pub first_argument_saved: bool,
     /// Actual input FASTCALL builtin id and encoded fallback CALL result count C.
     /// Keep native dispatch/result arity distinct from ordinary CALL and FASTPCALL.
     pub builtin_fastcall: Option<(u8, u8)>,
@@ -71,6 +74,7 @@ impl Call {
             arguments,
             reconstruction_event: 0,
             callee_after_arguments: false,
+            first_argument_saved: false,
             builtin_fastcall: None,
             group_callee: false,
             rebuilt: None,
@@ -90,6 +94,7 @@ impl Call {
             arguments,
             reconstruction_event: self.reconstruction_event,
             callee_after_arguments: self.callee_after_arguments,
+            first_argument_saved: self.first_argument_saved,
             builtin_fastcall: self.builtin_fastcall,
             group_callee: self.group_callee,
             rebuilt: self.rebuilt,

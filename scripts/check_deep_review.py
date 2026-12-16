@@ -427,6 +427,14 @@ def load_cross_optimization_baseline(path):
     return profiles
 
 
+def required_cross_level_passes(baseline):
+    """Keep the historical evidence intact and pin fixes by profile, never by total."""
+    return {key for key, row in baseline.items()
+            if row['status'] == 'cross_level_limit'
+            or key[0] == 'fastcall_fallback_captured'
+            or (key[0] == 'fastcall_fallback_effects' and key[2] == 0)}
+
+
 def run_cross_optimization(args):
     baseline = load_cross_optimization_baseline(CROSS_OPT_BASELINE)
     cases = cross_optimization_cases()
@@ -442,7 +450,10 @@ def run_cross_optimization(args):
                     results.append(row)
     counts = dict(collections.Counter(row['status'] for row in results))
     missing = sorted(set(baseline) - {profile_key(row) for row in results})
+    required = required_cross_level_passes(baseline) if getattr(args, 'require_cross_level', False) else set()
+    regressed = sorted(required - {profile_key(row) for row in results if row['status'] == 'passed'})
     summary = dict(schema_version=1, cases=len(cases), total=len(results), status=counts,
+                   required_cross_level_passes=len(required), regressed_cross_level_profiles=regressed,
                    improvements=[dict(zip(PROFILE_FIELDS, profile_key(row)), previous=row['improved_from'])
                                  for row in results if 'improved_from' in row],
                    unexercised_baseline_profiles=missing,
@@ -455,7 +466,7 @@ def run_cross_optimization(args):
     (args.work / 'results.json').write_text(json.dumps(results, ensure_ascii=True, indent=2), encoding='utf-8')
     (args.work / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return bool(counts.get('failed') or missing)
+    return bool(counts.get('failed') or missing or regressed)
 
 
 def main():
@@ -465,7 +476,11 @@ def main():
         parser.add_argument('--' + option, type=pathlib.Path, required=True)
     parser.add_argument('--cross-optimization', action='store_true',
                         help='run the O0/O1/O2 input/output matrix at g0/g2; exact reviewed limits stay distinct from passes')
+    parser.add_argument('--require-cross-level', action='store_true',
+                        help='require exact input behavior for the repaired cross-level and fallback profiles')
     args = parser.parse_args()
+    if args.require_cross_level and not args.cross_optimization:
+        parser.error('--require-cross-level requires --cross-optimization')
     args.work.mkdir(parents=True, exist_ok=True)
     if args.cross_optimization:
         return run_cross_optimization(args)

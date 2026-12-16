@@ -202,6 +202,13 @@ impl Census {
             if let Statement::Assign(assign) = statement {
                 for (left, right) in assign.left.iter().zip(&assign.right) {
                     let LValue::Local(local) = left else { continue };
+                    // Luau follows "local alias = helper" when deciding
+                    // whether to inline a call with a constant argument.
+                    if assign.prefix && let RValue::Local(source) = right
+                        && let Some(&identity) = self.functions.get(&source.stable_id())
+                    {
+                        self.functions.insert(local.stable_id(), identity);
+                    }
                     if self.library(right) || match right {
                         RValue::Global(global) => fast_builtin(None, &global.0),
                         RValue::Index(index) => self.library(&index.left) && fast_name(&index.right),
@@ -219,7 +226,10 @@ impl Census {
             match statement {
                 Statement::Call(call) => self.call(call),
                 Statement::MethodCall(call) => self.list(&call.arguments),
-                Statement::Return(ret) => self.list(&ret.values),
+                Statement::Return(ret) => {
+                    self.list(&ret.values);
+                    self.groups |= matches!(ret.values.last(), Some(RValue::Call(call)) if open_math_result(call));
+                }
                 Statement::Assign(assign) if assign.left.len() > assign.right.len() => self.list(&assign.right),
                 _ => {}
             }
@@ -269,6 +279,21 @@ fn gains_fastcall(call: &Call, input_fastcalls: bool) -> bool {
     let fast_select = !matches!(&*call.value, RValue::Global(global) if global.0 == b"select")
         || matches!(call.arguments.as_slice(), [_, RValue::VarArg(_) | RValue::Select(Select::VarArg(_))]);
     input_fastcalls && call.builtin_fastcall.is_none() && fast_select
+}
+
+/// At O2 Luau compiles these open returns with exactly one result.
+/// Group the callee where a replacement can return a second value. The
+/// fast environment may have evaluated its arguments before the import,
+/// so the second census must also rule out moving a mutable read.
+fn open_math_result(call: &Call) -> bool {
+    if call.group_callee || call.is_inferred() || call.builtin_fastcall.is_some_and(|(_, c)| c != 0) {
+        return false;
+    }
+    let RValue::Index(path) = &*call.value else { return false };
+    matches!((&*path.left,&*path.right),
+        (RValue::Global(lib), RValue::Literal(Literal::String(key))) if lib.0 == b"math"
+            && fast_builtin(Some(b"math"), key) && foldable_builtin(Some(b"math"), key))
+        && call.arguments.iter().all(|v| matches!(v, RValue::Literal(_) | RValue::Local(_)))
 }
 
 /// The name a path ends in, hashed: equal paths end in equal names. `None`
@@ -487,6 +512,17 @@ impl State<'_> {
                         None => {}
                     }
                 }
+            }
+            if let Statement::Return(ret) = statement
+                && let Some(RValue::Call(call)) = ret.values.last_mut()
+                && open_math_result(call)
+                && (!call.callee_after_arguments || self.safety.is_none_or(|safety|
+                    safety.complete() && call.arguments.iter().all(|value| {
+                        !matches!(value,RValue::Local(local) if safety.closure_written(local))
+                    })))
+            {
+                call.group_callee = self.safety.is_some();
+                self.changed += 1;
             }
             if let Statement::Call(call) = statement { self.call(call); }
             statement.visit_lvalues_mut(&mut |left| {

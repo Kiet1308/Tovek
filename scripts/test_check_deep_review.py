@@ -221,6 +221,32 @@ class DeepReviewTests(unittest.TestCase):
             self.assertEqual(saved['goc'], row['goc'])
             self.assertEqual(saved['sau_sua'], row['sau_sua'])
 
+    def test_cross_level_gate_uses_exact_profiles_and_preserves_historical_counts(self):
+        known = review.load_cross_optimization_baseline(review.CROSS_OPT_BASELINE)
+        required = review.required_cross_level_passes(known)
+        self.assertEqual(collections.Counter(known[key]['status'] for key in required),
+                         {'cross_level_limit': 10, 'compiler_sensitive': 11})
+        self.assertEqual(len(known), 105)
+        key = ('case', 0, 2, 2)
+
+        def checked(args, name, source, driver, optimization, debug, **kwargs):
+            output = kwargs['output_optimization']
+            status = 'cross_level_limit' if (name, optimization, output, debug) == key else 'passed'
+            return dict(ca=name, input_optimization=optimization, output_optimization=output,
+                        debug=debug, group='test', status=status)
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = types.SimpleNamespace(work=Path(directory), compiler=Path(__file__), vm=Path(__file__), lifter=Path(__file__))
+            with patch.object(review, 'load_cross_optimization_baseline', return_value={key: dict(status='cross_level_limit')}), \
+                    patch.object(review, 'cross_optimization_cases', return_value=[('case', '', '', False)]), \
+                    patch.object(review, 'check', side_effect=checked), contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(review.run_cross_optimization(args))
+                args.require_cross_level = True
+                self.assertTrue(review.run_cross_optimization(args))
+                summary = json.loads((args.work / 'summary.json').read_text())
+                self.assertEqual(summary['regressed_cross_level_profiles'], [list(key)])
+                self.assertEqual(summary['status'], {'cross_level_limit': 1, 'passed': 17})
+
     def test_matrix_exercises_all_pairs_and_fails_for_unexercised_baseline(self):
         def checked(args, name, source, driver, optimization, debug, **kwargs):
             return dict(ca=name, input_optimization=optimization, output_optimization=kwargs['output_optimization'],

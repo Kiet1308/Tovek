@@ -166,7 +166,7 @@ jobs:
             --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --lifter target/release/luau-lifter \
-            --work "$RUNNER_TEMP/cross-optimization" --cross-optimization
+            --work "$RUNNER_TEMP/cross-optimization" --cross-optimization --require-cross-level
 
       - name: Typed fuzz round-trips against their bytecode (fixed seeds)
         run: |

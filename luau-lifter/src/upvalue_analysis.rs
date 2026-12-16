@@ -294,6 +294,9 @@ pub struct ScriptUpvalueAnalysis {
     /// Existing conditional IR lowered to statements, including explicit refusals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conditional_lowering: Option<serde_json::Value>,
+    /// Snapshots that preserve the read time of mutable inputs across optimizations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_order: Option<serde_json::Value>,
     /// Private property diamonds reconstructed with explicit selected-value locals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_constructors: Option<serde_json::Value>,
@@ -647,6 +650,7 @@ pub(crate) fn reconcile_bindings(
         binding_provenance: None,
         capture_effects: None,
         conditional_lowering: None,
+        evaluation_order: None,
         branch_constructors: None,
         table_open_list_snapshots: None,
         materialize_vectors: None,

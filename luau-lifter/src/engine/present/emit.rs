@@ -212,7 +212,11 @@ impl Writer<'_, '_> {
                 value
             }
             Instruction::BC {
-                op_code, b, c, aux, ..
+                op_code,
+                a: base,
+                b,
+                c,
+                aux,
             } => match op_code {
                 LOP_LOADNIL => ast::Literal::Nil.into(),
                 LOP_LOADB => ast::Literal::Boolean(b != 0).into(),
@@ -232,10 +236,17 @@ impl Writer<'_, '_> {
                 LOP_CALL | LOP_CALLFB => {
                     let mut call = ast::Call::new(self.read(id, 0)?, self.list(id, 1)?);
                     if let Some(marker) = step.fastcall {
-                        let Instruction::BC { a, .. } = self.ir.instruction(marker) else {
+                        let Instruction::BC {
+                            op_code: fast,
+                            a,
+                            b,
+                            ..
+                        } = self.ir.instruction(marker)
+                        else {
                             unreachable!()
                         };
                         call.callee_after_arguments = true;
+                        call.first_argument_saved = fast != LOP_FASTCALL && b < base;
                         call.builtin_fastcall = Some((a, c));
                     }
                     if one {

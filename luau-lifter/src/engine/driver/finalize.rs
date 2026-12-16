@@ -11,6 +11,7 @@ pub(super) struct Presentation {
     pub local_producers: Vec<ast::local_producers::Pass>,
     pub name_inference: ast::refine_names::Report,
     pub conditional_lowering: Option<serde_json::Value>,
+    pub evaluation_order: Option<serde_json::Value>,
     pub materialize_vectors: Option<serde_json::Value>,
     pub table_open_list_snapshots: Option<serde_json::Value>,
 }
@@ -123,6 +124,28 @@ pub(super) fn prepare(
         })
     });
     let standard = crate::engine::present::standard_libraries(options, &globals);
+    let mut evaluation_order = None;
+    if chunk.version == 9
+        && ctx
+            .facts
+            .captures
+            .written
+            .iter()
+            .flatten()
+            .any(|&written| written)
+        && let Some(pass) = ast::protect_reads::protect_reads(body, standard)
+    {
+        if emit_upvalue_analysis {
+            evaluation_order = Some(serde_json::json!({
+                "model": pass.rewrite_model,
+                "introduced_locals": pass.introduced_locals,
+                "introduced_bindings": pass.ledger,
+            }));
+        }
+        if options.emit_binding_provenance {
+            local_producers.push(pass);
+        }
+    }
     let mut census =
         (!standard).then(|| ast::preserve_builtin_calls::Census::of(body, input_fastcalls));
     if let Some(census) = &census {
@@ -304,6 +327,7 @@ pub(super) fn prepare(
         ast::return_types::annotate(body);
     }
     Ok(Presentation {
+        evaluation_order,
         local_producers,
         name_inference,
         conditional_lowering,

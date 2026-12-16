@@ -520,6 +520,17 @@ impl CaptureSafety {
         self.exhausted || self.closure_written.contains(&local.stable_id())
     }
 
+    /// Bound callees whose bodies can observe a cell a sibling or the
+    /// callee itself mutates. This is only a reason to keep a snapshot.
+    pub(crate) fn mutable_capture_users(&self) -> FxHashSet<u64> {
+        self.calls.bound.iter().filter_map(|(identity, &(_, binding))| {
+            let name = binding?;
+            self.upvalues.get(identity)
+                .is_some_and(|cells| !cells.is_disjoint(&self.closure_written))
+                .then_some(name)
+        }).collect()
+    }
+
     /// A module that reads `getfenv`/`setfenv` can give a function its own
     /// globals, so the same code in a helper and in its caller may mean
     /// different things. Luau neither inlines nor imports in such a module:
