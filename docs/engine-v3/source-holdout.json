@@ -1,0 +1,1154 @@
+{
+  "schema_version": 1,
+  "compiler_commit": "c2ec0d4e5ca50796ba174a7565298f59aa572268",
+  "compiler_flags": [
+    "--fflags=false"
+  ],
+  "optimization_levels": [
+    0,
+    1,
+    2
+  ],
+  "debug_level": 1,
+  "selection": "All tracked .lua and .luau source files in Cmdr/ or src/ at the locked commits, excluding test modules, type stubs, Jest configuration and normalized duplicates. No source scripts are executed.",
+  "repositories": [
+    {
+      "name": "Cmdr",
+      "url": "https://github.com/evaera/Cmdr.git",
+      "commit": "ba4f0ffed0c3a0c90932f8e541cd362160bffd81",
+      "production_root": "Cmdr",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "5ce26f585fac1c13704e84552d86ba49c17069a740f3507dfd269729481d107b",
+        "url": "https://github.com/evaera/Cmdr/blob/ba4f0ffed0c3a0c90932f8e541cd362160bffd81/LICENSE"
+      }
+    },
+    {
+      "name": "Knit",
+      "url": "https://github.com/Sleitnick/Knit.git",
+      "commit": "bb1ecf3dea69ca89147b9abe802a8c14399cb5e5",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE.md",
+        "sha256": "53d88992d6d1772a0b9b45a3f7616a13c5163d7adf2a23874830ce14a1ade275",
+        "url": "https://github.com/Sleitnick/Knit/blob/bb1ecf3dea69ca89147b9abe802a8c14399cb5e5/LICENSE.md"
+      }
+    },
+    {
+      "name": "reflex",
+      "url": "https://github.com/littensy/reflex.git",
+      "commit": "935f3e4ee2e61f1f9abfde58f4176da26b1d623f",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE.md",
+        "sha256": "5442a1f4bf40509d78975ffb05e023a1108ba9b53acde7aa8573c3603a173a8a",
+        "url": "https://github.com/littensy/reflex/blob/935f3e4ee2e61f1f9abfde58f4176da26b1d623f/LICENSE.md"
+      }
+    },
+    {
+      "name": "Janitor",
+      "url": "https://github.com/howmanysmall/Janitor.git",
+      "commit": "47acf39d7b265fad409e438e976affa9468ff0a2",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "3495d8d3c67af3f446f89424079ef517876ce578ba914404def19086eafdc4b5",
+        "url": "https://github.com/howmanysmall/Janitor/blob/47acf39d7b265fad409e438e976affa9468ff0a2/LICENSE"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/announce.luau",
+      "source_sha256": "4f827d39fca4ba2486bbd97515e297fec3503256ca8456ee80a74a122b0e23a1",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/announceServer.luau",
+      "source_sha256": "8ce7b425ca2e9462e008071545449a4433cb8d61471d9dc9ac17931f53c96c69",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/ban.luau",
+      "source_sha256": "dc3b0a85218dcba3bcaca5fedc0b9c38d66849dd4188d3488e5e8b013c8e4c59",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/banServer.luau",
+      "source_sha256": "08d0fa981c444f7fb1b3c084987ed157ae576d00ae12cdb2222ca6dbd1d8111e",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/gotoPlace.luau",
+      "source_sha256": "72e4702dce0f34c400d74cca78a41ecce0932e270c8414213f24e472bdf97e1c",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/gotoPlaceServer.luau",
+      "source_sha256": "fa3ef5c64c124056d9483716f9a801c6f8df5c0d21c6ee5ba740f4d74c60e56e",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/kick.luau",
+      "source_sha256": "646ec3313017496d811b79a3773bf58b1f032a0028e6e985e8924e8438dd8793",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/kickServer.luau",
+      "source_sha256": "9f5ab1e088094d9476b5a866c8c6348634190dcef6233d451ef5467c62b4e23c",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/kill.luau",
+      "source_sha256": "cab30869e19bc245aa48997f0b644fd15a9fe39530c80953208e0cdd872a8841",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/killServer.luau",
+      "source_sha256": "4917c971c1dd1ebd263f2c88d404094563e05d3eaf8abc98e7bd75ba1235c0d1",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/respawn.luau",
+      "source_sha256": "2ae11012a23e6280c0c1a1e39482c5ab9c7c4dda6764ecce2a51ebfcc9bc3856",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/respawnServer.luau",
+      "source_sha256": "0b397f3f9a9fc78de18a2ceb8f6d7d0e69a713fc7285d82b48a27d7015158f6f",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/teleport.luau",
+      "source_sha256": "9519730ecb6d59cfd3454704716161d7deec295ea5ac3341eb8a24d489abdcbc",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/teleportServer.luau",
+      "source_sha256": "144d380622b7cda47644560885a62358b79c742802f96988d3964cd58e0dc41d",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/unban.luau",
+      "source_sha256": "a142d1fca01d6771abc954fc3706b550f91f3f9c01ea7446fa0cf3412be6cb04",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Admin/unbanServer.luau",
+      "source_sha256": "271c4369746c52b34113efc1c576ce33ab89af215059db6080eed85ff76a4d87",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/blink.luau",
+      "source_sha256": "9a6b03fb023efc63c8d1b599990bf637b7eab3ac3f80ca2727c9b8b4df9f8b27",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/fetch.luau",
+      "source_sha256": "468f8073908e53222a78b3ff56aa1d1aa039e57cd90d95505ff7da9102e2ff8c",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/fetchServer.luau",
+      "source_sha256": "f68faef2a62518694c4f37a23ee1e9ae7e311a8b229ef2b738859575f2f89a04",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/getPlayerPlaceInstance.luau",
+      "source_sha256": "71a1081b396e0fac1957467881a03150f442019f650fbe9db3f14cd5e1ef3225",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/getPlayerPlaceInstanceServer.luau",
+      "source_sha256": "2fc30fedffab953b986a100834a0a445ed90ed1ed394360d7142feec26d9ca0b",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/position.luau",
+      "source_sha256": "bbc4c1404f96b6102d8dbc48f4849e7e9e2f15aea4dc9693a6c5b0e256fc5a7d",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/positionServer.luau",
+      "source_sha256": "2b34e9a697e2f3111e7ede36b52ec9626177682d013a076ee95d807400bd0157",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/thru.luau",
+      "source_sha256": "83e9da163cb709c3fe01adbd5fa54dccd4c70404e4e1fad5a9530ad7efd201eb",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/uptime.luau",
+      "source_sha256": "0a3a340320fcdabe150446fc4190956ae3b715b693ea6af635d5fa158035e557",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/uptimeServer.luau",
+      "source_sha256": "82132cc12c41a8697cd697e7d1c9ed4827b413da1bc0f6f413b14f025efa53fd",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Debug/version.luau",
+      "source_sha256": "9cd9e4b246f376e73bbe3a124f00df7d51ddd3d016fbba4590ab2857c7e6ebe9",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/alias.luau",
+      "source_sha256": "dc065c9765fbe504797678c122362099847d706435133151a64af1f4e9f81cb8",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/bind.luau",
+      "source_sha256": "1ac5f0d41476fd5f1c50f8b778560971881e93cced29245a11a6512705b26493",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/clear.luau",
+      "source_sha256": "7a8e739454c1ed366fb4bd693c7f7ce16fb9f0a52ae08394fb59253aa42687aa",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/convertTimestamp.luau",
+      "source_sha256": "e57e3fa9824987dd97243bc35d6e4a2ea594b9608a9c78dbf32e21d922aac14a",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/echo.luau",
+      "source_sha256": "1dfc6b2e82b7c14e91a9e57956714c2b1cc3f4556cebfa7ab5c9ba7473c1338a",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/edit.luau",
+      "source_sha256": "8328f9828f5e72c44390d02e2c3f06c084f9710f17096f1bfc1046a27e3525e9",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/exit.luau",
+      "source_sha256": "b11ee0760147ee718eb0b2b7c0cd5c1e80e35cb2441e097bf7445224c55ae458",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/history.luau",
+      "source_sha256": "cca98822dfc7ff2c50e663ac258c0cb9b8ce9b2de9b577f43e2b45fc792d1ac1",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/hover.luau",
+      "source_sha256": "9824831f41266deeed4771d8fe745b8b9f162edabbb5207b624c0ada908e6422",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/jsonArrayDecode.luau",
+      "source_sha256": "75e8a8f0f0f2a0c3119bf6575e6e25469cde5387bb9006bb09bdaba768aade16",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/jsonArrayEncode.luau",
+      "source_sha256": "7b6e58a53e4a5e498f9fa155950acb4f899f0fc42637c210adcbf77564e51ec5",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/len.luau",
+      "source_sha256": "0077d30538bcac07ff32d2ea8681098fcc1a5034564c23b017cdde7ad10fc037",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/math.luau",
+      "source_sha256": "38d609b1cc4374598c59d96eb2c6ace573214de3a53a8d2fd162ab1cd7dabb28",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/pick.luau",
+      "source_sha256": "aaa190e8ef99a6e18e7fe642bc4820880ec37d3b3a86f85c9f9e109d65c03ce0",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/rand.luau",
+      "source_sha256": "81a5995b0e2ce89bb23c4118c3fdbe1e16f2e85e0b163dcea0ccb950dc263b24",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/replace.luau",
+      "source_sha256": "b8700e7a4250d93f6f41d00aea61281c951579120e8e383bd736d2af19bac8d2",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/resolve.luau",
+      "source_sha256": "687f4f2ca655a84d1b2c94887ae155d5bb76b89c3812640f2484197346440a25",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/run.luau",
+      "source_sha256": "06906fc328f103d476f25bfed9f638dd9f2c0caa7dd9ce283d05d17d8387af8d",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/runLines.luau",
+      "source_sha256": "1bb83133a6fa6623ea94119e75ea510541ce6ef8b0b4a188cf1cf30e4fdd65e6",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/runif.luau",
+      "source_sha256": "95374169f307b69c46c34c0e30dd102ac2ab9f2e38afc40953dbf66e15aca99a",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/unbind.luau",
+      "source_sha256": "14b4aab34f5a27e899d9127f66f03ce56718e920daded7e6509593ab1568adaa",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/var.luau",
+      "source_sha256": "0eedffb2a2c45325b46e8263321c55e49639aafc176e9ac1317ce67f2b3895bd",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/varServer.luau",
+      "source_sha256": "2e0bf0aacad93cc9e0fb7de71e387b5b26537a189243d386bbcacfe9b8625324",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/varSet.luau",
+      "source_sha256": "a538828d4d15e89fb7e61da4f151a66c9147e4cbcca89b89fc77f09279b34a1c",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/Utility/varSetServer.luau",
+      "source_sha256": "2822f73eadf62242755b689f5662afc5b5eb3ad4ede9c3311cf1cdb4fc86251f",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInCommands/help.luau",
+      "source_sha256": "0f25137140a871bd862851b10981f94ff72279fe40545fa5f2a1a757a8c1f3c2",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/BrickColor.luau",
+      "source_sha256": "9ce863de6868fd8c5af93913bec718e1635fe2b1a0c98680828cec2571ace687",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Color3.luau",
+      "source_sha256": "0ba96d28ff608ecad049b4bef19d3cda75b3e31c4d10bef91b557aceb4d07fa0",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Command.luau",
+      "source_sha256": "9159e49d365bb73f124ac16c36db48df768f66da02afe4519f69ec81717a687a",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Duration.luau",
+      "source_sha256": "2f23cb2ff720c2c5f2a64e2d80089b448a57dbedcff2785331da757497359cf5",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/JSON.luau",
+      "source_sha256": "ebc1f77f9331e184cb3bd733a4d8a1d850ce93c78f9a22aee639361f66671ffa",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/MathOperator.luau",
+      "source_sha256": "7c6c1fb1d55397f87fdc815a2c1b23a8690a659ece89e8503d66a5273574b9ef",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Player.luau",
+      "source_sha256": "5f69b31907e0e3277c8991aab62a9686ebc2983070907cad91dbc8d7a2deeafa",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/PlayerId.luau",
+      "source_sha256": "dfb0e5a2065da4583db307939df50e4194b62ed1a1cc8f88ee41c534c20a0a20",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Primitives.luau",
+      "source_sha256": "5d5083100308043aeb729d13a92aff446b1cdf8127f1a99121f22a7a0eabc3ef",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/StoredKey.luau",
+      "source_sha256": "98ab09fb49e513375d0efbcedb7b4f52ffe65d0523caa28fe2c3cbe61fc8feca",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Team.luau",
+      "source_sha256": "17a443d988e14474d6de957ed7a66edd52795f3e863d4d3602817337c87c804b",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Type.luau",
+      "source_sha256": "9e7348fe4cf1d313bb0e981cb501fa7cf5261749db9815fbc8215169a27435e1",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/URL.luau",
+      "source_sha256": "432cffe32e35545564a06c93ac3160bc5f081ed44e1f62d532810853f991c3ab",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/UserInput.luau",
+      "source_sha256": "dfdcc5ee1b5489974100a8ec6841393dfdd0b4838e5e418ee9c4cd3db63d35c2",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/BuiltInTypes/Vector.luau",
+      "source_sha256": "1e5575cde9b0742c7f1b28608aa1c0ccd706e038207922c3792873db016c45cf",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/CmdrInterface/AutoComplete.luau",
+      "source_sha256": "707b32ca93fb3c6dc5ec78cda9a5b68423ed57099e071985f5c208f54f3175c1",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/CmdrInterface/CreateGui.luau",
+      "source_sha256": "9184f8750365d267a2c74dc0834e922ad12aac2c4e4537d914573ef40746bff6",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/CmdrInterface/Window.luau",
+      "source_sha256": "8a2e1c9014670e1395481395c054a2a0b9f4dbb907ba6ddfd2e893fa73be26bd",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/CmdrInterface/init.luau",
+      "source_sha256": "c4a05d0b7761cb78235b9866b276abf528df0bbdce98890e794ab217db75ffe4",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/DefaultEventHandlers.luau",
+      "source_sha256": "19073365713c88ba7d062ff1491dd5744a6ea3935dba416295acef9697527a24",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/Argument.luau",
+      "source_sha256": "033e9e0ad51372cf2388cedb4c19b0a64069111e066516df8dbdfe355c737f91",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/BuiltInGuards/HasCharacter.luau",
+      "source_sha256": "12313e8aab01fd996a7fe257e2af882044e89ed1a5ce429d03c0406a5df3a49a",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/BuiltInGuards/IsDataStoreAvailable.luau",
+      "source_sha256": "0616324bff8bd3aa654f81c3b884404273f9c365aeac66583ef614d9a77a70a7",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/BuiltInGuards/MaxArrayLength.luau",
+      "source_sha256": "8e1089b1b2754a7fbf8437035f71b1a0d09598ae2dbdb44598f3466370e3f574",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/BuiltInGuards/MaxStringLength.luau",
+      "source_sha256": "8976222949f4c02028fbd760fbf505f4ad12c20a5ca6000bc78c2152ed7c66ed",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/BuiltInGuards/NonEmptyString.luau",
+      "source_sha256": "097d5542968fb6f3af9ff6d6c1b9e838ea5a61e426dce5d5d450d0b11c5fcf13",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/BuiltInGuards/NotEquals.luau",
+      "source_sha256": "91f9a03f3d7fbd40b382e13a8d0142bb51930620bbf809b11d27c8d7cbf3d4b4",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/Command.luau",
+      "source_sha256": "7a01c1188f1b36b7f93b73c80c9f325390db045ce219a881b5768b264b5aec25",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/Dispatcher.luau",
+      "source_sha256": "2b03e10f289442d56ce06fb184e69114b45584473d73917f76b6179972f09bc1",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/Registry.luau",
+      "source_sha256": "462539e46c75d85c7e55aa6a1063d1b2246415a46a96320475bb954ef6a9cb36",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/Shared/Util.luau",
+      "source_sha256": "da39a61828e174801985c8f8460e9c7a3adec52394c689ebaaca231f937f9db9",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/CmdrClient/init.luau",
+      "source_sha256": "ba1da568b0007bf6132f1e0447bc88e1e2f9fa5c80b6eb574eb8066104b08b81",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Cmdr",
+      "file": "Cmdr/init.luau",
+      "source_sha256": "d6c48a5509644455700d8ac849f60d1de5c4696d0fed1aa056d04a6d4cd0c003",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Knit",
+      "file": "src/KnitClient.luau",
+      "source_sha256": "d3e3adcb26955970edb8be7f9dec63047d0d69cd9da53d04ef7568b263e29479",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Knit",
+      "file": "src/KnitServer.luau",
+      "source_sha256": "9265abb1a5e9b22ed90b1877698d444f4a114ee1062e8447a11d1be6a9bdb5d7",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Knit",
+      "file": "src/init.luau",
+      "source_sha256": "560dcadaa28f4302f87d4df4fc4d1f72415e063179d46d709b1729a1040fd0cb",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Promise.lua",
+      "source_sha256": "a91c9b411bbd99b8939361e0ac51e11fc845d10d12845197a64564301c4a9c61",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/applyMiddleware.lua",
+      "source_sha256": "c7f8a4220b5764d38c86764c23383bb6ad4358dd1b48c31786d9db44a39b99c7",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/broadcast/createBroadcastReceiver.lua",
+      "source_sha256": "d9308246783262605e674d6d42cb9bba24457e178b17e633976eb2b3d8f13db0",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/broadcast/createBroadcaster.lua",
+      "source_sha256": "5a1f3288d7a420a850a0055b166cea23be995eebb10fc26166ea7760a07ed433",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/broadcast/hydrate.lua",
+      "source_sha256": "eb7a9ef6cf1f7a5c9ffae7953b57f6234c4d255af93d29f027d5e9c4b9401fdc",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/broadcast/init.lua",
+      "source_sha256": "8b307f930c35ff80fe7f639e9837bd13936ce25d6fda68e9fab774e5938f5711",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/combineProducers.lua",
+      "source_sha256": "79ac54d5d1c7b458760023071369dd3158bdcae0ac3a3d9ddacc52f5417a0e7c",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/createProducer.lua",
+      "source_sha256": "72ac6a849431d79cffe5b67d69ff6b94f72ca822e798334dd553243eb4d6e6cd",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/createSelector.lua",
+      "source_sha256": "89b37a9310edb9e867c9ea3130acac9f642ab047e8da66385aeb91cdddc78204",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/init.lua",
+      "source_sha256": "7a741f502e6f2e3da934b94e00c3ec9b39d486c382d2f27cf2b0154d06561268",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/middleware/loggerMiddleware.lua",
+      "source_sha256": "2bac0bd3c5c800c2a4bb510a33036e4765a650c167d3764d7d5153d250de4282",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/types.lua",
+      "source_sha256": "f14836437de0fe8b6d5e03f80d22f0dd8fb3f71c6164253b053f91001a7764db",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/createSelectArrayDiffs.lua",
+      "source_sha256": "411103adbb8917d87d480fb2280d5116d392d6d8202975bcc9198e2a0f1ac1de",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/setInterval.lua",
+      "source_sha256": "ce0b85b7e735ba2963a12014dde3ce8a6a6e3fcb3ddd6640865ff0ed266f9e62",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/shallowEqual.lua",
+      "source_sha256": "1a60c061935ba3002c946488f012312b713147519b1085bc7ca05ca33baf4da8",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/testSelector.lua",
+      "source_sha256": "74e1beecd023a1e860958528910c2a37426570a64e23daba524921b15ca0319e",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "src/FastDefer.luau",
+      "source_sha256": "893e531e077d123adffc08173b7aa7423fa2ad9f74fac3a0b5d1f36c20ab7122",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "src/Promise.luau",
+      "source_sha256": "130e4f6a172245409da0f950c8b724696a049fbfc188e727adae0d9ebf980036",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "library"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "src/init.luau",
+      "source_sha256": "0ce62b83af5bd461b6d3695d565e4a07488b7d0e4d343bb0c6022290131d187f",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "library"
+      ]
+    }
+  ]
+}
