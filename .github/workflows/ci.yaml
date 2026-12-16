@@ -423,6 +423,9 @@ jobs:
             --lifter target/release/luau-lifter \
             --public-report "$RUNNER_TEMP/roadmap-v2-public.json" \
             --report "$RUNNER_TEMP/engine-observers.json"
+          python3 scripts/engine_shadow.py \
+            --lifter target/release/luau-lifter --files 24 --seconds 90 \
+            --report "$RUNNER_TEMP/engine-shadow.json"
 
       - name: V2 static module summaries and require cycles
         run: |
@@ -494,6 +497,7 @@ jobs:
             ${{ runner.temp }}/residual-control-*.json
             ${{ runner.temp }}/semantic-roundtrip/**/*.luau
             ${{ runner.temp }}/cross-optimization/**/*.json
+            ${{ runner.temp }}/engine-*.json
             ${{ runner.temp }}/cross-optimization/**/*.luau
             ${{ runner.temp }}/bytecode-roundtrip-*.json
             ${{ runner.temp }}/bytecode-roundtrip-*.md

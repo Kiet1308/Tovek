@@ -360,6 +360,42 @@ comparison use the older binary. The `engine.functions` array in
 `--stats-json` identifies the prototype, occurrence, attempt, chosen path,
 reason and the first relevant bytecode PC.
 
+#### Local release comparison and rollback
+
+`python scripts/engine_shadow.py --lifter ./next --report sample.json`
+compares up to 24 repository fixtures with the same binary's general path.
+Supply `--stable ./old` to compare a specific previous release. Both processes
+use strict control flow and one thread. The report records build and output
+hashes. Source differences need separate review and runtime checks.
+
+For a local trial use `--input ./raw --group pilot --key 1` with raw
+`*.luaubc` files. Copy the exact `builds` object from the comparison report
+into a policy and choose a percentage for each bytecode version, group and
+key. Selection uses the input hash. All unlisted inputs use the stable build.
+
+```json
+{
+  "schema": "tovek-release/1",
+  "builds": {"stable": "<old SHA-256>", "candidate": "<new SHA-256>"},
+  "routes": [{"version": 9, "key": 1, "group": "pilot", "percent": 5}]
+}
+```
+
+```sh
+python scripts/engine_shadow.py --input ./raw --group pilot --stable ./old --lifter ./next --policy trial.json --report run.json --emit ./trial
+python scripts/engine_shadow.py --input ./raw --group pilot --stable ./old --rollback --report rollback.json --emit ./control
+```
+
+Only `--emit` saves source. It needs a fresh directory. `--selected-only`
+skips the other build. Use `--rollback` to bypass the candidate and policy
+entirely. The tool never runs the generated program or sends bytecode over
+the network. The defaults allow 4 MiB of input in total, 16 MiB of output
+per process, 10 seconds per process and 90 seconds for the sample. Exceeding
+a budget can leave a partial trial directory. Check the exit code and report
+before using an emitted set. The timings include process startup and file I/O.
+
+#### Library and frame settings
+
 The single-file, folder and validation commands accept the same library
 and call-frame settings.
 
