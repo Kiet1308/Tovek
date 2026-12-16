@@ -44,7 +44,44 @@ impl Piece for &str {
 
 impl Piece for usize {
     fn hash(&self, hash: u64) -> u64 {
-        self.to_string().as_str().hash(hash)
+        itoa::Buffer::new().format(*self).hash(hash)
+    }
+}
+
+impl Piece for Cow<'_, str> {
+    fn hash(&self, hash: u64) -> u64 {
+        self.bytes().fold(hash, step)
+    }
+}
+
+/// Feed composed features to the same byte hash as the table. Formatting
+/// directly into the hash avoids building a temporary string on every use.
+struct Key(u64);
+
+impl std::fmt::Write for Key {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = text.hash(self.0);
+        Ok(())
+    }
+}
+
+impl Piece for std::fmt::Arguments<'_> {
+    fn hash(&self, hash: u64) -> u64 {
+        let mut key = Key(hash);
+        std::fmt::write(&mut key, *self).expect("writing to a feature hash cannot fail");
+        key.0
+    }
+}
+
+struct Lower<'a>(&'a str);
+
+impl Piece for Lower<'_> {
+    fn hash(&self, hash: u64) -> u64 {
+        if self.0.is_ascii() {
+            self.0.bytes().fold(hash, |h, b| step(h, b.to_ascii_lowercase()))
+        } else {
+            self.0.to_lowercase().as_str().hash(hash)
+        }
     }
 }
 
@@ -68,19 +105,38 @@ fn local_name(local: &RcLocal) -> Option<String> {
     Some(data.namer_stem().map_or(name, |(stem, _)| stem).to_owned())
 }
 
-/// The last name of an expression, and the one before it.
-fn path(value: &RValue) -> Option<(Option<String>, String)> {
+/// Computing an index's leaf only needs its key. Visit its receiver
+/// separately when the feature also uses the preceding segment.
+fn leaf(value: &RValue) -> Option<Cow<'_, str>> {
     match value {
-        RValue::Local(local) => Some((None, local_name(local)?)),
-        RValue::Global(global) => Some((None, String::from_utf8_lossy(&global.0).into_owned())),
-        RValue::Index(index) => Some((path(&index.left).map(|(_, name)| name), string(&index.right)?.into_owned())),
-        RValue::Call(call) | RValue::Select(Select::Call(call)) => Some((None, path(&call.value)?.1 + "()")),
-        RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => Some((None, match call.arguments.as_slice() {
-            [argument] if let Some(argument) = string(argument) => argument.into_owned(),
-            _ => format!("{}()", call.method),
-        })),
+        RValue::Local(local) => local_name(local).map(Cow::Owned),
+        RValue::Global(global) => Some(String::from_utf8_lossy(&global.0)),
+        RValue::Index(index) => string(&index.right),
+        RValue::Call(call) | RValue::Select(Select::Call(call)) => Some(Cow::Owned(leaf(&call.value)?.into_owned() + "()")),
+        RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => Some(match call.arguments.as_slice() {
+            [argument] if let Some(argument) = string(argument) => argument,
+            _ => Cow::Owned(format!("{}()", call.method)),
+        }),
         _ => None,
     }
+}
+
+type Path<'a> = (Option<Cow<'a, str>>, Cow<'a, str>);
+
+fn path(value: &RValue) -> Option<Path<'_>> {
+    let name = leaf(value)?;
+    let before = match value {
+        RValue::Index(index) => leaf(&index.left),
+        _ => None,
+    };
+    Some((before, name))
+}
+
+struct Callback<'a> {
+    parent: Option<&'a str>,
+    name: &'a str,
+    argument: usize,
+    method: bool,
 }
 
 /// `getPlayerData` -> get, Player, Data.
@@ -135,13 +191,13 @@ impl Names {
     }
 
     /// How `local` is bound; `with`: `=` for a later store, `#n` for a result's position.
-    fn bound(&mut self, local: &RcLocal, value: &RValue, with: &str) {
+    fn bound(&mut self, local: &RcLocal, value: &RValue, with: std::fmt::Arguments<'_>) {
         match value {
             RValue::Call(call) | RValue::Select(Select::Call(call)) => {
-                if let Some((_, callee)) = path(&call.value) {
-                    self.note(local, "ic", &[&callee.as_str(), &with]);
-                    if let Some((_, argument)) = call.arguments.first().and_then(path) {
-                        self.note(local, "ica", &[&callee.as_str(), &format!("{argument}{with}").as_str()]);
+                if let Some(callee) = leaf(&call.value) {
+                    self.note(local, "ic", &[&callee, &with]);
+                    if let Some(argument) = call.arguments.first().and_then(leaf) {
+                        self.note(local, "ica", &[&callee, &format_args!("{argument}{with}")]);
                     }
                 }
             }
@@ -158,8 +214,8 @@ impl Names {
         }
     }
 
-    /// `binder`: the name the function is stored under; `contexts`: the call it is an argument of.
-    fn closure(&mut self, closure: &Closure, binder: Option<&str>, contexts: &[(&str, String)]) {
+    /// A closure can be stored under a name or passed to a known callee.
+    fn closure(&mut self, closure: &Closure, binder: Option<&str>, callback: Option<Callback<'_>>) {
         if !self.seen.insert(triomphe::Arc::as_ptr(&closure.function.0).addr()) { return; }
         let function = closure.function.lock();
         let name = function.name.as_deref().or(binder).map(|name| name.rsplit(['.', ':']).next().unwrap_or(name));
@@ -169,32 +225,38 @@ impl Names {
             if !self.wanted.contains_key(&parameter.stable_id()) { continue; }
             if let Some(name) = name.filter(|name| !name.is_empty()) {
                 self.note(parameter, "fn", &[&name, &index]);
-                for word in words(name) { self.note(parameter, "fnw", &[&word.to_lowercase().as_str(), &index]); }
-                if let Some(last) = words(name).last() {
-                    self.note(parameter, "fnl", &[&last.to_lowercase().as_str(), &(index, parameters.len())]);
+                let mut last = None;
+                for word in words(name) {
+                    last = Some(word);
+                    self.note(parameter, "fnw", &[&Lower(word), &index]);
+                }
+                if let Some(last) = last {
+                    self.note(parameter, "fnl", &[&Lower(last), &(index, parameters.len())]);
                 }
             }
-            for (kind, context) in contexts { self.note(parameter, kind, &[&context.as_str(), &index]); }
+            if let Some(Callback { name, argument, parent, method }) = &callback {
+                self.note(parameter, "cb", &[&format_args!("{name}#{argument}"), &index]);
+                if let Some(parent) = parent {
+                    let separator = if *method { ':' } else { '.' };
+                    self.note(parameter, "cbp", &[&format_args!("{parent}{separator}{name}#{argument}"), &index]);
+                }
+            }
         }
         self.block(&function.body);
     }
 
-    fn arguments(&mut self, callee: Option<(Option<String>, String)>, arguments: &[RValue], method: bool) {
+    fn arguments(&mut self, callee: Option<Path<'_>>, arguments: &[RValue], method: bool) {
         for (index, argument) in arguments.iter().enumerate() {
             match argument {
                 RValue::Local(local) if !method => if let Some((before, name)) = &callee {
-                    self.note(local, "a", &[&name.as_str(), &index]);
-                    if let Some(before) = before { self.note(local, "ap", &[&format!("{before}.{name}").as_str(), &index]); }
+                    self.note(local, "a", &[name, &index]);
+                    if let Some(before) = before { self.note(local, "ap", &[&format_args!("{before}.{name}"), &index]); }
                 },
                 RValue::Closure(closure) => {
-                    let mut contexts = Vec::new();
-                    if let Some((before, name)) = &callee {
-                        contexts.push(("cb", format!("{name}#{index}")));
-                        if let Some(before) = before {
-                            contexts.push(("cbp", format!("{before}{}{name}#{index}", if method { ':' } else { '.' })));
-                        }
-                    }
-                    self.closure(closure, None, &contexts);
+                    let callback = callee.as_ref().map(|(before, name)| Callback {
+                        parent: before.as_deref(), name, method, argument: index,
+                    });
+                    self.closure(closure, None, callback);
                 }
                 argument => self.value(argument),
             }
@@ -219,8 +281,8 @@ impl Names {
     fn method(&mut self, call: &MethodCall) {
         if let RValue::Local(local) = &*call.value { self.note(local, "m", &[&call.method.as_str(), &""]); }
         self.value(&call.value);
-        let callee = self.names_argument(&call.arguments)
-            .then(|| (path(&call.value).map(|(_, name)| name), call.method.clone()));
+        let callee = call.arguments.iter().any(|a| matches!(a, RValue::Closure(_)))
+            .then(|| (leaf(&call.value), Cow::Borrowed(call.method.as_str())));
         self.arguments(callee, &call.arguments, true);
     }
 
@@ -235,8 +297,8 @@ impl Names {
             RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => self.method(call),
             RValue::Binary(binary) => {
                 for (side, other) in [(&binary.left, &binary.right), (&binary.right, &binary.left)] {
-                    if let RValue::Local(local) = &**side && self.wanted.contains_key(&local.stable_id()) && let Some((_, other)) = path(other) {
-                        self.note(local, "opn", &[&binary.operation.to_string().as_str(), &other.as_str()]);
+                    if let RValue::Local(local) = &**side && self.wanted.contains_key(&local.stable_id()) && let Some(other) = leaf(other) {
+                        self.note(local, "opn", &[&format_args!("{}", binary.operation), &other]);
                     }
                 }
                 self.value(&binary.left);
@@ -247,11 +309,11 @@ impl Names {
                 if let Some(key) = key { self.value(key); }
                 match value {
                     RValue::Local(local) => if let Some(name) = &name { self.note(local, "st", &[&&**name, &"t"]); },
-                    RValue::Closure(closure) => self.closure(closure, name.as_deref(), &[]),
+                    RValue::Closure(closure) => self.closure(closure, name.as_deref(), None),
                     value => self.value(value),
                 }
             },
-            RValue::Closure(closure) => self.closure(closure, None, &[]),
+            RValue::Closure(closure) => self.closure(closure, None, None),
             value => { value.visit_rvalues(&mut |child| { self.value(child); true }); }
         }
     }
@@ -261,8 +323,12 @@ impl Names {
             let value = assign.right.get(index).or_else(|| assign.right.last());
             match left {
                 LValue::Local(local) => if let Some(value) = value && self.wanted.contains_key(&local.stable_id()) {
-                    let position = if assign.right.len() < assign.left.len() { format!("#{index}") } else { String::new() };
-                    self.bound(local, value, &format!("{}{position}", if assign.prefix { "" } else { "=" }));
+                    let prefix = if assign.prefix { "" } else { "=" };
+                    if assign.right.len() < assign.left.len() {
+                        self.bound(local, value, format_args!("{prefix}#{index}"));
+                    } else {
+                        self.bound(local, value, format_args!("{prefix}"));
+                    }
                 },
                 LValue::Index(target) => {
                     if let Some(key) = string(&target.right) {
@@ -278,12 +344,12 @@ impl Names {
         for (index, value) in assign.right.iter().enumerate() {
             if let RValue::Closure(closure) = value {
                 let binder = match assign.left.get(index) {
-                    Some(LValue::Local(local)) => local_name(local),
-                    Some(LValue::Index(target)) => string(&target.right).map(Cow::into_owned),
-                    Some(LValue::Global(global)) => Some(String::from_utf8_lossy(&global.0).into_owned()),
+                    Some(LValue::Local(local)) => local_name(local).map(Cow::Owned),
+                    Some(LValue::Index(target)) => string(&target.right),
+                    Some(LValue::Global(global)) => Some(String::from_utf8_lossy(&global.0)),
                     None => None,
                 };
-                self.closure(closure, binder.as_deref(), &[]);
+                self.closure(closure, binder.as_deref(), None);
             } else {
                 self.value(value);
             }
@@ -313,9 +379,9 @@ impl Names {
             Some(RValue::Global(name)) if name.0 == b"next" => node.right.get(1),
             first => first,
         };
-        if let Some((_, name)) = collection.and_then(path) && let Some(last) = words(&name).last() {
+        if let Some(name) = collection.and_then(leaf) && let Some(last) = words(&name).last() {
             for (index, local) in node.res_locals.iter().enumerate() {
-                self.note(local, "gfw", &[&last.to_lowercase().as_str(), &index]);
+                self.note(local, "gfw", &[&Lower(last), &index]);
             }
         }
     }
@@ -325,6 +391,20 @@ impl Names {
 mod tests {
     use super::*;
     use crate::Local;
+
+    #[test]
+    fn streamed_features_use_the_same_bytes_as_the_training_table() {
+        for index in [0, 1, 10, 255, usize::MAX] {
+            let number = index.to_string();
+            assert_eq!(index.hash(SEED), number.as_str().hash(SEED));
+            assert_eq!((index, 128).hash(SEED), format!("{index}/128").as_str().hash(SEED));
+            for name in ["", "getA", "ΣΤΟΣ", "İtem", "Mètre", "𝛃"] {
+                assert_eq!(Lower(name).hash(SEED), name.to_lowercase().as_str().hash(SEED));
+                let expected = format!("obj:{name}#{index}");
+                assert_eq!(format_args!("obj:{name}#{index}").hash(SEED), expected.as_str().hash(SEED));
+            }
+        }
+    }
 
     #[test]
     fn generic_words_do_not_imply_specific_parameter_types() {
