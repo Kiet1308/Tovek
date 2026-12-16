@@ -220,6 +220,8 @@ impl Observer {
                     "set_list"
                 }
                 Action::Guard { .. } => "if",
+                Action::While { .. } => "while",
+                Action::Back => "empty",
                 Action::For { .. }
                     if opcode(ir.instruction(id)) == crate::op_code::OpCode::LOP_FORNPREP =>
                 {

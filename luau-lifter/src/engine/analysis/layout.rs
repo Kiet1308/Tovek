@@ -129,6 +129,7 @@ pub(super) fn layout(
     let mut ops = Vec::with_capacity(code.len());
     let mut by_pc = Vec::with_capacity(code.len());
     let mut leaders = vec![false; code.len() + 1];
+    let mut entry_loop = false;
     leaders[0] = true;
     while by_pc.len() < code.len() {
         let pc = Pc(by_pc.len() as u32);
@@ -157,6 +158,7 @@ pub(super) fn layout(
             if target >= code.len() {
                 return Err(pc.issue(Refusal::Unsafe("branch_target")));
             }
+            entry_loop |= for_output && target == 0 && opcode(instruction) == LOP_JUMPBACK;
             leaders[target] = true;
             leaders[end] = true;
         } else if opcode(instruction) == LOP_RETURN {
@@ -177,6 +179,15 @@ pub(super) fn layout(
         });
     }
     let mut blocks = Vec::new();
+    if entry_loop {
+        // A loop starting at PC zero still has two distinct initial and
+        // repeated inputs. Its incoming edge owns no synthetic VM word.
+        blocks.push(Block {
+            ops: Span::default(),
+            outgoing: Span::default(),
+            incoming: Vec::new(),
+        });
+    }
     for (i, op) in ops.iter_mut().enumerate() {
         if leaders[op.pc.index()] {
             if blocks.len() >= MAX_BLOCKS {
@@ -212,6 +223,11 @@ pub(super) fn layout(
     };
     for i in 0..ir.blocks.len() {
         let source = BlockId(i as u32);
+        if i == 0 && entry_loop {
+            edge(&mut ir, source, 0, EdgeKind::Next);
+            ir.blocks[0].outgoing = Span::between(0, 1);
+            continue;
+        }
         let last = OpId(ir.blocks[i].ops.end - 1);
         let pc = ir.op(last).pc;
         let instruction = ir.instruction(last);

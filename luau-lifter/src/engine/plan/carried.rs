@@ -41,8 +41,14 @@ pub(super) fn collect(
     };
     let first = ir.edges[a.edge.index()].source;
     let last = ir.edges[b.edge.index()].source;
-    let head = OpId(ir.blocks[first.index()].ops.end - 1);
     let advance = OpId(ir.blocks[last.index()].ops.end - 1);
+    if opcode(ir.instruction(advance)) == LOP_JUMPBACK && last > block {
+        return collect_while(ir, all, output, block, advance, a, b);
+    }
+    let Some(end) = ir.blocks[first.index()].ops.end.checked_sub(1) else {
+        return Ok(());
+    };
+    let head = OpId(end);
     let Form::For(pair) = ir.op(head).form else {
         return Ok(());
     };
@@ -114,5 +120,49 @@ pub(super) fn collect(
     if location.replace(output).is_some() {
         return Err(bad());
     }
+    Ok(())
+}
+
+/// Unlike the FOR protocol a while loop tests the carried value again
+/// before leaving. The entry phi itself supplies the final value.
+fn collect_while(
+    ir: &FunctionIr<'_>,
+    all: &mut Vec<Recurrence>,
+    output: ValueId,
+    block: BlockId,
+    advance: OpId,
+    initial: &Incoming,
+    repeat: &Incoming,
+) -> Result<(), Issue> {
+    let head = OpId(ir.blocks[block.index()].ops.end - 1);
+    let bad = || {
+        ir.op(head)
+            .pc
+            .issue(Refusal::Unsupported("while_transport"))
+    };
+    let Definition::Result(update) = ir.value(repeat.value).definition else {
+        return Err(bad());
+    };
+    if all.len() >= 16
+        || !ir.closures.is_empty()
+        || !matches!(
+            ir.value(initial.value).definition,
+            Definition::Parameter | Definition::Result(_)
+        )
+        || ir.op(update).block <= block
+        || update >= advance
+        || ir.op(update).writes.len() != 1
+    {
+        return Err(bad());
+    }
+    all.push(Recurrence {
+        head,
+        advance,
+        initial: initial.value,
+        update,
+        entry: Some(output),
+        merge: None,
+        exit: None,
+    });
     Ok(())
 }

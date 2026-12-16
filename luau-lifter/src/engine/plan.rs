@@ -27,6 +27,12 @@ pub(super) enum Action {
         packed: bool,
     },
     Advance,
+    /// A pre-test loop. The last block of the body jumps to the header.
+    While {
+        negate: bool,
+        latch: BlockId,
+    },
+    Back,
     Statement,
     /// Fallthrough is the then arm, [block + 1, split). The else arm
     /// occupies [split, after). Both can end in a return.
@@ -253,7 +259,7 @@ impl RegionPlan {
             }
         }
         if ir.blocks.len() >= 3 {
-            self.terminal_arms(ir, &line, 0, ir.blocks.len(), true, 0);
+            self.terminal_arms(ir, &line, ir.first_block(), ir.blocks.len(), true, 0);
         }
     }
 
@@ -285,6 +291,10 @@ impl RegionPlan {
         };
         while at < end {
             let guard = ir.blocks[at].ops.end as usize - 1;
+            if let Action::While { latch, .. } = self.steps[guard].action {
+                at = latch.index() + 1;
+                continue;
+            }
             if let Action::For { step, .. } = self.steps[guard].action {
                 // Falling off a for body advances the loop.
                 at = step.index() + 1;
@@ -382,6 +392,18 @@ fn guard(
             LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
         ),
     };
+    if after == split
+        && split == taken.target
+        && let [back] = ir.successors(BlockId(split.0 - 1))
+        && back.kind == EdgeKind::Jump
+        && back.target == op.block
+        && opcode(ir.instruction(OpId(ir.blocks[back.source.index()].ops.end - 1))) == LOP_JUMPBACK
+    {
+        return Ok(Action::While {
+            negate,
+            latch: back.source,
+        });
+    }
     Ok(Action::Guard {
         negate,
         split,
@@ -542,6 +564,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
+            LOP_JUMPBACK => Action::Back,
             LOP_JUMPIFNOT | LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
             | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {

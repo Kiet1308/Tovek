@@ -17,6 +17,23 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_while": """
+local leaf = {key="leaf"}
+local branch = {child=leaf}
+local root = setmetatable({}, {__index = function(_, k) log(k) return branch end})
+log(f.move(root).key, f.move(leaf).key)
+log(f.seek(nil, "answer"))
+log(f.seek({next={next={answer=false}}}, "answer"))
+log(f.seek({next={answer="yes"}}, "answer"))
+local function step(n) log("step", n) return n*3, 42 end
+log(f.accumulate(0, step))
+log(f.accumulate(5, step))
+log(f.accumulate(0/0, step))
+local count = 0
+local function ready() log("test", count) return count < 3, 55 end
+f.each(ready, function() count+=1 log("action", count) end)
+log(count)
+""",
     "checked_reductions": """
 local function odd(key, value) log(key, value) return value % 2 == 1 end
 local function choose(i) log(i) return i > 0 end

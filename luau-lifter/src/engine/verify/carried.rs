@@ -15,6 +15,16 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan, scopes: &Scopes) -> 
         let advance = ir.ops.get(cycle.advance.index()).ok_or_else(bad)?;
         let store = ir.ops.get(cycle.update.index()).ok_or_else(bad)?;
         let seed = ir.values.get(cycle.initial.index()).ok_or_else(bad)?;
+        if plan.carried[..i]
+            .iter()
+            .any(|c| c.update == cycle.update || c.initial == cycle.initial)
+        {
+            return Err(bad());
+        }
+        if let Action::While { latch, .. } = plan.steps[cycle.head.index()].action {
+            while_cycle(ir, plan, scopes, cycle, latch)?;
+            continue;
+        }
         let Form::For(pair) = head.form else {
             return Err(bad());
         };
@@ -29,9 +39,6 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan, scopes: &Scopes) -> 
             || store.writes.len() != 1
             || seed.reg >= pair.base
             || plan.steps[cycle.update.index()].action != Action::Carry
-            || plan.carried[..i]
-                .iter()
-                .any(|c| c.update == cycle.update || c.initial == cycle.initial)
         {
             return Err(bad());
         }
@@ -115,6 +122,61 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan, scopes: &Scopes) -> 
     Ok(())
 }
 
+/// For a pre-test loop the guard itself observes the merge, including
+/// the first failed test and the test after the last successful trip.
+fn while_cycle(
+    ir: &FunctionIr<'_>,
+    plan: &RegionPlan,
+    scopes: &Scopes,
+    cycle: &Recurrence,
+    latch: BlockId,
+) -> Result<(), Issue> {
+    let header = ir.op(cycle.head);
+    let bad = || header.pc.issue(Refusal::Unsafe("while_transport"));
+    let seed = ir.value(cycle.initial);
+    let entry = cycle.entry.ok_or_else(bad)?;
+    let parameter = ir.values.get(entry.index()).ok_or_else(bad)?;
+    let Definition::Join { block, inputs } = parameter.definition else {
+        return Err(bad());
+    };
+    let [first, again] = &ir.incoming[inputs.indices()] else {
+        return Err(bad());
+    };
+    let store = ir.op(cycle.update);
+    let written = ValueId(store.writes.start);
+    let binding = plan.bindings[cycle.initial.index()].ok_or_else(bad)?;
+    if cycle.exit.is_some()
+        || cycle.merge.is_some()
+        || block != header.block
+        || !ir.closures.is_empty()
+        || ir.op(cycle.advance).block != latch
+        || plan.steps[cycle.advance.index()].action != Action::Back
+        || ir.edges[first.edge.index()].kind != EdgeKind::Next
+        || first.value != cycle.initial
+        || ir.edges[again.edge.index()].source != latch
+        || again.value != written
+        || parameter.reg != seed.reg
+        || plan.bindings[entry.index()] != Some(binding)
+        || store.block <= block
+        || !scopes.visible(store.block, latch)
+        || store.writes.len() != 1
+        || ir.value(written).reg != seed.reg
+        || plan.bindings[written.index()] != Some(binding)
+        || plan.steps[cycle.update.index()].action != Action::Carry
+    {
+        return Err(bad());
+    }
+    match seed.definition {
+        Definition::Parameter => Ok(()),
+        Definition::Result(op)
+            if ir.op(op).block < block && scopes.visible(ir.op(op).block, block) =>
+        {
+            Ok(())
+        }
+        _ => Err(bad()),
+    }
+}
+
 pub(super) fn owner(plan: &RegionPlan, id: ValueId, definition: Definition) -> bool {
     !plan.carried.is_empty()
         && match definition {
@@ -139,6 +201,17 @@ pub(super) fn enter(
     block: BlockId,
 ) -> Result<(), Issue> {
     for cycle in &plan.carried {
+        if ir.op(cycle.head).block == block
+            && matches!(plan.steps[cycle.head.index()].action, Action::While { .. })
+        {
+            let slot = plan.bindings[cycle.initial.index()].unwrap();
+            if std::mem::replace(&mut storage[slot.index()], cycle.entry) != Some(cycle.initial) {
+                return Err(ir
+                    .op(cycle.head)
+                    .pc
+                    .issue(Refusal::Unsafe("while_entry_snapshot")));
+            }
+        }
         let Some(merge) = cycle.merge else { continue };
         if matches!(ir.value(merge).definition,Definition::Join{block:b,..} if b==block) {
             let slot = plan.bindings[cycle.initial.index()].unwrap();
@@ -174,7 +247,11 @@ pub(super) fn transition(
         } else if id == advance {
             (
                 Some(merge.unwrap_or(ValueId(ir.op(update).writes.start))),
-                exit,
+                if matches!(plan.steps[head.index()].action, Action::While { .. }) {
+                    entry
+                } else {
+                    exit
+                },
             )
         } else {
             continue;

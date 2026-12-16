@@ -374,3 +374,50 @@ fn loop_updates_do_not_rebind_a_snapshot_read_after_the_guard() {
     let bindings = traced.upvalue_analysis.unwrap().binding_provenance.unwrap();
     assert_eq!(bindings["summary"]["incomplete_lineages"], 0);
 }
+
+#[test]
+fn while_headers_have_distinct_entry_and_back_edges_without_synthetic_instructions() {
+    let mut job = Request::new(include_bytes!("fixtures/checked_while.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let output = job.execute_with_report(&mut report).unwrap().source;
+    assert_eq!(output.matches("while ").count(), 4, "{output}");
+    assert!(output.contains("while callback() do"), "{output}");
+    assert!(output.contains("p = p.child"), "{output}");
+    assert_eq!(
+        report
+            .functions
+            .iter()
+            .filter(|f| f.prototype < 4 && f.path == "region")
+            .count(),
+        4
+    );
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let artifact = job.execute().unwrap();
+    assert_eq!(artifact.source, output);
+    let trace = artifact
+        .upvalue_analysis
+        .unwrap()
+        .binding_provenance
+        .unwrap();
+    assert_eq!(trace["summary"]["incomplete_lineages"], 0);
+    let statements = trace["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["prototype"] == 0)
+        .unwrap()["lifted_statements"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        statements
+            .iter()
+            .flat_map(|s| s["instruction_pcs"].as_array().unwrap())
+            .filter(|pc| **pc == 0)
+            .count(),
+        1
+    );
+}

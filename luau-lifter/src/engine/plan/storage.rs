@@ -19,6 +19,16 @@ impl Storage {
         if carried.is_empty() {
             return;
         }
+        for cycle in carried {
+            if let Definition::Result(seed) = ir.value(cycle.initial).definition
+                && opcode(ir.instruction(seed)) == LOP_MOVE
+            {
+                if self.0.is_empty() {
+                    self.0.resize(ir.ops.len(), None);
+                }
+                self.0[seed.index()] = Some(Action::Bind);
+            }
+        }
         for (index, consumer) in ir.ops.iter().enumerate() {
             for &input in &ir.reads[consumer.reads.indices()] {
                 let Definition::Result(source) = ir.value(input).definition else {

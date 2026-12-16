@@ -248,6 +248,11 @@ pub(super) struct FunctionIr<'a> {
 }
 
 impl FunctionIr<'_> {
+    /// The initial parameter edge, when present, precedes all VM words.
+    pub fn first_block(&self) -> usize {
+        usize::from(self.blocks[0].ops.len() == 0)
+    }
+
     pub fn op(&self, id: OpId) -> &Op {
         &self.ops[id.index()]
     }

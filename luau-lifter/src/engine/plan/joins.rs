@@ -46,7 +46,13 @@ impl Joins {
         } else {
             BlockId(left.0.checked_sub(1).ok_or_else(unsupported)?)
         };
-        let guard = OpId(ir.blocks[head.index()].ops.end - 1);
+        let guard = OpId(
+            ir.blocks[head.index()]
+                .ops
+                .end
+                .checked_sub(1)
+                .ok_or_else(unsupported)?,
+        );
         if self.merges.iter().any(|m| m.guard == guard) {
             return Err(unsupported());
         }

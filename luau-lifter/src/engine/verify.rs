@@ -199,6 +199,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
             LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX | LOP_CLOSEUPVALS => {
                 Some(Action::Omit)
             }
+            LOP_JUMPBACK => Some(Action::Back),
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 dispatch = Some((fastcall::target(ir, &plan, id)?, id));
                 Some(Action::Omit)
@@ -219,7 +220,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
             LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
             | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                if !matches!(step.action, Action::Guard { .. }) {
+                if !matches!(step.action, Action::Guard { .. } | Action::While { .. }) {
                     return Err(op.pc.issue(Refusal::Unsafe("missing_condition")));
                 }
                 // Both successors and the sign were replayed in control::check.
@@ -406,7 +407,7 @@ impl Replay<'_, '_> {
         }
         if matches!(
             self.plan.steps[id.index()].action,
-            Action::For { .. } | Action::Advance | Action::Carry
+            Action::For { .. } | Action::Advance | Action::Carry | Action::Back
         ) {
             carried::transition(self.ir, self.plan, &mut self.storage, id)?;
         }

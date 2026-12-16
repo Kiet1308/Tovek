@@ -64,7 +64,7 @@ pub(in crate::engine) fn emit(
         observer,
     };
     let mut body = ast::Block::default();
-    writer.range(0, ir.blocks.len(), &mut body)?;
+    writer.range(ir.first_block(), ir.blocks.len(), &mut body)?;
     writer.locals.truncate(usize::from(f.num_parameters));
     Ok(Materialized {
         body,
@@ -409,7 +409,7 @@ impl Writer<'_, '_> {
             return None;
         };
         let edge = self.ir.edges[edge.index()];
-        let guard = OpId(self.ir.blocks[edge.source.index()].ops.end - 1);
+        let guard = OpId(self.ir.blocks[edge.source.index()].ops.end.checked_sub(1)?);
         let Instruction::AD {
             op_code: LOP_JUMPXEQKNIL,
             aux,
@@ -478,6 +478,7 @@ impl Writer<'_, '_> {
             block = match self.plan.steps[last].action {
                 Action::Guard { after, .. } => after.index(),
                 Action::For { step, .. } => step.index() + 1,
+                Action::While { latch, .. } => latch.index() + 1,
                 _ => block + 1,
             };
         }
@@ -535,8 +536,15 @@ impl Writer<'_, '_> {
             let id = OpId(i as u32);
             let op = self.ir.op(id);
             let mut statement: Statement = match self.plan.steps[i].action {
+                Action::While { negate, latch } => {
+                    let condition = self.condition(id, negate)?;
+                    let mut loop_body = ast::Block::default();
+                    self.range(block + 1, latch.index() + 1, &mut loop_body)?;
+                    ast::While::new(condition, loop_body).into()
+                }
                 Action::For { step, packed } => self.for_loop(id, step, packed)?,
                 Action::Omit
+                | Action::Back
                 | Action::Inline
                 | Action::Forward
                 | Action::ImplicitReturn

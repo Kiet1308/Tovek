@@ -40,7 +40,6 @@ pub(super) fn lower(
     }
     for (i, &insn) in proto.instructions.iter().enumerate() {
         let reason = match opcode(insn) {
-            LOP_JUMPBACK => "backedge",
             LOP_FASTPCALL => "builtin_fallback",
             _ => continue,
         };

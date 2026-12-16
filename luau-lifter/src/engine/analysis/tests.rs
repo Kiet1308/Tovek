@@ -747,3 +747,74 @@ fn guarded_recurrences_require_the_written_and_bypass_versions() {
         }
     }
 }
+
+#[test]
+fn while_check_rejects_hoisted_tests_wrong_edges_and_crossed_recurrences() {
+    use super::super::{
+        input::Input,
+        plan::{self, Action},
+        verify,
+    };
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/checked_while.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    for index in 0..4 {
+        let f = &chunk.functions[index];
+        let ir = for_output(ProtoId(index as u32), f).unwrap();
+        assert_eq!(ir.first_block(), usize::from(index == 0 || index == 3));
+        assert_eq!(ir.op(ir.by_pc[0]).pc, Pc(0));
+        let candidate = || plan::propose(&ir).unwrap();
+        let accepted = verify::check(&ir, candidate()).unwrap();
+        let (_, plan) = accepted.parts();
+        let guard = plan
+            .steps
+            .iter()
+            .position(|step| matches!(step.action, Action::While { .. }))
+            .unwrap();
+        let Action::While { latch, negate } = plan.steps[guard].action else {
+            panic!()
+        };
+        let mut wrong = candidate();
+        wrong.steps[guard].action = Action::While {
+            latch,
+            negate: !negate,
+        };
+        assert!(verify::check(&ir, wrong).is_err());
+        let mut wrong = candidate();
+        wrong.steps[guard].action = Action::While {
+            latch: BlockId(latch.0 + 1),
+            negate,
+        };
+        assert!(verify::check(&ir, wrong).is_err());
+        let mut missing = candidate();
+        missing.steps[(ir.blocks[latch.index()].ops.end - 1) as usize].action = Action::Omit;
+        assert!(verify::check(&ir, missing).is_err());
+        if index == 2 {
+            assert_eq!(plan.carried.len(), 2);
+            let mut wrong = candidate();
+            wrong.carried[0].entry = wrong.carried[1].entry;
+            assert!(verify::check(&ir, wrong).is_err());
+        }
+        if index == 3 {
+            let test = ir
+                .ops
+                .iter()
+                .position(|op| op.effect == Effect::Call)
+                .unwrap();
+            assert!(test < guard);
+            // Evaluating this once outside the loop might never terminate.
+            let mut hoisted = candidate();
+            hoisted.steps[test].action = Action::Bind;
+            assert_eq!(
+                verify::check(&ir, hoisted).err().unwrap().cause,
+                Refusal::Unsupported("while_protocol")
+            );
+        }
+    }
+}
