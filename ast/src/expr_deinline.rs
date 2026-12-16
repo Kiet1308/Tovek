@@ -952,7 +952,6 @@ fn walk_block(
 
     // Phase 2: scan this block left to right, matching each statement's own
     // expressions, activating each target after its declaration.
-    let mut active: Vec<usize> = outer_active.to_vec();
     if matches!(w.round, Round::Probe) {
         // The calls of the evidence helpers tried here already rebuilt in
         // this block: the count oracle counts them with the matches.
@@ -966,8 +965,12 @@ fn walk_block(
             crate::deinline::count_rebuilt_calls(stmts, &binders, current_func, &mut w.rebuilt);
         }
     }
-    // The targets line info allows here, kept with `active`.
-    let mut present: Vec<usize> = active.iter().copied().filter(|&idx| !w.absent(idx, current_func)).collect();
+    // Visibility is fixed from here until the next helper declaration.
+    // The walk into child scopes is already done. In this block targets
+    // excluded by the caller's line information play neither role.
+    let mut present: Vec<usize> = outer_active.iter().copied().filter(|&idx| !w.absent(idx, current_func)).collect();
+    let protected = current_func.is_some_and(|ptr| w.targets.iter().any(|t| t.protect_definition && t.func_ptr == ptr));
+    let mut orders = FxHashMap::default();
     let mut index = 0;
     while index < stmts.len() {
         // A bounded terminal scalar region has no live continuation. Normalize
@@ -984,15 +987,15 @@ fn walk_block(
         index += 1;
         // Skip the per-statement rvalue scan (and its allocation) entirely until a
         // helper is in scope.
-        if !active.is_empty() {
+        if !present.is_empty() && !protected {
             visit_stmt_rvalues_mut(s, &mut |rv| {
-                try_rewrite(rv, w, &active, current_func);
+                try_rewrite(rv, w, &present, current_func, &mut orders);
                 true
             });
         }
         if let Some(range) = target_decl_index(s, w) {
-            present.extend(range.clone().filter(|&idx| !w.absent(idx, current_func)));
-            active.extend(range);
+            present.extend(range.filter(|&idx| !w.absent(idx, current_func)));
+            orders.clear();
         }
     }
 }
@@ -1122,27 +1125,22 @@ fn try_rewrite(
     w: &mut Walk,
     active: &[usize],
     current_func: Option<FnPtr>,
+    orders: &mut FxHashMap<Discriminant<RValue>, Order>,
 ) {
     let targets = w.targets;
-    // No helper is in lexical scope here, so no node in this subtree can match
-    // (`active` is monotone-nondecreasing down the descent, and `try_match` only
-    // considers `active` targets). Prune the whole subtree — this skips the entire
-    // pre-declaration region of every block. Mirrors the statement pass's
-    // `if active.is_empty()` guard in `deinline::try_match_at`.
-    if active.is_empty() || current_func.is_some_and(|ptr| targets.iter().any(|t| t.protect_definition && t.func_ptr == ptr)) {
-        return;
-    }
     // Outermost-first: try to match the WHOLE node before descending, so the
     // largest equivalent subtree is collapsed into one call.
-    if let Some(cands) = w.by_root.get(&std::mem::discriminant(&*rv)) {
+    let root = std::mem::discriminant(&*rv);
+    if let Some(cands) = w.by_root.get(&root) {
+        let order = orders.entry(root).or_insert_with(|| Order::new(w, cands, active, current_func));
         // `not f(x)` Luau folded into the comparison `f` returns (`not
         // isWordChar(c)` as `c:match("[%w_]") == nil`): the comparison turned
         // over is `f`'s, and `not` of the call gives the copy's boolean.
-        let (mut found, mut negated) = (pick_target(rv, cands, w, active, current_func, false), false);
+        let (mut found, mut negated) = (pick_target(rv, order, targets, current_func, false), false);
         if matches!(found, Some(None))
             && let Some(turned) = turned_comparison(rv)
         {
-            found = pick_target(&turned, cands, w, active, current_func, true);
+            found = pick_target(&turned, order, targets, current_func, true);
             negated = true;
         }
         if let Some(found) = found {
@@ -1191,37 +1189,44 @@ fn try_rewrite(
     // sibling, may still match). Closures yield no children here (handled in the
     // phase-1 closure recursion), so we never re-enter a closure body.
     rv.visit_rvalues_mut(&mut |child| {
-        try_rewrite(child, w, active, current_func);
+        try_rewrite(child, w, active, current_func, orders);
         true
     });
 }
 
-/// The target standing for `rv` among `cands` and its arguments: `None` where
+/// One stable priority order per expression kind, lexical scope and
+/// evidence round. The probe counts and search fuel change at each site,
+/// but neither changes role, priority or visibility within this scope.
+struct Order {
+    candidates: Vec<usize>,
+    rivals_from: usize,
+}
+
+impl Order {
+    fn new(w: &Walk, cands: &[usize], active: &[usize], function: Option<FnPtr>) -> Self {
+        let mut candidates = crate::reconstruction_search::prioritize(cands, function.map(|p| p as usize), |i| w.targets[i].func_ptr as usize);
+        candidates.retain(|&idx| active.contains(&idx) && w.role(idx, function).1);
+        let rivals_from = if matches!(w.round, Round::Normal) {
+            candidates.len()
+        } else {
+            candidates.sort_by_key(|&idx| !w.role(idx, function).0);
+            candidates.iter().position(|&idx| !w.role(idx, function).0).unwrap_or(candidates.len())
+        };
+        Self { candidates, rivals_from }
+    }
+}
+
+/// The target standing for `rv` among `order` and its arguments: `None` where
 /// the search is ambiguous or out of budget, `Some(None)` where none matches.
 /// `comparison`: `rv` is a comparison turned over, which no arithmetic
 /// helper returns.
-fn pick_target(rv: &RValue, cands: &[usize], w: &Walk, active: &[usize], current_func: Option<FnPtr>, comparison: bool) -> Option<Option<(usize, Vec<RValue>)>> {
-    let targets = w.targets;
+fn pick_target(rv: &RValue, order: &Order, targets: &[ExprTarget], current_func: Option<FnPtr>, comparison: bool) -> Option<Option<(usize, Vec<RValue>)>> {
     let mut pick = Pick::default();
-    let mut ordered = crate::reconstruction_search::prioritize(cands, current_func.map(|p| p as usize), |i| targets[i].func_ptr as usize);
     // In an evidence round the targets that may be rebuilt here come
     // first, and the rivals are tried only where one of them matches.
-    let rivals_from = if matches!(w.round, Round::Normal) {
-        ordered.len()
-    } else {
-        ordered.retain(|&idx| active.contains(&idx) && w.role(idx, current_func).1);
-        ordered.sort_by_key(|&idx| !w.role(idx, current_func).0);
-        ordered.iter().position(|&idx| !w.role(idx, current_func).0).unwrap_or(ordered.len())
-    };
-    for (at, &idx) in ordered.iter().enumerate() {
-        if at == rivals_from && pick.is_empty() {
+    for (at, &idx) in order.candidates.iter().enumerate() {
+        if at == order.rivals_from && pick.is_empty() {
             break; // no target that may be rebuilt here matched
-        }
-        if !active.contains(&idx) {
-            continue; // helper not yet in lexical scope here
-        }
-        if !w.role(idx, current_func).1 {
-            continue; // not tried in this round
         }
         let t = &targets[idx];
         if current_func == Some(t.func_ptr) || (comparison && t.arithmetic.is_some()) {

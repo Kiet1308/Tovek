@@ -21,6 +21,7 @@
 //! (upvalues by pointer identity, globals, method/field names, literals,
 //! operators, node kinds) to match exactly.
 
+mod alignment;
 mod constant_copies;
 pub mod guarded;
 pub(crate) mod kept_constants;
@@ -291,6 +292,8 @@ struct Target {
     truth_params: Vec<RcLocal>,
     /// Those of them the pattern tests the type of ([`try_site_constant`]).
     type_tested: std::cell::OnceCell<TypeTested>,
+    // Properties of the immutable pattern, reused across site windows.
+    shape: alignment::Facts,
     /// The [`Target::truth_params`] whose value is read too (`parent or
     /// root`, `if timeout then x.Value = timeout end`): an optional argument,
     /// left out rather than `false` where the copy says it was false.
@@ -3044,31 +3047,31 @@ impl CanonCache {
     /// no guard folding the rest of the window (`unguard`), that is each
     /// statement's own canonical form, the last one's in tail position.
     fn canonical(&mut self, stmts: &[Statement], start: usize, w: usize) -> Window {
-        let mut real: Vec<usize> = (start..start + w).filter(|&k| !is_match_trivia(&stmts[k])).collect();
+        // The common contiguous case is a slice of the block cache. Keep
+        // its boundaries on the stack, including when trivia flanks it.
+        let mut real = (start..start + w).filter(|&k| !is_match_trivia(&stmts[k]));
+        let Some(mut tail) = real.next_back() else { return Window::default() };
         // N1: a trailing void return is dropped.
-        if real.last().is_some_and(|&k| matches!(&stmts[k], Statement::Return(r) if r.values.is_empty())) {
-            real.pop();
+        if matches!(&stmts[tail], Statement::Return(r) if r.values.is_empty()) {
+            let Some(before) = real.next_back() else { return Window::default() };
+            tail = before;
         }
-        let (Some(&first), Some((&tail, body))) = (real.first(), real.split_last()) else { return Window::default() };
-        let distributed = body.last().is_some_and(|&k| {
-            matches!(&stmts[k], Statement::If(f) if distributes_return(f, std::slice::from_ref(&stmts[tail])))
-        });
-        if distributed || body.iter().any(|&k| is_foldable_guard(&stmts[k])) {
+        let Some(last) = real.next_back() else { return self.last(stmts, tail) };
+        let first = real.next().unwrap_or(last);
+        let distributed = matches!(&stmts[last], Statement::If(f) if distributes_return(f, std::slice::from_ref(&stmts[tail])));
+        let mut contiguous = true;
+        if distributed || stmts[first..tail].iter().any(|statement| {
+            contiguous &= !is_match_trivia(statement);
+            is_foldable_guard(statement)
+        }) {
             return Window::owned(canon_recurse(canon_top(&stmts[start..start + w], true), true));
         }
-        // A single statement needs only its tail form. Building `middle`
-        // here used to canonicalize the entire block, including all the
-        // unrelated branches, even when no multi-statement window was tried.
-        if body.is_empty() {
-            return self.last(stmts, tail);
-        }
         let middle = self.middle(stmts).clone();
-        let contiguous = tail + 1 - first == real.len();
         if contiguous && !matches!(stmts[tail], Statement::If(_)) {
             return Window { statements: middle, range: first..tail + 1 };
         }
-        let mut out = Vec::with_capacity(real.len());
-        out.extend(body.iter().map(|&k| middle[k].clone()));
+        let mut out = Vec::with_capacity(tail + 1 - first);
+        out.extend((first..tail).filter(|&k| !is_match_trivia(&stmts[k])).map(|k| middle[k].clone()));
         out.push(self.last(stmts, tail)[0].clone());
         Window::owned(out)
     }
@@ -6657,7 +6660,7 @@ fn match_void(
     // A constant argument can remove a branch or a proved concat snapshot
     // (Tier B), so a specializable helper's copy may be shorter than its
     // body, or longer where the branch it takes spreads its statements.
-    let spread = if t.specializable { statements_spread(&t.pat) } else { 0 };
+    let spread = if t.specializable { *t.shape.spread.get_or_init(|| statements_spread(&t.pat)) } else { 0 };
     let max_w = raw_width_for_effective(stmts, start, (t.pat_spine_len + 1).max(spread));
     let mut site: Option<Site> = None;
     let mut ambiguous = false;
@@ -11178,7 +11181,12 @@ fn omittable(t: &Target, param: &RcLocal) -> bool {
     !t.optional_params.contains(param)
         && t.param_order.iter().position(|other| other == param).is_some_and(|at| at > 0)
         && t.trailing(param)
-        && enables_only(&t.pat, param)
+        && {
+            // The only read parameter eligible here is the last one read.
+            // Keep the key as well for a caller testing an unread parameter.
+            let (key, enabled) = t.shape.enables.get_or_init(|| (param.clone(), enables_only(&t.pat, param)));
+            if key == param { *enabled } else { enables_only(&t.pat, param) }
+        }
 }
 
 /// `t`'s body with truth parameter `index` given `truth`, unified exactly
@@ -11461,6 +11469,10 @@ fn seed_aligned(t: &Target, candidate: &[Statement]) -> Option<Bindings> {
     if !candidate.first().is_some_and(|first| may_open_specialized_copy(t, &t.pat, first, 0)) {
         return None;
     }
+    if !t.shape.may_align(t, candidate) {
+        debug_assert!(align_seed(t, &ctx, &t.pat, None, candidate, Bindings::default(), Vec::new(), &mut budget).is_none());
+        return None;
+    }
     let (mut b, truths) = align_seed(t, &ctx, &t.pat, None, candidate, Bindings::default(), Vec::new(), &mut budget)?;
     solve_seed_equations(t, &mut b, helpers)?;
     // A parameter only an arm's choice reads: its truth is all the copy keeps.
@@ -11725,10 +11737,10 @@ fn align_seed(
                     }
                 }
             }
-            let arm = if taken { branch.then_block.lock().0.clone() } else { branch.else_block.lock().0.clone() };
+            let arm = t.shape.arm(t, if taken { &branch.then_block } else { &branch.else_block });
             // An arm leaving the function ends the copy.
-            let next = (!sequence_has_terminal_tail(&arm)).then_some(&after);
-            if let Some(found) = align_seed(t, ctx, &arm, next, candidate, b, truths, budget) {
+            let next = (!arm.exits).then_some(&after);
+            if let Some(found) = align_seed(t, ctx, &arm.statements, next, candidate, b, truths, budget) {
                 return Some(found);
             }
         }
@@ -14372,6 +14384,7 @@ impl TargetCommon<'_> {
             specialized_floor,
             truth_params,
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params,
             specializations: Default::default(),
             through: Default::default(),
@@ -16052,6 +16065,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -16864,6 +16878,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -16967,6 +16982,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -17060,6 +17076,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -17168,6 +17185,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -17534,6 +17552,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -17650,6 +17669,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -17776,6 +17796,42 @@ mod tests {
         Statement::If(If::new(cond, Block(then_b), Block(else_b)))
     }
 
+    #[test]
+    fn shape_filter_preserves_every_alignment_including_early_returns_and_empty_arms() {
+        let (flag, mode, result) = (local("flag"), local("mode"), local("result"));
+        let store = assign_local(&result, number(1.0), false);
+        let early = if_stmt(local_value(&mode), vec![return_one(number(1.0))], vec![]);
+        let branch = if_stmt(local_value(&flag), vec![print_x(), early.clone()], vec![store.clone()]);
+        let mut target = void_target(vec![branch.clone(), print_x(), return_one(number(2.0))], Default::default());
+        target.params = [flag, mode].into_iter().collect();
+        let choices = [print_x(), store, if_stmt(number(1.0), vec![], vec![]), print_local(&result), init_less_decl(&result)];
+        let mut accepted = 0;
+        let mut pruned = 0;
+        for length in 0..=4 {
+            for mut index in 0..choices.len().pow(length) {
+                let site: Vec<_> = (0..length).map(|_| {
+                    let value = choices[index % choices.len()].clone();
+                    index /= choices.len();
+                    value
+                }).collect();
+                let mut budget = ALIGN_BUDGET;
+                let found = align_seed(&target, &target.ctx(), &target.pat, None, &site, Bindings::default(), vec![], &mut budget);
+                let possible = target.shape.may_align(&target, &site);
+                assert!(possible || found.is_none(), "missed {site:?}");
+                accepted += usize::from(found.is_some());
+                pruned += usize::from(!possible);
+            }
+        }
+        assert!(accepted > 3 && pruned > 600);
+        let table = assign_local(&result, RValue::Table(Table::default()), true);
+        let pattern = void_target(vec![table, print_x()], Default::default());
+        let folded = RValue::Table(Table::new(vec![(Some(string("first")), number(1.0))]));
+        assert!(pattern.shape.may_align(&pattern, &[assign_local(&result, folded, true)]));
+        // More states than fit must leave the decision to the original matcher.
+        let large = void_target(vec![print_x(); 64], Default::default());
+        assert!(large.shape.may_align(&large, &[]));
+    }
+
     /// init-less `local l` (a RESULT-register declaration).
     fn init_less_decl(l: &RcLocal) -> Statement {
         Statement::Assign(Assign {
@@ -17828,6 +17884,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -17901,6 +17958,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
@@ -19253,6 +19311,7 @@ mod tests {
             specialized_floor: 0,
             truth_params: Vec::new(),
             type_tested: Default::default(),
+            shape: Default::default(),
             optional_params: Vec::new(),
             specializations: Default::default(),
             through: Default::default(),
