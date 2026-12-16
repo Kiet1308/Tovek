@@ -870,3 +870,41 @@ fn an_exit_must_replay_its_polarity_and_exact_innermost_target() {
         assert_eq!(transfers, if index == 2 { 1 } else { 2 }, "p{index}");
     }
 }
+
+#[test]
+fn nil_elision_never_drops_an_argument_or_a_captured_cell_update() {
+    use super::super::{
+        plan::{self, Action},
+        verify,
+    };
+    let f = function(
+        1,
+        vec![
+            bc(LOP_LOADNIL, 1, 0, 0),
+            bc(LOP_CALL, 0, 2, 1),
+            bc(LOP_RETURN, 0, 1, 0),
+        ],
+    );
+    let ir = for_output(ProtoId(0), &f).unwrap();
+    let mut candidate = plan::propose(&ir).unwrap();
+    assert_eq!(candidate.steps[0].action, Action::Inline);
+    candidate.steps[0].action = Action::Omit;
+    assert!(verify::check(&ir, candidate).is_err());
+    let mut f = function(
+        1,
+        vec![
+            ad(LOP_NEWCLOSURE, 1, 0),
+            bc(LOP_CAPTURE, 1, 0, 0),
+            bc(LOP_LOADNIL, 0, 0, 0),
+            bc(LOP_RETURN, 1, 2, 0),
+        ],
+    );
+    f.functions.push(0);
+    let ir = for_output(ProtoId(1), &f).unwrap();
+    let candidate = plan::propose(&ir).unwrap();
+    assert_eq!(candidate.steps[1].action, Action::Omit);
+    assert_eq!(
+        verify::check(&ir, candidate).err().unwrap().cause,
+        Refusal::Unsupported("parent_cell_access")
+    );
+}

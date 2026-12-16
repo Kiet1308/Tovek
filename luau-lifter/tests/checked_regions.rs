@@ -463,3 +463,23 @@ fn early_exits_are_explicit_and_keep_inner_and_outer_steps_separate() {
     });
     assert_eq!(job.execute().unwrap().source, output);
 }
+
+/// luau-compile --binary --fflags=false -O0 -g1 unused_nil.luau
+#[test]
+fn unused_nil_preserves_the_result_contract_of_neighboring_imports() {
+    let mut job = Request::new(include_bytes!("fixtures/unused_nil_O0g1.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let output = job.execute_with_report(&mut report).unwrap().source;
+    assert!(report.functions.iter().all(|r| r.path == "region"));
+    assert!(output.starts_with("local TweenService = game:GetService(\"TweenService\")\nlocal Types = require(script.Types)"),"{output}");
+    assert_eq!(output.matches("callback()").count(), 1);
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let trace = job.execute().unwrap();
+    assert_eq!(output, trace.source);
+    let binding = trace.upvalue_analysis.unwrap().binding_provenance.unwrap();
+    assert_eq!(binding["summary"]["incomplete_lineages"], 0);
+}

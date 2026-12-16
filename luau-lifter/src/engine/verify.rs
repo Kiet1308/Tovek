@@ -210,6 +210,16 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 Some(Action::Omit)
             }
             LOP_LOADNIL if matches!(step.action, Action::DeclareJoin(_)) => Some(step.action),
+            LOP_LOADNIL
+                if step.action == Action::Omit
+                    && op.writes.len() == 1
+                    && ir.values[op.writes.start as usize].uses == 0
+                    && op.effect == Effect::Pure =>
+            {
+                // The independent lifetime pass above has also excluded
+                // a write into a live, reference-captured frame slot.
+                Some(Action::Omit)
+            }
             LOP_MOVE
                 if matches!(
                     step.action,

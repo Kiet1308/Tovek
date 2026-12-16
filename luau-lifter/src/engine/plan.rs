@@ -579,6 +579,14 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                 binding_count += 1;
                 Action::Bind
             }
+            // An unused nil can be a declaration whose only use was in
+            // erased type information. It has no effect or result pack.
+            // Closure storage, joins and loop writes already took priority.
+            LOP_LOADNIL
+                if op.writes.len() == 1 && ir.values[op.writes.start as usize].uses == 0 =>
+            {
+                Action::Omit
+            }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
             LOP_JUMPBACK => Action::Back,
