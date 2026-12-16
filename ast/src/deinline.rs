@@ -32,6 +32,7 @@ pub(crate) mod fold;
 mod statement_values;
 mod text;
 mod window_lines;
+mod windows;
 use window_lines::LineFilter;
 pub(crate) use statement_values::{visit_stmt_rvalues, visit_stmt_rvalues_mut};
 
@@ -2797,52 +2798,13 @@ pub(crate) fn canon(stmts: &[Statement]) -> Vec<Statement> {
     canon_tail(stmts, true)
 }
 
-/// A canonical window: a run of statements shared with others (the block's
-/// canonical statements, or one window built on its own).
-#[derive(Clone, Default)]
-struct Window {
-    statements: std::rc::Rc<Vec<Statement>>,
-    range: std::ops::Range<usize>,
-}
-
-impl Window {
-    fn owned(statements: Vec<Statement>) -> Self {
-        let range = 0..statements.len();
-        Self { statements: std::rc::Rc::new(statements), range }
-    }
-}
-
-impl std::ops::Deref for Window {
-    type Target = [Statement];
-
-    fn deref(&self) -> &[Statement] {
-        &self.statements[self.range.clone()]
-    }
-}
-
-/// The tail-canon of the contiguous candidate windows of the block being
-/// scanned. A window `stmts[start..start + w]` is built once per position,
-/// however many targets ask for it (`windows`, cleared at each position).
-/// Below that, canon maps each top-level statement on its own unless a guard
-/// folds what follows it, and only an `if` takes another form as the last
-/// statement. So each statement's canonical form is built once for the
-/// whole scan (`middle`, the last `if`s in `last`), and a window of real
-/// statements ending in anything else is a run of `middle`, shared rather
-/// than copied. The window fuel adds up node counts kept as prefix sums
-/// (`nodes`). Only the void attempt-1 path and the value regions use it; the
-/// non-contiguous `match_value_prefixed` union and the rewritten windows are
-/// built where they are needed. A splice updates what it changes
-/// ([`CanonCache::spliced`]).
+/// Local costs and shape checks use the same position boundaries as
+/// the canonical forms. Node counts are prefix sums of the original
+/// statements, independent of whether matching borrows or rebuilds them.
 #[derive(Default)]
 struct CanonCache {
-    windows: FxHashMap<(usize, usize), Window>,
-    middle: Option<std::rc::Rc<Vec<Statement>>>,
-    last: Vec<Option<Window>>,
+    windows: windows::Windows,
     nodes: Vec<usize>,
-    /// Return-mode windows always end at the block's end. They used to be
-    /// rebuilt for every target, even at the same position. Their fuel is
-    /// still charged for every attempt; these caches only save tree copies.
-    returned: Option<Window>,
     returned_shape: Option<Option<usize>>,
     returned_nodes: Option<usize>,
     returned_prefix: Option<Option<std::rc::Rc<(Vec<Statement>, Vec<RValue>)>>>,
@@ -2858,7 +2820,6 @@ impl CanonCache {
     /// A new position: its windows start elsewhere.
     fn clear(&mut self) {
         self.windows.clear();
-        self.returned = None;
         self.returned_shape = None;
         self.returned_nodes = None;
         self.returned_prefix = None;
@@ -2893,48 +2854,10 @@ impl CanonCache {
     /// `start`: the canonical forms of the others stay as they are.
     fn spliced(&mut self, stmts: &[Statement], start: usize, removed: usize, added: usize) {
         self.clear();
-        match self.middle.as_mut().map(std::rc::Rc::get_mut) {
-            Some(Some(middle)) => {
-                middle.splice(
-                    start..start + removed,
-                    stmts[start..start + added].iter().map(|statement| canon_statement(statement.clone(), false)),
-                );
-            }
-            _ => self.middle = None,
-        }
-        if !self.last.is_empty() {
-            self.last.splice(start..start + removed, std::iter::repeat_n(None, added));
-        }
+        self.windows.spliced(stmts, start, removed, added);
         self.nodes.truncate(start + 1);
         self.returns = None;
         self.kinds = None;
-    }
-
-    /// Every statement's canonical form as a middle one.
-    fn middle(&mut self, stmts: &[Statement]) -> &std::rc::Rc<Vec<Statement>> {
-        self.middle.get_or_insert_with(|| {
-            std::rc::Rc::new(stmts.iter().map(|statement| canon_statement(statement.clone(), false)).collect())
-        })
-    }
-
-    fn last(&mut self, stmts: &[Statement], at: usize) -> Window {
-        if self.last.is_empty() {
-            self.last.resize(stmts.len(), None);
-        }
-        self.last[at].get_or_insert_with(|| {
-            Window::owned(vec![canon_statement(stmts[at].clone(), true)])
-        }).clone()
-    }
-
-    fn returned(&mut self, stmts: &[Statement], start: usize) -> Window {
-        if let Some(window) = &self.returned {
-            return window.clone();
-        }
-        // Return-mode windows may be the first match tried near the end of
-        // a large block. Do not initialize `middle` for its unrelated prefix.
-        let window = Window::owned(canon_recurse(canon_top(&stmts[start..], true), true));
-        self.returned = Some(window.clone());
-        window
     }
 
     fn returned_shape(&mut self, window: &[Statement]) -> Option<usize> {
@@ -2954,48 +2877,13 @@ impl CanonCache {
 
     /// The node count of `stmts[start..start + w]`, what [`charge_window`]
     /// charges for building it.
-    fn nodes(&mut self, stmts: &[Statement], start: usize, w: usize) -> usize {
-        if self.nodes.is_empty() {
-            self.nodes.push(0);
+    fn nodes(nodes: &mut Vec<usize>, stmts: &[Statement], start: usize, w: usize) -> usize {
+        if nodes.is_empty() { nodes.push(0); }
+        while nodes.len() <= start + w {
+            let previous = nodes.len() - 1;
+            nodes.push(nodes[previous] + dbg_stmt_node_count(&stmts[previous]));
         }
-        while self.nodes.len() <= start + w {
-            let total = self.nodes[self.nodes.len() - 1] + dbg_stmt_node_count(&stmts[self.nodes.len() - 1]);
-            self.nodes.push(total);
-        }
-        self.nodes[start + w] - self.nodes[start]
-    }
-
-    /// `canon_recurse(canon_top(&stmts[start..start + w], true), true)`. With
-    /// no guard folding the rest of the window (`unguard`), that is each
-    /// statement's own canonical form, the last one's in tail position.
-    fn canonical(&mut self, stmts: &[Statement], start: usize, w: usize) -> Window {
-        // The common contiguous case is a slice of the block cache. Keep
-        // its boundaries on the stack, including when trivia flanks it.
-        let mut real = (start..start + w).filter(|&k| !is_match_trivia(&stmts[k]));
-        let Some(mut tail) = real.next_back() else { return Window::default() };
-        // N1: a trailing void return is dropped.
-        if matches!(&stmts[tail], Statement::Return(r) if r.values.is_empty()) {
-            let Some(before) = real.next_back() else { return Window::default() };
-            tail = before;
-        }
-        let Some(last) = real.next_back() else { return self.last(stmts, tail) };
-        let first = real.next().unwrap_or(last);
-        let distributed = matches!(&stmts[last], Statement::If(f) if distributes_return(f, std::slice::from_ref(&stmts[tail])));
-        let mut contiguous = true;
-        if distributed || stmts[first..tail].iter().any(|statement| {
-            contiguous &= !is_match_trivia(statement);
-            is_foldable_guard(statement)
-        }) {
-            return Window::owned(canon_recurse(canon_top(&stmts[start..start + w], true), true));
-        }
-        let middle = self.middle(stmts).clone();
-        if contiguous && !matches!(stmts[tail], Statement::If(_)) {
-            return Window { statements: middle, range: first..tail + 1 };
-        }
-        let mut out = Vec::with_capacity(tail + 1 - first);
-        out.extend((first..tail).filter(|&k| !is_match_trivia(&stmts[k])).map(|k| middle[k].clone()));
-        out.push(self.last(stmts, tail)[0].clone());
-        Window::owned(out)
+        nodes[start + w] - nodes[start]
     }
 }
 
@@ -3012,36 +2900,28 @@ fn canon_statement(statement: Statement, tail: bool) -> Statement {
     statement
 }
 
-/// Tail-canon of the contiguous window `stmts[start..start+w]`, memoized in `cache`.
-/// Equal to `canon_recurse(canon_top(&stmts[start..start+w], true), true)`;
-/// the only effect is that repeated requests pay the deep copy once.
-fn canon_window(
-    cache: &mut CanonCache,
+/// Charge the same raw nodes regardless of canonical representation.
+fn canon_window<'a>(
+    cache: &'a mut CanonCache,
     t: &Target,
-    stmts: &[Statement],
+    stmts: &'a [Statement],
     start: usize,
-    w: usize,
-) -> Window {
-    if let Some(c) = cache.windows.get(&(start, w)) {
-        return c.clone();
-    }
-    dprof::inc(&dprof::CANON_RECURSE_CALLS, 1);
-    crate::telemetry::count("canonicalize_calls", 1);
-    let _t = dprof::T::new(&dprof::CANON_RECURSE_US);
-    // An exhausted budget refuses the whole position (`try_match_at`); the
-    // empty window built in its place matches no pattern.
-    let nodes = cache.nodes(stmts, start, w);
-    if t.search.exhausted() || !t.search.spend(nodes) {
-        return Window::default();
-    }
-    let c = cache.canonical(stmts, start, w);
+    width: usize,
+) -> &'a [Statement] {
+    let mut timer = None;
+    let result = cache.windows.get(stmts, start, width, || {
+        dprof::inc(&dprof::CANON_RECURSE_CALLS, 1);
+        crate::telemetry::count("canonicalize_calls", 1);
+        timer = Some(dprof::T::new(&dprof::CANON_RECURSE_US));
+        let nodes = CanonCache::nodes(&mut cache.nodes, stmts, start, width);
+        !t.search.exhausted() && t.search.spend(nodes)
+    });
     #[cfg(debug_assertions)]
-    {
-        let whole = canon_recurse(canon_top(&stmts[start..start + w], true), true);
-        debug_assert_eq!(format!("{:?}", &*c), format!("{whole:?}"), "the window from canonical statements is its canon");
+    if timer.is_some() && !t.search.exhausted() {
+        let whole = canon(&stmts[start..start + width]);
+        debug_assert_eq!(format!("{result:?}"), format!("{whole:?}"), "cached helper window differs");
     }
-    cache.windows.insert((start, w), c.clone());
-    c
+    result
 }
 
 /// `tail` = whether this block sits in the function's tail-control position, i.e.
@@ -3117,7 +2997,9 @@ fn canon_top(stmts: &[Statement], tail: bool) -> Vec<Statement> {
         }
         // N3: un-guard at THIS (tail) level — the guards' `[return]` then-blocks
         // are still intact here (we have NOT yet recursed into child blocks).
-        s = unguard(s);
+        if s.iter().any(|st| matches!(st, Statement::If(_))) {
+            s = unguard(s);
+        }
     }
     s
 }
@@ -6627,8 +6509,8 @@ fn match_void_windows(
                 && !(has_return && !(is_func_tail && start + w == stmts.len()));
             if shorter {
                 let plain = canon_window(canon_cache, t, stmts, start, w);
-                if charge_unify(t, &plain)
-                    && let Some(u) = try_unify_specialized_site(t, &plain, current_func)
+                if charge_unify(t, plain)
+                    && let Some(u) = try_unify_specialized_site(t, plain, current_func)
                     && !tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals)
                 {
                     record_site(&mut site, &mut ambiguous, w, &u, None);
@@ -6641,8 +6523,8 @@ fn match_void_windows(
         // whose argument is `p >= 50`).
         if top_len > kc && top_len <= spread && !has_return {
             let plain = canon_window(canon_cache, t, stmts, start, w);
-            if charge_unify(t, &plain)
-                && let Some(u) = try_unify_specialized_site(t, &plain, current_func)
+            if charge_unify(t, plain)
+                && let Some(u) = try_unify_specialized_site(t, plain, current_func)
                 && u.inferred.is_none()
                 && !tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals)
             {
@@ -6655,7 +6537,7 @@ fn match_void_windows(
             let plain_blocked = has_return && !(is_func_tail && start + w == stmts.len());
             if !plain_blocked && plain_kinds_may_match(t, raw) {
                 let plain = canon_window(canon_cache, t, stmts, start, w);
-                if let Some(u) = try_unify_site_any(t, &plain, current_func) {
+                if let Some(u) = try_unify_site_any(t, plain, current_func) {
                     // every callee-temp must be dead after the consumed window, else
                     // a later use would reference a now-removed declaration.
                     if !tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals) {
@@ -6669,7 +6551,7 @@ fn match_void_windows(
             if t.cps_loop_return && (start + w < stmts.len() || !outer_continuation.is_empty()) {
                 let plain = canon_window(canon_cache, t, stmts, start, w);
                 let continuation = semantic_continuation(&stmts[start + w..], outer_continuation);
-                if let Some(u) = try_unify_cps_site(t, raw, &plain, &continuation, current_func) {
+                if let Some(u) = try_unify_cps_site(t, raw, plain, &continuation, current_func) {
                     let live = tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals);
                     if !live {
                         record_site(&mut site, &mut ambiguous, w, &u, None);
@@ -7011,8 +6893,8 @@ fn match_value(
         if top_len != kc {
             if shorter && top_len < kc && top_len >= t.specialized_floor && !block_has_return(region) {
                 let cwin = canon_window(canon_cache, t, stmts, body_start, w);
-                if charge_unify(t, &cwin)
-                    && let Some(u) = try_unify_specialized_site(t, &cwin, current_func)
+                if charge_unify(t, cwin)
+                    && let Some(u) = try_unify_specialized_site(t, cwin, current_func)
                     && u.result.as_ref() == Some(&r)
                     && !u.callee_locals.contains(&r)
                     && !block_reads_local(region, &r)
@@ -7031,22 +6913,15 @@ fn match_value(
         let cwin = if plain_kinds_may_match(t, region) {
             canon_window(canon_cache, t, stmts, body_start, w)
         } else {
-            Window::default()
+            &[]
         };
         // Plain form first; then the result-alias form (`alias_result_leaves`):
         // a leaf that writes RESULT early and keeps using it (`RESULT = E;
         // S(RESULT)…`) is rewritten to `local T = E; S(T)…; RESULT = T` — the
         // shape the callee's `local L = E; S(L)…; return L` unifies against.
-        let attempts: [(Window, Option<Vec<Statement>>); 2] = [
-            (cwin, None),
-            match alias_result_leaves(region, &r, t.captures.uncaptured(&r)) {
-                Some(rw) if !block_has_return(&rw) && canon_top_len(&rw, true) == kc && charge_window(t, &rw) => (
-                    Window::owned(canon_recurse(canon_top(&rw, true), true)),
-                    Some(rw),
-                ),
-                _ => (Window::default(), None),
-            },
-        ];
+        let alias = alias_result_leaves(region, &r, t.captures.uncaptured(&r))
+            .filter(|rw| !block_has_return(rw) && canon_top_len(rw, true) == kc && charge_window(t, rw));
+        let alternate = alias.as_deref().map(canon);
         // A helper returning from its loop: the copy stores and breaks.
         let seed = Bindings { elide_nil: true, ..Bindings::default() };
         if let Some(u) = unify_loop_exits(t, region, &r, seed, current_func)
@@ -7056,11 +6931,8 @@ fn match_value(
         {
             record_site(&mut site, &mut ambiguous, w, &u, None);
         }
-        for (idx, (cw, rewritten)) in attempts.iter().enumerate() {
-            if (idx == 0 && cw.is_empty()) || (idx == 1 && rewritten.is_none()) {
-                continue;
-            }
-            let region_eff: &[Statement] = rewritten.as_deref().unwrap_or(region);
+        let plain = (!cwin.is_empty()).then_some((cwin, region));
+        for (cw, region_eff) in plain.into_iter().chain(alternate.as_deref().zip(alias.as_deref())) {
             if let Some(u) = try_unify_declared_result(t, cw, current_func) {
                 // RESULT must be exactly the declared local and only written (never
                 // read) inside the region, so the region is its full computation.
@@ -7205,12 +7077,9 @@ fn match_returned_value(
         let canonical: &[Statement] = match (real.next(), real.next()) {
             // Its own canon: a large returned table is not copied to compare it.
             (Some(ret @ Statement::Return(_)), None) => std::slice::from_ref(ret),
+            _ if before.is_empty() => canon_cache.windows.returned(&stmts[i..]),
             _ => {
-                built = if before.is_empty() {
-                    canon_cache.returned(stmts, i)
-                } else {
-                    Window::owned(canon_recurse(canon_top(window, true), true))
-                };
+                built = canon(window);
                 &built
             }
         };
@@ -7422,8 +7291,8 @@ fn match_assigned_value(
             {
                 let cwin = canon_window(canon_cache, t, stmts, i, w);
                 let seed = Bindings { result: Some(result.clone()), assigned: true, ..Bindings::default() };
-                if charge_unify(t, &cwin)
-                    && let Some(u) = try_seeded_specialization(t, &cwin, current_func, &seed)
+                if charge_unify(t, cwin)
+                    && let Some(u) = try_seeded_specialization(t, cwin, current_func, &seed)
                     && u.result.as_ref() == Some(&result)
                     && !u.callee_locals.contains(&result)
                     && !tail_has_live(last_occ, stmts, i, i + w, &u.callee_locals)
@@ -7451,7 +7320,7 @@ fn match_assigned_value(
         }
         let cwin = canon_window(canon_cache, t, stmts, i, w);
         for elided in std::iter::once(None).chain(t.identity_params.iter().map(Some)) {
-            if cwin.is_empty() || !charge_unify(t, &cwin) {
+            if cwin.is_empty() || !charge_unify(t, cwin) {
                 break;
             }
             let mut seed = Bindings { result: Some(result.clone()), assigned: true, ..Bindings::default() };
@@ -7459,7 +7328,7 @@ fn match_assigned_value(
                 seed.params.insert(param.clone(), RValue::Local(result.clone()));
                 seed.elide = Some(param.clone());
             }
-            if let Some(u) = try_unify_seeded(t, &cwin, current_func, seed)
+            if let Some(u) = try_unify_seeded(t, cwin, current_func, seed)
                 && !u.callee_locals.contains(&result)
                 && !tail_has_live(last_occ, stmts, i, i + w, &u.callee_locals)
             {
@@ -7476,8 +7345,8 @@ fn match_assigned_value(
             && !closures_capture_any(region, std::slice::from_ref(&result))
             && !t.captures.closure_written(&result)
             && !cwin.is_empty()
-            && charge_unify(t, &cwin)
-            && let Some(mut u) = try_unify_seeded(t, &cwin, current_func, Bindings { result: Some(result.clone()), ..Bindings::default() })
+            && charge_unify(t, cwin)
+            && let Some(mut u) = try_unify_seeded(t, cwin, current_func, Bindings { result: Some(result.clone()), ..Bindings::default() })
             && u.result.as_ref() == Some(&result)
         {
             u.callee_locals.remove(&result);
@@ -18739,34 +18608,72 @@ mod tests {
         for seed in 0..64usize {
             let mut statements: Vec<_> = (0..8).map(|i| make(seed.rotate_right(i as u32) + i)).collect();
             let mut returned_only = CanonCache::default();
-            let tail = returned_only.returned(&statements, 6);
-            assert_eq!(format!("{:?}", &*tail), format!("{:?}", canon(&statements[6..])));
+            let tail = returned_only.windows.returned(&statements[6..]);
+            assert_eq!(format!("{:?}", tail), format!("{:?}", canon(&statements[6..])));
             assert_eq!(returned_only.returned_nodes(&statements[6..]), statements[6..].iter().map(dbg_stmt_node_count).sum::<usize>());
-            assert!(returned_only.middle.is_none() && returned_only.last.is_empty() && returned_only.nodes.is_empty(),
+            assert!(returned_only.windows.materialized() == 0 && returned_only.nodes.is_empty(),
                 "a returned suffix must not normalize or count the unrelated prefix");
             let mut cache = CanonCache::default();
-            let singleton = cache.canonical(&statements, 5, 1);
-            assert_eq!(format!("{singleton:?}", singleton = &*singleton), format!("{:?}", canon(&statements[5..6])));
-            assert!(cache.middle.is_none(), "a singleton must not normalize unrelated statements");
+            let singleton = cache.windows.get(&statements, 5, 1, || true);
+            assert_eq!(format!("{:?}", singleton), format!("{:?}", canon(&statements[5..6])));
+            assert!(cache.windows.materialized() <= 1, "a singleton must not normalize unrelated statements");
             for revision in 0..3 {
                 let original = format!("{statements:?}");
                 for start in 0..statements.len() {
                     cache.clear();
                     for width in 1..=statements.len() - start {
-                        let got = cache.canonical(&statements, start, width);
+                        let got = cache.windows.get(&statements, start, width, || true);
                         let expected = canon(&statements[start..start + width]);
-                        assert_eq!(format!("{:?}", &*got), format!("{expected:?}"), "seed={seed} start={start} width={width}");
+                        assert_eq!(format!("{:?}", got), format!("{expected:?}"), "seed={seed} start={start} width={width}");
                     }
-                    let first = cache.returned(&statements, start);
-                    let again = cache.returned(&statements, start);
+                    let first = cache.windows.returned(&statements[start..]);
+                    assert_eq!(format!("{first:?}"), format!("{:?}", canon(&statements[start..])));
+                    let address = first.as_ptr();
+                    let again = cache.windows.returned(&statements[start..]);
+                    assert_eq!(address, again.as_ptr());
                     assert_eq!(cache.returned_nodes(&statements[start..]), statements[start..].iter().map(dbg_stmt_node_count).sum::<usize>());
-                    assert!(std::rc::Rc::ptr_eq(&first.statements, &again.statements));
-                    assert_eq!(format!("{:?}", &*first), format!("{:?}", canon(&statements[start..])));
                 }
                 assert_eq!(format!("{statements:?}"), original, "matching must leave the source tree alone");
                 let replacement = vec![make(seed + revision), make(seed + revision + 3)];
                 statements.splice(2..5, replacement);
                 cache.spliced(&statements, 2, 3, 2);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_windows_borrow_source_and_charge_only_a_successful_miss() {
+        let mut cache = windows::Windows::default();
+        let block = [Statement::Empty(Empty {}), print_x(), print_x(), void_return()];
+        assert!(cache.get(&block, 0, 4, || false).is_empty());
+        let mut charged = false;
+        let got = cache.get(&block, 0, 4, || { charged = true; true });
+        assert!(charged);
+        assert!(std::ptr::eq(got, &block[1..3]));
+        assert_eq!(cache.materialized(), 0);
+        let same = cache.get(&block, 0, 4, || panic!("duplicate charge"));
+        assert!(std::ptr::eq(same, &block[1..3]));
+        cache.clear();
+        assert!(cache.get(&block, 0, 4, || false).is_empty());
+    }
+
+    #[test]
+    fn changing_the_last_if_does_not_rewrite_another_windows_middle() {
+        let branch = || if_stmt(global("condition"), vec![return_one(number(1.0))], vec![return_one(number(2.0))]);
+        let mut block = vec![print_x(), print_x(), branch(), print_x(), branch(), print_x()];
+        let mut cache = windows::Windows::default();
+        for (at, removed, added) in [(0,0,2), (2,1,1), (4,2,0), (1,1,2)] {
+            let n = block.len();
+            // Exercise both cache-hit orders and leave a tail installed when editing.
+            for width in (1..=n).chain((1..=n).rev()).chain([3]) {
+                let got = cache.get(&block, 0, width, || true);
+                assert_eq!(format!("{got:?}"), format!("{:?}", canon(&block[..width])));
+            }
+            block.splice(at..at+removed, (0..added).map(|_| branch()));
+            cache.spliced(&block, at, removed, added);
+            for from in (0..block.len()).rev() {
+                let got = cache.get(&block, from, block.len()-from, || true);
+                assert_eq!(format!("{got:?}"), format!("{:?}", canon(&block[from..])));
             }
         }
     }
