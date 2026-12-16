@@ -20,8 +20,6 @@ use ast::{
     Traverse,
     flatten_guards::flatten_guards,
     local_declarations::LocalDeclarer,
-    name_locals::{NameLocalOptions, name_locals_with_evidence},
-    link_upvalues::link_upvalues,
     simplify_gotos::{hoist_locals_for_gotos, simplify_gotos},
 };
 
@@ -35,9 +33,6 @@ use cfg::{
 };
 use ast::FxIndexMap as IndexMap;
 
-use lifter::Lifter;
-
-//use cfg_ir::{dot, function::Function, ssa};
 use parking_lot::Mutex;
 
 use rustc_hash::{FxHashMap, FxHashSet};

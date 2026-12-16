@@ -1,0 +1,210 @@
+//! Lift order assigns identity ranges. A checked body never pays for the
+//! general CFG. Inlined definitions can still request a presentation twin.
+
+use super::{Context, route};
+use crate::{
+    engine::{
+        Engine, EngineReport,
+        ir::{Pc, Refusal},
+    },
+    lifter::Lifter,
+    parameter_types_from_bytecode, prof, typed_local_hints_from_bytecode,
+};
+use cfg::function::Function;
+use parking_lot::Mutex;
+use triomphe::Arc;
+
+pub(super) type Handle = Arc<Mutex<ast::Function>>;
+pub(super) type Unit = (Handle, Work, Vec<ast::RcLocal>);
+pub(super) const ID_STRIDE: u64 = 1 << 40;
+
+pub(super) struct Units {
+    pub lifted: Vec<Unit>,
+    pub twins: Vec<(Handle, Handle)>,
+    pub loaded_constants: ast::closure_identity::LoadedConstants,
+}
+
+pub(super) enum Work {
+    General(Function),
+    Checked(Option<Box<cfg::provenance::FunctionTrace>>),
+}
+
+impl Work {
+    pub fn weight(&self) -> usize {
+        match self {
+            Self::General(graph) => graph.graph().node_count(),
+            Self::Checked(_) => 0,
+        }
+    }
+}
+
+pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineReport>) -> Units {
+    let _profile = ast::telemetry::Span::new("DESER_LIFT");
+    let _timer = prof::Timer::new(&prof::DESER_LIFT);
+    let facts = ctx.facts;
+    let chunk = &facts.chunk;
+    let request = ctx.request;
+    let options = ctx.options;
+    let emit_upvalue_analysis = request.analysis;
+    let globals = &ctx.globals;
+    let inlined_prototypes = &facts.inlined;
+    let held_copies = &facts.contains_copies;
+    let lines_known = facts.lines_known;
+    let mut lifted = Vec::with_capacity(chunk.functions.len().min(128));
+    let root_function_id = emit_upvalue_analysis.then(|| format!("root:p{}", chunk.main));
+    let root_function = Arc::<Mutex<ast::Function>>::default();
+    if let Some(root_function_id) = root_function_id.as_ref() {
+        let mut root = root_function.lock();
+        root.bytecode_proto_id = Some(chunk.main);
+        root.bytecode_function_id = Some(root_function_id.clone());
+    }
+    let mut stack = vec![(root_function, chunk.main, root_function_id)];
+    // A function Luau inlined keeps the form of its copies until the
+    // calls are rebuilt; one lifted again as if it were none takes its
+    // place then. Lines of inlined functions are copies only in others.
+    let mut twins = Vec::new();
+    let twin_globals = std::cell::OnceCell::new();
+    let mut loaded_constants = ast::closure_identity::LoadedConstants::default();
+    while let Some((ast_func, func_id, static_function_id)) = stack.pop() {
+        ast::reconstruction_search::register_function(Arc::as_ptr(&ast_func) as usize, func_id);
+        let lines = facts.source_lines(func_id);
+        let typed_locals = {
+            let proto = &chunk.functions[func_id];
+            let (annotations, hints) = parameter_types_from_bytecode(
+                proto.type_info.as_ref(),
+                usize::from(proto.num_parameters),
+                &chunk.userdata_type_names,
+            );
+            let mut ast_func = ast_func.lock();
+            ast_func.parameter_annotations = annotations;
+            ast_func.parameter_name_hints = hints;
+            if lines.iter().any(Option::is_some) {
+                ast_func.source_lines = ast::source_lines::SourceLines::of(
+                    std::iter::once(proto.line_defined as u32)
+                        .chain(lines.iter().copied().flatten()),
+                );
+            }
+            typed_local_hints_from_bytecode(proto.type_info.as_ref(), &chunk.userdata_type_names)
+        };
+        let lifted_start = ast::current_local_id();
+        let trace = emit_upvalue_analysis && options.emit_binding_provenance;
+        let region = if request.settings.engine == Engine::Adaptive {
+            route::lower(
+                facts,
+                func_id,
+                &lines,
+                static_function_id.as_deref().filter(|_| trace),
+                (lifted.len() as u64 + 1) * ID_STRIDE,
+            )
+        } else {
+            Err(Pc(0).issue(Refusal::Unsupported("general_requested")))
+        };
+        if let Some(report) = report.as_deref_mut() {
+            report.record(
+                lifted.len(),
+                func_id,
+                chunk.functions[func_id].instructions.len(),
+                region.as_ref().err().copied(),
+            );
+        }
+        if let Ok(output) = region {
+            ast::telemetry::count("region_functions", 1);
+            {
+                let mut target = ast_func.lock();
+                target.parameters = output.parameters;
+                target.is_variadic = chunk.functions[func_id].is_vararg;
+                target.body = output.body;
+            }
+            lifted.push((ast_func, Work::Checked(output.trace), output.upvalues));
+            continue;
+        }
+        ast::telemetry::count("cfg_functions", 1);
+        let (mut function, upvalues, child_functions) = Lifter::lift_with_lines(
+            &chunk.functions,
+            &chunk.string_table,
+            chunk.version,
+            func_id,
+            static_function_id,
+            &typed_locals,
+            emit_upvalue_analysis && options.emit_binding_provenance,
+            Some((lifted.len() as u64 + 1) * ID_STRIDE),
+            &lines,
+        );
+        function.lifted_ids = lifted_start..ast::current_local_id();
+        function.globals = globals.clone();
+        if chunk.functions[func_id].constants.len() > i16::MAX as usize {
+            std::sync::Arc::make_mut(&mut function.globals).sized_by_stores = false;
+        }
+        function.may_hold_closures = !child_functions.is_empty();
+        // Unknown without line info.
+        function.inlined_elsewhere = inlined_prototypes[func_id] || !lines_known;
+        // One holding copies of others would lose the calls rebuilt in it.
+        let twin = (inlined_prototypes[func_id]
+            && lines_known
+            && child_functions.is_empty()
+            && !held_copies[func_id])
+            .then(|| {
+                let twin = Arc::<Mutex<ast::Function>>::default();
+                {
+                    let (original, mut copy) = (ast_func.lock(), twin.lock());
+                    copy.bytecode_proto_id = original.bytecode_proto_id.or(Some(func_id));
+                    copy.parameter_annotations = original.parameter_annotations.clone();
+                    copy.parameter_name_hints = original.parameter_name_hints.clone();
+                    copy.source_lines = original.source_lines;
+                }
+                twin
+            });
+        lifted.push((ast_func.clone(), Work::General(function), upvalues));
+        if let Some(twin) = twin {
+            let lifted_start = ast::current_local_id();
+            let (mut function, upvalues, _) = Lifter::lift_with_lines(
+                &chunk.functions,
+                &chunk.string_table,
+                chunk.version,
+                func_id,
+                None,
+                &typed_locals,
+                false,
+                Some((lifted.len() as u64 + 1) * ID_STRIDE),
+                &lines,
+            );
+            function.lifted_ids = lifted_start..ast::current_local_id();
+            function.globals = twin_globals
+                .get_or_init(|| {
+                    std::sync::Arc::new(ast::ChunkGlobals {
+                        inlined_lines: Vec::new(),
+                        ..(**globals).clone()
+                    })
+                })
+                .clone();
+            function.may_hold_closures = false;
+            twins.push((ast_func.clone(), twin.clone()));
+            lifted.push((twin, Work::General(function), upvalues));
+        }
+        // The whole-program decompile order determines the monotonic
+        // local-id assignment and thus the generated local names, so it
+        // must be deterministic. `child_functions` is already in bytecode
+        // (PC) order; sort it by the bytecode `func_index` (a STABLE sort,
+        // so PC order breaks any `func_index` ties — the same proto can be
+        // instantiated by several closure sites) for a fully reproducible
+        // order independent of heap addresses.
+        loaded_constants
+            .record_prototype(child_functions.iter().map(|(function, _, _)| &function.0));
+        for (child, func_index, _) in &child_functions {
+            child.0.lock().inlined_by_compiler = inlined_prototypes[*func_index];
+        }
+        let mut children = child_functions;
+        children.sort_by_key(|&(_, func_index, _)| func_index);
+        stack.extend(
+            children
+                .into_iter()
+                .map(|(child, id, name)| (child.0, id, name)),
+        );
+    }
+
+    Units {
+        lifted,
+        twins,
+        loaded_constants,
+    }
+}

@@ -2,7 +2,6 @@ use anyhow::Result;
 
 use by_address::ByAddress;
 
-use itertools::Itertools;
 use petgraph::visit::EdgeRef;
 use parking_lot::Mutex;
 use petgraph::stable_graph::NodeIndex;
