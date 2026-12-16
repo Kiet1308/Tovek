@@ -76,7 +76,52 @@ fn edge(ir: &mut FunctionIr<'_>, source: BlockId, pc: usize, kind: EdgeKind) {
     });
 }
 
-pub(super) fn layout(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {
+/// The compiler spells a relational result with a branch over LOADB
+/// and a second LOADB that it skips. Consume the pair only for output.
+/// The inverse matcher still needs the unfused instruction boundaries.
+fn comparison(code: &[Instruction], start: usize, next: usize) -> Option<Comparison> {
+    let Instruction::AD {
+        op_code, d: 2, aux, ..
+    } = code[start]
+    else {
+        return None;
+    };
+    let jumps_on_true = match op_code {
+        LOP_JUMPIFEQ | LOP_JUMPIFLT | LOP_JUMPIFLE => true,
+        LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => false,
+        LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => aux >> 31 == 0,
+        _ => return None,
+    };
+    let [
+        Instruction::BC {
+            op_code: LOP_LOADB,
+            a,
+            b,
+            c: 1,
+            ..
+        },
+        Instruction::BC {
+            op_code: LOP_LOADB,
+            a: other,
+            b: alt,
+            c: 0,
+            ..
+        },
+    ] = code.get(next..next + 2)?
+    else {
+        return None;
+    };
+    (a == other && matches!((*b, *alt), (0, 1) | (1, 0))).then_some(Comparison {
+        result: Reg(*a),
+        negate: (*b == 1) == jumps_on_true,
+    })
+}
+
+pub(super) fn layout(
+    proto: ProtoId,
+    f: &Function,
+    for_output: bool,
+) -> Result<FunctionIr<'_>, Issue> {
     let code = &f.instructions;
     if code.is_empty() || code.len() > MAX_WORDS {
         return Err(Pc(0).issue(Refusal::Budget("words")));
@@ -87,9 +132,16 @@ pub(super) fn layout(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Iss
     leaders[0] = true;
     while by_pc.len() < code.len() {
         let pc = Pc(by_pc.len() as u32);
-        let end = after(code, pc)?;
+        let mut end = after(code, pc)?;
         let instruction = code[pc.index()];
-        if let Some((offset, _)) = branch(instruction) {
+        let comparison = if for_output {
+            comparison(code, pc.index(), end)
+        } else {
+            None
+        };
+        if comparison.is_some() {
+            end += 2;
+        } else if let Some((offset, _)) = branch(instruction) {
             let target = (pc.index() + 1).wrapping_add_signed(offset as isize);
             if target >= code.len() {
                 return Err(pc.issue(Refusal::Unsafe("branch_target")));
@@ -110,6 +162,7 @@ pub(super) fn layout(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Iss
             consumes: None,
             produces: None,
             closure: None,
+            comparison,
         });
     }
     let mut blocks = Vec::new();
@@ -152,7 +205,12 @@ pub(super) fn layout(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Iss
         let pc = ir.op(last).pc;
         let instruction = ir.instruction(last);
         let start = ir.edges.len();
-        let fallthrough = match branch(instruction) {
+        let transfer = if ir.op(last).comparison.is_some() {
+            None
+        } else {
+            branch(instruction)
+        };
+        let fallthrough = match transfer {
             Some((offset, conditional)) => {
                 let target = (pc.index() + 1).wrapping_add_signed(offset as isize);
                 edge(

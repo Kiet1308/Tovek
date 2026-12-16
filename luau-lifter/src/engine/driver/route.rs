@@ -8,7 +8,7 @@ use super::super::{
     present::emit::{self, Materialized},
     verify,
 };
-use crate::{instruction::Instruction, op_code::OpCode::*};
+use crate::op_code::OpCode::*;
 
 /// Reject expensive general cases by opcode before allocating an SSA arena.
 pub(super) fn lower(
@@ -43,13 +43,12 @@ pub(super) fn lower(
             | LOP_FORNLOOP | LOP_JUMPBACK => "loop",
             LOP_NEWTABLE | LOP_DUPTABLE | LOP_SETLIST => "constructor",
             LOP_FASTPCALL => "builtin_fallback",
-            LOP_LOADB if matches!(insn, Instruction::BC { c, .. } if c != 0) => "boolean_jump",
             _ => continue,
         };
         return Err(Pc(i as u32).issue(Unsupported(reason)));
     }
     let _profile = ast::telemetry::Span::new("REGION_PLAN");
-    let ir = analysis::build(ProtoId(function as u32), proto)?;
+    let ir = analysis::for_output(ProtoId(function as u32), proto)?;
     let mut proposed = plan::propose(&ir)?;
     proposed.preserve_layout(&ir, lines);
     let checked = {

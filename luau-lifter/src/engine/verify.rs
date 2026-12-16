@@ -115,6 +115,10 @@ pub(super) fn check_with_imports<'ir, 'code>(
             return Err(op.pc.issue(Refusal::Unsafe("builtin_owner")));
         }
         let required = match code {
+            _ if let Some(comparison) = op.comparison => {
+                control::comparison(ir, id, comparison)?;
+                None
+            }
             LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Some(Action::Omit),
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 dispatch = Some((fastcall::target(ir, &plan, id)?, id));

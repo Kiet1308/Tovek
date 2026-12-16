@@ -428,3 +428,43 @@ fn updating_a_parameter_must_preserve_a_deferred_snapshot() {
         Refusal::Unsafe("overwritten_input")
     );
 }
+
+#[test]
+fn only_private_boolean_pairs_collapse_into_a_single_value() {
+    use super::super::{plan, verify};
+    let mut f = function(
+        2,
+        vec![
+            Instruction::AD {
+                op_code: LOP_JUMPIFLT,
+                a: 0,
+                d: 2,
+                aux: 1,
+            },
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_LOADB, 2, 0, 1),
+            bc(LOP_LOADB, 2, 1, 0),
+            bc(LOP_RETURN, 2, 2, 0),
+        ],
+    );
+    let raw = build(ProtoId(0), &f).unwrap();
+    assert_eq!(raw.blocks.len(), 4);
+    let mut ir = for_output(ProtoId(0), &f).unwrap();
+    assert_eq!(ir.blocks.len(), 1);
+    assert_eq!(ir.by_pc[..4], [OpId(0); 4]);
+    assert_eq!(ir.ops[0].writes.len(), 1);
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    ir.ops[0].comparison.as_mut().unwrap().negate = true;
+    assert_eq!(
+        verify::check(&ir, plan::propose(&ir).unwrap())
+            .err()
+            .unwrap()
+            .cause,
+        Refusal::Unsafe("comparison_result")
+    );
+    f.instructions.insert(0, ad(LOP_JUMPIFNOT, 0, 2));
+    assert_eq!(
+        for_output(ProtoId(0), &f).err().unwrap().cause,
+        Refusal::Unsafe("split_operation")
+    );
+}

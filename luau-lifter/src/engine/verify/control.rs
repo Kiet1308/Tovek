@@ -134,3 +134,43 @@ fn fallthrough_negated(instruction: Instruction) -> Option<bool> {
         _ => return None,
     })
 }
+
+/// Rebuild the boolean loaded on each edge. The front end has already
+/// checked that neither load has an external entry.
+pub(super) fn comparison(ir: &FunctionIr<'_>, id: OpId, test: Comparison) -> Result<(), Issue> {
+    let op = ir.op(id);
+    let bad = || op.pc.issue(Refusal::Unsafe("comparison_result"));
+    let pc = op.pc.index();
+    let negate = fallthrough_negated(ir.instruction(id)).ok_or_else(bad)?;
+    let Instruction::AD { d, .. } = ir.instruction(id) else {
+        return Err(bad());
+    };
+    if op.end.index() != pc + 4
+        || (pc + 1).checked_add_signed(d as isize) != Some(pc + 3)
+        || op.writes.len() != 1
+        || ir.values[op.writes.start as usize].reg != test.result
+    {
+        return Err(bad());
+    }
+    for (at, jump_taken) in [(pc + 2, false), (pc + 3, true)] {
+        let Instruction::BC {
+            op_code: LOP_LOADB,
+            a,
+            b,
+            c,
+            ..
+        } = ir.code[at]
+        else {
+            return Err(bad());
+        };
+        let condition = jump_taken == negate;
+        if ir.by_pc[at] != id
+            || Reg(a) != test.result
+            || at + 1 + usize::from(c) != op.end.index()
+            || b != u8::from(condition != test.negate)
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}

@@ -120,6 +120,9 @@ impl Observer {
                 pcs.push(ir.op(marker).pc.index());
             }
             pcs.push(op.pc.index());
+            if op.comparison.is_some() {
+                pcs.extend(op.end.index() - 2..op.end.index());
+            }
             if matches!(
                 opcode(ir.instruction(id)),
                 crate::op_code::OpCode::LOP_NAMECALL | crate::op_code::OpCode::LOP_NAMECALLUDATA

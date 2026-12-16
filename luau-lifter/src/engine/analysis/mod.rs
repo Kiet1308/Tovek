@@ -17,7 +17,15 @@ use crate::{
 use ssa::Versions;
 
 pub(super) fn build(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {
-    let mut ir = layout::layout(proto, f)?;
+    construct(proto, f, false)
+}
+
+pub(super) fn for_output(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {
+    construct(proto, f, true)
+}
+
+fn construct(proto: ProtoId, f: &Function, for_output: bool) -> Result<FunctionIr<'_>, Issue> {
+    let mut ir = layout::layout(proto, f, for_output)?;
     let mut versions = Versions::new(&mut ir, f.max_stack_size, f.num_parameters)?;
     let mut open = None;
     let mut refs = Vec::new();
@@ -26,13 +34,19 @@ pub(super) fn build(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issu
         let pc = ir.op(id).pc;
         let block = ir.op(id).block;
         let instruction = ir.instruction(id);
-        ir.ops[at].effect = operations::effect(instruction);
+        let comparison = ir.ops[at].comparison;
+        ir.ops[at].effect = if comparison.is_some() {
+            Effect::Dynamic
+        } else {
+            operations::effect(instruction)
+        };
         let arity = operations::arity(&ir, id);
         let base = operations::open_operand(&mut ir, id, arity.open_input, &mut open)?;
         let first_read = ir.reads.len();
         let mut first_write = None;
         let mut result = Ok(());
-        let known = operations::operands(ir.code, pc.index(), base, |access, r| {
+        let code = ir.code;
+        let mut operand = |access, r| {
             if result.is_err() {
                 return;
             }
@@ -48,7 +62,11 @@ pub(super) fn build(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issu
                         first_write.get_or_insert(value.index());
                     }),
             };
-        });
+        };
+        let known = operations::operands(code, pc.index(), base, &mut operand);
+        if let Some(comparison) = comparison {
+            operand(Access::Write, comparison.result.0);
+        }
         result?;
         if !known {
             return Err(pc.issue(Refusal::Unsupported("operand_protocol")));

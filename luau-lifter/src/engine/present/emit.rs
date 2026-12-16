@@ -138,6 +138,7 @@ impl Writer<'_, '_> {
         let step = self.plan.steps[id.index()];
         let one = step.demand == Some(Demand::One);
         let mut value: RValue = match instruction {
+            _ if let Some(test) = op.comparison => self.condition(id, test.negate)?,
             Instruction::AD {
                 op_code: LOP_LOADN,
                 d,

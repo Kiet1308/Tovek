@@ -2,7 +2,7 @@
 //! field names never establish a concrete type. Competing roles abstain.
 
 use super::{as_call, string};
-use crate::{Call, RValue};
+use crate::{BinaryOperation, Call, RValue};
 
 #[derive(Default)]
 pub(super) struct Signals {
@@ -11,6 +11,42 @@ pub(super) struct Signals {
     imports: u8,
     metatable: bool,
     index_table: bool,
+    predicate: Option<Predicate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Predicate {
+    Match,
+    Success,
+}
+
+fn comparison(value: &RValue) -> Option<Predicate> {
+    fn from_sides(left: &RValue, right: &RValue) -> Option<Predicate> {
+        let RValue::Index(field) = left else {
+            return None;
+        };
+        let key = string(&field.right)?.trim_start_matches('_');
+        if let RValue::Index(member) = right
+            && let RValue::Index(group) = member.left.as_ref()
+            && matches!(key, "Status" | "status" | "State" | "state")
+            && string(&group.right).is_some_and(|s| s.eq_ignore_ascii_case(key))
+            && matches!(
+                string(&member.right),
+                Some("Success" | "Succeeded" | "Resolved" | "Fulfilled")
+            )
+        {
+            return Some(Predicate::Success);
+        }
+        (matches!(field.left.as_ref(), RValue::Local(_)) && matches!(right, RValue::Local(_)))
+            .then_some(Predicate::Match)
+    }
+    let RValue::Binary(test) = value else {
+        return None;
+    };
+    if test.operation != BinaryOperation::Equal {
+        return None;
+    }
+    from_sides(&test.left, &test.right).or_else(|| from_sides(&test.right, &test.left))
 }
 
 const REPEAT: u16 = 1;
@@ -50,6 +86,7 @@ impl Signals {
     pub fn initializer(&mut self, value: &RValue) {
         self.parent_chain = script_ancestor(value);
         self.metatable = frozen_index(value);
+        self.predicate = comparison(value);
     }
 
     pub fn import(&mut self) {
@@ -70,6 +107,11 @@ impl Signals {
             result = Some((name, reason));
             Some(())
         };
+        match self.predicate {
+            Some(Predicate::Success) => accept("success", "successful_status_test")?,
+            Some(Predicate::Match) => accept("match", "field_equality_test")?,
+            None => {}
+        }
         if self.parent_chain && self.imports >= 2 {
             accept("Package", "package_require_root")?;
         }
@@ -145,6 +187,42 @@ fn frozen_index(value: &RValue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predicates_require_the_right_comparison_and_status_group() {
+        use crate::{Binary, Index, Literal, RcLocal};
+        fn field(object: RValue, key: &str) -> RValue {
+            Index::new(object, Literal::String(key.as_bytes().to_vec()).into()).into()
+        }
+        let test = |key: &str, value, op| {
+            RValue::Binary(Binary::new(
+                field(RcLocal::default().into(), key),
+                value,
+                op,
+            ))
+        };
+        let status = || field(field(RcLocal::default().into(), "Status"), "Resolved");
+        assert_eq!(
+            comparison(&test("_status", status(), BinaryOperation::Equal)),
+            Some(Predicate::Success)
+        );
+        assert_eq!(
+            comparison(&test("Item", status(), BinaryOperation::Equal)),
+            None
+        );
+        assert_eq!(
+            comparison(&test("status", status(), BinaryOperation::NotEqual)),
+            None
+        );
+        assert_eq!(
+            comparison(&test(
+                "Item",
+                RcLocal::default().into(),
+                BinaryOperation::Equal
+            )),
+            Some(Predicate::Match)
+        );
+    }
 
     #[test]
     fn require_multiple_signals_and_reject_conflicting_shapes() {

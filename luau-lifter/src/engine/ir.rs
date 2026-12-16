@@ -203,6 +203,15 @@ pub(super) struct Op {
     pub consumes: Option<PackId>,
     pub produces: Option<PackId>,
     pub closure: Option<ClosureSiteId>,
+    /// A comparison followed by two complementary LOADBs writes one
+    /// boolean value, provided no other control edge enters either load.
+    pub comparison: Option<Comparison>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Comparison {
+    pub result: Reg,
+    pub negate: bool,
 }
 
 #[derive(Debug)]

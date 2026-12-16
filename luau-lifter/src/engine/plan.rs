@@ -267,7 +267,12 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut marker = None;
     let mut limits = Vec::new();
     for (i, op) in ir.ops.iter().enumerate() {
-        let code = opcode(ir.instruction(OpId(i as u32)));
+        // A fused pair produces a regular single value.
+        let code = if op.comparison.is_some() {
+            LOP_LOADB
+        } else {
+            opcode(ir.instruction(OpId(i as u32)))
+        };
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
         let action = match code {
             LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Action::Omit,
