@@ -137,89 +137,45 @@ fn count_uses(ir: &mut FunctionIr<'_>) {
     }
 }
 
-/// Walk only affected joins. Each alias points to a distinct canonical
-/// value. A loop invariant carried as (initial, self) reduces to initial.
+/// Share the numeric join solver with the general CFG. Keep all original
+/// IDs for tracing and rewrite uses only after the complete solution exists.
 fn simplify(ir: &mut FunctionIr<'_>, pending: &[ValueId]) -> Result<(), Issue> {
-    let mut uses = vec![Vec::new(); ir.values.len()];
-    for &id in pending {
-        if let Definition::Join { inputs, .. } = ir.value(id).definition {
-            for arg in &ir.incoming[inputs.indices()] {
-                uses[arg.value.index()].push(id);
-            }
-        }
-    }
-    let mut fuel = 16 * (ir.incoming.len() + pending.len());
-    let mut todo = pending.to_vec();
-    while let Some(id) = todo.pop() {
-        let Definition::Join { inputs, block } = ir.value(id).definition else {
-            continue;
+    let aliases = cfg::ssa::trivial::Aliases::solve(
+        ir.values.len(),
+        pending.iter().rev().map(|&id| {
+            let Definition::Join { inputs, .. } = ir.value(id).definition else {
+                unreachable!("every pending parameter was sealed")
+            };
+            (
+                id.0,
+                ir.incoming[inputs.indices()].iter().map(|a| a.value.0),
+            )
+        }),
+    );
+    if let Some(id) = aliases.unseeded() {
+        let Definition::Join { block, .. } = ir.value(ValueId(id)).definition else {
+            return Err(Pc(0).issue(Refusal::Unsafe("lost_parameter")));
         };
         let pc = ir.ops[ir.blocks[block.index()].ops.start as usize].pc;
-        let mut first = None;
-        let mut trivial = true;
-        for arg in &ir.incoming[inputs.indices()] {
-            let value = canonical(&mut ir.values, arg.value, pc, &mut fuel)?;
-            if value == id {
-                continue;
-            }
-            if first.is_some_and(|other| value != other) {
-                trivial = false;
-                break;
-            }
-            first = Some(value);
-        }
-        if trivial {
-            let Some(value) = first else {
-                return Err(pc.issue(Refusal::Unsupported("cyclic_value_without_entry")));
-            };
-            ir.values[id.index()].definition = Definition::Alias(value);
-            let affected = std::mem::take(&mut uses[id.index()]);
-            if matches!(ir.value(value).definition, Definition::Join { .. }) {
-                fuel = fuel
-                    .checked_sub(affected.len())
-                    .ok_or_else(|| pc.issue(Refusal::Budget("join_work")))?;
-                uses[value.index()].extend_from_slice(&affected);
-            }
-            todo.extend(affected);
-        }
+        return Err(pc.issue(Refusal::Unsupported("cyclic_value_without_entry")));
     }
-    fuel += (ir.reads.len() + ir.incoming.len() + ir.captures.len() + pending.len()) * 4;
+    let root = |id: ValueId| ValueId(aliases.value(id.0));
     for &id in pending {
-        canonical(&mut ir.values, id, Pc(0), &mut fuel)?;
+        let value = root(id);
+        if id != value {
+            ir.values[id.index()].definition = Definition::Alias(value);
+        }
     }
     for value in &mut ir.reads {
-        *value = canonical(&mut ir.values, *value, Pc(0), &mut fuel)?;
+        *value = root(*value);
     }
     for arg in &mut ir.incoming {
-        arg.value = canonical(&mut ir.values, arg.value, Pc(0), &mut fuel)?;
+        arg.value = root(arg.value);
     }
     for capture in &mut ir.captures {
         if let Capture::Value(value) = capture {
-            *value = canonical(&mut ir.values, *value, Pc(0), &mut fuel)?;
+            *value = root(*value);
         }
     }
     Ok(())
-}
-
-fn canonical(
-    values: &mut [Value],
-    start: ValueId,
-    pc: Pc,
-    fuel: &mut usize,
-) -> Result<ValueId, Issue> {
-    let mut current = start;
-    loop {
-        *fuel = fuel
-            .checked_sub(1)
-            .ok_or_else(|| pc.issue(Refusal::Budget("join_work")))?;
-        if let Definition::Alias(next) = values[current.index()].definition {
-            current = next;
-        } else {
-            break;
-        }
-    }
-    if start != current {
-        values[start.index()].definition = Definition::Alias(current);
-    }
-    Ok(current)
 }

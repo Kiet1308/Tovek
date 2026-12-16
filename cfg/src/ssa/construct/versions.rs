@@ -156,7 +156,7 @@ struct AssignmentFacts {
     again: Vec<(u32, u32)>,
     stored: Vec<u32>,
     parameter_registers: FxHashSet<usize>,
-    alike: FxHashMap<u32, u32>,
+    alike: crate::ssa::trivial::Aliases,
 }
 
 pub(super) type Constructed = (usize, RegisterGroups, Vec<(RcLocal, FxHashSet<RcLocal>)>, Vec<FxHashSet<RcLocal>>);
@@ -799,14 +799,13 @@ impl<'a> Constructor<'a> {
         }
         let parameter_registers = self.original_parameters.iter().filter_map(|parameter| self.register_of(parameter)).collect::<FxHashSet<_>>();
         let joins = self.joins().collect::<Vec<_>>();
-        let alike = Self::alike(&joins);
-        let value = |mut version: u32| {
-            while let Some(&next) = alike.get(&version) { version = next; }
-            version
-        };
+        let alike = crate::ssa::trivial::Aliases::solve(
+            self.versions.len(), joins.iter().map(|&(id, args)| (id, args.iter().copied())));
+        let value = |version| alike.value(version);
         let mut last_reads = self.versions.iter().map(|version| version.last_read).collect::<Vec<_>>();
         let mut readers = self.versions.iter().map(|version| version.readers).collect::<Vec<_>>();
-        for &parameter in alike.keys() {
+        for &(parameter, _) in &joins {
+            if !alike.removed(parameter) { continue; }
             let value = value(parameter) as usize;
             last_reads[value] = last_reads[value].max(last_reads[parameter as usize]);
             readers[value] += readers[parameter as usize];
@@ -817,7 +816,7 @@ impl<'a> Constructor<'a> {
                 || self.registers[number].as_ref().is_some_and(|register| passed.contains_key(register))
         };
         let mut versions = (0..self.versions.len() as u32)
-            .filter(|version| self.versions[*version as usize].defined != 0 && !alike.contains_key(version))
+            .filter(|version| self.versions[*version as usize].defined != 0 && !alike.removed(*version))
             .map(|version| (self.versions[version as usize].register, self.versions[version as usize].defined, version))
             .collect::<Vec<_>>();
         versions.sort_unstable();
@@ -998,23 +997,9 @@ impl<'a> Constructor<'a> {
         })
     }
 
-    /// What a parameter always is, if it only takes one value or itself.
-    fn alike(parameters: &[(u32, &[u32])]) -> FxHashMap<u32, u32> {
-        let mut alike = FxHashMap::default();
-        loop {
-            let known = alike.len();
-            for &(parameter, arguments) in parameters {
-                let mut values = arguments.iter().map(|argument| *alike.get(argument).unwrap_or(argument)).filter(|&value| value != parameter);
-                if let Some(value) = values.next() && values.all(|other| other == value) { alike.insert(parameter, value); }
-            }
-            if alike.len() == known { break; }
-        }
-        alike
-    }
-
     /// The versions that join a different one of their register in a parameter.
-    fn joined_versions(&self, alike: &FxHashMap<u32, u32>) -> FxHashSet<u32> {
-        self.joins().filter(|(parameter, _)| !alike.contains_key(parameter))
+    fn joined_versions(&self, alike: &crate::ssa::trivial::Aliases) -> FxHashSet<u32> {
+        self.joins().filter(|(parameter, _)| !alike.removed(*parameter))
             .flat_map(|(_, arguments)| arguments.iter().copied()).collect()
     }
 
