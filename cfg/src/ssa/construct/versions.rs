@@ -148,6 +148,17 @@ struct Assigned {
     version: u32,
 }
 
+/// Facts shared by register reuse and copy propagation. Initial cells
+/// may have several predecessors. An ordinary update has just one.
+#[derive(Default)]
+struct AssignmentFacts {
+    initial: Vec<(u32, Vec<u32>)>,
+    again: Vec<(u32, u32)>,
+    stored: Vec<u32>,
+    parameter_registers: FxHashSet<usize>,
+    alike: FxHashMap<u32, u32>,
+}
+
 pub(super) type Constructed = (usize, RegisterGroups, Vec<(RcLocal, FxHashSet<RcLocal>)>, Vec<FxHashSet<RcLocal>>);
 
 impl<'a> Constructor<'a> {
@@ -617,7 +628,7 @@ impl<'a> Constructor<'a> {
         let local_count = self.versions.len();
         // defaults() reads register identities. The optional trace writes SSA
         // locals into those same statements before copy propagation.
-        let defaults = if in_place { Vec::new() } else { self.defaults() };
+        let defaults = if in_place || self.copies.is_empty() { Vec::new() } else { self.defaults() };
         if self.captures_register || in_place || self.function.provenance.is_some() { self.write(&[], true); }
         if self.function.provenance.is_some() { super::record_provenance(self.function); }
 
@@ -638,23 +649,18 @@ impl<'a> Constructor<'a> {
             self.parameters.iter().flatten().map(|parameter| parameter.0).collect()
         };
         let held = if self.assigned.is_empty() { FxHashSet::default() } else { self.loop_held() };
-        let mut replaced = std::mem::take(&mut self.assigned).into_iter()
+        let replaced = std::mem::take(&mut self.assigned).into_iter()
             .filter_map(|assigned| Some((assigned.version, self.replaced(&assigned, &passed, &joins, &held)?)))
             .collect::<Vec<_>>();
         self.join_assigned_cells(&replaced, &mut passed);
-        let again = self.assigned_again(&passed);
-        let stores = again.iter().map(|&(version, _)| version).filter(|&version| !self.versions[version as usize].tested).collect::<FxHashSet<_>>();
-        // What the arms of an `if` statement store; `a and b or c` tests `b`.
-        let stored = self.joins().into_iter().filter(|(_, arguments)| arguments.iter().all(|argument| stores.contains(argument)))
-            .map(|(parameter, _)| parameter).collect::<Vec<_>>();
-        replaced.extend(again);
+        let assignments = self.assigned_again(&passed, replaced);
         if in_place {
             if !self.captures_register { self.record_captured_upvalues(); }
-            self.record_assignments(replaced, stored);
+            self.record_assignments(assignments);
             return self.finish_in_place(local_count, passed);
         }
 
-        let gone = self.propagate_copies(&passed, &replaced, defaults);
+        let gone = self.propagate_copies(&passed, &assignments, defaults);
         let copies = gone.iter().map(|&(_, from)| from).collect::<Vec<_>>();
         self.inherit(&copies, &mut passed);
         for argument in 0..self.arguments.len() { self.arguments[argument] = self.value(self.arguments[argument]); }
@@ -672,37 +678,57 @@ impl<'a> Constructor<'a> {
             if version.assigned { version.local.as_ref().unwrap().0.lock().4.assigned = true; }
         }
         if !self.captures_register { self.record_captured_upvalues(); }
-        self.record_assignments(replaced, stored);
+        self.record_assignments(assignments);
         self.finish(local_count, passed)
     }
 
-    /// The pairs of versions of one variable, `replaced` the values each
-    /// assignment replaces; `stored` the joins of what arms store.
-    fn record_assignments(&mut self, replaced: Vec<(u32, Vec<u32>)>, stored: Vec<u32>) {
-        let assignments = replaced.into_iter().flat_map(|(version, replaced)| replaced.into_iter().map(move |before| (version, before)))
-            .filter(|&(version, before)| {
-                let [value, before] = [version, before].map(|version| self.versions[version as usize].value);
-                value == version && value != before && self.versions[before as usize].register == self.versions[value as usize].register
+    /// Resolve the assignment pairs after copy propagation and the last
+    /// phi simplification. The earlier join answers no longer apply.
+    fn record_assignments(&mut self, facts: AssignmentFacts) {
+        for parameter in facts.stored { self.local(parameter).0.lock().4.assigned = true; }
+        if facts.initial.is_empty() && facts.again.is_empty() { return; }
+        let mut pairs = facts.initial.into_iter()
+            .flat_map(|(version, replaced)| replaced.into_iter().map(move |before| (version, before)))
+            .chain(facts.again)
+            .filter_map(|(version, before)| {
+                let value = &self.versions[version as usize];
+                let before = self.versions[before as usize].value;
+                (value.value == version && version != before && self.versions[before as usize].register == value.register)
+                    .then_some((version, before, false))
             })
             .collect::<Vec<_>>();
-        let arguments = self.joins().into_iter().map(|(parameter, arguments)| (parameter, arguments.to_vec())).collect::<FxHashMap<_, _>>();
-        // An expression may give a value where paths meet, unless the value
-        // comes back to it.
-        let expression = |version: u32, before: u32| {
-            let mut pending = vec![before];
+        if pairs.is_empty() { return; }
+
+        // A join is an expression when it does not carry back the value
+        // being assigned. Borrow its operand slice, once, and reuse the
+        // reachability worklist. No AST owners are added during this walk.
+        let arguments = self.joins().collect::<FxHashMap<_, _>>();
+        if !arguments.is_empty() {
+            let mut pending = Vec::new();
             let mut seen = FxHashSet::default();
-            arguments.contains_key(&before) && !std::iter::from_fn(|| {
-                let next = pending.pop()?;
-                if seen.insert(next) { pending.extend(arguments.get(&next).into_iter().flatten().copied()); }
-                Some(next)
-            }).any(|next| next == version)
-        };
-        for parameter in stored { self.local(parameter).0.lock().4.assigned = true; }
-        self.assignments = assignments.into_iter().map(|(version, before)| {
-            let before = self.versions[before as usize].value;
+            for (version, before, expression) in &mut pairs {
+                let Some(inputs) = arguments.get(before) else { continue };
+                pending.clear();
+                pending.extend_from_slice(inputs);
+                seen.clear();
+                seen.insert(*before);
+                *expression = true;
+                while let Some(next) = pending.pop() {
+                    if next == *version {
+                        *expression = false;
+                        break;
+                    }
+                    if seen.insert(next) && let Some(more) = arguments.get(&next) {
+                        pending.extend_from_slice(more);
+                    }
+                }
+            }
+        }
+        drop(arguments);
+        self.assignments = pairs.into_iter().map(|(version, before, expression)| {
             let pair = (self.local(version).clone(), self.local(before).clone());
             pair.0.0.lock().4.assigned = true;
-            if !expression(version, before) { pair.1.0.lock().4.assigned = true; }
+            if !expression { pair.1.0.lock().4.assigned = true; }
             pair
         }).collect();
     }
@@ -765,10 +791,14 @@ impl<'a> Constructor<'a> {
     fn assigned_again(
         &self,
         passed: &FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
-    ) -> Vec<(u32, Vec<u32>)> {
-        if self.function.inlined_elsewhere { return Vec::new(); }
-        let parameters = self.original_parameters.iter().map(|parameter| self.register_of(parameter)).collect::<FxHashSet<_>>();
-        let joins = self.joins();
+        initial: Vec<(u32, Vec<u32>)>,
+    ) -> AssignmentFacts {
+        if self.function.inlined_elsewhere {
+            debug_assert!(initial.is_empty());
+            return AssignmentFacts::default();
+        }
+        let parameter_registers = self.original_parameters.iter().filter_map(|parameter| self.register_of(parameter)).collect::<FxHashSet<_>>();
+        let joins = self.joins().collect::<Vec<_>>();
         let alike = Self::alike(&joins);
         let value = |mut version: u32| {
             while let Some(&next) = alike.get(&version) { version = next; }
@@ -783,7 +813,7 @@ impl<'a> Constructor<'a> {
         }
         let kept = |version: u32| {
             let number = self.versions[version as usize].register;
-            self.upvalues[number].is_some() || parameters.contains(&Some(number))
+            self.upvalues[number].is_some() || parameter_registers.contains(&number)
                 || self.registers[number].as_ref().is_some_and(|register| passed.contains_key(register))
         };
         let mut versions = (0..self.versions.len() as u32)
@@ -796,11 +826,11 @@ impl<'a> Constructor<'a> {
             if register.len() == 1 || kept(register[0].2) { continue; }
             let mut last = register[0].2;
             for &(_, defined, version) in &register[1..] {
-                if last_reads[last as usize] > defined && !self.versions[version as usize].copied { found.push((version, vec![last])); }
+                if last_reads[last as usize] > defined && !self.versions[version as usize].copied { found.push((version, last)); }
                 if last_reads[version as usize] > last_reads[last as usize] { last = version; }
             }
         }
-        let mut variables = found.iter().flat_map(|(version, before)| before.iter().chain([version])).copied().collect::<FxHashSet<_>>();
+        let mut variables = found.iter().flat_map(|&(version, before)| [before, version]).collect::<FxHashSet<_>>();
         let mut updates = self.updates.iter()
             .filter(|(_, _, temporary)| temporary.is_none_or(|temporary| temporary == NONE || readers[temporary as usize] == 1))
             .map(|&(version, before, temporary)| (version, value(before), temporary.is_some()))
@@ -818,13 +848,18 @@ impl<'a> Constructor<'a> {
                     || readers[before as usize] > 1 && !self.versions[before as usize].table && self.versions[before as usize].defined != 0;
                 if variable {
                     variables.extend([version, before]);
-                    found.push((version, vec![before]));
+                    found.push((version, before));
                 }
                 !variable
             });
             if variables.len() == known { break; }
         }
-        found
+        let stores = found.iter().map(|&(v, _)| v)
+            .filter(|&v| !self.versions[v as usize].tested).collect::<FxHashSet<_>>();
+        let stored = joins.into_iter()
+            .filter(|(_, args)| args.iter().all(|v| stores.contains(v)))
+            .map(|(parameter, _)| parameter).collect();
+        AssignmentFacts { initial, again: found, stored, parameter_registers, alike }
     }
 
     /// The versions a `for` loop holds in its register: its control, and the
@@ -957,10 +992,10 @@ impl<'a> Constructor<'a> {
     }
 
     /// Every parameter and its arguments.
-    fn joins(&self) -> Vec<(u32, &[u32])> {
-        self.parameters.iter().zip(&self.incoming_of).flat_map(|(parameters, edges)| {
-            parameters.iter().map(|&(parameter, first)| (parameter, &self.arguments[first..first + edges.len()]))
-        }).collect()
+    fn joins(&self) -> impl Iterator<Item = (u32, &[u32])> {
+        self.parameters.iter().zip(&self.incoming_of).flat_map(move |(parameters, edges)| {
+            parameters.iter().map(move |&(parameter, first)| (parameter, &self.arguments[first..first + edges.len()]))
+        })
     }
 
     /// What a parameter always is, if it only takes one value or itself.
@@ -978,10 +1013,8 @@ impl<'a> Constructor<'a> {
     }
 
     /// The versions that join a different one of their register in a parameter.
-    fn joined_versions(&self) -> FxHashSet<u32> {
-        let parameters = self.joins();
-        let alike = Self::alike(&parameters);
-        parameters.iter().filter(|(parameter, _)| !alike.contains_key(parameter))
+    fn joined_versions(&self, alike: &FxHashMap<u32, u32>) -> FxHashSet<u32> {
+        self.joins().filter(|(parameter, _)| !alike.contains_key(parameter))
             .flat_map(|(_, arguments)| arguments.iter().copied()).collect()
     }
 
@@ -990,33 +1023,32 @@ impl<'a> Constructor<'a> {
     fn propagate_copies(
         &mut self,
         passed: &FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
-        replaced: &[(u32, Vec<u32>)],
+        assignments: &AssignmentFacts,
         defaults: Vec<u32>,
     ) -> Vec<((usize, usize), u32)> {
         let _timer = ast::prof::Timer::new(&ast::prof::C_PROPAGATE);
         let _phase = ast::telemetry::Span::new("SSA_PROPAGATE_COPIES");
+        if self.copies.is_empty() { return Vec::new(); }
         let cells = self.registers.iter().zip(&self.upvalues)
             .map(|(register, upvalue)| upvalue.is_some()
                 || register.as_ref().is_some_and(|register| !passed.is_empty() && passed.contains_key(register)))
             .collect::<Vec<_>>();
         let mut copies = std::mem::take(&mut self.copies);
-        // A parameter keeps its register throughout: a copy into it is an
-        // assignment of the source.
-        let parameters = self.original_parameters.iter().filter(|_| !self.function.inlined_elsewhere)
-            .map(|parameter| self.register_of(parameter)).collect::<FxHashSet<_>>();
-        // A variable assigned again keeps its values apart from what they copy,
-        // as does one whose value joins another from a second variable.
-        let variables = replaced.iter().flat_map(|(version, replaced)| replaced.iter().chain([version])).copied()
+        // An assignment retains its register. Only the original joins
+        // are consulted here, before any operands have been rewritten.
+        let variables = assignments.initial.iter()
+            .flat_map(|(version, earlier)| earlier.iter().chain([version])).copied()
+            .chain(assignments.again.iter().flat_map(|&(version, earlier)| [earlier, version]))
             .chain(defaults).collect::<FxHashSet<_>>();
         let cell = |version: u32| cells[self.versions[version as usize].register];
         // `a or b` tests a copy of `a`.
         let takes_over = |copy: &Copy| !self.function.inlined_elsewhere && self.versions[copy.from as usize].joined && !self.versions[copy.from as usize].tested
             && self.versions[copy.to as usize].reads > 1 && !self.versions[copy.from as usize].copied
             && !cell(copy.from) && !cell(copy.to);
-        let joined = if copies.iter().any(takes_over) { self.joined_versions() } else { FxHashSet::default() };
+        let joined = if copies.iter().any(takes_over) { self.joined_versions(&assignments.alike) } else { FxHashSet::default() };
         let mut assigned = Vec::new();
         copies.retain(|copy| {
-            let assigns = parameters.contains(&Some(self.versions[copy.from as usize].register)) || variables.contains(&copy.from)
+            let assigns = assignments.parameter_registers.contains(&self.versions[copy.from as usize].register) || variables.contains(&copy.from)
                 || takes_over(copy) && joined.contains(&copy.from);
             if assigns { assigned.push(copy.from); }
             !assigns && !variables.contains(&copy.to)
@@ -1054,11 +1086,12 @@ impl<'a> Constructor<'a> {
         let mut blocks = (0..self.dfs.len()).filter(|&block| !self.parameters[block].is_empty()).collect::<Vec<_>>();
         blocks.sort_unstable_by_key(|&block| self.dfs[block]);
         let mut removed = Vec::new();
+        let mut value_of = Vec::new();
         for block in blocks {
             let edges = self.incoming_of[block].len();
             let mut parameters = std::mem::take(&mut self.parameters[block]);
             let values = removed.len();
-            let mut value_of = Vec::new();
+            value_of.clear();
             parameters.retain(|&(parameter, first)| {
                 let arguments = &self.arguments[first..first + edges];
                 if arguments.iter().any(|argument| *argument != arguments[0]) { return true; }
@@ -1070,7 +1103,7 @@ impl<'a> Constructor<'a> {
                 }
                 false
             });
-            for (&parameter, value) in removed[values..].iter().zip(value_of) {
+            for (&parameter, value) in removed[values..].iter().zip(value_of.iter().copied()) {
                 self.versions[parameter as usize].value = value;
             }
             self.parameters[block] = parameters;
