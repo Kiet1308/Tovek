@@ -6,3 +6,6 @@
   real technical dependency.
 - On long runs, post a short progress update about every 60 seconds,
   at a natural break, then continue.
+- If my suggestion conflicts with what you see in the code or data,
+  say so and explain why. If you're unsure, investigate before you
+  answer. If you were wrong, name the exact mistake and fix it.
