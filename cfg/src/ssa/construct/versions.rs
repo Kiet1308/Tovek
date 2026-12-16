@@ -103,7 +103,9 @@ pub(super) struct Constructor<'a> {
     /// one that is not of it.
     starts: Vec<u64>,
     sealed: Vec<bool>,
-    incomplete: Vec<Vec<u32>>,
+    /// The unsealed entry has no predecessors. Other blocks use their
+    /// final parameter rows for both pending and completed joins.
+    entry_reads: Vec<u32>,
     /// Of every block: its parameters, and where their arguments start in
     /// `arguments`, one per incoming edge.
     parameters: Vec<Vec<(u32, usize)>>,
@@ -164,11 +166,15 @@ pub(super) type Constructed = (usize, RegisterGroups, Vec<(RcLocal, FxHashSet<Rc
 impl<'a> Constructor<'a> {
     pub fn new(function: &'a mut Function, upvalues_in: &[RcLocal]) -> Self {
         let entry = function.entry().unwrap();
-        let dfs = Dfs::new(function.graph(), entry).iter(function.graph()).collect::<Vec<_>>();
+        let count = function.graph().node_count();
+        let mut dfs = Vec::with_capacity(count);
+        dfs.extend(Dfs::new(function.graph(), entry).iter(function.graph()));
         let mut rank = vec![usize::MAX; function.graph().node_bound()];
         for (index, node) in dfs.iter().enumerate() { rank[node.index()] = index; }
-        for node in function.blocks().map(|(node, _)| node).collect::<Vec<_>>() {
-            if rank[node.index()] == usize::MAX { function.remove_block(node); }
+        if dfs.len() < count {
+            let unreachable = function.blocks().map(|(node, _)| node)
+                .filter(|node| rank[node.index()] == usize::MAX).collect::<Vec<_>>();
+            for node in unreachable { function.remove_block(node); }
         }
         let mut incoming = Vec::with_capacity(function.graph().edge_count());
         let incoming_of = dfs.iter().map(|&node| {
@@ -177,12 +183,19 @@ impl<'a> Constructor<'a> {
                 .map(|edge| (edge.id(), rank[edge.source().index()])));
             start..incoming.len()
         }).collect();
-        let starts = dfs.iter().map(|&node| function.block_pc_range(node).map_or(0, |range| range.start as u64 + 1)).collect();
+        let mut statements = 0usize;
+        let starts = dfs.iter().map(|&node| {
+            statements += function.block(node).unwrap().len();
+            function.block_pc_range(node).map_or(0, |range| range.start as u64 + 1)
+        }).collect();
+        // Keep speculative reservations bounded. Very wide input can
+        // have many statements with no local destinations.
+        let reserve = statements.min((256 * 1024) / std::mem::size_of::<Version>());
         let lifted = function.lifted_ids.clone();
         let registers = (lifted.end - lifted.start) as usize;
         let mut this = Self {
             sealed: vec![false; dfs.len()],
-            incomplete: vec![Vec::new(); dfs.len()],
+            entry_reads: Vec::new(),
             parameters: vec![Vec::new(); dfs.len()],
             arguments: Vec::new(),
             pending: Vec::new(),
@@ -193,8 +206,8 @@ impl<'a> Constructor<'a> {
             upvalues_in: IndexMap::with_capacity_and_hasher(upvalues_in.len(), Default::default()),
             definitions: Definitions::new(dfs.len(), registers),
             first_id: ast::current_local_id(),
-            versions: Vec::new(),
-            operands: Vec::new(),
+            versions: Vec::with_capacity(reserve),
+            operands: Vec::with_capacity(2 * reserve),
             copies: Vec::new(),
             captures_upvalue: false,
             captures_register: false,
@@ -347,10 +360,11 @@ impl<'a> Constructor<'a> {
                 if matches!(statement, ast::Statement::NumForInit(_) | ast::Statement::NumForNext(_)
                     | ast::Statement::GenericForInit(_) | ast::Statement::GenericForNext(_))
                 {
-                    for written in statement.values_written() {
+                    statement.visit_local_writes(&mut |written| {
                         let register = self.register(written);
                         if let Some(version) = self.definitions.get(block, register) { self.versions[version as usize].loop_control = true; }
-                    }
+                        true
+                    });
                 }
                 if let Some((register, value)) = target {
                     let copied = statement.as_assign().is_some_and(|assign| self.function.globals.is_copied(assign.node_origin.1));
@@ -383,21 +397,16 @@ impl<'a> Constructor<'a> {
 
             let mut seal = seals.heads[block];
             while seal != usize::MAX {
-                // Parameters are sealed in the order they were created.
-                for parameter in std::mem::take(&mut self.incomplete[seal]) {
-                    if self.upvalues[self.versions[parameter as usize].register].is_none() {
-                        self.add_arguments(seal, parameter);
-                    }
-                }
+                self.seal_arguments(seal);
                 self.sealed[seal] = true;
                 seal = seals.next[seal];
             }
         }
-        // TODO: this is a bit meh, maybe don't use argument_map directly
-        let incomplete = std::mem::take(&mut self.incomplete[0]);
-        let mut param_registers = Vec::with_capacity(self.function.parameters.len());
+        let incomplete = std::mem::take(&mut self.entry_reads);
+        let mut param_registers = Vec::new();
         // A captured parameter's cell holds its entry value, read or not.
         if !incomplete.is_empty() || self.captures_register {
+            param_registers.reserve_exact(self.function.parameters.len());
             for index in 0..self.function.parameters.len() {
                 let parameter = self.function.parameters[index].clone();
                 let register = self.register(&parameter);
@@ -422,7 +431,7 @@ impl<'a> Constructor<'a> {
                 self.entry_nils.push(version);
             }
         }
-        assert!(self.incomplete.iter().all(Vec::is_empty));
+        debug_assert!(self.arguments.iter().all(|&argument| argument != NONE));
         ast::set_local_id_base(self.first_id + self.versions.len() as u64);
     }
 

@@ -25,19 +25,29 @@ impl Constructor<'_> {
         version
     }
 
-    /// Complete a parameter created before the block was sealed. The
-    /// register may already have been overwritten in that block.
-    pub(super) fn add_arguments(&mut self, block: usize, parameter: u32) {
-        let register = self.versions[parameter as usize].register;
-        self.reserve_arguments(block, parameter);
-        self.finish_arguments(register);
+    /// The row was reserved on the first read. Fill it in creation
+    /// order, even when the register was overwritten after that read.
+    pub(super) fn seal_arguments(&mut self, block: usize) {
+        let count = self.parameters[block].len();
+        for index in 0..count {
+            let (parameter, slot) = self.parameters[block][index];
+            let register = self.versions[parameter as usize].register;
+            self.schedule(block, parameter, slot);
+            self.finish_arguments(register);
+        }
+        debug_assert_eq!(count, self.parameters[block].len());
     }
 
-    fn reserve_arguments(&mut self, block: usize, parameter: u32) {
-        let edges = self.incoming_of[block].clone();
+    fn reserve_arguments(&mut self, block: usize, parameter: u32) -> usize {
         let slot = self.arguments.len();
-        self.arguments.resize(slot + edges.len(), NONE);
+        self.arguments
+            .resize(slot + self.incoming_of[block].len(), NONE);
         self.parameters[block].push((parameter, slot));
+        slot
+    }
+
+    fn schedule(&mut self, block: usize, parameter: u32, slot: usize) {
+        let edges = self.incoming_of[block].clone();
         if !edges.is_empty() {
             self.pending.push(Pending {
                 parameter,
@@ -55,7 +65,11 @@ impl Constructor<'_> {
         let version = loop {
             if !self.sealed[block] {
                 let version = self.phi(block, register);
-                self.incomplete[block].push(version);
+                if block == 0 {
+                    self.entry_reads.push(version);
+                } else if self.upvalues[register].is_none() {
+                    self.reserve_arguments(block, version);
+                }
                 self.definitions.set(block, register, version);
                 break version;
             }
@@ -63,7 +77,8 @@ impl Constructor<'_> {
             if incoming.len() != 1 {
                 let version = self.phi(block, register);
                 self.definitions.set(block, register, version);
-                self.reserve_arguments(block, version);
+                let slot = self.reserve_arguments(block, version);
+                self.schedule(block, version, slot);
                 break version;
             }
             block = self.incoming[incoming.start].1;
@@ -144,7 +159,7 @@ mod tests {
             let version = state.find(DEPTH - 1, slot);
             assert_eq!(version, 0);
             assert!(state.pending.is_empty());
-            assert_eq!(state.incomplete[0].len(), 1);
+            assert_eq!(state.entry_reads.len(), 1);
             let count = if parallel { DEPTH } else { 1 };
             assert_eq!(state.versions.len(), count);
             for i in 0..DEPTH {
