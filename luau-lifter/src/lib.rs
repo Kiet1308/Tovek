@@ -1220,17 +1220,6 @@ fn unsupported_structuring_sentinel() -> ast::Block {
     ])
 }
 
-fn fallback_has_synthetic_control(fallback: &restructure::CertifiedFallback) -> bool {
-    fallback.synthetic_locals.iter().any(|synthetic| {
-        matches!(
-            synthetic.role,
-            restructure::SyntheticRole::ProgramCounter
-                | restructure::SyntheticRole::DispatchSignal
-                | restructure::SyntheticRole::DispatchExit
-        )
-    })
-}
-
 /// Select the only state-machine fallback through one policy-aware boundary.
 /// Both initial proof rejection and residual-control recovery pass through
 /// this boundary, so neither can bypass strict no-synthetic-control mode.
@@ -1239,14 +1228,13 @@ fn certified_fallback_for_policy(
     locals_to_ignore: &FxHashSet<ast::RcLocal>,
     policy: ControlFlowOutputPolicy,
 ) -> Option<ast::Block> {
-    let fallback =
-        restructure::lift_certified_fallback_with_ignored_locals(function, locals_to_ignore)?;
-    if policy == ControlFlowOutputPolicy::StrictNoSyntheticControl
-        && fallback_has_synthetic_control(&fallback)
-    {
+    // Every certified fallback builds a program counter. A strict request
+    // can reject it before allocating a single synthetic local or state.
+    if policy == ControlFlowOutputPolicy::StrictNoSyntheticControl {
         return None;
     }
-    Some(fallback.block)
+    restructure::lift_certified_fallback_with_ignored_locals(function, locals_to_ignore)
+        .map(|fallback| fallback.block)
 }
 
 /// Diagnostic: dump every block and edge of a lifted CFG to stderr.
@@ -1835,9 +1823,7 @@ fn decompile_function(
     }
     // The proof-driven pass is read-only: it never mutates CFG nodes or nested
     // AST containers, so it can borrow the CFG for its proof. Keep the
-    // original in an Option so the expensive recursive clone is created only
-    // when source-like structuring actually rejects this function (or when a
-    // later residual-control check needs a retry).
+    // original in an Option to transfer ownership to at most one fallback.
     let mut fallback_source = Some(function);
     // Source-like structuring may mint temporary export locals while proving
     // nested-loop live-outs.  If that speculative attempt is rejected, rewind
@@ -1850,7 +1836,6 @@ fn decompile_function(
     );
     let params;
     let is_variadic = fallback_source.as_ref().unwrap().is_variadic;
-    let mut fallback_function = None;
     let mut used_certified_dispatcher = false;
     // A straight-line function is its own structure. Without a trace (whose
     // node origins record clones) its statements move out of the CFG instead
@@ -1903,11 +1888,9 @@ fn decompile_function(
                     );
                 }
                 ast::set_local_id_base(source_like_id_base);
-                // Preserve an untouched CFG before a fallback consumes the
-                // original. This clone is paid
-                // only on the uncommon source-like rejection path.
+                // This path has no later dispatcher retry. Consume the
+                // original without recursively duplicating its AST.
                 let function = fallback_source.take().unwrap();
-                fallback_function = Some(function.deep_clone());
                 used_certified_dispatcher = true;
                 let locals_to_ignore = upvalues_in.iter().chain(params.iter()).cloned().collect();
                 let block =
@@ -1956,13 +1939,11 @@ fn decompile_function(
         if used_source_like {
             ast::set_local_id_base(source_like_id_base);
         }
-        let fallback_function = fallback_function
-            .or_else(|| fallback_source.take().map(|function| function.deep_clone()));
         let moved = used_source_like && trace.is_none();
         if control_flow_policy == ControlFlowOutputPolicy::StrictNoSyntheticControl || moved {
             debug_assert!(!moved, "a structured function has no residual control flow");
             lifted = unsupported_structuring_sentinel();
-        } else if let Some(fallback) = fallback_function.and_then(|function| {
+        } else if let Some(fallback) = fallback_source.take().and_then(|function| {
             used_certified_dispatcher = true;
             certified_fallback_for_policy(function, &locals_to_ignore, control_flow_policy)
         }) {
@@ -2013,7 +1994,9 @@ fn decompile_function(
         // A dispatcher introduced for an inner region can expose a now-local
         // direct-label set in its parent. Iterate to a fixed point so one pass
         // does not leave a validly lowerable residual label behind.
-        while ast::simplify_gotos::structure_irreducible_dispatchers(&mut block.lock()) != 0 {}
+        if control_flow_policy == ControlFlowOutputPolicy::AllowCertifiedDispatcher {
+            while ast::simplify_gotos::structure_irreducible_dispatchers(&mut block.lock()) != 0 {}
+        }
 
         // Capture a typed reason at the function boundary. The final chunk-level
         // invariant still decides success/failure, but this preserves which
@@ -2217,6 +2200,7 @@ mod option_tests {
             allow.is_some(),
             "diagnostic dispatcher mode should allow fallback"
         );
+        let base = ast::current_local_id();
         assert!(
             certified_fallback_for_policy(
                 function,
@@ -2225,6 +2209,7 @@ mod option_tests {
             )
             .is_none()
         );
+        assert_eq!(ast::current_local_id(), base, "strict mode minted a dispatcher local");
     }
 
     #[test]

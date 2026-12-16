@@ -21,7 +21,7 @@ use ast::{
 };
 use cfg::{block::BlockEdge, function::Function};
 use itertools::Either;
-use petgraph::{stable_graph::NodeIndex, visit::EdgeRef};
+use petgraph::stable_graph::NodeIndex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Purpose of a local synthesized by the certified CFG fallback.
@@ -81,12 +81,13 @@ pub fn lift_with_ignored_locals(
 }
 
 pub fn lift_certified_with_ignored_locals(
-    function: Function,
+    mut function: Function,
     locals_to_ignore: &FxHashSet<RcLocal>,
 ) -> Option<CertifiedFallback> {
+    let id = function.id;
     let rejected = |reason: &str| {
         if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
-            eprintln!("dispatcher rejected function id={} reason={reason}", function.id);
+            eprintln!("dispatcher rejected function id={id} reason={reason}");
         }
         None
     };
@@ -154,40 +155,15 @@ pub fn lift_certified_with_ignored_locals(
         .enumerate()
         .map(|(state, &node)| (node, state))
         .collect();
-    let state_local = fresh_synthetic_local(&function, "controlFlowState");
-
-    let mut plans = Vec::with_capacity(nodes.len());
+    // Collect facts from the original states. A rejected capture proof must
+    // not pay for a dispatch tree, clones of every block, or fresh bindings.
     let mut state_facts = Vec::with_capacity(nodes.len());
     let mut state_successors = Vec::with_capacity(nodes.len());
     for &node in &nodes {
-        let statements = function.block(node)?.clone().0;
-        let edges = function
-            .edges(node)
-            .map(|edge| (edge.target(), edge.weight().clone()))
-            .collect::<Vec<_>>();
-        state_successors.push(edges.iter().map(|(target, _)| *target).collect());
-        state_facts.push(analyze_state(&statements, &edges));
-
-        let Some(body) = lower_block(statements, &edges, &states, &state_local) else {
-            return rejected("unproven state transition");
-        };
-        plans.push(body);
+        let statements = function.block(node)?;
+        state_successors.push(function.successor_blocks(node).collect());
+        state_facts.push(analyze_state(statements, function.edges(node).map(|edge| edge.weight())));
     }
-
-    // Build the dispatch ladder backwards so every branch has a structurally
-    // valid else block.  Each state body ends in `continue`, `break`, or
-    // `return`; the fallback never relies on accidental fall-through.
-    let mut dispatch = Block(vec![Statement::Break(ast::Break {}).into()]);
-    for (state, body) in plans.into_iter().enumerate().rev() {
-        let condition = Binary::new(
-            state_local.clone().into(),
-            Literal::Number(state as f64).into(),
-            BinaryOperation::Equal,
-        )
-        .into();
-        dispatch = Block(vec![If::new(condition, body, dispatch).into()]);
-    }
-
     let entry_state = *states.get(&entry)?;
     let mut root = Block::default();
 
@@ -196,7 +172,7 @@ pub fn lift_certified_with_ignored_locals(
     // order.  Locals that are initialized before every read remain scoped by
     // `LocalDeclarer`, preserving the readable output of the normal pipeline.
     let persistent_locals =
-        persistent_locals(&state_facts, &state_successors, &states, locals_to_ignore);
+        persistent_locals(&state_facts, locals_to_ignore);
     // A local captured by reference can represent a fresh per-iteration Lua
     // cell.  Hoisting that binding outside the synthetic dispatcher would make
     // closures from different iterations share one cell, changing observable
@@ -216,6 +192,19 @@ pub fn lift_certified_with_ignored_locals(
     ) {
         return rejected("reference capture lifetime");
     }
+    drop(state_facts);
+    drop(state_successors);
+    let state_local = fresh_synthetic_local(&function, "controlFlowState");
+    let mut plans = Vec::with_capacity(nodes.len());
+    for &node in &nodes {
+        let statements = std::mem::take(&mut function.block_mut(node)?.0);
+        let edges = function.remove_edges(node);
+        let Some(body) = lower_block(statements, &edges, &states, &state_local) else {
+            return rejected("unproven state transition");
+        };
+        plans.push(body);
+    }
+    let dispatch = dispatch_tree(&mut plans, 0, &state_local);
     if !persistent_locals.is_empty() {
         let mut declaration = Assign::new(
             persistent_locals.into_iter().map(LValue::Local).collect(),
@@ -647,7 +636,7 @@ struct StateFacts {
     captured_ref: FxHashSet<RcLocal>,
 }
 
-fn analyze_state(statements: &[Statement], edges: &[(NodeIndex, BlockEdge)]) -> StateFacts {
+fn analyze_state<'a>(statements: &[Statement], edges: impl Iterator<Item = &'a BlockEdge>) -> StateFacts {
     let mut facts = StateFacts::default();
     for statement in statements {
         for local in statement.values_read() {
@@ -678,7 +667,7 @@ fn analyze_state(statements: &[Statement], edges: &[(NodeIndex, BlockEdge)]) -> 
     // destinations are intentionally not added to `defs`; with multiple
     // conditional predecessors they are not definitely initialized at target
     // entry, and over-hoisting is safer than allowing a reset local to leak.
-    for (_, edge) in edges {
+    for edge in edges {
         for (_, value) in &edge.arguments {
             // Closures can be materialized as edge arguments, not only in a
             // source statement.  Their reference captures still need the
@@ -694,57 +683,15 @@ fn analyze_state(statements: &[Statement], edges: &[(NodeIndex, BlockEdge)]) -> 
     facts
 }
 
-fn persistent_locals(
-    facts: &[StateFacts],
-    successors: &[Vec<NodeIndex>],
-    states: &FxHashMap<NodeIndex, usize>,
-    locals_to_ignore: &FxHashSet<RcLocal>,
-) -> Vec<RcLocal> {
-    let mut live_in = facts
-        .iter()
-        .map(|state| state.use_before_def.clone())
-        .collect::<Vec<_>>();
-
-    let mut predecessors = vec![Vec::new(); facts.len()];
-    for (source, targets) in successors.iter().enumerate() {
-        for target in targets {
-            if let Some(&state) = states.get(target) {
-                predecessors[state].push(source);
-            }
-        }
-    }
-    let mut work = std::collections::VecDeque::from_iter((0..facts.len()).rev());
-    let mut queued = vec![true; facts.len()];
-    let mut live_out = FxHashSet::default();
-    while let Some(state) = work.pop_front() {
-        queued[state] = false;
-        live_out.clear();
-        for target in &successors[state] {
-            if let Some(&target_state) = states.get(target) {
-                live_out.extend(live_in[target_state].iter().cloned());
-            }
-        }
-        let before = live_in[state].len();
-        // This transfer is monotone: uses were seeded above, and facts never
-        // change. Revisit only predecessors of a state that gains a live local.
-        live_in[state].extend(live_out.drain()
-            .filter(|local| !facts[state].defs.contains(local)));
-        if live_in[state].len() != before {
-            for &predecessor in &predecessors[state] {
-                if !std::mem::replace(&mut queued[predecessor], true) {
-                    work.push_back(predecessor);
-                }
-            }
-        }
-    }
-
-    let mut result = live_in
-        .into_iter()
-        .flatten()
-        .filter(|local| !locals_to_ignore.contains(local))
+fn persistent_locals(facts: &[StateFacts], locals_to_ignore: &FxHashSet<RcLocal>) -> Vec<RcLocal> {
+    // Only the union over all states is needed. Every use-before-def seeds
+    // its own live-in row. The fixed-point step only propagates those same
+    // locals across edges, so it cannot add any element to their union.
+    let mut result: Vec<_> = facts.iter()
+        .flat_map(|state| &state.use_before_def)
+        .filter(|local| !locals_to_ignore.contains(*local))
         .collect::<FxHashSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+        .into_iter().cloned().collect();
     result.sort();
     result
 }
@@ -900,6 +847,32 @@ fn persistent_locals_reference(
         .collect::<Vec<_>>();
     result.sort();
     result
+}
+
+/// Keep short dispatcher ladders readable. Partition large state sets
+/// into bounded leaves to keep syntax depth logarithmic. State numbers
+/// are internal exact integers. Each leaf still validates equality and
+/// breaks on a value outside its range.
+fn dispatch_tree(plans: &mut [Block], base: usize, state: &RcLocal) -> Block {
+    let compare = |value: usize, op| Binary::new(
+        state.clone().into(), Literal::Number(value as f64).into(), op,
+    ).into();
+    if plans.len() > 32 {
+        let middle = plans.len() / 2;
+        let (left, right) = plans.split_at_mut(middle);
+        let condition = compare(base + middle, BinaryOperation::LessThan);
+        return Block(vec![If::new(
+            condition,
+            dispatch_tree(left, base, state),
+            dispatch_tree(right, base + middle, state),
+        ).into()]);
+    }
+    let mut tail = Block(vec![Statement::Break(ast::Break {})]);
+    for (offset, body) in plans.iter_mut().enumerate().rev() {
+        let condition = compare(base + offset, BinaryOperation::Equal);
+        tail = Block(vec![If::new(condition, std::mem::take(body), tail).into()]);
+    }
+    tail
 }
 
 fn lower_block(
@@ -1067,7 +1040,7 @@ mod tests {
                 }
             }
             let ignored = locals.iter().filter(|_| random(4) == 0).cloned().collect();
-            let result = persistent_locals(&facts, &successors, &states, &ignored);
+            let result = persistent_locals(&facts, &ignored);
             assert_eq!(result, persistent_locals_reference(&facts, &successors, &states, &ignored),
                 "persistent seed={seed}");
             let cyclic = cyclic_states(&successors, &states);
@@ -1083,6 +1056,45 @@ mod tests {
                     contains_ref_capture_reference(&function, &nodes, &facts, &successors,
                         &states, persistent, &ignored), "capture seed={seed}");
             }
+        }
+    }
+
+    #[test]
+    fn large_dispatchers_visit_each_state_and_bound_syntax_depth() {
+        fn lookup(block: &Block, n: usize, depth: usize) -> Option<usize> {
+            assert!(depth <= 42);
+            let [item] = block.0.as_slice() else { panic!() };
+            match item {
+                Statement::Break(_) => None,
+                Statement::Return(ret) => {
+                    let [RValue::Literal(Literal::Number(value))] = ret.values.as_slice() else { panic!() };
+                    Some(*value as usize)
+                }
+                Statement::If(branch) => {
+                    let RValue::Binary(test) = &branch.condition else { panic!() };
+                    let RValue::Literal(Literal::Number(pivot)) = &*test.right else { panic!() };
+                    let yes = match test.operation {
+                        BinaryOperation::LessThan => (n as f64) < *pivot,
+                        BinaryOperation::Equal => (n as f64) == *pivot,
+                        _ => panic!(),
+                    };
+                    let arm = if yes { &branch.then_block } else { &branch.else_block };
+                    lookup(&arm.lock(), n, depth + 1)
+                }
+                _ => panic!(),
+            }
+        }
+
+        for count in [1, 32, 33, 8193] {
+            let mut bodies: Vec<_> = (0..count).map(|n| {
+                Block(vec![ast::Return::new(vec![Literal::Number(n as f64).into()]).into()])
+            }).collect();
+            let tree = dispatch_tree(&mut bodies, 0, &RcLocal::default());
+            assert!(bodies.iter().all(|body| body.is_empty()));
+            for state in 0..count {
+                assert_eq!(lookup(&tree, state, 0), Some(state));
+            }
+            assert_eq!(lookup(&tree, count + 1, 0), None);
         }
     }
 

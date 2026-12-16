@@ -22,6 +22,9 @@ use petgraph::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::OnceCell, fmt};
 
+mod chain;
+mod growth;
+
 /// A proof obligation whose failure makes it unsafe to try a weaker
 /// source-shaping matcher on the same CFG.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,7 +132,7 @@ struct Liveness {
     sources: Vec<(u32, u32)>,
     destinations: Vec<(u32, u32)>,
     /// Per local, the ascending slots it is live into and out of.
-    rows: Vec<OnceCell<(Box<[u32]>, Box<[u32]>)>>,
+    rows: cfg::live_blocks::Rows,
     scratch: std::cell::RefCell<LivenessScratch>,
 }
 
@@ -155,8 +158,7 @@ impl Liveness {
         let (Some(&slot), Some(&id)) = (self.slot.get(&node), self.ids.get(&local.stable_id())) else {
             return false;
         };
-        let (live_in, live_out) = self.rows[id as usize].get_or_init(|| self.walk(id));
-        if out { live_out } else { live_in }.binary_search(&(slot as u32)).is_ok()
+        self.rows.contains(id, slot as u32, out, || self.walk(id))
     }
 
     fn live_in(&self, node: NodeIndex, local: &RcLocal) -> bool {
@@ -170,7 +172,7 @@ impl Liveness {
 
     /// The blocks `local` is live into and out of: back from its reads to its
     /// writes, not across an edge assigning it.
-    fn walk(&self, local: u32) -> (Box<[u32]>, Box<[u32]>) {
+    fn walk(&self, local: u32) -> (cfg::live_blocks::Blocks, cfg::live_blocks::Blocks) {
         let mut scratch = self.scratch.borrow_mut();
         let LivenessScratch { defined, assigned, entered, exited, work } = &mut *scratch;
         let mark = local + 1;
@@ -180,11 +182,11 @@ impl Liveness {
         for edge in local_facts(&self.destinations, local) {
             assigned[edge] = mark;
         }
-        let (mut live_in, mut live_out) = (Vec::new(), Vec::new());
+        let (mut live_in, mut live_out) = (cfg::live_blocks::Blocks::default(), cfg::live_blocks::Blocks::default());
         let mut exit = |slot: usize, work: &mut Vec<usize>| {
             if exited[slot] != mark {
                 exited[slot] = mark;
-                live_out.push(slot as u32);
+                live_out.insert(slot as u32);
                 if defined[slot] != mark {
                     work.push(slot);
                 }
@@ -199,16 +201,14 @@ impl Liveness {
                 continue;
             }
             entered[slot] = mark;
-            live_in.push(slot as u32);
+            live_in.insert(slot as u32);
             for &(source, edge) in &self.incoming[slot] {
                 if assigned[edge] != mark {
                     exit(source, work);
                 }
             }
         }
-        live_in.sort_unstable();
-        live_out.sort_unstable();
-        (live_in.into(), live_out.into())
+        (live_in, live_out)
     }
 }
 
@@ -1710,7 +1710,7 @@ impl Analysis {
             work: Vec::new(),
         };
         Liveness {
-            rows: (0..ids.len()).map(|_| OnceCell::new()).collect(),
+            rows: cfg::live_blocks::Rows::new(ids.len(), nodes.len()),
             ids,
             slot,
             incoming,
@@ -4133,6 +4133,7 @@ struct Builder<'a> {
     analysis: &'a Analysis,
     visited: Visited,
     arm_copies: ArmCopies,
+    growth: growth::Growth,
     rewrite: FxHashMap<RcLocal, RcLocal>,
     protected_locals: &'a FxHashSet<RcLocal>,
     unsafe_reason: Option<UnsafeStructureReason>,
@@ -4361,6 +4362,7 @@ impl<'a> Builder<'a> {
             defer: false,
             open_loops: 0,
             arm_copies: ArmCopies::Observe,
+            growth: growth::Growth::new(analysis.nodes.len()),
             steps_left: analysis.nodes.len().saturating_mul(64).max(1 << 14),
             dag_tried: FxHashSet::default(),
             dag_hint: FxHashMap::default(),
@@ -8056,7 +8058,12 @@ impl<'a> Builder<'a> {
         stop: Option<NodeIndex>,
         context: Option<&LoopContext<'_>>,
     ) -> Option<PathResult> {
+        if !self.growth.enter() {
+            self.trace_unsupported("region-depth-or-size", start, stop);
+            return None;
+        }
         let result = self.build_path_inner(start, stop, context);
+        self.growth.leave();
         if result.is_none() {
             self.trace_unsupported("path", start, stop);
         }
@@ -8269,6 +8276,10 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let block = self.function.block(current)?;
+            if !self.growth.visit(current.index(), block) {
+                self.trace_unsupported("region-copy-budget", current, stop);
+                return None;
+            }
             if block_has_rewritten_closure(block, &self.rewrite) {
                 self.trace_unsupported("rewritten-closure", current, stop);
                 return None;
@@ -8627,6 +8638,11 @@ impl<'a> Builder<'a> {
         context: Option<&LoopContext<'_>>,
         stop: Option<NodeIndex>,
     ) -> Option<PathResult> {
+        if let Some(ctx) = context
+            && let Some(result) = self.loop_chain(source, ctx, stop)
+        {
+            return Some(result);
+        }
         let one_pass = self.one_pass
             .then(|| self.build_one_pass_region(source, statement, then_target, else_target, context, stop)).flatten();
         let result = one_pass.or_else(|| self.build_conditional_inner(
@@ -11518,10 +11534,17 @@ pub fn lift_attempt_moving_with_ignored_locals(
     function: &mut Function,
     protected_locals: &FxHashSet<RcLocal>,
 ) -> StructureAttempt {
+    let base = ast::current_local_id();
     let mut attempt = lift_attempt(function, protected_locals, true);
     if let StructureAttempt::Structured(block) = &mut attempt {
         let mut uses = vec![0usize; function.graph().node_bound()];
         each_arm(block, &mut |block| for node in block.iter().filter_map(deferred_node) { uses[node.index()] += 1; });
+        if !growth::Growth::new(function.graph().node_count())
+            .permits_deferred(&uses, |node| function.block(NodeIndex::new(node))) {
+            ast::set_local_id_base(base);
+            ast::telemetry::count("region_deferred_budget", 1);
+            return StructureAttempt::Unsupported;
+        }
         fill_deferred(block, &mut |node| {
             uses[node.index()] -= 1;
             let block = function.block_mut(node).unwrap();
@@ -11684,6 +11707,10 @@ fn build_complete_region(builder: &mut Builder<'_>) -> StructureAttempt {
     if let Some(reason) = builder.unsafe_reason {
         return StructureAttempt::Unsafe(reason);
     }
+    if builder.growth.exhausted() {
+        ast::telemetry::count("region_growth_budget", 1);
+        return StructureAttempt::Unsupported;
+    }
     match path {
         Some(result)
             if result.next.is_none()
@@ -11711,6 +11738,18 @@ fn structure_once(
     builder.defer = defer;
     let base = ast::current_local_id();
     let original = build_complete_region(&mut builder);
+    if allow_shared_tail && builder.growth.exhausted() && matches!(original, StructureAttempt::Unsupported) {
+        // No oversized tree has been constructed. Try the same bounded
+        // single-pass strategy used for an oversized completed traversal.
+        drop(builder);
+        ast::set_local_id_base(base);
+        let mut compact = Builder::new(function, analysis, protected_locals);
+        compact.arm_copies = ArmCopies::Bounded;
+        compact.last_resort = true;
+        compact.one_pass = true;
+        compact.defer = defer;
+        return build_complete_region(&mut compact);
+    }
     if !allow_shared_tail || builder.arm_copies != ArmCopies::LargeOverlap {
         return original;
     }
