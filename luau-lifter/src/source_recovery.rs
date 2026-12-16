@@ -155,7 +155,7 @@ pub(crate) fn provenance_report(
         "opaque_regions": emission_map.opaque_regions.into_iter().map(|item| json!({
             "reason": item.reason, "span": span(item.span),
         })).collect::<Vec<_>>(),
-        "limitations": "Implicit method receiver declarations have no identifier token. Interpolation sub-rendering and display fallbacks are explicit opaque regions. An absent token is not evidence of dead code, inlining or synthesis. An annotation's text is not promoted to a verified source/proof claim.",
+        "limitations": "Implicit method receiver declarations have no identifier token. Display fallbacks are explicit opaque regions. An absent token is not evidence of dead code, inlining or synthesis. An annotation's text is not promoted to a verified source/proof claim.",
     });
     let bindings_without_tokens = locals.keys().filter(|id| !emitted_ids.contains(id)).count();
     for (binding, local) in locals {

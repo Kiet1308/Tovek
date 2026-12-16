@@ -846,7 +846,7 @@ mod tests {
         for &(bytes, argument_count) in cases {
             let arguments = vec![global("value"); argument_count];
             let mut output = String::new();
-            let formatter = Formatter {
+            let mut formatter = Formatter {
                 indentation_level: 0, indentation_mode: IndentationMode::Tab,
                 output: &mut output, colon_method_calls: Default::default(),
                 position_query: None, closure_observer: None, emission_map: None,
@@ -1720,7 +1720,7 @@ end");
     }
 
     #[test]
-    fn emission_map_marks_interpolation_subrendering_opaque() {
+    fn interpolation_records_final_identifier_positions() {
         let item = local("item");
         let block = Block(vec![Return::new(vec![RValue::Select(Select::MethodCall(MethodCall {
             node_origin: Default::default(),
@@ -1729,10 +1729,36 @@ end");
         let (source, _, map) = format_with_emission_map(&block, IndentationMode::Tab, true).unwrap();
         assert_eq!(source, "return `{item}`");
         assert_eq!(source, block.to_string());
-        assert!(map.bindings.is_empty());
-        assert_eq!(map.opaque_regions.len(), 1);
-        let region = &map.opaque_regions[0];
-        assert_eq!(&source[region.span.start.byte_offset..region.span.end.byte_offset], "`{item}`");
+        assert!(map.opaque_regions.is_empty());
+        assert_eq!(map.bindings.len(), 1);
+        let binding = &map.bindings[0];
+        assert_eq!(binding.binding_id, item.stable_id());
+        assert_eq!(binding.role, "read");
+        assert_eq!(&source[binding.span.start.byte_offset..binding.span.end.byte_offset], "item");
+    }
+
+    #[test]
+    fn interpolation_groups_a_leading_constructor_and_counts_unicode_columns() {
+        let item = local("item");
+        let comparison = RValue::Binary(Binary::new(
+            RValue::Table(Table::default()), local_value(&item), BinaryOperation::Equal,
+        ));
+        let inner = RValue::Select(Select::MethodCall(MethodCall::new(
+            string("é%*"), "format".into(), vec![local_value(&item)],
+        )));
+        let outer = RValue::Select(Select::MethodCall(MethodCall::new(
+            string("π %* %* %*"), "format".into(), vec![comparison, inner, RValue::Table(Table::default())],
+        )));
+        let block = Block(vec![Return::new(vec![outer]).into()]);
+        let (source, _, map) = format_with_emission_map(&block, IndentationMode::Tab, true).unwrap();
+        assert_eq!(source, block.to_string());
+        assert_eq!(source, "return `π {({} == item)} {`é{item}`} {({})}`");
+        assert_eq!(map.bindings.len(), 2);
+        assert!(map.opaque_regions.is_empty());
+        for b in &map.bindings {
+            assert_eq!(&source[b.span.start.byte_offset..b.span.end.byte_offset], "item");
+            assert_eq!(b.span.start.column_one_based, source[..b.span.start.byte_offset].chars().count()+1);
+        }
     }
 
     #[test]
@@ -3573,12 +3599,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             && let RValue::Literal(Literal::String(bytes)) = method_call.value.as_ref()
             && let Some(interpolated) = self.try_format_interpolation(bytes, &method_call.arguments)
         {
-            let start = self.current_position();
-            write!(self.output, "{}", interpolated)?;
-            // Arguments are rendered into an intermediate string, so recording
-            // their temporary offsets as final identifier spans would be wrong.
-            self.record_opaque(start, "interpolated_string_argument_rendering");
-            return Ok(());
+            return interpolated;
         }
 
         let layout = self.argument_layout(&method_call.arguments, &method_call.node_origin, |preview, layout| {
@@ -3611,30 +3632,6 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         write!(self.output, ")")?;
         if next_line { self.indentation_level -= 1; }
         Ok(())
-    }
-
-    /// Render an rvalue using the normal formatter path into a fresh `String`,
-    /// sharing the current indentation level and colon-method context.
-    fn render_rvalue_to_string(&self, rvalue: &RValue) -> Option<String> {
-        let mut buffer = String::new();
-        let mut sub = Formatter {
-            indentation_level: self.indentation_level,
-            indentation_mode: match &self.indentation_mode {
-                IndentationMode::Spaces(n) => IndentationMode::Spaces(*n),
-                IndentationMode::Tab => IndentationMode::Tab,
-            },
-            output: &mut buffer,
-            colon_method_calls: self.colon_method_calls.clone(),
-            position_query: None,
-            closure_observer: None,
-            emission_map: None,
-            layout_budget: self.layout_budget,
-            compact_annotations: self.compact_annotations,
-            inferred_calls: self.inferred_calls.detached(),
-            next_line: None,
-        };
-        sub.format_rvalue(rvalue).ok()?;
-        Some(buffer)
     }
 
     /// Whether `statement`, as printed, ends in a token a following `(`
@@ -3766,31 +3763,41 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     /// Try to convert `("<fmt>"):format(<args>)` into a backtick interpolated
     /// string (see [`Self::interpolation_plan`]).
-    fn try_format_interpolation(&self, bytes: &[u8], arguments: &[RValue]) -> Option<String> {
+    fn try_format_interpolation(&mut self, bytes: &[u8], arguments: &[RValue]) -> Option<fmt::Result> {
         // Escape the static text and find the placeholders before rendering
         // any argument: a format rejected after a rendered `%*` argument would
         // render that subtree again in the fallback, doubling the work at
         // every level of nested format calls.
         let (pieces, piece) = Self::interpolation_plan(bytes, arguments)?;
-        let mut out = String::from("`");
-        for (text, argument) in pieces.iter().zip(arguments) {
-            out.push_str(text);
-            out.push('{');
-            let expression = self.render_rvalue_to_string(argument)?;
-            // `{{` starts an invalid token in a backtick string.
-            // Parentheses delimit a table constructor unambiguously.
-            if expression.starts_with('{') {
-                out.push('(');
-                out.push_str(&expression);
-                out.push(')');
-            } else {
-                out.push_str(&expression);
+        // Commit the layout before writing. Never retry a failed write as
+        // a method call. Keep the outer site comment outside the backticks,
+        // but use the final writer for positions, limits and closure events.
+        let outer_next = self.next_line.take();
+        let detached = self.inferred_calls.detached();
+        let outer_sites = std::mem::replace(&mut self.inferred_calls, detached);
+        let result = (|| {
+            self.output.write_str("`")?;
+            for (text, argument) in pieces.iter().zip(arguments) {
+                self.output.write_str(text)?;
+                // A literal `{{` is an invalid token. Calls and indices
+                // already wrap a constructor used as their receiver.
+                let mut head = argument;
+                while let RValue::Binary(binary) = head {
+                    if binary.left_group() { break; }
+                    head = &binary.left;
+                }
+                let group = matches!(head, RValue::Table(_));
+                self.output.write_str(if group { "{(" } else { "{" })?;
+                self.next_line = None;
+                self.format_rvalue(argument)?;
+                self.output.write_str(if group { ")}" } else { "}" })?;
             }
-            out.push('}');
-        }
-        out.push_str(&piece);
-        out.push('`');
-        Some(out)
+            self.output.write_str(&piece)?;
+            self.output.write_str("`")
+        })();
+        self.inferred_calls = outer_sites;
+        self.next_line = outer_next;
+        Some(result)
     }
 
     /// Append a static character to a backtick-string buffer with correct Luau
