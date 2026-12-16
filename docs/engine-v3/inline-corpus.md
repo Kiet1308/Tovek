@@ -22,4 +22,12 @@ For a failure, locate the row by `group` and `case`. The retained directory cont
 - Of 576 compiler-labeled target calls, 168 have an identical input and filename on a negative example. The checker requires abstention on these pairs. It also rejects unexpected calls on the 1,056 controls, duplicate recoveries and attribution to a different helper.
 - The lock records the old V3 claim counts at `7378e6a` and the specific positive cases that may no longer be lost. A gain in one family cannot hide a loss in another. When promoting new cases, inspect the labels, AST and VM results for each case. Keep input digests unchanged for this version of the corpus.
 
-The observations cover the generated programs and their supplied drivers. A match does not establish equivalence for every possible environment. Absence of an identical negative example is insufficient to establish unique historical source.
+## Inspecting a decision
+
+Use `--stats-json <file>` and inspect `scripts[].engine.closed_helpers[]`. Each decision identifies its caller, attempt and eligible competitors. A successful decision lists the chosen prototypes in `committed` and a matching row per choice in `matches`. An omitted decision accrues to `omitted_helper_decisions`.
+
+- `arguments` lists zero-based caller parameter slots, the ordinal of each eager evaluation, or a literal marker. The report does not retain literal payloads.
+- `results` records whether the caller took all results, projected the first, required a scalar expression or discarded the result.
+- `embedded_pcs` is a half-open interval in the caller's VM instruction words, including auxiliary words. A closure replacement records the common `child_prototype`. A `retained_read_pc` remains outside the helper and may invoke an index metamethod.
+
+Final source counts come from the emitter. Later passes may remove a committed expression. The observations cover the generated programs and their supplied drivers. A match does not establish equivalence for every possible environment. Absence of an identical negative example is insufficient to establish unique historical source.

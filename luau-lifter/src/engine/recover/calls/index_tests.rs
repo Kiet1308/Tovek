@@ -563,7 +563,7 @@ fn audit_capacity_cannot_turn_an_unchecked_guess_into_a_call() {
     report.helper(
         1024,
         std::iter::once_with(|| panic!("already full")),
-        std::iter::empty(),
+        std::iter::once_with(|| panic!("must not build evidence for an omitted row")),
         "test",
     );
     assert_eq!(report.omitted_helper_decisions, 1);

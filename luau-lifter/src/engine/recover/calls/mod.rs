@@ -53,6 +53,48 @@ struct Choice {
     projection: Projection,
 }
 
+impl Choice {
+    /// Called only after an observer has reserved a decision slot.
+    fn explain(&self, prototype: usize) -> crate::engine::HelperMatch {
+        use crate::engine::{HelperArgument, HelperMatch};
+        let (evidence, embedded_pcs, child_prototype) = match self.evidence {
+            evidence::Evidence::PrivateLine => ("private_line", None, None),
+            evidence::Evidence::InnerParameter => ("inner_parameter", None, None),
+            evidence::Evidence::EagerArguments => ("eager_arguments", None, None),
+            evidence::Evidence::Embedded { start, end, child } => (
+                "embedded_interval",
+                Some([start, end]),
+                child.map(|p| p.index()),
+            ),
+        };
+        HelperMatch {
+            prototype,
+            evidence,
+            embedded_pcs,
+            child_prototype,
+            arguments: self
+                .args
+                .iter()
+                .map(|&arg| match arg {
+                    Atom::Argument(slot) => HelperArgument::Parameter { slot },
+                    Atom::Snapshot(ordinal) => HelperArgument::Eager { ordinal },
+                    Atom::Event(_) => HelperArgument::Unknown,
+                    Atom::Boolean(_) | Atom::Number(_) | Atom::Nil | Atom::Text(_) => {
+                        HelperArgument::Literal
+                    }
+                })
+                .collect(),
+            results: match (self.outputs, self.projection, embedded_pcs) {
+                (0, _, _) => "discard",
+                (_, Projection::First, _) => "first",
+                (_, _, Some(_)) => "scalar",
+                _ => "all",
+            },
+            retained_read_pc: self.read_after.map(|r| r.pc.index()),
+        }
+    }
+}
+
 fn binding(statement: &Statement) -> Option<(&RcLocal, &ast::Closure)> {
     let Statement::Assign(assign) = statement else {
         return None;
@@ -126,7 +168,7 @@ impl Audit<'_> {
             report.helper(
                 proto(target),
                 candidates.iter().copied().map(proto),
-                calls.iter().map(|c| proto(c.helper)),
+                calls.iter().map(|c| c.explain(proto(c.helper))),
                 reason,
             );
         }

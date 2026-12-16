@@ -530,6 +530,50 @@ def allocations(data):
             for _, op, _, b, _, _, _, aux in f.insns if OPCODES[op] == "NEWTABLE"]
 
 
+def check_decisions(data, engine):
+    """Check diagnostic coordinates against the original compiler bytes."""
+    protos = parse_chunk(data, 1).protos
+    if engine["omitted_helper_decisions"] or len(engine["closed_helpers"]) > 1024:
+        raise ValueError("incomplete helper audit for small fixture")
+    for row in engine["closed_helpers"]:
+        source = protos[row["caller"]]
+        operations = {pc: OPCODES[op] for pc, op, *_ in source.insns}
+        matches = row.get("matches", [])
+        if [item["prototype"] for item in matches] != row["committed"]:
+            raise ValueError("missing or misordered helper detail")
+        for item in matches:
+            child = protos[item["prototype"]]
+            if item["prototype"] not in row["candidates"] or len(item["arguments"]) > child.num_params:
+                raise ValueError("substitution outside candidate set or parameter count")
+            next_effect = 0
+            for arg in item["arguments"]:
+                if arg["kind"] == "eager":
+                    if arg["ordinal"] != next_effect:
+                        raise ValueError("missing, repeated or reordered eager operand")
+                    next_effect += 1
+                elif arg["kind"] == "parameter":
+                    if not 0 <= arg["slot"] < source.num_params:
+                        raise ValueError("argument refers to a nonparameter")
+                elif arg["kind"] != "literal":
+                    raise ValueError("unsupported helper input")
+            if "retained_read_pc" in item:
+                if item["results"] != "discard" or operations.get(item["retained_read_pc"]) not in {
+                    "GETTABLE", "GETTABLEKS", "GETTABLEN"
+                }:
+                    raise ValueError("retained read is not a table read outside a void helper")
+            if item["evidence"] == "embedded_interval":
+                start, end = item["embedded_pcs"]
+                if start not in operations or end not in operations or start >= end or item["results"] != "scalar":
+                    raise ValueError("bad embedded instruction interval")
+                slots = {reg for _, a, b, reg in source.debug_locals if (a, b) == (start, end)}
+                if any(arg.get("slot") not in slots for arg in item["arguments"]):
+                    raise ValueError("no matching private alias for the interval")
+                if "child_prototype" in item:
+                    nested = item["child_prototype"]
+                    if nested not in child.children or nested not in source.children:
+                        raise ValueError("closure sites refer to different child prototypes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("compiler", "labeled", "vm", "lifter", "report"):
@@ -569,6 +613,7 @@ def main():
                 report = json.loads(stats.read_bytes())["scripts"]
                 if len(report) != 1:
                     raise ValueError(f"{name}: incomplete statistics")
+                check_decisions(raw, report[0]["engine"])
                 predicted = report[0]["reconstructed_calls"]["total"]
                 if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
                     raise ValueError(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")

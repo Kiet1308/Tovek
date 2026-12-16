@@ -29,7 +29,37 @@ pub struct HelperDecision {
     pub candidates: Vec<usize>,
     /// In result order, possibly several occurrences of the same helper.
     pub committed: Vec<usize>,
+    /// Snapshot of the accepted substitutions, in the same order. Never
+    /// infer a historical callsite or a surviving printed call from this.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<HelperMatch>,
     pub reason: &'static str,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HelperMatch {
+    pub prototype: usize,
+    pub evidence: &'static str,
+    pub arguments: Vec<HelperArgument>,
+    pub results: &'static str,
+    /// Half-open range of caller instruction words for an embedded copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedded_pcs: Option<[usize; 2]>,
+    /// A read outside the replaced interval, still evaluated in the caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained_read_pc: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_prototype: Option<usize>,
+}
+
+/// Only identity and order are reported, never literal bytes or AST owners.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HelperArgument {
+    Parameter { slot: u8 },
+    Eager { ordinal: u8 },
+    Literal,
+    Unknown,
 }
 
 impl EngineReport {
@@ -37,18 +67,20 @@ impl EngineReport {
         &mut self,
         caller: usize,
         candidates: impl Iterator<Item = usize>,
-        committed: impl Iterator<Item = usize>,
+        matches: impl Iterator<Item = HelperMatch>,
         reason: &'static str,
     ) {
         if self.closed_helpers.len() >= 1024 {
             self.omitted_helper_decisions += 1;
             return;
         }
+        let matches = matches.collect::<Vec<_>>();
         self.closed_helpers.push(HelperDecision {
             attempt: self.attempts,
             caller,
             candidates: candidates.collect(),
-            committed: committed.collect(),
+            committed: matches.iter().map(|m| m.prototype).collect(),
+            matches,
             reason,
         });
     }
