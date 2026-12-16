@@ -389,18 +389,8 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
     // The offset form (`os.clock() + delay`) is a `Binary` RHS that never reaches
     // `call_hint`, so it correctly stays unnamed (source names those
     // `deadline`/`elapsed`).
-    if arguments.is_empty() {
-        let is_time = match callee {
-            RValue::Global(g) => g.0.as_slice() == b"tick",
-            RValue::Index(index) => {
-                global_name(&index.left) == Some("os")
-                    && matches!(index_key(index), Some("clock") | Some("time"))
-            }
-            _ => false,
-        };
-        if is_time {
-            return Some("now".to_string());
-        }
+    if arguments.is_empty() && Clock::callee(callee).is_some() {
+        return Some("now".to_string());
     }
     // Constructor-style calls read as their type:
     //   Instance.new("Part") -> "part" ; Color3.new(...) / Color3.fromRGB(...) -> "color"
@@ -2151,8 +2141,8 @@ struct LocalUsage {
     boolean_invalid_write: bool,
     boolean_guarded: bool,
     /// Used as the saved side of `os.clock() - local` / `tick() - local`.
-    elapsed_clock_base: bool,
-    clock_writes: u32,
+    elapsed_clock_base: Option<Clock>,
+    clock: Option<Clock>,
     clock_invalid_write: bool,
     /// A multi-result/vararg assignment may write this slot without an explicit
     /// one-to-one RHS node. Such a write invalidates every value-shape consensus.
@@ -2576,8 +2566,9 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
     }
 
     // `local lastUse = 0` before `lastUse = os.clock()`: a number start is "never yet".
-    if is_time_read(value) {
-        entry.clock_writes += 1;
+    if let Some(clock) = Clock::sample(value) {
+        entry.clock_invalid_write |= entry.clock.is_some_and(|previous| previous != clock);
+        entry.clock = Some(clock);
     } else if !matches!(value, RValue::Literal(Literal::Nil | Literal::Number(_))) {
         entry.clock_invalid_write = true;
     }
@@ -2593,32 +2584,44 @@ fn note_unknown_local_write(local: &RcLocal, usage: &mut FxHashMap<usize, LocalU
     entry.unknown_value_write = true;
 }
 
-fn is_time_read(value: &RValue) -> bool {
-    let (RValue::Call(call) | RValue::Select(Select::Call(call))) = value else {
-        return false;
-    };
-    if !call.arguments.is_empty() {
-        return false;
-    }
-    match &*call.value {
-        RValue::Global(global) => global.0.as_slice() == b"tick",
-        RValue::Index(index) => {
-            global_name(&index.left) == Some("os")
-                && matches!(index_key(index), Some("clock") | Some("time"))
+/// Only the same time source can name the result of a subtraction.
+/// This is naming evidence, never a claim that two reads are interchangeable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clock { Tick, Time, Process, Calendar }
+
+impl Clock {
+    fn callee(value: &RValue) -> Option<Self> {
+        match value {
+            RValue::Global(g) if g.0 == b"tick" => Some(Self::Tick),
+            RValue::Global(g) if g.0 == b"time" => Some(Self::Time),
+            RValue::Index(i) if global_name(&i.left) == Some("os") => match index_key(i)? {
+                "clock" => Some(Self::Process),
+                "time" => Some(Self::Calendar),
+                _ => None,
+            },
+            _ => None,
         }
-        _ => false,
+    }
+
+    fn sample(value: &RValue) -> Option<Self> {
+        match value {
+            RValue::Call(call) | RValue::Select(Select::Call(call)) if call.arguments.is_empty() =>
+                Self::callee(&call.value),
+            _ => None,
+        }
+    }
+
+    fn delta(binary: &Binary) -> Option<(usize, Self)> {
+        if binary.operation != BinaryOperation::Sub { return None; }
+        Some((local_ptr(binary.right.as_local()?), Self::sample(&binary.left)?))
     }
 }
 
 fn note_elapsed_clock_base(binary: &Binary, usage: &mut FxHashMap<usize, LocalUsage>) {
-    if binary.operation == BinaryOperation::Sub
-        && is_time_read(&binary.left)
-        && let RValue::Local(local) = &*binary.right
-    {
-        usage
-            .entry(local_ptr(local))
-            .or_default()
-            .elapsed_clock_base = true;
+    if let Some((base, clock)) = Clock::delta(binary) {
+        let entry = usage.entry(base).or_default();
+        entry.clock_invalid_write |= entry.elapsed_clock_base.is_some_and(|other| other != clock);
+        entry.elapsed_clock_base = Some(clock);
     }
 }
 
@@ -4347,7 +4350,7 @@ impl Namer {
             if usage.boolean_writes > 0 && usage.boolean_guarded && !usage.boolean_invalid_write {
                 candidates.push((ptr, "flag".to_string(), 38, "boolean_guard"));
             }
-            if usage.elapsed_clock_base && usage.clock_writes > 0 && !usage.clock_invalid_write {
+            if usage.clock.is_some() && usage.elapsed_clock_base == usage.clock && !usage.clock_invalid_write {
                 candidates.push((ptr, "lastTime".to_string(), 61, "clock_delta"));
             }
         }
@@ -5983,6 +5986,15 @@ impl Namer {
                             // common hoisted-init names are preserved.
                             let collapse_candidate = self.is_collapse_candidate(local_ptr(local));
                             if !collapse_candidate {
+                                if !conflict && let RValue::Binary(binary) = rvalue
+                                    && let Some((base, clock)) = Clock::delta(binary)
+                                    && self.usage.get(&base).is_some_and(|u| u.clock == Some(clock)
+                                        && !u.clock_invalid_write && !u.incoming_parameter)
+                                    && self.counts.get(&ptr).is_some_and(|u| u.writes == 1)
+                                    && self.counts.get(&base).is_some_and(|u| u.writes == 1)
+                                {
+                                    self.set_hint_str(local, "elapsed", 61);
+                                }
                                 if let Some(hint) = instance_constructor_hint(rvalue) {
                                     self.note_instance_assignment(local, hint);
                                 } else {
@@ -11496,6 +11508,31 @@ mod tests {
         ]);
         name_locals(&mut block, true);
         assert_eq!(name_of(&saved), "lastTime");
+    }
+
+    #[test]
+    fn elapsed_requires_a_stable_sample_of_the_same_clock() {
+        for (saved_clock, delta_clock, named) in [
+            ("time", "time", true),
+            ("tick", "tick", true),
+            ("tick", "time", false),
+            ("notTime", "time", false),
+        ] {
+            let saved = RcLocal::default();
+            let elapsed = RcLocal::default();
+            let mut block = Block(vec![
+                declare(&saved, call(global(saved_clock), vec![])),
+                declare(&elapsed, Binary::new(
+                    call(global(delta_clock), vec![]),
+                    saved.clone().into(),
+                    BinaryOperation::Sub,
+                ).into()),
+                Statement::Return(Return::new(vec![elapsed.clone().into()])),
+            ]);
+            name_locals(&mut block, true);
+            assert_eq!(name_of(&elapsed) == "elapsed", named, "{saved_clock} {delta_clock}");
+            assert_eq!(name_of(&saved) == "lastTime", named, "{saved_clock} {delta_clock}");
+        }
     }
 
     #[test]
