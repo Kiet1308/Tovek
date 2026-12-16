@@ -26,6 +26,7 @@ mod constant_copies;
 pub mod guarded;
 pub(crate) mod kept_constants;
 mod local_queries;
+mod required;
 pub mod evidence;
 pub(crate) mod fold;
 mod statement_values;
@@ -6645,7 +6646,6 @@ fn match_void(
     canon_cache: &mut CanonCache,
     current_func: Option<FnPtr>,
 ) -> Option<Hit> {
-    let kc = t.pat.len();
     // The window starts with the body; the argument temps and the copies of
     // written parameters before it are taken in afterwards
     // (`absorb_arguments`).
@@ -6653,6 +6653,39 @@ fn match_void(
     if head_refused(t, &stmts[start..]) {
         return None;
     }
+    // Neither canonicalization nor a constant argument can remove the
+    // required declaration(s). Leave CPS and assigned tuples to their
+    // own matchers. Debug builds still run the exhaustive width scan.
+    let possible = !may_specialize(t) || t.cps_loop_return || !t.returns.is_empty()
+        || t.shape.prefix.get_or_init(|| required::Prefix::of(t)).possible(&stmts[start..], true);
+    if !possible {
+        #[cfg(debug_assertions)]
+        debug_assert!(t.search.probe(|| match_void_windows(
+            stmts, i, t, is_func_tail, is_func_body_top, outer_continuation, loop_tail,
+            &mut Liveness { around: last_occ.around, ..Default::default() },
+            &mut CanonCache::default(), current_func,
+        ).is_none()), "a void copy lost a required declaration");
+        return None;
+    }
+    match_void_windows(stmts, i, t, is_func_tail, is_func_body_top, outer_continuation,
+        loop_tail, last_occ, canon_cache, current_func)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_void_windows(
+    stmts: &[Statement],
+    i: usize,
+    t: &Target,
+    is_func_tail: bool,
+    is_func_body_top: bool,
+    outer_continuation: &[&[Statement]],
+    loop_tail: bool,
+    last_occ: &mut Liveness,
+    canon_cache: &mut CanonCache,
+    current_func: Option<FnPtr>,
+) -> Option<Hit> {
+    let start = i;
+    let kc = t.pat.len();
     // F2: an effective-count ceiling (trivia don't consume the budget) so a nested
     // candidate region carrying 2+ interposed `Empty`s is still reachable. The
     // ceiling is the pattern's tail-spine length (guard-form expansion of every
@@ -10452,6 +10485,18 @@ fn may_specialize(t: &Target) -> bool {
 }
 
 fn try_unify_specialized_site(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>) -> Option<Unified> {
+    if !may_specialize(t) { return None; }
+    let prefix = t.shape.prefix.get_or_init(|| required::Prefix::of(t));
+    if !prefix.possible(cwin, false) {
+        #[cfg(debug_assertions)]
+        debug_assert!(t.search.probe(|| specialize_site(t, cwin, current_func).is_none()),
+            "specialization removed a required declaration");
+        return None;
+    }
+    specialize_site(t, cwin, current_func)
+}
+
+fn specialize_site(t: &Target, cwin: &[Statement], current_func: Option<FnPtr>) -> Option<Unified> {
     let unified = try_seeded_specialization(t, cwin, current_func, &Bindings::default())
         .or_else(|| try_inferred_constant(t, cwin, current_func))?;
     // Honesty, part (b): no specialized copy where line info shows none
@@ -19404,6 +19449,40 @@ mod tests {
         target.identity_params =
             parameters.iter().filter(|p| leaves.iter().any(|leaf| matches!(leaf, RValue::Local(l) if l == *p))).cloned().collect();
         target
+    }
+
+    #[test]
+    fn specialization_requirements_survive_only_unconditional_declarations() {
+        let (x, y, flag) = (local("x"), local("y"), local("flag"));
+        let head = assign_local(&x, field(global("object"), "key"), true);
+        let second = assign_local(&y, add_one(&x), true);
+        let branch = if_stmt(local_value(&flag), vec![print_x()], vec![]);
+        let target = |a: Statement, b: Statement| {
+            let helper = helper_target(TKind::Void, &[a, b, branch.clone()], std::slice::from_ref(&flag));
+            required::Prefix::of(&helper)
+        };
+        let pair = target(head.clone(), second.clone());
+        assert!(!pair.possible(&[head.clone()], false));
+        assert!(!pair.possible(&[head.clone(), print_x()], false));
+        assert!(pair.possible(&[head.clone(), second.clone(), print_x()], false));
+        assert!(pair.possible(&[branch.clone()], true));
+        // Neither a declaration folded to a literal nor one hidden in
+        // a pruned branch can be required at a specialized site.
+        for first in [
+            assign_local(&x, local_value(&flag), true),
+            assign_local(&x, call1(global("type"), local_value(&flag)), true),
+            assign_local(&x, call1(local_value(&flag), number(1.0)), true),
+            branch.clone(),
+        ] {
+            assert!(target(first, second.clone()).possible(&[print_x()], false));
+        }
+        let mut bare = Assign::new(vec![x.clone().into()], vec![]);
+        bare.prefix = true;
+        let bare = Statement::Assign(bare);
+        let prefix = target(bare.clone(), second);
+        assert!(!prefix.possible(&[print_x()], false));
+        assert!(prefix.possible(&[head.clone(), bare], false));
+        assert!(prefix.possible(&vec![head; 9], true));
     }
 
     fn method_call(object: RValue, name: &str, arguments: Vec<RValue>) -> RValue {

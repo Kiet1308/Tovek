@@ -1179,6 +1179,20 @@ impl Default for SearchBudget {
     }
 }
 impl SearchBudget {
+    /// Check pruning against an exhaustive matcher without changing
+    /// the fuel available to this site or a later competitor.
+    #[cfg(debug_assertions)]
+    pub(crate) fn probe(&self, check: impl FnOnce() -> bool) -> bool {
+        let id = crate::current_local_id();
+        let remaining = self.remaining.replace(SEARCH_BUDGET);
+        let exhausted = self.exhausted.replace(false);
+        let ok = check();
+        crate::set_local_id_base(id);
+        self.remaining.set(remaining);
+        self.exhausted.set(exhausted);
+        ok
+    }
+
     pub(crate) fn spend(&self, nodes: usize) -> bool {
         if self.exhausted.get() { return false; }
         let Some(left) = self.remaining.get().checked_sub(nodes.max(1)) else {

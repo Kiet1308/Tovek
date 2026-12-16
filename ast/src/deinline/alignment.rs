@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Facts {
+    pub prefix: OnceCell<super::required::Prefix>,
     pub spread: OnceCell<usize>,
     pub enables: OnceCell<(RcLocal, bool)>,
     search: OnceCell<Box<Search>>,
