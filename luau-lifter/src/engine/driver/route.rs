@@ -35,7 +35,7 @@ pub(super) fn lower(
     {
         return Err(Pc(0).issue(Unsupported("debug_ranges")));
     }
-    if proto.instructions.len() > 192 || proto.max_stack_size > 64 {
+    if !analysis::fits_direct(proto) {
         return Err(Pc(0).issue(Budget("direct_frame")));
     }
     for (i, &insn) in proto.instructions.iter().enumerate() {

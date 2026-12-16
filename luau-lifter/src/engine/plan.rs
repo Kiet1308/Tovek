@@ -23,6 +23,10 @@ pub(super) enum Action {
     Omit,
     Forward,
     Inline,
+    /// A private template and its ordered lookup/store pairs. Field
+    /// stores are replayed inside this expression at its only use.
+    Record(u8),
+    Field,
     Bind,
     /// A result immediately copied over a live local in the entry block.
     Update(ValueId),
@@ -536,6 +540,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut limits = Vec::new();
     let mut loops = transfers::Active::default();
     let mut constructors = constructors::Constructors::default();
+    let mut record_end = 0;
     for (i, op) in ir.ops.iter().enumerate() {
         // A fused pair produces a regular single value.
         let code = if matches!(op.form, Form::Boolean(_)) {
@@ -618,6 +623,11 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
+            LOP_DUPTABLE if let Some(count) = constructors::record(ir, i) => {
+                record_end = i + 1 + 2 * usize::from(count);
+                Action::Record(count)
+            }
+            LOP_SETTABLEKS if i < record_end => Action::Field,
             LOP_JUMPBACK => Action::Back,
             LOP_JUMPIFNOT | LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL

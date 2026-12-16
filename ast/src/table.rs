@@ -11,6 +11,16 @@ pub(crate) const MAX_ALLOCATION_PADDING: usize = 4096;
 pub struct Table(pub Vec<(Option<RValue>, RValue)>, pub crate::node_origins::Origin, pub TableShape);
 
 impl Table {
+    /// An identifier-only constructor can reproduce this exact template
+    /// order. Compare key bytes as different pool slots can have equal text.
+    pub fn has_named_template_slots(&self) -> bool {
+        matches!(self.2, TableShape::Template { keys } if (1..=32).contains(&keys) && keys as usize == self.0.len())
+            && self.0.iter().enumerate().all(|(at, (key, _))| {
+                matches!(key, Some(RValue::Literal(Literal::String(name))) if Formatter::<String>::is_valid_name(name))
+                    && self.0[..at].iter().all(|(prior, _)| prior != key)
+            })
+    }
+
     /// Plan identifier keys before rendering. Up to 32 identifier fields
     /// compile to DUPTABLE unless one is written with brackets. NEWTABLE
     /// stores can reuse a nil node on collision, changing iteration order.

@@ -1,5 +1,7 @@
 use super::*;
 
+mod records;
+
 fn function(params: u8, code: Vec<Instruction>) -> Function {
     Function {
         max_stack_size: 8,

@@ -252,6 +252,7 @@ pub(super) struct Comparison {
 pub(super) struct FunctionIr<'a> {
     pub proto: ProtoId,
     pub code: &'a [Instruction],
+    pub constants: &'a [crate::deserializer::constant::Constant],
     pub ops: Vec<Op>,
     pub by_pc: Vec<OpId>,
     pub blocks: Vec<Block>,

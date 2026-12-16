@@ -7,6 +7,7 @@ mod control;
 pub(super) mod fastcall;
 mod joins;
 mod loops;
+mod records;
 
 use super::{
     ir::*,
@@ -176,6 +177,10 @@ pub(super) fn check_evaluation<'ir, 'code>(
             {
                 Some(Action::Iterator)
             }
+            LOP_DUPTABLE if let Action::Record(fields) = step.action => {
+                records::check(ir, &plan, id, fields)?;
+                Some(step.action)
+            }
             LOP_NEWTABLE | LOP_DUPTABLE
                 if op.writes.len() == 1
                     && matches!(
@@ -260,6 +265,7 @@ pub(super) fn check_evaluation<'ir, 'code>(
             }
             LOP_RETURN if step.action == Action::ImplicitReturn => Some(Action::ImplicitReturn),
             LOP_RETURN => Some(Action::Return),
+            LOP_SETTABLEKS if step.action == Action::Field => Some(Action::Field),
             LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
             | LOP_SETUDATAKS => Some(Action::Statement),
             _ if op.effect == Effect::Call && step.demand == Some(Demand::Discard) => {
@@ -340,7 +346,7 @@ pub(super) fn check_evaluation<'ir, 'code>(
         }
         match step.action {
             Action::Omit | Action::Forward => replay.seen[i] = true,
-            Action::Inline | Action::Iterator => {}
+            Action::Inline | Action::Iterator | Action::Field | Action::Record(_) => {}
             _ => replay.visit(id, 0)?,
         }
     }
@@ -382,6 +388,10 @@ impl Replay<'_, '_> {
             // single evaluation in the same block.
             self.visit(OpId(id.0 - 1), depth + 1)?;
             &[][..]
+        } else if self.plan.steps[id.index()].action == Action::Field {
+            // The already allocated receiver was proved by records::check.
+            // Evaluate the value at the field's exact position.
+            &self.plan.inputs(op)[1..]
         } else {
             self.plan.inputs(op)
         };
@@ -409,7 +419,9 @@ impl Replay<'_, '_> {
                 Definition::Result(source) if source < id => {
                     let parent = self.ir.op(source).block;
                     match self.plan.steps[source.index()].action {
-                        Action::Inline if parent == op.block => self.visit(source, depth + 1)?,
+                        Action::Inline | Action::Record(_) if parent == op.block => {
+                            self.visit(source, depth + 1)?
+                        }
                         Action::Inline
                             if self.scopes.visible(parent, op.block)
                                 && opcode(self.ir.instruction(id)) == LOP_SETTABLE
@@ -460,6 +472,11 @@ impl Replay<'_, '_> {
                 return Err(op.pc.issue(Refusal::Unsafe("effect_order")));
             }
             self.previous = Some(id);
+        }
+        if let Action::Record(fields) = self.plan.steps[id.index()].action {
+            for field in 1..=u32::from(fields) {
+                self.visit(OpId(id.0 + 2 * field), depth + 1)?;
+            }
         }
         Ok(())
     }

@@ -5,7 +5,43 @@ use super::super::ir::*;
 use crate::{deserializer::function::Function, instruction::Instruction, op_code::OpCode::*};
 
 const MAX_WORDS: usize = 32 * 1024;
+const MAX_LINEAR_WORDS: usize = 64 * 1024;
 const MAX_BLOCKS: usize = 4096;
+
+/// Long initialization routines can consist entirely of independent
+/// stores. There is no parameter propagation, control-flow search or
+/// backward MOVE search in this family. Walk real opcodes only, skipping
+/// their AUX words. Check the plan's binding and expression limits as usual.
+pub(in crate::engine) fn fits_direct(f: &Function) -> bool {
+    let code = &f.instructions;
+    if f.max_stack_size > 64 {
+        return false;
+    }
+    if code.len() <= 192 {
+        return true;
+    }
+    if code.len() > MAX_LINEAR_WORDS || f.num_upvalues != 0 || f.num_parameters != 0 {
+        return false;
+    }
+    let mut at = 0;
+    while let Some(&instruction) = code.get(at) {
+        let op = opcode(instruction);
+        match op {
+            LOP_RETURN => return at + 1 == code.len(),
+            LOP_LOADB if branch(instruction).is_none() => {}
+            LOP_NOP | LOP_PREPVARARGS | LOP_LOADN | LOP_LOADK | LOP_LOADNIL | LOP_GETIMPORT
+            | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_NEWTABLE | LOP_DUPTABLE | LOP_GETTABLEKS
+            | LOP_GETTABLE | LOP_GETTABLEN | LOP_SETTABLEKS | LOP_SETTABLE | LOP_SETTABLEN
+            | LOP_CALL | LOP_CALLFB | LOP_LOADKX | LOP_NOT | LOP_MINUS | LOP_LENGTH
+            | LOP_CONCAT | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_IDIV | LOP_POW
+            | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_IDIVK | LOP_POWK
+            | LOP_SUBRK | LOP_DIVRK => {}
+            _ => return false,
+        }
+        at += 1 + usize::from(op.has_aux());
+    }
+    false
+}
 
 /// Taken offset from the word after the opcode, and whether a fallthrough
 /// exists. FORNPREP actually tests the initial index, even before the first
@@ -123,7 +159,7 @@ pub(super) fn layout(
     for_output: bool,
 ) -> Result<FunctionIr<'_>, Issue> {
     let code = &f.instructions;
-    if code.is_empty() || code.len() > MAX_WORDS {
+    if code.is_empty() || (code.len() > MAX_WORDS && !(for_output && fits_direct(f))) {
         return Err(Pc(0).issue(Refusal::Budget("words")));
     }
     let mut ops = Vec::with_capacity(code.len());
@@ -209,6 +245,7 @@ pub(super) fn layout(
     let mut ir = FunctionIr {
         proto,
         code,
+        constants: &f.constants,
         ops,
         by_pc,
         edges: Vec::with_capacity(blocks.len()),

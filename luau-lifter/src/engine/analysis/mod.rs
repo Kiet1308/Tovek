@@ -17,6 +17,7 @@ use crate::{
     op_code::OpCode::*,
     temporaries::Access,
 };
+pub(super) use layout::fits_direct;
 use ssa::Versions;
 
 pub(super) fn build(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {

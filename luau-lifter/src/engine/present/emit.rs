@@ -332,7 +332,7 @@ impl Writer<'_, '_> {
             .map(|_| ast::emission_map::value_kind(&value));
         if let Some(origin) = node_origins::value_mut(&mut value) {
             if let (Some(observer), Some(kind)) = (&mut self.observer, kind) {
-                origin.set_input(observer.expression(self.ir, id, kind));
+                observer.expression(self.ir, id, kind, origin);
             }
             origin.1 = lines;
             if op.effect == Effect::Call {
@@ -360,8 +360,22 @@ impl Writer<'_, '_> {
                     }
                 }
             }
-            if step.action == Action::Inline {
+            if matches!(step.action, Action::Inline | Action::Record(_)) {
                 node_origins::inlined(&mut value);
+            }
+        }
+        if let Action::Record(count) = step.action {
+            let RValue::Table(table) = &mut value else {
+                return Err(op.pc.issue(Refusal::Unsafe("record_allocation")));
+            };
+            if !table.has_named_template_slots() || usize::from(count) > table.0.len() {
+                return Err(op.pc.issue(Refusal::Unsupported("record_keys")));
+            }
+            for slot in 0..usize::from(count) {
+                let store = OpId(id.0 + 2 * (slot as u32 + 1));
+                table.0[slot].1 = self.read(store, 1)?;
+                let tag = table.0[slot].0.as_ref().and_then(ast::Table::key_tag);
+                table.note_line(tag, self.lines(self.ir.op(store)).first());
             }
         }
         Ok(value)
@@ -554,7 +568,7 @@ impl Writer<'_, '_> {
         if let Some(origin) = node_origins::value_mut(&mut value) {
             origin.1 = self.lines(self.ir.op(choice.guard));
             if let Some(observer) = &self.observer {
-                origin.set_input(observer.statement(self.ir, choice.guard));
+                observer.statement(self.ir, choice.guard, origin);
             }
         }
         Ok(value)
@@ -594,6 +608,8 @@ impl Writer<'_, '_> {
                 Action::Omit
                 | Action::Back
                 | Action::Inline
+                | Action::Record(_)
+                | Action::Field
                 | Action::Forward
                 | Action::ImplicitReturn
                 | Action::Iterator
@@ -743,7 +759,7 @@ impl Writer<'_, '_> {
                 if let Some(observer) = &self.observer
                     && origin.0.is_none()
                 {
-                    origin.set_input(observer.statement(self.ir, id));
+                    observer.statement(self.ir, id, origin);
                 }
                 origin.1 = self.lines(op);
             }

@@ -232,14 +232,22 @@ impl FunctionTrace {
         if self.room() { self.selects.push(result); }
     }
 
+    /// Give a value an occurrence ID only after reserving a trace slot.
+    /// Both the checked emitter and the general lifter share this limit.
+    pub fn record_value(&mut self, block: usize, statement: usize, path: &[usize],
+                        kind: &'static str, binding: Option<u64>) -> Option<usize> {
+        if !self.room() { return None; }
+        let id = self.values.len();
+        self.values.push(ValueOrigin { id, block, statement, path: path.to_vec(),
+            kind, binding, children: Vec::new() });
+        Some(id)
+    }
+
     fn value(&mut self, value: &mut ast::RValue, block: usize, statement: usize,
              path: Vec<usize>, depth: usize, function: &std::sync::Arc<str>) -> Option<usize> {
         if depth >= 256 { self.dropped_records += 1; return None; }
-        if !self.room() { return None; }
-        let id = self.values.len();
-        self.values.push(ValueOrigin { id, block, statement, path: path.clone(),
-            kind: ast::emission_map::value_kind(value),
-            binding: value.as_local().map(RcLocal::stable_id), children: Vec::new() });
+        let id = self.record_value(block, statement, &path, ast::emission_map::value_kind(value),
+                                   value.as_local().map(RcLocal::stable_id))?;
         if let Some(origin) = ast::node_origins::value_mut(value) {
             origin.set_input(ast::node_origins::Input {
                 function: function.clone(), block, statement, value: Some(id),
@@ -708,6 +716,9 @@ mod tests {
         trace.definition(&version, &register, NodeIndex::new(0), Some((0, 0)), vec![]);
         assert_eq!(trace.dropped_records, 1);
         assert!(trace.definitions.is_empty());
+        assert_eq!(trace.record_value(0, 0, &[1, 0], "table", None), None);
+        assert_eq!(trace.dropped_records, 2);
+        assert!(trace.values.is_empty());
         assert!(version.0.lock().3.as_ref().unwrap().incomplete);
         assert!(!version.has_source_binding());
     }

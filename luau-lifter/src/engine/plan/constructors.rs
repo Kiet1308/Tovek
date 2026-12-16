@@ -35,7 +35,12 @@ impl Constructors {
         }
         if !matches!(
             action,
-            Action::Omit | Action::Forward | Action::Inline | Action::Iterator
+            Action::Omit
+                | Action::Forward
+                | Action::Inline
+                | Action::Iterator
+                | Action::Record(_)
+                | Action::Field
         ) {
             self.previous = Some(id);
         }
@@ -86,4 +91,41 @@ impl Constructors {
             }
         }
     }
+}
+
+/// A computed destination can precede the value's entire constructor.
+/// A separate table declaration would cross those destination reads.
+/// Nominate only a contiguous run with a single final escape. The checker
+/// validates the template itself, all SSA versions and the effect order.
+pub(super) fn record(ir: &FunctionIr<'_>, start: usize) -> Option<u8> {
+    let build = &ir.ops[start];
+    if build.writes.len() != 1 || ir.blocks.len() != 1 {
+        return None;
+    }
+    let table = ValueId(build.writes.start);
+    let count = ir.value(table).uses.checked_sub(1)?;
+    if !(1..=32).contains(&count) {
+        return None;
+    }
+    let end = start + 1 + count as usize * 2;
+    let store = ir.ops.get(end)?;
+    if !matches!(
+        opcode(ir.instruction(OpId(end as u32))),
+        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
+    ) || ir.reads[store.reads.indices()].last() != Some(&table)
+    {
+        return None;
+    }
+    for i in (start + 1..end).step_by(2) {
+        let value = OpId(i as u32);
+        let field = OpId(i as u32 + 1);
+        if !matches!(opcode(ir.instruction(value)), LOP_GETGLOBAL | LOP_GETIMPORT)
+            || opcode(ir.instruction(field)) != LOP_SETTABLEKS
+            || ir.operands(field) != [table, ValueId(ir.op(value).writes.start)]
+            || ir.value(ValueId(ir.op(value).writes.start)).uses != 1
+        {
+            return None;
+        }
+    }
+    Some(count as u8)
 }

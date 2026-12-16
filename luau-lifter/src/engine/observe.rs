@@ -5,8 +5,11 @@ use super::{
     ir::*,
     plan::{Action, RegionPlan},
 };
-use ast::{RcLocal, node_origins::Input};
-use cfg::provenance::{FunctionTrace, LiftedStatement, ValueOrigin};
+use ast::{
+    RcLocal,
+    node_origins::{Input, Origin},
+};
+use cfg::provenance::{FunctionTrace, LiftedStatement};
 use petgraph::stable_graph::NodeIndex;
 use std::sync::Arc;
 
@@ -367,29 +370,42 @@ impl Observer {
         }
     }
 
-    pub fn statement(&self, ir: &FunctionIr<'_>, id: OpId) -> Input {
+    pub fn statement(&self, ir: &FunctionIr<'_>, id: OpId, origin: &mut Origin) {
         let (block, statement) = location(ir, id);
-        Input {
+        if self.trace.dropped_records != 0 && !self.trace.lifted.contains_key(&(block, statement)) {
+            origin.0.get_or_insert_default().incomplete = true;
+            return;
+        }
+        origin.set_input(Input {
             function: self.function.clone(),
             block,
             statement,
             value: None,
-        }
+        });
     }
 
-    pub fn expression(&mut self, ir: &FunctionIr<'_>, id: OpId, kind: &'static str) -> Input {
-        let mut input = self.statement(ir, id);
-        let node = self.trace.values.len();
-        self.trace.values.push(ValueOrigin {
-            id: node,
-            block: input.block,
-            statement: input.statement,
-            path: vec![1, 0],
-            kind,
-            binding: None,
-            children: Vec::new(),
-        });
-        input.value = Some(node);
-        input
+    pub fn expression(
+        &mut self,
+        ir: &FunctionIr<'_>,
+        id: OpId,
+        kind: &'static str,
+        origin: &mut Origin,
+    ) {
+        let (block, statement) = location(ir, id);
+        // Statement observation precedes expressions and the trace never
+        // releases slots. A missing statement implies no room for a value.
+        if let Some(node) = self
+            .trace
+            .record_value(block, statement, &[1, 0], kind, None)
+        {
+            origin.set_input(Input {
+                function: self.function.clone(),
+                block,
+                statement,
+                value: Some(node),
+            });
+        } else {
+            origin.0.get_or_insert_default().incomplete = true;
+        }
     }
 }
