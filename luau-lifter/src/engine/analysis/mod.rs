@@ -1,6 +1,8 @@
 //! From verified instruction streams to SSA and ordered observations.
 //! Failing a bounded specialization leaves the general CFG path untouched.
 
+#[cfg(test)]
+mod full;
 mod layout;
 mod loops;
 mod operations;

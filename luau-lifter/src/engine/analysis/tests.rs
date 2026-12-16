@@ -42,6 +42,28 @@ fn ad(op_code: crate::op_code::OpCode, a: u8, d: i16) -> Instruction {
 }
 
 #[test]
+#[should_panic(expected = "edge EdgeId")]
+fn full_sweep_catches_a_swapped_pair_even_with_the_same_reaching_set() {
+    let f = function(
+        2,
+        vec![
+            ad(LOP_JUMPIFNOT, 0, 1),
+            ad(LOP_LOADN, 1, 7),
+            bc(LOP_RETURN, 1, 2, 0),
+        ],
+    );
+    let mut ir = build(ProtoId(0), &f).unwrap();
+    let Definition::Join { inputs, .. } = ir.value(ir.operands(OpId(2))[0]).definition else {
+        panic!()
+    };
+    let [a, b] = &mut ir.incoming[inputs.indices()] else {
+        panic!()
+    };
+    std::mem::swap(&mut a.value, &mut b.value);
+    super::full::compare(&f, &ir);
+}
+
+#[test]
 fn joins_request_only_the_values_live_on_both_edges() {
     let f = function(
         2,
