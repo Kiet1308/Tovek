@@ -421,3 +421,45 @@ fn while_headers_have_distinct_entry_and_back_edges_without_synthetic_instructio
         1
     );
 }
+
+#[test]
+fn early_exits_are_explicit_and_keep_inner_and_outer_steps_separate() {
+    let mut job = Request::new(include_bytes!("fixtures/checked_exits.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let output = job.execute_with_report(&mut report).unwrap().source;
+    assert_eq!(
+        report
+            .functions
+            .iter()
+            .filter(|r| r.prototype < 5 && r.path == "region")
+            .count(),
+        5
+    );
+    assert_eq!(
+        output.lines().filter(|l| l.trim() == "break").count(),
+        5,
+        "{output}"
+    );
+    assert_eq!(
+        output.lines().filter(|l| l.trim() == "continue").count(),
+        4,
+        "{output}"
+    );
+    let inner = output
+        .split("local function nested")
+        .nth(1)
+        .unwrap()
+        .split("local function skip")
+        .next()
+        .unwrap();
+    assert!(
+        inner.contains("\n\t\tend\n\t\tcallback(\"next\")"),
+        "{inner}"
+    );
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    assert_eq!(job.execute().unwrap().source, output);
+}

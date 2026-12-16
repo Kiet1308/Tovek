@@ -17,6 +17,19 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_exits": """
+f.numeric(1, 7, log, function(i) log("stop?",i) return i == 6 end)
+f.numeric(2, 1, log, function() error("unreachable") end)
+f.generic({false, true, "end", "unreachable"}, log)
+f.nested({{1,2,3}, {}, {2,4}, {5}}, function(v) log(v) return v == 2 end)
+f.skip({0, 4, 0, -1, 6}, log)
+f.skip({0, 4, 0, 1, 6}, log)
+local n=0
+f.conditional(function() n+=1 log("test",n) return n < 10 end,
+    function() log("break?",n) return n >= 5 end,
+    function() log("defer?",n) return n % 2 == 0 end,
+    function() log("work",n) end)
+""",
     "checked_while": """
 local leaf = {key="leaf"}
 local branch = {child=leaf}

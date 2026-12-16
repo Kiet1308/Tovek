@@ -196,6 +196,11 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 control::comparison(ir, id, comparison)?;
                 None
             }
+            LOP_JUMP | LOP_JUMPX
+                if matches!(step.action, Action::Transfer { negate: None, .. }) =>
+            {
+                Some(step.action)
+            }
             LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX | LOP_CLOSEUPVALS => {
                 Some(Action::Omit)
             }
@@ -220,7 +225,15 @@ pub(super) fn check_with_imports<'ir, 'code>(
             LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
             | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                if !matches!(step.action, Action::Guard { .. } | Action::While { .. }) {
+                if !matches!(
+                    step.action,
+                    Action::Guard { .. }
+                        | Action::While { .. }
+                        | Action::Transfer {
+                            negate: Some(_),
+                            ..
+                        }
+                ) {
                     return Err(op.pc.issue(Refusal::Unsafe("missing_condition")));
                 }
                 // Both successors and the sign were replayed in control::check.

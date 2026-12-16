@@ -221,6 +221,10 @@ impl Observer {
                 }
                 Action::Guard { .. } => "if",
                 Action::While { .. } => "while",
+                Action::Transfer {
+                    negate: Some(_), ..
+                } => "if",
+                Action::Transfer { .. } => "break",
                 Action::Back => "empty",
                 Action::For { .. }
                     if opcode(ir.instruction(id)) == crate::op_code::OpCode::LOP_FORNPREP =>

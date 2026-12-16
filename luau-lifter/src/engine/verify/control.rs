@@ -5,7 +5,7 @@
 
 use super::super::{
     ir::*,
-    plan::{Action, RegionPlan},
+    plan::{Action, RegionPlan, Transfer},
 };
 use crate::{instruction::Instruction, op_code::OpCode::*};
 
@@ -41,7 +41,7 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan) -> Result<Scopes, Is
         }
         check.scopes.end[0] = size;
     }
-    check.range(first, size, size, 0)?;
+    check.range(first, size, size, 0, None)?;
     Ok(check.scopes)
 }
 
@@ -52,7 +52,14 @@ struct Check<'a, 'code> {
 }
 
 impl Check<'_, '_> {
-    fn range(&mut self, mut block: usize, end: usize, exit: usize, depth: u8) -> Result<(), Issue> {
+    fn range(
+        &mut self,
+        mut block: usize,
+        end: usize,
+        exit: usize,
+        depth: u8,
+        owner: Option<(OpId, BlockId)>,
+    ) -> Result<(), Issue> {
         if depth > 32 {
             return Err(Pc(0).issue(Refusal::Budget("arm_depth")));
         }
@@ -69,7 +76,7 @@ impl Check<'_, '_> {
                     return Err(bad());
                 }
                 self.while_loop(last, latch, negate)?;
-                self.range(block + 1, done, block, depth + 1)?;
+                self.range(block + 1, done, block, depth + 1, Some((last, latch)))?;
                 block = done;
                 continue;
             }
@@ -82,7 +89,13 @@ impl Check<'_, '_> {
                 }
                 super::loops::check(self.ir, self.plan, last, step, packed)?;
                 self.scopes.end[step.index()] = step.index() + 1;
-                self.range(block + 1, step.index(), step.index(), depth + 1)?;
+                self.range(
+                    block + 1,
+                    step.index(),
+                    step.index(),
+                    depth + 1,
+                    Some((last, step)),
+                )?;
                 block = step.index() + 1;
                 continue;
             }
@@ -111,14 +124,43 @@ impl Check<'_, '_> {
                 if negate != fallthrough_negated(self.ir.instruction(last)).ok_or_else(bad)? {
                     return Err(pc.issue(Refusal::Unsafe("condition_polarity")));
                 }
-                self.range(block + 1, split, next, depth + 1)?;
+                self.range(block + 1, split, next, depth + 1, owner)?;
                 if after != split {
-                    self.range(split, after, next, depth + 1)?;
+                    self.range(split, after, next, depth + 1, owner)?;
                 }
                 block = after;
                 continue;
             }
             let next = if block + 1 == end { exit } else { block + 1 };
+            if let Action::Transfer { kind, negate } = action {
+                let (header, step) = owner.ok_or_else(bad)?;
+                // A distinct exit would need a separate carried-value proof.
+                if self.plan.carried.iter().any(|cycle| cycle.head == header) {
+                    return Err(pc.issue(Refusal::Unsupported("loop_exit_transport")));
+                }
+                let dest = match kind {
+                    Transfer::Break => step.index() + 1,
+                    Transfer::Continue if self.ir.blocks[step.index()].ops.len() == 1 => {
+                        step.index()
+                    }
+                    _ => return Err(bad()),
+                };
+                match (negate, edges) {
+                    (Some(sign), [taken, fall])
+                        if taken.kind == EdgeKind::Taken
+                            && taken.target.index() == dest
+                            && fall.kind == EdgeKind::Fallthrough
+                            && fall.target.index() == next
+                            && fallthrough_negated(self.ir.instruction(last)) == Some(!sign) => {}
+                    (None, [jump])
+                        if jump.kind == EdgeKind::Jump
+                            && jump.target.index() == dest
+                            && block + 1 == end => {}
+                    _ => return Err(pc.issue(Refusal::Unsafe("loop_exit_edge"))),
+                }
+                block += 1;
+                continue;
+            }
             match (action, edges) {
                 (Action::Back, [edge])
                     if edge.kind == EdgeKind::Jump

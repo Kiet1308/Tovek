@@ -7,7 +7,14 @@ use crate::op_code::OpCode::*;
 mod carried;
 mod joins;
 mod storage;
+mod transfers;
 pub(super) use carried::Recurrence;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Transfer {
+    Break,
+    Continue,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -33,6 +40,10 @@ pub(super) enum Action {
         latch: BlockId,
     },
     Back,
+    Transfer {
+        kind: Transfer,
+        negate: Option<bool>,
+    },
     Statement,
     /// Fallthrough is the then arm, [block + 1, split). The else arm
     /// occupies [split, after). Both can end in a return.
@@ -353,12 +364,27 @@ fn guard(
     op: &Op,
     id: OpId,
     limits: &mut Vec<BlockId>,
+    loops: &mut transfers::Active,
 ) -> Result<Action, Issue> {
     let [taken, _] = ir.successors(op.block) else {
         return Err(op.pc.issue(Refusal::Unsupported("condition_edges")));
     };
     while limits.last().is_some_and(|&end| end <= op.block) {
         limits.pop();
+    }
+    let negate = match ir.instruction(id) {
+        crate::instruction::Instruction::AD {
+            op_code: LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS,
+            aux,
+            ..
+        } => aux >> 31 == 0,
+        instruction => matches!(
+            opcode(instruction),
+            LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
+        ),
+    };
+    if let Some(transfer) = loops.jump(ir, op.block, Some(!negate)) {
+        return Ok(transfer);
     }
     // The compiler can thread an inner arm's final jump directly to
     // the continuation of an outer arm. Its physical end is still in
@@ -381,17 +407,6 @@ fn guard(
     if split < after {
         limits.push(split);
     }
-    let negate = match ir.instruction(id) {
-        crate::instruction::Instruction::AD {
-            op_code: LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS,
-            aux,
-            ..
-        } => aux >> 31 == 0,
-        instruction => matches!(
-            opcode(instruction),
-            LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
-        ),
-    };
     if after == split
         && split == taken.target
         && let [back] = ir.successors(BlockId(split.0 - 1))
@@ -490,6 +505,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut steps: Vec<Step> = Vec::with_capacity(ir.ops.len());
     let mut marker = None;
     let mut limits = Vec::new();
+    let mut loops = transfers::Active::default();
     let mut last_statement = None;
     for (i, op) in ir.ops.iter().enumerate() {
         // A fused pair produces a regular single value.
@@ -548,7 +564,8 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                 Action::Iterator
             }
             _ if let Some(action) = joins.action(i) => action,
-            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX | LOP_CLOSEUPVALS => Action::Omit,
+            LOP_NOP | LOP_PREPVARARGS | LOP_CLOSEUPVALS => Action::Omit,
+            LOP_JUMP | LOP_JUMPX => loops.jump(ir, op.block, None).unwrap_or(Action::Omit),
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 marker = Some(OpId(i as u32));
                 Action::Omit
@@ -568,7 +585,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             LOP_JUMPIFNOT | LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
             | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                guard(ir, op, OpId(i as u32), &mut limits)?
+                guard(ir, op, OpId(i as u32), &mut limits, &mut loops)?
             }
             LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_SETTABLE | LOP_SETTABLEKS
             | LOP_SETTABLEN | LOP_SETUDATAKS => Action::Statement,
@@ -659,6 +676,12 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             _ => return Err(op.pc.issue(Refusal::Unsupported("general_operation"))),
         };
+        match action {
+            Action::While { latch: step, .. } | Action::For { step, .. } => {
+                loops.enter(ir, OpId(i as u32), &carried, step)
+            }
+            _ => {}
+        }
         // A call like table.freeze({ __index = M }) fetches its callee
         // before preparing the constructor. If that preparation has its
         // own statements, the import needs a binding at its original PC.

@@ -7,7 +7,7 @@ mod loops;
 use super::super::{
     ir::*,
     observe::Observer,
-    plan::{Action, RegionPlan},
+    plan::{Action, RegionPlan, Transfer},
     verify::Checked,
 };
 use super::closures;
@@ -536,6 +536,22 @@ impl Writer<'_, '_> {
             let id = OpId(i as u32);
             let op = self.ir.op(id);
             let mut statement: Statement = match self.plan.steps[i].action {
+                Action::Transfer { kind, negate } => {
+                    let action: Statement = match kind {
+                        Transfer::Break => ast::Break {}.into(),
+                        Transfer::Continue => ast::Continue {}.into(),
+                    };
+                    if let Some(negate) = negate {
+                        ast::If::new(
+                            self.condition(id, negate)?,
+                            ast::Block(vec![action]),
+                            ast::Block::default(),
+                        )
+                        .into()
+                    } else {
+                        action
+                    }
+                }
                 Action::While { negate, latch } => {
                     let condition = self.condition(id, negate)?;
                     let mut loop_body = ast::Block::default();

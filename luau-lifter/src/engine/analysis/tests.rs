@@ -818,3 +818,55 @@ fn while_check_rejects_hoisted_tests_wrong_edges_and_crossed_recurrences() {
         }
     }
 }
+
+#[test]
+fn an_exit_must_replay_its_polarity_and_exact_innermost_target() {
+    use super::super::{
+        input::Input,
+        plan::{self, Action, Transfer},
+        verify,
+    };
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/checked_exits.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    for index in 0..5 {
+        let ir = for_output(ProtoId(index), &chunk.functions[index as usize]).unwrap();
+        let proposed = || plan::propose(&ir).unwrap();
+        let checked = verify::check(&ir, proposed()).unwrap();
+        let mut transfers = 0;
+        for (i, step) in checked.parts().1.steps.iter().enumerate() {
+            let Action::Transfer {
+                kind,
+                negate: Some(polarity),
+            } = step.action
+            else {
+                continue;
+            };
+            transfers += 1;
+            let mut bad = proposed();
+            let switched = if kind == Transfer::Break {
+                Transfer::Continue
+            } else {
+                Transfer::Break
+            };
+            bad.steps[i].action = Action::Transfer {
+                kind: switched,
+                negate: Some(polarity),
+            };
+            assert!(verify::check(&ir, bad).is_err());
+            let mut bad = proposed();
+            bad.steps[i].action = Action::Transfer {
+                kind,
+                negate: Some(!polarity),
+            };
+            assert!(verify::check(&ir, bad).is_err());
+        }
+        assert_eq!(transfers, if index == 2 { 1 } else { 2 }, "p{index}");
+    }
+}
