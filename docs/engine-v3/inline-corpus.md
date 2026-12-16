@@ -1,0 +1,25 @@
+# Replaying helper reconstruction
+
+The corpus contains 1,632 small Luau programs. The source and driver generators live in [inline_cases.py](../../scripts/inline_cases.py). The [input lock](inline-baseline.json) fixes the source text, driver text, parameter permutations and stock bytecode for each of the 25 profiles. The lifter only receives the compiled bytes and the filename.
+
+Run [check_inline_corpus.py](../../scripts/check_inline_corpus.py) with the same stock compiler, labeled compiler, AST tool and isolated benchmark VM as [CI](../../.github/workflows/ci.yaml). Use the pinned Luau revision listed in [inline_oracle.py](../../scripts/inline_oracle.py). The optional `--keep` directory must be new.
+
+```sh
+python3 scripts/check_inline_corpus.py \
+  --compiler "$TOOLS/luau-compile" --labeled "$LABELED/luau-compile" \
+  --ast "$TOOLS/luau-ast" --vm "$VM/benchmark-vm" \
+  --lifter target/release/luau-lifter --workers 4 \
+  --report target/inline-results.json --keep target/inline-review
+```
+
+For a failure, locate the row by `group` and `case`. The retained directory contains the original Luau, the original bytecode, the base64 input, the emitted source, the recompiled bytecode and the stats for the group. Compiler events and the VM observation digests are in the report. A label identifies a specific caller and helper prototype. The compiler may separately inline another call in the same file.
+
+## What the checks establish
+
+- The 768 development programs pair 48 source families with manual versions in multiline and single-line layouts. The profiles are O1g1 and O2g0 through O2g2.
+- The 864 frozen programs cover 96 parameter permutations in three compiler profiles. Each has a real call, a manual expansion and a nearby variant. For every claimed recovery, the AST check resolves the helper binding by declaration location. In the permutation set it also compares the argument positions by binding identity.
+- Both compilers must emit identical bytecode for every original. The unmodified compiler also compiles the output. The VM compares all driver lines, including return counts, nil positions, visible writes and callback order where exercised.
+- Of 576 compiler-labeled target calls, 168 have an identical input and filename on a negative example. The checker requires abstention on these pairs. It also rejects unexpected calls on the 1,056 controls, duplicate recoveries and attribution to a different helper.
+- The lock records the old V3 claim counts at `7378e6a` and the specific positive cases that may no longer be lost. A gain in one family cannot hide a loss in another. When promoting new cases, inspect the labels, AST and VM results for each case. Keep input digests unchanged for this version of the corpus.
+
+The observations cover the generated programs and their supplied drivers. A match does not establish equivalence for every possible environment. Absence of an identical negative example is insufficient to establish unique historical source.

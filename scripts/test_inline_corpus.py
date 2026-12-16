@@ -1,0 +1,81 @@
+"""Negative controls for the checked-in inline corpus and its oracle."""
+import unittest
+
+from check_inline_corpus import audit_claim, check_lock, emitted_arguments, inventory, mark_ambiguous, seal
+
+
+def stats(count, proto=0):
+    claims = [{"proto": proto, "calls": count}] if count else []
+    return {"reconstructed_calls": {"total": count}, "calls_by_helper": claims}
+
+
+class InlineCorpus(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.groups, cls.lock = inventory()
+        cls.case = cls.groups["g1-multi-call"][0]
+
+    def test_profiles_and_frozen_permutations_are_not_truncated(self):
+        examples = [c for group in self.groups.values() for c in group if c.order is None]
+        frozen = [c for group in self.groups.values() for c in group if c.order is not None]
+        self.assertEqual((len(examples), len(frozen)), (768, 864))
+        self.assertEqual(sum(c.expected for c in examples + frozen), 576)
+        for key in ("g0-multi", "g1-multi", "g2-flat"):
+            positives = self.groups[key + "-call"]
+            for side in ("manual", "near"):
+                negative = self.groups[key + "-" + side]
+                self.assertEqual([(c.driver, c.name, c.order) for c in positives],
+                                 [(c.driver, c.name, c.order) for c in negative])
+                self.assertTrue(all(a.source != b.source for a, b in zip(positives, negative, strict=True)))
+
+    def test_bytecode_identity_prevents_a_claim_on_either_twin(self):
+        rows = [dict(case="100", signature="a", inlined=i) for i in (1, 0)]
+        rows.append(dict(case="100", signature="b", inlined=1))
+        mark_ambiguous(rows)
+        self.assertEqual([r["ambiguous"] for r in rows], [True, True, False])
+        for row in rows[:2]:
+            self.assertEqual(audit_claim(self.case, row, stats(0), set()), 0)
+            with self.assertRaisesRegex(ValueError, "indistinguishable"):
+                audit_claim(self.case, row, stats(1), set())
+        self.assertEqual(audit_claim(self.case, rows[2], stats(1), {"100"}), 1)
+
+    def test_lost_recovery_wrong_prototype_and_unreported_call(self):
+        row = dict(ambiguous=False, inlined=1)
+        missing = stats(0)
+        missing["reconstructed_calls"]["total"] = 1
+        for value in (stats(1, 3), stats(1, False), stats(2), stats(0), missing):
+            with self.assertRaises(ValueError):
+                audit_claim(self.case, row, value, {self.case.name})
+
+    def test_changed_or_missing_inputs_fail_the_lock(self):
+        rows = [dict(case="one", signature="a", inlined=0, ambiguous=False)]
+        expected = dict(bytecode_sha256=seal([("one", "a")]), ambiguous_positives=0)
+        check_lock([self.case], rows, expected)
+        for invalid in ([], rows * 2, [dict(rows[0], signature="b")]):
+            with self.assertRaisesRegex(ValueError, "bytecode drift"):
+                check_lock([self.case], invalid, expected)
+
+    def test_a_shadow_with_the_same_name_is_not_the_helper_or_parameter(self):
+        def read(location):
+            return dict(type="AstExprLocal", local=dict(name=self.case.helper, location=location))
+
+        def declaration(name, location, **data):
+            return dict(type="AstStatLocalFunction", name=dict(name=name, location=location), func=data)
+
+        call = dict(type="AstExprCall", func=read(1), args=[read(6), read(5)])
+        tree = dict(body=[declaration(self.case.helper, 1),
+                          declaration(self.case.caller, 2, args=[dict(location=5), dict(location=6)], body=[call])])
+        self.assertEqual(emitted_arguments(tree, self.case), (1, 0))
+        call["args"][1] = read(9)
+        self.assertEqual(emitted_arguments(tree, self.case), (1, None))
+        call["func"] = read(9)
+        with self.assertRaisesRegex(ValueError, "declared helper"):
+            emitted_arguments(tree, self.case)
+        call["func"] = read(1)
+        tree["body"][1]["func"]["body"] = [dict(type="AstExprFunction", body=[call])]
+        with self.assertRaisesRegex(ValueError, "declared helper"):
+            emitted_arguments(tree, self.case)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -155,6 +155,16 @@ jobs:
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --lifter target/release/luau-lifter --report "$RUNNER_TEMP/engine-calls.json"
 
+      - name: Replay the paired inline corpus with compiler labels and binding checks
+        run: |
+          python3 scripts/check_inline_corpus.py \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --labeled "$RUNNER_TEMP/labeled-build/luau-compile" \
+            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --workers 2 \
+            --report "$RUNNER_TEMP/engine-inline-corpus.json"
+
       - name: Run deep-review semantic regressions
         run: |
           python3 scripts/check_deep_review.py \

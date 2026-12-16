@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Replay the V3 helper corpus with stock Luau, compiler labels and the isolated VM.
+
+Every case compiles twice. The lifter sees only the stock bytecode and
+script name. A hit needs the correct prototype and a call to its binding
+in the emitted AST. The permutation cases also require the exact vector
+of caller parameter identities. Run from a clean directory with --keep
+to retain the sources, bytecode, outputs and observations.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import collections
+import concurrent.futures
+import contextlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from bytecode_roundtrip import parse_chunk
+from inline_cases import Case, corpus
+from inline_oracle import PIN, compile_labeled, digest
+from source_fidelity import parse_ast
+
+LOCK = Path(__file__).resolve().parents[1] / "docs/engine-v3/inline-baseline.json"
+
+
+def seal(rows):
+    return digest(json.dumps(sorted(rows), separators=(",", ":")).encode())
+
+
+def inventory():
+    groups = collections.defaultdict(list)
+    for case in corpus():
+        groups[case.group].append(case)
+    lock = json.loads(LOCK.read_bytes())
+    if lock["schema"] != 1 or lock["compiler_commit"] != PIN or groups.keys() != lock["groups"].keys():
+        raise ValueError("unexpected corpus or compiler revision")
+    for group, cases in groups.items():
+        expected = lock["groups"][group]
+        signature = seal((c.name, c.source, c.driver, c.order) for c in cases)
+        names = {case.name for case in cases}
+        required = required_hits(expected, cases)
+        if (len(names) != len(cases) or len(cases) != expected["count"]
+                or signature != expected["source_sha256"]
+                or sum(case.expected for case in cases) != expected["inlined"]
+                or not required <= {case.name for case in cases if case.expected}):
+            raise ValueError(f"corpus input lock failed for {group}")
+    return groups, lock
+
+
+def required_hits(expected, cases):
+    required = expected["require"]
+    return {c.name for c in cases} if required == "all" else set(required)
+
+
+def run(command, timeout=45):
+    proc = subprocess.run(command, capture_output=True, timeout=timeout)
+    if proc.returncode:
+        detail = proc.stderr.decode(errors="replace")[-500:]
+        raise RuntimeError(f"{command[0]} exited {proc.returncode}: {detail}")
+    return proc.stdout
+
+
+def compile_source(compiler, path, opt, debug):
+    return run([compiler, "--binary", "--fflags=false", f"-O{opt}", f"-g{debug}", path])
+
+
+def build_drivers(work, compiler, cases):
+    files = {}
+    directory = work / "drivers"
+    directory.mkdir()
+    for case in cases:
+        if case.driver in files:
+            continue
+        path = directory / f"{len(files)}.luau"
+        path.write_bytes(case.driver.encode())
+        result = path.with_suffix(".luaubc")
+        result.write_bytes(compile_source(compiler, path, 1, 1))
+        files[case.driver] = result
+    return files
+
+
+def original(args, work, case):
+    directory = work / case.group
+    path = directory / "original" / (case.name + ".luau")
+    path.write_bytes(case.source.encode())
+    data, events = compile_labeled(args.compiler, args.labeled, path, case.opt, case.debug)
+    chunk = parse_chunk(data, 1)
+    caller = chunk.main - 1
+    if case.debug:
+        for index, name in ((case.helper_id, case.helper), (caller, case.caller)):
+            proto = chunk.protos[index]
+            if not proto.name or chunk.strings[proto.name - 1] != name.encode():
+                raise ValueError(f"unexpected prototype {index} in {path}")
+    labels = [event for event in events if event["owner"] == caller and event["helper"] == case.helper_id]
+    if len(labels) != case.expected:
+        raise ValueError(f"unexpected compiler labels in {path}: {events}")
+    path.with_suffix(".luaubc").write_bytes(data)
+    (directory / "inputs" / (case.name + ".lua")).write_bytes(base64.b64encode(data))
+    return dict(case=case.name, group=case.group, family=case.family, side=case.side,
+                signature=digest(data), caller=caller, helper=case.helper_id, inlined=len(labels),
+                events=events, vectors=case.vectors)
+
+
+def mark_ambiguous(rows):
+    # Include the filename, the only per-script input besides the bytes.
+    # An O2 helper and its manually expanded twin can compile identically.
+    # Even a successful VM comparison cannot identify the original source.
+    by_input = collections.defaultdict(set)
+    for row in rows:
+        by_input[row["case"], row["signature"]].add(row["inlined"])
+    for row in rows:
+        row["ambiguous"] = len(by_input[row["case"], row["signature"]]) > 1
+
+
+def check_lock(cases, rows, expected):
+    if seal((r["case"], r["signature"]) for r in rows) != expected["bytecode_sha256"]:
+        raise ValueError(f"stock bytecode drift in {cases[0].group}")
+    if sum(r["ambiguous"] and r["inlined"] for r in rows) != expected["ambiguous_positives"]:
+        raise ValueError(f"ambiguous input set changed in {cases[0].group}")
+
+
+def calls_in_body(node):
+    """The compiler event belongs to this activation, never a nested closure."""
+    if isinstance(node, list):
+        for child in node:
+            yield from calls_in_body(child)
+    elif isinstance(node, dict) and node.get("type") != "AstExprFunction":
+        if node.get("type") == "AstExprCall":
+            yield node
+        for child in node.values():
+            yield from calls_in_body(child)
+
+
+def emitted_arguments(tree, case):
+    """Resolve by declaration locations, so shadowing cannot satisfy the oracle."""
+    declared = [s for s in tree["body"] if s["type"] == "AstStatLocalFunction"]
+    helpers = [s["name"]["location"] for s in declared if s["name"]["name"] == case.helper]
+    owners = [s["func"] for s in declared if s["name"]["name"] == case.caller]
+    if len(helpers) != 1 or len(owners) != 1:
+        raise ValueError("missing or ambiguous helper or caller declaration")
+    owner = owners[0]
+    arguments = {a["location"]: i for i, a in enumerate(owner["args"])}
+
+    def location(node):
+        while node["type"] == "AstExprGroup":
+            node = node["expr"]
+        return node["local"]["location"] if node["type"] == "AstExprLocal" else None
+
+    calls = [node for node in calls_in_body(owner["body"]) if location(node["func"]) == helpers[0]]
+    if len(calls) != 1:
+        raise ValueError(f"expected one emitted call to the declared helper, found {len(calls)}")
+    return tuple(arguments.get(location(arg)) for arg in calls[0]["args"])
+
+
+def audit_claim(case: Case, row, stats, required):
+    total = stats["reconstructed_calls"]["total"]
+    entries = stats["calls_by_helper"]
+    if (type(total) is not int or total < 0
+            or any(type(e["calls"]) is not int or e["calls"] < 0
+                   or type(e["proto"]) is not int or e["proto"] != case.helper_id for e in entries)
+            or sum(e["calls"] for e in entries) != total):
+        raise ValueError("claim is unaccounted for or attributed to another helper")
+    if total > row["inlined"] or (total and row["ambiguous"]):
+        raise ValueError("unexpected or indistinguishable call claimed")
+    if case.name in required and not total:
+        raise ValueError("lost a previously verified recovery")
+    return total
+
+
+def observe(args, work, drivers, case, row, stats, required):
+    directory = work / case.group
+    source = directory / "out" / (case.name + ".luau")
+    target = directory / "rebuilt" / (case.name + ".luaubc")
+    before = directory / "original" / target.name
+    driver = drivers[case.driver]
+    errors = []
+    row.update(claims=stats["reconstructed_calls"]["total"], matched=False, arguments=None)
+    try:
+        if audit_claim(case, row, stats, required):
+            actual = emitted_arguments(parse_ast(args.ast, source), case)
+            if case.order is not None:
+                row["arguments"] = actual == case.order
+                if not row["arguments"]:
+                    raise ValueError(f"parameter order {actual} differs from {case.order}")
+    except (ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as error:
+        errors.append(str(error))
+    try:
+        target.write_bytes(compile_source(args.compiler, source, case.opt, case.debug))
+        original_vm = run([args.vm, before, driver])
+        candidate_vm = run([args.vm, target, driver])
+        row.update(original_vm=digest(original_vm), candidate_vm=digest(candidate_vm),
+                   output_sha256=digest(source.read_bytes()))
+        if len(original_vm.splitlines()) != case.vectors:
+            raise ValueError("reference driver did not produce all observations")
+        if candidate_vm != original_vm:
+            raise ValueError("VM observations differ")
+        row["matched"] = True
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        errors.append(str(error))
+    row["errors"] = errors
+
+
+def decompile(args, work, group, cases):
+    directory = work / group
+    report = directory / "stats.json"
+    run([args.lifter, "decompile-folder", directory / "inputs", directory / "out",
+         "--key", "1", "--threads", str(args.workers), "--strict-no-synthetic-control",
+         "--stats-json", report], timeout=180)
+    scripts = json.loads(report.read_bytes())["scripts"]
+    stats = {Path(r["script"]).stem: r for r in scripts}
+    if len(scripts) != len(cases) or set(stats) != {case.name for case in cases}:
+        raise ValueError(f"unexpected, missing or duplicate decompilation in {group}")
+    return stats
+
+
+def check(args, work):
+    groups, lock = inventory()
+    cases = [case for block in groups.values() for case in block]
+    for group in groups:
+        for name in ("original", "inputs", "rebuilt"):
+            (work / group / name).mkdir(parents=True)
+    drivers = build_drivers(work, args.compiler, cases)
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        rows = list(pool.map(lambda case: original(args, work, case), cases))
+        mark_ambiguous(rows)
+        index = {(r["group"], r["case"]): r for r in rows}
+        for group, block in groups.items():
+            subset = [index[group, c.name] for c in block]
+            expected = lock["groups"][group]
+            check_lock(block, subset, expected)
+            required = required_hits(expected, block)
+            stats = decompile(args, work, group, block)
+            tasks = [pool.submit(observe, args, work, drivers, case, row, stats[case.name], required)
+                     for case, row in zip(block, subset, strict=True)]
+            for task in tasks:
+                task.result()
+            results[group] = dict(count=len(subset), inlined=expected["inlined"],
+                                  ambiguous=expected["ambiguous_positives"], v3=expected["v3_claims"],
+                                  required=len(required), claims=sum(r["claims"] for r in subset),
+                                  matched=sum(r["matched"] for r in subset),
+                                  errors=sum(bool(r["errors"]) for r in subset))
+            print(group, results[group], flush=True)
+    keys = next(iter(results.values()))
+    summary = {key: sum(group[key] for group in results.values()) for key in keys}
+    summary.update(arguments_checked=sum(row["arguments"] is not None for row in rows),
+                   arguments_correct=sum(row["arguments"] is True for row in rows))
+    tools = {k: digest(getattr(args, k).read_bytes()) for k in ("compiler", "labeled", "lifter", "vm", "ast")}
+    return dict(schema=1, compiler=PIN, lock_sha256=digest(LOCK.read_bytes()), tools=tools,
+                v3_revision=lock["v3_revision"], summary=summary, groups=results, rows=rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("compiler", "labeled", "lifter", "vm", "ast", "report"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--keep", type=Path, help="new directory for retained test artifacts")
+    args = parser.parse_args()
+    if not 1 <= args.workers <= 32:
+        parser.error("expected 1 to 32 workers")
+    if args.keep:
+        args.keep.mkdir(parents=True)
+    root = contextlib.nullcontext(args.keep) if args.keep else tempfile.TemporaryDirectory()
+    with root as directory:
+        report = check(args, Path(directory))
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(report["summary"])
+    if report["summary"]["errors"]:
+        raise SystemExit("inline corpus regression")
+
+
+if __name__ == "__main__":
+    main()
