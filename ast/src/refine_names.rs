@@ -11,6 +11,7 @@ use crate::{Block, Call, Function, LValue, Literal, RValue, RcLocal, Select, Sta
 
 mod roles;
 mod path;
+mod choices;
 
 // One of the 24 slots belongs to the prior spelling stored in Node::before.
 const ADDITIONAL_CANDIDATES: usize = 24 - 1;
@@ -166,6 +167,7 @@ struct Graph {
     /// The locals `merge(table, props)` calls start from.
     merge_bases: Vec<u64>,
     walks: Vec<path::Walk>,
+    choices: Vec<choices::Evidence>,
     /// `local a, b = helper(...)` calls the de-inliner rebuilt: (helper,
     /// result locals, the constant arguments by position).
     rebuilt_results: Vec<(u64, Vec<Option<u64>>, Vec<Option<RValue>>)>,
@@ -397,7 +399,7 @@ impl Graph {
             clock: 0, scope_declarations: vec![Vec::new()], global_references: FxHashMap::default(),
             globals: BTreeSet::new(), copies: Vec::new(), functions: BTreeMap::new(),
             results: Vec::new(), reads: Vec::new(), derived: Vec::new(), joins: Vec::new(), calls: Vec::new(),
-            state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(), walks: Vec::new(),
+            state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(), walks: Vec::new(), choices: Vec::new(),
             rebuilt_results: Vec::new(), closures: BTreeMap::new(),
             report: Report::default(),
         }
@@ -799,6 +801,9 @@ impl Graph {
             }
             match statement {
                 Statement::Assign(assign) => {
+                    if let Some(choice) = choices::Evidence::observe(assign, &block[index+1..]) {
+                        self.choices.push(choice);
+                    }
                     for left in &assign.left {
                         match left {
                             LValue::Local(local) => {
@@ -1448,6 +1453,7 @@ impl Graph {
             }
             self.name_rebuilt_results();
             self.apply_walks();
+            self.apply_choices();
             for (id,name,reason) in std::mem::take(&mut self.derived) {
                 if !self.immutable(id) { continue; }
                 self.candidate(id, Candidate {
@@ -1509,6 +1515,10 @@ impl Graph {
                     && node.candidates.iter().any(|c| c.reason == "conflicting_field_roles")
                 || matches!(base_name(node), "child" | "path" | "instance" | "timeout")
                     && node.candidates.iter().any(|c| c.reason == "hierarchy_walk")
+                || matches!(base_name(node), "count" | "selected")
+                    && node.candidates.iter().any(|c| c.reason == "bounded_length")
+                || base_name(node) == "vector"
+                    && node.candidates.iter().any(|c| c.reason == "basis_up_axis")
                 || base_name(node) == "named" && node.candidates.iter().any(|c| c.reason == "symbol_label")
                 || base_name(node) == "class" && node.candidates.iter().any(|c| c.reason == "metatable_instance_field")) {
                 "kept_existing_role"
@@ -2369,6 +2379,81 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.into())))
+    }
+
+    #[test]
+    fn selected_lengths_require_the_same_sequence_limit_and_stable_inputs() {
+        use crate::{IfExpression, MethodCall, Unary, UnaryOperation};
+        for mode in ["same", "recorded", "other_list", "other_limit", "reassigned", "other_size", "other_library"] {
+            let (list, other, limit, count, size) = (local("items"), local("other"), local("count"), local("v"), local("v2"));
+            let length = |key: &RcLocal| Unary::new(key.clone().into(), UnaryOperation::Length).into();
+            let bound = if mode == "other_limit" { &other } else { &limit };
+            let list_in_limit = if mode == "other_list" { &other } else { &list };
+            let library = if mode == "other_library" { "sample" } else { "math" };
+            let capped = Call::new(Index::new(global(library), text("min")).into(),
+                vec![length(list_in_limit), bound.clone().into()]);
+            let select = IfExpression::new(limit.clone().into(), capped.into(), length(&list));
+            let plus = |x,y| Binary::new(x,y,BinaryOperation::Add).into();
+            let increase = if mode == "other_size" { &other } else { &size };
+            if mode == "recorded" {
+                limit.0.lock().add_source_binding(SourceBinding {
+                    name: "count".into(), origin: BindingOrigin::DebugLocal {
+                        prototype: 0, register: 0, start_pc: 0, end_pc: 20,
+                    },
+                });
+            }
+            let mut statements = vec![
+                declare(&count, select.into()),
+                declare(&size, plus(count.clone().into(), Literal::Number(4.0).into())),
+                MethodCall::new(global("buf"), "_resizeUpTo".into(), vec![
+                    plus(global("cursor"), increase.clone().into()),
+                ]).into(),
+            ];
+            if mode == "reassigned" {
+                statements.push(Assign::new(vec![limit.clone().into()],vec![Literal::Nil.into()]).into());
+            }
+            statements.push(Return::new(vec![count.clone().into(),size.clone().into()]).into());
+            let body = function(vec![list,other,limit.clone()],statements);
+            run(&body);
+            let matched = matches!(mode, "same" | "recorded" | "other_size");
+            assert_eq!(count.to_string() == "len", matched, "{mode}");
+            assert_eq!(size.to_string() == "size", matched && mode != "other_size", "{mode}");
+            assert_eq!(limit.to_string() == "length", matched && mode != "recorded", "{mode}");
+        }
+    }
+
+    #[test]
+    fn class_and_basis_roles_reject_lookalike_constructors_and_cross_operands() {
+        use crate::{IfExpression, MethodCall};
+        let index = |value, name| RValue::from(Index::new(value,text(name)));
+        let equal = |left:&RcLocal, right| Binary::new(left.clone().into(),right,BinaryOperation::Equal).into();
+        for matched in [false,true] {
+            let (flag, result) = (local("flag"),local("v"));
+            let instance = |name| Call::new(index(global("Instance"),"new"),vec![text(name)]).into();
+            let suffix = if matched { "RemoteEvent" } else { "BindableEvent" };
+            let value = IfExpression::new(equal(&flag, Literal::Boolean(true).into()),
+                instance("UnreliableRemoteEvent"), instance(suffix));
+            let body = function(vec![flag.clone()],vec![declare(&result,value.into()),
+                Return::new(vec![result.into()]).into()]);
+            run(&body);
+            assert_eq!(flag.to_string() == "unreliable", matched);
+
+            let (p,q,up,unit,first,second) = (local("p"),local("p2"),local("vector"),local("unit"),local("cross"),local("cross2"));
+            let select = IfExpression::new(equal(&q,Literal::Nil.into()),
+                index(global("Vector3"),"yAxis"), index(q.clone().into(),"Unit"));
+            let cross = |a:&RcLocal,b:&RcLocal| MethodCall::new(a.clone().into(),"Cross".into(),vec![b.clone().into()]).into();
+            let body = function(vec![p.clone(),q.clone()],vec![
+                declare(&up,select.into()),
+                declare(&unit,index(p.clone().into(),"Unit")),
+                declare(&first,cross(&up,&unit)),
+                declare(&second,cross(&unit,if matched {&first} else {&up})),
+                Return::new(vec![second.into()]).into(),
+            ]);
+            run(&body);
+            assert_eq!(p.to_string()=="direction",matched);
+            assert_eq!(q.to_string()=="upVector",matched);
+            assert_eq!(up.to_string()=="up",matched);
+        }
     }
 
     #[test]
