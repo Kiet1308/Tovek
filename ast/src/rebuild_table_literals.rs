@@ -937,7 +937,7 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
             }
         }).count();
         if count > hash as usize / 2 && count < mentions.until(object, rest, block).len()
-            && !rest.get(count).is_some_and(|statement| installs_method_table(statement, object))
+            && !installs_method_table_after_import(&rest[count..], object)
         {
             return false;
         }
@@ -948,6 +948,18 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
             prediction.block(mentions.until(object, rest, block));
             prediction.fields.len().next_power_of_two() == hash as usize
         })
+}
+
+/// The region engine can snapshot the import used to wrap the metatable
+/// before constructing its argument. Look through one such declaration.
+/// No statement is reordered or removed by this presentation decision.
+fn installs_method_table_after_import(rest: &[Statement], object: &RcLocal) -> bool {
+    let Some((next, tail)) = rest.split_first() else { return false };
+    installs_method_table(next, object)
+        || matches!(next, Statement::Assign(a)
+            if a.prefix && matches!(a.left.as_slice(), [LValue::Local(_)])
+                && matches!(a.right.as_slice(), [value] if crate::deinline_safety::library_import(value)))
+        && tail.first().is_some_and(|statement| installs_method_table(statement, object))
 }
 
 /// A table installed as another table's __index often has fields and

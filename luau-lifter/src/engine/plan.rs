@@ -238,6 +238,12 @@ impl RegionPlan {
                                 | LOP_GETUDATAKS
                                 | LOP_GETTABLEN
                         )
+                        // A preloaded path used as the base of a later lookup
+                        // can precede the call's own import (e.g. a package
+                        // root then require). Keep the earlier declaration.
+                        || (opcode(ir.instruction(id)) == LOP_GETIMPORT
+                            && matches!(opcode(reader), LOP_GETTABLEKS | LOP_GETTABLE | LOP_GETUDATAKS)
+                            && id.index() + 1 < i)
                         || (producer.effect == Effect::Dynamic && ir.reads[index] != value))
                     && line(producer).is_some_and(|n| n < use_line)
                 {
@@ -448,6 +454,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut steps: Vec<Step> = Vec::with_capacity(ir.ops.len());
     let mut marker = None;
     let mut limits = Vec::new();
+    let mut last_statement = None;
     for (i, op) in ir.ops.iter().enumerate() {
         // A fused pair produces a regular single value.
         let code = if matches!(op.form, Form::Boolean(_)) {
@@ -576,6 +583,9 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                         b,
                         ..
                     }) = ir.code.get(op.end.index()).copied()
+                    // Registers above the result base belonged to the call
+                    // frame. A MOVE there cannot update a pre-call local.
+                    && a < b
                     && ir.values[op.writes.start as usize].reg == Reg(b)
                     && ir.values[op.writes.start as usize].uses == 1
                     && let Some(old) = ir.values[..op.writes.start as usize]
@@ -612,6 +622,29 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             _ => return Err(op.pc.issue(Refusal::Unsupported("general_operation"))),
         };
+        // A call like table.freeze({ __index = M }) fetches its callee
+        // before preparing the constructor. If that preparation has its
+        // own statements, the import needs a binding at its original PC.
+        // A FASTCALL looks up its fallback last and must stay inline.
+        if matches!(code, LOP_CALL | LOP_CALLFB)
+            && marker.is_none()
+            && let Some(last) = last_statement
+            && let Some(&callee) = inputs[op.reads.indices()].first()
+            && let Definition::Result(source) = ir.value(callee).definition
+            && source < last
+            && steps[source.index()].action == Action::Inline
+            && opcode(ir.instruction(source)) == LOP_GETIMPORT
+        {
+            steps[source.index()].action = Action::Bind;
+            bindings[callee.index()] = Some(BindingId(binding_count as u32));
+            binding_count += 1;
+        }
+        if !matches!(
+            action,
+            Action::Omit | Action::Forward | Action::Inline | Action::Iterator
+        ) {
+            last_statement = Some(OpId(i as u32));
+        }
         steps.push(Step {
             action,
             fastcall: if matches!(code, LOP_CALL | LOP_CALLFB) {

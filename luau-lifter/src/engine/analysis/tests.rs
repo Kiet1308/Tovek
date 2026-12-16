@@ -676,3 +676,36 @@ fn for_frames_cannot_leak_or_be_read_as_ordinary_registers() {
         Refusal::Unsupported("threaded_for")
     );
 }
+
+#[test]
+fn removing_a_callee_snapshot_before_an_argument_store_is_detected() {
+    use super::super::{
+        input::Input,
+        plan::{self, Action},
+        verify,
+    };
+    let bytes = include_bytes!("../../../tests/fixtures/import_constructor.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    let chunk = program.into_chunk();
+    let f = &chunk.functions[0];
+    let ir = for_output(ProtoId(0), f).unwrap();
+    let mut plan = plan::propose(&ir).unwrap();
+    assert_eq!(plan.steps[0].action, Action::Bind);
+    assert_eq!(opcode(ir.instruction(OpId(0))), LOP_GETIMPORT);
+    let binding = plan.bindings[ir.op(OpId(0)).writes.start as usize]
+        .take()
+        .unwrap();
+    plan.steps[0].action = Action::Inline;
+    for other in plan.bindings.iter_mut().flatten() {
+        if *other > binding {
+            other.0 -= 1;
+        }
+    }
+    plan.binding_count -= 1;
+    assert_eq!(
+        verify::check(&ir, plan).err().unwrap().cause,
+        Refusal::Unsafe("effect_order")
+    );
+}

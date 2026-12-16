@@ -17,6 +17,14 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "import_constructor": """
+local function read(key) log(key) return key, "discarded" end
+local a, mt = f(read)
+local b, other = f(read)
+log(a.name, a.ticks, a == b, mt == other)
+log(table.isfrozen(mt), table.isfrozen(a), mt.__index.kind, mt.__index.ticks)
+log(pcall(f, function(key) if key == "second" then error("stop", 0) end return nil end))
+""",
     "checked_iteration": """
 f.visit({13, 25, 81}, log)
 f.visit({}, log)

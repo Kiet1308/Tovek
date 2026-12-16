@@ -317,3 +317,33 @@ fn a_discarded_call_and_an_unread_one_result_binding_keep_distinct_spelling() {
         .source;
     assert!(source.starts_with("local Types = require(script.Parent.Types)\nlocal TweenService = game:GetService(\"TweenService\")\nrequire(script.Parent.Bootstrap)\n"),"{source}");
 }
+
+#[test]
+fn ordinary_imports_survive_constructor_stores_without_stealing_the_return_register() {
+    let mut job = Request::new(include_bytes!("fixtures/import_constructor.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let plain = job.execute_with_report(&mut report).unwrap();
+    assert_eq!(report.functions.len(), 2);
+    assert!(
+        report.functions.iter().all(|f| f.path == "region"),
+        "{report:?}"
+    );
+    let output = plain.source;
+    assert!(output.contains("class.kind = \"Clock\""), "{output}");
+    assert!(
+        output.contains("table.freeze({ __index = class })"),
+        "{output}"
+    );
+    assert!(output.contains("local frozen = table.freeze({"), "{output}");
+    assert_eq!(output.matches("callback(").count(), 2);
+    assert!(output.contains("return frozen, METATABLE"));
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let traced = job.execute().unwrap();
+    assert_eq!(traced.source, output);
+    let summary = &traced.upvalue_analysis.unwrap().binding_provenance.unwrap()["summary"];
+    assert_eq!(summary["incomplete_lineages"], 0);
+}
