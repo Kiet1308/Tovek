@@ -1,13 +1,11 @@
+pub(crate) mod constructors;
+
 use anyhow::Result;
 
-use by_address::ByAddress;
-
 use petgraph::visit::EdgeRef;
-use parking_lot::Mutex;
 use petgraph::stable_graph::NodeIndex;
 
 use rustc_hash::FxHashMap;
-use triomphe::Arc;
 
 use super::{
     deserializer::{
@@ -51,7 +49,7 @@ pub struct Lifter<'a> {
     // — one proto can be instantiated by several closure sites), and a stable sort
     // over PC order then breaks ties deterministically. A hash map keyed by the
     // ASLR-randomized `ByAddress` would leave tied entries in a run-dependent order.
-    child_functions: Vec<(ByAddress<Arc<Mutex<ast::Function>>>, usize, Option<String>)>,
+    child_functions: Vec<constructors::Child>,
     static_function_id: Option<String>,
     // Bytecode registers form a small dense range. Keep unmaterialized slots
     // empty so local IDs still follow first use, including reverse block order.
@@ -230,7 +228,7 @@ impl<'a> Lifter<'a> {
     ) -> (
         Function,
         Vec<ast::RcLocal>,
-        Vec<(ByAddress<Arc<Mutex<ast::Function>>>, usize, Option<String>)>,
+        Vec<constructors::Child>,
     ) {
         let lines = crate::upvalue_analysis::decode_source_lines(&f_list[function_id]);
         Lifter::lift_with_lines(f_list, str_list, bytecode_version, function_id,
@@ -251,7 +249,7 @@ impl<'a> Lifter<'a> {
     ) -> (
         Function,
         Vec<ast::RcLocal>,
-        Vec<(ByAddress<Arc<Mutex<ast::Function>>>, usize, Option<String>)>,
+        Vec<constructors::Child>,
     ) {
         let mut context = Self {
             function_list: f_list,
@@ -870,11 +868,7 @@ impl<'a> Lifter<'a> {
                         }
                     }
                     OpCode::LOP_NEWTABLE => {
-                        // B is the hash part's size as a power of two plus one
-                        // (0: none), which decides the order `pairs` visits
-                        // keys in (`ast::TableShape`).
-                        let mut table = ast::Table::default();
-                        table.2 = ast::TableShape::NewTable { hash: if b == 0 { 0 } else { 1u32 << (u32::from(b) - 1).min(30) }, array: aux };
+                        let table = constructors::empty_table(b, aux);
                         statements.push(
                             ast::Assign::new(vec![self.register(a as _).into()], vec![table.into()]).into(),
                         );
@@ -1839,7 +1833,8 @@ impl<'a> Lifter<'a> {
                     OpCode::LOP_DUPTABLE => {
                         // Loader templates contain actual zero-valued fields,
                         // observable even if no SETTABLE ever follows DUPTABLE.
-                        let template = self.template_to_rvalue(d as usize);
+                        let template = constructors::template(&self.function_list[self.function.id].constants, self.string_table, d as usize)
+                            .expect("validated table template").into();
                         statements.push(
                             ast::Assign::new(vec![self.register(a as _).into()], vec![template])
                                 .into(),
@@ -1862,16 +1857,6 @@ impl<'a> Lifter<'a> {
                             },
                             _ => unreachable!(),
                         };
-                        let func_name_index = self.function_list[func_index].function_name;
-                        let func_name = if func_name_index == 0 {
-                            None
-                        } else {
-                            Some(
-                                String::from_utf8_lossy(&self.string_table[func_name_index - 1])
-                                    .into_owned(),
-                            )
-                        };
-
                         let func = &self.function_list[func_index];
                         let mut upvalues_passed = Vec::with_capacity(func.num_upvalues.into());
                         for _ in 0..func.num_upvalues {
@@ -1895,32 +1880,19 @@ impl<'a> Lifter<'a> {
                             upvalues_passed.push(local);
                         }
 
-                        let function = Arc::<Mutex<ast::Function>>::default();
-                        let child_function_id = self.static_function_id.as_ref().map(|parent_id| {
-                            format!("{parent_id}/p{}@pc{constructor_pc}:p{func_index}", self.function.id)
-                        });
-                        self.child_functions.push((
-                            ByAddress(function.clone()),
-                            func_index,
-                            child_function_id.clone(),
-                        ));
-                        {
-                            let mut lifted_function = function.lock();
-                            lifted_function.bytecode_proto_id = Some(func_index);
-                            lifted_function.closure_constant =
-                                (op_code == OpCode::LOP_DUPCLOSURE).then_some(d as usize);
-                            lifted_function.bytecode_function_id = child_function_id;
-                            lifted_function.retain_for_reconstruction =
-                                crate::reconstruction_candidates::retain(func, func_name.as_deref());
-                            lifted_function.native =
-                                func.flags & crate::deserializer::function::LPF_NATIVE_FUNCTION != 0;
-                            lifted_function.name = func_name;
-                        }
+                        let child = constructors::Site {
+                            parent: self.function.id,
+                            pc: constructor_pc,
+                            child: func_index,
+                            constant: (op_code == OpCode::LOP_DUPCLOSURE).then_some(d as usize),
+                        }.instantiate(func, self.string_table, self.static_function_id.as_deref());
+                        let function = child.0.clone();
+                        self.child_functions.push(child);
                         statements.push(
                             ast::Assign::new(vec![dest_local.into()], vec![
                                 ast::Closure {
                                     node_origin: Default::default(),
-                                    function: ByAddress(function),
+                                    function,
                                     upvalues: upvalues_passed,
                                 }
                                 .into(),
@@ -2289,49 +2261,6 @@ impl<'a> Lifter<'a> {
     fn constant(&self, index: usize) -> ast::Literal {
         scalar_literal(&self.function_list[self.function.id].constants[index], self.string_table)
             .expect("validated scalar literal")
-    }
-
-    /// The table a DUPTABLE copies, as a constructor. The loader builds
-    /// constants in order, so a template entry reads the constants before it:
-    /// one naming a later constant reads nil, as `{field = nil}` spells (the
-    /// field stays out, as in the source). Luau only ever bakes scalar
-    /// constants into a template; a nested table or a closure would be shared
-    /// by every copy, which no constructor spells, so such bytecode is refused.
-    fn template_to_rvalue(&self, index: usize) -> ast::RValue {
-        let constants = &self.function_list[self.function.id].constants;
-        let scalar = |at: usize| matches!(constants.get(at), Some(BytecodeConstant::Boolean(_)
-            | BytecodeConstant::Number(_) | BytecodeConstant::Integer(_) | BytecodeConstant::String(_)
-            | BytecodeConstant::Vector(..) | BytecodeConstant::VectorD(..)));
-        let key = |at: usize| -> ast::RValue {
-            assert!(at < index && scalar(at), "DUPTABLE template key {at} is not an earlier scalar constant");
-            self.constant(at).into()
-        };
-        let entries: Vec<(Option<ast::RValue>, ast::RValue)> = match constants.get(index) {
-            Some(BytecodeConstant::TableWithConstants(pairs)) => pairs
-                .iter()
-                .map(|&(at, value)| {
-                    let value = match usize::try_from(value) {
-                        Err(_) => ast::Literal::Number(0.0).into(),
-                        Ok(value) if value >= index || matches!(constants.get(value), Some(BytecodeConstant::Nil)) => {
-                            ast::Literal::Nil.into()
-                        }
-                        Ok(value) => {
-                            assert!(scalar(value), "DUPTABLE template value {value} is not a scalar constant");
-                            self.constant(value).into()
-                        }
-                    };
-                    (Some(key(at)), value)
-                })
-                .collect(),
-            Some(BytecodeConstant::Table(keys)) => {
-                keys.iter().map(|&at| (Some(key(at)), ast::Literal::Number(0.0).into())).collect()
-            }
-            _ => panic!("DUPTABLE constant {index} is not a table template"),
-        };
-        let keys = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-        let mut table = ast::Table::new(entries);
-        table.2 = ast::TableShape::Template { keys };
-        table.into()
     }
 
     fn start_block(&mut self, insn_index: usize) {
