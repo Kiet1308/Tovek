@@ -94,7 +94,7 @@ struct State {
     pairs: FxHashSet<(usize, usize)>,
     regions: Vec<Region>,
     truncated: bool,
-    pending_lines: Option<Vec<Vec<Option<u32>>>>,
+    pending_lines: Option<Rc<Vec<Vec<Option<u32>>>>>,
     statistics: Statistics,
 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
@@ -113,6 +113,11 @@ impl Drop for Scope {
 }
 
 pub fn enter(lines: Vec<Vec<Option<u32>>>) -> Scope {
+    enter_shared(Rc::new(lines))
+}
+
+/// Reuse the input's line table during lifting and retries.
+pub fn enter_shared(lines: Rc<Vec<Vec<Option<u32>>>>) -> Scope {
     let pc_count = lines.iter().map(Vec::len).sum::<usize>();
     let mut state = State { statistics: Statistics::new(), ..State::default() };
     state.statistics.update(|c| { c.known_inputs = 1; c.prototypes = lines.len() as u64; c.pcs = pc_count as u64; });

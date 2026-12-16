@@ -64,7 +64,7 @@ pub struct Lifter<'a> {
     for_origins_by_step: FxHashMap<usize, ast::ForOrigin>,
     current_node: Option<NodeIndex>,
     upvalues: Vec<ast::RcLocal>,
-    source_lines: Vec<Option<u32>>,
+    source_lines: &'a [Option<u32>],
     operand_lines: FxHashMap<usize, Vec<(u32, u32)>>,
     moves: Option<Box<Moves>>,
 }
@@ -184,7 +184,27 @@ fn take_top(
 }
 
 impl<'a> Lifter<'a> {
+    #[cfg(test)]
     pub fn lift(
+        f_list: &'a Vec<BytecodeFunction>,
+        str_list: &'a [&'a [u8]],
+        bytecode_version: u8,
+        function_id: usize,
+        static_function_id: Option<String>,
+        typed_locals: &'a [TypedLocalHint],
+        trace_provenance: bool,
+        versions: Option<u64>,
+    ) -> (
+        Function,
+        Vec<ast::RcLocal>,
+        Vec<(ByAddress<Arc<Mutex<ast::Function>>>, usize, Option<String>)>,
+    ) {
+        let lines = crate::upvalue_analysis::decode_source_lines(&f_list[function_id]);
+        Lifter::lift_with_lines(f_list, str_list, bytecode_version, function_id,
+            static_function_id, typed_locals, trace_provenance, versions, &lines)
+    }
+
+    pub fn lift_with_lines(
         f_list: &'a Vec<BytecodeFunction>,
         str_list: &'a [&'a [u8]],
         bytecode_version: u8,
@@ -194,6 +214,7 @@ impl<'a> Lifter<'a> {
         trace_provenance: bool,
         // The first id of the function's versions, if it may be lifted in them.
         versions: Option<u64>,
+        source_lines: &'a [Option<u32>],
     ) -> (
         Function,
         Vec<ast::RcLocal>,
@@ -219,12 +240,12 @@ impl<'a> Lifter<'a> {
             for_origins_by_step: FxHashMap::default(),
             current_node: None,
             upvalues: Vec::new(),
-            source_lines: crate::upvalue_analysis::decode_source_lines(&f_list[function_id]),
+            source_lines,
             operand_lines: FxHashMap::default(),
             moves: None,
         };
         if !context.source_lines.is_empty() {
-            context.operand_lines = crate::source_layout::operand_lines(&f_list[function_id].instructions, &context.source_lines);
+            context.operand_lines = crate::source_layout::operand_lines(&f_list[function_id].instructions, context.source_lines);
         }
 
         if let (true, Some(identity)) = (trace_provenance, &context.static_function_id) {
@@ -285,7 +306,7 @@ impl<'a> Lifter<'a> {
             && self.source_lines.iter().all(|line| line.is_some_and(|line| line != 0))
         {
             let lines = Lines {
-                lines: &self.source_lines,
+                lines: self.source_lines,
                 first: u32::try_from(self.function_list[self.function.id].line_defined).unwrap_or(u32::MAX),
             };
             self.moves = Plan::new(&self.function_list[self.function.id].instructions, lines, &blocks, self.register_map.len())

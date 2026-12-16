@@ -1,0 +1,167 @@
+//! Per-chunk data. Compute before entering the retry loop. Nothing in this
+//! module depends on presentation, the number of workers, or observer flags.
+
+use std::{borrow::Cow, rc::Rc, sync::Arc};
+
+use ast::{deinline::evidence, reconstruction_search};
+
+use super::input::VerifiedChunk;
+use crate::{
+    DecompileFailure,
+    capture_effects::CaptureEffects,
+    chunk_globals, code_names_environment_function, debug_dump_types,
+    deserializer::chunk::Chunk,
+    reconstruction_candidates, unfold_returns,
+    upvalue_analysis::{RawUpvalueAnalysis, decode_source_lines},
+};
+
+pub(super) struct Facts<'a> {
+    pub chunk: Chunk<'a>,
+    pub pc_count: usize,
+    pub captures: CaptureEffects,
+    pub globals: Arc<ast::ChunkGlobals>,
+    pub inlined: Vec<bool>,
+    pub contains_copies: Vec<bool>,
+    pub self_updates: Vec<bool>,
+    pub lines_known: bool,
+    pub copies: Option<Rc<evidence::Copies>>,
+    // Absence here means a chunk larger than the whole-file search budget.
+    // Its line tables are decoded one function at a time to bound peak memory.
+    lines: Option<Rc<Vec<Vec<Option<u32>>>>>,
+}
+
+impl<'a> Facts<'a> {
+    pub fn build(
+        input: VerifiedChunk<'a>,
+        analysis: bool,
+    ) -> Result<(Self, Option<RawUpvalueAnalysis>), DecompileFailure> {
+        let mut chunk = input.into_chunk();
+        if ast::env_flag!("MEDAL_DUMP_TYPES") {
+            debug_dump_types(&chunk);
+        }
+        // Observe the original VM instructions, before return normalization.
+        let raw = analysis.then(|| RawUpvalueAnalysis::build(&chunk));
+        let _timer = crate::prof::Timer::new(&crate::prof::SETUP);
+        let n = chunk.functions.len();
+        let pc_count = chunk
+            .functions
+            .iter()
+            .map(|p| p.instructions.len())
+            .sum::<usize>();
+        let lines = (n <= 4096 && pc_count <= reconstruction_search::PC_LIMIT).then(|| {
+            Rc::new(
+                chunk
+                    .functions
+                    .iter()
+                    .map(decode_source_lines)
+                    .collect::<Vec<_>>(),
+            )
+        });
+
+        let (mut inlined, inlined_lines, copies) = if let Some(lines) = &lines
+            && n > 1
+        {
+            let (inlined, inlined_lines) =
+                reconstruction_candidates::inlined_prototypes(&chunk.functions, lines);
+            let _span = ast::telemetry::Span::new("DESER_INLINED_COPIES");
+            let copies =
+                reconstruction_candidates::inlined_copies(&chunk.functions, lines, chunk.main);
+            (inlined, inlined_lines, copies)
+        } else {
+            (vec![false; n], Vec::new(), None)
+        };
+        let mut contains_copies = vec![false; n];
+        if let Some(copies) = &copies {
+            for &(_, helper) in copies.copies.keys() {
+                if let Some(slot) = inlined.get_mut(helper as usize) {
+                    *slot = true;
+                }
+            }
+            for &(caller, _) in &copies.present {
+                if let Some(slot) = contains_copies.get_mut(caller as usize) {
+                    *slot = true;
+                }
+            }
+            if ast::env_flag!("MEDAL_TRACE_COPIES") {
+                let mut rows: Vec<_> = copies.copies.iter().collect();
+                rows.sort();
+                for ((caller, helper), count) in rows {
+                    eprintln!("COPIES caller=p{caller} helper=p{helper} copies={count}");
+                }
+            }
+        }
+        let lines_known = copies.is_some() || n == 1;
+        // Keep the helper and its copies comparable until calls are restored.
+        let self_updates = (0..n)
+            .map(|p| lines_known && !inlined[p] && !contains_copies[p])
+            .collect();
+        if lines_known {
+            for (id, function) in chunk.functions.iter_mut().enumerate() {
+                if inlined[id] {
+                    continue;
+                }
+                if let Some(lines) = &lines {
+                    unfold_returns::unfold(function, &lines[id], &inlined_lines);
+                } else {
+                    let lines = decode_source_lines(function);
+                    unfold_returns::unfold(function, &lines, &inlined_lines);
+                }
+            }
+        }
+        let captures = CaptureEffects::build(&chunk);
+        let globals = Arc::new(ast::ChunkGlobals {
+            inlined_lines,
+            ..chunk_globals(&chunk)
+        });
+        if globals.unspellable && code_names_environment_function(&chunk) {
+            return Err(DecompileFailure::message(
+                "a global name no identifier spells, in a chunk that names getfenv or setfenv",
+            ));
+        }
+        ast::telemetry::count(
+            "capture_readonly_slots",
+            captures
+                .readonly
+                .iter()
+                .flatten()
+                .filter(|&&readonly| readonly)
+                .count() as u64,
+        );
+        ast::telemetry::count(
+            "capture_readonly_refused",
+            u64::from(captures.refusal.is_some()),
+        );
+        Ok((
+            Self {
+                chunk,
+                pc_count,
+                captures,
+                globals,
+                inlined,
+                contains_copies,
+                self_updates,
+                lines_known,
+                copies: copies.map(evidence::index),
+                lines,
+            },
+            raw,
+        ))
+    }
+
+    pub fn search(&self) -> reconstruction_search::Scope {
+        match &self.lines {
+            None => reconstruction_search::enter_truncated(),
+            Some(lines) if lines.len() == 1 => {
+                reconstruction_search::enter_single_prototype(self.pc_count)
+            }
+            Some(lines) => reconstruction_search::enter_shared(Rc::clone(lines)),
+        }
+    }
+
+    pub fn source_lines(&self, id: usize) -> Cow<'_, [Option<u32>]> {
+        match &self.lines {
+            Some(lines) => Cow::Borrowed(&lines[id]),
+            None => Cow::Owned(decode_source_lines(&self.chunk.functions[id])),
+        }
+    }
+}

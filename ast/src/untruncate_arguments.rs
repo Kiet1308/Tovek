@@ -32,9 +32,34 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Block, Call, LValue, RValue, RcLocal, Select, Statement, Traverse};
 
-/// `one_result`: a builtin of one result gives one without the parentheses.
-/// `census`: what the chunk shows.
+/// An explicit library contract is separate from the legacy chunk heuristic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinContract {
+    Replaceable,
+    Legacy,
+    Standard,
+}
+
+impl BuiltinContract {
+    fn can_relax_return(self, call: &Call) -> bool {
+        // Verified signatures from Luau 0.736. All other fixed-result calls
+        // retain the existing adjustment at a return.
+        const ABS: u8 = 2;
+        const MAX: u8 = 18;
+        const MIN: u8 = 19;
+        self == Self::Standard
+            && !call.group_callee
+            && matches!(call.builtin_fastcall, Some((ABS | MAX | MIN, 2)))
+    }
+}
+
 pub fn untruncate_arguments(body: &mut Block, one_result: bool, census: Option<&crate::preserve_builtin_calls::Census>) {
+    let contract = if one_result { BuiltinContract::Legacy } else { BuiltinContract::Replaceable };
+    untruncate_with_contract(body, contract, census);
+}
+
+pub fn untruncate_with_contract(body: &mut Block, contract: BuiltinContract, census: Option<&crate::preserve_builtin_calls::Census>) {
+    let one_result = contract != BuiltinContract::Replaceable;
     if census.is_some_and(|census| !census.truncates) {
         return;
     }
@@ -53,7 +78,7 @@ pub fn untruncate_arguments(body: &mut Block, one_result: bool, census: Option<&
         (one_result && !call.group_callee && call.builtin_fastcall.is_some_and(|(builtin, _)| one_result_builtin(builtin)))
             || matches!(call.value.as_ref(), RValue::Local(local) if one_valued.contains(local))
     };
-    crate::functions::each(body, |body, _| block(&mut body.0, &arity, &one));
+    crate::functions::each(body, |body, _| block(&mut body.0, &arity, &one, contract));
 }
 
 /// Luau's builtins (`LuauBuiltinFunction`) returning one value
@@ -88,7 +113,7 @@ fn local_functions(stmts: &[Statement], writes: &FxHashMap<RcLocal, usize>, out:
     }
 }
 
-fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one: &impl Fn(&Call) -> bool) {
+fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one: &impl Fn(&Call) -> bool, contract: BuiltinContract) {
     for statement in stmts {
         match statement {
             Statement::Call(call) => {
@@ -100,7 +125,7 @@ fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one
             // environment changes. Preserve its arity at the return boundary
             // even if a different optimization level would spread that call.
             Statement::Return(ret) => one_valued_last(&mut ret.values, &|call| {
-                one(call) && !matches!(call.builtin_fastcall, Some((_, 2)))
+                one(call) && (!matches!(call.builtin_fastcall, Some((_, 2))) || contract.can_relax_return(call))
             }),
             Statement::Assign(assign) if assign.left.len() > assign.right.len() => one_valued_last(&mut assign.right, one),
             _ => {}
@@ -118,7 +143,7 @@ fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one
             }
             _ => {}
         });
-        for_each_block_mut(statement, &mut |nested| block(nested, arity, one));
+        for_each_block_mut(statement, &mut |nested| block(nested, arity, one, contract));
     }
 }
 
@@ -243,6 +268,26 @@ mod tests {
         let census = crate::preserve_builtin_calls::Census::of(&block, false);
         untruncate_arguments(&mut block, false, Some(&census));
         block.to_string()
+    }
+
+    #[test]
+    fn standard_math_adjustments_are_contextual() {
+        for (id, library, results, expected) in [
+            (2, BuiltinContract::Replaceable, 2, false),
+            (2, BuiltinContract::Legacy, 2, false),
+            (2, BuiltinContract::Standard, 2, true),
+            (18, BuiltinContract::Standard, 2, true),
+            (19, BuiltinContract::Standard, 2, true),
+            (20, BuiltinContract::Standard, 2, false),
+            (2, BuiltinContract::Standard, 0, false),
+            (255, BuiltinContract::Standard, 2, false),
+        ] {
+            let mut call = Call::new(field("math", "abs"), vec![global("x")]);
+            call.builtin_fastcall = Some((id, results));
+            assert_eq!(library.can_relax_return(&call), expected);
+            call.group_callee = true;
+            assert!(!library.can_relax_return(&call));
+        }
     }
 
     #[test]

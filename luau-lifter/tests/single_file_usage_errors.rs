@@ -21,6 +21,7 @@ fn bad_invocations_say_why() {
         (&[bytecode, "--bogus"][..], "unexpected argument: --bogus"),
         (&[bytecode, "--style", "bogus"][..], "--style must be `default` or `compact`"),
         (&[bytecode, "--stats-json"][..], "--stats-json requires a path"),
+        (&[bytecode, "--assume-standard-libraries", "--preserve-builtin-arity"][..], "conflicts with"),
         (&["no-such-file.luaubc"][..], "cannot read no-such-file.luaubc"),
     ] {
         let (code, stderr) = run(args);

@@ -271,15 +271,21 @@ pub(crate) fn folded_left(copies: &Copies, caller: Option<usize>, helper: usize)
 /// Makes `copies` the census of the chunk decompiled on this thread
 /// (`None`: no line info, so no evidence).
 pub fn enter(copies: Option<Copies>) -> Scope {
-    let copies = copies.map(|mut copies| {
-        copies.inlined = copies.copies.keys().map(|&(_, helper)| helper).collect();
-        copies.folded = copies.copy_refs.keys().map(|&(caller, helper, _)| (caller, helper)).collect();
-        copies.folded_helpers = copies.folded.iter().map(|&(_, helper)| helper).collect();
-        for &(_, helper, bits) in copies.copy_refs.keys() {
-            copies.copy_numbers.entry(helper).or_default().insert(bits);
-        }
-        Rc::new(copies)
-    });
+    enter_shared(copies.map(index))
+}
+
+/// Build immutable indices once. A retry starts with a fresh ledger.
+pub fn index(mut copies: Copies) -> Rc<Copies> {
+    copies.inlined = copies.copies.keys().map(|&(_, helper)| helper).collect();
+    copies.folded = copies.copy_refs.keys().map(|&(caller, helper, _)| (caller, helper)).collect();
+    copies.folded_helpers = copies.folded.iter().map(|&(_, helper)| helper).collect();
+    for &(_, helper, bits) in copies.copy_refs.keys() {
+        copies.copy_numbers.entry(helper).or_default().insert(bits);
+    }
+    Rc::new(copies)
+}
+
+pub fn enter_shared(copies: Option<Rc<Copies>>) -> Scope {
     let previous = STATE.with(|state| state.replace(copies));
     let ledger = LEDGER.with(|state| std::mem::take(&mut *state.borrow_mut()));
     Scope(previous, ledger, PhantomData)

@@ -375,7 +375,7 @@ mod policy_tests {
 const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
 [--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--no-deinline] [--assume-no-nan] \
-[--assume-standard-libraries] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
+[--assume-standard-libraries | --preserve-builtin-arity] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
 
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
 /// swallows panic messages, so an `expect` here exited 101 with nothing said.
@@ -395,6 +395,7 @@ fn run_single_file() {
     let mut script_name: Option<String> = None;
     let mut stats_json = None;
     let mut options = luau_lifter::DecompileOptions::default();
+    let mut preserve_builtin_arity = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -414,6 +415,7 @@ fn run_single_file() {
             "--no-deinline" => options.no_deinline = true,
             "--assume-no-nan" => options.assume_no_nan = true,
             "--assume-standard-libraries" => options.assume_standard_libraries = true,
+            "--preserve-builtin-arity" => preserve_builtin_arity = true,
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
             "--allow-certified-dispatcher" => {
                 options.control_flow_policy =
@@ -444,6 +446,13 @@ fn run_single_file() {
         }
     }
 
+    let mut settings = luau_lifter::EngineOptions::from(options);
+    if preserve_builtin_arity {
+        if options.assume_standard_libraries {
+            usage_error("--preserve-builtin-arity conflicts with --assume-standard-libraries");
+        }
+        settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
+    }
     let pool_threads = if threads > 0 {
         threads
     } else {
@@ -462,16 +471,21 @@ fn run_single_file() {
         eprintln!("error: cannot read {file_name}: {error}");
         std::process::exit(2);
     });
-    let mut result =
-        luau_lifter::try_decompile_bytecode_with_options(&bytecode, key, script_name.as_deref(), options);
+    let decompile = |encode_key| luau_lifter::Request {
+        bytecode: &bytecode,
+        encode_key,
+        script_name: script_name.as_deref(),
+        settings,
+        analysis: false,
+    }.execute().map(|artifact| artifact.source).map_err(|error| error.message);
+    let mut result = decompile(key);
     // Roblox client bytecode (from getscriptbytecode) encodes its opcodes;
     // without -e, a file the plain key cannot read is read once more with
     // the Roblox key before giving up.
     if !encoded
         && let Err(error) = &result
         && error.starts_with("deserialize:")
-        && let Ok(source) =
-            luau_lifter::try_decompile_bytecode_with_options(&bytecode, 203, script_name.as_deref(), options)
+        && let Ok(source) = decompile(203)
     {
         result = Ok(source);
     }
