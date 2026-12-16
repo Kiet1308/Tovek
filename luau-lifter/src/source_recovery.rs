@@ -157,40 +157,43 @@ pub(crate) fn provenance_report(
         })).collect::<Vec<_>>(),
         "limitations": "Implicit method receiver declarations have no identifier token. Display fallbacks are explicit opaque regions. An absent token is not evidence of dead code, inlining or synthesis. An annotation's text is not promoted to a verified source/proof claim.",
     });
-    let bindings_without_tokens = locals.keys().filter(|id| !emitted_ids.contains(id)).count();
-    for (binding, local) in locals {
-        let local = local.0.lock();
-        if let Some(lineage) = &local.3 {
-            for &origin in &lineage.definitions { emitted_by_origin.entry(origin).or_default().push(binding); }
-            let missing = lineage.definitions.iter().filter(|origin| !known_origins.contains(origin)).copied().collect::<Vec<_>>();
-            incomplete += usize::from(lineage.incomplete || !missing.is_empty());
-            emitted.push(json!({"binding_id": id(binding), "name": local.0, "lineage": ids(&lineage.definitions),
-                "incomplete": lineage.incomplete || !missing.is_empty(), "unknown_origins": ids(&missing),
-                "has_conditional_result_ancestry": lineage.definitions.iter().any(|origin| select_origins.contains(origin)),
-                "recorded_source_origins": local.2.iter().map(|b| origin_json(&b.origin)).collect::<Vec<_>>(),
-            }));
-        } else {
-            unlocated += 1;
-            emitted.push(json!({"binding_id": id(binding), "name": local.0, "lineage": [],
-                "incomplete": true, "reason": "unattributed_or_synthesized_after_ssa"}));
-        }
-    }
-    // Only explicit committed introductions authorize a synthesis label. Keep
-    // input storage ancestry and its missing/incomplete flags unchanged.
+    // Only a committed introduction explains a missing input identity.
+    // Retain the original unlocated count and leave the SSA ancestry empty.
     let mut producer_bindings = BTreeMap::new();
     let mut producer_omissions = 0;
     for pass in &local_producers {
         producer_omissions += pass.ledger.omitted_records;
         for (record, producer) in pass.ledger.records.iter().enumerate() {
-            producer_bindings.insert(producer.binding_id.clone(), json!({"pass": pass.pass, "record": record}));
-        }
-    }
-    for binding in &mut emitted {
-        if let Some(producer) = producer_bindings.get(binding["binding_id"].as_str().unwrap()) {
-            binding["emitter_introduction"] = producer.clone();
+            producer_bindings.insert(producer.binding_id.as_str(), (pass.pass, record));
         }
     }
     let producer_count = producer_bindings.len();
+    let mut unlocated_with_emitter_record = 0usize;
+    let bindings_without_tokens = locals.keys().filter(|id| !emitted_ids.contains(id)).count();
+    for (binding, local) in locals {
+        let local = local.0.lock();
+        let key = id(binding);
+        let producer = producer_bindings.get(key.as_str());
+        let mut row = if let Some(lineage) = &local.3 {
+            for &origin in &lineage.definitions { emitted_by_origin.entry(origin).or_default().push(binding); }
+            let missing = lineage.definitions.iter().filter(|origin| !known_origins.contains(origin)).copied().collect::<Vec<_>>();
+            incomplete += usize::from(lineage.incomplete || !missing.is_empty());
+            json!({"binding_id": key, "name": local.0, "lineage": ids(&lineage.definitions),
+                "incomplete": lineage.incomplete || !missing.is_empty(), "unknown_origins": ids(&missing),
+                "has_conditional_result_ancestry": lineage.definitions.iter().any(|origin| select_origins.contains(origin)),
+                "recorded_source_origins": local.2.iter().map(|b| origin_json(&b.origin)).collect::<Vec<_>>(),
+            })
+        } else {
+            unlocated += 1;
+            unlocated_with_emitter_record += usize::from(producer.is_some());
+            json!({"binding_id": key, "name": local.0, "lineage": [],
+                "incomplete": true, "reason": "unattributed_or_synthesized_after_ssa"})
+        };
+        if let Some((pass, record)) = producer {
+            row["emitter_introduction"] = json!({"pass": pass, "record": record});
+        }
+        emitted.push(row);
+    }
     let mapping = |origin| emitted_by_origin.get(&origin).map(|bindings| ids(bindings)).unwrap_or_default();
     let mut source_sites = 0;
     let mut source_sites_with_pc = 0;
@@ -249,6 +252,8 @@ pub(crate) fn provenance_report(
         "summary": {"functions": functions.len(), "lifted_statements": source_sites, "statements_with_pc": source_sites_with_pc,
             "definitions": definition_count, "definitions_with_final_binding_ancestry": mapped_definitions,
             "final_bindings": emitted.len(), "unlocated_final_bindings": unlocated, "incomplete_lineages": incomplete,
+            "unlocated_with_emitter_record": unlocated_with_emitter_record,
+            "unlocated_without_emitter_record": unlocated - unlocated_with_emitter_record,
             "conditional_result_records": select_count, "dropped_records": dropped_records,
             "identifier_spans": token_count, "annotation_spans": annotation_count,
             "opaque_output_regions": opaque_count, "omitted_output_occurrences": omitted_count,

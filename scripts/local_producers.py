@@ -25,8 +25,16 @@ def validate_local_producers(trace, metadata=None):
         return type(value) is int and value >= 0
     final = {row['binding_id']: row for row in trace['final_bindings']}
     ledger = trace.get('local_producers')
+    summary = trace.get('summary', {})
+    split = ('unlocated_with_emitter_record', 'unlocated_without_emitter_record')
+    # Older reports include the aggregate only. Once either new counter
+    # appears the split must agree with the independently checked ledger.
+    if type(summary) is not dict:
+        return ['local producer: malformed summary']
+    has_split = any(key in summary for key in split)
     if ledger is None:
         require(not any('emitter_introduction' in row for row in final.values()), 'pointer without ledger')
+        require(not has_split, 'introduction counts without ledger')
         return errors  # Historical sidecars remain readable, with no synthesis claim.
     try:
         require(ledger['schema_version'] == 1 and ledger['model'] == MODEL, 'unsupported ledger model')
@@ -89,6 +97,15 @@ def validate_local_producers(trace, metadata=None):
         for bid, row in final.items():
             if 'emitter_introduction' in row:
                 require(bid in introduced, 'reverse introduction link has no record')
+        if has_split:
+            unlocated = {bid for bid, row in final.items()
+                         if row.get('reason') == 'unattributed_or_synthesized_after_ssa'}
+            require(all(not final[bid]['lineage'] and final[bid]['incomplete'] for bid in unlocated),
+                    'unlocated binding has input ancestry')
+            for key, ids in (('unlocated_final_bindings', unlocated),
+                             (split[0], unlocated & introduced),
+                             (split[1], unlocated - introduced)):
+                require(count(summary.get(key)) and summary[key] == len(ids), key + ' differs')
         require(count(ledger['recorded_introductions']) and ledger['recorded_introductions'] == len(introduced),
                 'recorded count differs')
         require(count(ledger['omitted_records']) and ledger['omitted_records'] == omitted, 'omission count differs')

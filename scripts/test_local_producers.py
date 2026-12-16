@@ -22,6 +22,30 @@ def fixture(size=1, omitted=0, name='branch_constructors', role='constructor_pro
 
 
 class LocalProducerTests(unittest.TestCase):
+    def test_unlocated_counts_separate_explicit_introductions_and_missing_origins(self):
+        trace, metadata = fixture()
+        for row in trace['final_bindings']:
+            row['reason'] = 'unattributed_or_synthesized_after_ssa'
+        trace['summary'] = dict(unlocated_final_bindings=2)
+        self.assertEqual(validate_local_producers(trace, metadata), [])
+        trace['summary'].update(unlocated_with_emitter_record=1,
+                                unlocated_without_emitter_record=1)
+        self.assertEqual(validate_local_producers(trace, metadata), [])
+        for key in trace['summary']:
+            for value in (None, -1, True, 3):
+                bad = copy.deepcopy(trace)
+                bad['summary'][key] = value
+                self.assertTrue(validate_local_producers(bad, metadata), (key, value))
+        bad = copy.deepcopy(trace)
+        bad['summary'].update(unlocated_with_emitter_record=2, unlocated_without_emitter_record=0)
+        self.assertTrue(validate_local_producers(bad, metadata))
+        bad = copy.deepcopy(trace)
+        del bad['summary']['unlocated_without_emitter_record']
+        self.assertTrue(validate_local_producers(bad, metadata))
+        bad = copy.deepcopy(trace)
+        del bad['local_producers']
+        self.assertTrue(validate_local_producers(bad, metadata))
+
     def test_native_argument_snapshots_require_exact_model_role_and_report(self):
         name = 'native_constant_arguments'
         trace, metadata = fixture(name=name, role='evaluation_snapshot')

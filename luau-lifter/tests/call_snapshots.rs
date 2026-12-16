@@ -29,6 +29,10 @@ fn check(bytes: &[u8], engine: Engine, libraries: Libraries, count: usize) -> St
         simple.upvalue_analysis.unwrap().evaluation_order
     );
     let bindings = sidecar.binding_provenance.unwrap();
+    let summary = &bindings["summary"];
+    assert_eq!(summary["unlocated_without_emitter_record"], 0);
+    assert_eq!(summary["unlocated_with_emitter_record"], summary["unlocated_final_bindings"]);
+    assert!(summary["unlocated_with_emitter_record"].as_u64().unwrap() >= count as u64);
     let group = bindings["local_producers"]["passes"]
         .as_array()
         .unwrap()
