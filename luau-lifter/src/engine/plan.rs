@@ -4,8 +4,10 @@
 use super::ir::*;
 use crate::op_code::OpCode::*;
 
+mod carried;
 mod joins;
 mod storage;
+pub(super) use carried::Recurrence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -15,8 +17,16 @@ pub(super) enum Action {
     Bind,
     /// A result immediately copied over a live local in the entry block.
     Update(ValueId),
+    Carry,
     DeclareJoin(ValueId),
     StoreJoin(ValueId),
+    /// A fixed triple used exclusively as a generic iterator.
+    Iterator,
+    For {
+        step: BlockId,
+        packed: bool,
+    },
+    Advance,
     Statement,
     /// Fallthrough is the then arm, [block + 1, split). The else arm
     /// occupies [split, after). Both can end in a return.
@@ -48,6 +58,7 @@ pub(super) struct RegionPlan {
     pub bindings: Vec<Option<BindingId>>,
     pub binding_count: usize,
     pub merges: Vec<Merge>,
+    pub carried: Vec<Recurrence>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -268,6 +279,11 @@ impl RegionPlan {
         };
         while at < end {
             let guard = ir.blocks[at].ops.end as usize - 1;
+            if let Action::For { step, .. } = self.steps[guard].action {
+                // Falling off a for body advances the loop.
+                at = step.index() + 1;
+                continue;
+            }
             let Action::Guard {
                 negate,
                 split,
@@ -285,7 +301,8 @@ impl RegionPlan {
             if exits
                 && split == after
                 && split.index() < end
-                && arm.ops.len() >= 2
+                && (arm.ops.len() >= 2
+                    || (ret.0 != 0 && matches!(ir.op(OpId(ret.0 - 1)).form, Form::Advance)))
                 && empty(ret)
                 && line(ir.op(ret)).is_some_and(|n| {
                     line(ir.op(OpId(ret.0 - 1))) == Some(n) && line(&ir.ops[guard]) != Some(n)
@@ -368,6 +385,7 @@ fn guard(
 
 pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut joins = joins::Joins::default();
+    let mut carried = Vec::new();
     let mut bindings = vec![None; ir.values.len()];
     let mut binding_count = 0usize;
     let mut origin = Vec::with_capacity(ir.values.len());
@@ -378,7 +396,10 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                 binding_count += 1;
             }
             Definition::Join { block, inputs } => {
-                joins.propose(ir, ValueId(i as u32), block, inputs)?;
+                let output = ValueId(i as u32);
+                if !carried::collect(ir, &mut carried, output, block, inputs)? {
+                    joins.propose(ir, output, block, inputs)?;
+                }
             }
             _ => {}
         }
@@ -387,6 +408,9 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut inputs = Vec::with_capacity(ir.reads.len());
     let mut uses = vec![(0usize, None); ir.values.len()];
     let storage = storage::Storage::for_closures(ir);
+    for cycle in &carried {
+        uses[cycle.initial.index()] = (1, None);
+    }
     for merge in &joins.merges {
         if let Some(initial) = merge.initial {
             uses[initial.index()] = (1, None);
@@ -395,6 +419,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     for (i, op) in ir.ops.iter().enumerate() {
         let copied = opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE
             && joins.action(i).is_none()
+            && !carried.iter().any(|c| c.update.index() == i)
             && storage.action(i).is_none();
         for (operand, value) in ir.reads[op.reads.indices()].iter().enumerate() {
             let source = origin[value.index()];
@@ -420,18 +445,65 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
         }
     }
-    let mut steps = Vec::with_capacity(ir.ops.len());
+    let mut steps: Vec<Step> = Vec::with_capacity(ir.ops.len());
     let mut marker = None;
     let mut limits = Vec::new();
     for (i, op) in ir.ops.iter().enumerate() {
         // A fused pair produces a regular single value.
-        let code = if op.comparison.is_some() {
+        let code = if matches!(op.form, Form::Boolean(_)) {
             LOP_LOADB
         } else {
             opcode(ir.instruction(OpId(i as u32)))
         };
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
         let action = match code {
+            _ if !carried.is_empty() && carried.iter().any(|c| c.update.index() == i) => {
+                Action::Carry
+            }
+            _ if let Form::For(pair) = op.form => {
+                let step = ir.op(ir.by_pc[pair.step.index()]).block;
+                while limits.last().is_some_and(|&end| end <= op.block) {
+                    limits.pop();
+                }
+                limits.push(step);
+                for slot in op.writes.indices() {
+                    bindings[slot] = Some(BindingId(binding_count as u32));
+                    binding_count += 1;
+                }
+                let packed = steps.last().is_some_and(|s| s.action == Action::Iterator);
+                // A generator saved below the protocol base was a local,
+                // not an explicit "f(), nil, nil". This survives -g0.
+                if !pair.numeric
+                    && !packed
+                    && let Some(&generator) = inputs[op.reads.indices()].first()
+                    && ir.value(generator).reg < pair.base
+                    && let Definition::Result(source) = ir.value(generator).definition
+                    && source.index() < steps.len()
+                    && steps[source.index()].demand == Some(Demand::One)
+                    && steps[source.index()].action == Action::Inline
+                {
+                    steps[source.index()].action = Action::Bind;
+                    steps[source.index()].declared = true;
+                    bindings[generator.index()] = Some(BindingId(binding_count as u32));
+                    binding_count += 1;
+                }
+                Action::For { step, packed }
+            }
+            _ if matches!(op.form, Form::Advance) => Action::Advance,
+            _ if demand == Some(Demand::Fixed(3))
+                && ir.ops.get(i + 1).is_some_and(|next| {
+                    matches!(next.form, Form::For(ForPair { numeric: false, .. }))
+                        && next.block == op.block
+                        && next.reads.len() == 3
+                        && op.writes.len() == 3
+                        && inputs[next.reads.indices()]
+                            .iter()
+                            .zip(op.writes.indices())
+                            .all(|(&v, slot)| v.index() == slot && ir.value(v).uses == 1)
+                }) =>
+            {
+                Action::Iterator
+            }
             _ if let Some(action) = joins.action(i) => action,
             LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX | LOP_CLOSEUPVALS => Action::Omit,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
@@ -546,6 +618,11 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             declared: false,
         });
     }
+    for cycle in &carried {
+        for version in cycle.versions(ir) {
+            bindings[version.index()] = bindings[cycle.initial.index()];
+        }
+    }
     for merge in &joins.merges {
         bindings[merge.output.index()] = if let Some(initial) = merge.initial {
             bindings[initial.index()]
@@ -562,5 +639,6 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         bindings,
         binding_count,
         merges: joins.merges,
+        carried,
     })
 }

@@ -598,7 +598,7 @@ impl<'a> Lifter<'a> {
     /// directly or moves the temporary result into it before the two nil loads.
     /// That temporary is allocated above the loop base; a MOVE from below the
     /// base copies a local (`local t = f(); for k, v in t do`) instead.
-    fn has_explicit_nil_args(instructions: &[Instruction], prep_pc: usize, base: u8) -> bool {
+    pub(crate) fn has_explicit_nil_args(instructions: &[Instruction], prep_pc: usize, base: u8) -> bool {
         let load_nil = |pc: usize, register: u8| {
             matches!(
                 instructions.get(pc),

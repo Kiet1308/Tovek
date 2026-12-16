@@ -130,7 +130,7 @@ impl Observer {
             if op.closure.is_some() {
                 pcs.extend(op.pc.index() + 1..op.end.index());
             }
-            if op.comparison.is_some() {
+            if matches!(op.form, Form::Boolean(_)) {
                 pcs.extend(op.end.index() - 2..op.end.index());
             }
             if matches!(
@@ -182,6 +182,13 @@ impl Observer {
                     "set_list"
                 }
                 Action::Guard { .. } => "if",
+                Action::For { .. }
+                    if opcode(ir.instruction(id)) == crate::op_code::OpCode::LOP_FORNPREP =>
+                {
+                    "numeric_for_prep"
+                }
+                Action::For { .. } => "generic_for_prep",
+                Action::Advance => "for_step",
                 Action::Return | Action::ImplicitReturn => "return",
                 Action::Statement if op.effect == Effect::Call => "call",
                 Action::Omit => "empty",
@@ -206,13 +213,12 @@ impl Observer {
                 );
             }
         }
-        for merge in &plan.merges {
-            let value = ir.value(merge.output);
+        for (i, value) in ir.values.iter().enumerate() {
             let Definition::Join { block, inputs } = value.definition else {
-                unreachable!()
+                continue;
             };
             trace.definition(
-                &values[merge.output.index()],
+                &values[i],
                 &slots[value.reg.0 as usize],
                 NodeIndex::new(block.index()),
                 None,
@@ -221,6 +227,9 @@ impl Observer {
                     .map(|arg| values[arg.value.index()].stable_id())
                     .collect(),
             );
+            let Some(merge) = plan.merge(ValueId(i as u32)) else {
+                continue;
+            };
             let head = ir.op(merge.guard).block;
             let predecessor = |arg: &Incoming| ir.edges[arg.edge.index()].source.index();
             let [a, b] = &ir.incoming[inputs.indices()] else {

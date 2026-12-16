@@ -1,10 +1,12 @@
 //! Independent replay of the source evaluation order. Verification consumes a
 //! plan. The materializer accepts only the checked result, tied to this IR.
 
+mod carried;
 mod closures;
 mod control;
 mod fastcall;
 mod joins;
+mod loops;
 
 use super::{
     ir::*,
@@ -47,6 +49,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
         return Err(Pc(0).issue(Refusal::Budget("bindings")));
     }
     let scopes = control::check(ir, &plan)?;
+    carried::check(ir, &plan, &scopes)?;
     closures::lifetimes(ir, &plan)?;
     let mut merged = 0usize;
     let mut storage = vec![None; plan.binding_count];
@@ -54,6 +57,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
         .map(|v| ValueId(v as u32))
         .collect::<Vec<_>>();
     for (slot, value) in ir.values.iter().enumerate() {
+        if carried::owner(&plan, ValueId(slot as u32), value.definition) {
+            continue;
+        }
         let needs_binding = match value.definition {
             Definition::Parameter => {
                 if plan.bindings[slot] != Some(BindingId(slot as u32)) {
@@ -77,7 +83,10 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 }
                 continue;
             }
-            Definition::Result(op) => plan.steps[op.index()].action == Action::Bind,
+            Definition::Result(op) => matches!(
+                plan.steps[op.index()].action,
+                Action::Bind | Action::For { .. }
+            ),
             Definition::Alias(_) => false,
             Definition::Join { block, inputs } => {
                 merged += 1;
@@ -118,6 +127,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
     for (i, op) in ir.ops.iter().enumerate() {
         let id = OpId(i as u32);
         let step = plan.steps[i];
+        if step.action == Action::Carry && !plan.carried.iter().any(|r| r.update == id) {
+            return Err(op.pc.issue(Refusal::Unsafe("orphan_loop_update")));
+        }
         if matches!(step.action, Action::DeclareJoin(_) | Action::StoreJoin(_)) {
             joins::site(ir, &plan, id, step.action)?;
         }
@@ -135,6 +147,23 @@ pub(super) fn check_with_imports<'ir, 'code>(
             return Err(op.pc.issue(Refusal::Unsafe("builtin_owner")));
         }
         let required = match code {
+            LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT
+                if matches!(step.action, Action::For { .. }) =>
+            {
+                Some(step.action)
+            }
+            LOP_FORNLOOP | LOP_FORGLOOP if matches!(op.form, Form::Advance) => {
+                Some(Action::Advance)
+            }
+            LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETVARARGS
+                if step.action == Action::Iterator
+                    && matches!(
+                        plan.steps.get(i + 1).map(|s| s.action),
+                        Some(Action::For { packed: true, .. })
+                    ) =>
+            {
+                Some(Action::Iterator)
+            }
             LOP_NEWTABLE | LOP_DUPTABLE
                 if op.writes.len() == 1
                     && matches!(
@@ -160,7 +189,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 closures::check(ir, &plan, id)?;
                 Some(step.action)
             }
-            _ if let Some(comparison) = op.comparison => {
+            _ if let Form::Boolean(comparison) = op.form => {
                 control::comparison(ir, id, comparison)?;
                 None
             }
@@ -175,7 +204,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
             LOP_MOVE
                 if matches!(
                     step.action,
-                    Action::StoreJoin(_) | Action::Bind | Action::Update(_)
+                    Action::StoreJoin(_) | Action::Bind | Action::Update(_) | Action::Carry
                 ) =>
             {
                 None
@@ -208,7 +237,11 @@ pub(super) fn check_with_imports<'ir, 'code>(
             }
         } else if !matches!(
             step.action,
-            Action::Bind | Action::Inline | Action::Update(_) | Action::StoreJoin(_)
+            Action::Bind
+                | Action::Inline
+                | Action::Update(_)
+                | Action::StoreJoin(_)
+                | Action::Carry
         ) || matches!(
             op.effect,
             Effect::Allocate
@@ -252,7 +285,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
         if demand != step.demand
             || consumes != step.tail.is_some()
             || step.tail != op.consumes
-            || matches!(demand, Some(Demand::Fixed(_))) && step.action != Action::Bind
+            || matches!(demand, Some(Demand::Fixed(_)))
+                && !matches!(step.action, Action::Bind | Action::Iterator)
+            || step.action == Action::Iterator && demand != Some(Demand::Fixed(3))
             || demand == Some(Demand::Open) && step.action != Action::Inline
         {
             return Err(op.pc.issue(Refusal::Unsafe("result_adjustment")));
@@ -269,7 +304,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
         }
         match step.action {
             Action::Omit | Action::Forward => replay.seen[i] = true,
-            Action::Inline => {}
+            Action::Inline | Action::Iterator => {}
             _ => replay.visit(id, 0)?,
         }
     }
@@ -303,7 +338,17 @@ impl Replay<'_, '_> {
         if std::mem::replace(&mut self.seen[id.index()], true) {
             return Err(op.pc.issue(Refusal::Unsafe("duplicate_evaluation")));
         }
-        let inputs = self.plan.inputs(op);
+        let inputs = if matches!(
+            self.plan.steps[id.index()].action,
+            Action::For { packed: true, .. }
+        ) {
+            // loops::check proved all three results come from this
+            // single evaluation in the same block.
+            self.visit(OpId(id.0 - 1), depth + 1)?;
+            &[][..]
+        } else {
+            self.plan.inputs(op)
+        };
         // A confirmed FASTCALL fetches its fallback import *after* its
         // arguments. Recompiling without optimization can fetch it first.
         // Only a known standard path may cross an observable argument.
@@ -327,7 +372,8 @@ impl Replay<'_, '_> {
                     let parent = self.ir.op(source).block;
                     match self.plan.steps[source.index()].action {
                         Action::Inline if parent == op.block => self.visit(source, depth + 1)?,
-                        Action::Bind | Action::Update(_)
+                        Action::For { step, .. } if parent < op.block && op.block < step => {}
+                        Action::Bind | Action::Update(_) | Action::Carry
                             if self.scopes.visible(parent, op.block) => {}
                         _ => return Err(op.pc.issue(Refusal::Unsafe("binding_scope"))),
                     }
@@ -354,6 +400,12 @@ impl Replay<'_, '_> {
             if self.storage[binding.index()].replace(output) != Some(initial) {
                 return Err(op.pc.issue(Refusal::Unsafe("stale_join")));
             }
+        }
+        if matches!(
+            self.plan.steps[id.index()].action,
+            Action::For { .. } | Action::Advance | Action::Carry
+        ) {
+            carried::transition(self.ir, self.plan, &mut self.storage, id)?;
         }
         if op.effect != Effect::Pure {
             if self.previous.is_some_and(|previous| previous >= id) {

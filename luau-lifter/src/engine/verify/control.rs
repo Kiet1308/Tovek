@@ -55,6 +55,19 @@ impl Check<'_, '_> {
             let bad = || pc.issue(Refusal::Unsupported("branch_topology"));
             let edges = self.ir.successors(BlockId(block as u32));
             let action = self.plan.steps[last.index()].action;
+            if let Action::For { step, packed } = action {
+                if step.index() <= block
+                    || step.index() >= end
+                    || (step.index() + 1 == end && exit != end)
+                {
+                    return Err(bad());
+                }
+                super::loops::check(self.ir, self.plan, last, step, packed)?;
+                self.scopes.end[step.index()] = step.index() + 1;
+                self.range(block + 1, step.index(), step.index(), depth + 1)?;
+                block = step.index() + 1;
+                continue;
+            }
             if let Action::Guard {
                 negate,
                 split,

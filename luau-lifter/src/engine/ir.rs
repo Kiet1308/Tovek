@@ -203,9 +203,25 @@ pub(super) struct Op {
     pub consumes: Option<PackId>,
     pub produces: Option<PackId>,
     pub closure: Option<ClosureSiteId>,
-    /// A comparison followed by two complementary LOADBs writes one
-    /// boolean value, provided no other control edge enters either load.
-    pub comparison: Option<Comparison>,
+    pub form: Form,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Form {
+    Plain,
+    /// A comparison followed by two private, complementary LOADBs.
+    Boolean(Comparison),
+    /// One visible result binding per iteration variable.
+    For(ForPair),
+    Advance,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ForPair {
+    pub base: Reg,
+    pub step: Pc,
+    pub numeric: bool,
+    pub count: u8,
 }
 
 #[derive(Clone, Copy, Debug)]

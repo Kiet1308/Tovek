@@ -2,6 +2,8 @@
 //! result uses the same module linker, naming rules and formatter as the
 //! general structurer.
 
+mod loops;
+
 use super::super::{
     ir::*,
     observe::Observer,
@@ -185,7 +187,7 @@ impl Writer<'_, '_> {
                 ),
             }
             .into(),
-            _ if let Some(test) = op.comparison => self.condition(id, test.negate)?,
+            _ if let Form::Boolean(test) = op.form => self.condition(id, test.negate)?,
             Instruction::AD {
                 op_code: LOP_LOADN,
                 d,
@@ -464,6 +466,7 @@ impl Writer<'_, '_> {
             let last = self.ir.blocks[block].ops.end as usize - 1;
             block = match self.plan.steps[last].action {
                 Action::Guard { after, .. } => after.index(),
+                Action::For { step, .. } => step.index() + 1,
                 _ => block + 1,
             };
         }
@@ -521,7 +524,13 @@ impl Writer<'_, '_> {
             let id = OpId(i as u32);
             let op = self.ir.op(id);
             let mut statement: Statement = match self.plan.steps[i].action {
-                Action::Omit | Action::Inline | Action::Forward | Action::ImplicitReturn => {
+                Action::For { step, packed } => self.for_loop(id, step, packed)?,
+                Action::Omit
+                | Action::Inline
+                | Action::Forward
+                | Action::ImplicitReturn
+                | Action::Iterator
+                | Action::Advance => {
                     continue;
                 }
                 Action::DeclareJoin(output) => self.declare(output, true),
@@ -534,7 +543,7 @@ impl Writer<'_, '_> {
                     )
                     .into()
                 }
-                Action::Bind | Action::Update(_) => {
+                Action::Bind | Action::Update(_) | Action::Carry => {
                     if self
                         .choices
                         .iter()

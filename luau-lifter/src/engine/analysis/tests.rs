@@ -454,7 +454,10 @@ fn only_private_boolean_pairs_collapse_into_a_single_value() {
     assert_eq!(ir.by_pc[..4], [OpId(0); 4]);
     assert_eq!(ir.ops[0].writes.len(), 1);
     verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
-    ir.ops[0].comparison.as_mut().unwrap().negate = true;
+    let Form::Boolean(test) = &mut ir.ops[0].form else {
+        panic!()
+    };
+    test.negate = true;
     assert_eq!(
         verify::check(&ir, plan::propose(&ir).unwrap())
             .err()
@@ -581,5 +584,73 @@ fn shared_cells_abstain_if_the_parent_reads_after_invoking_a_child() {
     assert_eq!(
         result.err().unwrap().cause,
         Refusal::Unsupported("parent_cell_access")
+    );
+}
+
+#[test]
+fn replay_checks_both_loop_transfers_and_iterator_width() {
+    use super::super::{input::Input, plan, verify};
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/checked_iteration.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    let ir = for_output(ProtoId(5), &chunk.functions[5]).unwrap();
+    let candidate = || plan::propose(&ir).unwrap();
+    let checked = verify::check(&ir, candidate()).unwrap();
+    let cycle = checked.parts().1.carried[0];
+    assert!(cycle.entry.is_some() && cycle.exit.is_some());
+    let mut swapped = candidate();
+    swapped.carried[0].entry = cycle.exit;
+    assert!(verify::check(&ir, swapped).is_err());
+    let mut missing = candidate();
+    missing.carried.clear();
+    assert!(verify::check(&ir, missing).is_err());
+    let mut wrong = candidate();
+    let plan::Action::For { packed, .. } = &mut wrong.steps[cycle.head.index()].action else {
+        panic!()
+    };
+    assert!(*packed);
+    *packed = false;
+    assert!(verify::check(&ir, wrong).is_err());
+    let mut broken = candidate();
+    broken.steps[cycle.advance.index()].action = plan::Action::Omit;
+    assert!(verify::check(&ir, broken).is_err());
+}
+
+#[test]
+fn for_frames_cannot_leak_or_be_read_as_ordinary_registers() {
+    use super::super::{plan, verify};
+    let mut f = function(
+        0,
+        vec![
+            ad(LOP_LOADN, 2, 1),
+            ad(LOP_LOADN, 0, 4),
+            ad(LOP_LOADN, 1, 1),
+            ad(LOP_FORNPREP, 0, 2),
+            bc(LOP_MOVE, 3, 0, 0),
+            ad(LOP_FORNLOOP, 0, -2),
+            bc(LOP_RETURN, 0, 1, 0),
+        ],
+    );
+    let issue = |f: &Function| {
+        let ir = for_output(ProtoId(0), f).unwrap();
+        verify::check(&ir, plan::propose(&ir).unwrap())
+            .err()
+            .unwrap()
+            .cause
+    };
+    assert_eq!(issue(&f), Refusal::Unsafe("private_iterator_read"));
+    f.instructions[4] = bc(LOP_NOP, 0, 0, 0);
+    f.instructions[6] = bc(LOP_RETURN, 2, 2, 0);
+    assert_eq!(issue(&f), Refusal::Unsafe("iterator_escape"));
+    f.instructions[5] = ad(LOP_FORNLOOP, 0, -1);
+    assert_eq!(
+        for_output(ProtoId(0), &f).err().unwrap().cause,
+        Refusal::Unsupported("threaded_for")
     );
 }

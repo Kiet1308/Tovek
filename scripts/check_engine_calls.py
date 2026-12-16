@@ -17,6 +17,31 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_iteration": """
+f.visit({13, 25, 81}, log)
+f.visit({}, log)
+local function triple()
+    log("iterator")
+    return function(state, index)
+        log("advance", state, index)
+        if index == nil then return 4, false, "extra" end
+        if index < 5 then return index+1, nil, 91 end
+        return nil
+    end, "state", 3
+end
+f.custom(triple, log)
+f.explicit(triple, log)
+local function run(a,b,c)
+    local params = {a,b,c}
+    f.range(function(i) log("bound", i) return params[i], 99 end, log)
+end
+run(2,8,3)
+run(5,-1,-2)
+run(3,1,1)
+f.grid(2,3,log)
+log(f.sum({}))
+log(f.sum({2,3,4}))
+""",
     "checked_tables": """
 local function read(key)
     log("read", key)

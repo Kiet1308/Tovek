@@ -139,9 +139,20 @@ pub(super) fn layout(
         } else {
             None
         };
-        if comparison.is_some() {
+        let form = if let Some(test) = comparison {
             end += 2;
-        } else if let Some((offset, _)) = branch(instruction) {
+            Form::Boolean(test)
+        } else if for_output {
+            super::loops::decode(code, pc)?
+        } else {
+            Form::Plain
+        };
+        if let Form::For(pair) = form {
+            leaders[pair.step.index()] = true;
+        }
+        if comparison.is_none()
+            && let Some((offset, _)) = branch(instruction)
+        {
             let target = (pc.index() + 1).wrapping_add_signed(offset as isize);
             if target >= code.len() {
                 return Err(pc.issue(Refusal::Unsafe("branch_target")));
@@ -162,7 +173,7 @@ pub(super) fn layout(
             consumes: None,
             produces: None,
             closure: None,
-            comparison,
+            form,
         });
     }
     let mut blocks = Vec::new();
@@ -205,10 +216,12 @@ pub(super) fn layout(
         let pc = ir.op(last).pc;
         let instruction = ir.instruction(last);
         let start = ir.edges.len();
-        let transfer = if ir.op(last).comparison.is_some() {
-            None
-        } else {
-            branch(instruction)
+        let transfer = match ir.op(last).form {
+            Form::Boolean(_) => None,
+            // Generic prep enters the iterator step even on its first
+            // trip. A normalized header represents that first call, too.
+            Form::For(pair) if !pair.numeric => Some(((pair.step.0 + 1 - pc.0) as i32, true)),
+            _ => branch(instruction),
         };
         let fallthrough = match transfer {
             Some((offset, conditional)) => {

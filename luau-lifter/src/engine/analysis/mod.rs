@@ -2,6 +2,7 @@
 //! Failing a bounded specialization leaves the general CFG path untouched.
 
 mod layout;
+mod loops;
 mod operations;
 mod ssa;
 #[cfg(test)]
@@ -34,11 +35,11 @@ fn construct(proto: ProtoId, f: &Function, for_output: bool) -> Result<FunctionI
         let pc = ir.op(id).pc;
         let block = ir.op(id).block;
         let instruction = ir.instruction(id);
-        let comparison = ir.ops[at].comparison;
-        ir.ops[at].effect = if comparison.is_some() {
-            Effect::Dynamic
-        } else {
-            operations::effect(instruction)
+        let form = ir.ops[at].form;
+        ir.ops[at].effect = match form {
+            Form::Boolean(_) => Effect::Dynamic,
+            Form::For(_) | Form::Advance => Effect::Control,
+            Form::Plain => operations::effect(instruction),
         };
         let arity = operations::arity(&ir, id);
         let base = operations::open_operand(&mut ir, id, arity.open_input, &mut open)?;
@@ -63,8 +64,15 @@ fn construct(proto: ProtoId, f: &Function, for_output: bool) -> Result<FunctionI
                     }),
             };
         };
-        let known = operations::operands(code, pc.index(), base, &mut operand);
-        if let Some(comparison) = comparison {
+        let known = match form {
+            Form::For(pair) => {
+                loops::operands(pair, &mut operand);
+                true
+            }
+            Form::Advance => true,
+            _ => operations::operands(code, pc.index(), base, &mut operand),
+        };
+        if let Form::Boolean(comparison) = form {
             operand(Access::Write, comparison.result.0);
         }
         result?;

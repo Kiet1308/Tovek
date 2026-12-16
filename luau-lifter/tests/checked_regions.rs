@@ -286,3 +286,25 @@ fn mixed_template_stores_and_a_trailing_open_list_keep_their_order() {
     assert!(text.contains(".value = callback("), "{text}");
     assert!(text.contains(".next = "), "{text}");
 }
+
+#[test]
+fn verified_for_protocols_preserve_explicit_single_results_and_zero_trip_values() {
+    let job = Request::new(include_bytes!("fixtures/checked_iteration.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let source = job.execute_with_report(&mut report).unwrap().source;
+    for prototype in 0..=5 {
+        assert!(
+            report
+                .functions
+                .iter()
+                .any(|row| row.prototype == prototype && row.path == "region"),
+            "{report:?}"
+        );
+    }
+    assert_eq!(source.matches(", nil, nil do").count(), 1, "{source}");
+    assert!(source.contains(" in callback() do"), "{source}");
+    assert!(source.contains(" in next, "), "{source}");
+    assert!(source.contains(" in ipairs("), "{source}");
+    assert!(source.contains(" in pairs("), "{source}");
+    assert!(source.contains("total +="), "{source}");
+}
