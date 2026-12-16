@@ -5,6 +5,10 @@ on:
   push:
     branches: [main, v3-new-arch]
 
+env:
+  # One compiler revision for native fixtures and the Worker VM oracle.
+  LUAU_COMMIT: c2ec0d4e5ca50796ba174a7565298f59aa572268
+
 jobs:
   rust:
     name: Rust checks
@@ -83,10 +87,22 @@ jobs:
       - name: Build unwind-enabled Worker
         working-directory: luau-worker
         run: worker-build --release --panic-unwind --no-opt
-      - name: Check authentication and batch recovery in WASM
+      - name: Check Worker authentication, batch recovery and captured cells
         run: |
           npm install --prefix "$RUNNER_TEMP/worker-runtime" --no-audit --no-fund miniflare@5.20260925.0-alpha
-          node scripts/check_worker_runtime.mjs luau-worker/build "$RUNNER_TEMP/worker-runtime"
+          git clone https://github.com/luau-lang/luau.git "$RUNNER_TEMP/luau"
+          git -C "$RUNNER_TEMP/luau" checkout --quiet "$LUAU_COMMIT"
+          cmake -S "$RUNNER_TEMP/luau" -B "$RUNNER_TEMP/luau-build" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI --parallel 2
+          cmake -S scripts/benchmark_vm -B "$RUNNER_TEMP/benchmark-vm" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
+          cmake --build "$RUNNER_TEMP/benchmark-vm" --target benchmark-vm --parallel 2
+          python3 scripts/check_worker_captures.py \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --bundle luau-worker/build --runtime "$RUNNER_TEMP/worker-runtime" \
+            --report "$RUNNER_TEMP/worker-captures.json"
 
   # Keep the representative bytecode fixtures and the official Luau parser in
   # the public CI contract.  Rust tests alone cannot catch a source-shaped
@@ -116,11 +132,6 @@ jobs:
         run: cargo +nightly-2026-06-15 build --release -p luau-lifter
 
       - name: Build official Luau compiler and runner (pinned)
-        env:
-          # Pinned upstream commit (release 0.736).  Do not float `master` in
-          # the acceptance job: the compiler's bytecode/opcode selection must
-          # be stable for the round-trip proofs below.
-          LUAU_COMMIT: c2ec0d4e5ca50796ba174a7565298f59aa572268
         run: |
           git clone https://github.com/luau-lang/luau.git "$RUNNER_TEMP/luau"
           git -C "$RUNNER_TEMP/luau" checkout --quiet "$LUAU_COMMIT"

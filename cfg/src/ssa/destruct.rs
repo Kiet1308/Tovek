@@ -95,6 +95,13 @@ impl Point {
     }
 }
 
+/// Version IDs use disjoint 64-bit segments. An incoming cell or a
+/// sibling's local can have the same low 32 bits as a version here.
+/// Validate the difference before using it to index any dense table.
+fn version_index(id: u64, base: u64) -> Option<usize> {
+    usize::try_from(id.checked_sub(base)?).ok()
+}
+
 /// The locals of a function, numbered as the destructor meets them, and what
 /// it knows of each.
 #[derive(Default)]
@@ -144,7 +151,7 @@ impl Locals {
 
     fn find(&self, local: &RcLocal) -> Option<Id> {
         let id = local.stable_id();
-        match self.numbers.get(id.wrapping_sub(self.minted) as usize) {
+        match version_index(id, self.minted).and_then(|at| self.numbers.get(at)) {
             Some(&number) => (number != NONE).then_some(number),
             None => self.others.get(&id).copied(),
         }
@@ -152,7 +159,7 @@ impl Locals {
 
     fn number(&mut self, local: &RcLocal) -> Id {
         let id = local.stable_id();
-        let number = match self.numbers.get_mut(id.wrapping_sub(self.minted) as usize) {
+        let number = match version_index(id, self.minted).and_then(|at| self.numbers.get_mut(at)) {
             Some(number) => number,
             None => self.others.entry(id).or_insert(NONE),
         };
@@ -323,6 +330,23 @@ impl CongruenceClass {
 mod class_cache_tests {
     use std::collections::BTreeMap;
     use super::*;
+
+    #[test]
+    fn matching_low_words_do_not_merge_cells_across_function_segments() {
+        let base = 3u64 << 40;
+        let mut locals = Locals { minted: base, numbers: vec![NONE; 10], ..Default::default() };
+        let incoming = RcLocal::with_id(7);
+        let version = RcLocal::with_id(base + 7);
+        let sibling = RcLocal::with_id(base + (1u64 << 40) + 7);
+        assert_eq!(version_index(incoming.stable_id(), base), None);
+        assert_eq!(version_index(version.stable_id(), base), Some(7));
+        let ids = [&incoming, &version, &sibling].map(|local| locals.number(local));
+        assert_eq!(ids, [0, 1, 2]);
+        for (expected, local) in ids.into_iter().zip([&incoming, &version, &sibling]) {
+            assert_eq!(locals.find(local), Some(expected));
+            assert_eq!(locals.name(expected), local);
+        }
+    }
 
     fn summary(locals: &[&RcLocal]) -> BindingSummary {
         BindingSummary::from_locals(locals.iter().copied())
@@ -894,7 +918,7 @@ impl<'a> Destructor<'a> {
         let mut read = vec![false; if settled.is_some() { 0 } else { ast::current_local_id().saturating_sub(minted) as usize }];
         for statement in statements().filter(|_| settled.is_none()) {
             statement.visit_local_reads(&mut |local| {
-                if let Some(read) = read.get_mut(local.stable_id().wrapping_sub(minted) as usize) { *read = true; }
+                if let Some(read) = version_index(local.stable_id(), minted).and_then(|at| read.get_mut(at)) { *read = true; }
                 true
             });
         }
@@ -903,7 +927,7 @@ impl<'a> Destructor<'a> {
             let [ast::LValue::Local(dst)] = &assign.left[..] else { return false };
             !match settled {
                 Some(usages) => usages.reads(dst) != 0,
-                None => read.get(dst.stable_id().wrapping_sub(minted) as usize).is_some_and(|&read| read),
+                None => version_index(dst.stable_id(), minted).and_then(|at| read.get(at)).is_some_and(|&read| read),
             }
                 || self.live_self_updates && matches!(&assign.right[..], [value] if update_operand(value).is_some())
         })
@@ -1320,10 +1344,10 @@ impl<'a> Destructor<'a> {
             if let Some(hint) = hint {
                 cell.0.lock().1.get_or_insert(hint);
             }
-            if let Some(slot) = cells.get_mut(version.stable_id().wrapping_sub(minted) as usize) { *slot = Some(cell); }
+            if let Some(slot) = version_index(version.stable_id(), minted).and_then(|at| cells.get_mut(at)) { *slot = Some(cell); }
         }
         let mut rename = |local: &mut RcLocal| {
-            let cell = match cells.get(local.stable_id().wrapping_sub(minted) as usize) {
+            let cell = match version_index(local.stable_id(), minted).and_then(|at| cells.get(at)) {
                 Some(cell) => *cell,
                 None => self.upvalue_to_group.get(local),
             };

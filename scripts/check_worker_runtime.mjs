@@ -39,11 +39,13 @@ const good=chunk([abc(4,0,7),abc(22,0,2)]);
 // try API must catch it on the actual unwind-enabled wasm build as well.
 const panic=chunk([abc(56),abc(22,0,1)]);
 const big=chunk([abc(5),abc(22,0,2)],[integer(4294967297n)]);
+const capture=readFileSync(new URL('../luau-lifter/tests/fixtures/inlined_capture_before_return.luaubc', import.meta.url));
 const body=JSON.stringify({key:1,scripts:[
   {id:'before',encoded_bytecode:good},
   {id:'panic',encoded_bytecode:panic},
   {id:'after',encoded_bytecode:good},
   {id:'integer',encoded_bytecode:big},
+  {id:'capture',encoded_bytecode:capture.toString('base64')},
 ]});
 const mf = runtime({ AUTH_SECRET: { type: 'text', value: secret } });
 try {
@@ -77,17 +79,54 @@ try {
     headers:{Authorization:secret,'Content-Type':'application/json','X-Decompile-Flags':'preserve-builtin-arity'},
   });
   assert.equal(conflict.status,400);
+  // Optional generated suite. Send the same bytecode through both entry
+  // points before asking the independent VM to execute the result.
+  if (process.argv[4]) {
+    const samples=JSON.parse(readFileSync(process.argv[4],'utf8'));
+    for(let first=0;first<samples.length;first+=16) {
+      const scripts=samples.slice(first,first+16);
+      const response=await mf.dispatchFetch('http://localhost/decompile_batch',{
+        method:'POST',headers:{Authorization:secret,'Content-Type':'application/json'},
+        body:JSON.stringify({key:1,scripts}),
+      });
+      assert.equal(response.status,200);
+      const {results}=await response.json();
+      assert.equal(results.length,scripts.length);
+      for(const [index,script] of scripts.entries()){
+        const item=results[index];
+        assert.equal(item.id,script.id);
+        assert.equal(item.ok,true,item.error);
+        const single=await mf.dispatchFetch('http://localhost/decompile',{
+          method:'POST',headers:{Authorization:secret,'Content-Type':'application/octet-stream','X-Encode-Key':'1'},
+          body:Buffer.from(script.encoded_bytecode,'base64'),
+        });
+        assert.equal(single.status,200);
+        assert.equal(await single.text(),item.decompilation);
+        console.log('TOVEK_CAPTURE '+JSON.stringify([item.id,item.decompilation]));
+      }
+    }
+  }
+  const recovered=await mf.dispatchFetch('http://localhost/decompile',{
+    method:'POST',body:capture, headers:{Authorization:secret,'Content-Type':'application/octet-stream',
+    'X-Encode-Key':'1'},
+  });
+  assert.equal(recovered.status,200);
+  const observed=await recovered.text();
+  // The call writes the first returned cell. It must finish before
+  // the final return reads that cell, regardless of local spelling.
+  assert.match(observed,/local\s+(\w+)\s*=\s*\w+\(\)[^\n]*\n\s*return\s+\w+,\s*\1\b/);
   for(let round=0;round<2;round++) {
     const response=await mf.dispatchFetch('http://localhost/decompile_batch',{
       method:'POST',headers:{Authorization:secret,'Content-Type':'application/json'},body,
     });
     assert.equal(response.status,200);
     const result=await response.json();
-    assert.equal(result.count,4);assert.equal(result.ok_count,3);
-    assert.deepEqual(result.results.map(item=>item.ok),[true,false,true,true]);
+    assert.equal(result.count,5);assert.equal(result.ok_count,4);
+    assert.deepEqual(result.results.map(item=>item.ok),[true,false,true,true,true]);
     assert.match(result.results[1].error,/panicked:.*FORNPREP/);
     assert.equal(result.results[2].decompilation.trim(),'return 7');
     assert.equal(result.results[3].decompilation.trim(),'return 4294967297i');
+    assert.equal(result.results[4].decompilation,observed);
     console.log(JSON.stringify({vong:round+1,...result}));
   }
 } finally { await mf.dispose(); }
@@ -96,4 +135,4 @@ try {
   const response=await missing.dispatchFetch('http://localhost/decompile_batch',{method:'POST',body});
   assert.equal(response.status,503);
 } finally { await missing.dispose(); }
-console.log('PASS: xác thực bằng binding, integer 64 bit và batch tiếp tục sau panic trên WASM.');
+console.log('PASS xác thực, biến ngoài, integer 64 bit và batch tiếp tục sau panic trên Wasm.');

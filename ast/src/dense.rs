@@ -13,9 +13,6 @@ use rustc_hash::FxHashMap;
 
 use crate::RcLocal;
 
-/// Ids reserved for one function's minted locals (`base + func_idx * 2^40`).
-const SEGMENT: u64 = 1 << 40;
-
 /// Where a local's facts live.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
@@ -39,13 +36,15 @@ impl LocalIndex {
     }
 
     fn classify(&self, id: u64) -> Option<Slot> {
-        if self.lifted.contains(&id) {
-            Some(Slot::Lifted((id - self.lifted.start) as u32))
-        } else if id.wrapping_sub(self.minted) < SEGMENT {
-            Some(Slot::Minted((id - self.minted) as u32))
+        // A function's identity segment is wider than a dense slot.
+        // The sparse side table keeps IDs whose offsets do not fit.
+        let slot = if self.lifted.contains(&id) {
+            u32::try_from(id - self.lifted.start).ok().map(Slot::Lifted)
         } else {
-            self.others.get(&id).map(|&index| Slot::Other(index))
-        }
+            id.checked_sub(self.minted)
+                .and_then(|offset| u32::try_from(offset).ok()).map(Slot::Minted)
+        };
+        slot.or_else(|| self.others.get(&id).copied().map(Slot::Other))
     }
 
     /// The slot of `local`, registering an outside local on first sight.
@@ -120,5 +119,39 @@ impl<T: Clone> LocalVec<T> {
     /// Every stored value, in slot order (lifted, minted, others).
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.lifted.iter().chain(&self.minted).chain(&self.others)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_wider_than_a_slot_keep_their_full_identity() {
+        let base = 3u64 << 40;
+        let mut index = LocalIndex::new(0..(1u64 << 33), base);
+        let ids = [7, base + 7, (1u64 << 32) + 7, base + (1u64 << 32) + 7, (4u64 << 40) + 7];
+        let mut values = LocalVec::new(0);
+        for (i, id) in ids.into_iter().enumerate() {
+            let local = RcLocal::with_id(id);
+            if i > 1 { assert_eq!(index.find(&local), None); }
+            let slot = index.slot(&local);
+            assert_eq!(slot, match i {
+                0 => Slot::Lifted(7),
+                1 => Slot::Minted(7),
+                _ => Slot::Other((i - 2) as u32),
+            });
+            *values.get_mut(slot) = i + 1;
+        }
+        for (i, id) in ids.into_iter().enumerate() {
+            let slot = index.find(&RcLocal::with_id(id)).unwrap();
+            assert_eq!(*values.get(slot), i + 1);
+        }
+    }
+
+    #[test]
+    fn subtraction_cannot_wrap_into_a_valid_slot() {
+        let mut index = LocalIndex::new(0..0, u64::MAX - 2);
+        assert_eq!(index.slot(&RcLocal::with_id(1)), Slot::Other(0));
     }
 }

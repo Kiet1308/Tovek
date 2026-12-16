@@ -24,6 +24,16 @@ The separate order check generates 17 use sites, three cell behaviors and two de
 python scripts/check_capture_order.py --compiler luau-compile --labeled labeled/luau-compile --vm benchmark-vm --lifter target/release/luau-lifter --report target/capture-order.json
 ```
 
+## Worker binding identities
+
+Run the built Worker in local workerd with Miniflare installed in a separate runtime directory. The checker generates six closure shapes, varies parent registers, and compiles each with all nine optimization and debug combinations. It first compares the Worker single and batch endpoints for the same request. It then recompiles each of the 378 responses at three optimization levels and checks all 1,134 VM observations against the original bytecode.
+
+```sh
+python scripts/check_worker_captures.py --compiler luau-compile --vm benchmark-vm --bundle luau-worker/build --runtime path/to/worker-runtime --report target/worker-captures.json
+```
+
+On Windows use `--bundle target/worker-bundle` after running `scripts/build_worker_windows.ps1`. The Worker smoke checks include an intentional malformed loop followed by valid items to verify panic isolation.
+
 ## What the checks establish
 
 - The 768 development programs pair 48 source families with manual versions in multiline and single-line layouts. The profiles are O1g1 and O2g0 through O2g2.
