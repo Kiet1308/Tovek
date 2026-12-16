@@ -308,3 +308,12 @@ fn verified_for_protocols_preserve_explicit_single_results_and_zero_trip_values(
     assert!(source.contains(" in pairs("), "{source}");
     assert!(source.contains("total +="), "{source}");
 }
+
+#[test]
+fn a_discarded_call_and_an_unread_one_result_binding_keep_distinct_spelling() {
+    let source = Request::new(include_bytes!("fixtures/unused_imports.luaubc"), 1)
+        .execute()
+        .unwrap()
+        .source;
+    assert!(source.starts_with("local Types = require(script.Parent.Types)\nlocal TweenService = game:GetService(\"TweenService\")\nrequire(script.Parent.Bootstrap)\n"),"{source}");
+}

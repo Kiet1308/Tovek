@@ -595,7 +595,13 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                     Action::Inline
                 } else {
                     for slot in op.writes.indices() {
-                        if uses[slot].0 == 0 && op.writes.len() == 1 {
+                        // The source often declares a required module for
+                        // type information alone. Keep its one-result call
+                        // and binding even if there are no runtime reads.
+                        if uses[slot].0 == 0
+                            && op.writes.len() == 1
+                            && !(op.effect == Effect::Call && demand == Some(Demand::One))
+                        {
                             return Err(op.pc.issue(Refusal::Unsupported("unused_expression")));
                         }
                         bindings[slot] = Some(BindingId(binding_count as u32));
