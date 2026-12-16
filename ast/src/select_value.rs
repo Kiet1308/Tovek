@@ -8,7 +8,21 @@
 
 use crate::{Binary, BinaryOperation, Literal, RValue, Reduce, Unary, UnaryOperation};
 
-/// Whether `value` is known truthy (`Some(true)`), known falsy, or unknown.
+/// Evaluate only the truth of a successful result. This says nothing
+/// about whether evaluating the operand may be omitted or moved.
+fn truth(value: &RValue) -> Option<bool> {
+    match value {
+        RValue::Literal(Literal::Boolean(false) | Literal::Nil) => Some(false),
+        RValue::Literal(_) | RValue::Table(_) | RValue::Closure(_)
+        | RValue::Unary(Unary { operation: UnaryOperation::Length, .. }) => Some(true),
+        // Only these reductions can expose a different kind at the root.
+        RValue::Binary(_) | RValue::Unary(_) => is_truthy(value.clone()),
+        RValue::Local(_) | RValue::Global(_) | RValue::Call(_) | RValue::MethodCall(_)
+        | RValue::Select(_) | RValue::Index(_) | RValue::VarArg(_) | RValue::IfExpression(_) => None,
+    }
+}
+
+/// Full reduction for operators that may simplify to a literal.
 fn is_truthy(value: RValue) -> Option<bool> {
     match value.reduce_condition() {
         // __len has to return number, but __unm can return any value
@@ -40,7 +54,7 @@ fn is_truthy(value: RValue) -> Option<bool> {
 
 /// Whether `value` is known truthy.
 pub fn known_truthy(value: &RValue) -> bool {
-    is_truthy(value.clone()) == Some(true)
+    truth(value) == Some(true)
 }
 
 /// `if condition then then_value else else_value` as an `and`/`or` value, or
@@ -195,7 +209,7 @@ fn select(
     // chain, handled above) is recognised as truthy; inner left operands are
     // intentionally not — `(a and b) and a or c` would not collapse and reads
     // worse than the original if/else.
-    let then_truthy = match is_truthy(then_value.clone()) {
+    let then_truthy = match truth(&then_value) {
         Some(truthy) => truthy,
         None if assumed(&then_value) => true,
         None if crate::is_total_pure(&then_value) => {
@@ -219,7 +233,7 @@ fn select(
         return Some(crate::IfExpression::new(condition, then_value, else_value).into());
     }
     // TODO: if condition is `and not else_value` or `not else_value` then truthy?
-    let else_truthy = is_truthy(else_value.clone()).unwrap_or_else(|| assumed(&else_value));
+    let else_truthy = truth(&else_value).unwrap_or_else(|| assumed(&else_value));
     let cond = if !then_truthy && !else_truthy {
         return None;
     } else if !then_truthy {
@@ -275,6 +289,33 @@ mod tests {
 
     fn string(value: &str) -> RValue {
         RValue::Literal(Literal::String(value.as_bytes().to_vec()))
+    }
+
+    #[test]
+    fn borrowed_truth_matches_full_reduction_including_dynamic_and_falsy_arms() {
+        let values = vec![
+            Literal::Boolean(true).into(), Literal::Boolean(false).into(), Literal::Nil.into(),
+            Literal::Integer(0).into(), Literal::Number(-0.0).into(), Literal::Number(f64::NAN).into(),
+            Literal::VectorD(0.0, 1.0, -1.0).into(), Literal::String(vec![0,255]).into(),
+            RValue::Local(Default::default()), global("service"),
+            crate::Index::new(global("t"),string("key")).into(),
+            crate::Call::new(global("run"), vec![string("data")]).into(),
+            crate::MethodCall::new(global("t"), "run".into(), vec![global("x")]).into(),
+            crate::IfExpression::new(global("f"), string("yes"), string("no")).into(),
+            crate::Table::new(vec![(Some(global("index")),global("data"))]).into(),
+        ];
+        let check = |value: &RValue| assert_eq!(super::truth(value),super::is_truthy(value.clone()),"{value:?}");
+        for value in &values {
+            check(value);
+            for op in [UnaryOperation::Length, UnaryOperation::Not, UnaryOperation::Negate] {
+                check(&Unary::new(value.clone(),op).into());
+            }
+            for right in &values {
+                for op in [BinaryOperation::And, BinaryOperation::Or, BinaryOperation::Equal] {
+                    check(&Binary::new(value.clone(),right.clone(),op).into());
+                }
+            }
+        }
     }
 
     #[test]

@@ -3234,31 +3234,32 @@ fn joined_guard_splits(statement: &Statement) -> Vec<(RValue, Statement)> {
 /// the form SSA gives a register select when it can. Matching fuses it on both
 /// sides, so a helper and its inlined copy agree whichever of them SSA fused.
 fn fuse_assign_diamond(statement: &mut Statement) {
-    fn single_store(block: &Block) -> Option<(RcLocal, RValue)> {
+    fn single_store(block: &Block) -> Option<(&RcLocal, &RValue)> {
         let mut real = block.0.iter().filter(|s| !matches!(s, Statement::Empty(_)));
         match (real.next(), real.next()) {
             (Some(Statement::Assign(a)), None)
                 if !a.prefix && !a.parallel && !a.compound && a.left.len() == 1 && a.right.len() == 1 =>
             {
                 let LValue::Local(local) = &a.left[0] else { return None };
-                Some((local.clone(), a.right[0].clone()))
+                Some((local, &a.right[0]))
             }
             _ => None,
         }
     }
-    let Statement::If(f) = &*statement else {
+    let Statement::If(f) = statement else {
         return;
     };
-    let (Some((then_local, then_value)), Some((else_local, else_value))) =
-        (single_store(&f.then_block.lock()), single_store(&f.else_block.lock()))
-    else {
-        return;
+    // Inspect both stores and their destinations before copying even
+    // one expression. The owned condition is consumed only on success.
+    let (then_local, then_value, else_value) = {
+        let yes = f.then_block.lock();
+        let Some((a, left)) = single_store(&yes) else { return };
+        let no = f.else_block.lock();
+        let Some((b, right)) = single_store(&no) else { return };
+        if a != b { return; }
+        (a.clone(), left.clone(), right.clone())
     };
-    if then_local != else_local {
-        return;
-    }
-    let mut condition = f.condition.clone();
-    if let Some(value) = crate::select_value(&mut condition, then_value, else_value) {
+    if let Some(value) = crate::select_value(&mut f.condition, then_value, else_value) {
         *statement = Statement::Assign(Assign {
             node_origin: Default::default(),
             left: vec![LValue::Local(then_local)],
@@ -3296,8 +3297,15 @@ fn fold_select_temp(stmts: &mut Vec<Statement>) {
     {
         return;
     }
-    let folded = Binary::new(init.clone(), select.right.as_ref().clone(), select.operation).into();
-    stmts[ret_at] = Statement::Return(Return::new(vec![folded]));
+    // The fold has been accepted. Reuse both operand boxes and the
+    // return's single slot, retaining the original child origins.
+    let init = stmts[decl_at].as_assign_mut().unwrap().right.pop().unwrap();
+    let Statement::Return(ret) = &mut stmts[ret_at] else { unreachable!() };
+    let RValue::Binary(select) = &mut ret.values[0] else { unreachable!() };
+    *select.left = init;
+    select.node_origin = Default::default();
+    ret.node_origin = Default::default();
+    ret.site = Default::default();
     stmts.remove(decl_at);
 }
 
@@ -3307,28 +3315,29 @@ fn fold_select_temp(stmts: &mut Vec<Statement>) {
 fn fuse_return_diamond(stmts: &mut [Statement]) {
     // One value each: a scalar, or a call adjusted to one result
     // (`return (f())`), which the select reads as an operand.
-    fn single_value(block: &Block) -> Option<RValue> {
+    fn single_value(block: &Block) -> Option<&RValue> {
         let mut real = block.0.iter().filter(|s| !matches!(s, Statement::Empty(_)));
         match (real.next(), real.next()) {
             (Some(Statement::Return(r)), None)
                 if r.values.len() == 1
                     && (is_scalar_return_value(&r.values[0]) || matches!(r.values[0], RValue::Select(_))) =>
             {
-                Some(r.values[0].clone())
+                Some(&r.values[0])
             }
             _ => None,
         }
     }
-    let Some(Statement::If(f)) = stmts.last() else {
+    let Some(Statement::If(f)) = stmts.last_mut() else {
         return;
     };
-    let (Some(then_value), Some(else_value)) =
-        (single_value(&f.then_block.lock()), single_value(&f.else_block.lock()))
-    else {
-        return;
+    let (then_value, else_value) = {
+        let yes = f.then_block.lock();
+        let Some(left) = single_value(&yes) else { return };
+        let no = f.else_block.lock();
+        let Some(right) = single_value(&no) else { return };
+        (left.clone(), right.clone())
     };
-    let mut condition = f.condition.clone();
-    if let Some(value) = crate::select_value(&mut condition, then_value, else_value) {
+    if let Some(value) = crate::select_value(&mut f.condition, then_value, else_value) {
         *stmts.last_mut().unwrap() = Statement::Return(Return::new(vec![value]));
     }
 }
