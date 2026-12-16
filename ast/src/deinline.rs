@@ -22,6 +22,7 @@
 //! operators, node kinds) to match exactly.
 
 mod alignment;
+mod canonical;
 mod constant_copies;
 pub mod guarded;
 pub(crate) mod kept_constants;
@@ -2906,7 +2907,8 @@ impl CanonCache {
 /// canonicalized, a select diamond fused, and in tail position a trailing
 /// return diamond too.
 fn canon_statement(statement: Statement, tail: bool) -> Statement {
-    let mut statement = [canon_children_owned(statement, tail)];
+    let mut statement = [statement];
+    canonical::children(&mut statement[0], tail);
     fuse_assign_diamond(&mut statement[0]);
     if tail {
         fuse_return_diamond(&mut statement);
@@ -3004,7 +3006,15 @@ fn nest_value_return_guards(stmts: Vec<Statement>) -> Vec<Statement> {
 fn canon_top(stmts: &[Statement], tail: bool) -> Vec<Statement> {
     // N2: drop Empty placeholders (runtime no-ops), symmetrically in pattern
     // and candidate, so they never perturb the length gates.
-    let mut s: Vec<Statement> = stmts.iter().filter(|st| !is_match_trivia(st)).cloned().collect();
+    let items = if stmts.iter().any(is_match_trivia) {
+        stmts.iter().filter(|st| !is_match_trivia(st)).cloned().collect()
+    } else {
+        stmts.to_vec()
+    };
+    finish_top(items, tail)
+}
+
+fn finish_top(mut s: Vec<Statement>, tail: bool) -> Vec<Statement> {
     if tail {
         // N1: drop a trailing void return at THIS (tail) level (implicit-return no-op).
         if matches!(s.last(), Some(Statement::Return(r)) if r.values.is_empty()) {
@@ -3012,7 +3022,7 @@ fn canon_top(stmts: &[Statement], tail: bool) -> Vec<Statement> {
         }
         // N3: un-guard at THIS (tail) level — the guards' `[return]` then-blocks
         // are still intact here (we have NOT yet recursed into child blocks).
-        if s.iter().any(|st| matches!(st, Statement::If(_))) {
+        if s[..s.len().saturating_sub(1)].iter().any(|st| matches!(st, Statement::If(_))) {
             s = unguard(s);
         }
     }
@@ -3327,18 +3337,11 @@ fn fuse_return_diamond(stmts: &mut [Statement]) {
 /// A 1:1 statement map, so it never changes the count produced by `canon_top`.
 /// Tail-position only propagates to the LAST statement's branches (and never
 /// into loop bodies, where a `return` exits across iterations + the loop).
-fn canon_recurse(s: Vec<Statement>, tail: bool) -> Vec<Statement> {
+fn canon_recurse(mut s: Vec<Statement>, tail: bool) -> Vec<Statement> {
     let n = s.len();
-    // Consume the owned Vec by value: a leaf statement (Assign/Call/Return/…) is
-    // MOVED through untouched — no second deep clone — since `canon_top` already
-    // produced this owned Vec. Only the block-bearing statements are rebuilt (their
-    // child blocks are re-canon'd into fresh `Block`s; the shared original block Arc
-    // must not be mutated). This halves the per-leaf clone cost in the hot matcher.
-    let mut s: Vec<Statement> = s
-        .into_iter()
-        .enumerate()
-        .map(|(j, st)| canon_children_owned(st, tail && j + 1 == n))
-        .collect();
+    for (j, statement) in s.iter_mut().enumerate() {
+        canonical::children(statement, tail && j + 1 == n);
+    }
     // Select diamonds are matched in their `and`/`or` form, the one SSA gives
     // the copy Luau inlined into a caller where the value lands in a register
     // (`if c then return a end return b` ~ `v = c and a or b`). Post-order, so
@@ -3353,45 +3356,6 @@ fn canon_recurse(s: Vec<Statement>, tail: bool) -> Vec<Statement> {
     s
 }
 
-fn canon_children_owned(s: Statement, tail: bool) -> Statement {
-    let arm = |block: &Block| {
-        let mut stmts = canon_tail(&block.0, tail);
-        if tail {
-            fold_select_temp(&mut stmts);
-        }
-        stmts
-    };
-    match s {
-        Statement::If(f) => Statement::If(If::new(
-            f.condition,
-            Block(arm(&f.then_block.lock())),
-            Block(arm(&f.else_block.lock())),
-        )),
-        Statement::While(w) => Statement::While(While::new(
-            w.condition,
-            Block(canon_tail(&w.block.lock().0, false)),
-        )),
-        Statement::Repeat(r) => Statement::Repeat(Repeat::new(
-            r.condition,
-            Block(canon_tail(&r.block.lock().0, false)),
-        )),
-        Statement::NumericFor(nf) => Statement::NumericFor(Box::new(NumericFor {
-            block: Arc::new(Mutex::new(Block(canon_tail(&nf.block.lock().0, false)))),
-            initial: nf.initial,
-            limit: nf.limit,
-            step: nf.step,
-            counter: nf.counter,
-        })),
-        Statement::GenericFor(gf) => Statement::GenericFor(GenericFor {
-            res_locals: gf.res_locals,
-            right: gf.right,
-            block: Arc::new(Mutex::new(Block(canon_tail(&gf.block.lock().0, false)))),
-            origin: gf.origin,
-        }),
-        other => other,
-    }
-}
-
 /// `canon_top` already cloned these statements, including their expression
 /// origins. Consume that owned copy: cloning it again only repeats payload and
 /// operand allocations (Origin::clone's `cloned` flag is already set). Child
@@ -3403,6 +3367,11 @@ fn unguard(stmts: Vec<Statement>) -> Vec<Statement> {
 fn unguard_owned(mut stmts: std::vec::IntoIter<Statement>) -> Vec<Statement> {
     let mut out: Vec<Statement> = Vec::new();
     while let Some(statement) = stmts.next() {
+        // Without a continuation none of the three rewrites applies.
+        if stmts.as_slice().is_empty() {
+            out.push(statement);
+            break;
+        }
         if let Statement::If(f) = &statement {
             // A guard may do work before returning:
             // `if cond then PREFIX; return [X] end; REST`.  Re-nest the shared
@@ -3430,21 +3399,18 @@ fn unguard_owned(mut stmts: std::vec::IntoIter<Statement>) -> Vec<Statement> {
             let open = guard.is_none() && is_open_guard(f);
             let distributes = guard.is_none() && !open && distributes_return(f, stmts.as_slice());
             if let Some((mut early_prefix, ret_val)) = guard {
-                if !stmts.as_slice().is_empty() {
-                    let Statement::If(f) = statement else { unreachable!() };
-                    let cond = f.condition;
-                    let folded = unguard_owned(stmts);
-                    if let Some(x) = ret_val {
-                        early_prefix.push(Statement::Return(Return::new(vec![x])));
-                    }
-                    out.push(Statement::If(If::new(
-                        negate_canon(cond),
-                        Block(folded),
-                        Block(early_prefix),
-                    )));
-                    return out;
+                let Statement::If(f) = statement else { unreachable!() };
+                let folded = unguard_owned(stmts);
+                if let Some(x) = ret_val {
+                    early_prefix.push(Statement::Return(Return::new(vec![x])));
                 }
-            } else if open && !stmts.as_slice().is_empty() {
+                out.push(Statement::If(If::new(
+                    negate_canon(f.condition),
+                    Block(folded),
+                    Block(early_prefix),
+                )));
+                return out;
+            } else if open {
                 let folded = unguard_owned(stmts);
                 out.extend(graft(vec![statement], folded));
                 return out;
@@ -6576,7 +6542,7 @@ fn match_void_windows(
             && canon_top_len(&unflagged, true) == kc
             && charge_window(t, &unflagged)
         {
-            let folded = canon_recurse(canon_top(&unflagged, true), true);
+            let folded = canonical::detached(unflagged, true);
             if let Some(u) = try_unify_site_any(t, &folded, current_func) {
                 let mut dead = |set: &FxHashSet<RcLocal>| !tail_has_live(last_occ, stmts, i, start + w, set);
                 if dead(&u.callee_locals) && dead(&flags) {
@@ -6592,7 +6558,7 @@ fn match_void_windows(
         {
             let rewritten = rewrite_return_to_void(raw, &ret);
             if canon_top_len(&rewritten, true) == kc && charge_window(t, &rewritten) {
-                let folded = canon_recurse(canon_top(&rewritten, true), true);
+                let folded = canonical::detached(rewritten, true);
                 if let Some(u) = try_unify_site_any(t, &folded, current_func) {
                     if !tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals) {
                         record_site(&mut site, &mut ambiguous, w, &u, None);
@@ -6608,7 +6574,7 @@ fn match_void_windows(
         {
             let rewritten = rewrite_return_to_void(raw, &ret);
             if canon_top_len(&rewritten, true) == kc && charge_window(t, &rewritten) {
-                let folded = canon_recurse(canon_top(&rewritten, true), true);
+                let folded = canonical::detached(rewritten, true);
                 if let Some(u) = try_unify_site_any(t, &folded, current_func) {
                     if !tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals) {
                         record_site(&mut site, &mut ambiguous, w, &u, Some(&ret));
@@ -6625,7 +6591,7 @@ fn match_void_windows(
             && canon_top_len(&returning, true) == kc
             && charge_window(t, &returning)
         {
-            let folded = canon_recurse(canon_top(&returning, true), true);
+            let folded = canonical::detached(returning, true);
             if let Some(u) = try_unify_site_any(t, &folded, current_func)
                 && !tail_has_live(last_occ, stmts, i, start + w, &u.callee_locals)
             {
@@ -6705,7 +6671,7 @@ fn match_assigned_results(
         if taken.is_empty() || !charge_window(t, &window) {
             continue;
         }
-        let window = canon_recurse(canon_top(&window, true), true);
+        let window = canonical::detached(window, true);
         let Some(u) = try_unify_site_any(t, &window, current_func) else { continue };
         let assigned = u.returned.iter().take_while(|result| taken.iter().any(|(_, local)| local == *result)).count();
         let honest = assigned == taken.len()
@@ -7017,7 +6983,7 @@ fn match_short_circuit(
     if canon_top_len(&region, true) != t.pat.len() || block_has_return(&region) || !charge_window(t, &region) {
         return None;
     }
-    let u = try_unify_site_any(t, &canon_recurse(canon_top(&region, true), true), current_func)?;
+    let u = try_unify_site_any(t, &canon(&region), current_func)?;
     let complete = u.result.as_ref() == Some(r)
         && !u.callee_locals.contains(r)
         && !block_reads_local(&stmts[at..=at], r)
@@ -7763,7 +7729,7 @@ fn match_value_loop(
     if canon_top_len(&window, true) != t.pat.len() || !charge_window(t, &window) {
         return None;
     }
-    let u = try_unify_site_any(t, &canon_recurse(canon_top(&window, true), true), current_func)?;
+    let u = try_unify_site_any(t, &canon(&window), current_func)?;
     let mut dead = |set: &FxHashSet<RcLocal>| !tail_has_live(last_occ, stmts, i, end, set);
     let complete = u.result.as_ref() == Some(&result)
         && !u.callee_locals.contains(&result)
@@ -7831,7 +7797,7 @@ fn match_own_local_loop(
         return None;
     }
     let seed = Bindings { result: Some(r.clone()), elide: Some(own.clone()), loop_exits: true, ..Bindings::default() };
-    let mut u = try_unify_seeded(t, &canon_recurse(canon_top(&window, true), true), current_func, seed)?;
+    let mut u = try_unify_seeded(t, &canonical::detached(window, true), current_func, seed)?;
     if u.result.as_ref() != Some(r) || !u.callee_locals.remove(r) || closures_capture_any(&stmts[i..end], std::slice::from_ref(r))
         || tail_has_live(last_occ, stmts, i, end, &u.callee_locals)
         || flag.is_some_and(|flag| tail_has_live(last_occ, stmts, i, end, &FxHashSet::from_iter([flag])))
@@ -8087,7 +8053,7 @@ fn match_own_local_value(
         if !charge_window(t, &union) {
             break;
         }
-        let cwin = canon_recurse(canon_top(&union, true), true);
+        let cwin = canonical::detached(union, true);
         let seed = Bindings { result: Some(r.clone()), elide: Some(own.clone()), ..Bindings::default() };
         let Some(mut u) = try_unify_seeded(t, &cwin, current_func, seed) else { continue };
         // `R` is the helper's `L`, the call's result now, alive after it.
@@ -9184,7 +9150,7 @@ fn match_value_prefixed_plain(
                 dprof::inc(&dprof::CANON_RECURSE_CALLS, 1);
                 crate::telemetry::count("canonicalize_calls", 1);
                 let _t = dprof::T::new(&dprof::CANON_RECURSE_US);
-                canon_recurse(canon_top(&union, true), true)
+                canonical::detached(union, true)
             };
             if let Some(u) = try_unify_declared_result(t, &cwin, current_func) {
                 // RESULT must be exactly the interposed decl, written-only inside the
@@ -9755,7 +9721,7 @@ fn finish_unified_reading(
         let sooner = !constants.is_empty() && {
             let mut reading = canon(&t.pat);
             specialize_block(&mut reading, &constants);
-            t.leading_reads_of(&canon(&reading)).admits(unstable)
+            t.leading_reads_of(&canonical::detached(reading, true)).admits(unstable)
         };
         if !sooner {
             return refused("unstable_argument");
@@ -10746,7 +10712,7 @@ fn try_seeded_specialization(t: &Target, cwin: &[Statement], current_func: Optio
     }
     fold_specialized_table_stores(&mut specialized);
     call_unread_specialized_locals(&mut specialized);
-    let mut specialized = canon(&specialized);
+    let mut specialized = canonical::detached(specialized, true);
 
     let fresh = || Bindings { params: seed.params.clone(), result: site.result.clone(), assigned: site.assigned, ..Bindings::default() };
     let mut verified = fresh();
@@ -10766,7 +10732,7 @@ fn try_seeded_specialization(t: &Target, cwin: &[Statement], current_func: Optio
             if !propagate_literal_locals(&mut specialized) {
                 return None;
             }
-            specialized = canon(&specialized);
+            specialized = canonical::detached(specialized, true);
             verified = fresh();
             unify_block(t, &specialized, cwin, &mut verified).ok()?;
         }
@@ -10970,7 +10936,7 @@ impl TypeTested {
         }
         let mut specialized = canon(&t.pat);
         specialize_block(&mut specialized, &FxHashMap::from_iter([(param.clone(), RValue::Literal(literal.clone()))]));
-        let body = std::rc::Rc::new(canon(&specialized));
+        let body = std::rc::Rc::new(canonical::detached(specialized, true));
         kept.truncate(KEPT - 1);
         kept.push_front((param.clone(), literal.clone(), body.clone()));
         body
@@ -11045,7 +11011,7 @@ fn try_truth(
             let mut specialized = canon(&t.pat);
             let bindings = FxHashMap::from_iter([(param.clone(), RValue::Literal(truth.literal()))]);
             specialize_block(&mut specialized, &bindings);
-            let specialized = canon(&specialized);
+            let specialized = canonical::detached(specialized, true);
             // Below the floor only for a helper line evidence admits.
             (!specialized.is_empty() && (t.evidence || anchor_score(&specialized, &t.param_order) >= 2))
                 .then(|| std::rc::Rc::new(specialized))
@@ -12837,7 +12803,7 @@ fn unify_loop_exits(t: &Target, region: &[Statement], result: &RcLocal, seed: Bi
             return None;
         }
         let seed = Bindings { loop_exits: true, result: Some(result.clone()), ..seed.clone() };
-        try_unify_seeded(t, &canon_recurse(canon_top(&window, true), true), current_func, seed)
+        try_unify_seeded(t, &canonical::detached(window, true), current_func, seed)
             .filter(|unified| unified.result.as_ref() == Some(result))
     })
 }
@@ -14097,7 +14063,7 @@ fn specialization_variants(t: &Target, common: &TargetCommon, raw: &[Statement])
             // mutation of the recovered function body's shared Arcs.
             let mut specialized = canon(&t.pat);
             specialize_block(&mut specialized, &FxHashMap::from_iter([(param.clone(), RValue::Literal(truth.literal()))]));
-            canon(&specialized)
+            canonical::detached(specialized, true)
         };
         // A flag passed last that only switches extra work on, where `nil`
         // specializes the body alike, is left out ([`omittable`]).
