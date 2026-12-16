@@ -356,6 +356,7 @@ pub(in crate::engine) fn whole_functions(
         .collect::<FxHashSet<_>>();
     let writes = ast::expr_deinline::chunk_write_counts(body);
     let mut count = 0;
+    let mut removed_closure = false;
     for proposal in proposed {
         let mut refused =
             |reason| audit.decision(proposal.target, &proposal.candidates, &[], reason);
@@ -396,7 +397,11 @@ pub(in crate::engine) fn whole_functions(
             Some((local, child, helper.proto.index()))
         };
         if let [choice] = &proposal.calls[..]
-            && let evidence::Evidence::Embedded { start, end } = choice.evidence
+            && let evidence::Evidence::Embedded {
+                start,
+                end,
+                child: returned,
+            } = choice.evidence
         {
             let Some((local, child, proto)) = live_helper(choice) else {
                 refused("changed_binding");
@@ -404,7 +409,7 @@ pub(in crate::engine) fn whole_functions(
             };
             let pattern = child.function.lock();
             if pattern.bytecode_proto_id != Some(proto)
-                || !embedded::replace(&mut caller, &pattern, local, proto, &choice.args)
+                || !embedded::replace(&mut caller, &pattern, local, proto, &choice.args, returned)
             {
                 refused("changed_expression");
                 continue;
@@ -417,6 +422,7 @@ pub(in crate::engine) fn whole_functions(
                 Some((start, end)),
             );
             ast::telemetry::count("calls_embedded", 1);
+            removed_closure |= returned.is_some();
             count += 1;
             audit.decision(
                 proposal.target,
@@ -510,6 +516,11 @@ pub(in crate::engine) fn whole_functions(
             &proposal.calls,
             "committed",
         );
+    }
+    if removed_closure {
+        // Release the disappeared child and its captures before any
+        // ownership-sensitive downstream pass traverses the function set.
+        ast::functions::refresh(body);
     }
     count
 }

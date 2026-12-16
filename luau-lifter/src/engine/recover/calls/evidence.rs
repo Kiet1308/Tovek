@@ -16,7 +16,11 @@ pub(super) enum Evidence {
     PrivateLine,
     InnerParameter,
     EagerArguments,
-    Embedded { start: usize, end: usize },
+    Embedded {
+        start: usize,
+        end: usize,
+        child: Option<ProtoId>,
+    },
 }
 
 /// Match a formal to a unique result register at the start of the copied

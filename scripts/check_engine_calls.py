@@ -18,6 +18,22 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_returned_closure": """
+local item = {count = 1}
+local original = f.reader(item)
+local a, r1, r2 = f.both(item, false)
+local b, r3, r4 = f.both(item, false)
+log(a == b, a == original, r1, r2 == item, r3, r4 == item)
+item.count = 5
+local x, y = a()
+log(x, y.count, original().count)
+log(f.run(item) == item, f.manual(item) == item)
+log(f.run(nil))
+local c, m, n = f.both(nil, 7)
+log(m, n, c())
+local one, two = f.counter(1), f.counter(1)
+log(one(), two(), one(), one == two)
+""",
     "inlined_scalar_slices": """
 for _, n in {-3, -0.0, 0, 1, 9, 0/0} do
     log(f.nested(n, 3))
@@ -499,7 +515,7 @@ log(seen, f.lower(13))
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
-            "inlined_scalar_slices": 4,
+            "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
@@ -532,7 +548,8 @@ def main():
             for opt in range(3):
                 debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
                                       "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
-                                      "inlined_store_readback", "inlined_scalar_slices"} else 1
+                                      "inlined_store_readback", "inlined_scalar_slices",
+                                      "inlined_returned_closure"} else 1
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
@@ -571,6 +588,11 @@ def main():
                         raise ValueError(f"unexpected embedded calls: {pairs}")
                     if not any(e["caller"] == 10 and e["reason"] == "changed_expression" for e in actions):
                         raise ValueError("duplicate expression escaped revalidation")
+                if name == "inlined_returned_closure" and opt == 2:
+                    actions = report[0]["engine"]["closed_helpers"]
+                    pairs = sorted((e["caller"], h) for e in actions for h in e["committed"])
+                    if pairs != [(2, 1), (5, 4)] or predicted != 2:
+                        raise ValueError(f"unexpected closure substitutions: {pairs}")
                 rebuilt = work / "output.luau"
                 rebuilt.write_bytes(source)
                 for target in range(3):

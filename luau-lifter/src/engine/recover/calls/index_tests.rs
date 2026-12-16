@@ -61,6 +61,7 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_dispatch.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_store_readback.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_scalar_slices.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_returned_closure.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
         include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
     ] {
@@ -471,6 +472,48 @@ fn embedded_results_keep_their_only_exit_and_require_exact_immediates() {
         !matches(&facts, 4, 5),
         "interval begins at a different instruction"
     );
+}
+
+#[test]
+fn returned_closures_need_exact_child_identity_and_ordered_by_value_inputs() {
+    use crate::instruction::Instruction;
+    let mut facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_returned_closure.luaubc"
+    ));
+    let proposal = |facts: &Facts<'_>, def: usize, site: usize| {
+        let functions = &facts.chunk.functions;
+        embedded::candidate(
+            def,
+            &functions[def],
+            &functions[site],
+            ProtoId(def as u32),
+            ProtoId(site as u32),
+        )
+    };
+    for (helper, caller, child) in [(1, 2, 0), (4, 5, 3)] {
+        let choice = proposal(&facts, helper, caller).unwrap();
+        assert!(
+            matches!(choice.evidence,evidence::Evidence::Embedded{start:0,child:Some(id),..} if id.index()==child)
+        );
+    }
+    assert!(
+        proposal(&facts, 1, 7).is_none(),
+        "named alike, different creation"
+    );
+    let original = facts.chunk.functions[2].functions[0];
+    facts.chunk.functions[2].functions[0] = 6;
+    assert!(
+        proposal(&facts, 1, 2).is_none(),
+        "same body, different prototype"
+    );
+    facts.chunk.functions[2].functions[0] = original;
+    let Instruction::BC { a, .. } = &mut facts.chunk.functions[2].instructions[1] else {
+        panic!()
+    };
+    *a = 1;
+    assert!(proposal(&facts, 1, 2).is_none(), "reference capture");
+    facts.chunk.functions[5].instructions.swap(1, 2);
+    assert!(proposal(&facts, 4, 5).is_none(), "other capture order");
 }
 
 #[test]

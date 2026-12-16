@@ -15,6 +15,7 @@ use crate::op_code::OpCode::*;
 use crate::reconstruction_candidates::parameters::inner;
 use ast::{LocalRw, RValue, RcLocal, Statement, Traverse};
 use std::ops::Range;
+mod closure;
 
 pub(super) fn possible(f: &Function) -> bool {
     f.debug_locals.len() <= 128
@@ -42,11 +43,14 @@ pub(super) fn eligible(h: &Function, c: &Function) -> bool {
 /// A pending call, lifted store or missing binding cannot supply a name.
 fn aliases(h: &Function, c: &Function) -> Option<(Range<usize>, Vec<Atom>)> {
     let first = evidence::parameter(h, 0)?.name_index;
+    // An inlined closure returns through an extra MOVE to the enclosing
+    // result slot. Check that copy explicitly in the closure verifier.
+    let width = h.instructions.len() - usize::from(opcode(h.instructions[0]) != LOP_NEWCLOSURE);
     let mut spans = c.debug_locals.iter().filter(|d| {
         d.name_index == first
             && inner(c, d)
             && d.end_pc + 1 < c.instructions.len()
-            && d.end_pc - d.start_pc == h.instructions.len() - 1
+            && d.end_pc - d.start_pc == width
     });
     let d = spans.next()?;
     if spans.next().is_some() {
@@ -323,7 +327,15 @@ pub(super) fn candidate(
     let (span, args) = aliases(h, c)?;
     let original = analysis::build(def, h).ok()?;
     let actual = analysis::build(site, c).ok()?;
-    validate(h, &original, &actual, c, span.clone(), &args)?;
+    let child = if original.closures.is_empty() {
+        validate(h, &original, &actual, c, span.clone(), &args)?;
+        None
+    } else {
+        if span.start != 0 {
+            return None;
+        }
+        Some(closure::verify(&original, &actual, &args, span.end)?)
+    };
     Some(Choice {
         helper,
         args,
@@ -334,6 +346,7 @@ pub(super) fn candidate(
         evidence: evidence::Evidence::Embedded {
             start: span.start,
             end: span.end,
+            child,
         },
     })
 }
@@ -348,7 +361,24 @@ pub(super) fn replace(
     callee: &RcLocal,
     proto: usize,
     args: &[Atom],
+    child: Option<ProtoId>,
 ) -> bool {
+    if helper.parameters.len() != args.len() || !helper.orphans.is_empty() {
+        return false;
+    }
+    let Some(params) = args
+        .iter()
+        .map(|arg| match arg {
+            Atom::Argument(i) => caller.parameters.get(*i as usize).cloned(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    if let Some(child) = child {
+        return closure::replace(caller, helper, child, callee, proto, &params).is_some();
+    }
     let [Statement::Return(ret)] = &helper.body.0[..] else {
         return false;
     };
@@ -362,22 +392,9 @@ pub(super) fn replace(
     else {
         return false;
     };
-    if helper.parameters.len() != args.len()
-        || !helper.orphans.is_empty()
-        || expr.nests_deeper_than(ast::MAX_INLINED_DEPTH)
-    {
+    if expr.nests_deeper_than(ast::MAX_INLINED_DEPTH) {
         return false;
     }
-    let Some(params) = args
-        .iter()
-        .map(|arg| match arg {
-            Atom::Argument(i) => caller.parameters.get(*i as usize).cloned(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
     let mut expected = expr.clone();
     if !expected.visit_local_reads_mut(&mut |value| {
         let Some(i) = helper.parameters.iter().position(|p| p == value) else {

@@ -185,6 +185,7 @@
         "call_arg_lhs",
         "call_arg_order",
         "call_kept",
+        "capture",
         "clamp",
         "compare_constant",
         "concat",
