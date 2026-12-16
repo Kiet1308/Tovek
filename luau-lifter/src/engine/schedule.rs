@@ -1,6 +1,8 @@
 //! One Rayon pool for files and functions. Large files start first. If
-//! concurrent input bytes exceed the batch allowance, admit a smaller
-//! wave. No worker waits on a semaphore while holding decompiler state.
+//! concurrent input bytes exceed the batch allowance, pick the largest
+//! pending job that fits after each completion.
+
+mod admission;
 
 use parking_lot::Mutex;
 use rayon::prelude::*;
@@ -50,16 +52,14 @@ impl Drop for FileScope {
     }
 }
 
-fn wave(order: &[usize], sizes: &[usize], workers: usize, budget: usize) -> usize {
-    let mut left = budget;
-    for (position, &index) in order.iter().take(workers).enumerate() {
-        let Some(next) = left.checked_sub(sizes[index]) else {
-            return position.max(1);
-        };
-        left = next;
-    }
-    // Even the largest simultaneous jobs fit. Stream the entire suffix.
-    order.len()
+fn fits(order: &[usize], sizes: &[usize], workers: usize, budget: usize) -> bool {
+    // Check only the largest possible simultaneous set. Once it fits,
+    // every subset also fits and we need no synchronized reservations.
+    order
+        .iter()
+        .take(workers)
+        .try_fold(budget, |left, &i| left.checked_sub(sizes[i]))
+        .is_some()
 }
 
 pub(crate) fn files<R: Send>(
@@ -85,20 +85,13 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     let mut order = (0..sizes.len()).collect::<Vec<_>>();
     order.sort_unstable_by_key(|&i| (Reverse(sizes[i]), i));
     let mut results: Vec<_> = (0..sizes.len()).map(|_| None).collect();
-    let mut remaining = order.as_slice();
-    while !remaining.is_empty() {
-        let length = wave(remaining, sizes, workers, budget);
-        let (current, next) = remaining.split_at(length);
-        if length == 1 {
-            let _scope = FileScope::enter(1);
-            results[current[0]] = Some(work(current[0]));
-        } else {
-            scatter(current, workers, &mut results, |index, pending| {
-                let _scope = FileScope::enter(pending);
-                work(index)
-            });
-        }
-        remaining = next;
+    if fits(&order, sizes, workers, budget) {
+        scatter(&order, workers, &mut results, |index, pending| {
+            let _scope = FileScope::enter(pending);
+            work(index)
+        });
+    } else {
+        admission::run(sizes, &mut results, workers, budget, work);
     }
     finish(results)
 }
@@ -187,21 +180,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_waves_are_bounded_or_exclusive_and_every_index_runs_once() {
+    fn nested_work_returns_in_input_order_under_pressure() {
         let sizes = [17, 15, 10, 7, 5, 2, 2, 1, 0];
-        for workers in 1..=12 {
-            for limit in 0..=64 {
-                let order: Vec<_> = (0..sizes.len()).collect();
-                let mut left = order.as_slice();
-                while !left.is_empty() {
-                    let n = wave(left, &sizes, workers, limit);
-                    assert!(n > 0);
-                    let peak: usize = left[..n].iter().take(workers).map(|&i| sizes[i]).sum();
-                    assert!(peak <= limit || n == 1);
-                    left = &left[n..];
-                }
-            }
-        }
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
@@ -218,7 +198,8 @@ mod tests {
 
     #[test]
     fn reservations_never_overflow() {
-        assert_eq!(wave(&[0, 1], &[usize::MAX, 1], 2, usize::MAX), 1);
-        assert_eq!(wave(&[0], &[usize::MAX], 1, 0), 1);
+        assert!(!fits(&[0, 1], &[usize::MAX, 1], 2, usize::MAX));
+        assert!(!fits(&[0], &[usize::MAX], 1, 0));
+        assert!(fits(&[0, 1], &[usize::MAX, 1], 1, usize::MAX));
     }
 }
