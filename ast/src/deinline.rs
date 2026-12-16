@@ -24,6 +24,7 @@
 mod alignment;
 mod canonical;
 mod constant_copies;
+mod guard_splits;
 pub mod guarded;
 pub(crate) mod kept_constants;
 mod local_pairs;
@@ -3190,46 +3191,6 @@ fn is_initialized_declaration(statement: &Statement) -> bool {
         if declaration.prefix && !declaration.parallel && declaration.left.len() == 1 && declaration.right.len() == 1)
 }
 
-/// For an `if` with no `else` whose condition is `and`ed (`a and b and c`):
-/// each split into the first conditions and the `if` of the others with its
-/// block, the latter widest first (`(a, if b and c then S end)`, `(a and b,
-/// if c then S end)`).
-fn joined_guard_splits(statement: &Statement) -> Vec<(RValue, Statement)> {
-    fn conjuncts(condition: &RValue, out: &mut Vec<RValue>) {
-        match condition {
-            RValue::Binary(Binary { operation: BinaryOperation::And, left, right, .. }) => {
-                conjuncts(left, out);
-                conjuncts(right, out);
-            }
-            other => out.push(other.clone()),
-        }
-    }
-    let joined = |parts: &[RValue]| {
-        parts.iter().cloned().reduce(|left, right| Binary::new(left, right, BinaryOperation::And).into()).expect("a condition")
-    };
-    let Statement::If(node) = statement else { return Vec::new() };
-    if !matches!(node.condition, RValue::Binary(Binary { operation: BinaryOperation::And, .. })) || !node.else_block.lock().0.is_empty() {
-        return Vec::new();
-    }
-    let mut parts = Vec::new();
-    conjuncts(&node.condition, &mut parts);
-    let block = node.then_block.lock().0.clone();
-    // The others nested one per `if` too, as a helper's guards un-guard
-    // (`if p ~= nil then if not seen[p] then S end end`).
-    let nested = |parts: &[RValue]| {
-        parts.iter().rev().fold(block.clone(), |inner, part| vec![If::new(part.clone(), Block(inner), Block::default()).into()])
-    };
-    let mut splits = Vec::new();
-    for k in 1..parts.len() {
-        let outer = joined(&parts[..k]);
-        splits.push((outer.clone(), If::new(joined(&parts[k..]), Block(block.clone()), Block::default()).into()));
-        if parts.len() - k > 1 {
-            splits.push((outer, nested(&parts[k..]).remove(0)));
-        }
-    }
-    splits
-}
-
 /// Replace `if c then x = a else x = b end` with `x = <select_value(c, a, b)>`,
 /// the form SSA gives a register select when it can. Matching fuses it on both
 /// sides, so a helper and its inlined copy agree whichever of them SSA fused.
@@ -5437,11 +5398,10 @@ fn deinline_block(
         // an `if` of the others: `if a and b then S end` is `if a then if b
         // then S end end`.
         if found.is_none() {
-            for (outer, inner) in joined_guard_splits(&stmts[i]) {
-                let window = [inner];
+            found = guard_splits::first(&stmts[i], |window| {
                 let (mut liveness, mut cache) = (Liveness::default(), CanonCache::default());
                 if let Some(hit) = try_match_at(
-                    &window,
+                    window,
                     0,
                     0,
                     targets,
@@ -5464,10 +5424,11 @@ fn deinline_block(
                     && hit.tail_ret.is_none()
                     && !hit.returns_value
                 {
-                    found = Some((hit, Some(outer)));
-                    break;
+                    Some(hit)
+                } else {
+                    None
                 }
-            }
+            }).map(|(hit, outer)| (hit, Some(outer)));
         }
         // A copy whose tail Luau's return duplicated into a guard (`if s then
         // set(s) return r end; set(nil) return r`, a void helper's copy
