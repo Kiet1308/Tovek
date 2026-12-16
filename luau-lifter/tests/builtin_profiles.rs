@@ -35,3 +35,37 @@ fn library_replacement_and_control_flow_are_independent() {
         }
     }
 }
+
+#[test]
+fn fallback_calls_keep_both_dispatch_locations_on_the_checked_path() {
+    use luau_lifter::engine::EngineReport;
+    let mut job = Request::new(include_bytes!("fixtures/builtin_profiles.luaubc"), 1);
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let mut report = EngineReport::default();
+    let traced = job.execute_with_report(&mut report).unwrap();
+    let covered: Vec<_> = report
+        .functions
+        .iter()
+        .filter(|r| r.prototype < 3)
+        .collect();
+    assert_eq!(covered.len(), 3);
+    assert!(covered.iter().all(|r| r.path == "region"));
+    let data = traced.upvalue_analysis.unwrap().binding_provenance.unwrap();
+    let child = data["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["function_id"].as_str().unwrap().ends_with(":p0"))
+        .unwrap();
+    let statements = child["lifted_statements"].as_array().unwrap();
+    assert!(
+        statements
+            .iter()
+            .any(|s| s["instruction_pcs"] == serde_json::json!([0, 4])),
+        "{statements:?}"
+    );
+}

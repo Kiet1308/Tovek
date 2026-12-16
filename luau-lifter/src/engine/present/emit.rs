@@ -172,25 +172,38 @@ impl Writer<'_, '_> {
                 LOP_LOADKX => self.literal(id, aux as usize)?.into(),
                 LOP_GETGLOBAL => ast::Global::new(self.bytes(id, aux as usize)?).into(),
                 LOP_GETUPVAL => self.upvalues[usize::from(b)].clone().into(),
-                LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => {
+                LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETUDATAKS | LOP_GETTABLEN => {
                     let base = self.read(id, 0)?;
                     let key = match op_code {
                         LOP_GETTABLEKS => self.literal(id, aux as usize)?.into(),
+                        LOP_GETUDATAKS => self.literal(id, (aux & 0xffff) as usize)?.into(),
                         LOP_GETTABLEN => ast::Literal::Number(f64::from(c) + 1.0).into(),
                         _ => self.read(id, 1)?,
                     };
                     ast::Index::new(base, key).into()
                 }
                 LOP_CALL | LOP_CALLFB => {
-                    let call = ast::Call::new(self.read(id, 0)?, self.list(id, 1)?);
+                    let mut call = ast::Call::new(self.read(id, 0)?, self.list(id, 1)?);
+                    if let Some(marker) = step.fastcall {
+                        let Instruction::BC { a, .. } = self.ir.instruction(marker) else {
+                            unreachable!()
+                        };
+                        call.callee_after_arguments = true;
+                        call.builtin_fastcall = Some((a, c));
+                    }
                     if one {
                         RValue::Select(call.into())
                     } else {
                         call.into()
                     }
                 }
-                LOP_NAMECALL => {
-                    let method = String::from_utf8(self.bytes(id, aux as usize)?)
+                LOP_NAMECALL | LOP_NAMECALLUDATA => {
+                    let key = if op_code == LOP_NAMECALLUDATA {
+                        aux & 0xffff
+                    } else {
+                        aux
+                    };
+                    let method = String::from_utf8(self.bytes(id, key as usize)?)
                         .map_err(|_| op.pc.issue(Refusal::Unsafe("invalid_method")))?;
                     let call = ast::MethodCall::new(self.read(id, 0)?, method, self.list(id, 1)?);
                     if one {
@@ -205,6 +218,13 @@ impl Writer<'_, '_> {
                     } else {
                         ast::VarArg.into()
                     }
+                }
+                LOP_CONCAT if (2..=32).contains(&op.reads.len()) => {
+                    let mut operands = self.list(id, 0)?.into_iter().rev();
+                    let last = operands.next().unwrap();
+                    operands.fold(last, |right, left| {
+                        ast::Binary::new(left, right, Binary::Concat).into()
+                    })
                 }
                 LOP_NOT | LOP_MINUS | LOP_LENGTH => {
                     let kind = match op_code {
@@ -250,7 +270,7 @@ impl Writer<'_, '_> {
             origin.1 = lines;
             if op.effect == Effect::Call {
                 let pc = op.pc.index()
-                    + if opcode(instruction) == LOP_NAMECALL {
+                    + if matches!(opcode(instruction), LOP_NAMECALL | LOP_NAMECALLUDATA) {
                         2
                     } else {
                         0
@@ -275,7 +295,7 @@ impl Writer<'_, '_> {
             return Err(op.pc.issue(Refusal::Unsupported("statement_form")));
         };
         let (left, value): (LValue, RValue) = match op_code {
-            LOP_CALL | LOP_CALLFB | LOP_NAMECALL => {
+            LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA => {
                 return match self.expression(id)? {
                     RValue::Call(call) => Ok(call.into()),
                     RValue::MethodCall(call) => Ok(call.into()),
@@ -290,10 +310,11 @@ impl Writer<'_, '_> {
                 ast::Global::new(self.bytes(id, aux as usize)?).into(),
                 self.read(id, 0)?,
             ),
-            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN => {
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETUDATAKS | LOP_SETTABLEN => {
                 let table = self.read(id, 0)?;
                 let key = match op_code {
                     LOP_SETTABLEKS => self.literal(id, aux as usize)?.into(),
+                    LOP_SETUDATAKS => self.literal(id, (aux & 0xffff) as usize)?.into(),
                     LOP_SETTABLEN => ast::Literal::Number(f64::from(c) + 1.0).into(),
                     _ => self.read(id, 1)?,
                 };

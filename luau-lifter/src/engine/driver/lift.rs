@@ -95,6 +95,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
                 &lines,
                 static_function_id.as_deref().filter(|_| trace),
                 (lifted.len() as u64 + 1) * ID_STRIDE,
+                super::super::present::standard_libraries(options, globals),
             )
         } else {
             Err(Pc(0).issue(Refusal::Unsupported("general_requested")))

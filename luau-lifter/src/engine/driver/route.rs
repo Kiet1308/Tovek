@@ -18,6 +18,7 @@ pub(super) fn lower(
     lines: &[Option<u32>],
     static_name: Option<&str>,
     id_base: u64,
+    stable_builtins: bool,
 ) -> Result<Materialized, Issue> {
     use Refusal::{Budget, Unsupported};
     let proto = &facts.chunk.functions[function];
@@ -45,8 +46,7 @@ pub(super) fn lower(
             | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
             | LOP_JUMPXEQKN | LOP_JUMPXEQKS => "branch",
             LOP_NEWTABLE | LOP_DUPTABLE | LOP_SETLIST => "constructor",
-            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3
-            | LOP_FASTPCALL => "builtin_fallback",
+            LOP_FASTPCALL => "builtin_fallback",
             LOP_LOADB if matches!(insn, Instruction::BC { c, .. } if c != 0) => "boolean_jump",
             _ => continue,
         };
@@ -58,7 +58,7 @@ pub(super) fn lower(
     proposed.preserve_layout(&ir, lines);
     let checked = {
         let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
-        verify::check(&ir, proposed)?
+        verify::check_with_imports(&ir, proposed, stable_builtins)?
     };
     // No local is allocated until a plan passes. Save the allocator so
     // synthetic register identities in a trace cannot affect the next job.

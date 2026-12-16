@@ -115,10 +115,14 @@ impl Observer {
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
             let (block, index) = location(ir, id);
-            let mut pcs = vec![op.pc.index()];
+            let mut pcs = Vec::new();
+            if let Some(marker) = plan.steps[i].fastcall {
+                pcs.push(ir.op(marker).pc.index());
+            }
+            pcs.push(op.pc.index());
             if matches!(
                 opcode(ir.instruction(id)),
-                crate::op_code::OpCode::LOP_NAMECALL
+                crate::op_code::OpCode::LOP_NAMECALL | crate::op_code::OpCode::LOP_NAMECALLUDATA
             ) {
                 pcs.push(op.pc.index() + 2);
             }

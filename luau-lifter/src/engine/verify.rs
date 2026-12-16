@@ -1,6 +1,8 @@
 //! Independent replay of the source evaluation order. Verification consumes a
 //! plan. The materializer accepts only the checked result, tied to this IR.
 
+mod fastcall;
+
 use super::{
     ir::*,
     plan::{Action, RegionPlan},
@@ -18,9 +20,18 @@ impl<'ir, 'code> Checked<'ir, 'code> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn check<'ir, 'code>(
     ir: &'ir FunctionIr<'code>,
     plan: RegionPlan,
+) -> Result<Checked<'ir, 'code>, Issue> {
+    check_with_imports(ir, plan, false)
+}
+
+pub(super) fn check_with_imports<'ir, 'code>(
+    ir: &'ir FunctionIr<'code>,
+    plan: RegionPlan,
+    stable_builtins: bool,
 ) -> Result<Checked<'ir, 'code>, Issue> {
     if ir.proto != plan.proto
         || plan.steps.len() != ir.ops.len()
@@ -59,11 +70,13 @@ pub(super) fn check<'ir, 'code>(
     if storage.contains(&false) {
         return Err(Pc(0).issue(Refusal::Unsafe("unassigned_binding")));
     }
+    let mut dispatch = None;
     let mut replay = Replay {
         ir,
         plan: &plan,
         seen: vec![false; ir.ops.len()],
         previous: None,
+        stable_builtins,
     };
     for (i, op) in ir.ops.iter().enumerate() {
         let id = OpId(i as u32);
@@ -75,8 +88,18 @@ pub(super) fn check<'ir, 'code>(
         }
         let instruction = ir.instruction(id);
         let code = opcode(instruction);
+        let marker = dispatch
+            .take_if(|(call, _)| *call == id)
+            .map(|(_, marker)| marker);
+        if marker != step.fastcall {
+            return Err(op.pc.issue(Refusal::Unsafe("builtin_owner")));
+        }
         let required = match code {
             LOP_NOP | LOP_PREPVARARGS => Some(Action::Omit),
+            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
+                dispatch = Some((fastcall::target(ir, &plan, id)?, id));
+                Some(Action::Omit)
+            }
             LOP_MOVE => {
                 sources[op.writes.start as usize] = plan.inputs[op.reads.start as usize];
                 Some(Action::Forward)
@@ -85,9 +108,8 @@ pub(super) fn check<'ir, 'code>(
                 negate: code == LOP_JUMPIF,
             }),
             LOP_RETURN => Some(Action::Return),
-            LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN => {
-                Some(Action::Statement)
-            }
+            LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
+            | LOP_SETUDATAKS => Some(Action::Statement),
             _ if op.effect == Effect::Call && step.demand == Some(Demand::Discard) => {
                 Some(Action::Statement)
             }
@@ -216,6 +238,7 @@ struct Replay<'a, 'code> {
     plan: &'a RegionPlan,
     seen: Vec<bool>,
     previous: Option<OpId>,
+    stable_builtins: bool,
 }
 
 impl Replay<'_, '_> {
@@ -230,7 +253,16 @@ impl Replay<'_, '_> {
         if std::mem::replace(&mut self.seen[id.index()], true) {
             return Err(op.pc.issue(Refusal::Unsafe("duplicate_evaluation")));
         }
-        for &input in self.plan.inputs(op) {
+        let inputs = self.plan.inputs(op);
+        // A confirmed FASTCALL fetches its fallback import *after* its
+        // arguments. Recompiling without optimization can fetch it first.
+        // Only a known standard path may cross an observable argument.
+        let late = self.stable_builtins && !inputs.is_empty()
+            && self.plan.steps[id.index()].fastcall.is_some_and(|marker| matches!(
+                self.ir.instruction(marker), Instruction::BC { a, .. } if crate::builtins::builtin_paths(a).is_some()
+            ));
+        let (callee, rest) = inputs.split_at(usize::from(late));
+        for &input in rest.iter().chain(callee) {
             match self.ir.value(input).definition {
                 Definition::Parameter => {}
                 Definition::Result(source) if source < id => {

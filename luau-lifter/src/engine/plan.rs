@@ -18,6 +18,8 @@ pub(super) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Step {
     pub action: Action,
+    /// A FASTCALL and its fallback are one source call.
+    pub fastcall: Option<OpId>,
     pub tail: Option<PackId>,
     pub demand: Option<Demand>,
     pub declared: bool,
@@ -77,8 +79,10 @@ impl RegionPlan {
                         LOP_CALL
                             | LOP_CALLFB
                             | LOP_NAMECALL
+                            | LOP_NAMECALLUDATA
                             | LOP_GETTABLE
                             | LOP_GETTABLEKS
+                            | LOP_GETUDATAKS
                             | LOP_GETTABLEN
                     )
                     && line(producer).is_some_and(|n| n < use_line)
@@ -143,20 +147,26 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         }
     }
     let mut steps = Vec::with_capacity(ir.ops.len());
+    let mut marker = None;
     for (i, op) in ir.ops.iter().enumerate() {
         let code = opcode(ir.instruction(OpId(i as u32)));
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
         let action = match code {
             LOP_NOP | LOP_PREPVARARGS => Action::Omit,
+            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
+                marker = Some(OpId(i as u32));
+                Action::Omit
+            }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
             LOP_JUMPIFNOT | LOP_JUMPIF => Action::Guard {
                 negate: code == LOP_JUMPIF,
             },
-            LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN => {
-                Action::Statement
-            }
-            LOP_CALL | LOP_CALLFB | LOP_NAMECALL if demand == Some(Demand::Discard) => {
+            LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
+            | LOP_SETUDATAKS => Action::Statement,
+            LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA
+                if demand == Some(Demand::Discard) =>
+            {
                 Action::Statement
             }
             LOP_LOADN | LOP_LOADNIL | LOP_LOADB | LOP_LOADK | LOP_LOADKX | LOP_GETGLOBAL
@@ -164,7 +174,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_IDIV | LOP_POW | LOP_ADDK
             | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_IDIVK | LOP_POWK | LOP_SUBRK
             | LOP_DIVRK | LOP_NOT | LOP_MINUS | LOP_LENGTH | LOP_CALL | LOP_CALLFB
-            | LOP_NAMECALL | LOP_GETVARARGS => {
+            | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETUDATAKS | LOP_GETVARARGS | LOP_CONCAT => {
                 if demand == Some(Demand::Open) {
                     Action::Inline
                 } else if op.writes.len() == 0 {
@@ -186,6 +196,11 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         };
         steps.push(Step {
             action,
+            fastcall: if matches!(code, LOP_CALL | LOP_CALLFB) {
+                marker.take()
+            } else {
+                None
+            },
             demand,
             tail: op.consumes,
             declared: false,

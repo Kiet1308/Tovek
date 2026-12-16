@@ -303,3 +303,58 @@ fn materialize_the_guarded_pack_with_pc_ancestry() {
     };
     assert_eq!(ret.values.len(), 3);
 }
+
+#[test]
+fn dispatch_needs_an_exact_owner_and_equal_fallback_arguments() {
+    use super::super::{input::Input, plan, verify};
+    let bytes = include_bytes!("../../../tests/fixtures/builtin_profiles.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    let mut chunk = program.into_chunk();
+    let f = &mut chunk.functions[0];
+    let ir = build(ProtoId(0), f).unwrap();
+    let mut candidate = plan::propose(&ir).unwrap();
+    assert_eq!(candidate.steps[3].fastcall.take(), Some(OpId(0)));
+    assert_eq!(
+        verify::check(&ir, candidate).err().unwrap().cause,
+        Refusal::Unsafe("builtin_owner")
+    );
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let Instruction::BC { b, .. } = &mut f.instructions[0] else {
+        panic!()
+    };
+    *b += 1;
+    let ir = build(ProtoId(0), f).unwrap();
+    assert_eq!(
+        verify::check(&ir, plan::propose(&ir).unwrap())
+            .err()
+            .unwrap()
+            .cause,
+        Refusal::Unsafe("builtin_operands")
+    );
+}
+
+#[test]
+fn only_a_stable_builtin_may_cross_a_dynamic_argument() {
+    use super::super::{plan, verify};
+    let f = function(
+        1,
+        vec![
+            bc(LOP_GETTABLEKS, 2, 0, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_FASTCALL1, 2, 2, 2),
+            ad(LOP_GETIMPORT, 1, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_CALL, 1, 2, 2),
+            bc(LOP_RETURN, 1, 2, 0),
+        ],
+    );
+    let ir = build(ProtoId(0), &f).unwrap();
+    let candidate = || plan::propose(&ir).unwrap();
+    assert_eq!(
+        verify::check(&ir, candidate()).err().unwrap().cause,
+        Refusal::Unsafe("effect_order")
+    );
+    verify::check_with_imports(&ir, candidate(), true).unwrap();
+}
