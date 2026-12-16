@@ -175,9 +175,10 @@ fn attempt(
     // until the guard is dropped and refresh only across topology changes.
     let functions = ast::functions::Chunk::of(&body);
     let functions = calls::recover(ctx, &mut body, helpers, &mut lineage, functions);
-    let (functions, names) = simplify::run(ctx, &mut body, functions);
+    let mut local_producers = Vec::new();
+    let (functions, names) = simplify::run(ctx, &mut body, functions, &mut local_producers);
     finalize::check_control(&body, ctx.facts.chunk.main, diagnostics)?;
-    let presentation = finalize::prepare(ctx, &mut body, freshness)?;
+    let presentation = finalize::prepare(ctx, &mut body, freshness, local_producers)?;
     drop(functions);
 
     let printed = output::write(ctx, &body, output_limit)?;

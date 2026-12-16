@@ -63,6 +63,7 @@ pub(super) fn prepare(
     ctx: &Context<'_, '_>,
     body: &mut ast::Block,
     freshness: Freshness,
+    mut local_producers: Vec<ast::local_producers::Pass>,
 ) -> Result<Presentation, Stop> {
     let options = ctx.options;
     let request = ctx.request;
@@ -75,7 +76,6 @@ pub(super) fn prepare(
     // during earlier cleanup (some passes inspect reference counts).
     // Import cleanup must precede the committed local introductions below.
     ast::fold_import_callees::fold_import_callees(body);
-    let mut local_producers = Vec::new();
     // Lower remaining scalar selects at their evaluation point. Only
     // literal `not` break guards are introduced; comparisons are never
     // complemented. No expression cleanup may erase these snapshots.

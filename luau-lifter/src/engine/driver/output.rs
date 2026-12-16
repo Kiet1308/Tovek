@@ -102,6 +102,16 @@ pub(super) fn assemble(
         analysis.evaluation_order = evaluation_order;
         analysis.materialize_vectors = materialize_vectors;
         analysis.table_open_list_snapshots = table_open_list_snapshots;
+        if let Some(pass) = local_producers
+            .iter()
+            .find(|pass| pass.pass == "call_receivers")
+        {
+            analysis.call_receivers = Some(serde_json::json!({
+                "model": pass.rewrite_model,
+                "introduced_locals": pass.introduced_locals,
+                "introduced_bindings": pass.ledger,
+            }));
+        }
         if options.emit_binding_provenance {
             analysis.binding_provenance = Some(source_recovery::provenance_report(
                 traces.bodies.into_iter().flatten().collect(),

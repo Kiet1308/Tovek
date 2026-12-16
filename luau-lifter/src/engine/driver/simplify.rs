@@ -8,6 +8,7 @@ pub(super) fn run(
     ctx: &Context<'_, '_>,
     body: &mut ast::Block,
     functions: Option<ast::functions::Chunk>,
+    local_producers: &mut Vec<ast::local_producers::Pass>,
 ) -> (ast::functions::Chunk, ast::naming_evidence::Report) {
     let options = ctx.options;
     let script_name = ctx.request.script_name;
@@ -77,7 +78,10 @@ pub(super) fn run(
     // receiver temp after all UI-tree collapsing is complete.
     {
         ptime!(S_MATERIALIZE_CALL_RECEIVERS);
-        ast::materialize_call_receivers::materialize_call_assignment_receivers(body);
+        local_producers.extend(ast::materialize_call_receivers::materialize_with_report(
+            body,
+            emit_upvalue_analysis,
+        ));
     }
     // Redundant local-copy cleanup (proposal §2.9 A): delete junk
     // `local dst = src` aliases and substitute `src` for `dst`. Runs

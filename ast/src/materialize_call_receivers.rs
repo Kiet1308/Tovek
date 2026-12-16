@@ -11,32 +11,49 @@
 use rustc_hash::FxHashSet;
 
 use crate::{Assign, Block, LValue, Literal, RValue, RcLocal, Select, Statement};
+use crate::local_producers::{Ledger, Pass, Role};
 
 const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn materialize_call_assignment_receivers(block: &mut Block) {
+    materialize_with_report(block, false);
+}
+
+/// A receiver binding is a new name for a call result. Tracking a snapshot
+/// never gives it the identity of a source declaration or SSA definition.
+pub fn materialize_with_report(block: &mut Block, record: bool) -> Option<Pass> {
+    let mut ledger = record.then(Ledger::default);
     crate::functions::each(block, |body, parameters| {
         if body.any_statement(&mut |statement| receiver_call(statement).is_some()) {
-            let mut context = FunctionContext::new(body, parameters.len());
+            let mut context = FunctionContext::new(body, parameters.len(), ledger.as_mut());
             materialize_block(body, &mut context);
         }
     });
+    let ledger = ledger?;
+    let introduced_locals = ledger.records.len() + ledger.omitted_records;
+    (introduced_locals > 0).then_some(Pass {
+        pass: "call_receivers",
+        rewrite_model: "assignment-receiver-snapshot-v1",
+        introduced_locals,
+        ledger,
+    })
 }
 
-struct FunctionContext {
+struct FunctionContext<'a> {
     local_headroom: usize,
     reserved: FxHashSet<String>,
+    ledger: Option<&'a mut Ledger>,
 }
 
-impl FunctionContext {
+impl<'a> FunctionContext<'a> {
     /// Only a receiver rewrite mints a local, and rewriting never creates a
     /// receiver call in the same function. The name snapshot precedes the
     /// rewrites of the functions below.
-    fn new(block: &mut Block, parameter_count: usize) -> Self {
+    fn new(block: &mut Block, parameter_count: usize, ledger: Option<&'a mut Ledger>) -> Self {
         let mut reserved = FxHashSet::default();
         crate::rehoist_constants::collect_reserved_identifiers(block, &mut reserved);
         let local_headroom = MAX_ACTIVE_LOCALS.saturating_sub(parameter_count + count_declared_locals(block));
-        Self { local_headroom, reserved }
+        Self { local_headroom, reserved, ledger }
     }
 
     fn fresh_receiver(&mut self, hint: Option<String>) -> Option<RcLocal> {
@@ -80,7 +97,7 @@ fn count_declared_locals(block: &Block) -> usize {
         .sum()
 }
 
-fn materialize_block(block: &mut Block, context: &mut FunctionContext) {
+fn materialize_block(block: &mut Block, context: &mut FunctionContext<'_>) {
     let mut index = 0;
     while index < block.0.len() {
         materialize_nested_in_statement(&mut block.0[index], context);
@@ -95,6 +112,9 @@ fn materialize_block(block: &mut Block, context: &mut FunctionContext) {
         };
         let call = take_receiver_call(&mut block.0[index], &local)
             .expect("receiver shape was checked immediately before mutation");
+        if let Some(ledger) = &mut context.ledger {
+            ledger.record(&local, Role::EvaluationSnapshot);
+        }
         let mut declaration = Assign::new(vec![LValue::Local(local)], vec![call]);
         declaration.prefix = true;
         block.0.insert(index, declaration.into());
@@ -102,7 +122,7 @@ fn materialize_block(block: &mut Block, context: &mut FunctionContext) {
     }
 }
 
-fn materialize_nested_in_statement(statement: &mut Statement, context: &mut FunctionContext) {
+fn materialize_nested_in_statement(statement: &mut Statement, context: &mut FunctionContext<'_>) {
     match statement {
         Statement::If(node) => {
             materialize_block(&mut node.then_block.lock(), context);
@@ -262,14 +282,17 @@ mod tests {
         )
         .into()]);
 
-        materialize_call_assignment_receivers(&mut block);
-
+        let pass = super::materialize_with_report(&mut block, true).unwrap();
+        assert_eq!(pass.introduced_locals, 1);
+        let Statement::Assign(decl) = &block.0[0] else { panic!() };
+        let LValue::Local(binding) = &decl.left[0] else { panic!() };
+        assert_eq!(pass.ledger.records[0].binding_id, format!("b{}", binding.stable_id()));
         assert_eq!(
             block.to_string(),
             "local titleText = theme.titleText({})\ntitleText.Parent = imageLabel"
         );
         let once = block.to_string();
-        materialize_call_assignment_receivers(&mut block);
+        assert!(super::materialize_with_report(&mut block, true).is_none());
         assert_eq!(block.to_string(), once);
     }
 

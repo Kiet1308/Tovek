@@ -93,3 +93,22 @@ fn mutable_captures_are_read_before_their_sibling_call() {
         }
     }
 }
+
+#[test]
+fn receiver_report_is_stable_when_detailed_tracing_is_enabled() {
+    let mut job = Request::new(include_bytes!("fixtures/dead_self_update.luaubc"), 1);
+    job.analysis = true;
+    let before = job.execute().unwrap();
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let after = job.execute().unwrap();
+    assert_eq!(before.source, after.source);
+    let receivers = before.upvalue_analysis.unwrap().call_receivers.unwrap();
+    assert_eq!(receivers["introduced_locals"], 2);
+    assert_eq!(
+        receivers,
+        after.upvalue_analysis.unwrap().call_receivers.unwrap()
+    );
+}
