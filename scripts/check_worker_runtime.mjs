@@ -49,6 +49,34 @@ const mf = runtime({ AUTH_SECRET: { type: 'text', value: secret } });
 try {
   const unauthorized=await mf.dispatchFetch('http://localhost/decompile_batch',{method:'POST',body});
   assert.equal(unauthorized.status,403);
+  const profile = readFileSync(new URL('../luau-lifter/tests/fixtures/builtin_profiles.luaubc', import.meta.url));
+  const profileBatch = flags => JSON.stringify({key:1, flags, scripts:[
+    {id:'profile', encoded_bytecode:profile.toString('base64')},
+  ]});
+  for (const [policy, mask, portable] of [
+    ['preserve-builtin-arity', 1 << 10, true],
+    ['assume-standard-libraries', 1 << 8, false],
+  ]) {
+    const raw=await mf.dispatchFetch('http://localhost/decompile',{
+      method:'POST', body:profile, headers:{Authorization:secret,'Content-Type':'application/octet-stream',
+      'X-Encode-Key':'1','X-Decompile-Flags':policy+'|preserve-call-frames'},
+    });
+    assert.equal(raw.status,200);
+    const source=await raw.text();
+    assert.equal(source.includes('return (math.abs('),portable);
+    assert.equal(source.includes('return (math.modf('),true);
+    const batch=await mf.dispatchFetch('http://localhost/decompile_batch',{
+      method:'POST',body:profileBatch(mask),headers:{Authorization:secret,'Content-Type':'application/json',
+      'X-Decompile-Flags':'preserve-call-frames'},
+    });
+    assert.equal(batch.status,200);
+    assert.equal((await batch.json()).results[0].decompilation,source);
+  }
+  const conflict=await mf.dispatchFetch('http://localhost/decompile_batch',{
+    method:'POST',body:profileBatch('assume-standard-libraries'),
+    headers:{Authorization:secret,'Content-Type':'application/json','X-Decompile-Flags':'preserve-builtin-arity'},
+  });
+  assert.equal(conflict.status,400);
   for(let round=0;round<2;round++) {
     const response=await mf.dispatchFetch('http://localhost/decompile_batch',{
       method:'POST',headers:{Authorization:secret,'Content-Type':'application/json'},body,

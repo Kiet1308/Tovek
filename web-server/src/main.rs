@@ -32,7 +32,7 @@ use axum::{
 use base64::prelude::*;
 use http_body::Body as _;
 use luau_lifter::{
-    decompile_batch_with_options as lib_decompile_batch_with_options, BatchInput, DecompileOptions,
+    decompile_batch_with_settings as lib_decompile_batch, BatchInput, EngineOptions,
     STRICT_NO_SYNTHETIC_CONTROL,
 };
 use serde::{Deserialize, Serialize};
@@ -327,7 +327,7 @@ async fn discard_rejected_body(mut body: Body, limit: usize, timeout: Duration) 
     }).await.map_err(|_| StatusCode::REQUEST_TIMEOUT)?
 }
 
-/// `POST /decompile` — retain the legacy base64 protocol and decode key.
+/// `POST /decompile` — retain the legacy base64 protocol and default key.
 async fn decompile(
     Extension(admission): Extension<Arc<Admission>>,
     headers: HeaderMap,
@@ -337,7 +337,8 @@ async fn decompile(
         let bytecode = BASE64_STANDARD.decode(body)?;
         let script_name = headers.get("x-script-name").and_then(|value| value.to_str().ok());
         let options = parse_options_headers(&headers)?;
-        let source = luau_lifter::try_decompile_bytecode_with_options(&bytecode, 203, script_name, options)
+        let key = parse_key_header(&headers)?;
+        let source = luau_lifter::try_decompile_bytecode_with_settings(&bytecode, key, script_name, options)
             .map_err(Error::BadRequest)?;
         info!("Successfully decompiled bytecode.");
         Ok(source)
@@ -358,7 +359,7 @@ async fn decompile_raw(
     // (it derefs to `&[u8]`) so there's no extra copy of the bytecode. The try
     // API catches parsing, lifting and formatting panics as per-item errors.
     let result = run_admitted_work(admission, move || {
-        luau_lifter::try_decompile_bytecode_with_options(&body, key, script_name.as_deref(), options)
+        luau_lifter::try_decompile_bytecode_with_settings(&body, key, script_name.as_deref(), options)
     })
     .await?;
     // A decompile/deserialize failure on the single route has no per-item channel,
@@ -455,7 +456,7 @@ enum ParsedItem {
     Ready {
         bytecode: Bytes,
         key: u8,
-        options: DecompileOptions,
+        options: EngineOptions,
         id: Option<String>,
         script_name: Option<String>,
     },
@@ -471,10 +472,9 @@ struct JsonBatchRequest<'a> {
     /// Decode key applied to every script (default [`DEFAULT_KEY`]).
     #[serde(default)]
     key: Option<u8>,
-    /// Optional decompiler flags. Supports `DONT_REUSE_VAR` and
-    /// `STRICT_NO_SYNTHETIC_CONTROL`.
+    /// A flag list or numeric mask. Header flags are also applied.
     #[serde(default)]
-    flags: Option<String>,
+    flags: Option<luau_lifter::engine::Flags>,
     #[serde(default, alias = "dontReuseVar")]
     dont_reuse_var: Option<bool>,
     #[serde(borrow)]
@@ -587,7 +587,7 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 
 fn parse_json_batch(
     body: &Bytes,
-    header_options: DecompileOptions,
+    header_options: EngineOptions,
 ) -> Result<Vec<ParsedItem>, Error> {
     let req: JsonBatchRequest = serde_json::from_slice(body)
         .map_err(|e| Error::BadRequest(format!("invalid JSON batch: {e}")))?;
@@ -598,8 +598,8 @@ fn parse_json_batch(
         )));
     }
     let key = req.key.unwrap_or(DEFAULT_KEY);
-    let body_options = parse_json_options(req.flags.as_deref(), req.dont_reuse_var)?;
-    let options = header_options.union(body_options);
+    let options = header_options.with_request_flags(req.flags.as_ref(), req.dont_reuse_var.unwrap_or(false))
+        .map_err(Error::BadRequest)?;
     let mut out = Vec::with_capacity(req.scripts.len().min(1024));
     for item in req.scripts {
         // A bad base64 payload is bad *data* for one script, not a malformed
@@ -631,7 +631,7 @@ fn parse_json_batch(
 ///   entry × count: name_len u32 | name bytes | code_len u32 | code bytes
 fn parse_mdb1_batch(
     body: &Bytes,
-    header_options: DecompileOptions,
+    header_options: EngineOptions,
 ) -> Result<Vec<ParsedItem>, Error> {
     let mut pos = 0usize;
 
@@ -662,8 +662,8 @@ fn parse_mdb1_batch(
         ));
     }
     let mdb1_options =
-        DecompileOptions::from_flag_bits(flags as u32).expect("unsupported MDB1 flags rejected");
-    let options = header_options.union(mdb1_options);
+        EngineOptions::from_flag_bits(flags as u32).expect("unsupported MDB1 flags rejected");
+    let options = header_options.try_union(mdb1_options).map_err(Error::BadRequest)?;
     let count = u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
     if count > MAX_ENTRIES {
         return Err(Error::BadRequest(format!(
@@ -757,7 +757,7 @@ fn decompile_parsed_batch(items: Vec<ParsedItem>) -> Vec<BatchResultItem> {
         idx: usize,
         bytecode: Bytes,
         key: u8,
-        options: DecompileOptions,
+        options: EngineOptions,
         id: Option<String>,
         script_name: Option<String>,
     }
@@ -801,7 +801,7 @@ fn decompile_parsed_batch(items: Vec<ParsedItem>) -> Vec<BatchResultItem> {
         let options = ready
             .first()
             .map(|r| r.options)
-            .unwrap_or_else(DecompileOptions::default);
+            .unwrap_or_else(EngineOptions::default);
         let inputs: Vec<BatchInput> = ready
             .iter()
             .map(|r| BatchInput {
@@ -810,7 +810,7 @@ fn decompile_parsed_batch(items: Vec<ParsedItem>) -> Vec<BatchResultItem> {
                 script_name: r.script_name.as_deref(),
             })
             .collect();
-        lib_decompile_batch_with_options(&inputs, options)
+        lib_decompile_batch(&inputs, options)
     };
 
     for (r, outcome) in ready.into_iter().zip(outcomes) {
@@ -866,72 +866,27 @@ fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn parse_options_headers(headers: &HeaderMap) -> Result<DecompileOptions, Error> {
-    let mut options = DecompileOptions::default();
+fn parse_options_headers(headers: &HeaderMap) -> Result<EngineOptions, Error> {
+    let mut options = EngineOptions::default();
     if let Some(value) = headers.get("x-decompile-flags") {
         let value = value
             .to_str()
             .map_err(|_| Error::BadRequest("x-decompile-flags must be valid UTF-8".into()))?;
-        options = options.union(parse_flags_text(value)?);
+        options = parse_flags_text(value)?;
     }
     if let Some(value) = headers.get("x-dont-reuse-var") {
         let value = value
             .to_str()
             .map_err(|_| Error::BadRequest("x-dont-reuse-var must be valid UTF-8".into()))?;
         if parse_bool(value, "x-dont-reuse-var")? {
-            options.dont_reuse_var = true;
+            options = options.with_dont_reuse_var(true);
         }
     }
     Ok(options)
 }
 
-fn parse_json_options(
-    flags: Option<&str>,
-    dont_reuse_var: Option<bool>,
-) -> Result<DecompileOptions, Error> {
-    let mut options = match flags {
-        Some(flags) => parse_flags_text(flags)?,
-        None => DecompileOptions::default(),
-    };
-    if dont_reuse_var.unwrap_or(false) {
-        options.dont_reuse_var = true;
-    }
-    Ok(options)
-}
-
-fn parse_flags_text(raw: &str) -> Result<DecompileOptions, Error> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(DecompileOptions::default());
-    }
-    if let Ok(bits) = raw.parse::<u32>() {
-        return DecompileOptions::from_flag_bits(bits)
-            .ok_or_else(|| Error::BadRequest(format!("unsupported decompile flag bits: {bits}")));
-    }
-
-    let mut options = DecompileOptions::default();
-    for token in raw
-        .split(|c: char| c == ',' || c == '|' || c == ';' || c.is_ascii_whitespace())
-        .filter(|token| !token.is_empty())
-    {
-        let normalized = token.trim().replace('-', "_").to_ascii_uppercase();
-        match normalized.as_str() {
-            "NONE" => {}
-            "DONT_REUSE_VAR" => options.dont_reuse_var = true,
-            "COMPACT_STYLE" => options.compact_style = true,
-            "ASSUME_STANDARD_LIBRARIES" => options.assume_standard_libraries = true,
-            "STRICT_NO_SYNTHETIC_CONTROL" => {
-                options.control_flow_policy =
-                    luau_lifter::ControlFlowOutputPolicy::StrictNoSyntheticControl;
-            }
-            _ => {
-                return Err(Error::BadRequest(format!(
-                    "unsupported decompile flag: {token}"
-                )));
-            }
-        }
-    }
-    Ok(options)
+fn parse_flags_text(raw: &str) -> Result<EngineOptions, Error> {
+    raw.parse().map_err(Error::BadRequest)
 }
 
 fn parse_bool(raw: &str, field: &str) -> Result<bool, Error> {
@@ -988,7 +943,7 @@ mod tests {
     fn binary_batch_borrows_code_and_rejects_truncation_or_trailing_bytes() {
         let good = bytecode();
         let body = mdb1(&[&good, &[99, 0, 0]]);
-        let items = parse_mdb1_batch(&body, DecompileOptions::default()).unwrap();
+        let items = parse_mdb1_batch(&body, EngineOptions::default()).unwrap();
         for (item, expected) in items.iter().zip([good.as_slice(), &[99, 0, 0]]) {
             let ParsedItem::Ready { bytecode, script_name, .. } = item else { panic!("ready"); };
             assert_eq!(&bytecode[..], expected);
@@ -997,11 +952,11 @@ mod tests {
             assert!(offset < body.len() && offset + bytecode.len() <= body.len());
         }
         for end in 0..body.len() {
-            assert!(parse_mdb1_batch(&body.slice(..end), DecompileOptions::default()).is_err());
+            assert!(parse_mdb1_batch(&body.slice(..end), EngineOptions::default()).is_err());
         }
         let mut trailing = body.to_vec();
         trailing.push(0);
-        assert!(parse_mdb1_batch(&trailing.into(), DecompileOptions::default()).is_err());
+        assert!(parse_mdb1_batch(&trailing.into(), EngineOptions::default()).is_err());
         drop(body);
         let results = decompile_parsed_batch(items);
         assert!(results[0].ok);
@@ -1009,11 +964,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extended_flags_match_the_library_on_all_four_transports() {
+        let state = AppState::new(1, 0, DEFAULT_QUEUE_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT);
+        let input = include_bytes!("../../luau-lifter/tests/fixtures/builtin_profiles.luaubc").as_slice();
+        let header = "strict-no-synthetic-control|force-general-cfg;preserve-call-frames";
+        for (library, expected_parens) in [("assume-standard-libraries", false), ("preserve-builtin-arity", true)] {
+            let complete = format!("{header},{library}");
+            let flags = complete.parse::<EngineOptions>().unwrap();
+            let expected = luau_lifter::try_decompile_bytecode_with_settings(input, 1, Some("Widget"), flags).unwrap();
+            assert_eq!(expected.contains("return (math.abs("), expected_parens);
+            let encoded = BASE64_STANDARD.encode(input);
+            let mut binary = mdb1(&[input]).to_vec();
+            binary[5] = 1;
+            binary[6] = MDB1_FLAG_STRICT_NO_SYNTHETIC_CONTROL;
+            let json = serde_json::json!({"key":1, "flags": library.parse::<EngineOptions>().unwrap().bits(),
+                "scripts":[{"bytecode":encoded, "script_name":"Widget"}]});
+            for (path, kind, body, extra, batch) in [
+                ("/decompile", "text/plain", Bytes::from(encoded), complete.as_str(), false),
+                ("/decompile/raw", "application/octet-stream", Bytes::from_static(input), complete.as_str(), false),
+                ("/decompile/batch", "application/json", Bytes::from(json.to_string()), header, true),
+                ("/decompile/batch", "application/octet-stream", Bytes::from(binary), complete.as_str(), true),
+            ] {
+                let request = axum::http::Request::post(path).header(CONTENT_TYPE, kind)
+                    .header("x-script-name", "Widget").header("x-encode-key", "1")
+                    .header("x-decompile-flags", extra).body(Body::from(body)).unwrap();
+                let response = app(state.clone()).oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                if batch {
+                    let response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(response["results"][0]["decompilation"], expected);
+                } else {
+                    assert_eq!(&body[..], expected.as_bytes());
+                }
+            }
+        }
+        for (header, body) in [("preserve-builtin-arity","ASSUME_STANDARD_LIBRARIES"),("relax-call-frames","PRESERVE_CALL_FRAMES")] {
+            let request = axum::http::Request::post("/decompile/batch").header(CONTENT_TYPE, "application/json")
+                .header("x-decompile-flags", header)
+                .body(Body::from(serde_json::json!({"flags":body,"scripts":[]}).to_string())).unwrap();
+            let response = app(state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
     async fn transports_preserve_source_status_item_order_and_permit_release() {
         let state = AppState::new(1, 0, DEFAULT_QUEUE_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT);
         let good = bytecode();
-        let expected = luau_lifter::try_decompile_bytecode_with_options(
-            &good, DEFAULT_KEY, Some("Widget"), DecompileOptions::default()).unwrap();
+        let expected = luau_lifter::try_decompile_bytecode_with_settings(
+            &good, DEFAULT_KEY, Some("Widget"), EngineOptions::default()).unwrap();
         let encoded = BASE64_STANDARD.encode(&good);
         let json = serde_json::json!({"scripts": [
             {"id":"bad-base64", "bytecode":"!"},
@@ -1058,7 +1058,7 @@ mod tests {
     fn web_flags_accept_strict_control_policy_by_name_and_bits() {
         let named = parse_flags_text("strict-no-synthetic-control").unwrap();
         assert_eq!(
-            named.control_flow_policy,
+            named.options().control_flow_policy,
             ControlFlowOutputPolicy::StrictNoSyntheticControl
         );
         let numeric = parse_flags_text(&STRICT_NO_SYNTHETIC_CONTROL.to_string()).unwrap();

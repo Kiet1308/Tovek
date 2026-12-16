@@ -7,6 +7,8 @@ mod analysis;
 mod budget;
 mod driver;
 mod facts;
+mod flags;
+pub use flags::Flags;
 mod input;
 mod ir;
 mod observe;

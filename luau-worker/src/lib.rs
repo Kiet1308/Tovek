@@ -3,7 +3,7 @@ extern crate console_error_panic_hook;
 
 use base64::prelude::*;
 use luau_lifter::{
-    try_decompile_bytecode_with_options, ControlFlowOutputPolicy, DecompileOptions,
+    try_decompile_bytecode_with_settings, EngineOptions,
 };
 use serde::{Deserialize, Serialize};
 use worker::*;
@@ -16,18 +16,36 @@ const CLIENT_KEY: u8 = 203;
 struct DecompileMessage {
     id: String,
     encoded_bytecode: String,
+    /// Legacy WebSocket frames use the unencoded Luau key by default.
+    #[serde(default)]
+    key: Option<u8>,
     #[serde(default, alias = "scriptName")]
     script_name: Option<String>,
     #[serde(default, alias = "dontReuseVar")]
     dont_reuse_var: bool,
     #[serde(default)]
-    flags: Option<String>,
+    flags: Option<luau_lifter::engine::Flags>,
 }
 
 #[derive(Serialize)]
 struct DecompileResponse {
     id: String,
     decompilation: String,
+}
+
+fn decompile_message(msg: DecompileMessage, header: EngineOptions) -> DecompileResponse {
+    let result = header.with_request_flags(msg.flags.as_ref(), msg.dont_reuse_var)
+        .and_then(|options| {
+            let bytecode = BASE64_STANDARD.decode(&msg.encoded_bytecode)
+                .map_err(|_| "invalid bytecode".to_owned())?;
+            try_decompile_bytecode_with_settings(
+                &bytecode, msg.key.unwrap_or(1), msg.script_name.as_deref(), options,
+            )
+        });
+    DecompileResponse {
+        id: msg.id,
+        decompilation: result.unwrap_or_else(|reason| format!("-- decompile failed: {reason}")),
+    }
 }
 
 /// One script in a `POST /decompile_batch` request.
@@ -50,7 +68,7 @@ struct BatchRequest {
     #[serde(default, alias = "dontReuseVar")]
     dont_reuse_var: bool,
     #[serde(default)]
-    flags: Option<String>,
+    flags: Option<luau_lifter::engine::Flags>,
     scripts: Vec<BatchItem>,
 }
 
@@ -159,59 +177,21 @@ fn is_octet_stream(req: &Request) -> bool {
         .unwrap_or(false)
 }
 
-fn request_options(req: &Request) -> std::result::Result<DecompileOptions, String> {
-    let mut options = DecompileOptions::default();
+fn request_options(req: &Request) -> std::result::Result<EngineOptions, String> {
+    let mut options = EngineOptions::default();
     if let Some(flags) = req.headers().get("X-Decompile-Flags").ok().flatten() {
-        options = options.union(parse_flags_text(&flags)?);
+        options = parse_flags_text(&flags)?;
     }
     if let Some(value) = req.headers().get("X-Dont-Reuse-Var").ok().flatten() {
         if parse_bool(&value, "X-Dont-Reuse-Var")? {
-            options.dont_reuse_var = true;
+            options = options.with_dont_reuse_var(true);
         }
     }
     Ok(options)
 }
 
-fn body_options(
-    flags: Option<&str>,
-    dont_reuse_var: bool,
-) -> std::result::Result<DecompileOptions, String> {
-    let mut options = match flags {
-        Some(flags) => parse_flags_text(flags)?,
-        None => DecompileOptions::default(),
-    };
-    if dont_reuse_var {
-        options.dont_reuse_var = true;
-    }
-    Ok(options)
-}
-
-fn parse_flags_text(raw: &str) -> std::result::Result<DecompileOptions, String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(DecompileOptions::default());
-    }
-    if let Ok(bits) = raw.parse::<u32>() {
-        return DecompileOptions::from_flag_bits(bits)
-            .ok_or_else(|| format!("unsupported decompile flag bits: {bits}"));
-    }
-
-    let mut options = DecompileOptions::default();
-    for token in raw
-        .split(|c: char| c == ',' || c == '|' || c == ';' || c.is_ascii_whitespace())
-        .filter(|token| !token.is_empty())
-    {
-        let normalized = token.trim().replace('-', "_").to_ascii_uppercase();
-        match normalized.as_str() {
-            "NONE" => {}
-            "DONT_REUSE_VAR" => options.dont_reuse_var = true,
-            "STRICT_NO_SYNTHETIC_CONTROL" => {
-                options.control_flow_policy = ControlFlowOutputPolicy::StrictNoSyntheticControl;
-            }
-            _ => return Err(format!("unsupported decompile flag: {token}")),
-        }
-    }
-    Ok(options)
+fn parse_flags_text(raw: &str) -> std::result::Result<EngineOptions, String> {
+    raw.parse()
 }
 
 #[cfg(test)]
@@ -220,10 +200,26 @@ mod tests {
     use luau_lifter::{ControlFlowOutputPolicy, STRICT_NO_SYNTHETIC_CONTROL};
 
     #[test]
+    fn websocket_contract_survives_per_message_failures_and_numeric_json() {
+        let input = include_bytes!("../../luau-lifter/tests/fixtures/builtin_profiles.luaubc");
+        let message = |flags: serde_json::Value| serde_json::from_value::<DecompileMessage>(
+            serde_json::json!({"id":"test","encoded_bytecode":BASE64_STANDARD.encode(input),"flags":flags})
+        ).unwrap();
+        let header = parse_flags_text("force-general-cfg|preserve-call-frames").unwrap();
+        let conflict = decompile_message(message("relax-call-frames".into()), header);
+        assert_eq!(conflict.id,"test");
+        assert!(conflict.decompilation.starts_with("-- decompile failed:"));
+        let portable = decompile_message(message(luau_lifter::PRESERVE_BUILTIN_ARITY.into()),header);
+        assert!(portable.decompilation.contains("return (math.abs("));
+        let standard = decompile_message(message("assume-standard-libraries".into()),header);
+        assert!(standard.decompilation.contains("return math.abs("));
+    }
+
+    #[test]
     fn worker_accepts_strict_control_policy_by_name_and_bits() {
         let named = parse_flags_text("strict-no-synthetic-control").unwrap();
         assert_eq!(
-            named.control_flow_policy,
+            named.options().control_flow_policy,
             ControlFlowOutputPolicy::StrictNoSyntheticControl
         );
         let numeric = parse_flags_text(&STRICT_NO_SYNTHETIC_CONTROL.to_string()).unwrap();
@@ -372,44 +368,17 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
             wasm_bindgen_futures::spawn_local(async move {
                 let mut event_stream = server.events().expect("could not open stream");
                 while let Some(event) = event_stream.next().await {
-                    if let WebsocketEvent::Message(msg) =
-                        event.expect("received error in websocket")
-                    {
-                        let msg = msg
-                            .json::<DecompileMessage>()
-                            .expect("malformed decompile message");
-                        let message_options =
-                            match body_options(msg.flags.as_deref(), msg.dont_reuse_var) {
-                                Ok(options) => options,
-                                Err(e) => {
-                                    let resp = DecompileResponse {
-                                        id: msg.id,
-                                        decompilation: format!("-- decompile failed: {e}"),
-                                    };
-                                    server
-                                        .send_with_str(serde_json::to_string(&resp).unwrap())
-                                        .unwrap();
-                                    continue;
-                                }
-                            };
-                        let options = header_options.union(message_options);
-                        let bytecode = BASE64_STANDARD
-                            .decode(msg.encoded_bytecode)
-                            .expect("bytecode must be base64 encoded");
-                        let decompilation = try_decompile_bytecode_with_options(
-                            &bytecode,
-                            1,
-                            msg.script_name.as_deref(),
-                            options,
-                        )
-                        .unwrap_or_else(|reason| format!("-- decompile failed: {reason}"));
-                        let resp = DecompileResponse {
-                            id: msg.id,
-                            decompilation,
+                    let Ok(event) = event else { break };
+                    if let WebsocketEvent::Message(msg) = event {
+                        let response = match msg.json::<DecompileMessage>() {
+                            Ok(msg) => decompile_message(msg, header_options),
+                            Err(_) => DecompileResponse {
+                                id: String::new(),
+                                decompilation: "-- decompile failed: invalid message".to_owned(),
+                            },
                         };
-                        server
-                            .send_with_str(serde_json::to_string(&resp).unwrap())
-                            .unwrap();
+                        let Ok(payload) = serde_json::to_string(&response) else { break };
+                        if server.send_with_str(payload).is_err() { break; }
                     }
                 }
             });
@@ -427,7 +396,14 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
                 Err(e) => return Response::error(e, 400),
             };
             // RAW: when the caller declares octet-stream, the body IS the bytecode
-            // (no base64). Otherwise decode base64 as before. Either way, key 203.
+            // (no base64). Otherwise decode base64 as before.
+            let key = match req.headers().get("X-Encode-Key")? {
+                None => CLIENT_KEY,
+                Some(raw) => match raw.trim().parse::<u8>() {
+                    Ok(key) => key,
+                    Err(_) => return Response::error("x-encode-key must be an integer 0..=255", 400),
+                },
+            };
             let raw = is_octet_stream(&req);
             let body = req.bytes().await?;
             let bytecode = if raw {
@@ -439,9 +415,9 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
                 }
             };
             // `try_*` so malformed bytecode is a clean 422, not a panicked 500.
-            match try_decompile_bytecode_with_options(
+            match try_decompile_bytecode_with_settings(
                 &bytecode,
-                CLIENT_KEY,
+                key,
                 script_name.as_deref(),
                 options,
             ) {
@@ -464,12 +440,11 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
                 Ok(options) => options,
                 Err(e) => return Response::error(e, 400),
             };
-            let body_options = match body_options(request.flags.as_deref(), request.dont_reuse_var)
+            let options = match header_options.with_request_flags(request.flags.as_ref(), request.dont_reuse_var)
             {
                 Ok(options) => options,
                 Err(e) => return Response::error(e, 400),
             };
-            let options = header_options.union(body_options);
 
             // Single-threaded wasm: decompile sequentially. One bad script becomes a
             // per-item error (via the `try_*` Result path) rather than aborting the
@@ -477,7 +452,7 @@ pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Respo
             let reuse_results = request.scripts.len() > 1
                 && !luau_lifter::requires_fresh_decompilation();
             let response = decompile_batch_items(request.scripts, reuse_results, |bytecode, script_name| {
-                try_decompile_bytecode_with_options(bytecode, key, script_name, options)
+                try_decompile_bytecode_with_settings(bytecode, key, script_name, options)
             });
             Response::from_json(&response)
         })

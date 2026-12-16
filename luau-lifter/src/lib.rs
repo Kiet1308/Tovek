@@ -686,7 +686,17 @@ pub fn try_decompile_bytecode_with_options(
     script_name: Option<&str>,
     options: DecompileOptions,
 ) -> Result<String, String> {
-    try_decompile_bytecode_internal(bytecode, encode_key, script_name, options, false)
+    try_decompile_bytecode_with_settings(bytecode, encode_key, script_name, options.into())
+}
+
+/// Source-only counterpart of `decompile_batch_with_settings`.
+pub fn try_decompile_bytecode_with_settings(
+    bytecode: &[u8],
+    encode_key: u8,
+    script_name: Option<&str>,
+    settings: EngineOptions,
+) -> Result<String, String> {
+    Request { bytecode, encode_key, script_name, settings, analysis: false }.execute()
         .map(|artifact| artifact.source)
         .map_err(|error| error.message)
 }

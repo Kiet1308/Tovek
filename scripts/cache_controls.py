@@ -65,6 +65,20 @@ def main():
     option_baseline = run('option_baseline', cached=False, flags=['--dont-reuse-var'])
     assert changed_options['source_tree_hash'] == option_baseline['source_tree_hash']
     assert changed_options['cache']['misses'] == 2
+    # A policy partitions artifacts even when this particular bytecode
+    # happens to produce identical source under both settings.
+    for label, flags in [
+        ('general', ['--engine', 'general']),
+        ('standard', ['--assume-standard-libraries']),
+        ('replaceable', ['--preserve-builtin-arity']),
+        ('preserve_frames', ['--call-frames', 'preserve']),
+        ('relax_frames', ['--call-frames', 'relaxed']),
+    ]:
+        first = run(label, flags=flags)
+        again = run(label + '_warm', flags=flags)
+        independent = run(label + '_uncached', flags=flags, cached=False)
+        assert first['cache']['misses'] == 2 and again['cache']['hits'] == 3
+        assert first['source_tree_hash'] == again['source_tree_hash'] == independent['source_tree_hash']
     assert run('old_options_again')['cache']['hits'] == 3
 
     # Wrapper comments are excluded by the native decoder, so the exact decoded

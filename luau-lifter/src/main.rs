@@ -43,27 +43,9 @@ enum Command {
     ValidateFolder(ValidateArgs),
 }
 
+/// The same source contract for folder generation and validation.
 #[derive(clap::Args, Debug)]
-struct FolderArgs {
-    /// Source directory containing saved-bytecode `.lua` files.
-    src: PathBuf,
-    /// Output directory (mirrors SRC; `.lua` -> `.luau`).
-    out: PathBuf,
-    /// Force the Roblox client key (203). Redundant with the default; kept for
-    /// parity with the single-file `-e` flag.
-    #[arg(short = 'e', long)]
-    encoded: bool,
-    /// Decode key: op = op * key % 256. Defaults to 203 (Roblox client
-    /// bytecode), since that is the only thing this pipeline decodes. Pass
-    /// `--key 1` for unencoded Luau bytecode.
-    #[arg(short, long, default_value_t = 203)]
-    key: u8,
-    /// Worker threads (0 = all logical CPUs).
-    #[arg(short, long, default_value_t = 0)]
-    threads: usize,
-    /// Print one line per decompiled file.
-    #[arg(short, long)]
-    verbose: bool,
+struct FolderSettings {
     /// Do not reuse generated regular local names across functions in one file.
     ///
     /// Loop header names such as `i`, `k`, and `v` remain reusable between loops.
@@ -90,16 +72,6 @@ struct FolderArgs {
     /// dispatcher while investigating an otherwise unstructured function.
     #[arg(long, conflicts_with = "strict_no_synthetic_control")]
     allow_certified_dispatcher: bool,
-    /// Emit immutable static upvalue metadata under OUT/.tovek-analysis.
-    #[arg(long)]
-    emit_upvalue_analysis: bool,
-    /// Include detailed SSA/storage lineage in analysis (can produce large files).
-    /// Implies --emit-upvalue-analysis.
-    #[arg(long)]
-    emit_binding_provenance: bool,
-    /// Short source labels while retaining full annotation text in metadata.
-    #[arg(long, requires = "emit_binding_provenance")]
-    compact_annotations: bool,
     /// Output style: `default` writes branch statements; `compact` writes a
     /// scalar select as `if c then a else b`.
     #[arg(long, default_value = "default", value_parser = ["default", "compact"])]
@@ -123,6 +95,69 @@ struct FolderArgs {
     /// observers outside a guarded helper to see an additional call frame.
     #[arg(long, default_value = "conservative", value_parser = ["conservative", "preserve", "relaxed"])]
     call_frames: String,
+}
+
+impl FolderSettings {
+    fn build(&self, emit_binding_provenance: bool, compact_annotations: bool) -> luau_lifter::EngineOptions {
+        let mut settings = luau_lifter::EngineOptions::from(luau_lifter::DecompileOptions {
+            dont_reuse_var: self.dont_reuse_var,
+            no_synth_helpers: self.no_synth_helpers,
+            assume_no_nan: self.assume_no_nan,
+            synthesize_arithmetic_loops: self.synthesize_arithmetic_loops,
+            emit_binding_provenance,
+            compact_annotations,
+            compact_style: self.style == "compact",
+            assume_standard_libraries: self.assume_standard_libraries,
+            no_deinline: self.no_deinline,
+            control_flow_policy: folder_control_flow_policy(
+                self.strict_no_synthetic_control,
+                self.allow_certified_dispatcher,
+            ),
+        });
+        settings.frames = parse_call_frames(&self.call_frames);
+        if self.preserve_builtin_arity {
+            settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
+        }
+        if let Some(engine) = self.engine.as_deref() {
+            settings.engine = parse_engine(engine);
+        }
+        settings
+    }
+}
+
+#[derive(clap::Args, Debug)]
+struct FolderArgs {
+    /// Source directory containing saved-bytecode `.lua` files.
+    src: PathBuf,
+    /// Output directory (mirrors SRC; `.lua` -> `.luau`).
+    out: PathBuf,
+    /// Force the Roblox client key (203). Redundant with the default; kept for
+    /// parity with the single-file `-e` flag.
+    #[arg(short = 'e', long)]
+    encoded: bool,
+    /// Decode key: op = op * key % 256. Defaults to 203 (Roblox client
+    /// bytecode), since that is the only thing this pipeline decodes. Pass
+    /// `--key 1` for unencoded Luau bytecode.
+    #[arg(short, long, default_value_t = 203)]
+    key: u8,
+    /// Worker threads (0 = all logical CPUs).
+    #[arg(short, long, default_value_t = 0)]
+    threads: usize,
+    /// Print one line per decompiled file.
+    #[arg(short, long)]
+    verbose: bool,
+    #[command(flatten)]
+    settings: FolderSettings,
+    /// Emit immutable static upvalue metadata under OUT/.tovek-analysis.
+    #[arg(long)]
+    emit_upvalue_analysis: bool,
+    /// Include detailed SSA/storage lineage in analysis (can produce large files).
+    /// Implies --emit-upvalue-analysis.
+    #[arg(long)]
+    emit_binding_provenance: bool,
+    /// Short source labels while retaining full annotation text in metadata.
+    #[arg(long, requires = "emit_binding_provenance")]
+    compact_annotations: bool,
     /// Source extension written by the folder decompiler.
     #[arg(long, default_value = "luau", value_parser = ["lua", "luau"])]
     output_extension: String,
@@ -160,37 +195,14 @@ struct ValidateArgs {
     /// Print a timing line to stderr.
     #[arg(short, long)]
     verbose: bool,
-    /// Do not reuse generated regular local names across functions in one file.
-    ///
-    /// Loop header names such as `i`, `k`, and `v` remain reusable between loops.
-    #[arg(long)]
-    dont_reuse_var: bool,
-    /// Disable P1 terminal-helper synthesis (diagnostic/ablation switch).
-    #[arg(long)]
-    no_synth_helpers: bool,
-    /// Permit relational negation flips without proving operands non-NaN.
-    /// Default is off to preserve exact NaN semantics.
-    #[arg(long)]
-    assume_no_nan: bool,
-    /// Synthesize equivalent fixed-count arithmetic loops (experimental; source loop unknown).
-    #[arg(long)]
-    synthesize_arithmetic_loops: bool,
-    /// Fail closed when source-like structuring cannot avoid synthetic control
-    /// (the folder driver is already strict by default).
-    #[arg(long)]
-    strict_no_synthetic_control: bool,
-    /// Permit the certified synthetic dispatcher (diagnostic opt-in).
-    #[arg(long, conflicts_with = "strict_no_synthetic_control")]
-    allow_certified_dispatcher: bool,
+    #[command(flatten)]
+    settings: FolderSettings,
     /// Path to `luau-analyze.exe` (overrides LUAU_ANALYZE / --tool-dir / ROOT).
     #[arg(long)]
     analyze: Option<PathBuf>,
     /// Directory holding `luau-analyze.exe` (used if --analyze is unset).
     #[arg(long)]
     tool_dir: Option<PathBuf>,
-    /// Output style: `default` or `compact` (see `decompile-folder --help`).
-    #[arg(long, default_value = "default", value_parser = ["default", "compact"])]
-    style: String,
     /// luau-analyze typechecker: `new` (default, the validate_all.sh parity
     /// baseline) or `old` (~8x faster, opt-in fast path; diagnostics may differ
     /// on dirty corpora, so not for CI gating).
@@ -212,29 +224,7 @@ fn main() {
                 if let Some(path) = a.stats_json.clone() {
                     luau_lifter::stats::enable(path, String::new());
                 }
-                let options = luau_lifter::DecompileOptions {
-                    dont_reuse_var: a.dont_reuse_var,
-                    no_synth_helpers: a.no_synth_helpers,
-                    assume_no_nan: a.assume_no_nan,
-                    synthesize_arithmetic_loops: a.synthesize_arithmetic_loops,
-                    emit_binding_provenance: a.emit_binding_provenance,
-                    compact_annotations: a.compact_annotations,
-                    compact_style: a.style == "compact",
-                    assume_standard_libraries: a.assume_standard_libraries,
-                    no_deinline: a.no_deinline,
-                    control_flow_policy: folder_control_flow_policy(
-                        a.strict_no_synthetic_control,
-                        a.allow_certified_dispatcher,
-                    ),
-                };
-                let mut options = luau_lifter::EngineOptions::from(options);
-                options.frames = parse_call_frames(&a.call_frames);
-                if a.preserve_builtin_arity {
-                    options = options.with_libraries(luau_lifter::Libraries::Replaceable);
-                }
-                if let Some(engine) = a.engine {
-                    options.engine = parse_engine(&engine);
-                }
+                let options = a.settings.build(a.emit_binding_provenance, a.compact_annotations);
                 let code = batch::run_with_cache(
                     &a.src,
                     &a.out,
@@ -269,18 +259,7 @@ fn main() {
                     key,
                     a.threads,
                     a.verbose,
-                    luau_lifter::DecompileOptions {
-                        dont_reuse_var: a.dont_reuse_var,
-                        no_synth_helpers: a.no_synth_helpers,
-                        assume_no_nan: a.assume_no_nan,
-                    synthesize_arithmetic_loops: a.synthesize_arithmetic_loops,
-                        compact_style: a.style == "compact",
-                        control_flow_policy: folder_control_flow_policy(
-                            a.strict_no_synthetic_control,
-                            a.allow_certified_dispatcher,
-                        ),
-                        ..luau_lifter::DecompileOptions::default()
-                    },
+                    a.settings.build(false, false),
                     a.analyze.as_deref(),
                     a.tool_dir.as_deref(),
                     old_solver,
@@ -325,6 +304,22 @@ mod policy_tests {
     use luau_lifter::ControlFlowOutputPolicy;
 
     #[test]
+    fn both_folder_routes_use_identical_engine_settings() {
+        for command in ["decompile-folder","validate-folder"] {
+            let args = ["luau-lifter", command, "src", "out", "--preserve-builtin-arity",
+                "--engine", "general", "--call-frames", "preserve", "--style", "compact", "--no-deinline"];
+            let parsed = Cli::try_parse_from(args).unwrap();
+            let settings = match parsed.command {
+                Command::DecompileFolder(args) => args.settings,
+                Command::ValidateFolder(args) => args.settings,
+            };
+            let flags = "FORCE_GENERAL_CFG|PRESERVE_BUILTIN_ARITY|PRESERVE_CALL_FRAMES|COMPACT_STYLE|NO_DEINLINE|STRICT_NO_SYNTHETIC_CONTROL";
+            assert_eq!(settings.build(false, false), flags.parse().unwrap());
+            assert!(Cli::try_parse_from(args.into_iter().chain(["--assume-standard-libraries"])).is_err());
+        }
+    }
+
+    #[test]
     fn loop_synthesis_is_explicit_in_folder_and_validation_cli() {
         for command in ["decompile-folder", "validate-folder"] {
             for enabled in [false, true] {
@@ -334,8 +329,8 @@ mod policy_tests {
                 }
                 let parsed = Cli::try_parse_from(argv).unwrap();
                 let actual = match parsed.command {
-                    Command::DecompileFolder(args) => args.synthesize_arithmetic_loops,
-                    Command::ValidateFolder(args) => args.synthesize_arithmetic_loops,
+                    Command::DecompileFolder(args) => args.settings.synthesize_arithmetic_loops,
+                    Command::ValidateFolder(args) => args.settings.synthesize_arithmetic_loops,
                 };
                 assert_eq!(actual, enabled);
             }
@@ -375,8 +370,8 @@ mod policy_tests {
         let Command::DecompileFolder(args) = parsed.command else {
             panic!("expected folder command");
         };
-        assert!(args.strict_no_synthetic_control);
-        assert!(!args.allow_certified_dispatcher);
+        assert!(args.settings.strict_no_synthetic_control);
+        assert!(!args.settings.allow_certified_dispatcher);
 
         assert!(
             Cli::try_parse_from([

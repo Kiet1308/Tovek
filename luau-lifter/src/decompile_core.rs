@@ -9,7 +9,9 @@
 //! Both drivers MUST go through here so they never drift apart.
 
 use base64::prelude::*;
-use luau_lifter::{DecompileOptions, EngineOptions};
+use luau_lifter::EngineOptions;
+#[cfg(test)]
+use luau_lifter::DecompileOptions;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1284,13 +1286,6 @@ pub(crate) fn process_one(
     decode_and_decompile(w, key, b64, true, false, verbose, options, None, None).0
 }
 
-pub(crate) fn process_one_cached(
-    w: &Work, key: u8, b64: &mut Vec<u8>, verbose: bool,
-    options: DecompileOptions, cache: Option<&crate::decompile_cache::Cache>,
-) -> Outcome {
-    decode_and_decompile(w, key, b64, true, false, verbose, options, None, cache).0
-}
-
 #[cfg(test)]
 pub(crate) fn process_one_with_analysis(
     w: &Work,
@@ -1308,6 +1303,7 @@ pub(crate) fn process_one_with_analysis(
     process_one_with_analysis_cached(w, key, b64, verbose, options, analysis_root, None)
 }
 
+#[cfg(test)]
 pub(crate) fn process_one_with_analysis_cached(
     w: &Work,
     key: u8,
@@ -1373,7 +1369,7 @@ pub(crate) fn process_one_capture(
     key: u8,
     b64: &mut Vec<u8>,
     write_skipped: bool,
-    options: DecompileOptions,
+    options: EngineOptions,
 ) -> (Outcome, Option<String>) {
     let (outcome, source, _, _) =
         decode_and_decompile(w, key, b64, write_skipped, true, false, options, None, None);
@@ -1435,7 +1431,7 @@ fn decode_and_decompile(
     write_skipped: bool,
     capture: bool,
     verbose: bool,
-    options: DecompileOptions,
+    options: impl Into<EngineOptions>,
     analysis_root: Option<&Path>,
     cache: Option<&crate::decompile_cache::Cache>,
 ) -> (

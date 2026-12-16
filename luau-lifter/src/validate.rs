@@ -20,7 +20,7 @@ use crate::decompile_core::{
     Outcome, acquire_output_generation_lock, build_work, invalidate_analysis_manifest,
     precreate_dirs, process_one_capture, size_pool,
 };
-use luau_lifter::DecompileOptions;
+use luau_lifter::EngineOptions;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ pub fn run(
     key: u8,
     threads: usize,
     verbose: bool,
-    options: DecompileOptions,
+    options: EngineOptions,
     analyze_arg: Option<&Path>,
     tool_dir: Option<&Path>,
     old_solver: bool,
