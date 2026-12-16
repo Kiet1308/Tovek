@@ -2382,6 +2382,85 @@ mod tests {
     }
 
     #[test]
+    fn type_test_flags_need_distinct_labels_and_one_stable_type_query() {
+        for case in [
+            "normal",
+            "reverse",
+            "mutated",
+            "recorded",
+            "other",
+            "different",
+            "duplicate",
+            "not_equal",
+        ] {
+            let (arg, kind, a, b) = (local("p"), local("typeName"), local("v"), local("v2"));
+            let test = |id: &RcLocal, tag: &str| {
+                let (name, query) = (text(tag), RValue::Local(id.clone()));
+                let (x, y) = if case == "reverse" {
+                    (name, query)
+                } else {
+                    (query, name)
+                };
+                Binary::new(
+                    x,
+                    y,
+                    if case == "not_equal" {
+                        BinaryOperation::NotEqual
+                    } else {
+                        BinaryOperation::Equal
+                    },
+                )
+                .into()
+            };
+            let mut body = vec![
+                declare(
+                    &kind,
+                    Call::new(
+                        global(if case == "other" { "describe" } else { "typeof" }),
+                        vec![arg.clone().into()],
+                    )
+                    .into(),
+                ),
+                declare(&a, test(&kind, "table")),
+                declare(
+                    &b,
+                    test(
+                        if case == "different" { &arg } else { &kind },
+                        if case == "duplicate" { "table" } else { "userdata" },
+                    ),
+                ),
+            ];
+            if case == "mutated" {
+                body.push(Assign::new(vec![kind.clone().into()], vec![global("other")]).into());
+            }
+            if case == "recorded" {
+                a.0.lock().add_source_binding(SourceBinding {
+                    name: "v".into(),
+                    origin: BindingOrigin::DebugLocal {
+                        prototype: 1,
+                        register: 1,
+                        start_pc: 0,
+                        end_pc: 19,
+                    },
+                });
+            }
+            body.push(Return::new(vec![a.clone().into(), b.clone().into()]).into());
+            let report = run(&function(vec![arg], body));
+            let accepted = matches!(case, "normal" | "reverse" | "recorded");
+            assert_eq!(a.to_string() == "isTable", accepted && case != "recorded", "{case}");
+            assert_eq!(b.to_string() == "isUserdata", accepted, "{case}");
+            assert_eq!(
+                report.bindings.iter().any(|r| r
+                    .candidates
+                    .iter()
+                    .any(|c| c.reason == "type_test_flag" && c.from_binding == Some(kind.stable_id()))),
+                accepted,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn selected_lengths_require_the_same_sequence_limit_and_stable_inputs() {
         use crate::{IfExpression, MethodCall, Unary, UnaryOperation};
         for mode in ["same", "recorded", "other_list", "other_limit", "reassigned", "other_size", "other_library"] {

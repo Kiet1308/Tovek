@@ -1,5 +1,5 @@
-//! Roles with evidence on *both* arms of a scalar choice. These are
-//! naming suggestions only, never assumptions about the called library.
+//! Roles supported by related type tests or both arms of a scalar choice.
+//! These are only naming suggestions, never assumptions about the library.
 //! Gather identities during the existing walk, then check all writes and
 //! captures once the whole binding graph is available.
 
@@ -9,6 +9,11 @@ use crate::{
 };
 
 pub(super) enum Evidence {
+    TypeFlags {
+        value: u64,
+        tag: u64,
+        flags: [(u64, &'static str); 2],
+    },
     Length {
         limit: u64,
         sequence: u64,
@@ -104,7 +109,63 @@ fn cross(value: &RValue, left: u64, right: u64) -> bool {
 }
 
 impl Evidence {
+    // Type tests describe the flags, never the value itself. The
+    // comparison must consume one shared type query by binding identity.
+    fn type_flags(tag: u64, value: &RValue, tail: &[Statement]) -> Option<Self> {
+        let call = as_call(value)?;
+        if !matches!(&*call.value,RValue::Global(g) if g.0 == b"typeof" || g.0 == b"type") {
+            return None;
+        }
+        let [argument] = &call.arguments[..] else {
+            return None;
+        };
+        let test = |statement: &Statement| {
+            let (id, RValue::Binary(eq)) = declaration(statement)? else {
+                return None;
+            };
+            if eq.operation != BinaryOperation::Equal {
+                return None;
+            }
+            let label = if local_id(&eq.left) == Some(tag) {
+                string(&eq.right)?
+            } else if local_id(&eq.right) == Some(tag) {
+                string(&eq.left)?
+            } else {
+                return None;
+            };
+            let name = match label {
+                "table" => "isTable",
+                "userdata" => "isUserdata",
+                "string" => "isString",
+                "function" => "isFunction",
+                "number" => "isNumber",
+                "boolean" => "isBoolean",
+                "nil" => "isNil",
+                "thread" => "isThread",
+                "buffer" => "isBuffer",
+                _ => return None,
+            };
+            Some((id, name))
+        };
+        let a = test(tail.first()?)?;
+        let b = test(tail.get(1)?)?;
+        (a.1 != b.1).then_some(Self::TypeFlags {
+            value: local_id(argument)?,
+            tag,
+            flags: [a, b],
+        })
+    }
+
     pub(super) fn observe(assign: &Assign, tail: &[Statement]) -> Option<Self> {
+        if assign.prefix
+            && !assign.compound
+            && !assign.parallel
+            && tail.len() >= 2
+            && let ([target], [rhs @ (RValue::Call(_) | RValue::Select(Select::Call(_)))]) =
+                (&assign.left[..], &assign.right[..])
+        {
+            return Self::type_flags(target.as_local()?.stable_id(), rhs, tail);
+        }
         let ([target], [RValue::IfExpression(choice)]) = (&assign.left[..], &assign.right[..])
         else {
             return None;
@@ -192,6 +253,22 @@ impl Graph {
                     .is_some_and(|node| node.kind == "parameter")
             };
             match evidence {
+                TypeFlags { value, tag, flags }
+                    if immutable(&[value, tag, flags[0].0, flags[1].0]) =>
+                {
+                    for (id, name) in flags {
+                        if !self.nodes[&id].source_protected && self.best(id).is_none() {
+                            self.candidate(id, Candidate {
+                                name: name.into(),
+                                priority: 45,
+                                reason: "type_test_flag",
+                                from_binding: Some(tag),
+                                witness: report_witness(self.options.emit_report, || format!(
+                                    "b{id} tests one of two distinct type tags read from b{tag} for b{value}")),
+                            });
+                        }
+                    }
+                }
                 Length {
                     limit,
                     sequence,
