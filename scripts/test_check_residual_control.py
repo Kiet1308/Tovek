@@ -7,6 +7,7 @@ import unittest
 
 import check_residual_control as residual
 from bytecode_roundtrip import read_saved_bytecode
+from test_output_artifacts import dangling_output
 
 
 class ResidualEvidenceTests(unittest.TestCase):
@@ -103,7 +104,7 @@ class ResidualEvidenceTests(unittest.TestCase):
             with self.subTest(content=content), self.assertRaises(ValueError):
                 self.validate()
         target.unlink()
-        target.symlink_to(self.work / "missing")
+        dangling_output(target)
         with self.assertRaises(ValueError):
             self.validate()
 

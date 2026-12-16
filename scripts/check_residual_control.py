@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from bytecode_roundtrip import read_saved_bytecode
+from bytecode_roundtrip import output_entry, read_saved_bytecode
 from expected_refusals import batch_refusals_match, refusal_outcome_matches
 
 
@@ -91,7 +91,7 @@ def reviewed_refusals(report_path, output_root):
             evidence = row["refusal"]
             checked = fixture_refusal_evidence(entry, read_saved_bytecode(root / name), report["key"], mode,
                                                {key: evidence[key] for key in ("exit_code", "stdout", "stderr")})
-            if (checked is None or checked != evidence or output.exists() or output.is_symlink()
+            if (checked is None or checked != evidence or output_entry(output) is not None
                     or row.get("output") or row.get("output_sha256") or row.get("output_bytes", 0)):
                 raise ValueError("residual refusal evidence or artifact mismatch")
             refused[relative] = evidence
@@ -138,7 +138,7 @@ def main():
                 if target.is_file() and not target.is_symlink():
                     source = target.read_bytes()
                     row.update(status="emitted", output_sha256=sha256(source), output_bytes=len(source))
-                elif not target.exists() and not target.is_symlink():
+                elif output_entry(target) is None:
                     raw = read_saved_bytecode(root / name)
                     binary = work / "residual-inputs" / Path(name).with_suffix(".luaubc")
                     binary.parent.mkdir(parents=True, exist_ok=True)

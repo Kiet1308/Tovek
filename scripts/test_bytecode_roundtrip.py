@@ -5,6 +5,7 @@ import unittest
 from bytecode_roundtrip import (BytecodeError, Reader, _cancel_counted_setlists, capture_excess, capture_observations,
                                 compare_captures, compare_chunks, parse_chunk, OP_INDEX)
 from test_bytecode_dataflow import chunk, instruction as ins
+from test_output_artifacts import dangling_output
 
 
 def varint(n):
@@ -539,7 +540,7 @@ class GateTests(unittest.TestCase):
                 output.write_text("")
                 self.assertEqual(bytecode_roundtrip.process_file(args, "refused", raw, 203, output)["status"], "invalid-output")
                 linked = root / "linked.luau"
-                linked.symlink_to(root / "absent.luau")
+                dangling_output(linked)
                 self.assertEqual(bytecode_roundtrip.process_file(args, "refused", raw, 203, linked)["status"], "invalid-output")
 
     def test_corpus_manifest_is_used_only_at_its_reviewed_root(self):

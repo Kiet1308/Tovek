@@ -64,6 +64,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -1326,6 +1327,14 @@ def source_likeness(a: str, b: str) -> float | None:
     return difflib.SequenceMatcher(None, ta, tb, autojunk=False).ratio()
 
 
+def output_entry(path: pathlib.Path) -> os.stat_result | None:
+    """A dangling junction is an output artifact. Only actual absence permits refusal."""
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
 def process_file(args, rel: str, orig_raw: bytes, key: int, decompiled: pathlib.Path):
     """Compare one input; returns a result dict."""
     res = {"file": rel, "status": "ok", "protos": 0, "exact": 0, "equiv": 0, "differ": 0,
@@ -1338,10 +1347,11 @@ def process_file(args, rel: str, orig_raw: bytes, key: int, decompiled: pathlib.
         res["error"] = str(e)
         return res
     res["protos"] = len(orig.protos)
-    if decompiled.is_symlink() or (decompiled.exists() and (not decompiled.is_file() or decompiled.stat().st_size == 0)):
+    artifact = output_entry(decompiled)
+    if artifact is not None and (not stat.S_ISREG(artifact.st_mode) or artifact.st_size == 0):
         res["status"] = "invalid-output"
         return res
-    if not decompiled.exists():
+    if artifact is None:
         res["status"] = "no-output"
         reviewed = getattr(args, "_source_refusals", {}).get(rel)
         corpus_reviewed = getattr(args, "_corpus_refusals", {}).get(rel)
