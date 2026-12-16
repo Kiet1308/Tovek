@@ -577,6 +577,15 @@ fn attempt(
     // The passes below reach every function through this list, made
     // anew where one adds functions and dropped where one counts owners.
     let functions = ast::functions::Chunk::of(&body);
+    let recover_calls = request.settings.engine == Engine::Adaptive
+        && !options.no_deinline
+        && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined
+        && super::recover::calls::eligible(&body, facts);
+    if recover_calls {
+        let _span = ast::telemetry::Span::new("RECOVER_CLOSED_CALLS");
+        let changed = super::recover::calls::whole_functions(&mut body, facts);
+        ast::telemetry::count("closed_helper_calls", changed as u64);
+    }
     // `r = c and x or d and y or r` from the jumps Luau compiles it
     // to, before the de-inliners compare helpers with their copies.
     ast::conditional_expressions::fold_value_chains(&mut body);
@@ -649,6 +658,13 @@ fn attempt(
         }
         settled = false;
         ast::functions::refresh(&body);
+    }
+    // Give enclosing statement calls first choice of their original
+    // constructors. Commit only records left after statement recovery.
+    if recover_calls {
+        let _span = ast::telemetry::Span::new("RECOVER_RECORD_CALLS");
+        let changed = super::recover::calls::records(&mut body, facts);
+        ast::telemetry::count("record_helper_calls", changed as u64);
     }
     {
         // The function-name folds the SSA inliner left for the

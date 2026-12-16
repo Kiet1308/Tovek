@@ -1,0 +1,1 @@
+local function selectOr(x, active) if active then return x end return 13 end local function choose(enabled, value) local result = selectOr(value, enabled) return result end local function manual(enabled, value) if enabled then return value end return 13 end return {selectOr=selectOr, choose=choose, manual=manual}

@@ -97,6 +97,13 @@ impl Call {
         }
     }
 
+    /// Reintroduce a call only after the bytecode matcher has committed a
+    /// unique helper binding. Registration alone must not create an event.
+    pub fn inferred_helper(binding: RcLocal, prototype: usize, arguments: Vec<RValue>) -> Self {
+        crate::call_origins::register_callee(binding.stable_id(), Some(prototype));
+        Self::new(binding.into(), arguments).reconstructed(crate::call_origins::Kind::StatementDeinline)
+    }
+
     pub(crate) fn reconstructed(mut self, producer: crate::call_origins::Kind) -> Self {
         self.rebuilt = Some(producer);
         if crate::call_origins::enabled() {

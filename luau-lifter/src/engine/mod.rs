@@ -11,6 +11,7 @@ mod ir;
 mod observe;
 mod plan;
 mod present;
+mod recover;
 mod verify;
 
 pub use observe::{EngineReport, Route};

@@ -794,7 +794,7 @@ fn any_unifies(
 }
 
 /// [`collect_write_counts`] of a whole chunk.
-pub(crate) fn chunk_write_counts(body: &Block) -> FxHashMap<RcLocal, usize> {
+pub fn chunk_write_counts(body: &Block) -> FxHashMap<RcLocal, usize> {
     let mut counts = FxHashMap::default();
     if crate::functions::unshared(body) {
         crate::functions::each_ref(body, |body| own_write_counts(&body.0, &mut counts));
