@@ -7,6 +7,7 @@ use crate::op_code::OpCode::*;
 mod carried;
 mod constructors;
 mod joins;
+mod order;
 mod storage;
 mod transfers;
 pub(super) use carried::Recurrence;
@@ -65,6 +66,8 @@ pub(super) struct Step {
     pub tail: Option<PackId>,
     pub demand: Option<Demand>,
     pub declared: bool,
+    /// Luau encodes > and >= by exchanging the operands of < and <=.
+    pub reversed_relation: bool,
 }
 
 #[derive(Debug)]
@@ -228,6 +231,17 @@ impl RegionPlan {
             let Some(use_line) = line(op) else { continue };
             for index in op.reads.indices() {
                 let value = self.inputs[index];
+                // A defaulted local can survive a branch as a join. A later
+                // MOVE into a call frame still refers to its original binding.
+                if ir.reads[index] != value
+                    && let Definition::Join { .. } = ir.value(value).definition
+                    && let Some(initial) = self.merge(value).and_then(|m| m.initial)
+                    && let Definition::Result(start) = ir.value(initial).definition
+                    && self.steps[start.index()].action == Action::Bind
+                    && line(ir.op(start)).is_some_and(|n| n < use_line)
+                {
+                    self.steps[start.index()].declared = true;
+                }
                 let Definition::Result(id) = ir.value(value).definition else {
                     continue;
                 };
@@ -262,7 +276,8 @@ impl RegionPlan {
                         || (opcode(ir.instruction(id)) == LOP_GETIMPORT
                             && matches!(opcode(reader), LOP_GETTABLEKS | LOP_GETTABLE | LOP_GETUDATAKS)
                             && id.index() + 1 < i)
-                        || (producer.effect == Effect::Dynamic && ir.reads[index] != value))
+                        || (producer.effect == Effect::Dynamic && (ir.reads[index] != value
+                            || matches!(opcode(reader), LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE))))
                     && line(producer).is_some_and(|n| n < use_line)
                 {
                     self.bind(producer, id);
@@ -724,6 +739,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             demand,
             tail: op.consumes,
             declared: false,
+            reversed_relation: false,
         });
     }
     for cycle in &carried {

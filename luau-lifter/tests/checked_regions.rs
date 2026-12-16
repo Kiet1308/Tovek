@@ -568,3 +568,36 @@ fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() 
         assert!(trace.contains(reason), "{reason} missing");
     }
 }
+
+#[test]
+fn checked_relations_spell_the_evaluation_order_and_keep_negation() {
+    let job = Request::new(include_bytes!("fixtures/checked_order.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let text = job.execute_with_report(&mut report).unwrap().source;
+    for prototype in 0..=4 {
+        assert!(
+            report
+                .functions
+                .iter()
+                .any(|f| f.prototype == prototype && f.path == "region"),
+            "{report:?}"
+        );
+    }
+    assert!(
+        text.contains("return callback(\"left\") > callback(\"right\")"),
+        "{text}"
+    );
+    assert!(text.contains("if p.score >= p2.score then"), "{text}");
+    assert!(
+        text.contains("return callback(\"first\") < callback(\"last\")"),
+        "{text}"
+    );
+    assert!(
+        text.contains("return not (value.limit >= p.limit)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("return table.unpack(list, 1, count)"),
+        "{text}"
+    );
+}

@@ -382,7 +382,15 @@ fn only_a_stable_builtin_may_cross_a_dynamic_argument() {
         verify::check(&ir, candidate()).err().unwrap().cause,
         Refusal::Unsafe("effect_order")
     );
-    verify::check_with_imports(&ir, candidate(), true).unwrap();
+    verify::check_evaluation(
+        &ir,
+        candidate(),
+        Evaluation {
+            stable_builtins: true,
+            readonly: &[],
+        },
+    )
+    .unwrap();
 }
 
 #[test]
@@ -907,4 +915,85 @@ fn nil_elision_never_drops_an_argument_or_a_captured_cell_update() {
         verify::check(&ir, candidate).err().unwrap().cause,
         Refusal::Unsupported("parent_cell_access")
     );
+}
+
+#[test]
+fn greater_than_spelling_must_keep_the_order_of_the_two_calls() {
+    use super::super::{input::Input, plan, verify};
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/checked_order.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
+    let proposed = || {
+        let mut plan = plan::propose(&ir).unwrap();
+        plan.arrange(&ir, Evaluation::default()).unwrap();
+        plan
+    };
+    let checked = verify::check(&ir, proposed()).unwrap();
+    let comparison = checked
+        .parts()
+        .1
+        .steps
+        .iter()
+        .position(|s| s.reversed_relation)
+        .unwrap();
+    let mut exchanged = proposed();
+    exchanged.steps[comparison].reversed_relation = false;
+    assert_eq!(
+        verify::check(&ir, exchanged).err().unwrap().cause,
+        Refusal::Unsafe("effect_order")
+    );
+    let mut wrong_kind = proposed();
+    let call = ir
+        .ops
+        .iter()
+        .position(|op| op.effect == Effect::Call)
+        .unwrap();
+    wrong_kind.steps[call].reversed_relation = true;
+    assert_eq!(
+        verify::check(&ir, wrong_kind).err().unwrap().cause,
+        Refusal::Unsafe("relation_operands")
+    );
+}
+
+#[test]
+fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
+    use super::super::{facts::Facts, input::Input, plan, verify};
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/checked_order.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let (facts, _) = Facts::build(input, false).unwrap();
+    let replay = |proto: usize, readonly: &[bool]| {
+        let ir = for_output(ProtoId(proto as u32), &facts.chunk.functions[proto]).unwrap();
+        let plan = plan::propose(&ir).unwrap();
+        verify::check_evaluation(
+            &ir,
+            plan,
+            Evaluation {
+                stable_builtins: false,
+                readonly,
+            },
+        )
+        .map(|_| ())
+        .map_err(|issue| issue.cause)
+    };
+    let expected = Err(Refusal::Unsafe("effect_order"));
+    assert_eq!(facts.captures.readonly[4], [true, true]);
+    assert_eq!(replay(4, &facts.captures.readonly[4]), Ok(()));
+    assert_eq!(replay(4, &[true]), expected);
+    assert_eq!(replay(4, &[false, true]), expected);
+    assert_eq!(replay(4, &[true, false]), expected);
+    assert_eq!(facts.captures.readonly[6], [true]);
+    assert_eq!(replay(6, &facts.captures.readonly[6]), expected);
 }

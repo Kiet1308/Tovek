@@ -30,13 +30,13 @@ pub(super) fn check<'ir, 'code>(
     ir: &'ir FunctionIr<'code>,
     plan: RegionPlan,
 ) -> Result<Checked<'ir, 'code>, Issue> {
-    check_with_imports(ir, plan, false)
+    check_evaluation(ir, plan, Evaluation::default())
 }
 
-pub(super) fn check_with_imports<'ir, 'code>(
+pub(super) fn check_evaluation<'ir, 'code>(
     ir: &'ir FunctionIr<'code>,
     plan: RegionPlan,
-    stable_builtins: bool,
+    evaluation: Evaluation<'_>,
 ) -> Result<Checked<'ir, 'code>, Issue> {
     if ir.proto != plan.proto
         || plan.steps.len() != ir.ops.len()
@@ -120,7 +120,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
         plan: &plan,
         seen: vec![false; ir.ops.len()],
         previous: None,
-        stable_builtins,
+        evaluation,
         scopes,
         storage,
     };
@@ -143,6 +143,15 @@ pub(super) fn check_with_imports<'ir, 'code>(
         }
         let instruction = ir.instruction(id);
         let code = opcode(instruction);
+        if step.reversed_relation
+            && (op.reads.len() != 2
+                || !matches!(
+                    code,
+                    LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE
+                ))
+        {
+            return Err(op.pc.issue(Refusal::Unsafe("relation_operands")));
+        }
         let marker = dispatch
             .take_if(|(call, _)| *call == id)
             .map(|(_, marker)| marker);
@@ -348,7 +357,7 @@ struct Replay<'a, 'code> {
     plan: &'a RegionPlan,
     seen: Vec<bool>,
     previous: Option<OpId>,
-    stable_builtins: bool,
+    evaluation: Evaluation<'a>,
     scopes: control::Scopes,
     storage: Vec<Option<ValueId>>,
 }
@@ -379,12 +388,14 @@ impl Replay<'_, '_> {
         // A confirmed FASTCALL fetches its fallback import *after* its
         // arguments. Recompiling without optimization can fetch it first.
         // Only a known standard path may cross an observable argument.
-        let late = self.stable_builtins && !inputs.is_empty()
+        let late = self.evaluation.stable_builtins && !inputs.is_empty()
             && self.plan.steps[id.index()].fastcall.is_some_and(|marker| matches!(
                 self.ir.instruction(marker), Instruction::BC { a, .. } if crate::builtins::builtin_paths(a).is_some()
             ));
-        let (callee, rest) = inputs.split_at(usize::from(late));
-        for &input in rest.iter().chain(callee) {
+        // A greater-than comparison spells the second VM operand first.
+        let reverse = self.plan.steps[id.index()].reversed_relation;
+        let (last, rest) = inputs.split_at(usize::from(late || reverse));
+        for &input in rest.iter().chain(last) {
             // Check deferred expressions at the time the source reads
             // them. A MOVE may still refer to an earlier parameter value.
             if let Some(binding) = self.plan.bindings[input.index()]
@@ -444,7 +455,7 @@ impl Replay<'_, '_> {
         ) {
             carried::transition(self.ir, self.plan, &mut self.storage, id)?;
         }
-        if op.effect != Effect::Pure {
+        if self.evaluation.ordered(op.effect) {
             if self.previous.is_some_and(|previous| previous >= id) {
                 return Err(op.pc.issue(Refusal::Unsafe("effect_order")));
             }

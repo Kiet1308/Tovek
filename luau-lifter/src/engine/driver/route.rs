@@ -50,11 +50,19 @@ pub(super) fn lower(
     let mut proposed = plan::propose(&ir)?;
     proposed.preserve_closures(&ir, facts)?;
     proposed.preserve_layout(&ir, lines);
+    let evaluation = Evaluation {
+        stable_builtins: present::standard_libraries(context.options, &context.globals),
+        readonly: facts
+            .captures
+            .readonly
+            .get(function)
+            .map_or(&[], Vec::as_slice),
+    };
+    proposed.arrange(&ir, evaluation)?;
     proposed.check_cost(&ir, lines)?;
     let checked = {
         let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
-        let stable = present::standard_libraries(context.options, &context.globals);
-        verify::check_with_imports(&ir, proposed, stable)?
+        verify::check_evaluation(&ir, proposed, evaluation)?
     };
     // No local is allocated until a plan passes. Save the allocator so
     // synthetic register identities in a trace cannot affect the next job.

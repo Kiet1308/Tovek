@@ -170,6 +170,24 @@ pub(super) enum Effect {
     FastPath,
 }
 
+/// Facts about the surrounding program. A proven VAL capture makes the
+/// reference stable, never a field, method or lookup through that reference.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Evaluation<'a> {
+    pub stable_builtins: bool,
+    pub readonly: &'a [bool],
+}
+
+impl Evaluation<'_> {
+    pub fn ordered(self, effect: Effect) -> bool {
+        match effect {
+            Effect::Pure => false,
+            Effect::ReadCell(cell) => !self.readonly.get(cell.index()).copied().unwrap_or(false),
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EdgeKind {
     Next,

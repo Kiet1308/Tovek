@@ -486,7 +486,16 @@ impl Writer<'_, '_> {
             } else {
                 (left, right)
             };
-            ast::Binary::new(left, right, comparison).into()
+            if self.plan.steps[id.index()].reversed_relation {
+                let operator = match comparison {
+                    Binary::LessThan => Binary::GreaterThan,
+                    Binary::LessThanOrEqual => Binary::GreaterThanOrEqual,
+                    _ => return Err(pc.issue(Refusal::Unsafe("relation_operands"))),
+                };
+                ast::Binary::new(right, left, operator).into()
+            } else {
+                ast::Binary::new(left, right, comparison).into()
+            }
         };
         if negate {
             value = ast::Unary::new(value, Unary::Not).into();

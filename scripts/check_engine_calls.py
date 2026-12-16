@@ -18,6 +18,32 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_order": """
+local function meta(key)
+    return setmetatable({}, {__index = function(_, member) log(if type(key) == "table" then key.id else key, member) return key end})
+end
+local function yes() log("yes") return true, 42 end
+local function no() log("no") return false, 0 end
+local function read(key) log(key) return key, 0 end
+log(f.greater(read), f.less(read))
+log(pcall(f.greater, function(k) log(k) if k == "right" then error("right failed", 0) end return 1 end))
+log(pcall(f.greater, function(k) log(k) error("left failed", 0) end))
+log(f.atLeast(meta(4), meta(2), yes, no))
+log(f.atLeast(meta(0/0), meta(2), yes, no))
+log(f.negative(meta(0/0), meta(2)))
+local mt = {
+    __le = function(a,b) log("le", a.id, b.id) return a.id <= b.id end,
+    __lt = function(a,b) log("lt", a.id, b.id) return a.id < b.id end
+}
+local a,b = setmetatable({id=2}, mt), setmetatable({id=5}, mt)
+log(f.atLeast(meta(a), meta(b), yes, no))
+log(f.greater(function(k) log(k) return if k == "left" then a else b end))
+local values = {1, nil, 3, n=2}
+local saved, now = f.packed(values, values.n), f.current(values)
+values[1], values.n = false, 3
+log(saved())
+log(now())
+""",
     "guarded_fields": """
 local proxy = setmetatable({}, {__index = function(_, key) log("read", key) return 24 end})
 local a = f.new(7, 2, false)
