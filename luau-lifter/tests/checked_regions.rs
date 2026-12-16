@@ -265,3 +265,24 @@ fn checked_and_general_parents_keep_the_same_closure_identities() {
     assert!(ids.iter().any(|s| s.ends_with("/p9@pc2:p7")));
     assert!(ids.iter().any(|s| s.ends_with("/p9@pc6:p8")));
 }
+
+#[test]
+fn mixed_template_stores_and_a_trailing_open_list_keep_their_order() {
+    let job = Request::new(include_bytes!("fixtures/checked_tables.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let text = job.execute_with_report(&mut report).unwrap().source;
+    assert!(
+        report
+            .functions
+            .iter()
+            .any(|r| r.prototype == 0 && r.path == "region")
+    );
+    assert!(text.contains("first = callback(\"a\")"), "{text}");
+    assert!(
+        text.contains("callback(\"one\"), callback(\"tail\")"),
+        "{text}"
+    );
+    assert!(text.contains("{ \"start\", ... }"), "{text}");
+    assert!(text.contains(".value = callback("), "{text}");
+    assert!(text.contains(".next = "), "{text}");
+}

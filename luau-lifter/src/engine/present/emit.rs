@@ -10,7 +10,7 @@ use super::super::{
 };
 use super::closures;
 use super::selections::{self, Alternative, Selection};
-use crate::lifter::constructors::Child;
+use crate::lifter::constructors::{self, Child};
 use crate::{
     deserializer::chunk::Chunk, instruction::Instruction, lifter::scalar_literal,
     op_code::OpCode::*,
@@ -156,6 +156,23 @@ impl Writer<'_, '_> {
         let step = self.plan.steps[id.index()];
         let one = step.demand == Some(Demand::One);
         let mut value: RValue = match instruction {
+            Instruction::AD {
+                op_code: LOP_DUPTABLE,
+                d,
+                ..
+            } => constructors::template(
+                &self.chunk.functions[self.ir.proto.index()].constants,
+                &self.chunk.string_table,
+                d as usize,
+            )
+            .ok_or_else(|| op.pc.issue(Refusal::Unsafe("table_template")))?
+            .into(),
+            Instruction::BC {
+                op_code: LOP_NEWTABLE,
+                b,
+                aux,
+                ..
+            } => constructors::empty_table(b, aux).into(),
             _ if let Some(site) = op.closure => ast::Closure {
                 node_origin: Default::default(),
                 function: self.children[site.index()].0.clone(),
@@ -323,6 +340,22 @@ impl Writer<'_, '_> {
             return Err(op.pc.issue(Refusal::Unsupported("statement_form")));
         };
         let (left, value): (LValue, RValue) = match op_code {
+            LOP_SETLIST => {
+                let RValue::Local(object) = self.read(id, 0)? else {
+                    return Err(op.pc.issue(Refusal::Unsafe("list_receiver")));
+                };
+                let mut values = self.list(id, 1)?;
+                let tail = if c == 0 { values.pop() } else { None };
+                let mut list = ast::SetList::new(object, aux as usize, values, tail);
+                for (part, line) in self
+                    .operand_lines
+                    .remove(&op.pc.index())
+                    .unwrap_or_default()
+                {
+                    list.node_origin.add_part(part, line);
+                }
+                return Ok(list.into());
+            }
             LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA => {
                 return match self.expression(id)? {
                     RValue::Call(call) => Ok(call.into()),
@@ -452,7 +485,12 @@ impl Writer<'_, '_> {
         let mut value: RValue = match choice.other {
             Alternative::Value(other) => {
                 let alternative = self.stored_value(other)?;
-                if matches!(then_value, RValue::Literal(ast::Literal::String(_))) {
+                if matches!(then_value, RValue::Literal(ast::Literal::String(_)))
+                    || (matches!(then_value, RValue::Literal(ast::Literal::Number(_)))
+                        && choice.inline_at.is_some_and(|use_site| {
+                            self.plan.steps[use_site.index()].action == Action::Inline
+                        }))
+                {
                     let accepted = ast::Binary::new(condition, then_value, Binary::And);
                     ast::Binary::new(accepted.into(), alternative, Binary::Or).into()
                 } else {
@@ -476,6 +514,9 @@ impl Writer<'_, '_> {
     }
 
     fn block(&mut self, block: usize, body: &mut ast::Block) -> Result<(), Issue> {
+        // Only stores of this block can extend an unobserved initializer.
+        let mut next_slot = 0;
+        let first = body.0.len();
         for i in self.ir.blocks[block].ops.indices() {
             let id = OpId(i as u32);
             let op = self.ir.op(id);
@@ -613,6 +654,18 @@ impl Writer<'_, '_> {
                 }
                 origin.1 = self.lines(op);
             }
+            if op.effect == Effect::Store
+                && body.0.len() > first
+                && let Some(previous) = body.0.last_mut()
+                && ast::rebuild_table_literals::fill_constructor(
+                    previous,
+                    &mut statement,
+                    &mut next_slot,
+                )
+            {
+                continue;
+            }
+            next_slot = 0;
             body.0.push(statement);
         }
         Ok(())

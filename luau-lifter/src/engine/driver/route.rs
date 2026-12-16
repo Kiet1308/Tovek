@@ -42,7 +42,6 @@ pub(super) fn lower(
         let reason = match opcode(insn) {
             LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORGLOOP | LOP_FORNPREP
             | LOP_FORNLOOP | LOP_JUMPBACK => "loop",
-            LOP_NEWTABLE | LOP_DUPTABLE | LOP_SETLIST => "constructor",
             LOP_FASTPCALL => "builtin_fallback",
             _ => continue,
         };

@@ -101,7 +101,8 @@ fn choose(
     // An immediate, unique consumer evaluates the expression at this
     // very point. Forwarding MOVEs and literals are the only operations
     // allowed between the selection and its use. Never move into another
-    // conditional level, past a lookup, or into a deferred expression.
+    // conditional level or past a lookup. A dynamic expression is also
+    // an anchor: replay proved its position among all observations.
     let inline_at = (|| {
         if ir.value(output).uses != 1 || plan.inputs.iter().filter(|&&v| v == output).count() != 1 {
             return None;
@@ -118,6 +119,13 @@ fn choose(
                 }
                 Action::Return | Action::Bind | Action::Statement
                     if plan.inputs(op).contains(&output) && line(id) == line(guard) =>
+                {
+                    return Some(id);
+                }
+                Action::Inline
+                    if op.effect == Effect::Dynamic
+                        && plan.inputs(op).contains(&output)
+                        && line(id) == line(guard) =>
                 {
                     return Some(id);
                 }

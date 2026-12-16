@@ -176,6 +176,11 @@ impl Observer {
                 _ => {}
             }
             let kind = match plan.steps[i].action {
+                Action::Statement
+                    if opcode(ir.instruction(id)) == crate::op_code::OpCode::LOP_SETLIST =>
+                {
+                    "set_list"
+                }
                 Action::Guard { .. } => "if",
                 Action::Return | Action::ImplicitReturn => "return",
                 Action::Statement if op.effect == Effect::Call => "call",

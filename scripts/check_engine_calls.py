@@ -17,6 +17,23 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_tables": """
+local function read(key)
+    log("read", key)
+    return key, nil, key .. "-extra"
+end
+local record, result, rest = f.pack(read, false, nil, 7)
+log(record.first, record.last, record.count, record.none)
+log(result[1] == record, result[2], result[3], result[4], result[5], result[6], result[7])
+log(rest[1], rest[2], rest[3], rest[4], rest[5])
+local state = f.mutate(function(t)
+    log(t.value, t.count, t.next)
+    return 12
+end)
+log(state.value, state.next == state)
+local t = f.keyed(read)
+for key, value in pairs(t) do log(key, value) end
+""",
     "checked_captures": """
 local saved = {}
 local remembered = f.remember(saved)

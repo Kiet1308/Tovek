@@ -62,9 +62,12 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 true
             }
             Definition::Result(op) if let Action::Update(old) = plan.steps[op.index()].action => {
-                if ir.op(op).block != BlockId(0)
-                    || ir.op(op).writes.len() != 1
+                if ir.op(op).writes.len() != 1
                     || old.index() >= slot
+                    || (ir.op(op).block != BlockId(0)
+                        && (ir.value(old).definition != Definition::Parameter
+                            || value.reg != ir.value(old).reg
+                            || !ir.closures.is_empty()))
                     || (!ir.closures.is_empty()
                         && (ir.value(old).uses != 0 || ir.value(old).reg != value.reg))
                     || plan.bindings[old.index()].is_none()
@@ -132,6 +135,27 @@ pub(super) fn check_with_imports<'ir, 'code>(
             return Err(op.pc.issue(Refusal::Unsafe("builtin_owner")));
         }
         let required = match code {
+            LOP_NEWTABLE | LOP_DUPTABLE
+                if op.writes.len() == 1
+                    && matches!(
+                        step.action,
+                        Action::Inline | Action::Bind | Action::Update(_) | Action::StoreJoin(_)
+                    ) =>
+            {
+                Some(step.action)
+            }
+            LOP_SETLIST => {
+                let Some(&table) = plan.inputs(op).first() else {
+                    return Err(op.pc.issue(Refusal::Unsafe("list_receiver")));
+                };
+                if !matches!(ir.value(table).definition, Definition::Result(writer)
+                    if ir.op(writer).block == op.block && matches!(opcode(ir.instruction(writer)), LOP_NEWTABLE | LOP_DUPTABLE))
+                    || plan.bindings[table.index()].is_none()
+                {
+                    return Err(op.pc.issue(Refusal::Unsupported("indirect_list_store")));
+                }
+                Some(Action::Statement)
+            }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
                 closures::check(ir, &plan, id)?;
                 Some(step.action)
@@ -202,6 +226,11 @@ pub(super) fn check_with_imports<'ir, 'code>(
             instruction
         };
         let (demand, consumes) = match end {
+            Instruction::BC {
+                op_code: LOP_SETLIST,
+                c,
+                ..
+            } => (None, c == 0),
             Instruction::BC {
                 op_code: LOP_CALL | LOP_CALLFB,
                 b,

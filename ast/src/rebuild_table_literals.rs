@@ -1302,6 +1302,38 @@ fn append_set_list(table: &mut Table, list: crate::SetList) {
     table.0.extend(list.values.into_iter().map(|value| (None, single_value(value))).chain(list.tail.map(|tail| (None, tail))));
 }
 
+/// Attach consecutive stores while constructing a verified, fresh local.
+/// A field can only fill the next matching template slot. Anything that
+/// may have observed the table ends the run before reaching this helper.
+/// Returning false leaves both inputs untouched for the general passes.
+pub fn fill_constructor(previous: &mut Statement, statement: &mut Statement, next_slot: &mut usize) -> bool {
+    let Statement::Assign(init) = previous else { return false };
+    let ([LValue::Local(object)], [RValue::Table(table)]) = (&init.left[..], &mut init.right[..]) else { return false };
+    if !init.prefix || init.parallel { return false; }
+    if let Statement::SetList(list) = statement {
+        if !can_append_set_list(table, list, object) { return false; }
+        let Statement::SetList(list) = std::mem::replace(statement, crate::Empty {}.into()) else { unreachable!() };
+        append_set_list(table, list);
+        return true;
+    }
+    let crate::TableShape::Template { keys } = table.2 else { return false };
+    let Statement::Assign(store) = statement else { return false };
+    let Some((key,value)) = field_assignment_parts(store, object) else { return false };
+    if !matches!(key, RValue::Literal(crate::Literal::String(_)))
+        || keys as usize != table.0.len() || keys > 32
+        || !can_fold_table_field_assignment(key, value, object) { return false; }
+    let mut locations = table.0.iter().enumerate().filter(|(_, (listed,_))| listed.as_ref() == Some(key));
+    let Some((index, (_,old))) = locations.next() else {return false};
+    if index < *next_slot || locations.next().is_some() || !crate::is_template_placeholder(old)
+        || !inert_suffix(table, index, table.0.len()) { return false; }
+    // The statement's key equals the already allocated key, including
+    // its spelling; no insertion, shape change, or new alias is needed.
+    table.note_line(Table::key_tag(key),store.node_origin.1.first());
+    table.0[index].1 = store.right.pop().unwrap();
+    *next_slot = index + 1;
+    true
+}
+
 /// Sink an unobservable, total table allocation across intervening local
 /// declarations so its first field writes become contiguous. This recovers
 /// shapes such as PortalAnimator's `Model/Center/Parts` return without moving
@@ -2090,6 +2122,29 @@ mod tests {
         let mut assign = Assign::new(vec![LValue::Local(local.clone())], vec![value]);
         assign.prefix = true;
         assign.into()
+    }
+
+    #[test]
+    fn streamed_template_writes_do_not_reorder_repeat_or_expose_the_object() {
+        let object = local("object");
+        let table = Table(vec![
+            (Some(string("left")), number(0.0)),
+            (Some(string("right")), number(0.0)),
+        ], Default::default(), crate::TableShape::Template { keys: 2 });
+        let mut init = declare(&object, table.into());
+        let mut slot = 0;
+        let mut observe = assign_field(&object, string("left"), Call::new(global("get"), vec![local_value(&object)]).into());
+        let original = observe.to_string();
+        assert!(!super::fill_constructor(&mut init, &mut observe, &mut slot));
+        assert_eq!(observe.to_string(), original);
+        let mut field = assign_field(&object, string("right"), Call::new(global("read"), vec![]).into());
+        assert!(super::fill_constructor(&mut init, &mut field, &mut slot));
+        assert_eq!(slot, 2);
+        for key in ["left", "right", "other"] {
+            let mut later = assign_field(&object, string(key), number(4.0));
+            assert!(!super::fill_constructor(&mut init, &mut later, &mut slot));
+        }
+        assert_eq!(init.to_string().matches("read()").count(), 1);
     }
 
     fn assign_field(object: &RcLocal, key: RValue, value: RValue) -> crate::Statement {

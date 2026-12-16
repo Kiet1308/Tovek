@@ -85,6 +85,30 @@ impl RegionPlan {
                     return None;
                 }
                 match ir.instruction(OpId(i as u32)) {
+                    // At low optimization the key has its own LOADK.
+                    crate::instruction::Instruction::BC {
+                        op_code: LOP_SETTABLE,
+                        ..
+                    } => {
+                        let &key = self.inputs(reader).get(1)?;
+                        let Definition::Result(load) = ir.value(key).definition else {
+                            return None;
+                        };
+                        let index = match ir.instruction(load) {
+                            crate::instruction::Instruction::AD {
+                                op_code: LOP_LOADK,
+                                d,
+                                ..
+                            } => d as usize,
+                            crate::instruction::Instruction::BC {
+                                op_code: LOP_LOADKX,
+                                aux,
+                                ..
+                            } => aux as usize,
+                            _ => return None,
+                        };
+                        facts.chunk.functions[ir.proto.index()].constants.get(index)
+                    }
                     crate::instruction::Instruction::BC {
                         op_code: LOP_SETTABLEKS | LOP_SETGLOBAL,
                         aux,
@@ -372,7 +396,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         let copied = opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE
             && joins.action(i).is_none()
             && storage.action(i).is_none();
-        for value in &ir.reads[op.reads.indices()] {
+        for (operand, value) in ir.reads[op.reads.indices()].iter().enumerate() {
             let source = origin[value.index()];
             inputs.push(source);
             if copied {
@@ -381,7 +405,18 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                 let (count, block) = &mut uses[source.index()];
                 *count += 1;
                 // A capture needs a stable local even at a single use.
-                *block = op.closure.is_none().then_some(op.block);
+                let target = operand == 0
+                    && op.effect == Effect::Store
+                    && matches!(
+                        opcode(ir.instruction(OpId(i as u32))),
+                        LOP_SETLIST
+                            | LOP_SETTABLE
+                            | LOP_SETTABLEKS
+                            | LOP_SETUDATAKS
+                            | LOP_SETTABLEN
+                    )
+                    && matches!(ir.value(source).definition, Definition::Result(writer) if matches!(opcode(ir.instruction(writer)), LOP_NEWTABLE | LOP_DUPTABLE));
+                *block = (op.closure.is_none() && !target).then_some(op.block);
             }
         }
     }
@@ -419,24 +454,47 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
                 guard(ir, op, OpId(i as u32), &mut limits)?
             }
-            LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
-            | LOP_SETUDATAKS => Action::Statement,
+            LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_SETTABLE | LOP_SETTABLEKS
+            | LOP_SETTABLEN | LOP_SETUDATAKS => Action::Statement,
             LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA
                 if demand == Some(Demand::Discard) =>
             {
                 Action::Statement
             }
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_LOADN | LOP_LOADNIL | LOP_LOADB | LOP_LOADK
-            | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETIMPORT | LOP_GETUPVAL | LOP_GETTABLE
-            | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD
-            | LOP_IDIV | LOP_POW | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK
-            | LOP_IDIVK | LOP_POWK | LOP_SUBRK | LOP_DIVRK | LOP_NOT | LOP_MINUS | LOP_LENGTH
-            | LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETUDATAKS
-            | LOP_GETVARARGS | LOP_CONCAT => {
+            LOP_NEWTABLE | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_LOADN
+            | LOP_LOADNIL | LOP_LOADB | LOP_LOADK | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETIMPORT
+            | LOP_GETUPVAL | LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_ADD | LOP_SUB
+            | LOP_MUL | LOP_DIV | LOP_MOD | LOP_IDIV | LOP_POW | LOP_ADDK | LOP_SUBK | LOP_MULK
+            | LOP_DIVK | LOP_MODK | LOP_IDIVK | LOP_POWK | LOP_SUBRK | LOP_DIVRK | LOP_NOT
+            | LOP_MINUS | LOP_LENGTH | LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA
+            | LOP_GETUDATAKS | LOP_GETVARARGS | LOP_CONCAT => {
                 if demand == Some(Demand::Open) {
                     Action::Inline
                 } else if op.writes.len() == 0 {
                     return Err(op.pc.issue(Refusal::Unsupported("empty_definition")));
+                } else if matches!(
+                    code,
+                    LOP_ADD
+                        | LOP_SUB
+                        | LOP_MUL
+                        | LOP_DIV
+                        | LOP_MOD
+                        | LOP_IDIV
+                        | LOP_POW
+                        | LOP_ADDK
+                        | LOP_SUBK
+                        | LOP_MULK
+                        | LOP_DIVK
+                        | LOP_MODK
+                        | LOP_IDIVK
+                        | LOP_POWK
+                ) && ir.closures.is_empty()
+                    && let Some(&old) = inputs[op.reads.indices()].first()
+                    && ir.value(old).definition == Definition::Parameter
+                    && ir.value(old).reg == ir.values[op.writes.start as usize].reg
+                {
+                    bindings[op.writes.start as usize] = bindings[old.index()];
+                    Action::Update(old)
                 } else if demand == Some(Demand::One)
                     && op.block == BlockId(0)
                     && ir.closures.is_empty()
