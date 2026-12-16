@@ -3917,7 +3917,7 @@ struct Namer {
     /// when a scope is entered and released (via `release`) when it ends, so two
     /// locals in disjoint/sibling scopes may reuse the same base name while two
     /// simultaneously-visible locals never collide.
-    reserved: FxHashSet<String>,
+    reserved: crate::FxIndexSet<String>,
     /// Names already assigned in this file when `dont_reuse_var` is enabled.
     /// Regular locals consult this set. Loop header locals add to it, but do not
     /// consult it, so sibling `for i` / `for k, v` loops stay idiomatic while
@@ -3953,6 +3953,7 @@ struct Namer {
     loaded: FxHashSet<usize>,
     /// Locals that have already been named.
     named: FxHashSet<usize>,
+    repeated_declaration: bool,
     /// Locals bound to a closure. Such a local keeps its (function-derived) name
     /// even when unused, so a recovered local function whose calls were inlined
     /// away by the Luau -O2 compiler reads as itself rather than `_`.
@@ -5568,8 +5569,6 @@ impl Namer {
         }
     }
 
-    /// Reserve `base` if free, otherwise `base2`, `base3`, ... Returns the chosen
-    /// name and records it in `scope` so it can be released when that scope ends.
     fn name_is_taken(&self, name: &str, policy: ReusePolicy) -> bool {
         self.reserved.contains(name)
             || (self.dont_reuse_var
@@ -5577,43 +5576,43 @@ impl Namer {
                 && self.used_file_names.contains(name))
     }
 
-    fn unique(&mut self, base: &str, scope: &mut Vec<String>, policy: ReusePolicy) -> String {
+    /// The ordered set is also the lexical reservation stack. Each scope
+    /// remembers its starting length, so it need not copy its names again.
+    fn unique(&mut self, base: &str, policy: ReusePolicy) -> String {
         let name = if !self.name_is_taken(base, policy) {
             base.to_string()
-        } else if self.dont_reuse_var && policy == ReusePolicy::FileUnique {
-            let mut counter = self.next_file_suffix.get(base).copied().unwrap_or(2);
-            loop {
-                let candidate = crate::name_spelling::suffixed(base, counter);
-                counter += 1;
-                if !self.name_is_taken(&candidate, policy) {
-                    self.next_file_suffix.insert(base.to_string(), counter);
-                    break candidate;
-                }
-            }
         } else {
-            let mut counter = self.next_scope_suffix.get(base).copied().unwrap_or(2);
+            let file = self.dont_reuse_var && policy == ReusePolicy::FileUnique;
+            let cursors = if file { &self.next_file_suffix } else { &self.next_scope_suffix };
+            let mut counter = cursors.get(base).copied().unwrap_or(2);
             loop {
                 let candidate = crate::name_spelling::suffixed(base, counter);
                 counter += 1;
-                if !self.name_is_taken(&candidate, policy) {
-                    self.next_scope_suffix.insert(base.to_string(), counter);
-                    break candidate;
+                if self.name_is_taken(&candidate, policy) {
+                    continue;
                 }
+                let cursors = if file { &mut self.next_file_suffix } else { &mut self.next_scope_suffix };
+                if let Some(cursor) = cursors.get_mut(base) {
+                    *cursor = counter;
+                } else {
+                    cursors.insert(base.to_string(), counter);
+                }
+                break candidate;
             }
         };
         self.reserved.insert(name.clone());
         if self.dont_reuse_var {
             self.used_file_names.insert(name.clone());
         }
-        scope.push(name.clone());
         name
     }
 
     /// Release the names a scope reserved, freeing them for reuse by sibling
     /// scopes. Globals are never passed here, so they stay reserved program-wide.
-    fn release(&mut self, scope: Vec<String>) {
-        for name in scope {
-            self.reserved.remove(&name);
+    fn release(&mut self, checkpoint: usize) {
+        debug_assert!(checkpoint <= self.reserved.len());
+        while self.reserved.len() > checkpoint {
+            let name = self.reserved.pop().unwrap();
             rewind_scope_suffixes(&mut self.next_scope_suffix, &name);
         }
     }
@@ -5668,7 +5667,6 @@ impl Namer {
         &mut self,
         local: &RcLocal,
         default_prefix: &str,
-        scope: &mut Vec<String>,
         policy: ReusePolicy,
         unused: UnusedSpelling,
         value: Option<&RValue>,
@@ -5678,6 +5676,7 @@ impl Namer {
         let ptr = local_ptr(local);
         let mut lock = local.0 .0.lock();
         if !self.named.insert(ptr) {
+            self.repeated_declaration = true;
             if let Some(name) = &lock.0
                 && name != "_"
                 && self.reserved.insert(name.clone())
@@ -5685,12 +5684,11 @@ impl Namer {
                 if self.dont_reuse_var {
                     self.used_file_names.insert(name.clone());
                 }
-                scope.push(name.clone());
             }
             return;
         }
         if let Some(name) = lock.source_name().map(str::to_string) {
-            let spelled = self.unique(&name, scope, policy);
+            let spelled = self.unique(&name, policy);
             lock.set_counted_name(spelled, &name);
             lock.4.name_tier = crate::NameTier::Source;
             return;
@@ -5698,7 +5696,7 @@ impl Namer {
         if lock.0.as_deref().is_some_and(is_constant_identifier)
             && let Some(name) = lock.0.clone()
         {
-            let spelled = self.unique(&name, scope, policy);
+            let spelled = self.unique(&name, policy);
             lock.set_counted_name(spelled, &name);
             lock.4.name_tier = crate::NameTier::Evidence;
             return;
@@ -5711,7 +5709,7 @@ impl Namer {
         if matches!(lock.0.as_deref(), Some("controlFlowState" | "controlFlowJumped" | "controlFlowExit"))
             && let Some(name) = lock.0.clone()
         {
-            let spelled = self.unique(&name, scope, policy);
+            let spelled = self.unique(&name, policy);
             lock.set_counted_name(spelled, &name);
             return;
         }
@@ -5736,7 +5734,7 @@ impl Namer {
             };
             match base.map(crate::name_spelling::binding_spelling) {
                 Some(base) => {
-                    let spelled = self.unique(&base, scope, policy);
+                    let spelled = self.unique(&base, policy);
                     lock.set_counted_name(spelled, &base);
                 }
                 None => {
@@ -5763,7 +5761,7 @@ impl Namer {
         {
             base = free.to_string();
         }
-        let spelled = self.unique(&base, scope, policy);
+        let spelled = self.unique(&base, policy);
         lock.set_counted_name(spelled, &base);
         // `light2` for `self._light` beside a visible `light`: the final
         // namer tries the field's own spelling `_light` before the counter.
@@ -6211,7 +6209,7 @@ impl Namer {
     fn apply(&mut self, block: &mut Block, is_root: bool) {
         // Names reserved by prefix-assign locals declared directly in this block.
         // They remain visible until the end of the block, so release them last.
-        let mut block_scope: Vec<String> = Vec::new();
+        let block_scope = self.reserved.len();
         for statement in &mut block.0 {
             // Name the locals this statement declares directly into the block
             // scope BEFORE recursing into the statement's own nested scopes, so
@@ -6229,7 +6227,7 @@ impl Namer {
                             UnusedSpelling::Underscore
                         };
                         let value = assign.right.get(index).filter(|_| single);
-                        self.name_one(local, "v", &mut block_scope, ReusePolicy::FileUnique, unused, value);
+                        self.name_one(local, "v", ReusePolicy::FileUnique, unused, value);
                     }
                 }
             }
@@ -6239,7 +6237,7 @@ impl Namer {
             // a fresh scope, then release it for sibling closures to reuse.
             for function in created_functions(statement, self.creating.as_ref()) {
                 let mut function = function.lock();
-                let mut param_scope: Vec<String> = Vec::new();
+                let param_scope = self.reserved.len();
                 for (index, param) in function.parameters.iter().enumerate() {
                     // A bytecode type hint (`cframe`, `callback`, ...) is the
                     // weakest evidence: it fills in only when no usage-derived
@@ -6264,7 +6262,7 @@ impl Namer {
                             *slot = Hint { name: hint, score: TYPE_HINT_SCORE, role: NameRole::Noun };
                         }
                     }
-                    self.name_one(param, "p", &mut param_scope, ReusePolicy::FileUnique, UnusedSpelling::Underscore, None);
+                    self.name_one(param, "p", ReusePolicy::FileUnique, UnusedSpelling::Underscore, None);
                 }
                 self.apply(&mut function.body, false);
                 self.release(param_scope);
@@ -6281,11 +6279,10 @@ impl Namer {
                 Statement::While(r#while) => self.apply(&mut r#while.block.lock(), false),
                 Statement::Repeat(repeat) => self.apply(&mut repeat.block.lock(), false),
                 Statement::NumericFor(numeric_for) => {
-                    let mut loop_scope: Vec<String> = Vec::new();
+                    let loop_scope = self.reserved.len();
                     self.name_one(
                         &numeric_for.counter,
                         "v",
-                        &mut loop_scope,
                         ReusePolicy::LoopReusable,
                         UnusedSpelling::Underscore,
                         None,
@@ -6294,9 +6291,9 @@ impl Namer {
                     self.release(loop_scope);
                 }
                 Statement::GenericFor(generic_for) => {
-                    let mut loop_scope: Vec<String> = Vec::new();
+                    let loop_scope = self.reserved.len();
                     for res_local in &generic_for.res_locals {
-                        self.name_one(res_local, "v", &mut loop_scope, ReusePolicy::LoopReusable, UnusedSpelling::Underscore, None);
+                        self.name_one(res_local, "v", ReusePolicy::LoopReusable, UnusedSpelling::Underscore, None);
                     }
                     self.apply(&mut generic_for.block.lock(), false);
                     self.release(loop_scope);
@@ -6709,7 +6706,7 @@ fn name_locals_impl<const REFERENCE: bool>(
         dont_reuse_var: options.dont_reuse_var,
         vector_global: options.vector_spelling.global(),
         module_hint: script_name.and_then(script_module_hint),
-        reserved: FxHashSet::default(),
+        reserved: crate::FxIndexSet::default(),
         used_file_names: FxHashSet::default(),
         next_file_suffix: FxHashMap::default(),
         next_scope_suffix: FxHashMap::default(),
@@ -6725,6 +6722,7 @@ fn name_locals_impl<const REFERENCE: bool>(
         module_table_locals: FxHashSet::default(),
         loaded: FxHashSet::default(),
         named: FxHashSet::default(),
+        repeated_declaration: false,
         closure_locals: FxHashSet::default(),
         usage,
         create_element_aliases,
@@ -6759,7 +6757,11 @@ fn name_locals_impl<const REFERENCE: bool>(
     drop(definitions);
     namer.evidence_rule = "declaration_and_type_hint";
     namer.apply(block, true);
-    if rename {
+    // Every fresh declaration used unique() in its lexical scope or was
+    // spelled "_" (ignored by the shadow pass). Only an identity seen
+    // twice can reuse a name without acquiring it first, or require a new
+    // loop binding. The test reference always walks the resulting tree.
+    if rename && (REFERENCE || namer.repeated_declaration) {
         avoid_shadowing(block, &mut FxHashMap::default(), &mut Vec::new(), namer.creating.as_ref());
     }
     namer.evidence.take().map(|evidence| evidence.finish(|ptr| {

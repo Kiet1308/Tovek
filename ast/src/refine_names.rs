@@ -11,6 +11,9 @@ use crate::{Block, Call, Function, LValue, Literal, RValue, RcLocal, Select, Sta
 
 mod roles;
 
+// One of the 24 slots belongs to the prior spelling stored in Node::before.
+const ADDITIONAL_CANDIDATES: usize = 24 - 1;
+
 #[derive(Clone, Copy)]
 pub struct Options {
     pub dont_reuse_var: bool,
@@ -356,36 +359,33 @@ fn module_leaf(value: &RValue) -> Option<String> {
 // Assertion messages must name exactly one identifier, and the guard must
 // refer to exactly one local through supported expressions. No free-text guess.
 fn assertion_name(message: &str) -> Option<&str> {
-    let parts: Vec<_> = message.split('`').take(4).collect();
-    (parts.len() == 3 && useful(parts[1])).then(|| parts[1])
+    let mut parts = message.split('`');
+    parts.next()?;
+    let name = parts.next()?;
+    parts.next()?;
+    (parts.next().is_none() && useful(name)).then_some(name)
 }
 
 fn guard_local(value: &RValue, depth: usize) -> Option<u64> {
-    fn collect(value: &RValue, depth: usize, ids: &mut BTreeSet<u64>) -> bool {
+    fn collect(value: &RValue, depth: usize, id: &mut Option<u64>) -> bool {
         if depth == 0 {
             return false;
         }
         match value {
-            RValue::Local(local) => {
-                ids.insert(local.stable_id());
-                true
-            }
+            RValue::Local(local) => *id.get_or_insert(local.stable_id()) == local.stable_id(),
             RValue::Literal(_) => true,
-            RValue::Unary(_) | RValue::Binary(_) => value
-                .rvalues()
-                .into_iter()
-                .all(|v| collect(v, depth - 1, ids)),
+            RValue::Unary(_) | RValue::Binary(_) => value.visit_rvalues(&mut |v| collect(v, depth - 1, id)),
             RValue::Call(c) | RValue::Select(Select::Call(c))
                 if matches!(&*c.value, RValue::Global(g) if g.0 == b"typeof" || g.0 == b"type")
                     && c.arguments.len() == 1 =>
             {
-                collect(&c.arguments[0], depth - 1, ids)
+                collect(&c.arguments[0], depth - 1, id)
             }
             _ => false,
         }
     }
-    let mut ids = BTreeSet::new();
-    (collect(value, depth.min(64), &mut ids) && ids.len() == 1).then(|| *ids.first().unwrap())
+    let mut id = None;
+    if collect(value, depth.min(64), &mut id) { id } else { None }
 }
 
 impl Graph {
@@ -438,13 +438,10 @@ impl Graph {
                 .namer_stem()
                 .filter(|_| data.4.private_stem && !source_protected)
                 .map(|(stem, _)| format!("_{stem}"));
-            let mut candidates = vec![Candidate {
-                name: before.clone(),
-                priority: 20,
-                reason: "prior_deterministic_namer",
-                witness: report_witness(self.options.emit_report, || "selected legacy name; legacy alternatives are not collected here".into()),
-                from_binding: None,
-            }];
+            // The prior name is already stored in `before`. Its priority
+            // (20) is below every rename and propagation threshold. Keep
+            // its budget slot, and materialize it only in the final report.
+            let mut candidates = Vec::with_capacity(data.2.len() + usize::from(self.options.emit_report));
             for source in &data.2 {
                 candidates.push(Candidate {
                     name: source.name.clone(),
@@ -585,7 +582,7 @@ impl Graph {
                 *existing = candidate;
                 return true;
             }
-        } else if node.candidates.len() < 24 {
+        } else if node.candidates.len() < ADDITIONAL_CANDIDATES {
             node.candidates.push(candidate);
             return true;
         } else {
@@ -1388,7 +1385,8 @@ impl Graph {
         self.report.binding_count = self.nodes.len();
         self.report.scope_count = self.scopes.len();
         if !self.report.budget_exhausted {
-            for id in self.order.clone() {
+            for position in 0..self.order.len() {
+                let id = self.order[position];
                 let node = &self.nodes[&id];
                 if node.key_use
                     && node.writes == 1
@@ -1535,7 +1533,14 @@ impl Graph {
         }
         if self.options.emit_report {
             for id in self.order {
-                let node = self.nodes.swap_remove(&id).unwrap();
+                let mut node = self.nodes.swap_remove(&id).unwrap();
+                node.candidates.insert(0, Candidate {
+                    name: node.before.clone(),
+                    priority: 20,
+                    reason: "prior_deterministic_namer",
+                    witness: "selected legacy name; legacy alternatives are not collected here".into(),
+                    from_binding: None,
+                });
                 let after = node.local.0.lock().0.clone().unwrap_or_default();
                 self.report.bindings.push(BindingReport {
                     id,
@@ -1968,6 +1973,42 @@ mod tests {
                 assert_eq!(actual.overflow, expected.overflow, "seed {seed}, local {id}");
             }
             assert_eq!(format!("{:?}", indexed.report), format!("{:?}", reference.report));
+        }
+    }
+
+    #[test]
+    fn the_prior_name_keeps_its_slot_in_both_candidate_budgets() {
+        for emit_report in [false, true] {
+            let binding = local("value");
+            let block = Block(vec![
+                declare(&binding, Literal::Number(3.0).into()),
+                Statement::Return(Return::new(vec![binding.clone().into()])),
+            ]);
+            let mut graph = Graph::new(Options { emit_report, ..Default::default() });
+            graph.block(&block, 0, 0);
+            graph.exit_scope(0);
+            let id = binding.stable_id();
+            assert!(graph.nodes[&id].candidates.is_empty());
+            for index in 0..24 {
+                let admitted = graph.candidate(id, Candidate {
+                    name: format!("signal{index}"),
+                    priority: 60,
+                    reason: "record_field_value",
+                    witness: "example".into(),
+                    from_binding: None,
+                });
+                assert_eq!(admitted, index < 23);
+                assert_eq!(graph.nodes[&id].overflow, index == 23);
+            }
+            let report = graph.solve(&block);
+            assert_eq!(binding.to_string(), "value");
+            if emit_report {
+                let row = &report.bindings[0];
+                assert_eq!(row.status, "candidate_budget_exhausted");
+                assert_eq!(row.candidates.len(), 24);
+                assert_eq!(row.candidates[0].name, row.before);
+                assert_eq!(row.candidates[0].reason, "prior_deterministic_namer");
+            }
         }
     }
 
