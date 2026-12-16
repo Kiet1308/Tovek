@@ -1,6 +1,7 @@
 //! Independent replay of the source evaluation order. Verification consumes a
 //! plan. The materializer accepts only the checked result, tied to this IR.
 
+mod closures;
 mod control;
 mod fastcall;
 mod joins;
@@ -46,6 +47,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
         return Err(Pc(0).issue(Refusal::Budget("bindings")));
     }
     let scopes = control::check(ir, &plan)?;
+    closures::lifetimes(ir, &plan)?;
     let mut merged = 0usize;
     let mut storage = vec![None; plan.binding_count];
     let mut sources = (0..ir.values.len())
@@ -62,8 +64,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
             Definition::Result(op) if let Action::Update(old) = plan.steps[op.index()].action => {
                 if ir.op(op).block != BlockId(0)
                     || ir.op(op).writes.len() != 1
-                    || !ir.closures.is_empty()
                     || old.index() >= slot
+                    || (!ir.closures.is_empty()
+                        && (ir.value(old).uses != 0 || ir.value(old).reg != value.reg))
                     || plan.bindings[old.index()].is_none()
                     || plan.bindings[old.index()] != plan.bindings[slot]
                 {
@@ -129,17 +132,30 @@ pub(super) fn check_with_imports<'ir, 'code>(
             return Err(op.pc.issue(Refusal::Unsafe("builtin_owner")));
         }
         let required = match code {
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
+                closures::check(ir, &plan, id)?;
+                Some(step.action)
+            }
             _ if let Some(comparison) = op.comparison => {
                 control::comparison(ir, id, comparison)?;
                 None
             }
-            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Some(Action::Omit),
+            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX | LOP_CLOSEUPVALS => {
+                Some(Action::Omit)
+            }
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 dispatch = Some((fastcall::target(ir, &plan, id)?, id));
                 Some(Action::Omit)
             }
             LOP_LOADNIL if matches!(step.action, Action::DeclareJoin(_)) => Some(step.action),
-            LOP_MOVE if matches!(step.action, Action::StoreJoin(_)) => None,
+            LOP_MOVE
+                if matches!(
+                    step.action,
+                    Action::StoreJoin(_) | Action::Bind | Action::Update(_)
+                ) =>
+            {
+                None
+            }
             LOP_MOVE => {
                 sources[op.writes.start as usize] = plan.inputs[op.reads.start as usize];
                 Some(Action::Forward)

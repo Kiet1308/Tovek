@@ -8,7 +8,7 @@ use luau_lifter::{
 };
 
 #[test]
-fn a_checked_function_links_into_its_general_parent() {
+fn a_checked_function_links_into_its_parent_and_keeps_the_shared_counter() {
     let mut job = Request::new(include_bytes!("fixtures/guarded_results.luaubc"), 1);
     job.settings.engine = Engine::General;
     let old = job.execute().unwrap().source;
@@ -31,7 +31,7 @@ fn a_checked_function_links_into_its_general_parent() {
         report
             .functions
             .iter()
-            .any(|row| row.prototype == 1 && row.path == "cfg")
+            .any(|row| row.prototype == 1 && row.path == "region")
     );
     job.analysis = true;
     job.settings = EngineOptions::from(DecompileOptions {
@@ -225,4 +225,43 @@ fn checked_diamonds_record_both_incoming_definitions_without_replacing_older_wri
         }
         assert!(!join["final_bindings"].as_array().unwrap().is_empty());
     }
+}
+
+#[test]
+fn checked_and_general_parents_keep_the_same_closure_identities() {
+    let mut job = Request::new(include_bytes!("fixtures/checked_captures.luaubc"), 1);
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let mut report = EngineReport::default();
+    let checked = job.execute_with_report(&mut report).unwrap();
+    assert!(
+        report
+            .functions
+            .iter()
+            .filter(|row| row.prototype < 10)
+            .all(|row| row.path == "region")
+    );
+    assert_eq!(report.functions.len(), 11);
+    job.settings.engine = Engine::General;
+    let general = job.execute().unwrap();
+    assert_eq!(checked.source, general.source);
+    let identities = |output: luau_lifter::DecompileArtifact| {
+        let analysis = output.upvalue_analysis.unwrap().binding_provenance.unwrap();
+        let mut ids = analysis["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["function_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    let ids = identities(checked);
+    assert_eq!(ids.len(), 11);
+    assert_eq!(ids, identities(general));
+    assert!(ids.iter().any(|s| s.ends_with("/p9@pc2:p7")));
+    assert!(ids.iter().any(|s| s.ends_with("/p9@pc6:p8")));
 }

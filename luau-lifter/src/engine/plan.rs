@@ -5,6 +5,7 @@ use super::ir::*;
 use crate::op_code::OpCode::*;
 
 mod joins;
+mod storage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
@@ -60,6 +61,48 @@ pub(super) struct Merge {
 }
 
 impl RegionPlan {
+    /// Named definitions survive as locals unless their one use installs
+    /// the function directly on a table or global of the same name.
+    pub fn preserve_closures(
+        &mut self,
+        ir: &FunctionIr<'_>,
+        facts: &super::facts::Facts<'_>,
+    ) -> Result<(), Issue> {
+        for site in &ir.closures {
+            let op = ir.op(site.op);
+            let child = &facts.chunk.functions[site.child.index()];
+            if site.captures.len() != child.num_upvalues as usize {
+                return Err(op.pc.issue(Refusal::Unsafe("capture_count")));
+            }
+            if facts.inlined[site.child.index()] {
+                return Err(op.pc.issue(Refusal::Unsupported("inlined_child")));
+            }
+            if self.steps[site.op.index()].action != Action::Inline || child.function_name == 0 {
+                continue;
+            }
+            let direct = ir.ops.iter().enumerate().find_map(|(i, reader)| {
+                if self.inputs(reader).last() != Some(&ValueId(op.writes.start)) {
+                    return None;
+                }
+                match ir.instruction(OpId(i as u32)) {
+                    crate::instruction::Instruction::BC {
+                        op_code: LOP_SETTABLEKS | LOP_SETGLOBAL,
+                        aux,
+                        ..
+                    } => facts.chunk.functions[ir.proto.index()]
+                        .constants
+                        .get(aux as usize),
+                    _ => None,
+                }
+            });
+            if !matches!(direct, Some(crate::deserializer::constant::Constant::String(name)) if *name == child.function_name)
+            {
+                self.bind(op, site.op);
+            }
+        }
+        Ok(())
+    }
+
     pub fn merge(&self, id: ValueId) -> Option<&Merge> {
         self.merges.iter().find(|m| m.output == id)
     }
@@ -128,6 +171,7 @@ impl RegionPlan {
             if self.steps[i].action == Action::Forward {
                 continue;
             }
+            let reader = ir.instruction(OpId(i as u32));
             let Some(use_line) = line(op) else { continue };
             for index in op.reads.indices() {
                 let value = self.inputs[index];
@@ -135,18 +179,31 @@ impl RegionPlan {
                     continue;
                 };
                 let producer = ir.op(id);
+                // An in-place NAMECALL consumes the previous receiver,
+                // even with a multiline callback between chained calls.
+                if index == op.reads.start as usize
+                    && matches!(reader, crate::instruction::Instruction::BC { op_code:LOP_NAMECALL | LOP_NAMECALLUDATA, a,b,.. } if a == b)
+                    && producer.effect == Effect::Call
+                {
+                    continue;
+                }
+                let callee = index == op.reads.start as usize
+                    && matches!(opcode(reader), LOP_CALL | LOP_CALLFB)
+                    && producer.closure.is_some();
                 if self.steps[id.index()].action == Action::Inline
-                    && (matches!(
-                        opcode(ir.instruction(id)),
-                        LOP_CALL
-                            | LOP_CALLFB
-                            | LOP_NAMECALL
-                            | LOP_NAMECALLUDATA
-                            | LOP_GETTABLE
-                            | LOP_GETTABLEKS
-                            | LOP_GETUDATAKS
-                            | LOP_GETTABLEN
-                    ) || (producer.effect == Effect::Dynamic && ir.reads[index] != value))
+                    && (callee
+                        || matches!(
+                            opcode(ir.instruction(id)),
+                            LOP_CALL
+                                | LOP_CALLFB
+                                | LOP_NAMECALL
+                                | LOP_NAMECALLUDATA
+                                | LOP_GETTABLE
+                                | LOP_GETTABLEKS
+                                | LOP_GETUDATAKS
+                                | LOP_GETTABLEN
+                        )
+                        || (producer.effect == Effect::Dynamic && ir.reads[index] != value))
                     && line(producer).is_some_and(|n| n < use_line)
                 {
                     self.bind(producer, id);
@@ -304,18 +361,17 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         origin.push(ValueId(i as u32));
     }
     let mut inputs = Vec::with_capacity(ir.reads.len());
-    let mut uses = vec![(0usize, BlockId(0)); ir.values.len()];
+    let mut uses = vec![(0usize, None); ir.values.len()];
+    let storage = storage::Storage::for_closures(ir);
     for merge in &joins.merges {
         if let Some(initial) = merge.initial {
-            let Definition::Join { block, .. } = ir.value(merge.output).definition else {
-                unreachable!()
-            };
-            uses[initial.index()] = (1, block);
+            uses[initial.index()] = (1, None);
         }
     }
     for (i, op) in ir.ops.iter().enumerate() {
-        let copied =
-            opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE && joins.action(i).is_none();
+        let copied = opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE
+            && joins.action(i).is_none()
+            && storage.action(i).is_none();
         for value in &ir.reads[op.reads.indices()] {
             let source = origin[value.index()];
             inputs.push(source);
@@ -324,7 +380,8 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             } else {
                 let (count, block) = &mut uses[source.index()];
                 *count += 1;
-                *block = op.block;
+                // A capture needs a stable local even at a single use.
+                *block = op.closure.is_none().then_some(op.block);
             }
         }
     }
@@ -341,10 +398,19 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
         let action = match code {
             _ if let Some(action) = joins.action(i) => action,
-            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Action::Omit,
+            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX | LOP_CLOSEUPVALS => Action::Omit,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 marker = Some(OpId(i as u32));
                 Action::Omit
+            }
+            _ if let Some(Action::Update(old)) = storage.action(i) => {
+                bindings[op.writes.start as usize] = bindings[old.index()];
+                Action::Update(old)
+            }
+            _ if storage.action(i) == Some(Action::Bind) => {
+                bindings[op.writes.start as usize] = Some(BindingId(binding_count as u32));
+                binding_count += 1;
+                Action::Bind
             }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
@@ -360,12 +426,13 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             {
                 Action::Statement
             }
-            LOP_LOADN | LOP_LOADNIL | LOP_LOADB | LOP_LOADK | LOP_LOADKX | LOP_GETGLOBAL
-            | LOP_GETIMPORT | LOP_GETUPVAL | LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN
-            | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_IDIV | LOP_POW | LOP_ADDK
-            | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_IDIVK | LOP_POWK | LOP_SUBRK
-            | LOP_DIVRK | LOP_NOT | LOP_MINUS | LOP_LENGTH | LOP_CALL | LOP_CALLFB
-            | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETUDATAKS | LOP_GETVARARGS | LOP_CONCAT => {
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_LOADN | LOP_LOADNIL | LOP_LOADB | LOP_LOADK
+            | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETIMPORT | LOP_GETUPVAL | LOP_GETTABLE
+            | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD
+            | LOP_IDIV | LOP_POW | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK
+            | LOP_IDIVK | LOP_POWK | LOP_SUBRK | LOP_DIVRK | LOP_NOT | LOP_MINUS | LOP_LENGTH
+            | LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETUDATAKS
+            | LOP_GETVARARGS | LOP_CONCAT => {
                 if demand == Some(Demand::Open) {
                     Action::Inline
                 } else if op.writes.len() == 0 {
@@ -392,7 +459,9 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                 {
                     bindings[op.writes.start as usize] = bindings[previous.index()];
                     Action::Update(previous)
-                } else if op.writes.len() == 1 && uses[op.writes.start as usize] == (1, op.block) {
+                } else if op.writes.len() == 1
+                    && uses[op.writes.start as usize] == (1, Some(op.block))
+                {
                     Action::Inline
                 } else {
                     for slot in op.writes.indices() {

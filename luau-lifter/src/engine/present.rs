@@ -1,5 +1,6 @@
 //! Commit source spellings only after binding and result demand are known.
 
+mod closures;
 pub(super) mod emit;
 mod selections;
 use super::Libraries;

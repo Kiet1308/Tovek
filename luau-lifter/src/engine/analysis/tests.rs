@@ -282,7 +282,7 @@ fn materialize_the_guarded_pack_with_pc_ancestry() {
     let ir = build(ProtoId(0), f).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
     let lines = crate::upvalue_analysis::decode_source_lines(f);
-    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0")).unwrap();
+    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0"), true).unwrap();
     assert_eq!(materialized.upvalues.len(), 2);
     assert_eq!(materialized.parameters.len(), 1);
     let call = ir.ops.iter().find(|op| op.effect == Effect::Call).unwrap();
@@ -522,5 +522,64 @@ fn conditional_updates_cannot_overwrite_a_saved_copy() {
     assert_eq!(
         verify::check(&ir, candidate).err().unwrap().cause,
         Refusal::Unsafe("overwritten_input")
+    );
+}
+
+#[test]
+fn cell_replay_distinguishes_closing_a_register_from_reusing_its_binding() {
+    use super::super::{input::Input, plan, verify};
+    let bytes = include_bytes!("../../../tests/fixtures/checked_captures.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    let mut chunk = program.into_chunk();
+    let f = &mut chunk.functions[9];
+    let ir = for_output(ProtoId(9), f).unwrap();
+    let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let (_, steps) = checked.parts();
+    let captured: Vec<_> = ir
+        .closures
+        .iter()
+        .map(|site| {
+            let source = steps.inputs(ir.op(site.op))[0];
+            steps.bindings[source.index()].unwrap()
+        })
+        .collect();
+    assert_eq!(captured.len(), 2);
+    assert_ne!(captured[0], captured[1]);
+    assert!(
+        !captured.contains(&BindingId(0)),
+        "a moved copy is not the input cell"
+    );
+    f.instructions[4] = bc(LOP_NOP, 0, 0, 0);
+    let ir = for_output(ProtoId(9), f).unwrap();
+    assert_eq!(
+        verify::check(&ir, plan::propose(&ir).unwrap())
+            .err()
+            .unwrap()
+            .cause,
+        Refusal::Unsupported("parent_cell_access")
+    );
+}
+
+#[test]
+fn shared_cells_abstain_if_the_parent_reads_after_invoking_a_child() {
+    use super::super::{plan, verify};
+    let mut f = function(
+        1,
+        vec![
+            ad(LOP_NEWCLOSURE, 1, 0),
+            bc(LOP_CAPTURE, 1, 0, 0),
+            bc(LOP_CALL, 1, 1, 1),
+            bc(LOP_CLOSEUPVALS, 0, 0, 0),
+            bc(LOP_RETURN, 0, 2, 0),
+        ],
+    );
+    f.functions.push(0);
+    let ir = for_output(ProtoId(1), &f).unwrap();
+    let result = verify::check(&ir, plan::propose(&ir).unwrap());
+    assert_eq!(
+        result.err().unwrap().cause,
+        Refusal::Unsupported("parent_cell_access")
     );
 }

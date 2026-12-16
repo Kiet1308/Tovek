@@ -17,6 +17,20 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_captures": """
+local saved = {}
+local remembered = f.remember(saved)
+log(remembered(10) == saved)
+local read, add, make = f.counter(12)
+local nested = make()
+log(read(), nested())
+log(add(19), read(), nested())
+log(add(-5), read(), nested())
+local a, b, initial = f.independent(7)
+log(a(1), b(-2), a(5), b(6), initial, a == b)
+local x, y = f.independent(100)
+log(x(1), y(1), a(0), b(0), x == a, y == b)
+""",
     "checked_branches": """
 f.report(nil, true, log)
 f.report(11, false, log)

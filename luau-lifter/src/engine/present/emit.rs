@@ -8,7 +8,9 @@ use super::super::{
     plan::{Action, RegionPlan},
     verify::Checked,
 };
+use super::closures;
 use super::selections::{self, Alternative, Selection};
+use crate::lifter::constructors::Child;
 use crate::{
     deserializer::chunk::Chunk, instruction::Instruction, lifter::scalar_literal,
     op_code::OpCode::*,
@@ -20,6 +22,7 @@ use ast::{
 
 pub(in crate::engine) struct Materialized {
     pub body: ast::Block,
+    pub children: Vec<Child>,
     pub parameters: Vec<RcLocal>,
     pub upvalues: Vec<RcLocal>,
     pub trace: Option<Box<cfg::provenance::FunctionTrace>>,
@@ -29,7 +32,8 @@ pub(in crate::engine) fn emit(
     checked: &Checked<'_, '_>,
     chunk: &Chunk<'_>,
     lines: &[Option<u32>],
-    trace: Option<&str>,
+    parent: Option<&str>,
+    trace: bool,
 ) -> Result<Materialized, Issue> {
     let (ir, plan) = checked.parts();
     let f = &chunk.functions[ir.proto.index()];
@@ -42,12 +46,14 @@ pub(in crate::engine) fn emit(
         parameter.0.lock().4.parameter = true;
     }
     let upvalues: Vec<_> = (0..f.num_upvalues).map(|_| RcLocal::default()).collect();
-    let observer = trace
+    let observer = parent
+        .filter(|_| trace)
         .map(|name| Observer::new(ir, plan, name, lines, &locals, &upvalues, f.max_stack_size));
     let mut writer = Writer {
         ir,
         plan,
         choices: selections::choices(checked, lines),
+        children: closures::instantiate(checked, chunk, parent),
         chunk,
         lines,
         operand_lines: crate::source_layout::operand_lines(ir.code, lines),
@@ -60,6 +66,7 @@ pub(in crate::engine) fn emit(
     writer.locals.truncate(usize::from(f.num_parameters));
     Ok(Materialized {
         body,
+        children: writer.children,
         parameters: writer.locals,
         upvalues: writer.upvalues,
         trace: writer.observer.map(|observer| observer.trace),
@@ -70,6 +77,7 @@ struct Writer<'a, 'code> {
     ir: &'a FunctionIr<'code>,
     plan: &'a RegionPlan,
     choices: Vec<Selection>,
+    children: Vec<Child>,
     chunk: &'a Chunk<'code>,
     lines: &'a [Option<u32>],
     operand_lines: rustc_hash::FxHashMap<usize, Vec<(u32, u32)>>,
@@ -148,6 +156,18 @@ impl Writer<'_, '_> {
         let step = self.plan.steps[id.index()];
         let one = step.demand == Some(Demand::One);
         let mut value: RValue = match instruction {
+            _ if let Some(site) = op.closure => ast::Closure {
+                node_origin: Default::default(),
+                function: self.children[site.index()].0.clone(),
+                upvalues: closures::captures(
+                    self.ir,
+                    self.plan,
+                    site,
+                    &self.locals,
+                    &self.upvalues,
+                ),
+            }
+            .into(),
             _ if let Some(test) = op.comparison => self.condition(id, test.negate)?,
             Instruction::AD {
                 op_code: LOP_LOADN,
@@ -490,7 +510,17 @@ impl Writer<'_, '_> {
                         }
                         left.push(self.locals[binding.index()].clone().into());
                     }
-                    let mut assign = Assign::new(left, vec![self.expression(id)?]);
+                    let declaration = opcode(self.ir.instruction(id)) == LOP_LOADNIL
+                        && self.ir.values[op.writes.start as usize].uses == 0;
+                    let values = if declaration {
+                        if let [LValue::Local(local)] = &left[..] {
+                            local.0.lock().4.assigned = true;
+                        }
+                        Vec::new()
+                    } else {
+                        vec![self.stored_value(id)?]
+                    };
+                    let mut assign = Assign::new(left, values);
                     assign.prefix = self.plan.steps[i].action == Action::Bind;
                     assign.into()
                 }

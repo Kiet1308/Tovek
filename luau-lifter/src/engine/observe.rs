@@ -127,6 +127,9 @@ impl Observer {
                 pcs.push(ir.op(marker).pc.index());
             }
             pcs.push(op.pc.index());
+            if op.closure.is_some() {
+                pcs.extend(op.pc.index() + 1..op.end.index());
+            }
             if op.comparison.is_some() {
                 pcs.extend(op.end.index() - 2..op.end.index());
             }
@@ -154,6 +157,15 @@ impl Observer {
                 .map(|v| register(v.index()))
                 .collect();
             let mut written: Vec<_> = op.writes.indices().map(register).collect();
+            if let Some(site) = op.closure {
+                for capture in &ir.captures[ir.closures[site.index()].captures.indices()] {
+                    if let Capture::Parent(cell) = capture {
+                        let local = upvalues[cell.index()].stable_id();
+                        dependencies.push(local);
+                        reads.push(local);
+                    }
+                }
+            }
             match op.effect {
                 Effect::ReadCell(cell) => {
                     let local = upvalues[cell.index()].stable_id();

@@ -7,7 +7,7 @@ use crate::{
         Engine, EngineReport,
         ir::{Pc, Refusal},
     },
-    lifter::Lifter,
+    lifter::{Lifter, constructors::Child},
     parameter_types_from_bytecode, prof, typed_local_hints_from_bytecode,
 };
 use cfg::function::Function;
@@ -87,15 +87,13 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
             typed_local_hints_from_bytecode(proto.type_info.as_ref(), &chunk.userdata_type_names)
         };
         let lifted_start = ast::current_local_id();
-        let trace = emit_upvalue_analysis && options.emit_binding_provenance;
         let region = if request.settings.engine == Engine::Adaptive {
             route::lower(
-                facts,
+                ctx,
                 func_id,
                 &lines,
-                static_function_id.as_deref().filter(|_| trace),
+                static_function_id.as_deref(),
                 (lifted.len() as u64 + 1) * ID_STRIDE,
-                super::super::present::standard_libraries(options, globals),
             )
         } else {
             Err(Pc(0).issue(Refusal::Unsupported("general_requested")))
@@ -117,6 +115,12 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
                 target.body = output.body;
             }
             lifted.push((ast_func, Work::Checked(output.trace), output.upvalues));
+            enqueue(
+                &mut stack,
+                output.children,
+                &mut loaded_constants,
+                inlined_prototypes,
+            );
             continue;
         }
         ast::telemetry::count("cfg_functions", 1);
@@ -182,30 +186,45 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
             twins.push((ast_func.clone(), twin.clone()));
             lifted.push((twin, Work::General(function), upvalues));
         }
-        // The whole-program decompile order determines the monotonic
-        // local-id assignment and thus the generated local names, so it
-        // must be deterministic. `child_functions` is already in bytecode
-        // (PC) order; sort it by the bytecode `func_index` (a STABLE sort,
-        // so PC order breaks any `func_index` ties — the same proto can be
-        // instantiated by several closure sites) for a fully reproducible
-        // order independent of heap addresses.
-        loaded_constants
-            .record_prototype(child_functions.iter().map(|(function, _, _)| &function.0));
-        for (child, func_index, _) in &child_functions {
-            child.0.lock().inlined_by_compiler = inlined_prototypes[*func_index];
-        }
-        let mut children = child_functions;
-        children.sort_by_key(|&(_, func_index, _)| func_index);
-        stack.extend(
-            children
-                .into_iter()
-                .map(|(child, id, name)| (child.0, id, name)),
+        enqueue(
+            &mut stack,
+            child_functions,
+            &mut loaded_constants,
+            inlined_prototypes,
         );
     }
-
     Units {
         lifted,
         twins,
         loaded_constants,
     }
+}
+
+fn enqueue(
+    stack: &mut Vec<(Handle, usize, Option<String>)>,
+    child_functions: Vec<Child>,
+    loaded_constants: &mut ast::closure_identity::LoadedConstants,
+    inlined_prototypes: &[bool],
+) {
+    if child_functions.is_empty() {
+        return;
+    }
+    // The whole-program decompile order determines the monotonic
+    // local-id assignment and thus the generated local names, so it
+    // must be deterministic. `child_functions` is already in bytecode
+    // (PC) order; sort it by the bytecode `func_index` (a STABLE sort,
+    // so PC order breaks any `func_index` ties — the same proto can be
+    // instantiated by several closure sites) for a fully reproducible
+    // order independent of heap addresses.
+    loaded_constants.record_prototype(child_functions.iter().map(|(function, _, _)| &function.0));
+    for (child, func_index, _) in &child_functions {
+        child.0.lock().inlined_by_compiler = inlined_prototypes[*func_index];
+    }
+    let mut children = child_functions;
+    children.sort_by_key(|&(_, func_index, _)| func_index);
+    stack.extend(
+        children
+            .into_iter()
+            .map(|(child, id, name)| (child.0, id, name)),
+    );
 }
