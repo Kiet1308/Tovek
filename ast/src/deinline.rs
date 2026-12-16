@@ -2001,26 +2001,15 @@ fn is_match_trivia(s: &Statement) -> bool {
 /// `rest` (the statements following some statement) is exactly one unconditional
 /// void `return`, ignoring trivia — so control never continues past it and the
 /// statement before it sits in tail-control position (see `deinline_block`).
-/// For each statement, whether the ones after it are a lone void `return`,
-/// trivia aside: one backward pass.
-fn void_return_tails(stmts: &[Statement]) -> Vec<bool> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Suffix {
-        Nothing,
-        VoidReturn,
-        Other,
-    }
-    let mut tails = vec![false; stmts.len()];
-    let mut after = Suffix::Nothing;
-    for (j, statement) in stmts.iter().enumerate().rev() {
-        tails[j] = after == Suffix::VoidReturn;
-        after = match (statement, after) {
-            (statement, after) if is_match_trivia(statement) => after,
-            (Statement::Return(ret), Suffix::Nothing) if ret.values.is_empty() => Suffix::VoidReturn,
-            _ => Suffix::Other,
-        };
-    }
-    tails
+/// Only the previous non-trivia statement and the trivia up to the
+/// return can have this suffix. Also return the last statement for loops.
+fn void_return_tails(stmts: &[Statement]) -> (Option<usize>, std::ops::Range<usize>) {
+    let mut effective = stmts.iter().enumerate().rev().filter(|(_, s)| !is_match_trivia(s));
+    let Some((end, last)) = effective.next() else { return (None, 0..0) };
+    let tails = if matches!(last, Statement::Return(ret) if ret.values.is_empty()) {
+        effective.next().map_or(0, |(at, _)| at)..end
+    } else { 0..0 };
+    (Some(end), tails)
 }
 
 /// `void_return_tails` for one suffix, scanning it whole.
@@ -5170,17 +5159,14 @@ fn deinline_block(
     }
     // Rewrites below this block and in it change what its windows hold.
     let splices_before = newly.splices;
-    let mut child_tails = void_return_tails(stmts);
-    if is_func_tail && let Some(last) = child_tails.last_mut() {
-        *last = true;
-    }
-    let last_statement = stmts.iter().rposition(|statement| !is_match_trivia(statement));
+    let (last_statement, child_tails) = void_return_tails(stmts);
     {
         // An `if`'s continuation is the statements after it, which the
         // recursion into the statements before them leaves as they are.
         let continuations = targets.iter().any(|target| target.cps_loop_return);
-        let mut active: Vec<usize> = outer_active.to_vec();
+        let mut active = std::borrow::Cow::Borrowed(outer_active);
         for j in 0..stmts.len() {
+            let child_tail = child_tails.contains(&j) || (is_func_tail && j + 1 == stmts.len());
             let (head, rest) = stmts.split_at_mut(j + 1);
             let (before, current) = head.split_at_mut(j);
             let s = &mut current[0];
@@ -5193,7 +5179,6 @@ fn deinline_block(
             } else {
                 Vec::new()
             };
-            let child_tail = child_tails[j];
             let arm_loop_tail = loop_tail && Some(j) == last_statement;
             match s {
                 Statement::If(f) => {
@@ -5279,13 +5264,13 @@ fn deinline_block(
                 true
             });
             if let Some(declared) = target_decl_index(s, decl_map, targets) {
-                active.extend(declared);
+                active.to_mut().extend(declared);
             }
         }
     }
 
     // 2. scan this block left to right, activating each target after its decl.
-    let mut active: Vec<usize> = outer_active.to_vec();
+    let mut active = std::borrow::Cow::Borrowed(outer_active);
     // A position tries the focused active targets in priority order, and the
     // rest only where one of those matches (two matches refuse the site). Both
     // depend only on this function and the active set: compute them when the
@@ -5328,7 +5313,7 @@ fn deinline_block(
         // Nothing in scope is tried here, until a declaration below.
         if ordered.is_empty() {
             if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
-                active.extend(declared);
+                active.to_mut().extend(declared);
                 (ordered, rivals) = body_targets.prioritize(&active);
             }
             i += 1;
@@ -5716,7 +5701,7 @@ fn deinline_block(
                 if !crate::literal_sharing::admit(current_func, &gone, &new, &declared) {
                     newly.reordered = true;
                     if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
-                        active.extend(declared);
+                        active.to_mut().extend(declared);
                     }
                     i += 1;
                     continue;
@@ -5739,7 +5724,7 @@ fn deinline_block(
             // A target declared inside a matched window went with it and is never
             // activated; one reached here unmatched is in scope from here on.
             if let Some(declared) = target_decl_index(&stmts[i], decl_map, targets) {
-                active.extend(declared);
+                active.to_mut().extend(declared);
                 (ordered, rivals) = body_targets.prioritize(&active);
             }
             i += 1;
@@ -5837,15 +5822,7 @@ fn scan_closures(
 ) {
     let mut active = std::borrow::Cow::Borrowed(outer_active);
     for s in stmts {
-        let blocks = match s {
-            Statement::If(f) => [Some(&f.then_block), Some(&f.else_block)],
-            Statement::While(w) => [Some(&w.block), None],
-            Statement::Repeat(r) => [Some(&r.block), None],
-            Statement::NumericFor(nf) => [Some(&nf.block), None],
-            Statement::GenericFor(gf) => [Some(&gf.block), None],
-            _ => [None, None],
-        };
-        for block in blocks.into_iter().flatten() {
+        for block in nested_blocks(s) {
             scan_closures(&mut block.lock().0, targets, decl_map, &active, newly);
         }
         visit_stmt_rvalues_mut(s, &mut |rv| {
@@ -19117,7 +19094,9 @@ mod tests {
         ];
         for block in blocks {
             let expected: Vec<bool> = (0..block.len()).map(|j| continues_with_void_return_only(&block[j + 1..])).collect();
-            assert_eq!(void_return_tails(&block), expected);
+            let (last, tails) = void_return_tails(&block);
+            assert_eq!(last, block.iter().rposition(|s| !is_match_trivia(s)));
+            assert_eq!((0..block.len()).map(|j| tails.contains(&j)).collect::<Vec<_>>(), expected);
         }
     }
 
