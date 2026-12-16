@@ -31,6 +31,8 @@ pub mod evidence;
 pub(crate) mod fold;
 mod statement_values;
 mod text;
+mod window_lines;
+use window_lines::LineFilter;
 pub(crate) use statement_values::{visit_stmt_rvalues, visit_stmt_rvalues_mut};
 
 use parking_lot::Mutex;
@@ -807,76 +809,6 @@ impl BodyTargets {
     }
 }
 
-/// Where line info rules the targets out in one block before any matching:
-/// every window from a statement with lines on, past the block's last one
-/// with a target's lines, is [`written_elsewhere`].
-struct LineFilter {
-    /// Whether the statement or one inside it carries lines.
-    known: Vec<bool>,
-    /// One past the last statement with each target's lines.
-    end: Vec<usize>,
-    /// The lines of each statement outside its blocks, but those of one with
-    /// a rebuilt call.
-    heads: Vec<crate::source_lines::SourceLines>,
-}
-
-impl LineFilter {
-    fn new(stmts: &[Statement], targets: &[Target], body_targets: &BodyTargets) -> Self {
-        fn collect(node: &Statement, hulls: &mut Vec<crate::source_lines::SourceLines>) {
-            let lines = statement_lines(node);
-            if lines.known() {
-                hulls.push(lines);
-            }
-            for block in nested_blocks(node) {
-                for inner in &block.lock().0 {
-                    collect(inner, hulls);
-                }
-            }
-        }
-        let mut hulls = Vec::new();
-        let ends: Vec<usize> = stmts.iter().map(|node| { collect(node, &mut hulls); hulls.len() }).collect();
-        let known = ends.iter().scan(0, |start, &end| Some(std::mem::replace(start, end) < end)).collect();
-        let end = targets
-            .iter()
-            .zip(&body_targets.roles)
-            .map(|(target, &role)| {
-                if role == Role::Out || !target.own_lines.known() {
-                    return usize::MAX;
-                }
-                hulls
-                    .iter()
-                    .rposition(|lines| lines.overlaps(target.own_lines))
-                    .map_or(0, |at| ends.partition_point(|&end| end <= at) + 1)
-            })
-            .collect();
-        let heads = stmts.iter().map(|node| match node {
-            // The jump has the helper's line, an argument tested its caller's.
-            Statement::If(branch) if branch.node_origin.1.known() && !crate::source_lines::rebuilt(&branch.condition) =>
-                crate::source_lines::condition(branch),
-            Statement::Call(call) if call.is_inferred() => Default::default(),
-            // `local t = p or {}` of a table argument is that argument.
-            Statement::Assign(assign) if matches!(assign.right[..], [RValue::Table(_)]) => Default::default(),
-            // A loop's header carries only the lines of its operands.
-            _ if !crate::source_lines::compound(node) && node.visit_rvalues(&mut |value| !crate::source_lines::rebuilt(value)) => statement_lines(node),
-            _ => Default::default(),
-        }).collect();
-        Self { known, end, heads }
-    }
-
-    /// Where a copy from statement `i` on ends at the latest: before code on other lines.
-    fn reach(&self, i: usize, own_lines: crate::source_lines::SourceLines) -> usize {
-        if !own_lines.known() {
-            return self.heads.len();
-        }
-        self.heads[i..].iter().position(|head| head.known() && !head.overlaps(own_lines)).map_or(self.heads.len(), |at| i + at)
-    }
-
-    /// A copy opens with code on its helper's lines.
-    fn rules_out(&self, i: usize, target: usize, own_lines: crate::source_lines::SourceLines) -> bool {
-        self.known[i] && (i >= self.end[target] || self.heads[i].known() && own_lines.known() && !self.heads[i].overlaps(own_lines))
-    }
-}
-
 /// The lines `node` carries outside its blocks.
 fn statement_lines(node: &Statement) -> crate::source_lines::SourceLines {
     if !crate::source_lines::compound(node) {
@@ -1123,7 +1055,7 @@ fn written_elsewhere(window: &[Statement], helper: crate::source_lines::SourceLi
         stmts.iter().any(|node| {
             let lines = statement_lines(node);
             *known |= lines.known();
-            lines.overlaps(helper) || nested_blocks(node).iter().any(|block| walk(&block.lock().0, helper, known))
+            lines.overlaps(helper) || nested_blocks(node).any(|block| walk(&block.lock().0, helper, known))
         })
     }
     let mut known = false;
@@ -1258,15 +1190,15 @@ fn refold_entry_stores(stmts: &mut Vec<Statement>, unfolded: &FxHashMap<RcLocal,
 }
 
 /// The statement blocks `statement` holds, function bodies aside.
-fn nested_blocks(statement: &Statement) -> Vec<Arc<Mutex<Block>>> {
+fn nested_blocks(statement: &Statement) -> impl Iterator<Item = &Arc<Mutex<Block>>> {
     match statement {
-        Statement::If(branch) => vec![branch.then_block.clone(), branch.else_block.clone()],
-        Statement::While(node) => vec![node.block.clone()],
-        Statement::Repeat(node) => vec![node.block.clone()],
-        Statement::NumericFor(node) => vec![node.block.clone()],
-        Statement::GenericFor(node) => vec![node.block.clone()],
-        _ => Vec::new(),
-    }
+        Statement::If(branch) => [Some(&branch.then_block), Some(&branch.else_block)],
+        Statement::While(node) => [Some(&node.block), None],
+        Statement::Repeat(node) => [Some(&node.block), None],
+        Statement::NumericFor(node) => [Some(&node.block), None],
+        Statement::GenericFor(node) => [Some(&node.block), None],
+        _ => [None, None],
+    }.into_iter().flatten()
 }
 
 /// A function only ever called, all of whose calls Luau `-O2` inlined: an
@@ -3285,7 +3217,7 @@ fn tests_like(t: &Target, pattern: &[Statement], guard: &RValue, param: &RcLocal
             unify_rvalue(&t.ctx(), condition, guard, &mut b).is_ok() && matches!(b.params.get(param), Some(RValue::Local(_)))
         };
         matches!(statement, Statement::If(branch) if tests(&branch.condition))
-            || nested_blocks(statement).iter().any(|block| tests_like(t, &block.lock().0, guard, param))
+            || nested_blocks(statement).any(|block| tests_like(t, &block.lock().0, guard, param))
     })
 }
 
@@ -4192,7 +4124,7 @@ fn names_parameter(stmts: &[Statement], param: &RcLocal) -> bool {
             assign.left.iter().any(|left| left.as_local().is_some()) && assign.right.iter().any(|value| gives(value, param))
         }
         Statement::Return(ret) => ret.values.iter().any(|value| gives(value, param)),
-        other => nested_blocks(other).iter().any(|block| names_parameter(&block.lock().0, param)),
+        other => nested_blocks(other).any(|block| names_parameter(&block.lock().0, param)),
     })
 }
 
@@ -5391,7 +5323,7 @@ fn deinline_block(
     // region.
     let mut canon_cache = CanonCache::default();
     // Dropped wherever the block may have changed.
-    let mut filter: Option<LineFilter> = None;
+    let mut filter = LineFilter::default();
     while i < stmts.len() {
         // Nothing in scope is tried here, until a declaration below.
         if ordered.is_empty() {
@@ -5417,7 +5349,7 @@ fn deinline_block(
             targets,
             &ordered,
             &rivals,
-            Some(filter.get_or_insert_with(|| LineFilter::new(stmts, targets, &body_targets))),
+            Some(&filter),
             newly,
             splices_before,
             current_func,
@@ -5721,7 +5653,7 @@ fn deinline_block(
                 i += if hit.mode == "site_embedded" { hit.consume - 1 } else { hit.consume }.max(1);
                 continue;
             }
-            filter = None;
+            filter = LineFilter::default();
             // Another copy may stand in the statement a rebuilt one stays in.
             let again = hit.evidence && hit.host.is_some() && matches!(round, EvidenceRound::Admit(_));
             let mut args = hit.args;
@@ -6428,7 +6360,7 @@ fn try_match_at(
         if current_func == Some(t.func_ptr) {
             return Ok(None); // never match a function against its own definition body
         }
-        if t.pat.is_empty() || (i == anchor && filter.is_some_and(|filter| filter.rules_out(i, ti, t.own_lines))) {
+        if t.pat.is_empty() || (i == anchor && filter.is_some_and(|filter| filter.rules_out(stmts, i, t.own_lines))) {
             return Ok(None);
         }
         // O(1) variant prefilter: the first non-`Empty` statement at `i` must share
@@ -6480,7 +6412,6 @@ fn try_match_at(
         // copy of the helper in it: Luau inlines no function into one it is
         // inlined in, so no helper comes back into the other as its call.
         let is_func_body_top = is_func_body_top && !t.lines.as_ref().is_some_and(|lines| lines.copies(current_func, t.proto) > 0);
-        let reach = filter.filter(|_| i == anchor).map_or(stmts.len(), |filter| filter.reach(i, t.own_lines));
         let mut hit = if seen_without_site {
             None
         } else if t.hosted_only || hosted_only {
@@ -6507,6 +6438,8 @@ fn try_match_at(
                     .or_else(|| match_returned_value(stmts, i, t, is_func_body_top, last_occ, canon_cache, current_func))
             }
             (TKind::Value, ValueAnchor::AtPrefix) => {
+                let reach = filter.filter(|_| i == anchor && may_specialize(t))
+                    .map_or(stmts.len(), |filter| filter.reach(stmts, i, t.own_lines));
                 match_value_prefixed(stmts, i, t, current_func, is_func_body_top, last_occ, reach)
                     .or_else(|| match_returned_value(stmts, i, t, is_func_body_top, last_occ, canon_cache, current_func))
                     .or_else(|| {
@@ -7611,7 +7544,7 @@ fn returned_kinds(stmts: &[Statement]) -> u32 {
     }
     stmts.iter().fold(0, |kinds, statement| kinds | match statement {
         Statement::Return(ret) => ret.values.iter().fold(0, |kinds, returned| kinds | value(returned)),
-        other => nested_blocks(other).iter().fold(0, |kinds, block| kinds | returned_kinds(&block.lock().0)),
+        other => nested_blocks(other).fold(0, |kinds, block| kinds | returned_kinds(&block.lock().0)),
     })
 }
 
@@ -8515,7 +8448,7 @@ fn hosted_pattern(t: &Target) -> Option<RValue> {
 /// How many statements `stmts` hold, those of their nested blocks too: the
 /// most a copy taking every branch it reaches whole can spread to.
 fn statements_spread(stmts: &[Statement]) -> usize {
-    stmts.iter().map(|statement| 1 + nested_blocks(statement).iter().map(|block| statements_spread(&block.lock().0)).sum::<usize>()).sum()
+    stmts.iter().map(|statement| 1 + nested_blocks(statement).map(|block| statements_spread(&block.lock().0)).sum::<usize>()).sum()
 }
 
 /// The value a value helper that may specialize returns last, after
@@ -9283,7 +9216,7 @@ fn match_returned_local_specialized(
         return None;
     }
     fn spread(stmts: &[Statement]) -> usize {
-        stmts.iter().map(|statement| 1 + nested_blocks(statement).iter().map(|block| spread(&block.lock().0)).sum::<usize>()).sum()
+        stmts.iter().map(|statement| 1 + nested_blocks(statement).map(|block| spread(&block.lock().0)).sum::<usize>()).sum()
     }
     let mut found = None;
     for k in (1..spread(&t.pat)).filter(|&k| k != t.prefix_len) {
@@ -10597,7 +10530,7 @@ fn folds_builtin_of_written_literal(t: &Target, params: &FxHashMap<RcLocal, RVal
                 constant.push(local.clone());
             }
             !visit_stmt_rvalues(statement, &mut |value| !folds(value, constant))
-                || nested_blocks(statement).iter().any(|nested| block(&nested.lock().0, constant))
+                || nested_blocks(statement).any(|nested| block(&nested.lock().0, constant))
         })
     }
     let mut constant: Vec<RcLocal> = t.param_order.iter().enumerate()
@@ -10829,7 +10762,7 @@ fn assignments(stmts: &[Statement], local: &RcLocal) -> usize {
         .iter()
         .map(|statement| {
             let own = matches!(statement, Statement::Assign(assign) if assign.left.iter().any(|left| matches!(left, LValue::Local(written) if written == local)));
-            own as usize + nested_blocks(statement).iter().map(|block| assignments(&block.lock().0, local)).sum::<usize>()
+            own as usize + nested_blocks(statement).map(|block| assignments(&block.lock().0, local)).sum::<usize>()
         })
         .sum()
 }
@@ -11319,7 +11252,7 @@ fn enables_only(pattern: &[Statement], param: &RcLocal) -> bool {
                     Statement::If(branch) => conjoined(&branch.condition, param),
                     _ => 0,
                 };
-                own + nested_blocks(statement).iter().map(|block| guards(&block.lock().0, param)).sum::<usize>()
+                own + nested_blocks(statement).map(|block| guards(&block.lock().0, param)).sum::<usize>()
             })
             .sum()
     }
@@ -13687,7 +13620,7 @@ fn stable_snapshot(stmts: &[Statement], captures: &crate::deinline_safety::Captu
             },
             _ => false,
         };
-        own || nested_blocks(statement).iter().any(|block| stable_snapshot(&block.lock().0, captures))
+        own || nested_blocks(statement).any(|block| stable_snapshot(&block.lock().0, captures))
     })
 }
 
@@ -14215,7 +14148,7 @@ fn fold_variant(t: &Target, common: &TargetCommon, raw: &[Statement], pure: &std
     fn block_folds(stmts: &[Statement], t: &Target, pure: &fold::PureHelpers, roots: &[RValue], folded: bool) -> bool {
         stmts.iter().any(|statement| {
             !visit_stmt_rvalues(statement, &mut |value| !folds(value, t, pure, roots, folded))
-                || nested_blocks(statement).iter().any(|block| block_folds(&block.lock().0, t, pure, roots, folded))
+                || nested_blocks(statement).any(|block| block_folds(&block.lock().0, t, pure, roots, folded))
         })
     }
     if !block_folds(&t.pat, t, pure, &roots, folded) {

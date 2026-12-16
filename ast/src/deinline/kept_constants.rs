@@ -47,7 +47,7 @@ fn captured_only(after: &[Statement], local: &RcLocal) -> bool {
         _ => {}
     });
     captured && !other
-        && nested_blocks(holder).is_empty()
+        && nested_blocks(holder).next().is_none()
         && !super::local_queries::reads(&after[at + 1..], local)
         && after.iter().all(|statement| crate::LocalRw::visit_local_writes(statement, &mut |written| written != local))
 }
@@ -65,7 +65,7 @@ pub(super) fn take(body: &mut Block) -> Kept {
     fn remove(block: &mut Block, kept: &Kept) {
         block.0.retain(|statement| constant(statement).is_none_or(|(local, _)| !kept.contains_key(local)));
         for statement in &block.0 {
-            nested_blocks(statement).iter().for_each(|child| remove(&mut child.lock(), kept));
+            nested_blocks(statement).for_each(|child| remove(&mut child.lock(), kept));
         }
     }
     let mut kept = Kept::default();
@@ -94,7 +94,7 @@ pub(super) fn restore(body: &mut Block, kept: &Kept) {
                 body.0.insert(index, declaration.into());
                 index += 1;
             }
-            nested_blocks(&body.0[index]).iter().for_each(|child| block(&mut child.lock(), kept));
+            nested_blocks(&body.0[index]).for_each(|child| block(&mut child.lock(), kept));
             index += 1;
         }
     }
