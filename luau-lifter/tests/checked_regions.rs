@@ -483,3 +483,32 @@ fn unused_nil_preserves_the_result_contract_of_neighboring_imports() {
     let binding = trace.upvalue_analysis.unwrap().binding_provenance.unwrap();
     assert_eq!(binding["summary"]["incomplete_lineages"], 0);
 }
+
+/// luau-compile --binary --fflags=false -O2 -g2 module_imports.luau
+#[test]
+fn cfg_keeps_a_module_import_result_only_when_the_bytecode_requests_it() {
+    let mut job = Request::new(include_bytes!("fixtures/module_imports.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let output = job.execute_with_report(&mut report).unwrap().source;
+    assert_eq!(report.functions[0].reason, "debug_ranges");
+    assert_eq!(
+        output.trim(),
+        include_str!("fixtures/module_imports.luau")
+            .replace("\r\n", "\n")
+            .trim()
+    );
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let artifact = job.execute().unwrap();
+    assert_eq!(artifact.source, output);
+    let trace = artifact
+        .upvalue_analysis
+        .unwrap()
+        .binding_provenance
+        .unwrap();
+    assert_eq!(trace["summary"]["unlocated_final_bindings"], 0);
+    assert_eq!(trace["summary"]["incomplete_lineages"], 0);
+}

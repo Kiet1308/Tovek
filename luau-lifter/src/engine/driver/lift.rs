@@ -142,6 +142,10 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
             std::sync::Arc::make_mut(&mut function.globals).sized_by_stores = false;
         }
         function.may_hold_closures = !child_functions.is_empty();
+        function.keep_imports = func_id == chunk.main
+            && chunk.version == 9
+            && request.settings.engine == Engine::Adaptive
+            && ctx.sharing == ast::coalesce_locals::Sharing::Apart;
         // Unknown without line info.
         function.inlined_elsewhere = inlined_prototypes[func_id] || !lines_known;
         // One holding copies of others would lose the calls rebuilt in it.

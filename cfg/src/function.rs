@@ -96,6 +96,9 @@ pub struct Function {
     /// Luau inlined it elsewhere: its body keeps the shape of its copies,
     /// whose arguments and results have registers of their own.
     pub inlined_elsewhere: bool,
+    /// Keep a one-result module import that the type checker alone reads.
+    /// Set only for a Luau module's initial, low-pressure attempt.
+    pub keep_imports: bool,
     /// The registers closures capture by reference, none of which assigns
     /// them: Luau captures so only a variable this function assigns again.
     pub reassigned_captures: FxHashSet<RcLocal>,
@@ -138,6 +141,7 @@ impl Function {
             moved_versions: Vec::new(),
             moved_temporaries: Vec::new(),
             inlined_elsewhere: false,
+            keep_imports: false,
             reassigned_captures: FxHashSet::default(),
             register_numbers: Vec::new(),
         }
@@ -185,6 +189,7 @@ impl Function {
             settled: None,
             moved_versions: self.moved_versions.clone(),
             inlined_elsewhere: self.inlined_elsewhere,
+            keep_imports: self.keep_imports,
             reassigned_captures: self.reassigned_captures.clone(),
             register_numbers: self.register_numbers.clone(),
             moved_temporaries: self.moved_temporaries.clone(),

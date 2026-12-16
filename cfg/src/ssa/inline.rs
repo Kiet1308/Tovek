@@ -1409,6 +1409,7 @@ pub fn inline_with_readonly_captures(
     #[cfg(test)]
     let dirty_scheduling = !tests::REFERENCE_SCHEDULE.with(std::cell::Cell::get);
     let mut schedule = schedule::Schedule::new(function, dirty_scheduling);
+    let keep_imports = function.keep_imports;
     let mut open = false;
     let mut changed = true;
     while changed {
@@ -1448,6 +1449,10 @@ pub fn inline_with_readonly_captures(
                     // TODO: REFACTOR: is_some_and
                     if local_usages.get(local).count == 0
                         && !upvalue_to_group.contains_key(local)
+                        // A standalone call is already a statement here.
+                        // Preserve only an import that requested one result.
+                        && !(keep_imports && matches!(rvalue, ast::RValue::Select(_))
+                            && is_service_or_require_handle(rvalue))
                         // The declaration of a variable assigned below.
                         && !(matches!(rvalue, ast::RValue::Literal(ast::Literal::Nil)) && local.0.lock().4.assigned)
                     {
