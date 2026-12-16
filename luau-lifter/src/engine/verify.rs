@@ -1,6 +1,7 @@
 //! Independent replay of the source evaluation order. Verification consumes a
 //! plan. The materializer accepts only the checked result, tied to this IR.
 
+mod control;
 mod fastcall;
 
 use super::{
@@ -43,14 +44,31 @@ pub(super) fn check_with_imports<'ir, 'code>(
     if plan.binding_count > 160 {
         return Err(Pc(0).issue(Refusal::Budget("bindings")));
     }
-    control(ir, &plan)?;
-    let mut storage = vec![false; plan.binding_count];
+    let scopes = control::check(ir, &plan)?;
+    let mut storage = vec![None; plan.binding_count];
     let mut sources = (0..ir.values.len())
         .map(|v| ValueId(v as u32))
         .collect::<Vec<_>>();
     for (slot, value) in ir.values.iter().enumerate() {
         let needs_binding = match value.definition {
-            Definition::Parameter => true,
+            Definition::Parameter => {
+                if plan.bindings[slot] != Some(BindingId(slot as u32)) {
+                    return Err(Pc(0).issue(Refusal::Unsafe("parameter_order")));
+                }
+                true
+            }
+            Definition::Result(op) if let Action::Update(old) = plan.steps[op.index()].action => {
+                if ir.op(op).block != BlockId(0)
+                    || ir.op(op).writes.len() != 1
+                    || !ir.closures.is_empty()
+                    || old.index() >= slot
+                    || plan.bindings[old.index()].is_none()
+                    || plan.bindings[old.index()] != plan.bindings[slot]
+                {
+                    return Err(ir.op(op).pc.issue(Refusal::Unsafe("binding_update")));
+                }
+                continue;
+            }
             Definition::Result(op) => plan.steps[op.index()].action == Action::Bind,
             Definition::Alias(_) => false,
             Definition::Join { .. } => return Err(Pc(0).issue(Refusal::Unsupported("live_join"))),
@@ -62,12 +80,12 @@ pub(super) fn check_with_imports<'ir, 'code>(
             let Some(used) = storage.get_mut(binding.index()) else {
                 return Err(Pc(0).issue(Refusal::Unsafe("binding_range")));
             };
-            if std::mem::replace(used, true) {
+            if used.replace(ValueId(slot as u32)).is_some() {
                 return Err(Pc(0).issue(Refusal::Unsafe("overlapping_binding")));
             }
         }
     }
-    if storage.contains(&false) {
+    if storage.contains(&None) {
         return Err(Pc(0).issue(Refusal::Unsafe("unassigned_binding")));
     }
     let mut dispatch = None;
@@ -77,6 +95,8 @@ pub(super) fn check_with_imports<'ir, 'code>(
         seen: vec![false; ir.ops.len()],
         previous: None,
         stable_builtins,
+        scopes,
+        storage,
     };
     for (i, op) in ir.ops.iter().enumerate() {
         let id = OpId(i as u32);
@@ -95,7 +115,7 @@ pub(super) fn check_with_imports<'ir, 'code>(
             return Err(op.pc.issue(Refusal::Unsafe("builtin_owner")));
         }
         let required = match code {
-            LOP_NOP | LOP_PREPVARARGS => Some(Action::Omit),
+            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Some(Action::Omit),
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 dispatch = Some((fastcall::target(ir, &plan, id)?, id));
                 Some(Action::Omit)
@@ -104,9 +124,16 @@ pub(super) fn check_with_imports<'ir, 'code>(
                 sources[op.writes.start as usize] = plan.inputs[op.reads.start as usize];
                 Some(Action::Forward)
             }
-            LOP_JUMPIF | LOP_JUMPIFNOT => Some(Action::Guard {
-                negate: code == LOP_JUMPIF,
-            }),
+            LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
+            | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
+            | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
+                if !matches!(step.action, Action::Guard { .. }) {
+                    return Err(op.pc.issue(Refusal::Unsafe("missing_condition")));
+                }
+                // Both successors and the sign were replayed in control::check.
+                Some(step.action)
+            }
+            LOP_RETURN if step.action == Action::ImplicitReturn => Some(Action::ImplicitReturn),
             LOP_RETURN => Some(Action::Return),
             LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
             | LOP_SETUDATAKS => Some(Action::Statement),
@@ -119,17 +146,18 @@ pub(super) fn check_with_imports<'ir, 'code>(
             if step.action != expected {
                 return Err(op.pc.issue(Refusal::Unsafe("statement_kind")));
             }
-        } else if !matches!(step.action, Action::Bind | Action::Inline)
-            || matches!(
-                op.effect,
-                Effect::Allocate
-                    | Effect::Close(_)
-                    | Effect::Control
-                    | Effect::FastPath
-                    | Effect::Store
-                    | Effect::WriteCell(_)
-            )
-        {
+        } else if !matches!(
+            step.action,
+            Action::Bind | Action::Inline | Action::Update(_)
+        ) || matches!(
+            op.effect,
+            Effect::Allocate
+                | Effect::Close(_)
+                | Effect::Control
+                | Effect::FastPath
+                | Effect::Store
+                | Effect::WriteCell(_)
+        ) {
             return Err(op.pc.issue(Refusal::Unsafe("expression_kind")));
         }
         let end = if matches!(code, LOP_NAMECALL | LOP_NAMECALLUDATA) {
@@ -188,57 +216,14 @@ pub(super) fn check_with_imports<'ir, 'code>(
     Ok(Checked { ir, plan })
 }
 
-fn control(ir: &FunctionIr<'_>, plan: &RegionPlan) -> Result<(), Issue> {
-    if plan.terminal_else {
-        let Some(index) = ir.blocks.len().checked_sub(2).filter(|i| i % 2 == 1) else {
-            return Err(Pc(0).issue(Refusal::Unsafe("else_without_arms")));
-        };
-        let exit = OpId(ir.blocks[index].ops.end - 1);
-        if !matches!(
-            ir.instruction(exit),
-            Instruction::BC {
-                op_code: LOP_RETURN,
-                b: 1,
-                ..
-            }
-        ) {
-            return Err(ir
-                .op(exit)
-                .pc
-                .issue(Refusal::Unsafe("discarded_arm_results")));
-        }
-    }
-    // A chain of guards with unique terminal arms and a final return. Each
-    // arm and continuation has one incoming edge and is printed exactly once.
-    for (i, block) in ir.blocks.iter().enumerate() {
-        let last = OpId(block.ops.end - 1);
-        let pc = ir.op(last).pc;
-        if block.incoming.len() != usize::from(i != 0) {
-            return Err(pc.issue(Refusal::Unsupported("shared_entry")));
-        }
-        match (
-            plan.steps[last.index()].action,
-            ir.successors(BlockId(i as u32)),
-        ) {
-            (Action::Return, []) if i % 2 == 1 || i + 1 == ir.blocks.len() => {}
-            (Action::Guard { .. }, [skip, arm])
-                if i % 2 == 0
-                    && skip.kind == EdgeKind::Taken
-                    && arm.kind == EdgeKind::Fallthrough
-                    && skip.target.index() == i + 2
-                    && arm.target.index() == i + 1 => {}
-            _ => return Err(pc.issue(Refusal::Unsupported("guard_topology"))),
-        }
-    }
-    Ok(())
-}
-
 struct Replay<'a, 'code> {
     ir: &'a FunctionIr<'code>,
     plan: &'a RegionPlan,
     seen: Vec<bool>,
     previous: Option<OpId>,
     stable_builtins: bool,
+    scopes: control::Scopes,
+    storage: Vec<Option<ValueId>>,
 }
 
 impl Replay<'_, '_> {
@@ -263,13 +248,21 @@ impl Replay<'_, '_> {
             ));
         let (callee, rest) = inputs.split_at(usize::from(late));
         for &input in rest.iter().chain(callee) {
+            // Check deferred expressions at the time the source reads
+            // them. A MOVE may still refer to an earlier parameter value.
+            if let Some(binding) = self.plan.bindings[input.index()]
+                && self.storage[binding.index()] != Some(input)
+            {
+                return Err(op.pc.issue(Refusal::Unsafe("overwritten_input")));
+            }
             match self.ir.value(input).definition {
                 Definition::Parameter => {}
                 Definition::Result(source) if source < id => {
                     let parent = self.ir.op(source).block;
                     match self.plan.steps[source.index()].action {
                         Action::Inline if parent == op.block => self.visit(source, depth + 1)?,
-                        Action::Bind if parent == op.block || parent.index() % 2 == 0 => {}
+                        Action::Bind | Action::Update(_)
+                            if self.scopes.visible(parent, op.block) => {}
                         _ => return Err(op.pc.issue(Refusal::Unsafe("binding_scope"))),
                     }
                 }
@@ -279,6 +272,13 @@ impl Replay<'_, '_> {
         if let Some(tail) = self.plan.steps[id.index()].tail {
             let producer = self.ir.packs[tail.index()].producer;
             self.visit(producer, depth + 1)?;
+        }
+        if let Action::Update(old) = self.plan.steps[id.index()].action {
+            let binding = self.plan.bindings[old.index()]
+                .ok_or_else(|| op.pc.issue(Refusal::Unsafe("unbound_update")))?;
+            if self.storage[binding.index()].replace(ValueId(op.writes.start)) != Some(old) {
+                return Err(op.pc.issue(Refusal::Unsafe("stale_update")));
+            }
         }
         if op.effect != Effect::Pure {
             if self.previous.is_some_and(|previous| previous >= id) {

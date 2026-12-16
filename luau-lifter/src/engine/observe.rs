@@ -155,7 +155,7 @@ impl Observer {
             }
             let kind = match plan.steps[i].action {
                 Action::Guard { .. } => "if",
-                Action::Return => "return",
+                Action::Return | Action::ImplicitReturn => "return",
                 Action::Statement if op.effect == Effect::Call => "call",
                 Action::Omit => "empty",
                 _ => "assignment",

@@ -10,8 +10,7 @@ use super::super::{
 };
 use crate::{instruction::Instruction, op_code::OpCode::*};
 
-/// The planner initially handles terminal guard chains. Reject expensive
-/// general cases by opcode before allocating an SSA arena.
+/// Reject expensive general cases by opcode before allocating an SSA arena.
 pub(super) fn lower(
     facts: &Facts<'_>,
     function: usize,
@@ -42,9 +41,6 @@ pub(super) fn lower(
             LOP_DUPCLOSURE | LOP_NEWCLOSURE | LOP_CLOSEUPVALS => "closure_lifetime",
             LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORGLOOP | LOP_FORNPREP
             | LOP_FORNLOOP | LOP_JUMPBACK => "loop",
-            LOP_JUMP | LOP_JUMPX | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ
-            | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
-            | LOP_JUMPXEQKN | LOP_JUMPXEQKS => "branch",
             LOP_NEWTABLE | LOP_DUPTABLE | LOP_SETLIST => "constructor",
             LOP_FASTPCALL => "builtin_fallback",
             LOP_LOADB if matches!(insn, Instruction::BC { c, .. } if c != 0) => "boolean_jump",

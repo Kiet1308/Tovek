@@ -10,9 +10,18 @@ pub(super) enum Action {
     Forward,
     Inline,
     Bind,
+    /// A result immediately copied over a live local in the entry block.
+    Update(ValueId),
     Statement,
-    Guard { negate: bool },
+    /// Fallthrough is the then arm, [block + 1, split). The else arm
+    /// occupies [split, after). Both can end in a return.
+    Guard {
+        negate: bool,
+        split: BlockId,
+        after: BlockId,
+    },
     Return,
+    ImplicitReturn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +42,6 @@ pub(super) struct RegionPlan {
     pub inputs: Vec<ValueId>,
     pub bindings: Vec<Option<BindingId>>,
     pub binding_count: usize,
-    /// The final two arms both leave the function. A zero-result return
-    /// folded from the arm's outgoing jump can be expressed by an else.
-    pub terminal_else: bool,
 }
 
 impl RegionPlan {
@@ -74,7 +80,7 @@ impl RegionPlan {
                 };
                 let producer = ir.op(id);
                 if self.steps[id.index()].action == Action::Inline
-                    && matches!(
+                    && (matches!(
                         opcode(ir.instruction(id)),
                         LOP_CALL
                             | LOP_CALLFB
@@ -84,7 +90,7 @@ impl RegionPlan {
                             | LOP_GETTABLEKS
                             | LOP_GETUDATAKS
                             | LOP_GETTABLEN
-                    )
+                    ) || (producer.effect == Effect::Dynamic && ir.reads[index] != value))
                     && line(producer).is_some_and(|n| n < use_line)
                 {
                     self.bind(producer, id);
@@ -92,26 +98,137 @@ impl RegionPlan {
                 }
             }
         }
-        if ir.blocks.len() >= 3 && ir.blocks.len() % 2 == 1 {
-            let arm = &ir.blocks[ir.blocks.len() - 2];
-            let last = OpId(arm.ops.end - 1);
-            let ret = ir.op(last);
-            self.terminal_else = arm.ops.len() >= 2
-                && matches!(
-                    ir.instruction(last),
-                    crate::instruction::Instruction::BC {
-                        op_code: LOP_RETURN,
-                        b: 1,
-                        ..
-                    }
-                )
-                && line(ret).is_some_and(|n| line(ir.op(OpId(last.0 - 1))) == Some(n));
+        if ir.blocks.len() >= 3 {
+            self.terminal_arms(ir, &line, 0, ir.blocks.len(), true, 0);
+        }
+    }
+
+    /// A same-line void return can be the compiler's jump out of an
+    /// if/else in tail position. Include the rest of the lexical arm in
+    /// the else only when it cannot fall through to more work. The replay
+    /// checks the actual continuation of every suppressed return.
+    fn terminal_arms(
+        &mut self,
+        ir: &FunctionIr<'_>,
+        line: &impl Fn(&Op) -> Option<u32>,
+        mut at: usize,
+        end: usize,
+        exits: bool,
+        depth: u8,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        let empty = |id| {
+            matches!(
+                ir.instruction(id),
+                crate::instruction::Instruction::BC {
+                    op_code: LOP_RETURN,
+                    b: 1,
+                    ..
+                }
+            )
+        };
+        while at < end {
+            let guard = ir.blocks[at].ops.end as usize - 1;
+            let Action::Guard {
+                negate,
+                split,
+                mut after,
+            } = self.steps[guard].action
+            else {
+                at += 1;
+                continue;
+            };
+            if split.index() <= at + 1 || split > after || after.index() > end {
+                return;
+            }
+            let arm = &ir.blocks[split.index() - 1];
+            let ret = OpId(arm.ops.end - 1);
+            if exits
+                && split == after
+                && split.index() < end
+                && arm.ops.len() >= 2
+                && empty(ret)
+                && line(ir.op(ret)).is_some_and(|n| {
+                    line(ir.op(OpId(ret.0 - 1))) == Some(n) && line(&ir.ops[guard]) != Some(n)
+                })
+            {
+                self.steps[ret.index()].action = Action::ImplicitReturn;
+                after = BlockId(end as u32);
+                self.steps[guard].action = Action::Guard {
+                    negate,
+                    split,
+                    after,
+                };
+            }
+            let returns = if after.index() == end {
+                exits
+            } else {
+                let next = &ir.blocks[after.index()];
+                next.ops.len() == 1 && empty(OpId(next.ops.start))
+            };
+            self.terminal_arms(ir, line, at + 1, split.index(), returns, depth + 1);
+            self.terminal_arms(ir, line, split.index(), after.index(), returns, depth + 1);
+            at = after.index();
         }
     }
 }
 
-/// A terminal guard consumes the following block. All other statements
-/// remain in bytecode order. The verifier will check the actual edge labels.
+/// A jump over the alternative is a possible else delimiter. The verifier
+/// reconstructs every edge implied by these source ranges, including the
+/// continuation of nested arms. No block is duplicated.
+fn guard(
+    ir: &FunctionIr<'_>,
+    op: &Op,
+    id: OpId,
+    limits: &mut Vec<BlockId>,
+) -> Result<Action, Issue> {
+    let [taken, _] = ir.successors(op.block) else {
+        return Err(op.pc.issue(Refusal::Unsupported("condition_edges")));
+    };
+    while limits.last().is_some_and(|&end| end <= op.block) {
+        limits.pop();
+    }
+    // The compiler can thread an inner arm's final jump directly to
+    // the continuation of an outer arm. Its physical end is still in
+    // the enclosing scope. Replay checks the actual destination.
+    let end = limits
+        .last()
+        .copied()
+        .unwrap_or(BlockId(ir.blocks.len() as u32));
+    let split = taken.target.min(end);
+    if split.index() <= op.block.index() + 1 {
+        return Err(op.pc.issue(Refusal::Unsupported("non_forward_arm")));
+    }
+    let after = match ir.successors(BlockId(split.0 - 1)) {
+        [jump] if jump.kind == EdgeKind::Jump && jump.target > split => jump.target.min(end),
+        _ => split,
+    };
+    if after < end {
+        limits.push(after);
+    }
+    if split < after {
+        limits.push(split);
+    }
+    let negate = match ir.instruction(id) {
+        crate::instruction::Instruction::AD {
+            op_code: LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS,
+            aux,
+            ..
+        } => aux >> 31 == 0,
+        instruction => matches!(
+            opcode(instruction),
+            LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
+        ),
+    };
+    Ok(Action::Guard {
+        negate,
+        split,
+        after,
+    })
+}
+
 pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut bindings = vec![None; ir.values.len()];
     let mut binding_count = 0usize;
@@ -148,20 +265,23 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     }
     let mut steps = Vec::with_capacity(ir.ops.len());
     let mut marker = None;
+    let mut limits = Vec::new();
     for (i, op) in ir.ops.iter().enumerate() {
         let code = opcode(ir.instruction(OpId(i as u32)));
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
         let action = match code {
-            LOP_NOP | LOP_PREPVARARGS => Action::Omit,
+            LOP_NOP | LOP_PREPVARARGS | LOP_JUMP | LOP_JUMPX => Action::Omit,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
                 marker = Some(OpId(i as u32));
                 Action::Omit
             }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
-            LOP_JUMPIFNOT | LOP_JUMPIF => Action::Guard {
-                negate: code == LOP_JUMPIF,
-            },
+            LOP_JUMPIFNOT | LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
+            | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
+            | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
+                guard(ir, op, OpId(i as u32), &mut limits)?
+            }
             LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
             | LOP_SETUDATAKS => Action::Statement,
             LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA
@@ -179,6 +299,28 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                     Action::Inline
                 } else if op.writes.len() == 0 {
                     return Err(op.pc.issue(Refusal::Unsupported("empty_definition")));
+                } else if demand == Some(Demand::One)
+                    && op.block == BlockId(0)
+                    && ir.closures.is_empty()
+                    && let Some(crate::instruction::Instruction::BC {
+                        op_code: LOP_MOVE,
+                        a,
+                        b,
+                        ..
+                    }) = ir.code.get(op.end.index()).copied()
+                    && ir.values[op.writes.start as usize].reg == Reg(b)
+                    && ir.values[op.writes.start as usize].uses == 1
+                    && let Some(old) = ir.values[..op.writes.start as usize]
+                        .iter()
+                        .rposition(|v| v.reg == Reg(a))
+                    && let previous = origin[old]
+                    && bindings[previous.index()].is_some()
+                    && (inputs[op.reads.indices()].contains(&previous)
+                        || (ir.value(previous).definition == Definition::Parameter
+                            && uses[op.writes.start as usize].0 > 1))
+                {
+                    bindings[op.writes.start as usize] = bindings[previous.index()];
+                    Action::Update(previous)
                 } else if op.writes.len() == 1 && uses[op.writes.start as usize] == (1, op.block) {
                     Action::Inline
                 } else {
@@ -212,6 +354,5 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
         inputs,
         bindings,
         binding_count,
-        terminal_else: false,
     })
 }

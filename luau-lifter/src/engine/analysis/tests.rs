@@ -224,7 +224,11 @@ fn checked_guard_rejects_swapping_results_or_losing_a_tail() {
     changed.steps[call].tail = None;
     assert!(verify::check(&ir, changed).is_err());
     let mut changed = candidate();
-    changed.steps[0].action = plan::Action::Guard { negate: false };
+    changed.steps[0].action = plan::Action::Guard {
+        negate: false,
+        split: BlockId(0),
+        after: BlockId(0),
+    };
     assert!(verify::check(&ir, changed).is_err());
     let mut changed = candidate();
     let ret = ir.ops.last().unwrap().reads.start as usize;
@@ -357,4 +361,70 @@ fn only_a_stable_builtin_may_cross_a_dynamic_argument() {
         Refusal::Unsafe("effect_order")
     );
     verify::check_with_imports(&ir, candidate(), true).unwrap();
+}
+
+#[test]
+fn nested_arms_cannot_swap_sign_or_discard_a_live_return() {
+    use super::super::{
+        input::Input,
+        plan::{self, Action},
+        verify,
+    };
+    let bytes = include_bytes!("../../../tests/fixtures/checked_branches.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    let chunk = program.into_chunk();
+    let ir = build(ProtoId(0), &chunk.functions[0]).unwrap();
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let mut wrong_arm = plan::propose(&ir).unwrap();
+    let Action::Guard { after, .. } = &mut wrong_arm.steps[1].action else {
+        panic!()
+    };
+    *after = BlockId(2);
+    assert!(verify::check(&ir, wrong_arm).is_err());
+    let ir = build(ProtoId(1), &chunk.functions[1]).unwrap();
+    let mut flipped = plan::propose(&ir).unwrap();
+    let Action::Guard { negate, .. } = &mut flipped.steps[0].action else {
+        panic!()
+    };
+    *negate = !*negate;
+    assert_eq!(
+        verify::check(&ir, flipped).err().unwrap().cause,
+        Refusal::Unsafe("condition_polarity")
+    );
+    let mut lost = plan::propose(&ir).unwrap();
+    lost.steps[2].action = Action::ImplicitReturn;
+    assert_eq!(
+        verify::check(&ir, lost).err().unwrap().cause,
+        Refusal::Unsafe("discarded_arm_results")
+    );
+}
+
+#[test]
+fn updating_a_parameter_must_preserve_a_deferred_snapshot() {
+    use super::super::{plan, verify};
+    // The MOVE to r1 saves the old r0. Reusing its binding is unsound
+    // when the return still needs that snapshot after the assignment.
+    let f = function(
+        1,
+        vec![
+            bc(LOP_MOVE, 1, 0, 0),
+            ad(LOP_GETIMPORT, 2, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_CALL, 2, 1, 2),
+            bc(LOP_MOVE, 0, 2, 0),
+            bc(LOP_MOVE, 3, 0, 0),
+            bc(LOP_MOVE, 4, 0, 0),
+            bc(LOP_MOVE, 5, 1, 0),
+            bc(LOP_RETURN, 3, 4, 0),
+        ],
+    );
+    let ir = build(ProtoId(0), &f).unwrap();
+    let candidate = plan::propose(&ir).unwrap();
+    assert_eq!(candidate.steps[2].action, plan::Action::Update(ValueId(0)));
+    assert_eq!(
+        verify::check(&ir, candidate).err().unwrap().cause,
+        Refusal::Unsafe("overwritten_input")
+    );
 }

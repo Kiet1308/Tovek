@@ -54,10 +54,7 @@ pub(in crate::engine) fn emit(
         observer,
     };
     let mut body = ast::Block::default();
-    let outer_blocks = ir.blocks.len() - usize::from(plan.terminal_else);
-    for i in (0..outer_blocks).step_by(2) {
-        writer.block(i, &mut body)?;
-    }
+    writer.range(0, ir.blocks.len(), &mut body)?;
     writer.locals.truncate(usize::from(f.num_parameters));
     Ok(Materialized {
         body,
@@ -328,13 +325,56 @@ impl Writer<'_, '_> {
         Ok(Assign::new(vec![left], vec![value]).into())
     }
 
+    fn condition(&mut self, id: OpId, negate: bool) -> Result<RValue, Issue> {
+        let pc = self.ir.op(id).pc;
+        let Instruction::AD { op_code, aux, .. } = self.ir.instruction(id) else {
+            return Err(pc.issue(Refusal::Unsafe("condition_form")));
+        };
+        let left = self.read(id, 0)?;
+        let mut value = if matches!(op_code, LOP_JUMPIF | LOP_JUMPIFNOT) {
+            left
+        } else {
+            let (comparison, right) = match op_code {
+                LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ => (Binary::Equal, self.read(id, 1)?),
+                LOP_JUMPIFLT | LOP_JUMPIFNOTLT => (Binary::LessThan, self.read(id, 1)?),
+                LOP_JUMPIFLE | LOP_JUMPIFNOTLE => (Binary::LessThanOrEqual, self.read(id, 1)?),
+                LOP_JUMPXEQKNIL => (Binary::Equal, ast::Literal::Nil.into()),
+                LOP_JUMPXEQKB => (Binary::Equal, ast::Literal::Boolean(aux & 1 != 0).into()),
+                LOP_JUMPXEQKS | LOP_JUMPXEQKN => (
+                    Binary::Equal,
+                    self.literal(id, (aux & 0x00ff_ffff) as usize)?.into(),
+                ),
+                _ => return Err(pc.issue(Refusal::Unsupported("condition_opcode"))),
+            };
+            ast::Binary::new(left, right, comparison).into()
+        };
+        if negate {
+            value = ast::Unary::new(value, Unary::Not).into();
+        }
+        Ok(value)
+    }
+
+    fn range(&mut self, mut block: usize, end: usize, body: &mut ast::Block) -> Result<(), Issue> {
+        while block < end {
+            self.block(block, body)?;
+            let last = self.ir.blocks[block].ops.end as usize - 1;
+            block = match self.plan.steps[last].action {
+                Action::Guard { after, .. } => after.index(),
+                _ => block + 1,
+            };
+        }
+        Ok(())
+    }
+
     fn block(&mut self, block: usize, body: &mut ast::Block) -> Result<(), Issue> {
         for i in self.ir.blocks[block].ops.indices() {
             let id = OpId(i as u32);
             let op = self.ir.op(id);
             let mut statement: Statement = match self.plan.steps[i].action {
-                Action::Omit | Action::Inline | Action::Forward => continue,
-                Action::Bind => {
+                Action::Omit | Action::Inline | Action::Forward | Action::ImplicitReturn => {
+                    continue;
+                }
+                Action::Bind | Action::Update(_) => {
                     let mut left = Vec::with_capacity(op.writes.len());
                     for value in op.writes.indices() {
                         let binding = self.plan.bindings[value]
@@ -345,7 +385,7 @@ impl Writer<'_, '_> {
                         left.push(self.locals[binding.index()].clone().into());
                     }
                     let mut assign = Assign::new(left, vec![self.expression(id)?]);
-                    assign.prefix = true;
+                    assign.prefix = self.plan.steps[i].action == Action::Bind;
                     assign.into()
                 }
                 Action::Statement => self.statement(id)?,
@@ -355,8 +395,7 @@ impl Writer<'_, '_> {
                     };
                     let last = i + 1 == self.ir.ops.len();
                     let values = self.list(id, 0)?;
-                    let implicit = self.plan.terminal_else && block + 2 == self.ir.blocks.len();
-                    if (last || implicit) && values.is_empty() {
+                    if last && values.is_empty() {
                         continue;
                     }
                     let site = ast::ReturnSite {
@@ -371,18 +410,34 @@ impl Writer<'_, '_> {
                     }
                     .into()
                 }
-                Action::Guard { negate } => {
-                    let mut condition = self.read(id, 0)?;
-                    if negate {
-                        condition = ast::Unary::new(condition, Unary::Not).into();
-                    }
+                Action::Guard {
+                    negate,
+                    split,
+                    after,
+                } => {
+                    let condition = self.condition(id, negate)?;
                     let mut arm = ast::Block::default();
-                    self.block(block + 1, &mut arm)?;
+                    self.range(block + 1, split.index(), &mut arm)?;
                     let mut other = ast::Block::default();
-                    if self.plan.terminal_else && block + 3 == self.ir.blocks.len() {
-                        self.block(block + 2, &mut other)?;
+                    self.range(split.index(), after.index(), &mut other)?;
+                    // Adjacent short-circuit tests share the same skipped
+                    // continuation. Neither arm may carry a statement
+                    // before the inner test or a live alternative.
+                    if other.0.is_empty()
+                        && let [Statement::If(inner)] = &arm.0[..]
+                        && inner.else_block.lock().0.is_empty()
+                        && inner.node_origin.1.first() == self.lines(op).first()
+                    {
+                        let Some(Statement::If(mut inner)) = arm.0.pop() else {
+                            unreachable!()
+                        };
+                        inner.condition =
+                            ast::Binary::new(condition, inner.condition, Binary::And).into();
+                        inner.node_origin = Default::default();
+                        inner.into()
+                    } else {
+                        ast::If::new(condition, arm, other).into()
                     }
-                    ast::If::new(condition, arm, other).into()
                 }
             };
             if let Some(origin) = node_origins::statement_mut(&mut statement) {

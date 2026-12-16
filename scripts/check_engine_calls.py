@@ -17,6 +17,32 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_branches": """
+f.report(nil, true, log)
+f.report(11, false, log)
+f.report(11, true, log)
+f.report(false, true, log)
+local function left() log("left") return nil, "discard" end
+local function right() log("right") return false, 45 end
+log(f.chosen(true, left, right))
+log(f.chosen(false, left, right))
+log(f.default(false, 15, left))
+log(f.default(true, 15, right))
+local function observe(a, b)
+    log(f.order(a, b))
+    log(f.compare(a, b))
+end
+observe(1, 2)
+observe(1, 1)
+observe(2, 1)
+observe(0 / 0, 2)
+local mt = {
+    __lt = function(a,b) log("lt", a.tag, b.tag) return false end,
+    __le = function(a,b) log("le", a.tag, b.tag) return true end,
+    __eq = function(a,b) log("eq", a.tag, b.tag) return false end,
+}
+observe(setmetatable({tag="a"}, mt), setmetatable({tag="b"}, mt))
+""",
     "shape_and_select": """
 local service = {allows = function(self, target)
     log("allowed", target)
