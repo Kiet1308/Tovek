@@ -4065,7 +4065,15 @@ thread_local! {
     static REFERENCE_TERMINATOR_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What stands for a block's statements (but its final `if`): a label, or a
+/// Control owned by the surrounding region is emitted separately. A
+/// loop prefix qualifies only if its marker is the final statement.
+fn deferred_prefix_len(block: &Block) -> usize {
+    block.len() - usize::from(matches!(
+        block.last(), Some(Statement::If(_) | Statement::NumForInit(_) | Statement::GenericForInit(_))
+    ))
+}
+
+/// What stands for a block's ordinary statements: a label, or a
 /// `goto` when they end in a return. Structured code holds neither otherwise.
 fn deferred(node: NodeIndex, statements: &[Statement]) -> Option<Statement> {
     let label = || ast::Label(node.index().to_string());
@@ -4098,9 +4106,10 @@ fn each_arm(block: &mut Block, visit: &mut impl FnMut(&mut Block)) {
 /// Puts the statements of each deferred block, taken by `take`, in its place.
 fn fill_deferred(block: &mut Block, take: &mut impl FnMut(NodeIndex) -> Block) {
     let mut statements = |node| {
-        let mut statements = take(node).0;
-        statements.pop_if(|last| matches!(last, Statement::If(_)));
-        statements
+        let mut block = take(node);
+        let end = deferred_prefix_len(&block);
+        block.truncate(end);
+        block.0
     };
     each_arm(block, &mut |block| {
         if let [only] = &block[..] && let Some(node) = deferred_node(only) {
@@ -4273,6 +4282,8 @@ impl<'a> Builder<'a> {
                     .iter()
                     .skip(marker + 1)
                     .filter(|statement| !is_ignorable(statement));
+                // No code crosses the iterator evaluation.
+                suffix.clone().next()?;
                 if suffix
                     .clone()
                     .any(|statement| !is_reorderable_for_init_suffix(statement))
@@ -4383,6 +4394,23 @@ impl<'a> Builder<'a> {
         }
         self.arm_copies = ArmCopies::LargeOverlap;
         true
+    }
+
+    /// Ordinary outer loop setup is in the caller's path. A re-entry
+    /// wrapper inspects and moves individual statements, and nested
+    /// loops can still rewrite locals, so keep those prefixes concrete.
+    fn loop_prefix(&self, info: &LoopInfo, block: &Block, marker: usize, defer: bool, extra: usize) -> Block {
+        let prefix = &block[..marker];
+        if defer && marker + 1 == block.len() && !prefix.is_empty() {
+            debug_assert_eq!(deferred_prefix_len(block), marker);
+            let mut output = Block(Vec::with_capacity(1 + extra));
+            output.extend(deferred(info.init, prefix));
+            output
+        } else {
+            let mut output = Block(Vec::with_capacity(marker + extra));
+            output.extend(prefix.iter().cloned().map(|statement| self.rewrite_statement(statement)));
+            output
+        }
     }
 
     /// Both arms of a conditional walked the nodes `then_visited` holds that
@@ -5387,7 +5415,7 @@ impl<'a> Builder<'a> {
     /// hidden iterator state or exhaustion result to export.  We therefore
     /// reuse the typed exit handling while keeping the proof deliberately
     /// narrow (one init edge, one reducible body, and no post-prep suffix).
-    fn build_numeric_loop(&mut self, info: &LoopInfo, outer: Option<&LoopContext<'_>>) -> Option<PathResult> {
+    fn build_numeric_loop(&mut self, info: &LoopInfo, outer: Option<&LoopContext<'_>>, defer_init: bool) -> Option<PathResult> {
         let numeric = info.numeric.as_ref()?;
         if !self.visited.insert(info.init) {
             return None;
@@ -5564,9 +5592,7 @@ impl<'a> Builder<'a> {
         let step = self.rewrite_rvalue(numeric.step.clone());
         // Copy only the accepted prefix. Its rewrites are still the
         // incoming ones, before exports from inside the body exist.
-        let mut output = Block(Vec::with_capacity(init_index + 1 + exports.len()));
-        output.extend(init_block[..init_index].iter().cloned()
-            .map(|statement| self.rewrite_statement(statement)));
+        let mut output = self.loop_prefix(info, init_block, init_index, defer_init, 1 + exports.len());
         let header_output: Block = header_prefix()
             .cloned()
             .map(|statement| self.rewrite_statement(statement))
@@ -7394,8 +7420,10 @@ impl<'a> Builder<'a> {
         if info.while_condition.is_some() {
             return self.build_while_loop(info, outer);
         }
+        let defer_init = self.defer && allow_reentry && outer.is_none()
+            && self.open_loops == 1 && self.rewrite.is_empty();
         if info.numeric.is_some() {
-            return self.build_numeric_loop(info, outer);
+            return self.build_numeric_loop(info, outer, defer_init);
         }
         if !self.visited.insert(info.init) {
             return None;
@@ -7407,11 +7435,10 @@ impl<'a> Builder<'a> {
         let init_index = init_block
             .iter()
             .position(|statement| statement.as_generic_for_init().is_some())?;
-        let init_edges = self.function.edges(info.init).collect_vec();
-        if init_edges.len() != 1
-            || init_edges[0].target() != info.header
+        let init_edge = self.function.edges(info.init).exactly_one().ok()?;
+        if init_edge.target() != info.header
             || !matches!(
-                init_edges[0].weight().branch_type,
+                init_edge.weight().branch_type,
                 cfg::block::BranchType::Unconditional
             )
         {
@@ -7436,19 +7463,13 @@ impl<'a> Builder<'a> {
         // `for` is only legal when it is total/pure and independent of the
         // iterator RHS. Calls, metamethod-sensitive expressions, dynamic
         // table keys, and data dependencies remain fail-closed.
-        let init_suffix = init_block
-            .iter()
-            .skip(init_index + 1)
-            .filter(|statement| !is_ignorable(statement))
-            .cloned()
-            .collect_vec();
+        let init_suffix = || init_block[init_index + 1..].iter().filter(|statement| !is_ignorable(statement));
         // A suffix is emitted before the source-level `for`, so accept it only
         // after the explicit purity/dependency/cell checks below prove that
         // this tuple-staging commute cannot change an observable event.  The
         // checks reject calls, reads, protocol/result aliases, protected or
         // captured writes, and every non-local assignment.
-        if init_suffix
-            .iter()
+        if init_suffix()
             .any(|statement| !is_reorderable_for_init_suffix(statement))
         {
             return self.reject_unsafe(UnsafeStructureReason::ForInitSuffixOrder);
@@ -7460,82 +7481,77 @@ impl<'a> Builder<'a> {
         {
             return None;
         }
-        let mut output: Block = init_block
-            .iter()
-            .take(init_index)
-            .cloned()
-            .map(|statement| self.rewrite_statement(statement))
-            .collect_vec()
-            .into();
-        let right_reads = info
-            .right
-            .iter()
-            .flat_map(|value| value.values_read())
-            .cloned()
-            .collect::<FxHashSet<_>>();
-        let right_captures = info
-            .right
-            .iter()
-            .fold(FxHashSet::default(), |mut captures, value| {
-                // Only reference captures retain a mutable cell identity.
-                // `Upvalue::Copy` snapshots the value at closure construction,
-                // so rebinding that local in the init suffix cannot be
-                // observed through the iterator RHS.
-                collect_rvalue_ref_captures(value, &mut captures);
-                captures
-            });
-        let pre_init_captures = self
-            .analysis
-            .ref_captured_locals_before_init(self.function, info.init);
-        // A total/pure suffix expression may read an ordinary local when the
-        // iterator RHS cannot observe or mutate that local.  The previous
-        // read-free restriction rejected common optimizer output such as
-        // `local count = flag and 2 or 1`, even though the value-flow proof
-        // below establishes that `flag` is independent of the iterator tuple.
-        // Captured locals remain fail-closed because an indirect callable RHS
-        // has no effect summary precise enough to prove their stability.
-        if init_suffix.iter().any(|statement| {
-            statement
-                .any_local_read(&mut |read| pre_init_captures.contains(read) || right_captures.contains(read))
-        }) {
-            return None;
-        }
-        if init_suffix.iter().any(|statement| {
-            statement.any_local_write(&mut |written| {
-                right_reads.contains(written) || self.protected_locals.contains(written)
-            })
-        }) {
-            return None;
-        }
-        if init_suffix.iter().any(|statement| {
-            statement
-                .any_local_write(&mut |written| right_captures.contains(written))
-        }) {
-            // A closure in the iterator RHS may observe this cell while the
-            // iterator is prepared.  Moving the suffix write before that call
-            // would change the captured value.  Captures that occur only in
-            // the loop body are safe: the suffix already executes before the
-            // first FORGLOOP iteration, so moving it before the source-level
-            // `for` preserves the value seen when those closures are created.
-            return self.reject_unsafe(UnsafeStructureReason::CapturedCellReorder);
-        }
-        // The RHS can call through an existing local closure.  Since this
-        // structurer cannot summarize indirect callable effects precisely,
-        // keep any write to a closure-captured cell established before this
-        // preparation fail-closed.  Closures created only in the loop body or
-        // after it cannot observe the iterator call and are safe to ignore.
-        if init_suffix.iter().any(|statement| {
-            statement
-                .any_local_write(&mut |written| pre_init_captures.contains(written))
-        }) {
-            return self.reject_unsafe(UnsafeStructureReason::CapturedCellReorder);
-        }
-        output.extend(
-            init_suffix
+        let mut output = self.loop_prefix(info, init_block, init_index, defer_init, 1);
+        if init_suffix().next().is_some() {
+            let right_reads = info
+                .right
                 .iter()
+                .flat_map(|value| value.values_read())
                 .cloned()
-                .map(|statement| self.rewrite_statement(statement)),
-        );
+                .collect::<FxHashSet<_>>();
+            let right_captures = info
+                .right
+                .iter()
+                .fold(FxHashSet::default(), |mut captures, value| {
+                    // Only reference captures retain a mutable cell identity.
+                    // `Upvalue::Copy` snapshots the value at closure construction,
+                    // so rebinding that local in the init suffix cannot be
+                    // observed through the iterator RHS.
+                    collect_rvalue_ref_captures(value, &mut captures);
+                    captures
+                });
+            let pre_init_captures = self
+                .analysis
+                .ref_captured_locals_before_init(self.function, info.init);
+            // A total/pure suffix expression may read an ordinary local when the
+            // iterator RHS cannot observe or mutate that local.  The previous
+            // read-free restriction rejected common optimizer output such as
+            // `local count = flag and 2 or 1`, even though the value-flow proof
+            // below establishes that `flag` is independent of the iterator tuple.
+            // Captured locals remain fail-closed because an indirect callable RHS
+            // has no effect summary precise enough to prove their stability.
+            if init_suffix().any(|statement| {
+                statement
+                    .any_local_read(&mut |read| pre_init_captures.contains(read) || right_captures.contains(read))
+            }) {
+                return None;
+            }
+            if init_suffix().any(|statement| {
+                statement.any_local_write(&mut |written| {
+                    right_reads.contains(written) || self.protected_locals.contains(written)
+                })
+            }) {
+                return None;
+            }
+            if init_suffix().any(|statement| {
+                statement
+                    .any_local_write(&mut |written| right_captures.contains(written))
+            }) {
+                // A closure in the iterator RHS may observe this cell while the
+                // iterator is prepared.  Moving the suffix write before that call
+                // would change the captured value.  Captures that occur only in
+                // the loop body are safe: the suffix already executes before the
+                // first FORGLOOP iteration, so moving it before the source-level
+                // `for` preserves the value seen when those closures are created.
+                return self.reject_unsafe(UnsafeStructureReason::CapturedCellReorder);
+            }
+            // The RHS can call through an existing local closure.  Since this
+            // structurer cannot summarize indirect callable effects precisely,
+            // keep any write to a closure-captured cell established before this
+            // preparation fail-closed.  Closures created only in the loop body or
+            // after it cannot observe the iterator call and are safe to ignore.
+            if init_suffix().any(|statement| {
+                statement
+                    .any_local_write(&mut |written| pre_init_captures.contains(written))
+            }) {
+                return self.reject_unsafe(UnsafeStructureReason::CapturedCellReorder);
+            }
+            output.extend(
+                init_suffix()
+                    .cloned()
+                    .map(|statement| self.rewrite_statement(statement)),
+            );
+        }
         let mut exports = self.exports_for(info);
         let (adapters, exhaustion_region) = match self.normal_adapter_nodes(info, &info.res_locals, &exports) {
             Some(adapters) => (adapters, false),
@@ -7683,7 +7699,7 @@ impl<'a> Builder<'a> {
         // the surrounding path would run it before the RHS, while emitting it
         // in the body would run it once per iteration.  Reject every such
         // transfer until tuple staging gives it an exact placement.
-        if !init_edges[0].weight().arguments.is_empty() {
+        if !init_edge.weight().arguments.is_empty() {
             return self.reject_unsafe(UnsafeStructureReason::ForInitEdgeTransferOrder);
         }
         if self.analysis.proof_nodes(self.function, protocol_locals.iter().map(RcLocal::stable_id),
@@ -7694,7 +7710,7 @@ impl<'a> Builder<'a> {
         }) {
             return self.reject_unsafe(UnsafeStructureReason::ForProtocolEdgeTransfer);
         }
-        if init_suffix.iter().any(|statement| {
+        if init_suffix().any(|statement| {
             statement
                 .values_read()
                 .into_iter()
@@ -11746,8 +11762,7 @@ fn region_size(function: &Function, block: &Block, defer: bool) -> Option<u64> {
     let size = if defer {
         ast::telemetry::count_nodes_expanded(block, false, |statement| {
             let source = function.block(deferred_node(statement)?)?;
-            let end = source.len() - usize::from(matches!(source.last(), Some(Statement::If(_))));
-            Some(&source[..end])
+            Some(&source[..deferred_prefix_len(source)])
         })
     } else {
         ast::telemetry::count_nodes(block, false)
@@ -16869,6 +16884,31 @@ mod tests {
         assert!(output.contains("for i = 1, 3 do"), "{output}");
         assert!(!output.contains("NumForInit"), "{output}");
         assert!(!output.contains("goto "), "{output}");
+
+        // The setup can move once outside a loop. Its source CFG must
+        // remain intact until the complete structure has been accepted.
+        let mut with_setup = function.clone();
+        let mut call = Call::new(Global::from("prepare").into(), vec![]);
+        call.node_origin = ast::node_origins::Origin::synthesized("test_setup");
+        with_setup.block_mut(init).unwrap().insert(0, call.into());
+        let borrowed = production_lift(with_setup.clone()).unwrap();
+        let mut plain = with_setup.clone();
+        plain.block_mut(init).unwrap()[0].as_call_mut().unwrap().node_origin =
+            ast::node_origins::Origin::synthesized("test_setup");
+        let StructureAttempt::Structured(moved) =
+            super::lift_attempt_moving_with_ignored_locals(&mut plain, &FxHashSet::default()) else { panic!() };
+        assert_eq!(moved.to_string(), borrowed.to_string());
+        assert_eq!(moved.to_string().matches("prepare()").count(), 1);
+        assert!(!moved[0].as_call().unwrap().node_origin.0.as_ref().unwrap().cloned);
+        assert!(plain.block(init).unwrap().is_empty());
+
+        // A backedge to preparation runs that call inside the wrapper.
+        with_setup.block_mut(exit).unwrap().clear();
+        with_setup.set_edges(exit, vec![(init, BlockEdge::new(BranchType::Unconditional))]);
+        let repeated = production_lift(with_setup).unwrap().to_string();
+        assert!(repeated.starts_with("while true do\n\tprepare()"), "{repeated}");
+        assert_eq!(repeated.matches("prepare()").count(), 1);
+        assert!(!repeated.contains("goto "));
 
         function.block_mut(exit).unwrap().0.clear();
         function.set_edges(exit, vec![(
