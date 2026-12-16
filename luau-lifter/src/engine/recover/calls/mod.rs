@@ -45,6 +45,7 @@ struct Proposal {
 struct Choice {
     helper: usize,
     outputs: usize,
+    eager: usize,
     args: Vec<Atom>,
     evidence: evidence::Evidence,
     projection: Projection,
@@ -191,13 +192,15 @@ fn proposals(
             let h = &facts.chunk.functions[callee.proto.index()];
             let c = &facts.chunk.functions[caller.proto.index()];
             let solve = |pattern: &Summary| {
+                let prefix = pattern.prefix(site)?;
                 let args =
-                    pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, site))?;
-                let evidence = evidence::witness(facts, callee.proto, caller.proto, &args, site)?;
+                    pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, prefix))?;
+                let evidence = evidence::witness(facts, callee.proto, caller.proto, &args, prefix)?;
                 let projection = pattern.projection(site)?;
                 pattern.certifies(&args, site).then_some(Choice {
                     helper,
                     outputs: site.width(),
+                    eager: prefix.len(),
                     args,
                     evidence,
                     projection,
@@ -368,6 +371,7 @@ pub(in crate::engine) fn whole_functions(
                 let args = arguments(
                     &choice.args,
                     summary,
+                    choice.eager,
                     &caller.parameters,
                     &chunk.string_table,
                 )?;
@@ -426,10 +430,11 @@ pub(in crate::engine) fn whole_functions(
 fn arguments(
     args: &[Atom],
     summary: &Summary,
+    eager: usize,
     parameters: &[RcLocal],
     strings: &[&[u8]],
 ) -> Option<Vec<RValue>> {
-    if !summary.replays_arguments(args) {
+    if !summary.replays_arguments(args, eager) {
         return None;
     }
     args.iter()
@@ -437,11 +442,7 @@ fn arguments(
             let Atom::Snapshot(index) = arg else {
                 return arg.argument(parameters, strings);
             };
-            let (callee, actuals) = summary
-                .snapshots
-                .get(usize::from(index))?
-                .inputs
-                .split_first()?;
+            let (callee, actuals) = summary.argument_inputs(index)?;
             let arguments = actuals
                 .iter()
                 .map(|a| a.argument(parameters, strings))

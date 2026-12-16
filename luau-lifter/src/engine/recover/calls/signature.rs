@@ -8,6 +8,7 @@
 use super::summary::{Operator, Summary, Token};
 use crate::{deserializer::function::Function, instruction::Instruction, op_code::OpCode::*};
 
+const INVOKE: u32 = 1 << 28;
 const TEST: u32 = 1 << 29;
 const METHOD: u32 = 1 << 30;
 const REDUCTION: u32 = 1 << 31;
@@ -41,27 +42,34 @@ impl Shape {
                 LOP_JUMPIFLE | LOP_JUMPIFNOTLE => TEST | (1 << Operator::LessEqual as u8),
                 LOP_JUMPIFLT | LOP_JUMPIFNOTLT => TEST | (1 << Operator::Less as u8),
                 LOP_NAMECALL => METHOD,
+                LOP_CALL | LOP_CALLFB => INVOKE,
                 LOP_FORNPREP => REDUCTION,
                 LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => 1 << Operator::Index as u8,
                 LOP_CONCAT => 1 << Operator::Concat as u8,
                 LOP_MINUS => 1 << Operator::Minus as u8,
                 LOP_NOT => 1 << Operator::Not as u8,
-                code => Operator::arithmetic(code).map_or(0, |op| 1 << op as u8),
+                LOP_LENGTH => 1 << Operator::Length as u8,
+                code => Operator::binary(code).map_or(0, |op| 1 << op as u8),
             };
         }
         shape
     }
 
     pub fn required(site: &Summary) -> Self {
-        let effects = site.tokens.iter().fold(0, |mask, token| {
-            mask | match token {
-                Token::Compute(op, ..) => 1 << *op as u8,
-                Token::Reduction { operator, .. } => REDUCTION | (1 << *operator as u8),
-                Token::Test(_) => TEST,
-                Token::Method(..) => METHOD,
-                _ => 0,
-            }
-        });
+        // The leading calls might be arguments. Requiring them in the
+        // helper would exclude valid matches before solving the boundary.
+        let effects = site.tokens[site.snapshots.len()..]
+            .iter()
+            .fold(0, |mask, token| {
+                mask | match token {
+                    Token::Compute(op, ..) => 1 << *op as u8,
+                    Token::Reduction { operator, .. } => REDUCTION | (1 << *operator as u8),
+                    Token::Test(_) => TEST,
+                    Token::Method(..) => METHOD,
+                    Token::Invoke(..) => INVOKE,
+                    _ => 0,
+                }
+            });
         let width = site.width();
         let returns = if site.open {
             1

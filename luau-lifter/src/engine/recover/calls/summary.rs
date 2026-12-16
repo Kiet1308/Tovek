@@ -9,6 +9,7 @@ use crate::{
     op_code::OpCode::*,
 };
 
+mod compare;
 mod reduction;
 
 const PATH_BUDGET: usize = 160;
@@ -21,7 +22,7 @@ pub(super) enum Atom {
     Text(usize),
     Boolean(bool),
     Nil,
-    /// The fixed scalar result of the nth eager call, in evaluation order.
+    /// Only in a proposed substitution, referring to an argument effect.
     Snapshot(u8),
     Event(u16),
 }
@@ -57,9 +58,22 @@ pub(super) enum Operator {
     LessEqual,
     Index,
     Concat,
+    And,
+    Or,
+    Length,
 }
 
 impl Operator {
+    /// AND/OR instructions select between values already in registers.
+    /// A branch computing its right operand conditionally remains a Test.
+    pub(super) fn binary(code: crate::op_code::OpCode) -> Option<Self> {
+        match code {
+            LOP_AND | LOP_ANDK => Some(Self::And),
+            LOP_OR | LOP_ORK => Some(Self::Or),
+            _ => Self::arithmetic(code),
+        }
+    }
+
     pub(super) fn arithmetic(code: crate::op_code::OpCode) -> Option<Self> {
         Some(match code {
             LOP_ADD | LOP_ADDK => Self::Add,
@@ -86,18 +100,17 @@ pub(super) enum Token {
         args: Box<[Atom; 4]>,
     },
     Method(usize, Vec<Atom>),
+    Invoke(Demand, Vec<Atom>),
     Test(Atom),
     Return(Vec<Atom>),
     Otherwise,
     End,
 }
 
-/// A callback completed before the helper's first observable operation.
-/// Only a parameter may be the callee. Its operands may not depend on
-/// another callback, so the calls can be spelled as sibling arguments.
+/// Coordinates for a leading event the caller can spell as an argument.
+/// Its operands remain in the event stream even if the boundary changes.
 #[derive(Debug)]
 pub(super) struct Snapshot {
-    pub inputs: Vec<Atom>,
     pub register: u8,
     pub after: Pc,
 }
@@ -240,147 +253,6 @@ impl Summary {
             result_pcs: builder.result_pcs,
         })
     }
-
-    pub fn projection(&self, caller: &Self) -> Option<Projection> {
-        if self.open == caller.open && self.results == caller.results {
-            Some(Projection::All)
-        } else if !caller.open && caller.results == 1 && (self.open || self.results > 1) {
-            Some(Projection::First)
-        } else {
-            None
-        }
-    }
-
-    /// Infer one simultaneous substitution, shared by every path. Unused
-    /// parameters are unknown even when passing nil would produce similar text.
-    pub fn solve(&self, caller: &Self, erased: impl Fn(u8) -> Option<Atom>) -> Option<Vec<Atom>> {
-        let projection = self.projection(caller)?;
-        if !self.snapshots.is_empty() || self.tokens.len() != caller.tokens.len() {
-            return None;
-        }
-        let mut bindings = vec![None; self.parameters as usize];
-        let mut bind = |formal: Atom, actual: Atom| -> Option<()> {
-            match formal {
-                Atom::Argument(i) if !matches!(actual, Atom::Event(_)) => {
-                    let slot = bindings.get_mut(i as usize)?;
-                    (*slot.get_or_insert(actual) == actual).then_some(())
-                }
-                _ => (formal == actual).then_some(()),
-            }
-        };
-        for (pattern, actual) in self.tokens.iter().zip(&caller.tokens) {
-            match (pattern, actual) {
-                (Token::Compute(op, a, b), Token::Compute(other, x, y)) if op == other => {
-                    bind(*a, *x)?;
-                    match (b, y) {
-                        (Some(b), Some(y)) => bind(*b, *y)?,
-                        (None, None) => {}
-                        _ => return None,
-                    }
-                }
-                (
-                    Token::Reduction {
-                        operator,
-                        counter_first,
-                        args,
-                    },
-                    Token::Reduction {
-                        operator: other,
-                        counter_first: order,
-                        args: inputs,
-                    },
-                ) if operator == other && counter_first == order => {
-                    for (&formal, &actual) in args.iter().zip(inputs.iter()) {
-                        bind(formal, actual)?;
-                    }
-                }
-                (Token::Test(a), Token::Test(x)) => bind(*a, *x)?,
-                (Token::Method(a, inputs), Token::Method(b, args))
-                    if a == b && inputs.len() == args.len() =>
-                {
-                    for (&formal, &actual) in inputs.iter().zip(args) {
-                        bind(formal, actual)?;
-                    }
-                }
-                (Token::Return(a), Token::Return(x))
-                    if a.len() == x.len() || projection == Projection::First =>
-                {
-                    for (&a, &x) in a.iter().zip(x) {
-                        bind(a, x)?;
-                    }
-                }
-                (Token::Otherwise, Token::Otherwise) | (Token::End, Token::End) => {}
-                _ => return None,
-            }
-        }
-        bindings
-            .into_iter()
-            .enumerate()
-            .map(|(i, value)| {
-                value.or_else(|| {
-                    if projection != Projection::First && caller.snapshots.is_empty() {
-                        return None;
-                    }
-                    let arg = erased(i as u8)?;
-                    (projection == Projection::First || matches!(arg, Atom::Snapshot(_)))
-                        .then_some(arg)
-                })
-            })
-            .collect()
-    }
-
-    /// Reconstruct the proposed helper expansion independently and compare
-    /// the exact stream, rather than trusting the solver's partial matches.
-    pub fn certifies(&self, args: &[Atom], caller: &Self) -> bool {
-        if args.len() != self.parameters as usize
-            || self.projection(caller).is_none()
-            || !self.snapshots.is_empty()
-            || !caller.replays_arguments(args)
-            || self.tokens.len() != caller.tokens.len()
-            || args.iter().any(|a| {
-                matches!(a, Atom::Event(_))
-                    || matches!(a, Atom::Argument(i) if *i >= caller.parameters)
-            })
-        {
-            return false;
-        }
-        let substitute = |a: Atom| match a {
-            Atom::Argument(i) => args[i as usize],
-            a => a,
-        };
-        self.tokens
-            .iter()
-            .zip(&caller.tokens)
-            .all(|(token, other)| match token {
-                Token::Compute(op, a, b) => {
-                    Token::Compute(*op, substitute(*a), b.map(substitute)) == *other
-                }
-                Token::Reduction { operator, counter_first, args } => matches!(other,
-                    Token::Reduction { operator: actual, counter_first: order, args: inputs }
-                    if operator == actual && counter_first == order
-                        && args.iter().copied().map(substitute).eq(inputs.iter().copied())),
-                Token::Test(a) => Token::Test(substitute(*a)) == *other,
-                Token::Method(name, inputs) => matches!(other, Token::Method(target, args)
-                    if name == target && inputs.iter().copied().map(substitute).eq(args.iter().copied())),
-                Token::Return(values) => matches!(other, Token::Return(outputs)
-                if values.iter().take(usize::from(caller.results)).copied().map(substitute).eq(outputs.iter().copied())),
-                other_token => other_token == other,
-            })
-    }
-}
-
-impl Summary {
-    /// Each eager evaluation must appear once in the argument list, in
-    /// bytecode order. A helper may read its parameter more than once, in
-    /// reverse order, on one path only or not at all.
-    pub fn replays_arguments(&self, args: &[Atom]) -> bool {
-        args.iter()
-            .filter_map(|arg| match arg {
-                Atom::Snapshot(i) => Some(usize::from(*i)),
-                _ => None,
-            })
-            .eq(0..self.snapshots.len())
-    }
 }
 
 struct Builder<'a, 'code> {
@@ -441,36 +313,65 @@ impl Builder<'_, '_> {
                 } => continue,
                 Instruction::BC {
                     op_code: LOP_CALL | LOP_CALLFB,
-                    b,
-                    c: 2,
+                    b: 1..,
                     ..
-                } if b != 0 && self.tokens.is_empty() && block == BlockId(0) => {
+                } => {
                     let pack = ir.packs[op.produces?.index()];
-                    let inputs = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
-                    if op.consumes.is_some()
-                        || pack.demand != Demand::One
-                        // A later call frame must leave all earlier results below it.
-                        || self.snapshots.last().is_some_and(|v| v.register >= pack.base.0)
-                        || !matches!(inputs.first(), Some(Atom::Argument(_)))
-                        || inputs
-                            .iter()
-                            .any(|a| matches!(a, Atom::Snapshot(_) | Atom::Event(_)))
-                    {
+                    if op.consumes.is_some() {
                         return None;
                     }
-                    let ordinal = u8::try_from(self.snapshots.len()).ok()?;
-                    self.snapshots.push(Snapshot {
-                        inputs,
-                        register: pack.base.0,
-                        after: op.end,
-                    });
-                    Atom::Snapshot(ordinal)
+                    let inputs = (0..operands.len()).map(read).collect::<Option<Vec<_>>>()?;
+                    if !matches!(inputs.first(), Some(Atom::Argument(_))) {
+                        return None;
+                    }
+                    let ordinal = self.tokens.len();
+                    // Keep the longest independent prefix as potential
+                    // arguments. These *same* events can instead belong to
+                    // the helper body. Only matching fixes that boundary.
+                    if block == BlockId(0)
+                        && self.snapshots.len() == ordinal
+                        && pack.demand == Demand::One
+                        && self
+                            .snapshots
+                            .last()
+                            .is_none_or(|last| last.register < pack.base.0)
+                        && !inputs.iter().any(|a| matches!(a, Atom::Event(_)))
+                    {
+                        self.snapshots.push(Snapshot {
+                            register: pack.base.0,
+                            after: op.end,
+                        });
+                    }
+                    self.tokens.push(Token::Invoke(pack.demand, inputs));
+                    let result = Atom::Event(ordinal as u16);
+                    match pack.demand {
+                        Demand::Discard if op.writes.len() == 0 => continue,
+                        Demand::One => result,
+                        Demand::Open if ir.blocks.len() == 1 && i + 2 == ir.ops.len() => {
+                            // No open arguments, stores or delayed consumers.
+                            let ret = OpId(id.0 + 1);
+                            if opcode(ir.instruction(ret)) != LOP_RETURN
+                                || ir.op(ret).consumes != op.produces
+                                || !ir.operands(ret).is_empty()
+                            {
+                                return None;
+                            }
+                            self.open = true;
+                            self.results = Some(1);
+                            self.tokens.push(Token::Return(vec![result]));
+                            return Some(());
+                        }
+                        _ => return None,
+                    }
                 }
                 Instruction::BC {
                     op_code: LOP_NAMECALL,
                     aux,
                     ..
-                } if self.tokens.is_empty() && ir.blocks.len() == 1 && i + 2 == ir.ops.len() => {
+                } if self.tokens.len() == self.snapshots.len()
+                    && ir.blocks.len() == 1
+                    && i + 2 == ir.ops.len() =>
+                {
                     let Constant::String(name) = *self.constants.get(aux as usize)? else {
                         return None;
                     };
@@ -490,8 +391,9 @@ impl Builder<'_, '_> {
                         Demand::One if ir.operands(ret) == [ValueId(op.writes.start)] => {}
                         _ => return None,
                     }
+                    let result = Atom::Event(self.tokens.len() as u16);
                     self.tokens.push(Token::Method(name, args));
-                    self.tokens.push(Token::Return(vec![Atom::Event(0)]));
+                    self.tokens.push(Token::Return(vec![result]));
                     self.results = Some(1);
                     return Some(());
                 }
@@ -586,8 +488,12 @@ impl Builder<'_, '_> {
                 Instruction::BC {
                     op_code: LOP_NOT, ..
                 } => self.compute(Operator::Not, read(0)?, None),
+                Instruction::BC {
+                    op_code: LOP_LENGTH,
+                    ..
+                } => self.compute(Operator::Length, read(0)?, None),
                 Instruction::BC { op_code, b, c, .. } => {
-                    let operator = Operator::arithmetic(op_code)?;
+                    let operator = Operator::binary(op_code)?;
                     let (lhs, rhs) = if matches!(op_code, LOP_SUBRK | LOP_DIVRK) {
                         (k(b.into())?, read(0)?)
                     } else if operands.len() == 1 {

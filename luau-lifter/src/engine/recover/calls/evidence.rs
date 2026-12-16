@@ -3,7 +3,7 @@
 
 use super::{
     Declaration,
-    summary::{Atom, Summary},
+    summary::{Atom, Snapshot},
 };
 use crate::deserializer::function::Function;
 use crate::engine::{facts::Facts, ir::ProtoId};
@@ -20,8 +20,13 @@ pub(super) enum Evidence {
 
 /// Match a formal to a unique result register at the start of the copied
 /// body. All sibling arguments have finished evaluating by this boundary.
-fn snapshot_binding(h: &Function, c: &Function, slot: u8, site: &Summary) -> Option<(u8, usize)> {
-    let start = site.snapshots.last()?.after.index();
+fn snapshot_binding(
+    h: &Function,
+    c: &Function,
+    slot: u8,
+    prefix: &[Snapshot],
+) -> Option<(u8, usize)> {
+    let start = prefix.last()?.after.index();
     let name = parameter(h, slot)?.name_index;
     let mut ranges = c.debug_locals.iter().filter(|d| {
         d.name_index == name
@@ -41,8 +46,7 @@ fn snapshot_binding(h: &Function, c: &Function, slot: u8, site: &Summary) -> Opt
     {
         return None;
     }
-    let mut sources = site
-        .snapshots
+    let mut sources = prefix
         .iter()
         .enumerate()
         .filter(|(_, call)| call.register == range.register);
@@ -59,9 +63,9 @@ pub(super) fn erased_argument(
     h: &Function,
     c: &Function,
     slot: u8,
-    site: &Summary,
+    prefix: &[Snapshot],
 ) -> Option<Atom> {
-    if let Some((index, _)) = snapshot_binding(h, c, slot, site) {
+    if let Some((index, _)) = snapshot_binding(h, c, slot, prefix) {
         return Some(Atom::Snapshot(index));
     }
     let name = parameter(h, slot)?.name_index;
@@ -155,7 +159,7 @@ pub(super) fn witness(
     helper: ProtoId,
     caller: ProtoId,
     args: &[Atom],
-    site: &Summary,
+    prefix: &[Snapshot],
 ) -> Option<Evidence> {
     let h = &facts.chunk.functions[helper.index()];
     let c = &facts.chunk.functions[caller.index()];
@@ -177,7 +181,7 @@ pub(super) fn witness(
     let mut distinct = false;
     for (i, &arg) in args.iter().enumerate() {
         if let Atom::Snapshot(ordinal) = arg {
-            let (index, end) = snapshot_binding(h, c, i as u8, site)?;
+            let (index, end) = snapshot_binding(h, c, i as u8, prefix)?;
             if index != ordinal || *interval_end.get_or_insert(end) != end {
                 return None;
             }

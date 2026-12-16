@@ -144,6 +144,7 @@ pub(super) fn pack(
                 gain: width as u16 + 1,
                 call: Choice {
                     helper,
+                    eager: 0,
                     args,
                     projection: Projection::All,
                     evidence: Evidence::PrivateLine,
@@ -179,6 +180,7 @@ mod tests {
             gain,
             call: Choice {
                 helper,
+                eager: 0,
                 args: vec![Atom::Argument(1)],
                 projection: Projection::All,
                 evidence: Evidence::PrivateLine,
