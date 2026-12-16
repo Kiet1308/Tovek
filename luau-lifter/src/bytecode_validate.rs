@@ -152,6 +152,14 @@ mod tests {
             bc(LOP_CALL, 0, 0, 0), ret()];
         assert!(check(fallback(0), vec![Constant::String(0)]).is_ok());
         assert!(check(fallback(1), vec![Constant::String(0)]).is_err());
+        // `pcall(g, f())` is the same through FASTPCALL, and `m.max(f())` of a
+        // `local m = math` loads the callee from the alias below the arguments.
+        assert!(check(vec![bc(LOP_CALL, 3, 1, 0), bc(LOP_FASTPCALL, 0, 0, 2), import(), nop(),
+            bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(0)]).is_ok());
+        let member = |target| vec![bc(LOP_CALL, 3, 1, 0), bc(LOP_FASTCALL, 18, 0, 2),
+            bc(LOP_GETTABLEKS, target, 0, 0), nop(), bc(LOP_CALL, 1, 0, 0), bc(LOP_RETURN, 1, 0, 0)];
+        assert!(check(member(1), vec![Constant::String(0)]).is_ok());
+        assert!(check(member(2), vec![Constant::String(0)]).is_err());
         // NAMECALL performs its lookup after the spreading argument in source too.
         assert!(check(vec![bc(LOP_CALL, 2, 1, 0), bc(LOP_NAMECALL, 0, 1, 0), nop(),
             bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(0)]).is_ok());
@@ -531,18 +539,20 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
     Ok(())
 }
 
-/// The open-argument CALL of a `FASTCALL` at `pc` whose fallback only loads
-/// that CALL's callee: GETIMPORT, MOVE or GETUPVAL (an alias), or GETGLOBAL
-/// then GETTABLEKS past 1023 constants. C is the offset to that CALL.
+/// The open-argument CALL of a `FASTCALL` or `FASTPCALL` at `pc` whose
+/// fallback only loads that CALL's callee: GETIMPORT, MOVE or GETUPVAL (an
+/// alias), GETTABLEKS of a library alias (`local m = math`), or GETGLOBAL then
+/// GETTABLEKS past 1023 constants. C is the offset to that CALL.
 fn fastcall_fallback_consumer(code: &[Instruction], pc: usize) -> Option<usize> {
-    let Instruction::BC { op_code: LOP_FASTCALL, c, .. } = code[pc] else { return None };
+    let Instruction::BC { op_code: LOP_FASTCALL | LOP_FASTPCALL, c, .. } = code[pc] else { return None };
     let consumer = pc + 1 + usize::from(c);
     let Some(&Instruction::BC { op_code: LOP_CALL, a: callee, b: 0, .. }) = code.get(consumer) else { return None };
     let mut at = pc + 1;
     while at < consumer {
         let loads_callee = match code[at] {
             Instruction::AD { op_code: LOP_GETIMPORT, a, .. } | Instruction::BC { op_code: LOP_GETGLOBAL | LOP_MOVE | LOP_GETUPVAL, a, .. } => a == callee,
-            Instruction::BC { op_code: LOP_GETTABLEKS, a, b, .. } => a == callee && b == callee,
+            // The table is an alias below the arguments or the callee's own register.
+            Instruction::BC { op_code: LOP_GETTABLEKS, a, b, .. } => a == callee && b <= callee,
             _ => false,
         };
         if !loads_callee { return None; }

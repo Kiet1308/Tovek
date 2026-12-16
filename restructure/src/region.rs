@@ -2658,7 +2658,7 @@ mod lazy_analysis_regressions {
         let analysis = Analysis::new(&function).unwrap();
         assert!(analysis.liveness.get().is_none());
         for shared_tail in [true, false] {
-            assert!(matches!(structure_once(&function, &analysis, &FxHashSet::default(), shared_tail),
+            assert!(matches!(structure_once(&function, &analysis, &FxHashSet::default(), shared_tail, false),
                 StructureAttempt::Structured(_)));
             assert!(analysis.liveness.get().is_none());
         }
@@ -2787,16 +2787,11 @@ mod shared_tail_regressions {
             let expected = query(&builder, left, right, None, None, true);
             let actual = query(&builder, left, right, None, None, false);
             assert_eq!(actual.0, expected.0);
-            if count <= 256 {
-                assert_eq!(actual.0, Some(tail[0]));
-                assert_eq!(expected.1, 2 + 2 * count);
-                assert_eq!(actual.1, 4);
-                assert_eq!(actual.2, 2 * count + 6);
-            } else {
-                assert_eq!(actual, expected);
-                assert_eq!(actual.0, None);
-                assert_eq!(actual.1, 2);
-            }
+            assert_eq!(actual.0, Some(tail[0]));
+            // A longer tail is tried from its entries only.
+            assert_eq!(expected.1, if count <= 256 { 2 + 2 * count } else { 4 });
+            assert_eq!(actual.1, 4);
+            assert_eq!(actual.2, 2 * count + 6);
         }
     }
 
@@ -3581,6 +3576,11 @@ struct Builder<'a> {
     /// readability optimization can never turn a structurable function into
     /// an unsupported one.
     allow_shared_tail: bool,
+    /// Also build the plainer shapes kept for functions nothing else
+    /// structures: a `for` loop's exhaustion region
+    /// ([`Self::may_build_exhaustion_region`]), which may repeat code other
+    /// paths reach too, and arms that export one result each.
+    last_resort: bool,
     /// Joins of the shared-tail conditionals being built, innermost last.
     /// Such a join is emitted once after its `if`, so a nested conditional
     /// may target it as a guard even when it is a small terminal.
@@ -3588,6 +3588,10 @@ struct Builder<'a> {
     /// The blocks each local occurs in (nested statements included), for
     /// `copied_cell_renames`; built on first use.
     local_blocks: OnceCell<FxHashMap<RcLocal, FxHashSet<NodeIndex>>>,
+    /// Blocks this attempt may still walk. A conditional with no join walks
+    /// the code both arms reach once per arm, so a chain of them doubles its
+    /// walk at every link (#10); past the budget the attempt is refused.
+    steps_left: usize,
 }
 
 impl<'a> Builder<'a> {
@@ -3689,8 +3693,10 @@ impl<'a> Builder<'a> {
             protected_locals,
             unsafe_reason,
             allow_shared_tail: true,
+            last_resort: false,
             shared_joins: Vec::new(),
             local_blocks: OnceCell::new(),
+            steps_left: analysis.nodes.len().saturating_mul(64).max(1 << 14),
         }
     }
 
@@ -3907,10 +3913,58 @@ impl<'a> Builder<'a> {
                     );
                     then_map.insert(key, export);
                 }
+                // A loop in each arm carries the result out in an export of
+                // its own: both store it back into the result they share.
+                (Some(then_export), Some(else_export)) if self.last_resort && !base.contains_key(&key) => {
+                    for (block, export) in [(&mut *then_block, then_export), (&mut *else_block, else_export)] {
+                        insert_before_terminal(
+                            block,
+                            Assign::new(vec![LValue::Local(key.clone())], vec![RValue::Local(export)]).into(),
+                        );
+                    }
+                    then_map.remove(&key);
+                    else_map.remove(&key);
+                }
                 _ => return None,
             }
         }
         Some(())
+    }
+
+    /// Whether the code from `normal_exit` to the join, which a `break` skips
+    /// (the rest of an inlined helper whose loop returned), may run under a
+    /// flag after the loop however it branches or loops. It must read no
+    /// iteration value it did not store itself: the VM's results are not
+    /// defined on exhaustion. The walk that builds it proves the rest.
+    fn may_build_exhaustion_region(&self, info: &LoopInfo, results: &[RcLocal]) -> bool {
+        self.last_resort
+            && info.normal_exit != info.join
+            && info.normal_exit != info.body_entry
+            && !info.nodes.contains(&info.normal_exit)
+            && !results.iter().any(|result| self.analysis.liveness(self.function).live_in(info.normal_exit, result))
+    }
+
+    /// The code [`Self::may_build_exhaustion_region`] allowed, for the `if`
+    /// that runs it after the loop. A loop inside it may carry a result out in an
+    /// export of its own; the paths around the region store the result
+    /// itself, so it is stored back where the join reads it.
+    fn build_exhaustion_region(&mut self, info: &LoopInfo, outer: Option<&LoopContext<'_>>) -> Option<Block> {
+        let base_rewrite = self.rewrite.clone();
+        let region = self.build_path(info.normal_exit, Some(info.join), outer)?;
+        if region.next.is_some_and(|next| next != info.join) {
+            return None;
+        }
+        let mut block = region.block;
+        let exported = std::mem::replace(&mut self.rewrite, base_rewrite);
+        if region.next.is_some() {
+            for (local, export) in exported.into_iter().sorted_by_key(|(local, _)| local.stable_id()) {
+                let stored = self.rewrite.get(&local).unwrap_or(&local);
+                if *stored != export && self.analysis.liveness(self.function).live_in(info.join, &local) {
+                    block.push(Assign::new(vec![LValue::Local(stored.clone())], vec![RValue::Local(export)]).into());
+                }
+            }
+        }
+        Some(block)
     }
 
     fn exports_for(&self, info: &LoopInfo) -> Vec<(RcLocal, RcLocal)> {
@@ -4606,7 +4660,7 @@ impl<'a> Builder<'a> {
     /// hidden iterator state or exhaustion result to export.  We therefore
     /// reuse the typed exit handling while keeping the proof deliberately
     /// narrow (one init edge, one reducible body, and no post-prep suffix).
-    fn build_numeric_loop(&mut self, info: &LoopInfo) -> Option<PathResult> {
+    fn build_numeric_loop(&mut self, info: &LoopInfo, outer: Option<&LoopContext<'_>>) -> Option<PathResult> {
         let numeric = info.numeric.as_ref()?;
         if !self.visited.insert(info.init) {
             return None;
@@ -4775,17 +4829,29 @@ impl<'a> Builder<'a> {
         // `nil` before the loop, written by every body `break`.
         let counter = numeric.counter.clone();
         let results = std::slice::from_ref(&counter);
-        let exports = self.result_exports(info, results);
+        let mut exports = self.result_exports(info, results);
         // The exhaustion path (FORNLOOP's exit, and FORNPREP's when the loop
         // never runs) may carry the rest of an inlined helper before the
         // join (`r = nil`, `print("miss"); r = -1`). It runs after the source
         // `for` only when no body `break` was taken, under a flag.
-        let normal_adapters = self.normal_adapter_nodes(info, results, &exports)?;
-        if !exports.is_empty() && !self.numeric_export_is_exact(info, &counter, &normal_adapters) {
-            self.trace_unsupported("numeric-counter-export", info.header, Some(info.join));
+        let plain = self.normal_adapter_nodes(info, results, &exports)
+            .filter(|adapters| exports.is_empty() || self.numeric_export_is_exact(info, &counter, adapters))
+            .and_then(|adapters| Some((self.exhaustion_adapter_output(&adapters, results, &exports)?, adapters)));
+        let exhaustion_region = plain.is_none();
+        if exhaustion_region
+            && !(self.may_build_exhaustion_region(info, results)
+                && (exports.is_empty() || self.counter_can_be_private(info, &counter)))
+        {
+            self.trace_unsupported("numeric-exhaustion-adapter", info.normal_exit, Some(info.join));
             return None;
         }
-        let adapter_output = self.exhaustion_adapter_output(&normal_adapters, results, &exports)?;
+        let (adapter_output, normal_adapters) = plain.unwrap_or_default();
+        // An exhaustion region may store the counter's register itself, so a
+        // `break` publishes a private counter to it.
+        let private_counter = (exhaustion_region && !exports.is_empty()).then(RcLocal::default);
+        if private_counter.is_some() {
+            exports = vec![(counter.clone(), counter.clone())];
+        }
         // Iterator operands are evaluated before entering the body.  Capture
         // their incoming rewrite environment now; a nested loop may publish
         // an export mapping while the body is structured, but that mapping
@@ -4798,7 +4864,7 @@ impl<'a> Builder<'a> {
             .map(|statement| self.rewrite_statement(statement))
             .collect_vec()
             .into();
-        for (_, export) in &exports {
+        for (_, export) in exports.iter().filter(|_| !exhaustion_region) {
             output.push(Assign::new(vec![LValue::Local(export.clone())], vec![RValue::Literal(Literal::Nil)]).into());
         }
         // An adapter of trivia alone needs no guard; one with statements gets
@@ -4807,7 +4873,8 @@ impl<'a> Builder<'a> {
         let adapter_statements = normal_adapters.iter().any(|node| {
             self.function.block(*node).is_some_and(|block| block.iter().any(|statement| !is_ignorable(statement)))
         });
-        let exhaustion_flag = (!header_output.is_empty() || adapter_statements).then(RcLocal::default);
+        let exhaustion_flag =
+            (!header_output.is_empty() || adapter_statements || exhaustion_region).then(RcLocal::default);
         if let Some(flag) = &exhaustion_flag {
             output.push(
                 Assign::new(vec![LValue::Local(flag.clone())], vec![RValue::Literal(
@@ -4822,13 +4889,20 @@ impl<'a> Builder<'a> {
             exhaustion_flag: exhaustion_flag.clone(),
             shared_adapters: &normal_adapters,
             results,
-            adapter_entry: None,
+            // A bare `break` would run the header copies the region starts with.
+            adapter_entry: (exhaustion_region && header_output.is_empty()).then_some(info.normal_exit),
         };
+        if let Some(private) = &private_counter {
+            self.rewrite.insert(counter.clone(), private.clone());
+        }
         let body_result = match self.build_path(info.body_entry, Some(info.header), Some(&context))
         {
             Some(result) => result,
             None => return None,
         };
+        if private_counter.is_some() {
+            self.rewrite.remove(&counter);
+        }
         if body_result.next != Some(info.header)
             && body_result.next != Some(info.join)
             && body_result.next.is_some()
@@ -4839,10 +4913,13 @@ impl<'a> Builder<'a> {
         body.extend(body_result.block.0);
         strip_trailing_continues(&mut body);
         output
-            .push(ast::NumericFor::new(initial, limit, step, numeric.counter.clone(), body).into());
+            .push(ast::NumericFor::new(initial, limit, step, private_counter.unwrap_or(counter), body).into());
         if let Some(flag) = exhaustion_flag {
             let mut exhausted = header_output;
             exhausted.extend(adapter_output.0);
+            if exhaustion_region {
+                exhausted.extend(self.build_exhaustion_region(info, outer)?.0);
+            }
             if !exhausted.is_empty() {
                 output.push(If::new(RValue::Local(flag), exhausted, Block::default()).into());
             }
@@ -4850,12 +4927,31 @@ impl<'a> Builder<'a> {
         // A body break may share the exhaustion adapter; the break path has
         // then emitted it already (see the generic-for builder).
         self.visited.extend(normal_adapters);
-        for (local, export) in exports {
+        for (local, export) in exports.into_iter().filter(|_| !exhaustion_region) {
             self.rewrite.insert(local, export);
         }
         Some(PathResult {
             block: output,
             next: Some(info.join),
+        })
+    }
+
+    /// Whether no closure in the loop captures `counter` and no edge there
+    /// carries it, so a private counter can stand for it in the loop body.
+    fn counter_can_be_private(&self, info: &LoopInfo, counter: &RcLocal) -> bool {
+        let one = std::slice::from_ref(counter);
+        // `proof_nodes` gives candidates; each is checked here.
+        self.analysis.proof_nodes(self.function, [counter.stable_id()], PROOF_READ | PROOF_WRITE | PROOF_CAPTURE).iter().filter(|node| {
+            **node == info.init || info.nodes.contains(node)
+        }).all(|node| {
+            self.function.block(*node).is_none_or(|block| !block.iter().any(|statement| statement_captures_any(statement, one)))
+                && self.function.edges(*node).all(|edge| {
+                    edge.weight().arguments.iter().all(|(destination, value)| {
+                        destination != counter
+                            && !value.values_read().into_iter().any(|read| read == counter)
+                            && !rvalue_captures_any(value, one)
+                    })
+                })
         })
     }
 
@@ -5242,10 +5338,7 @@ impl<'a> Builder<'a> {
         {
             return None;
         }
-        let adapter = self.build_path(info.normal_exit, Some(info.join), outer)?;
-        if adapter.next.is_some_and(|next| next != info.join) {
-            return None;
-        }
+        let adapter = self.build_exhaustion_region(info, outer)?;
         let mut body = body_result.block;
         strip_trailing_continues(&mut body);
         let mut output = Block::from(vec![
@@ -5267,7 +5360,7 @@ impl<'a> Builder<'a> {
             output.extend(prefix.0);
         }
         output.push(ast::While::new(loop_condition, body).into());
-        output.push(If::new(RValue::Local(flag), adapter.block, Block::default()).into());
+        output.push(If::new(RValue::Local(flag), adapter, Block::default()).into());
         Some(PathResult {
             block: output,
             next: Some(info.join),
@@ -6090,7 +6183,7 @@ impl<'a> Builder<'a> {
             return self.build_while_loop(info, outer);
         }
         if info.numeric.is_some() {
-            return self.build_numeric_loop(info);
+            return self.build_numeric_loop(info, outer);
         }
         if !self.visited.insert(info.init) {
             return None;
@@ -6238,8 +6331,9 @@ impl<'a> Builder<'a> {
                 .map(|statement| self.rewrite_statement(statement)),
         );
         let mut exports = self.exports_for(info);
-        let adapters = match self.normal_adapter_nodes(info, &info.res_locals, &exports) {
-            Some(adapters) => adapters,
+        let (adapters, exhaustion_region) = match self.normal_adapter_nodes(info, &info.res_locals, &exports) {
+            Some(adapters) => (adapters, false),
+            None if self.may_build_exhaustion_region(info, &info.res_locals) => (Vec::new(), true),
             None => {
                 self.trace_unsupported(
                     "generic-exhaustion-adapter",
@@ -6258,7 +6352,9 @@ impl<'a> Builder<'a> {
         // The VM result is emitted as a private for-binding; explicit exit
         // copies publish it to the original cell. This avoids rewriting any
         // closure body or making sibling paths share a branch-local export.
-        let preserve_export_bindings = self.has_unsafe_export_write(info, &exports, &adapters)
+        // An exhaustion region stores the original binding too.
+        let preserve_export_bindings = exhaustion_region
+            || self.has_unsafe_export_write(info, &exports, &adapters)
             || self.has_unsafe_captured_result_escape(info)
             || exports
                 .iter()
@@ -6533,7 +6629,7 @@ impl<'a> Builder<'a> {
         // source-readable sentinel to guard the adapter when the body has an
         // explicit break.  The flag is local to this lowered loop and is
         // never used as a dispatcher/state-machine program counter.
-        let exhaustion_flag = (!adapters.is_empty()).then(RcLocal::default);
+        let exhaustion_flag = (exhaustion_region || !adapters.is_empty()).then(RcLocal::default);
         if let Some(flag) = &exhaustion_flag {
             output.push(
                 Assign::new(
@@ -6549,7 +6645,7 @@ impl<'a> Builder<'a> {
             exhaustion_flag: exhaustion_flag.clone(),
             shared_adapters: &adapters,
             results: &info.res_locals,
-            adapter_entry: None,
+            adapter_entry: exhaustion_region.then_some(info.normal_exit),
         };
         // The iterator RHS is evaluated before the loop body.  Capture its
         // rewrite environment now; nested loops in the body may introduce
@@ -6655,6 +6751,11 @@ impl<'a> Builder<'a> {
         output.push(generic_for.into());
         for local in iteration_bindings.keys() {
             self.rewrite.remove(local);
+        }
+        if exhaustion_region {
+            let region = self.build_exhaustion_region(info, outer)?;
+            output.push(If::new(RValue::Local(exhaustion_flag?), region, Block::default()).into());
+            return Some(PathResult { block: output, next: Some(info.join) });
         }
         // Exhaustion adapters run after the VM FORGLOOP marker and may copy a
         // live result register (for example, the lower interpolation
@@ -6779,6 +6880,11 @@ impl<'a> Builder<'a> {
         let mut output = Block::default();
         let mut current = start;
         loop {
+            let Some(steps_left) = self.steps_left.checked_sub(1) else {
+                self.trace_unsupported("step-budget", current, stop);
+                return None;
+            };
+            self.steps_left = steps_left;
             let entering = std::mem::take(&mut enter_header);
             if !entering
                 && (Some(current) == stop || context.is_some_and(|ctx| current == ctx.info.header))
@@ -7750,10 +7856,20 @@ impl<'a> Builder<'a> {
         let then_all = reach(then_target, None);
         let else_all = reach(else_target, None);
         let mut common = then_all.intersection(&else_all).copied().collect_vec();
-        if common.is_empty() || common.len() > 256 {
+        if common.is_empty() {
             return None;
         }
         common.sort_by_key(|node| node.index());
+        if common.len() > 256 {
+            // Too many to try each: the join leads into the rest of the shared
+            // code, so it is entered from outside of it.
+            // shortcut: the first 256 entries, until a search linear in the tail replaces it.
+            common.retain(|&node| {
+                self.function.predecessor_blocks(node)
+                    .any(|predecessor| !(then_all.contains(&predecessor) && else_all.contains(&predecessor)))
+            });
+            common.truncate(256);
+        }
         let mut best: Option<(usize, NodeIndex)> = None;
         let mut viable: Option<FxHashSet<NodeIndex>> = None;
         for candidate in common {
@@ -8809,7 +8925,7 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
         return StructureAttempt::Unsupported;
     };
     let allow_shared_tail = !ast::env_flag!("MEDAL_NO_SHARED_TAIL");
-    let mut attempt = structure_once(function, &analysis, protected_locals, allow_shared_tail);
+    let mut attempt = structure_once(function, &analysis, protected_locals, allow_shared_tail, false);
     if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
         eprintln!(
             "source-like first attempt id={} -> {}",
@@ -8826,7 +8942,7 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
         // before the rest of the enclosing region is proven.  Never let it
         // cost a function its structured output.
         ast::set_local_id_base(local_ids.base);
-        attempt = structure_once(function, &analysis, protected_locals, false);
+        attempt = structure_once(function, &analysis, protected_locals, false, false);
         if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
             eprintln!(
                 "source-like retry id={} -> {}",
@@ -8845,11 +8961,20 @@ pub fn lift_attempt_borrowed_with_ignored_locals(
     {
         for shared_tail in [allow_shared_tail, false].into_iter().dedup() {
             ast::set_local_id_base(local_ids.base);
-            attempt = structure_once(function, &fallback, protected_locals, shared_tail);
+            attempt = structure_once(function, &fallback, protected_locals, shared_tail, false);
             if ast::env_flag!("MEDAL_DEBUG_RESTRUCTURE") {
                 eprintln!("source-like preparation-headed while id={} -> {}", function.id,
                     if matches!(attempt, StructureAttempt::Structured(_)) { "Structured" } else { "rejected" });
             }
+            if !matches!(attempt, StructureAttempt::Unsupported) {
+                break;
+            }
+        }
+    }
+    if matches!(attempt, StructureAttempt::Unsupported) {
+        for shared_tail in [allow_shared_tail, false].into_iter().dedup() {
+            ast::set_local_id_base(local_ids.base);
+            attempt = structure_once(function, &analysis, protected_locals, shared_tail, true);
             if !matches!(attempt, StructureAttempt::Unsupported) {
                 break;
             }
@@ -8866,12 +8991,14 @@ fn structure_once(
     analysis: &Analysis,
     protected_locals: &FxHashSet<RcLocal>,
     allow_shared_tail: bool,
+    last_resort: bool,
 ) -> StructureAttempt {
     let Some(entry) = function.entry().as_ref().copied() else {
         return StructureAttempt::Unsupported;
     };
     let mut builder = Builder::new(function, analysis, protected_locals.clone());
     builder.allow_shared_tail = allow_shared_tail;
+    builder.last_resort = last_resort;
     let Some(result) = builder.build_path(entry, None, None) else {
         return builder
             .unsafe_reason
@@ -12938,7 +13065,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_unmodeled_normal_exhaustion_edge_transfer() {
+    fn normal_exhaustion_edge_transfer_runs_only_on_exhaustion() {
         let mut function = Function::new(0);
         let init = function.new_block();
         let header = function.new_block();
@@ -13010,12 +13137,10 @@ mod tests {
             )],
         );
 
-        let output = lift(function).map(|block| block.to_string());
-        assert!(
-            output.is_none(),
-            "unexpected source-shaped output: {:?}",
-            output
-        );
+        let output = lift(function).expect("structured").to_string();
+        let (looped, guarded) = output.split_once("\nif ").expect("the transfer is guarded");
+        assert!(looped.contains(" = false\n") && looped.contains("break"), "{output}");
+        assert!(!looped.contains("sink = 42") && guarded.contains("\tsink = 42"), "{output}");
     }
 
     #[test]
