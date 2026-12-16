@@ -403,17 +403,31 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             Definition::Join { block, inputs } => {
                 let output = ValueId(i as u32);
-                if !carried::collect(ir, &mut carried, output, block, inputs)? {
-                    joins.propose(ir, output, block, inputs)?;
-                }
+                carried::collect(ir, &mut carried, output, block, inputs)?;
             }
             _ => {}
         }
         origin.push(ValueId(i as u32));
     }
+    // A request for the value at an internal join can precede a request
+    // for its loop header. Classify it only after all owners are known.
+    if ir.blocks.len() > 1 {
+        for (i, value) in ir.values.iter().enumerate() {
+            if let Definition::Join { block, inputs } = value.definition {
+                let id = ValueId(i as u32);
+                if !carried
+                    .iter()
+                    .any(|c| c.entry == Some(id) || c.merge == Some(id) || c.exit == Some(id))
+                {
+                    joins.propose(ir, id, block, inputs)?;
+                }
+            }
+        }
+    }
     let mut inputs = Vec::with_capacity(ir.reads.len());
     let mut uses = vec![(0usize, None); ir.values.len()];
-    let storage = storage::Storage::for_closures(ir);
+    let mut storage = storage::Storage::for_closures(ir);
+    storage.preserve_loop_snapshots(ir, &carried);
     for cycle in &carried {
         uses[cycle.initial.index()] = (1, None);
     }

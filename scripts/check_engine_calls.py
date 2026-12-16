@@ -17,6 +17,20 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "checked_reductions": """
+local function odd(key, value) log(key, value) return value % 2 == 1 end
+local function choose(i) log(i) return i > 0 end
+log(f.count({}, odd))
+log(f.count({1, 2, 9, 0, 11}, odd))
+log(f.range(-4, 6, 2, choose))
+log(f.range(7, -5, -3, choose))
+log(f.range(1, -5, 2, choose))
+log(f.bounds({}))
+log(f.bounds({9, 2, 8, 0, 15, -5}))
+log(f.bounds({0, 0/0, 1}))
+log(f.previous({false, "x", false, true, 0, false, "y"}, log))
+log(pcall(f.range, 0, 4, 1, function(i) if i == 2 then error("stop", 0) end return true end))
+""",
     "import_constructor": """
 local function read(key) log(key) return key, "discarded" end
 local a, mt = f(read)

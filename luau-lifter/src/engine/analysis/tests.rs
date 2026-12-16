@@ -709,3 +709,41 @@ fn removing_a_callee_snapshot_before_an_argument_store_is_detected() {
         Refusal::Unsafe("effect_order")
     );
 }
+
+#[test]
+fn guarded_recurrences_require_the_written_and_bypass_versions() {
+    use super::super::{input::Input, plan, verify};
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/checked_reductions.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    for id in 0..=3 {
+        let ir = for_output(ProtoId(id), &chunk.functions[id as usize]).unwrap();
+        let candidate = || plan::propose(&ir).unwrap();
+        let accepted = verify::check(&ir, candidate()).unwrap();
+        let cycles = &accepted.parts().1.carried;
+        let n = cycles.iter().position(|c| c.merge.is_some()).unwrap();
+        let cycle = cycles[n];
+        let mut changed = candidate();
+        changed.carried[n].merge = None;
+        assert!(verify::check(&ir, changed).is_err());
+        let mut changed = candidate();
+        changed.carried[n].merge = cycle.entry;
+        assert!(verify::check(&ir, changed).is_err());
+        let mut changed = candidate();
+        changed.carried[n].update = cycle.head;
+        assert!(verify::check(&ir, changed).is_err());
+        if id == 2 {
+            assert_eq!(cycles.len(), 3);
+            let mut changed = candidate();
+            changed.carried.swap(0, 1);
+            // Parallel checks may enumerate independent cycles either way.
+            verify::check(&ir, changed).unwrap();
+        }
+    }
+}

@@ -127,6 +127,9 @@ pub(super) fn check_with_imports<'ir, 'code>(
     for (i, op) in ir.ops.iter().enumerate() {
         let id = OpId(i as u32);
         let step = plan.steps[i];
+        if !plan.carried.is_empty() && ir.blocks[op.block.index()].ops.start == id.0 {
+            carried::enter(ir, &plan, &mut replay.storage, op.block)?;
+        }
         if step.action == Action::Carry && !plan.carried.iter().any(|r| r.update == id) {
             return Err(op.pc.issue(Refusal::Unsafe("orphan_loop_update")));
         }

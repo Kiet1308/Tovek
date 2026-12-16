@@ -25,8 +25,7 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan, scopes: &Scopes) -> 
             || !ir.closures.is_empty()
             || step != advance.block
             || !matches!(advance.form, Form::Advance)
-            || step.0 != head.block.0 + 2
-            || store.block.0 != head.block.0 + 1
+            || !(head.block < store.block && store.block < step)
             || store.writes.len() != 1
             || seed.reg >= pair.base
             || plan.steps[cycle.update.index()].action != Action::Carry
@@ -47,8 +46,47 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan, scopes: &Scopes) -> 
         if ir.value(written).reg != seed.reg || plan.bindings[written.index()] != Some(binding) {
             return Err(bad());
         }
+        // A conditional update must be a one-arm diamond with two exact
+        // transfers. Every normal trip then passes through the merge.
+        let outgoing = if let Some(id) = cycle.merge {
+            let entry = cycle.entry.ok_or_else(bad)?;
+            let value = ir.values.get(id.index()).ok_or_else(bad)?;
+            let Definition::Join { block, inputs } = value.definition else {
+                return Err(bad());
+            };
+            let [bypass, assigned] = &ir.incoming[inputs.indices()] else {
+                return Err(bad());
+            };
+            let guard = ir.edges[bypass.edge.index()].source;
+            let guard_id = ir.blocks[guard.index()].ops.end as usize - 1;
+            let Action::Guard { split, after, .. } = plan.steps[guard_id].action else {
+                return Err(bad());
+            };
+            if value.reg != seed.reg
+                || plan.bindings[id.index()] != Some(binding)
+                || guard <= head.block
+                || guard.0 + 1 != store.block.0
+                || store.block.0 + 1 != block.0
+                || split != block
+                || after != block
+                || block > step
+                || bypass.value != entry
+                || assigned.value != written
+                || ir.edges[bypass.edge.index()].kind != EdgeKind::Taken
+                || ir.edges[assigned.edge.index()].source != store.block
+                || block != step && !scopes.visible(block, BlockId(step.0 - 1))
+            {
+                return Err(bad());
+            }
+            id
+        } else {
+            if !scopes.visible(store.block, BlockId(step.0 - 1)) {
+                return Err(bad());
+            }
+            written
+        };
         for (version, dest) in [
-            (cycle.entry, store.block),
+            (cycle.entry, BlockId(head.block.0 + 1)),
             (cycle.exit, BlockId(step.0 + 1)),
         ] {
             let Some(v) = version else { continue };
@@ -64,7 +102,7 @@ pub(super) fn check(ir: &FunctionIr<'_>, plan: &RegionPlan, scopes: &Scopes) -> 
             {
                 return Err(bad());
             }
-            for (source, expected) in [(head.block, cycle.initial), (step, written)] {
+            for (source, expected) in [(head.block, cycle.initial), (step, outgoing)] {
                 if !ir.incoming[inputs.indices()].iter().any(|arg| {
                     let edge = ir.edges[arg.edge.index()];
                     edge.source == source && edge.target == block && arg.value == expected
@@ -83,13 +121,34 @@ pub(super) fn owner(plan: &RegionPlan, id: ValueId, definition: Definition) -> b
             Definition::Join { .. } => plan
                 .carried
                 .iter()
-                .any(|r| r.entry == Some(id) || r.exit == Some(id)),
+                .any(|r| r.entry == Some(id) || r.exit == Some(id) || r.merge == Some(id)),
             Definition::Result(op) => {
                 plan.steps[op.index()].action == Action::Carry
                     && plan.carried.iter().any(|r| r.update == op)
             }
             _ => false,
         }
+}
+
+/// The lexical walk visited the write on the taken arm. Validate its
+/// destination before advancing to the value shared with the skipped arm.
+pub(super) fn enter(
+    ir: &FunctionIr<'_>,
+    plan: &RegionPlan,
+    storage: &mut [Option<ValueId>],
+    block: BlockId,
+) -> Result<(), Issue> {
+    for cycle in &plan.carried {
+        let Some(merge) = cycle.merge else { continue };
+        if matches!(ir.value(merge).definition,Definition::Join{block:b,..} if b==block) {
+            let slot = plan.bindings[cycle.initial.index()].unwrap();
+            let store = ir.op(cycle.update);
+            if storage[slot.index()].replace(merge) != Some(ValueId(store.writes.start)) {
+                return Err(store.pc.issue(Refusal::Unsafe("loop_merge_snapshot")));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn transition(
@@ -102,6 +161,7 @@ pub(super) fn transition(
         head,
         advance,
         update,
+        merge,
         initial,
         entry,
         exit,
@@ -112,7 +172,10 @@ pub(super) fn transition(
         } else if id == update {
             (entry, Some(ValueId(ir.op(update).writes.start)))
         } else if id == advance {
-            (Some(ValueId(ir.op(update).writes.start)), exit)
+            (
+                Some(merge.unwrap_or(ValueId(ir.op(update).writes.start))),
+                exit,
+            )
         } else {
             continue;
         };

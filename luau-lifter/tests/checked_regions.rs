@@ -347,3 +347,30 @@ fn ordinary_imports_survive_constructor_stores_without_stealing_the_return_regis
     let summary = &traced.upvalue_analysis.unwrap().binding_provenance.unwrap()["summary"];
     assert_eq!(summary["incomplete_lineages"], 0);
 }
+
+#[test]
+fn loop_updates_do_not_rebind_a_snapshot_read_after_the_guard() {
+    let mut job = Request::new(include_bytes!("fixtures/checked_reductions.luaubc"), 1);
+    let mut report = EngineReport::default();
+    let plain = job.execute_with_report(&mut report).unwrap().source;
+    for prototype in 0..4 {
+        let row = report
+            .functions
+            .iter()
+            .find(|r| r.prototype == prototype)
+            .unwrap();
+        assert_eq!(row.path, "region", "{row:?}");
+    }
+    let body = plain.split("local function previous(").nth(1).unwrap();
+    assert!(body.contains("local v2 = v"), "{body}");
+    assert!(body.contains("callback(v2, v)"), "{body}");
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let traced = job.execute().unwrap();
+    assert_eq!(plain, traced.source);
+    let bindings = traced.upvalue_analysis.unwrap().binding_provenance.unwrap();
+    assert_eq!(bindings["summary"]["incomplete_lineages"], 0);
+}

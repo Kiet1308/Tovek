@@ -1,7 +1,7 @@
 //! Storage constraints that must be known before forwarding MOVE chains.
 
 use super::super::ir::*;
-use super::Action;
+use super::{Action, Recurrence};
 use crate::op_code::OpCode::*;
 
 #[derive(Default)]
@@ -10,6 +10,36 @@ pub(super) struct Storage(Vec<Option<Action>>);
 impl Storage {
     pub fn action(&self, index: usize) -> Option<Action> {
         self.0.get(index).copied().flatten()
+    }
+
+    /// A pre-update MOVE read on the far side of an update is a real
+    /// snapshot. Forwarding it would turn visit(old, current) into two
+    /// reads of current. No extra scan is needed outside loop recurrences.
+    pub fn preserve_loop_snapshots(&mut self, ir: &FunctionIr<'_>, carried: &[Recurrence]) {
+        if carried.is_empty() {
+            return;
+        }
+        for (index, consumer) in ir.ops.iter().enumerate() {
+            for &input in &ir.reads[consumer.reads.indices()] {
+                let Definition::Result(source) = ir.value(input).definition else {
+                    continue;
+                };
+                if opcode(ir.instruction(source)) != LOP_MOVE {
+                    continue;
+                }
+                let [before] = ir.operands(source) else {
+                    continue;
+                };
+                if carried.iter().any(|c| {
+                    c.entry == Some(*before) && source < c.update && c.update.index() < index
+                }) {
+                    if self.0.is_empty() {
+                        self.0.resize(ir.ops.len(), None);
+                    }
+                    self.0[source.index()] = Some(Action::Bind);
+                }
+            }
+        }
     }
 
     pub fn for_closures(ir: &FunctionIr<'_>) -> Self {
