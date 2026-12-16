@@ -364,7 +364,12 @@ pub(in crate::engine) fn whole_functions(
                 {
                     return None;
                 }
-                let args = arguments(&choice.args, summary, &caller.parameters)?;
+                let args = arguments(
+                    &choice.args,
+                    summary,
+                    &caller.parameters,
+                    &chunk.string_table,
+                )?;
                 Some((local.clone(), helper.proto.index(), args))
             })
             .collect::<Option<Vec<_>>>();
@@ -416,20 +421,25 @@ pub(in crate::engine) fn whole_functions(
     count
 }
 
-fn arguments(args: &[Atom], summary: &Summary, parameters: &[RcLocal]) -> Option<Vec<RValue>> {
+fn arguments(
+    args: &[Atom],
+    summary: &Summary,
+    parameters: &[RcLocal],
+    strings: &[&[u8]],
+) -> Option<Vec<RValue>> {
     args.iter()
         .map(|&arg| {
             if arg != Atom::Snapshot {
-                return arg.argument(parameters);
+                return arg.argument(parameters, strings);
             }
             // Exactly one callback evaluation. The other arguments and the
             // helper itself are immutable local reads or scalar literals.
             let (callee, actuals) = summary.snapshot.as_ref()?.split_first()?;
             let arguments = actuals
                 .iter()
-                .map(|a| a.argument(parameters))
+                .map(|a| a.argument(parameters, strings))
                 .collect::<Option<_>>()?;
-            let call = ast::Call::new(callee.argument(parameters)?, arguments);
+            let call = ast::Call::new(callee.argument(parameters, strings)?, arguments);
             Some(RValue::Select(call.into()))
         })
         .collect()

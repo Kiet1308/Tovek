@@ -49,6 +49,8 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_tuple.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_results.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_single_line.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_ordered_reads.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_reductions.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
         include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
     ] {
@@ -175,4 +177,70 @@ fn audit_capacity_cannot_turn_an_unchecked_guess_into_a_call() {
     assert_eq!(plans.len(), 1);
     assert_eq!(plans[0].calls.len(), 2);
     assert_eq!(report.closed_helpers.len(), 1024);
+}
+
+#[test]
+fn a_reduction_proof_keeps_initial_value_bounds_stride_and_operand_order() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_reductions.luaubc"
+    ));
+    let get = |id: usize| Summary::read(ProtoId(id as u32), &facts.chunk.functions[id]);
+    let fold = get(0).unwrap();
+    let caller = get(1).unwrap();
+    let args = fold.solve(&caller, |_| None).unwrap();
+    assert_eq!(args, [2, 1, 3, 0].map(Atom::Argument));
+    assert!(fold.certifies(&args, &caller));
+    for i in 0..args.len() {
+        let mut changed = args.clone();
+        changed.swap(i, (i + 1) % args.len());
+        assert!(!fold.certifies(&changed, &caller));
+    }
+    for incorrect in [get(2).unwrap(), get(3).unwrap()] {
+        assert!(!fold.certifies(&args, &incorrect));
+        assert!(fold.solve(&incorrect, |_| None).is_none());
+    }
+    assert!(
+        get(4).is_none(),
+        "the caller also retains the original input"
+    );
+}
+
+#[test]
+fn a_shared_line_does_not_reverse_the_witness_or_collapse_repeated_field_reads() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_ordered_reads.luaubc"
+    ));
+    let get = |id: usize| Summary::read(ProtoId(id as u32), &facts.chunk.functions[id]).unwrap();
+    for (helper, site) in [(0, 1), (2, 3), (4, 5)] {
+        assert!(
+            !facts.inlined[site],
+            "the caller's alias came from the helper"
+        );
+        let h = get(helper);
+        let c = get(site);
+        let args = h.solve(&c, |_| None).unwrap();
+        assert!(h.certifies(&args, &c));
+        assert_eq!(
+            evidence::witness(&facts, ProtoId(helper as u32), ProtoId(site as u32), &args),
+            Some(evidence::Evidence::InnerParameter)
+        );
+    }
+    let square = get(0);
+    let args = [Atom::Argument(0)];
+    assert!(square.certifies(&args, &get(6)));
+    assert_eq!(
+        evidence::witness(&facts, ProtoId(0), ProtoId(6), &args),
+        None
+    );
+    assert!(
+        !square.certifies(&args, &get(7)),
+        "different field access order"
+    );
+    assert!(
+        !square.certifies(&args, &get(8)),
+        "one access instead of two"
+    );
+    let args = get(2).solve(&get(3), |_| None).unwrap();
+    let Atom::Text(key) = args[1] else { panic!() };
+    assert_eq!(facts.chunk.string_table[key - 1], b"a\0z\xff");
 }

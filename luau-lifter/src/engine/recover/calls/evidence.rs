@@ -2,32 +2,16 @@
 //! substitution. Search with no discriminating evidence returns no pair.
 
 use super::{Declaration, summary::Atom};
-use crate::deserializer::function::{DebugLocal, Function};
+use crate::deserializer::function::Function;
 use crate::engine::{facts::Facts, ir::ProtoId};
+use crate::reconstruction_candidates::parameters::inner;
+pub(super) use crate::reconstruction_candidates::parameters::parameter;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Evidence {
     PrivateLine,
     InnerParameter,
-}
-
-pub(super) fn parameter(f: &Function, register: u8) -> Option<&DebugLocal> {
-    let mut names = f.debug_locals.iter().filter(|local| {
-        local.register == register
-            && local.start_pc == 0
-            && local.end_pc >= f.instructions.len()
-            && local.name_index > 0
-    });
-    let first = names.next()?;
-    names.next().is_none().then_some(first)
-}
-
-fn inner(f: &Function, local: &DebugLocal) -> bool {
-    local.register < f.num_parameters
-        && local.name_index > 0
-        && local.start_pc < local.end_pc
-        && local.end_pc < f.instructions.len()
 }
 
 /// A dropped result may erase the only instruction using an argument.

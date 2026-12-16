@@ -3,6 +3,8 @@
 use crate::{deserializer::{constant::Constant, function::Function}, instruction::Instruction, op_code::OpCode};
 use rustc_hash::FxHashMap;
 
+pub(crate) mod parameters;
+
 /// The last line the tables indexed by line read: past it, line info is
 /// pathological (no source has 4M lines; forged bytecode may name any line
 /// up to 2^31) and gives no evidence.
@@ -80,7 +82,9 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
         let (start, end) = spans[p].unwrap();
         owner[start as usize..=end as usize].fill(p as u32);
     }
+    let mut aliases = FxHashMap::default();
     for (caller, lines) in lines.iter().enumerate() {
+        let mut reversed = None;
         let instructions = &functions[caller].instructions;
         // For each PC, whether the run of consecutive PCs on its line
         // creates a closure: read once, where a first or last line needs it.
@@ -125,6 +129,20 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
                 let encloses = spans[caller].is_some_and(|(outer_start, outer_end)| outer_start <= start && end <= outer_end);
                 !shared(opcode) && bits[bit / 64] & (1 << (bit % 64)) != 0 && !(encloses && creating_at(pc))
             };
+            // Equal one-line spans give the line to the later prototype.
+            // Its shorter alias can instead name the earlier function's
+            // formal. Do not infer the opposite direction from that line.
+            // There is only one owner of the shared line per caller.
+            if own_code && start == end && spans[caller] == Some((start, end))
+                && caller < helper && !functions[caller].debug_locals.is_empty()
+                && !functions[helper].debug_locals.is_empty()
+                && *reversed.get_or_insert_with(|| {
+                    let nested = aliases.entry(helper).or_insert_with(|| parameters::aliases(&functions[helper]));
+                    parameters::contributes(&functions[caller], nested)
+                })
+            {
+                continue;
+            }
             if own_code {
                 if ast::env_flag!("MEDAL_TRACE_INLINED") {
                     eprintln!("INLINED helper=p{helper} start={start} end={end} caller=p{caller} pc={pc} line={line}");

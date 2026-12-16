@@ -18,6 +18,51 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_reductions": """
+local mt = {}
+local function make(value)
+    return setmetatable({value = value}, mt)
+end
+mt.__add = function(a, b)
+    if type(a) == "number" then
+        log("right", a, b.value)
+        return make(a + b.value)
+    end
+    log("left", a.value, b)
+    return make(a.value + b)
+end
+for _, fn in {f.run, f.reversed, f.different, f.keep} do
+    log(fn(17, 2, 3, 1))
+    log(fn(-4, 11, 2, 3))
+    log(fn(0, -5, 4, -2))
+end
+for _, fn in {f.run, f.reversed, f.keep} do
+    local value = make(2)
+    local result = fn(value, 0, 1, 1)
+    log(result == value)
+    log(fn(value, 5, 1, 2).value, value.value)
+end
+""",
+    "inlined_ordered_reads": """
+for _, read in {f.sample, f.lookup, f.manual, f.other, f.single} do
+    local count = 0
+    local obj = setmetatable({}, {__index = function(_, key)
+        count += 1
+        log(count, #key, string.byte(key, 1, #key))
+        return count + 2, "discarded"
+    end})
+    log(read(obj))
+    log(count)
+    local fail = setmetatable({}, {__index = function() error("lookup failed", 0) end})
+    log(pcall(read, fail))
+end
+local x = setmetatable({}, {__concat = function(_, suffix)
+    log("concat", suffix)
+    return suffix, 12
+end})
+log(f.message(x, "done"))
+log(f.message("ok", "!"))
+""",
     "checked_order": """
 local function meta(key)
     return setmetatable({}, {__index = function(_, member) log(if type(key) == "table" then key.id else key, member) return key end})
@@ -297,7 +342,8 @@ log(seen, f.lower(13))
 }
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
-EXPECTED = {"guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
+EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1,
+            "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
 
@@ -327,7 +373,7 @@ def main():
             driver_bc = work / "driver.luaubc"
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
             for opt in range(3):
-                debug = 2 if name == "inlined_single_line" else 1
+                debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions"} else 1
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")

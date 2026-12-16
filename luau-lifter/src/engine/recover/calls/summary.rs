@@ -9,12 +9,16 @@ use crate::{
     op_code::OpCode::*,
 };
 
+mod reduction;
+
 const PATH_BUDGET: usize = 160;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Atom {
     Argument(u8),
     Number(u64),
+    /// One-based string pool index, shared by all prototypes in this chunk.
+    Text(usize),
     Boolean(bool),
     Nil,
     Snapshot,
@@ -22,11 +26,14 @@ pub(super) enum Atom {
 }
 
 impl Atom {
-    pub fn argument(self, parameters: &[ast::RcLocal]) -> Option<ast::RValue> {
+    pub fn argument(self, parameters: &[ast::RcLocal], strings: &[&[u8]]) -> Option<ast::RValue> {
         Some(match self {
             Self::Argument(i) => parameters.get(i as usize)?.clone().into(),
             Self::Boolean(b) => ast::Literal::Boolean(b).into(),
             Self::Number(bits) => ast::Literal::Number(f64::from_bits(bits)).into(),
+            Self::Text(index) => {
+                ast::Literal::String(strings.get(index.checked_sub(1)?)?.to_vec()).into()
+            }
             Self::Nil => ast::Literal::Nil.into(),
             Self::Event(_) | Self::Snapshot => return None,
         })
@@ -47,6 +54,8 @@ pub(super) enum Operator {
     Equal,
     Less,
     LessEqual,
+    Index,
+    Concat,
 }
 
 impl Operator {
@@ -69,6 +78,12 @@ impl Operator {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Token {
     Compute(Operator, Atom, Option<Atom>),
+    /// Loop accumulator seed and the initial, limit and stride expressions.
+    Reduction {
+        operator: Operator,
+        counter_first: bool,
+        args: Box<[Atom; 4]>,
+    },
     Method(usize, Vec<Atom>),
     Test(Atom),
     Return(Vec<Atom>),
@@ -98,6 +113,7 @@ fn constant(c: &Constant) -> Option<Atom> {
     match *c {
         Constant::Number(n) if n.is_finite() => Some(Atom::Number(n.to_bits())),
         Constant::Boolean(b) => Some(Atom::Boolean(b)),
+        Constant::String(index) if index != 0 => Some(Atom::Text(index)),
         Constant::Nil => Some(Atom::Nil),
         _ => None,
     }
@@ -158,6 +174,16 @@ impl Summary {
     fn read_parameters(id: ProtoId, f: &Function, parameters: u8) -> Option<Self> {
         if !eligible(f) {
             return None;
+        }
+        if f.instructions
+            .iter()
+            .any(|&code| opcode(code) == LOP_FORNPREP)
+        {
+            return if parameters == f.num_parameters {
+                reduction::read(id, f)
+            } else {
+                None
+            };
         }
         let ir = analysis::build(id, f).ok()?;
         if ir.packs.len() > 1 || !ir.closures.is_empty() || ir.values.len() > 128 {
@@ -241,6 +267,22 @@ impl Summary {
                         _ => return None,
                     }
                 }
+                (
+                    Token::Reduction {
+                        operator,
+                        counter_first,
+                        args,
+                    },
+                    Token::Reduction {
+                        operator: other,
+                        counter_first: order,
+                        args: inputs,
+                    },
+                ) if operator == other && counter_first == order => {
+                    for (&formal, &actual) in args.iter().zip(inputs.iter()) {
+                        bind(formal, actual)?;
+                    }
+                }
                 (Token::Test(a), Token::Test(x)) => bind(*a, *x)?,
                 (Token::Method(a, inputs), Token::Method(b, args))
                     if a == b && inputs.len() == args.len() =>
@@ -300,6 +342,10 @@ impl Summary {
                 Token::Compute(op, a, b) => {
                     Token::Compute(*op, substitute(*a), b.map(substitute)) == *other
                 }
+                Token::Reduction { operator, counter_first, args } => matches!(other,
+                    Token::Reduction { operator: actual, counter_first: order, args: inputs }
+                    if operator == actual && counter_first == order
+                        && args.iter().copied().map(substitute).eq(inputs.iter().copied())),
                 Token::Test(a) => Token::Test(substitute(*a)) == *other,
                 Token::Method(name, inputs) => matches!(other, Token::Method(target, args)
                     if name == target && inputs.iter().copied().map(substitute).eq(args.iter().copied())),
@@ -462,6 +508,37 @@ impl Builder<'_, '_> {
                     aux,
                     ..
                 } => k(aux as usize)?,
+                // Every access is a distinct event, even for repeated reads of
+                // one field. __index can run user code on each evaluation.
+                Instruction::BC {
+                    op_code: LOP_GETTABLE,
+                    ..
+                } => self.compute(Operator::Index, read(0)?, Some(read(1)?)),
+                Instruction::BC {
+                    op_code: LOP_GETTABLEKS,
+                    aux,
+                    ..
+                } => {
+                    let key @ Atom::Text(_) = k(aux as usize)? else {
+                        return None;
+                    };
+                    self.compute(Operator::Index, read(0)?, Some(key))
+                }
+                Instruction::BC {
+                    op_code: LOP_GETTABLEN,
+                    c,
+                    ..
+                } => {
+                    let key = Atom::Number((f64::from(c) + 1.0).to_bits());
+                    self.compute(Operator::Index, read(0)?, Some(key))
+                }
+                // Larger CONCAT runs have a separate operand schedule.
+                Instruction::BC {
+                    op_code: LOP_CONCAT,
+                    ..
+                } if operands.len() == 2 => {
+                    self.compute(Operator::Concat, read(0)?, Some(read(1)?))
+                }
                 Instruction::BC {
                     op_code: LOP_MINUS, ..
                 } => self.compute(Operator::Minus, read(0)?, None),

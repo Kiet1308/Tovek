@@ -81,7 +81,9 @@ pub(super) fn collect(
         || ir.op(update).writes.len() != 1
         || ir.value(output).reg >= pair.base
         || !matches!(ir.value(a.value).definition, Definition::Parameter)
-            && !matches!(ir.value(a.value).definition,Definition::Result(seed) if seed<head && opcode(ir.instruction(seed))!=LOP_MOVE)
+            // Storage::preserve_loop_snapshots pins an initial MOVE at
+            // the copy. Updating the accumulator must not update its source.
+            && !matches!(ir.value(a.value).definition,Definition::Result(seed) if seed<head)
     {
         return Err(bad());
     }

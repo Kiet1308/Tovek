@@ -997,3 +997,35 @@ fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
     assert_eq!(facts.captures.readonly[6], [true]);
     assert_eq!(replay(6, &facts.captures.readonly[6]), expected);
 }
+
+#[test]
+fn a_loop_seed_move_needs_storage_independent_of_its_parameter() {
+    use super::super::{input::Input, plan, verify};
+    let Input::Program(input) = Input::read(
+        include_bytes!("../../../tests/fixtures/inlined_reductions.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let chunk = input.into_chunk();
+    let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
+    let mut proposed = plan::propose(&ir).unwrap();
+    let [cycle] = &proposed.carried[..] else {
+        panic!()
+    };
+    let Definition::Result(seed) = ir.value(cycle.initial).definition else {
+        panic!()
+    };
+    assert_eq!(opcode(ir.instruction(seed)), LOP_MOVE);
+    assert_eq!(proposed.steps[seed.index()].action, plan::Action::Bind);
+    let original = ir.operands(seed)[0];
+    assert_ne!(
+        proposed.bindings[cycle.initial.index()],
+        proposed.bindings[original.index()]
+    );
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    proposed.steps[seed.index()].action = plan::Action::Forward;
+    assert!(verify::check(&ir, proposed).is_err());
+}
