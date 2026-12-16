@@ -3,19 +3,21 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{Block, LValue, Literal, RValue, Statement, Traverse, Upvalue};
 
+/// Facts for one stable local ID in this census only. A loop variable
+/// can be rebound by the loop yet be constant throughout each iteration.
+/// A statement assignment and a write through an upvalue are stronger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CellFacts {
+    captured: bool,
+    by_reference: bool,
+    rebound: bool,
+    assigned: bool,
+    closure_written: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct CaptureSafety {
-    references: FxHashSet<u64>,
-    /// Locals assigned after their declaration, anywhere in the module.
-    rebound: FxHashSet<u64>,
-    /// [`Self::rebound`] by a statement: a loop variable its loop rebinds
-    /// alone is one value through each iteration, where the closures
-    /// capturing it are made and called.
-    assigned: FxHashSet<u64>,
-    /// Locals a function assigns as its upvalue: only those can change
-    /// while their declaring function runs a call.
-    closure_written: FxHashSet<u64>,
-    captured: FxHashSet<u64>,
+    cells: FxHashMap<u64, CellFacts>,
     /// Globals the module assigns somewhere.
     written_globals: FxHashSet<Vec<u8>>,
     /// The module names `getfenv` or `setfenv` (`_G.setfenv` too).
@@ -161,6 +163,10 @@ impl CopyTiming {
 }
 
 impl CaptureSafety {
+    fn cell(&self, id: u64) -> CellFacts {
+        self.cells.get(&id).copied().unwrap_or_default()
+    }
+
     pub(crate) fn new(body: &Block) -> Self {
         let mut result = Self::default();
         result.block::<FULL, 200_000>(&body.0, 0, &FxHashSet::default(), None);
@@ -192,8 +198,7 @@ impl CaptureSafety {
             let full = Self::new(body);
             if full.complete() {
                 debug_assert_eq!(result.nodes, full.nodes);
-                debug_assert_eq!(result.rebound, full.rebound);
-                debug_assert_eq!(result.closure_written, full.closure_written);
+                debug_assert_eq!(result.cells, full.cells);
                 debug_assert_eq!(result.upvalues, full.upvalues);
                 debug_assert_eq!(result.ambiguous_upvalues, full.ambiguous_upvalues);
                 debug_assert_eq!(result.calls.bound, full.calls.bound);
@@ -229,7 +234,7 @@ impl CaptureSafety {
             let called_only = counted.reads.get(&name).copied().unwrap_or(0)
                 == counted.callee_reads.get(&name).copied().unwrap_or(0);
             if declarations != calls.closures.get(&function).copied().unwrap_or(0)
-                || self.rebound.contains(&name)
+                || self.cell(name).rebound
                 || !called_only
             {
                 return None;
@@ -267,7 +272,7 @@ impl CaptureSafety {
                 let called_only = counted.reads.get(&name).copied().unwrap_or(0)
                     == counted.callee_reads.get(&name).copied().unwrap_or(0);
                 if declarations != calls.closures.get(&function).copied().unwrap_or(0)
-                    || self.rebound.contains(&name)
+                    || self.cell(name).rebound
                     || !called_only
                 {
                     return None;
@@ -305,14 +310,14 @@ impl CaptureSafety {
     /// Whether no code assigns `local` after its declaration: every read of
     /// it, by value or through a cell, sees the value it was declared with.
     pub(crate) fn never_reassigned(&self, local: &crate::RcLocal) -> bool {
-        !self.exhausted && !self.rebound.contains(&local.stable_id())
+        !self.exhausted && !self.cell(local.stable_id()).rebound
     }
 
     /// The helper's by-value captures still agree with reads at a call site:
     /// no write to them follows a closure capturing them ([`CopyTiming`]).
     pub(crate) fn copies_unchanged(&self, function: usize) -> bool {
         !self.exhausted && self.copied_upvalues.get(&function).is_none_or(|locals| locals.iter().all(|local| {
-            !self.assigned.contains(local) || self.copy_timing().get(local).is_some_and(|timing| {
+            !self.cell(*local).assigned || self.copy_timing().get(local).is_some_and(|timing| {
                 !timing.unordered && timing.last_write.is_none_or(|write| write < timing.first_capture)
             })
         }))
@@ -329,7 +334,7 @@ impl CaptureSafety {
             return true;
         }
         !self.exhausted && self.copied_upvalues.get(&helper).is_none_or(|locals| locals.iter().all(|local| {
-            if !self.assigned.contains(local) {
+            if !self.cell(*local).assigned {
                 return true;
             }
             let Some(timing) = self.copy_timing().get(local).filter(|timing| !timing.unordered) else { return false };
@@ -453,13 +458,13 @@ impl CaptureSafety {
     }
 
     pub(crate) fn uncaptured(&self, local: &crate::RcLocal) -> bool {
-        !self.exhausted && !self.captured.contains(&local.stable_id())
+        !self.exhausted && !self.cell(local.stable_id()).captured
     }
 
     /// A call cannot change the register through a by-value capture. A
     /// reference capture anywhere requires a stronger write-timing proof.
     pub(crate) fn stable_register(&self, local: &crate::RcLocal) -> bool {
-        !self.exhausted && !self.references.contains(&local.stable_id())
+        !self.exhausted && !self.cell(local.stable_id()).by_reference
     }
 
     pub(crate) fn complete(&self) -> bool { !self.exhausted }
@@ -531,7 +536,7 @@ impl CaptureSafety {
     /// Whether some function assigns `local` as its upvalue: then a call
     /// made while its declaring function runs may change it.
     pub(crate) fn closure_written(&self, local: &crate::RcLocal) -> bool {
-        self.exhausted || self.closure_written.contains(&local.stable_id())
+        self.exhausted || self.cell(local.stable_id()).closure_written
     }
 
     /// Bound callees whose bodies can observe a cell a sibling or the
@@ -540,7 +545,7 @@ impl CaptureSafety {
         self.calls.bound.iter().filter_map(|(identity, &(_, binding))| {
             let name = binding?;
             self.upvalues.get(identity)
-                .is_some_and(|cells| !cells.is_disjoint(&self.closure_written))
+                .is_some_and(|cells| cells.iter().any(|&id| self.cell(id).closure_written))
                 .then_some(name)
         }).collect()
     }
@@ -622,8 +627,8 @@ impl CaptureSafety {
             // once, never changes: each activation and loop iteration
             // declares a fresh one.
             RValue::Local(local) => {
-                !self.exhausted
-                    && !(self.references.contains(&local.stable_id()) && self.rebound.contains(&local.stable_id()))
+                let cell = self.cell(local.stable_id());
+                !self.exhausted && !(cell.by_reference && cell.rebound)
             }
             _ => false,
         }
@@ -637,7 +642,7 @@ impl CaptureSafety {
     pub(crate) fn stable_at(&self, value: &RValue, function: Option<usize>) -> bool {
         self.stable(value)
             || matches!(value, RValue::Local(local)
-                if !self.closure_written.contains(&local.stable_id()) && self.register_of(local, function))
+                if !self.cell(local.stable_id()).closure_written && self.register_of(local, function))
     }
 
     /// A read the code a call runs cannot change: a literal, a local [`stable`]
@@ -679,9 +684,13 @@ impl CaptureSafety {
             self.statement_order = statement_order;
             if FACTS >= TIMING {
                 match statement {
-                    Statement::NumericFor(node) => { self.rebound.insert(node.counter.stable_id()); }
+                    Statement::NumericFor(node) => {
+                        self.cells.entry(node.counter.stable_id()).or_default().rebound = true;
+                    }
                     Statement::GenericFor(node) => {
-                        self.rebound.extend(node.res_locals.iter().map(crate::RcLocal::stable_id));
+                        for local in &node.res_locals {
+                            self.cells.entry(local.stable_id()).or_default().rebound = true;
+                        }
                     }
                     Statement::Call(call) if FACTS >= FULL => self.call(call, owner),
                     // `local function f` / `local f = function`: the closure's name.
@@ -721,9 +730,10 @@ impl CaptureSafety {
                             }
                         }
                         LValue::Local(local) if !assign.prefix => {
-                            self.rebound.insert(local.stable_id());
+                            let cell = self.cells.entry(local.stable_id()).or_default();
+                            cell.rebound = true;
+                            cell.assigned = true;
                             if FACTS >= FULL {
-                                self.assigned.insert(local.stable_id());
                                 // NEWCLOSURE stores the closure before running its
                                 // captures, so `f = function() f() end` captures the new `f`.
                                 let self_capture = matches!(assign.right.as_slice(), [RValue::Closure(closure)]
@@ -732,7 +742,7 @@ impl CaptureSafety {
                                 self.events.push(Event::Written { local: local.stable_id(), owner, order: statement_order - u32::from(self_capture) });
                             }
                             if upvalues.contains(&local.stable_id()) {
-                                self.closure_written.insert(local.stable_id());
+                                cell.closure_written = true;
                                 if FACTS >= FULL && let Some(owner) = owner {
                                     self.calls.writers.entry(local.stable_id()).or_default().insert(owner);
                                 }
@@ -905,8 +915,9 @@ impl CaptureSafety {
             if !self.spend::<NODE_LIMIT>(depth) { return; }
             if FACTS >= CAPTURES {
                 let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
-                self.captured.insert(local.stable_id());
-                if let Upvalue::Ref(local) = capture { self.references.insert(local.stable_id()); }
+                let cell = self.cells.entry(local.stable_id()).or_default();
+                cell.captured = true;
+                cell.by_reference |= matches!(capture, Upvalue::Ref(_));
             }
             if FACTS >= FULL {
                 let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
@@ -1396,6 +1407,48 @@ mod tests {
             vec![crate::Index::new(closure.clone().into(), Literal::Nil.into()).into()],
             vec![closure.clone().into(), closure.into()],
         ).into()]));
+    }
+
+    #[test]
+    fn assignment_in_a_closure_and_loop_rebinding_have_distinct_effects() {
+        for mask in 0..32 {
+            let looped = mask & 1 != 0;
+            let assigned = mask & 2 != 0;
+            let captured = mask & 4 != 0;
+            let copied = mask & 8 != 0;
+            let inner_write = mask & 16 != 0;
+            let local = crate::RcLocal::default();
+            let write = || crate::Assign::new(vec![local.clone().into()], vec![Literal::Nil.into()]).into();
+            let mut body = Block::default();
+            if looped {
+                let one = || Literal::Number(1.0).into();
+                body.push(crate::NumericFor::new(one(), one(), one(), local.clone(), Block::default()).into());
+            }
+            if assigned { body.push(write()); }
+            let mut upvalues = vec![];
+            if copied { upvalues.push(Upvalue::Copy(local.clone())); }
+            if captured { upvalues.push(Upvalue::Ref(local.clone())); }
+            let closure = crate::Closure {
+                node_origin: Default::default(),
+                function: by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function {
+                    body: Block(if inner_write { vec![write()] } else { Vec::new() }),
+                    ..Default::default()
+                }))),
+                upvalues,
+            };
+            body.push(crate::Return::new(vec![closure.into()]).into());
+            let expected = CellFacts {
+                by_reference: captured,
+                captured: captured || copied,
+                rebound: assigned || looped || inner_write,
+                assigned: assigned || inner_write,
+                closure_written: inner_write && (captured || copied),
+            };
+            for facts in [CaptureSafety::new(&body), CaptureSafety::writes_for_read_timing(&body)] {
+                assert_eq!(facts.cell(local.stable_id()), expected, "{mask}");
+                assert_eq!(facts.stable(&local.clone().into()), !(expected.rebound && captured));
+            }
+        }
     }
 
     #[test]
