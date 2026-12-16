@@ -1,11 +1,10 @@
-use ast::{LocalRw, Reduce, UnaryOperation};
+use ast::UnaryOperation;
 
 use itertools::Itertools;
 use petgraph::{
     stable_graph::{EdgeIndex, NodeIndex},
     visit::{DfsPostOrder, EdgeRef, NodeIndexable},
 };
-use rustc_hash::FxHashMap;
 use tuple::Map;
 
 use crate::{
@@ -40,17 +39,9 @@ pub struct ConditionalAssignmentPattern {
     operator: PatternOperator,
 }
 
-type ConditionalSequenceConfiguration = (bool, bool);
-
-#[derive(Debug)]
-pub struct ConditionalSequencePattern {
-    first_node: NodeIndex,
-    second_node: NodeIndex,
-    short_circuit: NodeIndex,
-    assign: bool,
-    inverted: bool,
-    final_condition: ast::RValue,
-}
+mod sequence;
+pub use sequence::ConditionalSequencePattern;
+use sequence::{apply_conditional_sequence, match_conditional_sequence, sole_argument};
 
 #[derive(Debug)]
 pub struct GenericForNextPattern {
@@ -113,163 +104,6 @@ fn single_assign(block: &ast::Block) -> Option<&ast::Assign> {
     }
 }
 
-/// Match edge transports without cloning their expression trees. Collecting
-/// into a map preserves the original distinct-key count and last-value-wins
-/// behavior even for hand-built edges with repeated destinations.
-fn argument_refs(arguments: &[(ast::RcLocal, ast::RValue)]) -> FxHashMap<&ast::RcLocal, &ast::RValue> {
-    arguments.iter().map(|(local, value)| (local, value)).collect()
-}
-
-fn match_conditional_sequence(
-    function: &Function,
-    node: NodeIndex,
-    captured: &impl Fn(&ast::RcLocal) -> bool,
-) -> Option<ConditionalSequencePattern> {
-    // TODO: check if len() == 1?
-    let block = function.block(node).unwrap();
-    if let Some(r#if) = block.last().and_then(|s| s.as_if()) {
-        let first_condition = &r#if.condition;
-        let test_pattern = |second_conditional, other, other_args: &[(ast::RcLocal, ast::RValue)]| {
-            let second_block = function.block(second_conditional).unwrap();
-            if second_block.len() <= 2
-                && let Some(second_conditional_if) = second_block.last().and_then(|s| s.as_if())
-            {
-                let other_args = argument_refs(other_args);
-                let second_conditional_successors = function.edges(second_conditional).collect_vec();
-                if second_conditional_successors.len() == 2
-                    && let Ok(edge_to_other) = second_conditional_successors
-                        .iter()
-                        .filter(|&s| {
-                            s.target() == other
-                                && s.weight()
-                                    .arguments
-                                    .iter()
-                                    .all(|(p, _)| other_args.contains_key(p))
-                        })
-                        .exactly_one()
-                {
-                    if second_block.len() == 2 {
-                        if let ast::Statement::Assign(assign) = &second_block[0] {
-                            // Ordinary SSA definitions cannot be read on the
-                            // skipped path except through the checked phi edge.
-                            // Captured versions share storage: hoisting this
-                            // write would change the cell even when skipped.
-                            let values_written = assign.values_written();
-                            if values_written.len() == 1
-                                && !captured(values_written[0])
-                                && !assign.reads_own_target()
-                                && second_conditional_if.condition
-                                    == values_written[0].clone().into()
-                            {
-                                let valid = if other_args.len() == 1
-                                    && let Ok((_, ast::RValue::Local(local))) =
-                                        edge_to_other.weight().arguments.iter().exactly_one()
-                                    && local == values_written[0]
-                                {
-                                    true
-                                } else {
-                                    other_args.is_empty()
-                                };
-                                if valid {
-                                    assert!(assign.right.len() == 1);
-                                    return Some((assign.right[0].clone(), true));
-                                }
-                            }
-                        }
-                        return None;
-                    } else if second_block.len() == 1
-                        && edge_to_other
-                            .weight()
-                            .arguments
-                            .iter()
-                            .all(|(k, v)| other_args.get(k).is_some_and(|rv| *rv == v))
-                    {
-                        return Some((second_conditional_if.condition.clone(), false));
-                    }
-                }
-            }
-            None
-        };
-        let first_terminator = function.conditional_edges(node).unwrap();
-        let (then_edge, else_edge) = first_terminator;
-        if function.predecessor_blocks(then_edge.target()).count() == 1
-            && then_edge.weight().arguments.is_empty()
-            && let Some((second_condition, assign)) =
-                test_pattern(then_edge.target(), else_edge.target(), &else_edge.weight().arguments)
-        {
-            let second_terminator = function.conditional_edges(then_edge.target()).unwrap();
-            if second_terminator.0.target() == else_edge.target() {
-                Some(ConditionalSequencePattern {
-                    first_node: node,
-                    second_node: then_edge.target(),
-                    short_circuit: else_edge.target(),
-                    assign,
-                    inverted: true,
-                    final_condition: ast::Binary::new(
-                        ast::Unary::new(first_condition.clone(), ast::UnaryOperation::Not).into(),
-                        second_condition,
-                        ast::BinaryOperation::Or,
-                    )
-                    .into(),
-                })
-            } else {
-                Some(ConditionalSequencePattern {
-                    first_node: node,
-                    second_node: then_edge.target(),
-                    short_circuit: else_edge.target(),
-                    assign,
-                    inverted: false,
-                    final_condition: ast::Binary::new(
-                        first_condition.clone(),
-                        second_condition,
-                        ast::BinaryOperation::And,
-                    )
-                    .into(),
-                })
-            }
-        } else if function.predecessor_blocks(else_edge.target()).count() == 1
-            && else_edge.weight().arguments.is_empty()
-            && let Some((second_condition, assign)) =
-                test_pattern(else_edge.target(), then_edge.target(), &then_edge.weight().arguments)
-        {
-            let second_terminator = function.conditional_edges(else_edge.target()).unwrap();
-            if first_terminator.0.target() == second_terminator.0.target() {
-                Some(ConditionalSequencePattern {
-                    first_node: node,
-                    second_node: else_edge.target(),
-                    short_circuit: then_edge.target(),
-                    assign,
-                    inverted: false,
-                    final_condition: ast::Binary::new(
-                        first_condition.clone(),
-                        second_condition,
-                        ast::BinaryOperation::Or,
-                    )
-                    .into(),
-                })
-            } else {
-                Some(ConditionalSequencePattern {
-                    first_node: node,
-                    second_node: else_edge.target(),
-                    short_circuit: then_edge.target(),
-                    assign,
-                    inverted: true,
-                    final_condition: ast::Binary::new(
-                        ast::Unary::new(first_condition.clone(), ast::UnaryOperation::Not).into(),
-                        second_condition,
-                        ast::BinaryOperation::And,
-                    )
-                    .into(),
-                })
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    }
-}
-
 pub fn structure_conditionals(function: &mut Function, captured: &impl Fn(&ast::RcLocal) -> bool) -> bool {
     structure_conditionals_with_changes(function, captured).changed
 }
@@ -297,98 +131,10 @@ pub fn structure_conditionals_with_changes(function: &mut Function, captured: &i
         }
 
         if let Some(pattern) = match_conditional_sequence(function, node, captured)
-            // TODO: can we continue?
-            && &Some(pattern.second_node) != function.entry()
+            && apply_conditional_sequence(function, pattern)
         {
-            let second_to_sc_edges = function
-                .edges(pattern.second_node)
-                .filter(|e| e.target() == pattern.short_circuit)
-                .collect::<Vec<_>>();
-            assert!(second_to_sc_edges.len() == 1);
-            let second_to_sc_args = second_to_sc_edges[0].weight().arguments.clone();
-            let first_to_sc_edges = function
-                .edges(pattern.first_node)
-                .filter(|e| e.target() == pattern.short_circuit)
-                .collect::<Vec<_>>();
-            assert!(first_to_sc_edges.len() == 1);
-            let first_to_sc_edge = first_to_sc_edges[0].id();
-            // Merging `first` and `second` collapses both of their edges to the
-            // short-circuit node into a single edge, so the merged edge can only
-            // carry ONE set of arguments. The rewrite below overwrites `first`'s
-            // arguments with `second`'s. That is only sound when `first`'s value
-            // for a shared parameter is the same as `second`'s (a genuine
-            // short-circuit) — otherwise `first` carried a *distinct* early-exit
-            // result that would be silently destroyed.
-            //
-            // The signature of such a distinct early exit is a constant literal
-            // on `first`'s edge that differs from `second`'s value, e.g.
-            // `if (A or B) then return true` lifts to `first -> sc(X = true)`
-            // while the fall-through computes `X = CanCollide and ...`. Clobbering
-            // `X = true` turns `(A or B) or rest` into `not (A or B) and rest`
-            // (observed: QuickTeleport `isGroundHit` excluding floor-hitbox parts).
-            // When that happens, bail out and leave the conditional for
-            // `structure_bool_conditional` / `make_bool_conditional`, which
-            // reconstruct it as a correct `or`/`and`.
-            let clobber_destroys_value = function
-                .graph()
-                .edge_weight(first_to_sc_edge)
-                .unwrap()
-                .arguments
-                .iter()
-                .any(|(k, v)| {
-                    second_to_sc_args
-                            .iter()
-                            .find(|(k2, _)| k2 == k)
-                            .is_some_and(|(_, v2)| v2 != v)
-                        // The only differing value an and/or merge can retain
-                        // is its own short-circuit operand. An unrelated local
-                        // is just as observable as a differing literal.
-                        && pattern.final_condition.as_binary()
-                            .is_none_or(|binary| binary.left.as_ref() != v)
-                });
-            if !clobber_destroys_value {
-                for arg in &mut function
-                    .graph_mut()
-                    .edge_weight_mut(first_to_sc_edge)
-                    .unwrap()
-                    .arguments
-                {
-                    if let Some(new_arg) = second_to_sc_args.iter().find(|(k, _)| k == &arg.0) {
-                        *arg = new_arg.clone();
-                    }
-                }
-
-                let second_terminator = function.conditional_edges(pattern.second_node).unwrap();
-                let other_edge = if second_terminator.0.target() == pattern.short_circuit {
-                    second_terminator.1
-                } else {
-                    second_terminator.0
-                };
-                let other_edge = other_edge.id();
-                assert!(skip_over_node(function, pattern.first_node, other_edge));
-
-                let mut removed_block = function.remove_block(pattern.second_node).unwrap();
-                let first_node = pattern.first_node;
-                if pattern.assign {
-                    let assign = removed_block.first_mut().unwrap().as_assign_mut().unwrap();
-                    assign.right = vec![pattern.final_condition.reduce()];
-                } else {
-                    let removed_if = removed_block.last_mut().unwrap().as_if_mut().unwrap();
-                    removed_if.condition = pattern.final_condition.reduce_condition();
-                }
-                if pattern.inverted {
-                    let removed_if = removed_block.last_mut().unwrap().as_if_mut().unwrap();
-                    // TODO: unnecessary clone?
-                    removed_if.condition =
-                        ast::Unary::new(removed_if.condition.clone(), UnaryOperation::Not)
-                            .reduce_condition();
-                }
-                let first_block = function.block_mut(first_node).unwrap();
-                first_block.pop();
-                first_block.extend(removed_block.0);
-                did_structure = true;
-                topology_changed = true;
-            }
+            did_structure = true;
+            topology_changed = true;
         }
 
         if try_remove_unnecessary_condition(function, node) {
@@ -473,8 +219,7 @@ fn structure_bool_conditional(
     let match_triangle = |assigner, next, next_args: &[(ast::RcLocal, ast::RValue)]| {
         if let Some(edge_to_next) = function.unconditional_edge(assigner)
             && edge_to_next.target() == next
-            && let next_args = argument_refs(next_args)
-            && edge_to_next.weight().arguments.iter().all(|(p, _)| next_args.contains_key(p))
+            && let Some((destination, fallback)) = sole_argument(next_args)
             && let Some(assign) = single_assign(function.block(assigner).unwrap())
             // TODO: allow multiple unused (excl. first) locals in left
             && assign.left.len() == 1 && assign.right.len() == 1
@@ -482,12 +227,13 @@ fn structure_bool_conditional(
             // In SSA the only other use the assigned local can have is its own
             // closure's self capture, which pins the value to this block.
             && !assign.reads_own_target()
-            && next_args.len() == 1 && let Ok((param, ast::RValue::Local(arg))) = edge_to_next.weight().arguments.iter().exactly_one()
+            && let [(param, ast::RValue::Local(arg))] = &edge_to_next.weight().arguments[..]
+            && param == destination
             && arg == assigned_local
             && (!captured(assigned_local) || captured(param))
         {
             // TODO: unnecessary clone
-            Some((param, assign.right[0].clone(), (*next_args[param]).clone()))
+            Some((param, assign.right[0].clone(), fallback.clone()))
         } else {
             None
         }
@@ -1133,49 +879,6 @@ mod edge_argument_regressions {
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn borrowed_argument_maps_preserve_duplicate_destinations_and_match_choice() {
-        let [parameter, other] = std::array::from_fn(|_| ast::RcLocal::default());
-        for count in [0, 1, 3, 64] {
-            let arguments: Vec<_> = (0..count).map(|index| (
-                if index % 3 == 0 { other.clone() } else { parameter.clone() },
-                ast::Literal::Number(index as f64).into(),
-            )).collect();
-            let expected: FxHashMap<_, _> = arguments.iter().cloned().collect();
-            let actual = argument_refs(&arguments);
-            assert_eq!(actual.len(), expected.len());
-            for (local, value) in expected { assert_eq!(actual[&local], &value); }
-        }
-
-        // A repeated destination must use the final value when checking the
-        // second conditional's transport, exactly as the old owned map did.
-        for matching_last in [false, true] {
-            let mut function = Function::new(0);
-            let [first, second, short, other] = std::array::from_fn(|_| function.new_block());
-            function.set_entry(first);
-            for node in [first, second] {
-                function.block_mut(node).unwrap().push(ast::If::new(
-                    ast::RcLocal::default().into(), Default::default(), Default::default(),
-                ).into());
-            }
-            let last = if matching_last { 2.0 } else { 3.0 };
-            function.set_edges(first, vec![
-                (second, BlockEdge::new(BranchType::Then)),
-                (short, BlockEdge { branch_type: BranchType::Else, arguments: vec![
-                    (parameter.clone(), ast::Literal::Number(1.0).into()),
-                    (parameter.clone(), ast::Literal::Number(last).into()),
-                ] }),
-            ]);
-            function.set_edges(second, vec![
-                (short, BlockEdge { branch_type: BranchType::Then, arguments: vec![
-                    (parameter.clone(), ast::Literal::Number(2.0).into()),
-                ] }),
-                (other, BlockEdge::new(BranchType::Else)),
-            ]);
-            assert_eq!(match_conditional_sequence(&function, first, &|_| false).is_some(), matching_last);
         }
     }
 
