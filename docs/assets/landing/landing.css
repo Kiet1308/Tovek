@@ -106,6 +106,20 @@ label.btn:focus-within { outline: 2px solid var(--ink); outline-offset: 3px; }
 
 /* ------------------------------------------------------------------ bar */
 
+.beta-launch {
+  display: flex; align-items: center; justify-content: center; gap: .9em;
+  min-height: 42px; padding: 8px; background: #110a08; color: #fff7f0;
+  font: 500 clamp(11px, 3.25vw, 14px)/1.3 var(--sans); text-decoration: none;
+}
+.beta-launch::before {
+  content: ""; width: 1.2em; height: 1.2em; border-radius: 50%;
+  border: 1px solid #ff8b47; box-shadow: 0 -1px 2px #ffebbc, 0 0 10px #ff4b15, inset 0 0 4px #9a2700;
+}
+.beta-launch strong { font-weight: 750; }
+.beta-launch time { border-left: 1px solid #ffffff54; padding-left: .9em; }
+.beta-launch span { color: #ffa16c; }
+.beta-launch:hover span { text-decoration: underline; }
+
 .bar {
   position: sticky; top: 0; z-index: 50; display: flex; align-items: center; gap: 30px;
   height: var(--bar-h); padding: 0 var(--gut); background: var(--paper); border-bottom: 1px solid var(--ink);

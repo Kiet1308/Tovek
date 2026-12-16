@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080403">
+  <title>Tovek V3 Beta — Release countdown</title>
+  <meta name="description" content="Count down to Tovek V3 Beta on 24 December 2026 at 22:00 in Vietnam (15:00 UTC).">
+  <link rel="canonical" href="https://kiet1308.github.io/Tovek/countdown/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Tovek V3 Beta — Release countdown">
+  <meta property="og:description" content="24 December 2026 · 22:00 GMT+7 · 15:00 UTC">
+  <meta property="og:url" content="https://kiet1308.github.io/Tovek/countdown/">
+  <meta property="og:image" content="https://kiet1308.github.io/Tovek/countdown/cover.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A lone explorer under a fiery eclipse at the Tovek V3 Beta launch.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../assets/v26/landing/icon.svg" type="image/svg+xml">
+  <link rel="preload" href="../assets/inter-v2-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="countdown.css">
+  <script defer src="plasma.js"></script>
+  <script defer src="eclipse.js"></script>
+  <script defer src="sound.js"></script>
+  <script defer src="countdown.js"></script>
+</head>
+<body>
+<main class="stage">
+  <picture aria-hidden="true">
+    <source media="(max-aspect-ratio: 5/8)" srcset="portrait.webp">
+    <img id="sky" src="eclipse.webp" alt="" fetchpriority="high" draggable="false">
+  </picture>
+  <canvas id="plasma" aria-hidden="true"></canvas>
+  <canvas id="embers" aria-hidden="true"></canvas>
+  <div class="shade"></div>
+
+  <header>
+    <a class="brand" href="../" aria-label="Tovek home">
+      <svg viewBox="64 72 384 360" aria-hidden="true">
+        <path d="M100 88H412a20 20 0 0 1 20 20V160a20 20 0 0 1-20 20H320V320H192V180H100a20 20 0 0 1-20-20V108a20 20 0 0 1 20-20Z"/>
+        <rect x="196" y="328" width="24" height="24" rx="5"/><rect x="228" y="328" width="24" height="24" rx="5"/>
+        <rect x="260" y="328" width="24" height="24" rx="5"/><rect x="292" y="328" width="24" height="24" rx="5"/>
+        <rect x="196" y="360" width="24" height="24" rx="5"/><rect x="260" y="360" width="24" height="24" rx="5"/>
+        <rect x="292" y="360" width="24" height="24" rx="5"/><rect x="228" y="392" width="24" height="24" rx="5" fill="#ff672e"/>
+      </svg>tovek
+    </a>
+    <div class="controls">
+      <button type="button" id="sound" aria-label="Sound" aria-pressed="false" hidden>
+        <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+        <span>Sound <span id="sound-state">off</span></span>
+      </button>
+      <button type="button" id="fullscreen" aria-label="Enter fullscreen" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/>
+          <path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="display" aria-labelledby="release">
+    <h1 id="release"><span class="sr">Tovek V3 Beta</span>
+      <svg class="wordmark" viewBox="0 0 351 20" fill="currentColor" aria-hidden="true">
+        <path d="M0 1h25v3.8H14.9V19h-4.8V4.8H0z"/>
+        <path fill-rule="evenodd" d="M43 1h12q7 0 7 6.2v5.6q0 6.2-7 6.2H43q-7 0-7-6.2V7.2Q36 1 43 1m.7 3.8q-3 0-3 2.8v4.8q0 2.8 3 2.8h10.6q3 0 3-2.8V7.6q0-2.8-3-2.8z"/>
+        <path d="M73 1h5.5L87 15 95.5 1h5.3L89.5 19h-5.2zM112 1h22v3.8h-22zm0 7.1h20v3.6h-15.3v3.6h17.6V19H112zM147 1h4.7v7.1h4L165 1h6.7l-11.8 8.7L172 19h-7.2l-9.3-7.3h-3.8V19H147z"/>
+        <path d="M193 1h5.5l8.5 14 8.5-14h5.3l-11.3 18h-5.2zM228 1h16q6.2 0 6.2 4.9 0 3-2.9 3.8 3.2.8 3.2 4.1 0 5.2-6.5 5.2h-16v-3.7h15.2q2.5 0 2.5-1.9t-2.5-1.9h-12V8.1h12q2.2 0 2.2-1.8t-2.2-1.8H228z"/>
+        <g fill="#ff773d" fill-rule="evenodd">
+          <path d="M272 3h10q4.8 0 4.8 3.6 0 2.4-2.2 3.1 2.6.7 2.6 3.4 0 3.9-5 3.9H272zm3.1 2.5v3.1h6.6q1.9 0 1.9-1.6t-1.9-1.5zm0 5.6v3.4h6.8q2 0 2-1.7t-2-1.7zM294 3h13v2.6h-9.8v3h9v2.6h-9v3.2h10V17H294zM313 3h15v2.7h-5.9V17h-3.2V5.7H313zM340 3h3.7L351 17h-3.6l-1.5-3h-8.2l-1.5 3h-3.5zm1.8 2.9-2.9 5.6h5.8z"/>
+        </g>
+      </svg>
+    </h1>
+    <div class="timer" role="timer" aria-label="Time until release" hidden>
+      <span class="sr" id="remaining"></span>
+      <div class="unit" aria-hidden="true"><div class="number"></div><span>Days</span></div>
+      <div class="unit" aria-hidden="true"><div class="number"></div><span>Hours</span></div>
+      <div class="unit" aria-hidden="true"><div class="number"></div><span>Minutes</span></div>
+      <div class="unit" aria-hidden="true"><div class="number"></div><span>Seconds</span></div>
+    </div>
+    <div class="launched" role="status" hidden>
+      <p>It's time.</p>
+      <a href="https://github.com/Kiet1308/Tovek/releases">View releases <span aria-hidden="true">↗</span></a>
+    </div>
+    <time datetime="2026-12-24T22:00:00+07:00">24 Dec 2026 <i aria-hidden="true"></i> 22:00 GMT+7</time>
+  </section>
+
+  <footer>
+    <div class="calendar">
+      <button type="button" id="calendar" aria-expanded="false" aria-controls="options" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 20H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v5M7 2v4m9-4v4M3 9h17m-2 5v8m-4-4h8"/>
+        </svg>
+        Add to calendar
+      </button>
+      <div id="options" hidden>
+        <a id="google" target="_blank" rel="noopener noreferrer">Google Calendar <span aria-hidden="true">↗</span></a>
+        <a href="tovek-v3-beta.ics" download>Apple / Outlook <span>.ics ↓</span></a>
+      </div>
+    </div>
+    <button type="button" id="ignite" hidden>
+      <svg viewBox="0 0 56 56" aria-hidden="true">
+        <circle class="rim" cx="28" cy="28" r="24"/>
+        <circle class="charge" cx="28" cy="28" r="24" pathLength="1"/>
+        <path class="spark" d="M28 10C30 25 31 26 46 28C31 30 30 31 28 46C26 31 25 30 10 28C25 26 26 25 28 10Z"/>
+        <path class="rays" d="M18 18l6 6m8 8 6 6m0-20-6 6m-8 8-6 6"/>
+      </svg>
+      <span>Hold to ignite</span>
+    </button>
+    <button type="button" id="share" hidden>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 15V2m-5 5 5-5 5 5m-10 4H4v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9h-3"/>
+      </svg>
+      Share
+    </button>
+  </footer>
+  <p id="notice" role="status"></p>
+  <noscript><p>Enable JavaScript for the live countdown.</p></noscript>
+</main>
+</body>
+</html>

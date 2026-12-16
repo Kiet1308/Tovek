@@ -16,6 +16,9 @@ const easeOut = (x) => 1 - Math.pow(1 - x, 4);
 const pageData = JSON.parse($('#page-data').textContent);
 window.__landing = true;
 
+const launch = $('.beta-launch');
+if (launch && Date.now() >= Date.parse($('time', launch).dateTime)) $('span', launch).textContent = 'Launch →';
+
 // ------------------------------------------------------------------ tokens (same rules as the build script)
 
 const KEYWORDS = new Set(['and', 'break', 'continue', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'if',
