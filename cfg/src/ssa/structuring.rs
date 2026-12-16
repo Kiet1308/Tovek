@@ -1,6 +1,5 @@
 use ast::UnaryOperation;
 
-use itertools::Itertools;
 use petgraph::{
     stable_graph::{EdgeIndex, NodeIndex},
     visit::{DfsPostOrder, EdgeRef, NodeIndexable},
@@ -39,9 +38,10 @@ pub struct ConditionalAssignmentPattern {
     operator: PatternOperator,
 }
 
+mod choice;
 mod sequence;
 pub use sequence::ConditionalSequencePattern;
-use sequence::{apply_conditional_sequence, match_conditional_sequence, sole_argument};
+use sequence::{apply_conditional_sequence, match_conditional_sequence};
 
 #[derive(Debug)]
 pub struct GenericForNextPattern {
@@ -93,17 +93,6 @@ fn simplify_condition(function: &mut Function, node: NodeIndex) -> bool {
     false
 }
 
-fn single_assign(block: &ast::Block) -> Option<&ast::Assign> {
-    if block.len() == 1
-        && let Some(assign) = block.last().unwrap().as_assign()
-        && assign.left.len() == 1
-    {
-        Some(assign)
-    } else {
-        None
-    }
-}
-
 pub fn structure_conditionals(function: &mut Function, captured: &impl Fn(&ast::RcLocal) -> bool) -> bool {
     structure_conditionals_with_changes(function, captured).changed
 }
@@ -117,6 +106,16 @@ pub struct ConditionalChanges {
 }
 
 pub fn structure_conditionals_with_changes(function: &mut Function, captured: &impl Fn(&ast::RcLocal) -> bool) -> ConditionalChanges {
+    structure_tests(function, captured, false)
+}
+
+/// Luau also has single-result conditional expressions whose selected
+/// value need not be truthy. The Lua 5.1 entry keeps its existing grammar.
+pub fn structure_luau_conditionals(function: &mut Function, captured: &impl Fn(&ast::RcLocal) -> bool) -> ConditionalChanges {
+    structure_tests(function, captured, true)
+}
+
+fn structure_tests(function: &mut Function, captured: &impl Fn(&ast::RcLocal) -> bool, luau: bool) -> ConditionalChanges {
     let mut did_structure = false;
     let mut topology_changed = false;
     // TODO: does this need to be in dfs post order?
@@ -125,7 +124,7 @@ pub fn structure_conditionals_with_changes(function: &mut Function, captured: &i
         if simplify_condition(function, node) {
             did_structure = true;
         }
-        if structure_bool_conditional(function, node, captured) {
+        if choice::collapse(function, node, captured, luau) {
             did_structure = true;
             topology_changed = true;
         }
@@ -198,268 +197,6 @@ fn selected(local: ast::RcLocal, value: ast::RValue, lines: ast::source_lines::S
     let mut assign = ast::Assign::new(vec![local.into()], vec![value]);
     assign.node_origin.1 = lines;
     assign.into()
-}
-
-// TODO: `return if g then true else false` in luau?
-// local a; if g then a = true else a = false end; return a -> return g and true or false
-// local a; if g then a = false else a = true end; return a -> return not g
-// local a; if g == 1 then a = true else a = false end; return a -> return g == 1
-/// Collapses an `if` whose arms only choose the value of one phi into a
-/// select (`c and x or y`) bound to a local, which the edges pass to the phi.
-/// A captured version (`captured`) shares its cell with the other versions
-/// of its group: an arm assigning one writes the cell that closures see. The
-/// collapse drops the arm, so its write survives only where the phi it
-/// feeds is a cell version too (the edge or the select then writes the
-/// cell); an arm writing a cell into a plain phi is kept.
-fn structure_bool_conditional(
-    function: &mut Function,
-    node: NodeIndex,
-    captured: &impl Fn(&ast::RcLocal) -> bool,
-) -> bool {
-    let match_triangle = |assigner, next, next_args: &[(ast::RcLocal, ast::RValue)]| {
-        if let Some(edge_to_next) = function.unconditional_edge(assigner)
-            && edge_to_next.target() == next
-            && let Some((destination, fallback)) = sole_argument(next_args)
-            && let Some(assign) = single_assign(function.block(assigner).unwrap())
-            // TODO: allow multiple unused (excl. first) locals in left
-            && assign.left.len() == 1 && assign.right.len() == 1
-            && let ast::LValue::Local(assigned_local) = &assign.left[0]
-            // In SSA the only other use the assigned local can have is its own
-            // closure's self capture, which pins the value to this block.
-            && !assign.reads_own_target()
-            && let [(param, ast::RValue::Local(arg))] = &edge_to_next.weight().arguments[..]
-            && param == destination
-            && arg == assigned_local
-            && (!captured(assigned_local) || captured(param))
-        {
-            // TODO: unnecessary clone
-            Some((param, assign.right[0].clone(), fallback.clone()))
-        } else {
-            None
-        }
-    };
-
-    if let Some(ast::Statement::If(_)) = function.block(node).unwrap().last() {
-        let (then_edge, else_edge) = function.conditional_edges(node).unwrap();
-        if then_edge.target() == else_edge.target() {
-            if let Ok((res_local, then_value, else_value)) = then_edge
-                .weight()
-                .arguments
-                .iter()
-                .filter_map(|(p, a)| {
-                    else_edge
-                        .weight()
-                        .arguments
-                        .iter()
-                        .find(|(p1, _)| p == p1)
-                        .map(|(_, a1)| (p, a, a1))
-                })
-                .exactly_one()
-            {
-                // A variable the source assigns, not one value.
-                if res_local.0.lock().4.assigned { return false; }
-                let res_local = collapsed_value_local(function, res_local, then_edge.target(), &[node]);
-                let (then_edge, else_edge) = (then_edge.id(), else_edge.id());
-                // TODO: unnecessary clones
-                let then_value = then_value.clone();
-                let else_value = else_value.clone();
-
-                if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
-                    function
-                        .graph_mut()
-                        .edge_weight_mut(then_edge)
-                        .unwrap()
-                        .arguments[0]
-                        .1 = res_local.clone().into();
-                    function
-                        .graph_mut()
-                        .edge_weight_mut(else_edge)
-                        .unwrap()
-                        .arguments[0]
-                        .1 = res_local.clone().into();
-                    let block = function.block_mut(node).unwrap();
-                    let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
-                    r#if.condition = res_local.clone().into();
-                    let lines = r#if.node_origin.1;
-                    let pos = block.len() - 1;
-                    block.insert(
-                        pos,
-                        selected(res_local, res, lines),
-                    );
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else if then_edge.weight().arguments.is_empty()
-            && function
-                .predecessor_blocks(then_edge.target())
-                .exactly_one()
-                .is_ok()
-            && let Some((res_local, then_value, else_value)) =
-                match_triangle(then_edge.target(), else_edge.target(), &else_edge.weight().arguments)
-        {
-            let then_block = then_edge.target();
-            // A variable the source assigns, not one value.
-            if res_local.0.lock().4.assigned { return false; }
-            let res_local = collapsed_value_local(function, res_local, else_edge.target(), &[node, then_block]);
-            let (then_edge, else_edge) = (
-                function.unconditional_edge(then_block).unwrap().id(),
-                else_edge.id(),
-            );
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
-                function
-                    .graph_mut()
-                    .edge_weight_mut(then_edge)
-                    .unwrap()
-                    .arguments[0]
-                    .1 = res_local.clone().into();
-                function
-                    .graph_mut()
-                    .edge_weight_mut(else_edge)
-                    .unwrap()
-                    .arguments[0]
-                    .1 = res_local.clone().into();
-                skip_over_node(function, node, then_edge);
-                if function.predecessor_blocks(then_block).next().is_none() {
-                    function.remove_block(then_block);
-                }
-                let block = function.block_mut(node).unwrap();
-                let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
-                r#if.condition = res_local.clone().into();
-                let lines = r#if.node_origin.1;
-                let pos = block.len() - 1;
-                block.insert(
-                    pos,
-                    selected(res_local, res, lines),
-                );
-                true
-            } else {
-                false
-            }
-        } else if else_edge.weight().arguments.is_empty()
-            && function
-                .predecessor_blocks(else_edge.target())
-                .exactly_one()
-                .is_ok()
-            && let Some((res_local, else_value, then_value)) =
-                match_triangle(else_edge.target(), then_edge.target(), &then_edge.weight().arguments)
-        {
-            let else_block = else_edge.target();
-            // A variable the source assigns, not one value.
-            if res_local.0.lock().4.assigned { return false; }
-            let res_local = collapsed_value_local(function, res_local, then_edge.target(), &[node, else_block]);
-            let (then_edge, else_edge) = (
-                then_edge.id(),
-                function.unconditional_edge(else_block).unwrap().id(),
-            );
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
-                function
-                    .graph_mut()
-                    .edge_weight_mut(then_edge)
-                    .unwrap()
-                    .arguments[0]
-                    .1 = res_local.clone().into();
-                function
-                    .graph_mut()
-                    .edge_weight_mut(else_edge)
-                    .unwrap()
-                    .arguments[0]
-                    .1 = res_local.clone().into();
-                skip_over_node(function, node, else_edge);
-                if function.predecessor_blocks(else_block).next().is_none() {
-                    function.remove_block(else_block);
-                }
-                let block = function.block_mut(node).unwrap();
-                let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
-                r#if.condition = res_local.clone().into();
-                let lines = r#if.node_origin.1;
-                let pos = block.len() - 1;
-                block.insert(
-                    pos,
-                    selected(res_local, res, lines),
-                );
-                true
-            } else {
-                false
-            }
-        } else if function.predecessor_blocks(then_edge.target()).exactly_one().is_ok()
-            && let Ok(then_next) = function.successor_blocks(then_edge.target()).exactly_one()
-            && function.predecessor_blocks(else_edge.target()).exactly_one().is_ok()
-            && let Ok(else_next) = function.successor_blocks(else_edge.target()).exactly_one()
-            && then_next == else_next
-            && let Some(then_assign) = single_assign(function.block(then_edge.target()).unwrap())
-            // TODO: allow multiple unused (excl. first) locals in left
-            && then_assign.left.len() == 1 && then_assign.right.len() == 1
-            && let Some(else_assign) = single_assign(function.block(else_edge.target()).unwrap())
-            // TODO: allow multiple unused (excl. first) locals in left
-            && else_assign.left.len() == 1 && else_assign.right.len() == 1
-            && let Ok((then_param, ast::RValue::Local(then_arg))) = then_edge.weight().arguments.iter().exactly_one()
-            && let Ok((else_param, ast::RValue::Local(else_arg))) = else_edge.weight().arguments.iter().exactly_one()
-            && then_param == else_param
-            && then_assign.left[0].as_local() == Some(then_arg)
-            && else_assign.left[0].as_local() == Some(else_arg)
-            && (captured(then_param) || !captured(then_arg) && !captured(else_arg))
-            // As in `match_triangle`: no arm may be a self-capturing closure.
-            && !then_assign.reads_own_target()
-            && !else_assign.reads_own_target()
-        {
-            // TODO: make sure then_arg and else_arg arent used outside their respective assigner blocks
-            // and the arguments passed to next
-            let then_value = then_assign.right[0].clone();
-            let else_value = else_assign.right[0].clone();
-            let then_block = then_edge.target();
-            let else_block = else_edge.target();
-            // A variable the source assigns, not one value.
-            if then_param.0.lock().4.assigned { return false; }
-            let res_local = collapsed_value_local(function, then_param, then_next, &[node, then_block, else_block]);
-            let (then_edge, else_edge) = (
-                function.unconditional_edge(then_block).unwrap().id(),
-                function.unconditional_edge(else_block).unwrap().id(),
-            );
-            if let Some(res) = make_bool_conditional(function, node, then_value, else_value, &res_local) {
-                function
-                    .graph_mut()
-                    .edge_weight_mut(then_edge)
-                    .unwrap()
-                    .arguments[0]
-                    .1 = res_local.clone().into();
-                function
-                    .graph_mut()
-                    .edge_weight_mut(else_edge)
-                    .unwrap()
-                    .arguments[0]
-                    .1 = res_local.clone().into();
-                skip_over_node(function, node, then_edge);
-                if function.predecessor_blocks(then_block).next().is_none() {
-                    function.remove_block(then_block);
-                }
-                skip_over_node(function, node, else_edge);
-                if function.predecessor_blocks(else_block).next().is_none() {
-                    function.remove_block(else_block);
-                }
-                let block = function.block_mut(node).unwrap();
-                let r#if = block.last_mut().unwrap().as_if_mut().unwrap();
-                r#if.condition = res_local.clone().into();
-                let lines = r#if.node_origin.1;
-                let pos = block.len() - 1;
-                block.insert(
-                    pos,
-                    selected(res_local, res, lines),
-                );
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    }
-    //todo!();
 }
 
 /// Redirect each eligible `before -> skip` edge through the selected
@@ -647,8 +384,7 @@ pub fn structure_jumps(function: &mut Function, dominators: &mut Option<Dominato
                 && (function.entry() == &Some(node)
                     || known(function, dominators)
                         .dominators(jump_target)
-                        .map(|mut d| d.contains(&node))
-                        .unwrap_or(false))
+                        .is_some_and(|mut chain| chain.any(|dominator| dominator == node)))
             {
                 // assert!(function.graph().edge_weight(jump_edge).unwrap().arguments.is_empty());
                 let edges = function.remove_edges(jump_target);

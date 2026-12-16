@@ -11,6 +11,13 @@ pub struct IfExpression {
 }
 
 impl IfExpression {
+    /// A branch assigning a single local adjusts its RHS to one result.
+    /// An arm of a Luau if-expression makes the same adjustment, including
+    /// when the whole expression is returned or passed as the last argument.
+    pub fn from_scalar_arms(condition: RValue, yes: RValue, no: RValue) -> Self {
+        Self::new(condition, crate::untruncated(yes), crate::untruncated(no))
+    }
+
     pub fn new(condition: RValue, then_value: RValue, else_value: RValue) -> Self {
         Self {
             node_origin: Default::default(),

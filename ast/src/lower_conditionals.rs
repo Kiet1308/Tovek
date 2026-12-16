@@ -172,12 +172,16 @@ impl Inventory {
                 }
                 _ => {}
             }
+            let before = self.selects;
             let mut result = Ok(());
             statement.visit_rvalues(&mut |value| {
                 result = self.value(value, depth + 1);
                 result.is_ok()
             });
             result?;
+            if self.selects > before && standalone_choice(statement) {
+                self.selects -= 1;
+            }
             match statement {
                 Statement::If(node) => {
                     self.block(&node.then_block.lock(), depth + 1)?;
@@ -487,10 +491,10 @@ impl State {
                 Statement::GenericFor(node) => self.block(&mut node.block.lock(), frame),
                 _ => {}
             }
-            let has_select = statement.rvalues().iter().any(|value| contains(value))
+            let has_select = !statement.visit_rvalues(&mut |value| !contains(value))
                 || matches!(&statement, Statement::Assign(assign) if assign.left.iter().any(|left|
                     matches!(left, LValue::Index(index) if contains(&index.left) || contains(&index.right))));
-            if !has_select {
+            if !has_select || standalone_choice(&statement) {
                 output.push(statement);
                 continue;
             }
@@ -533,6 +537,53 @@ mod tests {
             Literal::Boolean(false).into(),
         )
         .into()
+    }
+
+    fn sourced_choice() -> RValue {
+        let mut choice = crate::IfExpression::new(
+            crate::Global::from("enabled").into(),
+            crate::Call::new(crate::Global::from("compute").into(), vec![]).into(),
+            Literal::Boolean(false).into(),
+        );
+        choice.node_origin.1 = crate::source_lines::SourceLines::at(33);
+        choice.into()
+    }
+
+    #[test]
+    fn direct_scalar_slots_survive_when_another_statement_needs_a_snapshot() {
+        let local = RcLocal::new(Local::new(Some("result".into())));
+        let call = |arg| crate::Call::new(crate::Global::from("consume").into(), vec![arg]);
+        let mut block = Block(vec![
+            assign(&local, sourced_choice(), true),
+            assign(&local, sourced_choice(), false),
+            call(sourced_choice()).into(),
+            call(choose()).into(),
+            crate::Return::new(vec![sourced_choice()]).into(),
+        ]);
+        let report = lower_existing_conditionals(&mut block);
+        assert_eq!(report.input_selects, 1);
+        assert_eq!(report.lowered_selects, 1);
+        // The unsourced call still snapshots its global callee before
+        // evaluating its argument and stores the result of the choice.
+        assert_eq!(report.introduced_locals, 2);
+        let records = &report.introduced_bindings.records;
+        assert!(matches!(records[0].role, Role::EvaluationSnapshot));
+        assert!(matches!(records[1].role, Role::ScalarSelectResult));
+        assert_eq!(block.to_string().matches("if enabled then compute() else false").count(), 4);
+    }
+
+    #[test]
+    fn a_source_line_alone_cannot_skip_operand_order_and_self_reference_checks() {
+        let local = RcLocal::default();
+        let RValue::IfExpression(mut own) = sourced_choice() else { panic!() };
+        *own.else_value = local.clone().into();
+        assert!(!standalone_choice(&assign(&local, own.into(), true)));
+        let receiver = crate::MethodCall::new(sourced_choice(), "run".into(), vec![]);
+        assert!(!standalone_choice(&receiver.into()));
+        let value = crate::Binary::new(local.clone().into(), sourced_choice(), BinaryOperation::Add);
+        assert!(!standalone_choice(&crate::Return::new(vec![value.into()]).into()));
+        let two = crate::Call::new(local.into(), vec![sourced_choice(), sourced_choice()]);
+        assert!(!standalone_choice(&two.into()));
     }
 
     #[test]
@@ -630,7 +681,40 @@ fn numeric_choice(node: &crate::IfExpression) -> bool {
 }
 
 fn contains(value: &RValue) -> bool {
-    matches!(value, RValue::IfExpression(node) if !numeric_choice(node)) || value.rvalues().into_iter().any(contains)
+    matches!(value, RValue::IfExpression(node) if !numeric_choice(node))
+        || !value.visit_rvalues(&mut |child| !contains(child))
+}
+
+/// A single scalar choice already in its result slot has no other operand
+/// to move. A call evaluates each argument in its own slot, including a
+/// final if-expression with a call or vararg in one arm. Keep the original
+/// syntax and order. For a binary operand, a method receiver or a nested
+/// choice, let the normal pass reason about register reuse and snapshots.
+fn standalone_choice(statement: &Statement) -> bool {
+    let single = |value: &RValue| {
+        let RValue::IfExpression(node) = value else { return false };
+        let lines = node.node_origin.1;
+        lines.known() && lines.first() == lines.last() && !numeric_choice(node)
+            && node.visit_rvalues(&mut |child| !contains(child))
+    };
+    let argument = |callee: &RValue, arguments: &[RValue]| {
+        let mut candidates = arguments.iter().filter(|value| contains(value));
+        candidates.next().is_some_and(single) && candidates.next().is_none() && !contains(callee)
+    };
+    let values = match statement {
+        Statement::Assign(node) if !node.compound && !node.parallel
+            && matches!(&node.left[..], [LValue::Local(_)]) && !node.reads_own_target() => &node.right,
+        Statement::Return(node) => &node.values,
+        Statement::Call(call) => return argument(&call.value, &call.arguments),
+        Statement::MethodCall(call) => return argument(&call.value, &call.arguments),
+        _ => return false,
+    };
+    match &values[..] {
+        [RValue::Call(call) | RValue::Select(Select::Call(call))] => argument(&call.value, &call.arguments),
+        [RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call))] => argument(&call.value, &call.arguments),
+        [value] => single(value),
+        _ => false,
+    }
 }
 
 fn has_continue(block: &Block) -> bool {

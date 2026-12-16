@@ -18,6 +18,34 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "conditional_values": """
+local function yes() log("yes") return false, "second", nil end
+local function no() log("no") return nil, false, 13 end
+local function empty() log("none") end
+local function fail() log("fail") error("chosen failure", 0) end
+local function prior() log("prior") return 18, 19 end
+local function consume(...) log("consume", ...) return ... end
+for _, flag in {true, false} do
+    local function test() log("test", flag) return flag, not flag end
+    local function opposite() log("second", not flag) return not flag end
+    for _, call in {f.pick, f.held} do
+        log(call(test, yes, no))
+        log(call(test, empty, empty))
+        log(pcall(call, test, fail, no))
+        log(pcall(call, test, yes, fail))
+    end
+    log(f.vararg(flag, no, nil, false, 10))
+    log(f.vararg(flag, yes))
+    log(f.nested(test, prior, yes, no, consume))
+    log(f.shared(test, opposite, yes, fail, no))
+    log(f.shared(test, test, fail, empty, yes))
+end
+local value = setmetatable({}, {__len = function() log("length") return 12 end})
+log(f.size(value, nil))
+log(f.size(value, 4))
+log(f.size("test", 0))
+log(pcall(f.size, setmetatable({}, {__len = function() error("length failed", 0) end}), 2))
+""",
     "inlined_reductions": """
 local mt = {}
 local function make(value)

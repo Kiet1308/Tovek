@@ -28,7 +28,7 @@ use cfg::{
     function::Function,
     ssa::{
         self,
-        structuring::{structure_conditionals_with_changes, structure_jumps},
+        structuring::{structure_jumps, structure_luau_conditionals},
     },
 };
 use ast::FxIndexMap as IndexMap;
@@ -1418,7 +1418,7 @@ fn cleanup_ssa<const SPECIALIZE: bool>(
 
         let sc = {
             ptime!(F_STRUCTURE_CONDS);
-            structure_conditionals_with_changes(function, &|local| cells.protected.contains(local))
+            structure_luau_conditionals(function, &|local| cells.protected.contains(local))
         };
         if topology_changed || sc.topology_changed { dominator_cache = None; }
         if sc.changed

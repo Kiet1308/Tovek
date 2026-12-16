@@ -27,7 +27,7 @@ type Arguments = [(ast::RcLocal, ast::RValue)];
 
 /// The unique destination and its last incoming value. Repeated keys
 /// on a hand-built edge use the same last-value rule as the keyed view.
-pub(super) fn sole_argument(arguments: &Arguments) -> Option<(&ast::RcLocal, &ast::RValue)> {
+fn sole_argument(arguments: &Arguments) -> Option<(&ast::RcLocal, &ast::RValue)> {
     let ((key, value), rest) = arguments.split_last()?;
     rest.iter()
         .all(|(other, _)| other == key)

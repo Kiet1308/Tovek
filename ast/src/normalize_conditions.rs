@@ -544,50 +544,37 @@ fn collect_spine(rvalue: RValue, operation: BinaryOperation, operands: &mut Vec<
     }
 }
 
-/// Part A. Collapse an owned `IfExpression`; returns the original (rebuilt) when
-/// no rule applies — e.g. `else nil`, or a non-boolean condition.
+/// Keep all three boxes and the branch origin when no boolean rule applies.
+/// Later layout decisions rely on the original single-line span.
 fn collapse_if_expression(
     if_expr: IfExpression,
     assume_no_nan: bool,
     facts: &NonNanFacts,
 ) -> RValue {
-    let IfExpression {
-        condition,
-        then_value,
-        else_value,
-        ..
-    } = if_expr;
-    let condition = *condition;
-    let then_value = *then_value;
-    let else_value = *else_value;
-
-    let then_true = is_bool_lit(&then_value, true);
-    let then_false = is_bool_lit(&then_value, false);
-    let else_true = is_bool_lit(&else_value, true);
-    let else_false = is_bool_lit(&else_value, false);
+    let then_true = is_bool_lit(&if_expr.then_value, true);
+    let then_false = is_bool_lit(&if_expr.then_value, false);
+    let else_true = is_bool_lit(&if_expr.else_value, true);
+    let else_false = is_bool_lit(&if_expr.else_value, false);
 
     // `if C then false else true` -> `not C`  (unconditional; `not` booleanizes).
     if then_false && else_true {
-        return normalize_not(condition, assume_no_nan, facts);
+        return normalize_not(*if_expr.condition, assume_no_nan, facts);
     }
     // `if C then true else false` -> `C`  (only when C is already boolean;
     // checked before the `else false` rule so we emit `C`, not `C and true`).
-    if then_true && else_false && is_boolean(&condition) {
-        return condition;
+    if then_true && else_false && is_boolean(&if_expr.condition) {
+        return *if_expr.condition;
     }
     // `if C then V else false` -> `C and V`  (only when C is boolean).
-    if else_false && is_boolean(&condition) {
-        return Binary::new(condition, then_value, BinaryOperation::And).into();
+    if else_false && is_boolean(&if_expr.condition) {
+        return Binary::new(*if_expr.condition, *if_expr.then_value, BinaryOperation::And).into();
     }
     // `if C then true else V` -> `C or V`  (only when C is boolean).
-    if then_true && is_boolean(&condition) {
-        return Binary::new(condition, else_value, BinaryOperation::Or).into();
+    if then_true && is_boolean(&if_expr.condition) {
+        return Binary::new(*if_expr.condition, *if_expr.else_value, BinaryOperation::Or).into();
     }
 
-    // No rule fired: faithfully restore the ternary (covers `else nil`, a
-    // non-boolean condition, the unhandled `then nil`/`then false else V`
-    // shapes, etc.).
-    IfExpression::new(condition, then_value, else_value).into()
+    if_expr.into()
 }
 
 /// Part B. Returns the value-exact, simplified form of `not inner`. `inner` is
@@ -890,6 +877,26 @@ mod tests {
 
     fn if_expr(condition: RValue, then_value: RValue, else_value: RValue) -> RValue {
         RValue::IfExpression(IfExpression::new(condition, then_value, else_value))
+    }
+
+    #[test]
+    fn untouched_choice_keeps_the_branch_span_origin_and_operand_storage() {
+        let mut expr = IfExpression::new(global("choose"), string("yes"), nil());
+        expr.node_origin = crate::node_origins::Origin::synthesized("source-choice");
+        expr.node_origin.1 = crate::source_lines::SourceLines::at(37);
+        let boxes = |expr: &IfExpression| {
+            [&expr.condition, &expr.then_value, &expr.else_value].map(|v| std::ptr::from_ref(&**v))
+        };
+        let before = boxes(&expr);
+        let mut block = Block(vec![ret(expr.into())]);
+        normalize_conditions(&mut block);
+        let Statement::Return(ret) = &block[0] else { panic!() };
+        let RValue::IfExpression(expr) = &ret.values[0] else { panic!() };
+        assert_eq!(boxes(expr), before);
+        assert_eq!(expr.node_origin.1.first(), Some(37));
+        let origin = expr.node_origin.0.as_ref().unwrap();
+        assert_eq!(origin.synthesized, Some("source-choice"));
+        assert!(!origin.cloned);
     }
 
     fn ret(value: RValue) -> Statement {
