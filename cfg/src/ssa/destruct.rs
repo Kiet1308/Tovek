@@ -487,6 +487,8 @@ pub struct Destructor<'a> {
     classes: Vec<CongruenceClass>,
     /// Value classes of several locals, by number.
     values: Vec<FxHashSet<RcLocal>>,
+    /// Dominating (local, side of the comparison) pairs for one walk.
+    interference_stack: Vec<(Id, usize)>,
     equal_ancestor_out: FxHashMap<Id, Id>,
     /// The reachable blocks in dominator preorder, and each one's place in it
     /// by node index.
@@ -683,6 +685,7 @@ impl<'a> Destructor<'a> {
             locals: Locals::default(),
             classes: Vec::new(),
             values: Vec::new(),
+            interference_stack: Vec::new(),
             equal_ancestor_out: FxHashMap::default(),
             blocks: Vec::new(),
             order: Vec::new(),
@@ -2171,9 +2174,8 @@ impl<'a> Destructor<'a> {
         if self.copy_captures.is_empty() {
             return false;
         }
-        let copied = |class: u32| self.class(class).locals().filter(|local| self.copy_captures.contains_key(local)).collect_vec();
-        let copied = [copied(red), copied(blue)];
-        if copied.iter().all(Vec::is_empty) {
+        let has_copy = |class: u32| self.class(class).locals().any(|local| self.copy_captures.contains_key(&local));
+        if !has_copy(red) && !has_copy(blue) {
             return false;
         }
         // A block parameter writes nothing: each edge's transport, a member
@@ -2182,17 +2184,20 @@ impl<'a> Destructor<'a> {
             .filter(|&member| self.locals[member].definition.is_param())
             .filter_map(|member| self.copy_value(member))
             .collect::<FxHashSet<_>>();
-        for (copied, other) in copied.into_iter().zip([blue, red]) {
-            for local in copied {
+        // Reachability is memoized as we go, but the member rows stay fixed.
+        for (copied, other) in [(red, blue), (blue, red)] {
+            for i in 0..self.class(copied).members.len() {
+                let local = self.class(copied).members[i].1;
+                if !self.copy_captures.contains_key(&local) {
+                    continue;
+                }
                 let value = self.copy_value(local);
-                let others = self.class(other).locals()
-                    .filter(|&member| {
-                        let member_value = self.copy_value(member);
-                        (value.is_none() || member_value != value)
-                            && !member_value.is_some_and(|member_value| merged_params.contains(&member_value))
-                    })
-                    .collect_vec();
-                for member in others {
+                for j in 0..self.class(other).members.len() {
+                    let member = self.class(other).members[j].1;
+                    let member_value = self.copy_value(member);
+                    if member_value.is_some_and(|v| Some(v) == value || merged_params.contains(&v)) {
+                        continue;
+                    }
                     if self.defined_after_copy(member, local) {
                         return true;
                     }
@@ -2281,7 +2286,8 @@ impl<'a> Destructor<'a> {
             return true;
         }
         let block = self.blocks[point.order() as usize];
-        for (node, statement) in self.copy_captures[&copied].clone() {
+        for i in 0..self.copy_captures[&copied].len() {
+            let (node, statement) = self.copy_captures[&copied][i];
             let later = if node == block {
                 point >= Point::statement(point.order(), statement)
             } else {
@@ -2337,7 +2343,7 @@ impl<'a> Destructor<'a> {
             self.equal_ancestor_out.remove(&class.members.first().unwrap().1);
         }
         // Members of both classes in dominator preorder, each compared with
-        // the nearest member that dominates it (the top of `dom`).
+        // the nearest member that dominates it (the top of `interference_stack`).
         //
         // Out-state made during this walk sits only on members some member
         // of the smaller class dominates. So with none at the start, a member
@@ -2357,7 +2363,8 @@ impl<'a> Destructor<'a> {
         // Per class, the members still to come.
         let mut members = [&red.members[..], &blue.members[..]];
         let mut counts = [0usize; 2];
-        let mut dom = Vec::<(Id, usize)>::new();
+        // An earlier comparison may have stopped at its first conflict.
+        self.interference_stack.clear();
         let mut visits = 0u64;
         loop {
             if let Some(small) = small
@@ -2377,28 +2384,28 @@ impl<'a> Destructor<'a> {
             let (&(_, curr), rest) = members[side].split_first().unwrap();
             members[side] = rest;
 
-            while let Some(&(top, top_side)) = dom.last()
+            while let Some(&(top, top_side)) = self.interference_stack.last()
                 && !self.dominates(top, curr)
             {
-                dom.pop();
+                self.interference_stack.pop();
                 counts[top_side] -= 1;
             }
             if small == Some(side)
                 && let Some(ancestor) = self.deepest_dominating(&classes[1 - side], curr)
-                && dom.last().is_none_or(|&(top, _)| self.check_pre_dom_order(top, ancestor))
+                && self.interference_stack.last().is_none_or(|&(top, _)| self.check_pre_dom_order(top, ancestor))
             {
-                dom.push((ancestor, 1 - side));
+                self.interference_stack.push((ancestor, 1 - side));
                 counts[1 - side] += 1;
             }
 
-            if let Some(&(top, top_side)) = dom.last()
+            if let Some(&(top, top_side)) = self.interference_stack.last()
                 && self.interference(curr, top, side == top_side)
             {
                 ast::telemetry::count("destruct_interference_visits", visits);
                 return true;
             }
 
-            dom.push((curr, side));
+            self.interference_stack.push((curr, side));
             counts[side] += 1;
 
             let more = members.map(|members| !members.is_empty());
@@ -3152,6 +3159,10 @@ mod copy_sharing_regressions {
             }
             destructor.classes.extend(classes);
             assert_eq!(destructor.check_interfere(0, 1), !equal_values);
+            // Both exits leave entries in the walk's reusable stack.
+            // Starting a new walk may not consult them in either direction.
+            destructor.interference_stack.push((NONE, 0));
+            assert_eq!(destructor.check_interfere(1, 0), !equal_values);
         }
     }
 
