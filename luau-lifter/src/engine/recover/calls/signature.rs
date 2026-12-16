@@ -9,6 +9,8 @@ use super::summary::{Operator, Summary, Token};
 use crate::{deserializer::function::Function, instruction::Instruction, op_code::OpCode::*};
 
 const IMPORT: u32 = 1 << 27;
+const STORE: u32 = 1 << 26;
+const VOID: u16 = 1 << 9;
 const INVOKE: u32 = 1 << 28;
 const TEST: u32 = 1 << 29;
 const METHOD: u32 = 1 << 30;
@@ -17,7 +19,7 @@ const REDUCTION: u32 = 1 << 31;
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Shape {
     effects: u32,
-    // Bit 0 denotes open results. Fixed counts use bits 1 to 8.
+    // Bit 0 denotes open results. Fixed counts use bits 1 to 8, bit 9 is void.
     returns: u16,
 }
 
@@ -33,6 +35,7 @@ impl Shape {
             {
                 match b {
                     0 => shape.returns |= 1,
+                    1 => shape.returns |= VOID,
                     2..=9 => shape.returns |= 1 << (b - 1),
                     _ => (),
                 }
@@ -44,6 +47,7 @@ impl Shape {
                 LOP_JUMPIFLT | LOP_JUMPIFNOTLT => TEST | (1 << Operator::Less as u8),
                 LOP_NAMECALL => METHOD,
                 LOP_GETIMPORT => IMPORT,
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN => STORE,
                 LOP_CALL | LOP_CALLFB => INVOKE,
                 LOP_FORNPREP => REDUCTION,
                 LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => 1 << Operator::Index as u8,
@@ -69,6 +73,7 @@ impl Shape {
                     Token::Test(_) => TEST,
                     Token::Method(..) => METHOD,
                     Token::Import(..) => IMPORT,
+                    Token::Store(..) => STORE,
                     Token::Invoke(..) => INVOKE,
                     _ => 0,
                 }
@@ -76,6 +81,8 @@ impl Shape {
         let width = site.width();
         let returns = if site.open {
             1
+        } else if width == 0 {
+            VOID
         } else if width == 1 {
             // Scalar adjustment can project the first element of any pack.
             (1 << 9) - 1

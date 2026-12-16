@@ -194,7 +194,9 @@
         "fixed_pack",
         "format",
         "guard",
+        "guard_store",
         "identity",
+        "increment",
         "let",
         "loop",
         "method",
@@ -211,6 +213,8 @@
         "several",
         "signed",
         "step_log",
+        "store",
+        "store_callback",
         "table_read",
         "two_values",
         "unused_arg"

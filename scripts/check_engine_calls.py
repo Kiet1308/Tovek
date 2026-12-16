@@ -18,6 +18,42 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_store_readback": """
+local function proxy(failure)
+    local current = 10
+    return setmetatable({}, {
+        __newindex = function(_, key, next)
+            log("write", key, next)
+            if failure == "write" then error("write", 0) end
+            current = (next or 0) * 3
+        end,
+        __index = function(_, key)
+            log("read", key, current)
+            if failure == "read" then error("read", 0) end
+            current += 1
+            return current
+        end
+    })
+end
+for _, kind in {"none", "read", "write", "tap"} do
+    local function tap(n)
+        log("tap", n)
+        if kind == "tap" then error("callback", 0) end
+        return n + 1, "unused"
+    end
+    for _, proc in {f.set, f.increment, f.manual, f.different} do
+        log(pcall(proc, proxy(kind), 4))
+    end
+    for _, flag in {true, false} do
+        log(pcall(f.guarded, proxy(kind), flag, 6))
+        log(pcall(f.bypass, proxy(kind), flag, 8))
+    end
+    log(pcall(f.publish, proxy(kind), tap, 5))
+    log(pcall(f.dynamic, proxy(kind), "key", 1))
+end
+log(f.set({}, nil))
+log(f.dynamic({}, 8, false))
+""",
     "inlined_dispatch": """
 for _, n in {-7, -0.0, 0.25, 15} do
     log(f.absolute(n))
@@ -436,7 +472,7 @@ log(seen, f.lower(13))
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
-            "inlined_callback_bodies": 7, "inlined_dispatch": 5,
+            "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
@@ -468,7 +504,8 @@ def main():
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
             for opt in range(3):
                 debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
-                                      "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch"} else 1
+                                      "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
+                                      "inlined_store_readback"} else 1
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 if opt == 2 and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
@@ -496,6 +533,10 @@ def main():
                                     for callee in entry["committed"])
                     if owners != sorted((event["owner"], event["helper"]) for event in events):
                         raise ValueError(f"{name}: wrong callback attribution: {owners}")
+                if name == "inlined_store_readback" and opt == 2:
+                    accepted = [(e["caller"], h) for e in report[0]["engine"]["closed_helpers"] for h in e["committed"]]
+                    if sorted(accepted) != [(1, 0), (3, 2), (5, 4), (7, 6), (9, 8)]:
+                        raise ValueError(f"readback cut assigned to wrong body: {accepted}")
                 rebuilt = work / "output.luau"
                 rebuilt.write_bytes(source)
                 for target in range(3):

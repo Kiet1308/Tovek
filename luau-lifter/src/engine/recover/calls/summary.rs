@@ -10,7 +10,9 @@ use crate::{
 };
 
 mod compare;
+mod readback;
 mod reduction;
+pub(super) use readback::ReadAfter;
 
 const PATH_BUDGET: usize = 160;
 
@@ -104,6 +106,7 @@ pub(super) enum Token {
     /// Numbers here are one-based indices into the shared string table.
     Import(u8, [usize; 3]),
     Invoke(Demand, Vec<Atom>),
+    Store(Atom, Atom, Atom),
     Test(Atom),
     Return(Vec<Atom>),
     Otherwise,
@@ -128,6 +131,9 @@ pub(super) struct Summary {
     /// Per-result locations for a pure tuple. The matcher checks the
     /// evidence for each slice separately before borrowing any result.
     pub(super) result_pcs: Option<Vec<Pc>>,
+    /// An independently checked statement prefix followed by the
+    /// caller's own final lookup. Reuses the original SSA graph.
+    pub before_read: Option<Box<(Summary, ReadAfter)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +206,7 @@ impl Summary {
             snapshots: Vec::new(),
             open: false,
             result_pcs: None,
+            before_read: None,
         }
     }
 
@@ -235,6 +242,19 @@ impl Summary {
             };
         }
         let ir = analysis::build(id, f).ok()?;
+        let (mut result, _) = Self::summarize(&ir, f, parameters, None)?;
+        if parameters == f.num_parameters {
+            result.before_read = result.split_read(&ir, f).map(Box::new);
+        }
+        Some(result)
+    }
+
+    fn summarize(
+        ir: &FunctionIr<'_>,
+        f: &Function,
+        parameters: u8,
+        boundary: Option<readback::Boundary>,
+    ) -> Option<(Self, Option<ReadAfter>)> {
         if ir.packs.len() > 16 || !ir.closures.is_empty() || ir.values.len() > 128 {
             return None;
         }
@@ -254,7 +274,8 @@ impl Summary {
             }
         }
         let mut builder = Builder {
-            ir: &ir,
+            ir,
+            boundary,
             constants: &f.constants,
             joins,
             tokens: Vec::new(),
@@ -269,18 +290,23 @@ impl Summary {
         if parameters != f.num_parameters && !builder.folded {
             return None;
         }
-        Some(Self {
-            parameters,
-            results: builder.results?,
-            tokens: builder.tokens,
-            snapshots: builder.snapshots,
-            open: builder.open,
-            result_pcs: builder.result_pcs,
-        })
+        Some((
+            Self {
+                parameters,
+                results: builder.results?,
+                tokens: builder.tokens,
+                snapshots: builder.snapshots,
+                open: builder.open,
+                result_pcs: builder.result_pcs,
+                before_read: None,
+            },
+            builder.boundary.and_then(|b| b.seen),
+        ))
     }
 }
 
 struct Builder<'a, 'code> {
+    boundary: Option<readback::Boundary>,
     ir: &'a FunctionIr<'code>,
     constants: &'a [Constant],
     joins: Vec<(BlockId, usize, Span)>,
@@ -441,7 +467,11 @@ impl Builder<'_, '_> {
                     op_code: LOP_RETURN,
                     b,
                     ..
-                } if (2..=9).contains(&b) => {
+                } if (1..=9).contains(&b) => {
+                    if self.boundary.is_some() {
+                        // An earlier exit bypasses the caller's retained read.
+                        return None;
+                    }
                     if *self.results.get_or_insert(b - 1) != b - 1
                         || operands.len() != (b - 1) as usize
                     {
@@ -491,6 +521,29 @@ impl Builder<'_, '_> {
                     aux,
                     ..
                 } => k(aux as usize)?,
+                Instruction::BC {
+                    op_code: code @ (LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN),
+                    c,
+                    aux,
+                    ..
+                } => {
+                    let (key, source) = match code {
+                        LOP_SETTABLE => (read(1)?, read(2)?),
+                        LOP_SETTABLEKS => {
+                            let key @ Atom::Text(_) = k(aux as usize)? else {
+                                return None;
+                            };
+                            (key, read(1)?)
+                        }
+                        LOP_SETTABLEN => (Atom::Number((f64::from(c) + 1.0).to_bits()), read(1)?),
+                        _ => unreachable!(),
+                    };
+                    if op.writes.len() != 0 {
+                        return None;
+                    }
+                    self.tokens.push(Token::Store(read(0)?, key, source));
+                    continue;
+                }
                 // Every access is a distinct event, even for repeated reads of
                 // one field. __index can run user code on each evaluation.
                 Instruction::BC {
@@ -568,6 +621,14 @@ impl Builder<'_, '_> {
             };
             if op.writes.len() != 1 {
                 return None;
+            }
+            if let Some(boundary) = &mut self.boundary
+                && boundary.stop == id
+            {
+                boundary.finish(op.pc, self.tokens.pop()?)?;
+                self.tokens.push(Token::Return(Vec::new()));
+                self.results = Some(0);
+                return Some(());
             }
             // Each independent leading event can belong to the caller or
             // to the helper. A MOVE of its value is never a second event.

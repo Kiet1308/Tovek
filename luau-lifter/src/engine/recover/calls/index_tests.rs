@@ -59,6 +59,7 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_eager_arguments.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_callback_bodies.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_dispatch.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_store_readback.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_record.luaubc"),
         include_bytes!("../../../../tests/fixtures/guarded_results.luaubc"),
     ] {
@@ -95,6 +96,15 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
                     (true, alternate.as_ref()),
                 ] {
                     let Some(pattern) = pattern else { continue };
+                    if let Some((prefix, _)) = site.before_read.as_deref()
+                        && solve(&facts, prefix, caller.proto, helper.proto, pattern)
+                    {
+                        assert!(found.contains(&h));
+                        assert!(
+                            signature::Shape::offered(def)
+                                .permits(signature::Shape::required(prefix))
+                        );
+                    }
                     if solve(&facts, site, caller.proto, helper.proto, pattern) {
                         assert!(permitted(h), "omitted helper {h} at {i}");
                         total += 1;
@@ -345,6 +355,58 @@ fn builtin_markers_import_names_and_fallback_operands_must_all_agree() {
         Summary::read(ProtoId(0), f).is_none(),
         "resolved import constant disagreed with the lookup"
     );
+}
+
+#[test]
+fn a_statement_cut_keeps_exact_value_effects_and_requires_every_exit_to_reach_the_read() {
+    use super::summary::Token;
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_store_readback.luaubc"
+    ));
+    let get = |i: usize| Summary::read(ProtoId(i as u32), &facts.chunk.functions[i]).unwrap();
+    for helper in (0..10).step_by(2) {
+        let pattern = get(helper);
+        let full = get(helper + 1);
+        let (prefix, read) = full.before_read.as_deref().unwrap();
+        let args = pattern.solve(prefix, |_| None).unwrap();
+        assert_eq!(pattern.width(), 0);
+        assert_eq!(prefix.width(), 0);
+        assert_eq!(full.width(), 1);
+        assert!(pattern.certifies(&args, prefix));
+        assert!(!pattern.certifies(&args, &full));
+        assert!(read.outside(
+            &facts,
+            ProtoId(helper as u32),
+            ProtoId(helper as u32 + 1),
+            &args,
+            evidence::Evidence::InnerParameter
+        ));
+        let mut shifted = *read;
+        shifted.pc.0 += 1;
+        assert!(!shifted.outside(
+            &facts,
+            ProtoId(helper as u32),
+            ProtoId(helper as u32 + 1),
+            &args,
+            evidence::Evidence::InnerParameter
+        ));
+        let mut mutated = get(helper);
+        let Token::Store(_, key, _) = mutated
+            .tokens
+            .iter_mut()
+            .find(|t| matches!(t, Token::Store(..)))
+            .unwrap()
+        else {
+            panic!()
+        };
+        *key = Atom::Nil;
+        assert!(!mutated.certifies(&args, prefix));
+    }
+    let manual = get(10);
+    let (prefix, _) = manual.before_read.as_deref().unwrap();
+    assert!(!solve(&facts, prefix, ProtoId(10), ProtoId(0), &get(0)));
+    assert!(get(11).before_read.is_none(), "different key");
+    assert!(get(12).before_read.is_none(), "a path bypasses the read");
 }
 
 #[test]

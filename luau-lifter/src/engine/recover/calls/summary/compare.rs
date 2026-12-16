@@ -88,6 +88,11 @@ impl Summary {
                     }
                 }
                 (Token::Test(a), Token::Test(x)) => bind(*a, *x)?,
+                (Token::Store(a, b, c), Token::Store(x, y, z)) => {
+                    bind(*a, *x)?;
+                    bind(*b, *y)?;
+                    bind(*c, *z)?;
+                }
                 (Token::Import(..), _) if pattern == actual => (),
                 (Token::Invoke(a, inputs), Token::Invoke(b, args))
                     if inputs.len() == args.len()
@@ -173,6 +178,7 @@ impl Summary {
                     if operator == actual && counter_first == order
                         && args.iter().copied().map(substitute).eq(inputs.iter().copied())),
                 Token::Test(a) => Token::Test(substitute(*a)) == *other,
+                Token::Store(base,key,value)=> Token::Store(substitute(*base),substitute(*key),substitute(*value))==*other,
                 Token::Invoke(demand, inputs) => {
                     let expected = if *demand == Demand::Open && self.open && !caller.open {
                         Demand::One

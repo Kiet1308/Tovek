@@ -127,6 +127,7 @@ pub(super) fn read(id: ProtoId, function: &Function) -> Option<Summary> {
             Token::Return(vec![Atom::Event(0)]),
         ],
         snapshots: Vec::new(),
+        before_read: None,
         open: false,
         result_pcs: None,
     })

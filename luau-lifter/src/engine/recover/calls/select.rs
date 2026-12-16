@@ -145,6 +145,7 @@ pub(super) fn pack(
                 call: Choice {
                     helper,
                     eager: 0,
+                    read_after: None,
                     args,
                     projection: Projection::All,
                     evidence: Evidence::PrivateLine,
@@ -181,6 +182,7 @@ mod tests {
             call: Choice {
                 helper,
                 eager: 0,
+                read_after: None,
                 args: vec![Atom::Argument(1)],
                 projection: Projection::All,
                 evidence: Evidence::PrivateLine,

@@ -46,6 +46,7 @@ struct Choice {
     helper: usize,
     outputs: usize,
     eager: usize,
+    read_after: Option<summary::ReadAfter>,
     args: Vec<Atom>,
     evidence: evidence::Evidence,
     projection: Projection,
@@ -158,14 +159,14 @@ fn proposals(
             continue;
         };
         let request = signature::Shape::required(site);
+        let before_read = site.before_read.as_deref();
+        let statement = before_read.map(|(effects, _)| signature::Shape::required(effects));
         candidates.retain(|&index| {
             let helper = &decls[index];
-            helper
-                .shape
-                .get_or_init(|| {
-                    signature::Shape::offered(&facts.chunk.functions[helper.proto.index()])
-                })
-                .permits(request)
+            let shape = helper.shape.get_or_init(|| {
+                signature::Shape::offered(&facts.chunk.functions[helper.proto.index()])
+            });
+            shape.permits(request) || statement.is_some_and(|s| shape.permits(s))
         });
         if candidates.is_empty() || candidates.len() > 32 {
             audit.decision(
@@ -192,15 +193,25 @@ fn proposals(
             let h = &facts.chunk.functions[callee.proto.index()];
             let c = &facts.chunk.functions[caller.proto.index()];
             let solve = |pattern: &Summary| {
+                let (site, read_after) = match (pattern.width(), before_read) {
+                    (0, Some((effects, tail))) => (effects, Some(*tail)),
+                    _ => (site, None),
+                };
                 let prefix = pattern.prefix(site)?;
                 let args =
                     pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, prefix))?;
                 let evidence = evidence::witness(facts, callee.proto, caller.proto, &args, prefix)?;
+                if read_after.is_some_and(|tail| {
+                    !tail.outside(facts, callee.proto, caller.proto, &args, evidence)
+                }) {
+                    return None;
+                }
                 let projection = pattern.projection(site)?;
                 pattern.certifies(&args, site).then_some(Choice {
                     helper,
                     outputs: site.width(),
                     eager: prefix.len(),
+                    read_after,
                     args,
                     evidence,
                     projection,
@@ -375,7 +386,14 @@ pub(in crate::engine) fn whole_functions(
                     &caller.parameters,
                     &chunk.string_table,
                 )?;
-                Some((local.clone(), helper.proto.index(), args))
+                let read = match choice.read_after {
+                    Some(tail) if proposal.calls.len() == 1 && choice.outputs == 0 => {
+                        Some(tail.materialize(&caller.parameters, &chunk.string_table)?)
+                    }
+                    Some(_) => return None,
+                    None => None,
+                };
+                Some((local.clone(), helper.proto.index(), args, read))
             })
             .collect::<Option<Vec<_>>>();
         let Some(validated) = validated else {
@@ -386,11 +404,14 @@ pub(in crate::engine) fn whole_functions(
         restore_parameters(chunk, f, site.proto.index(), &caller.parameters);
         let mut statements = Vec::with_capacity(validated.len());
         let mut results = Vec::with_capacity(summary.width());
-        for (i, ((callee, proto, args), choice)) in
+        for (i, ((callee, proto, args, read), choice)) in
             validated.into_iter().zip(&proposal.calls).enumerate()
         {
             let call = ast::Call::inferred_helper(callee, proto, args);
-            if i + 1 == proposal.calls.len() {
+            if choice.outputs == 0 {
+                statements.push(call.into());
+                results.extend(read);
+            } else if i + 1 == proposal.calls.len() {
                 results.push(match choice.projection {
                     Projection::All => call.into(),
                     Projection::First => RValue::Select(call.into()),
@@ -415,7 +436,9 @@ pub(in crate::engine) fn whole_functions(
             ast::telemetry::count(counter, 1);
             count += 1;
         }
-        statements.push(ast::Return::new(results).into());
+        if !results.is_empty() {
+            statements.push(ast::Return::new(results).into());
+        }
         caller.body = Block(statements);
         audit.decision(
             proposal.target,
