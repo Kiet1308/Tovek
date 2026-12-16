@@ -9,7 +9,7 @@ pub(super) fn check(
     ir: &FunctionIr<'_>,
     plan: &RegionPlan,
     build: OpId,
-    fields: u8,
+    slots: u32,
 ) -> Result<(), Issue> {
     let op = ir.op(build);
     let invalid = || op.pc.issue(Refusal::Unsafe("record_ownership"));
@@ -23,28 +23,30 @@ pub(super) fn check(
         return Err(invalid());
     };
     let table = ValueId(op.writes.start);
-    let end = build.index() + 1 + 2 * usize::from(fields);
-    if !(1..=32).contains(&fields)
+    let count = slots.count_ones() as usize;
+    let end = build.index() + 1 + 2 * count;
+    if count == 0
         || op.writes.len() != 1
         || end >= ir.ops.len()
-        || ir.value(table).uses != u32::from(fields) + 1
+        || ir.value(table).uses != count as u32 + 1
         || ir.op(OpId(end as u32)).block != op.block
     {
         return Err(invalid());
     }
 
-    // Match by constant slot, never by a printable key or a hash. A
-    // constant suffix must be fully initialized when the loader sees
-    // this template. No placeholder or nil slot can be collected early.
+    // Read keys in loader order independently of the plan's mask. Every
+    // preloaded field must already exist and hold a non-nil scalar.
     let index = d as usize;
-    let count = usize::from(fields);
     let template = ir.constants.get(index).ok_or_else(unsupported)?;
     match template {
-        Constant::Table(keys) if keys.len() == count => {}
+        Constant::Table(keys) if keys.len() == count && slots.trailing_ones() == count as u32 => {}
         Constant::TableWithConstants(pairs)
             if (count..=32).contains(&pairs.len())
-                && pairs[..count].iter().all(|(_, slot)| *slot == -1)
-                && pairs[count..].iter().all(|&(_, slot)| {
+                && (pairs.len() == 32 || slots >> pairs.len() == 0)
+                && pairs.iter().enumerate().all(|(position, &(_, slot))| {
+                    if slots & (1 << position) != 0 {
+                        return slot == -1;
+                    }
                     let slot = slot as usize;
                     slot < index
                         && matches!(
@@ -55,12 +57,12 @@ pub(super) fn check(
         _ => return Err(unsupported()),
     }
 
-    for k in 0..count {
+    for (k, position) in (0..32).filter(|i| slots & (1 << i) != 0).enumerate() {
         let read = OpId(build.0 + 1 + 2 * k as u32);
         let store = OpId(read.0 + 1);
         let key = match template {
-            Constant::Table(keys) => keys[k],
-            Constant::TableWithConstants(pairs) => pairs[k].0,
+            Constant::Table(keys) => keys[position],
+            Constant::TableWithConstants(pairs) => pairs[position].0,
             _ => return Err(unsupported()),
         };
         if key >= index

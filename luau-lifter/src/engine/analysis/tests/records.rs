@@ -63,7 +63,7 @@ fn computed_destination_keeps_every_effect_and_store_pc() {
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let p = plan::propose(&ir).unwrap();
     assert_eq!(p.binding_count, 0);
-    assert_eq!(p.steps[2].action, Action::Record(2));
+    assert_eq!(p.steps[2].action, Action::Record(0b011));
     let checked = verify::check(&ir, p).unwrap();
     let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, false).unwrap();
     assert_eq!(
@@ -97,6 +97,8 @@ fn record_replay_rejects_missing_foreign_and_reordered_writes() {
     for (at, action) in [
         (2, Action::Record(0)),
         (2, Action::Record(1)),
+        (2, Action::Record(0b101)),
+        (2, Action::Record(0b1001)),
         (2, Action::Record(255)),
         (2, Action::Inline),
         (4, Action::Statement),
@@ -228,4 +230,34 @@ fn large_frames_skip_aux_payloads_and_decline_non_linear_or_unbounded_work() {
     f.num_upvalues = 0;
     *f.instructions.last_mut().unwrap() = bc(LOP_GETGLOBAL, 0, 0, 0);
     assert!(!fits_direct(&f));
+}
+
+#[test]
+fn constants_keep_their_slots_before_between_and_after_lookups() {
+    for (pairs, mask, expected) in [
+        (
+            vec![(6, 7), (4, -1), (5, -1)],
+            0b110,
+            "dst[key] = { z = 17, x = A, y = B }",
+        ),
+        (
+            vec![(4, -1), (6, 7), (5, -1)],
+            0b101,
+            "dst[key] = { x = A, z = 17, y = B }",
+        ),
+        (
+            vec![(4, -1), (5, -1), (6, 7)],
+            0b011,
+            "dst[key] = { x = A, y = B, z = 17 }",
+        ),
+    ] {
+        let mut chunk = program();
+        chunk.functions[0].constants[8] = Constant::TableWithConstants(pairs);
+        let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
+        let p = plan::propose(&ir).unwrap();
+        assert_eq!(p.steps[2].action, Action::Record(mask));
+        let checked = verify::check(&ir, p).unwrap();
+        let result = emit::emit(&checked, &chunk, &[], None, false, false).unwrap();
+        assert_eq!(result.body.to_string().trim(), expected);
+    }
 }

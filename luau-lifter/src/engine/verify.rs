@@ -474,7 +474,7 @@ impl Replay<'_, '_> {
             self.previous = Some(id);
         }
         if let Action::Record(fields) = self.plan.steps[id.index()].action {
-            for field in 1..=u32::from(fields) {
+            for field in 1..=fields.count_ones() {
                 self.visit(OpId(id.0 + 2 * field), depth + 1)?;
             }
         }

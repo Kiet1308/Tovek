@@ -364,15 +364,18 @@ impl Writer<'_, '_> {
                 node_origins::inlined(&mut value);
             }
         }
-        if let Action::Record(count) = step.action {
+        if let Action::Record(mut slots) = step.action {
             let RValue::Table(table) = &mut value else {
                 return Err(op.pc.issue(Refusal::Unsafe("record_allocation")));
             };
-            if !table.has_named_template_slots() || usize::from(count) > table.0.len() {
+            if !table.has_named_template_slots() {
                 return Err(op.pc.issue(Refusal::Unsupported("record_keys")));
             }
-            for slot in 0..usize::from(count) {
-                let store = OpId(id.0 + 2 * (slot as u32 + 1));
+            let mut store = id;
+            while slots != 0 {
+                let slot = slots.trailing_zeros() as usize;
+                slots &= slots - 1;
+                store = OpId(store.0 + 2);
                 table.0[slot].1 = self.read(store, 1)?;
                 let tag = table.0[slot].0.as_ref().and_then(ast::Table::key_tag);
                 table.note_line(tag, self.lines(self.ir.op(store)).first());

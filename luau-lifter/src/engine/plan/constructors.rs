@@ -97,7 +97,8 @@ impl Constructors {
 /// A separate table declaration would cross those destination reads.
 /// Nominate only a contiguous run with a single final escape. The checker
 /// validates the template itself, all SSA versions and the effect order.
-pub(super) fn record(ir: &FunctionIr<'_>, start: usize) -> Option<u8> {
+pub(super) fn record(ir: &FunctionIr<'_>, start: usize) -> Option<u32> {
+    use crate::deserializer::constant::Constant;
     let build = &ir.ops[start];
     if build.writes.len() != 1 || ir.blocks.len() != 1 {
         return None;
@@ -127,5 +128,18 @@ pub(super) fn record(ir: &FunctionIr<'_>, start: usize) -> Option<u8> {
             return None;
         }
     }
-    Some(count as u8)
+    let Instruction::AD { d, .. } = ir.instruction(OpId(start as u32)) else {
+        return None;
+    };
+    let slots = match ir.constants.get(d as usize)? {
+        Constant::Table(keys) if keys.len() == count as usize => u32::MAX >> (32 - count),
+        Constant::TableWithConstants(pairs) if pairs.len() <= 32 => pairs
+            .iter()
+            .enumerate()
+            .fold(0u32, |mask, (position, &(_, value))| {
+                mask | (u32::from(value == -1) << position)
+            }),
+        _ => return None,
+    };
+    (slots.count_ones() == count).then_some(slots)
 }

@@ -25,7 +25,9 @@ pub(super) enum Action {
     Inline,
     /// A private template and its ordered lookup/store pairs. Field
     /// stores are replayed inside this expression at its only use.
-    Record(u8),
+    /// Each set bit is a dynamic field's position in the original
+    /// template. Unset positions retain their preloaded constants.
+    Record(u32),
     Field,
     Bind,
     /// A result immediately copied over a live local in the entry block.
@@ -623,9 +625,9 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             LOP_MOVE => Action::Forward,
             LOP_RETURN => Action::Return,
-            LOP_DUPTABLE if let Some(count) = constructors::record(ir, i) => {
-                record_end = i + 1 + 2 * usize::from(count);
-                Action::Record(count)
+            LOP_DUPTABLE if let Some(slots) = constructors::record(ir, i) => {
+                record_end = i + 1 + 2 * slots.count_ones() as usize;
+                Action::Record(slots)
             }
             LOP_SETTABLEKS if i < record_end => Action::Field,
             LOP_JUMPBACK => Action::Back,
