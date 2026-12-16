@@ -4,7 +4,7 @@
 use rustc_hash::FxHashSet;
 
 use crate::{Binary, BinaryOperation, Block, LValue, Literal, RValue, RcLocal,
-    Return, Select, Statement, Traverse, Unary, UnaryOperation};
+    Return, Statement, Traverse, Unary, UnaryOperation, single_value};
 
 const MAX_DEPTH: usize = 64;
 const MAX_NODES: usize = 100_000;
@@ -150,18 +150,9 @@ fn writes_result(statement: &Statement, local: &RcLocal) -> bool {
         && a.right.len() == 1)
 }
 
-fn scalar(value: RValue) -> RValue {
-    match value {
-        RValue::Call(call) => Select::Call(call).into(),
-        RValue::MethodCall(call) => Select::MethodCall(call).into(),
-        RValue::VarArg(value) => Select::VarArg(value).into(),
-        value => value,
-    }
-}
-
 fn take_assignment_value(statement: Statement) -> RValue {
     let Statement::Assign(mut assign) = statement else { unreachable!() };
-    let mut value = scalar(assign.right.remove(0));
+    let mut value = single_value(assign.right.remove(0));
     crate::node_origins::inlined(&mut value);
     value
 }
@@ -371,7 +362,7 @@ fn fold_guard(block: &mut Block, propagated: bool) -> bool {
         && !crate::LocalRw::any_local_read(chain.right.as_ref(), &mut |read| read == head)
     {
         let Some(Statement::Assign(declaration)) = block.0.pop() else { unreachable!() };
-        *chain.left = scalar(declaration.right.into_iter().next().unwrap());
+        *chain.left = single_value(declaration.right.into_iter().next().unwrap());
     }
     block.0.push(Return { site, ..Return::new(vec![value]) }.into());
     true

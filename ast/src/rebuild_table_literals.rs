@@ -1,4 +1,4 @@
-use crate::{Assign, Block, Index, LValue, LocalRw, RValue, RcLocal, Statement, Table, Traverse};
+use crate::{Assign, Block, Index, LValue, LocalRw, RValue, RcLocal, Statement, Table, Traverse, single_value};
 
 /// Rebuild table literals that were lowered to `local t = {}` followed by
 /// contiguous field assignments.
@@ -1283,15 +1283,6 @@ fn ends_open(table: &Table) -> bool {
     table.0.last().is_some_and(|(key, value)| {
         key.is_none() && expands(value) && !matches!(value, RValue::Call(call) if call.one_result)
     })
-}
-
-fn single_value(value: RValue) -> RValue {
-    match value {
-        RValue::Call(call) => crate::Select::Call(call).into(),
-        RValue::MethodCall(call) => crate::Select::MethodCall(call).into(),
-        RValue::VarArg(vararg) => crate::Select::VarArg(vararg).into(),
-        value => value,
-    }
 }
 
 fn can_append_set_list(table: &Table, list: &crate::SetList, object: &RcLocal) -> bool {
