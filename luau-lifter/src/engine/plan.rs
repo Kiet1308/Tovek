@@ -252,6 +252,30 @@ impl RegionPlan {
                     continue;
                 };
                 let producer = ir.op(id);
+                // A list flush inherits the last element's line. An
+                // earlier argument written directly into its list slot
+                // is still inside the constructor, not a declaration.
+                if opcode(reader) == LOP_SETLIST
+                    && index > op.reads.start as usize
+                    && ir.reads[index] == value
+                {
+                    continue;
+                }
+                // A table copied into a later call frame was constructed
+                // before that frame. Retain its binding across cleanup.
+                if ir.reads[index] != value
+                    && matches!(opcode(reader), LOP_CALL | LOP_CALLFB)
+                    && matches!(opcode(ir.instruction(id)), LOP_DUPTABLE | LOP_NEWTABLE)
+                    && line(producer).is_some_and(|n| n < use_line)
+                {
+                    if self.steps[id.index()].action == Action::Inline {
+                        self.bind(producer, id);
+                    }
+                    if self.steps[id.index()].action == Action::Bind {
+                        self.steps[id.index()].declared = true;
+                    }
+                    continue;
+                }
                 // An in-place NAMECALL consumes the previous receiver,
                 // even with a multiline callback between chained calls.
                 if index == op.reads.start as usize

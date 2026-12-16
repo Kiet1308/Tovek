@@ -550,6 +550,25 @@ mod tests {
     }
 
     #[test]
+    fn a_constructor_can_locate_an_unmarked_choice_only_in_a_direct_declaration() {
+        use crate::source_lines::SourceLines;
+        for case in ["single", "no_lines", "multiline", "argument", "update", "callee"] {
+            let (dest,input,flag) = (RcLocal::default(), RcLocal::default(), RcLocal::default());
+            let mut table = crate::Table::new(vec![(None, input.clone().into())]);
+            table.1.1 = match case {
+                "no_lines" => SourceLines::default(),
+                "multiline" => SourceLines::of([33, 34]),
+                _ => SourceLines::at(33),
+            };
+            let test = if case == "callee" { crate::Global::from("ready").into() } else { flag.into() };
+            let mut slot = crate::IfExpression::new(test, table.into(), input.into()).into();
+            if case == "argument" { slot = crate::Call::new(crate::Global::from("f").into(), vec![slot]).into(); }
+            let statement = assign(&dest, slot, case != "update");
+            assert_eq!(standalone_choice(&statement), case == "single", "{case}");
+        }
+    }
+
+    #[test]
     fn direct_scalar_slots_survive_when_another_statement_needs_a_snapshot() {
         let local = RcLocal::new(Local::new(Some("result".into())));
         let call = |arg| crate::Call::new(crate::Global::from("consume").into(), vec![arg]);
@@ -693,7 +712,18 @@ fn contains(value: &RValue) -> bool {
 fn standalone_choice(statement: &Statement) -> bool {
     let single = |value: &RValue| {
         let RValue::IfExpression(node) = value else { return false };
-        let lines = node.node_origin.1;
+        let mut lines = node.node_origin.1;
+        // A join can discard the wrapper's line but keep that of its
+        // constructor. Do not introduce another cell merely to choose
+        // between the table and a local already in a scalar declaration.
+        if !lines.known() && matches!(statement, Statement::Assign(a)
+            if a.prefix && matches!(&a.right[..], [RValue::IfExpression(_)]))
+            && matches!(&*node.condition, RValue::Local(_))
+            && matches!((&*node.then_value, &*node.else_value),
+                (RValue::Table(_), RValue::Local(_)) | (RValue::Local(_), RValue::Table(_)))
+        {
+            lines = crate::source_lines::value(value);
+        }
         lines.known() && lines.first() == lines.last() && !numeric_choice(node)
             && node.visit_rvalues(&mut |child| !contains(child))
     };

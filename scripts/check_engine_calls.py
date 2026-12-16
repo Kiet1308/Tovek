@@ -14,10 +14,35 @@ import tempfile
 
 from inline_oracle import compile_labeled, digest
 from bytecode_roundtrip import OPCODES, parse_chunk
+from bytecode_dataflow import compare_dataflow
 
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "constructor_positions": """
+local function step(index)
+    log("step", index)
+    return index, nil, index * 10
+end
+local record = f.build(step)
+log(record.title, record.jobs[1], record.jobs[2], record.jobs[3], record.jobs[4], record.jobs[5])
+log(f.send(function(a, b)
+    return a.online, a.retries, b.online, b.retries, a == b
+end))
+f.options(function(record)
+    for key, value in record do log(key, value) end
+end)
+local function pick(value, index)
+    log("pick", value, index)
+    return nil, "extra"
+end
+for _, wrap in {true, false} do
+    local id, items = f.choose(pick, false, 2, wrap)
+    log(id, typeof(items), if wrap then items[1] else items)
+    local other, fallback = f.choose(nil, "abc", 3, wrap)
+    log(other, typeof(fallback), if wrap then fallback[1] else fallback)
+end
+""",
     "boolean_choice": """
 local calls = 0
 local function inspect(a, b)
@@ -680,6 +705,10 @@ def main():
                     compiled = work / "output.luaubc"
                     compiled.write_bytes(run([args.compiler, "--binary", "--fflags=false",
                                               f"-O{target}", "-g1", rebuilt]))
+                    if name == "constructor_positions" and target == opt:
+                        flow = compare_dataflow(parse_chunk(raw, 1), parse_chunk(compiled.read_bytes(), 1))
+                        if flow["status"] != "proved":
+                            raise ValueError(f"{name} O{opt}: lost table evaluation order or result arity")
                     if name == "store_hash" and target == opt:
                         before, after = allocations(raw), allocations(compiled.read_bytes())
                         if not before or before != after:

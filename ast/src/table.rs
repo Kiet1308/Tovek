@@ -32,11 +32,11 @@ impl Table {
             }) {
             return 0;
         }
-        // A separate opening line and spaced data fields are evidence of
-        // a bracket-key constructor. Reproduce the original allocation.
+        // A separate opening line and literal fields are evidence of a
+        // bracket-key constructor. Reproduce the original allocation.
         if let Some(open) = self.1.1.first()
             && entries.and_then(|e| e.lines.first().copied().flatten())
-                .is_some_and(|first| first > open.saturating_add(1))
+                .is_some_and(|first| first > open)
             && self.0.iter().all(|(_, value)| matches!(value, RValue::Literal(_)))
         {
             return u32::MAX;

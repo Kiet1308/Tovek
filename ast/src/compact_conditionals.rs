@@ -184,7 +184,8 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             block.0.drain(index..=index + 1);
             continue;
         }
-        if !compact && !readable_select(&value, declared.is_some()) {
+        if !compact && !readable_select(&value, declared.is_some())
+            && !(declared.is_some() && guarded_callback(&block[index], &value)) {
             index += 1;
             continue;
         }
@@ -429,6 +430,22 @@ fn arm_value(block: &Block, target: &RcLocal, into_declaration: bool, compact: b
     }
     let value = &assign.right[0];
     (if compact { !contains_closure(value) } else { atomic(value) }).then(|| value.clone())
+}
+
+/// A single-line optional transformation in a fresh scalar declaration.
+/// The local used as fallback is also the callback's first argument.
+fn guarded_callback(statement: &Statement, value: &RValue) -> bool {
+    let (Statement::If(branch), RValue::IfExpression(node)) = (statement, value) else { return false };
+    let (RValue::Local(callback), RValue::Local(input)) = (&*node.condition, &*node.else_value) else { return false };
+    let (RValue::Call(call) | RValue::Select(crate::Select::Call(call))) = &*node.then_value else { return false };
+    if call.value.as_local() != Some(callback)
+        || !matches!(call.arguments.first(), Some(RValue::Local(arg)) if arg == input) {
+        return false;
+    }
+    let test = crate::source_lines::condition(branch);
+    let result = crate::source_lines::value(value);
+    test.known() && test.first() == test.last()
+        && test.first() == result.first() && test.last() == result.last()
 }
 
 /// Keep ordinary calls in their branches. Preserve the layout of arithmetic,
@@ -692,6 +709,26 @@ mod tests {
         ]);
         compact_conditionals(&mut block);
         assert!(block.to_string().starts_with("if flag then"));
+    }
+
+    #[test]
+    fn a_guarded_callback_requires_a_shared_input_and_a_single_source_row() {
+        use crate::source_lines::SourceLines;
+        for case in ["same", "changed_callback", "other_input", "no_lines", "split", "nil_decl"] {
+            let (check, input, dest) = (local("transform"), local("item"), local("id"));
+            let callee = if case == "changed_callback" { Global::from("f").into() } else { value(&check) };
+            let arg = if case == "other_input" { Global::from("x").into() } else { value(&input) };
+            let mut call = Call::new(callee, vec![arg]);
+            call.node_origin.1 = SourceLines::at(if case == "split" { 43 } else { 42 });
+            let mut choice = If::new(value(&check), Block(vec![assign(&dest, call.into())]),
+                Block(vec![assign(&dest, value(&input))]));
+            if case != "no_lines" { choice.node_origin.1 = SourceLines::at(42); }
+            if case == "nil_decl" { dest.0.lock().4.declared_nil = true; }
+            let mut block = Block(vec![declare(&dest), choice.into()]);
+            super::readable_conditionals(&mut block);
+            assert_eq!(block.to_string().contains("local id = if transform then transform(item) else item"),
+                case == "same", "{case}: {block}");
+        }
     }
 
     #[test]
