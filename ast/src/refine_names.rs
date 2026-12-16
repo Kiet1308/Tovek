@@ -10,6 +10,7 @@ use triomphe::Arc;
 use crate::{Block, Call, Function, LValue, Literal, RValue, RcLocal, Select, Statement, Traverse, Upvalue};
 
 mod roles;
+mod path;
 
 // One of the 24 slots belongs to the prior spelling stored in Node::before.
 const ADDITIONAL_CANDIDATES: usize = 24 - 1;
@@ -164,6 +165,7 @@ struct Graph {
     tables: BTreeSet<u64>,
     /// The locals `merge(table, props)` calls start from.
     merge_bases: Vec<u64>,
+    walks: Vec<path::Walk>,
     /// `local a, b = helper(...)` calls the de-inliner rebuilt: (helper,
     /// result locals, the constant arguments by position).
     rebuilt_results: Vec<(u64, Vec<Option<u64>>, Vec<Option<RValue>>)>,
@@ -395,7 +397,7 @@ impl Graph {
             clock: 0, scope_declarations: vec![Vec::new()], global_references: FxHashMap::default(),
             globals: BTreeSet::new(), copies: Vec::new(), functions: BTreeMap::new(),
             results: Vec::new(), reads: Vec::new(), derived: Vec::new(), joins: Vec::new(), calls: Vec::new(),
-            state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(),
+            state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(), walks: Vec::new(),
             rebuilt_results: Vec::new(), closures: BTreeMap::new(),
             report: Report::default(),
         }
@@ -980,7 +982,11 @@ impl Graph {
                     self.declare(&loop_.counter, child, "iteration");
                     let body = self.tick();
                     self.make_visible([&loop_.counter], body);
-                    self.block(&loop_.block.lock(), child, depth + 1);
+                    let statements = loop_.block.lock();
+                    if let Some(walk) = path::Walk::observe(&block[..index], &statements, std::slice::from_ref(&loop_.counter), &[]) {
+                        self.walks.push(walk);
+                    }
+                    self.block(&statements, child, depth + 1);
                     self.exit_scope(child);
                 }
                 Statement::GenericFor(loop_) => {
@@ -990,7 +996,11 @@ impl Graph {
                     }
                     let body = self.tick();
                     self.make_visible(&loop_.res_locals, body);
-                    self.block(&loop_.block.lock(), child, depth + 1);
+                    let statements = loop_.block.lock();
+                    if let Some(walk) = path::Walk::observe(&block[..index], &statements, &loop_.res_locals, &loop_.right) {
+                        self.walks.push(walk);
+                    }
+                    self.block(&statements, child, depth + 1);
                     self.exit_scope(child);
                 }
                 _ => {}
@@ -1359,7 +1369,7 @@ impl Graph {
         let wanted = self.nodes.iter().filter_map(|(&id, node)| {
             // A neutral name chosen for conflicting structural evidence
             // must not be replaced by a single learned use-site hint.
-            if node.candidates.iter().any(|c| c.reason == "conflicting_field_roles") {
+            if node.candidates.iter().any(|c| matches!(c.reason, "conflicting_field_roles" | "hierarchy_walk")) {
                 return None;
             }
             let current = proposals.get(&id).map_or_else(|| base_name(node), String::as_str);
@@ -1437,6 +1447,7 @@ impl Graph {
                 }
             }
             self.name_rebuilt_results();
+            self.apply_walks();
             for (id,name,reason) in std::mem::take(&mut self.derived) {
                 if !self.immutable(id) { continue; }
                 self.candidate(id, Candidate {
@@ -1496,6 +1507,8 @@ impl Graph {
                     && node.candidates.iter().any(|c| c.priority == 92)
                 || matches!(base_name(node), "input" | "tweenInfo" | "raycastResult")
                     && node.candidates.iter().any(|c| c.reason == "conflicting_field_roles")
+                || matches!(base_name(node), "child" | "path" | "instance" | "timeout")
+                    && node.candidates.iter().any(|c| c.reason == "hierarchy_walk")
                 || base_name(node) == "named" && node.candidates.iter().any(|c| c.reason == "symbol_label")
                 || base_name(node) == "class" && node.candidates.iter().any(|c| c.reason == "metatable_instance_field")) {
                 "kept_existing_role"
@@ -2356,6 +2369,59 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.into())))
+    }
+
+    #[test]
+    fn path_roles_follow_the_bound_iterator_and_a_single_receiver_update() {
+        use crate::{GenericFor, MethodCall};
+        for mode in ["normal", "padding", "other_key", "other_state", "extra_write", "recorded"] {
+            let root = local("p");
+            let path = local("p2");
+            let timeout = local("p3");
+            let receiver = local("child");
+            let parts = local("parts");
+            let key = local("segment");
+            if mode == "recorded" {
+                root.0.lock().add_source_binding(SourceBinding {
+                    name: "p".into(),
+                    origin: BindingOrigin::DebugLocal { prototype: 1, register: 0, start_pc: 0, end_pc: 18 },
+                });
+            }
+            let split = MethodCall::new(path.clone().into(), "split".into(), vec![text("/")]);
+            let part = if mode == "other_key" { path.clone() } else { key.clone() };
+            let step = MethodCall::new(receiver.clone().into(), "WaitForChild".into(),
+                vec![part.into(), timeout.clone().into()]);
+            let assign = |value: RValue| -> Statement {
+                Assign::new(vec![receiver.clone().into()], vec![value]).into()
+            };
+            let mut body = Block(vec![assign(step.into())]);
+            if mode == "extra_write" {
+                body.0.push(assign(global("unrelated")));
+            }
+            let mut inputs = vec![parts.clone().into()];
+            match mode {
+                "padding" => inputs.extend([RValue::from(Literal::Nil), Literal::Nil.into()]),
+                "other_state" => inputs.push(root.clone().into()),
+                _ => {}
+            }
+            let tree = function(vec![root.clone(), path.clone(), timeout.clone()], vec![
+                declare(&receiver, root.clone().into()),
+                declare(&parts, split.into()),
+                GenericFor::new(vec![local("_"), key], inputs, body).into(),
+                Return::new(vec![receiver.clone().into()]).into(),
+            ]);
+            let report = run(&tree);
+            let hits = report.bindings.iter().flat_map(|r| &r.candidates).filter(|c| c.reason == "hierarchy_walk").count();
+            if matches!(mode, "normal" | "padding" | "recorded") {
+                assert_eq!(root.to_string(), if mode == "recorded" { "p" } else { "parent" });
+                assert_eq!(path.to_string(), "path");
+                assert_eq!(timeout.to_string(), "timeout");
+                assert_eq!(receiver.to_string(), "instance");
+                assert_eq!(hits, if mode == "recorded" { 3 } else { 4 });
+            } else {
+                assert_eq!(hits, 0, "{mode}");
+            }
+        }
     }
 
     #[test]
