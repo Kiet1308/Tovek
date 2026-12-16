@@ -8,8 +8,29 @@ use crate::{
     engine::{Request, budget::Expansion, driver, input::Input, isolated},
     prof, profile,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type Output = Result<String, String>;
+
+struct Reservation<'a>(&'a AtomicUsize, usize);
+
+impl<'a> Reservation<'a> {
+    fn claim(active: &'a AtomicUsize, size: usize, limit: usize) -> Option<Self> {
+        debug_assert!(size > 0);
+        active
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                let total = used.checked_add(size)?;
+                (used == 0 || total <= limit).then_some(total)
+            })
+            .ok()?;
+        Some(Self(active, size))
+    }
+}
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
 
 struct Ready<'a> {
     request: Request<'a>,
@@ -89,8 +110,7 @@ pub(crate) fn requests<'a>(
 
     let cap = limits
         .parallel_input_bytes
-        .min(limits.parallel_work_bytes / 16)
-        .min(8 << 20);
+        .min(limits.parallel_work_bytes / 16);
     let mut out = Vec::with_capacity(len);
     while out.len() < len {
         let start = out.len();
@@ -100,19 +120,41 @@ pub(crate) fn requests<'a>(
             out.extend(files(raw, limits.parallel_input_bytes, |_| single(start)));
             continue;
         }
-        let prepared = files(raw, cap, |index| {
+        // In the common case a worker goes straight from parsing to
+        // recovery on the same thread. No second queue or cross-thread
+        // handoff unless a real reservation would exceed the allowance.
+        let active = AtomicUsize::new(0);
+        let deferred = Mutex::new(Vec::new());
+        let mut done = files(raw, cap, |index| {
             let job = Ready::read(request(start + index), limits);
-            (job.weight(), Mutex::new(Some(job)))
+            let size = job.weight();
+            let Some(_hold) = Reservation::claim(&active, size, limits.parallel_work_bytes) else {
+                deferred.lock().push((index, size, Mutex::new(Some(job))));
+                return None;
+            };
+            Some(job.run(limits))
         });
-        let costs = prepared.iter().map(|(cost, _)| *cost).collect::<Vec<_>>();
-        out.extend(files(&costs, limits.parallel_work_bytes, |i| {
-            let job = prepared[i]
-                .1
-                .lock()
-                .take()
-                .expect("one owner per validated request");
-            job.run(limits)
-        }));
+        debug_assert_eq!(active.into_inner(), 0);
+        let mut deferred = deferred.into_inner();
+        if !deferred.is_empty() {
+            deferred.sort_unstable_by_key(|(index, _, _)| *index);
+            let costs = deferred
+                .iter()
+                .map(|(_, size, _)| *size)
+                .collect::<Vec<_>>();
+            let results = files(&costs, limits.parallel_work_bytes, |i| {
+                let job = deferred[i]
+                    .2
+                    .lock()
+                    .take()
+                    .expect("one owner per validated request");
+                job.run(limits)
+            });
+            for ((index, _, _), result) in deferred.into_iter().zip(results) {
+                done[index] = Some(result);
+            }
+        }
+        out.extend(super::finish(done));
     }
     out
 }
@@ -120,6 +162,25 @@ pub(crate) fn requests<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_charge_never_blocks_or_changes_the_active_balance() {
+        let active = AtomicUsize::new(0);
+        for budget in [0, 9, usize::MAX] {
+            let one = Reservation::claim(&active, usize::MAX, budget).unwrap();
+            assert!(Reservation::claim(&active, 1, budget).is_none());
+            assert_eq!(active.load(Ordering::Relaxed), usize::MAX);
+            drop(one);
+            assert_eq!(active.load(Ordering::Relaxed), 0);
+        }
+        let a = Reservation::claim(&active, 7, 10).unwrap();
+        assert!(Reservation::claim(&active, 4, 10).is_none());
+        let b = Reservation::claim(&active, 3, 10).unwrap();
+        drop(a);
+        assert_eq!(active.load(Ordering::Relaxed), 3);
+        drop(b);
+        assert_eq!(active.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn pending_bytes_are_bounded_even_with_empty_or_oversized_programs() {
