@@ -170,6 +170,8 @@ struct Graph {
     walks: Vec<path::Walk>,
     choices: Vec<choices::Evidence>,
     callbacks: callbacks::Callbacks,
+    predicate: callbacks::Predicate,
+    comparisons: Vec<[u64; 2]>,
     /// `local a, b = helper(...)` calls the de-inliner rebuilt: (helper,
     /// result locals, the constant arguments by position).
     rebuilt_results: Vec<(u64, Vec<Option<u64>>, Vec<Option<RValue>>)>,
@@ -403,6 +405,7 @@ impl Graph {
             results: Vec::new(), reads: Vec::new(), derived: Vec::new(), joins: Vec::new(), calls: Vec::new(),
             state_reads: Vec::new(), tables: BTreeSet::new(), merge_bases: Vec::new(), walks: Vec::new(), choices: Vec::new(),
             callbacks: Default::default(),
+            predicate: Default::default(), comparisons: Vec::new(),
             rebuilt_results: Vec::new(), closures: BTreeMap::new(),
             report: Report::default(),
         }
@@ -719,7 +722,11 @@ impl Graph {
                 }
                 let body = self.tick();
                 self.make_visible(&function.parameters, body);
+                let outer = std::mem::replace(&mut self.predicate, callbacks::Predicate::of(&function));
                 self.block(&function.body, child, depth + 1);
+                if let Some(pair) = std::mem::replace(&mut self.predicate, outer).observed() {
+                    self.comparisons.push(pair);
+                }
                 self.exit_scope(child);
                 return;
             }
@@ -953,6 +960,7 @@ impl Graph {
                     }
                 }
                 Statement::Call(call) => self.call(call),
+                Statement::Return(result) => self.predicate.result(&result.values),
                 Statement::MethodCall(_) => self.report.unresolved_calls += 1,
                 Statement::SetList(list) => {
                     if let Some(node) = self.reference(&list.object_local) {
@@ -1466,6 +1474,9 @@ impl Graph {
             self.apply_walks();
             self.apply_choices();
             self.apply_callbacks();
+            for pair in std::mem::take(&mut self.comparisons) {
+                self.apply_predicate(pair);
+            }
             for (id,name,reason) in std::mem::take(&mut self.derived) {
                 if !self.immutable(id) { continue; }
                 self.candidate(id, Candidate {
@@ -2391,6 +2402,102 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.into())))
+    }
+
+    #[test]
+    fn comparison_names_cover_only_unnamed_unchanged_parameter_pairs() {
+        for case in [
+            "forward",
+            "reversed",
+            "packed",
+            "writes",
+            "named",
+            "captured",
+            "recorded",
+            "nested",
+            "not_boolean",
+            "variadic",
+            "unary",
+            "three",
+            "self",
+        ] {
+            let a = local(if case == "named" { "duration" } else { "p" });
+            let b = local("p2");
+            let mut params = vec![a.clone(), b.clone()];
+            if case == "three" {
+                params.push(local("p3"));
+            }
+            if case == "unary" {
+                params.pop();
+            }
+            if case == "recorded" {
+                a.0.lock().add_source_binding(SourceBinding {
+                    name: "p".into(),
+                    origin: BindingOrigin::DebugLocal {
+                        prototype: 1,
+                        register: 1,
+                        start_pc: 0,
+                        end_pc: 14,
+                    },
+                });
+            }
+            let cmp = || {
+                let (x, y) = match case {
+                    "reversed" => (&b, &a),
+                    "self" => (&a, &a),
+                    _ => (&a, &b),
+                };
+                Binary::new(x.clone().into(), y.clone().into(), BinaryOperation::LessThan).into()
+            };
+            let mut body = Block::default();
+            if case == "writes" {
+                body.push(Assign::new(vec![b.clone().into()], vec![global("replace")]).into());
+            }
+            if case == "not_boolean" {
+                body.push(
+                    If::new(
+                        global("test"),
+                        Block(vec![Return::new(vec![Literal::Nil.into()]).into()]),
+                        Block::default(),
+                    )
+                    .into(),
+                );
+            }
+            if case == "captured" || case == "nested" {
+                let mut sub = closure(vec![], Block(vec![Return::new(vec![cmp()]).into()]));
+                if let RValue::Closure(child) = &mut sub {
+                    child.upvalues.push(Upvalue::Ref(a.clone()));
+                }
+                body.push(declare(&local("check"), sub));
+            }
+            let mut ret = vec![if case == "nested" {
+                Literal::Boolean(true).into()
+            } else {
+                cmp()
+            }];
+            if case == "packed" {
+                ret.push(Literal::Boolean(false).into());
+            }
+            body.push(Return::new(ret).into());
+            let expr = closure(params, body);
+            if case == "variadic"
+                && let RValue::Closure(c) = &expr
+            {
+                c.function.lock().is_variadic = true;
+            }
+            let report = run(&Block(vec![Return::new(vec![expr]).into()]));
+            let expected = matches!(case, "forward" | "reversed");
+            assert_eq!(a.to_string() == "a", expected, "{case}");
+            assert_eq!(b.to_string() == "b", expected, "{case}");
+            assert_eq!(
+                report
+                    .bindings
+                    .iter()
+                    .any(|r| r.candidates.iter().any(|c| c.reason == "comparison_operands")),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

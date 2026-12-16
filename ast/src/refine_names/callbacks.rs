@@ -105,3 +105,76 @@ impl Graph {
         }
     }
 }
+
+/// A two-argument predicate may use the same conventional names as a
+/// sort callback. Every explicit result must be a Boolean. At least one
+/// must actually compare these two parameters, not fields or captures.
+#[derive(Default)]
+pub(super) struct Predicate {
+    parameters: Option<[u64; 2]>,
+    compared: bool,
+}
+
+impl Predicate {
+    pub(super) fn of(function: &crate::Function) -> Self {
+        let [left, right] = &function.parameters[..] else {
+            return Self::default();
+        };
+        Self {
+            parameters: (!function.is_variadic && left != right)
+                .then(|| [left.stable_id(), right.stable_id()]),
+            compared: false,
+        }
+    }
+
+    pub(super) fn result(&mut self, values: &[RValue]) {
+        let Some([a, b]) = self.parameters else {
+            return;
+        };
+        let [value] = values else {
+            self.parameters = None;
+            return;
+        };
+        if !crate::is_boolean(value) {
+            self.parameters = None;
+            return;
+        }
+        let RValue::Binary(op) = value else { return };
+        if op.operation.is_comparator()
+            && let (Some(x), Some(y)) = (local_id(&op.left), local_id(&op.right))
+        {
+            self.compared |= (x == a && y == b) || (x == b && y == a);
+        }
+    }
+
+    pub(super) fn observed(self) -> Option<[u64; 2]> {
+        self.parameters.filter(|_| self.compared)
+    }
+}
+
+impl Graph {
+    pub(super) fn apply_predicate(&mut self, pair: [u64; 2]) {
+        if !pair.iter().all(|&id| {
+            self.immutable(id)
+                && !self.nodes[&id].source_protected
+                && super::generated(&self.nodes[&id].before)
+                && self.best(id).is_none()
+        }) {
+            return;
+        }
+        for ((id, other), name) in [((pair[0], pair[1]), "a"), ((pair[1], pair[0]), "b")] {
+            self.candidate(
+                id,
+                Candidate {
+                    name: name.into(),
+                    priority: 45,
+                    reason: "comparison_operands",
+                    from_binding: Some(other),
+                    witness: report_witness(self.options.emit_report, || {
+                        format!("predicate compares b{id} and b{other} as its return value")
+                    }),
+                },
+            );
+        }
+    }
+}
