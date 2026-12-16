@@ -33,7 +33,7 @@ impl Default for BatchLimits {
             parallel_work_bytes: if cfg!(target_arch = "wasm32") {
                 32 << 20
             } else {
-                256 << 20
+                512 << 20
             },
             parallel_input_bytes: if cfg!(target_arch = "wasm32") {
                 4 << 20

@@ -27,3 +27,13 @@ The comparison runs a fresh strict CLI export per build to lock its own expected
 - The paired ratio is the median of the per-session reference time divided by candidate time. A number greater than one favors the candidate for timing. For memory it means the candidate used less. The percentile interval resamples whole pairs and describes variation on the measured machine. Review the individual samples and rerun under controlled load if unstable.
 
 Do not infer runtime equivalence, source quality, or single-file latency from a batch speed ratio. Compare VM observations, independent compiler events, the source audit and per-file timings separately. Reports and source trees stay in the requested local directory.
+
+## Memory pressure
+
+The Rust batch API accepts `engine::BatchLimits` through `decompile_batch_with_limits`. Use `..Default::default()` when changing one allowance. The single-request limits apply to every attempt regardless of the number of threads.
+
+* `parallel_input_bytes` limits the sum of raw bytecode lengths in one active window. Its native default is 32 MiB. An oversized program can still run alone.
+* `parallel_work_bytes` controls estimated simultaneous work. Its native default is 512 MiB. An individual request that exceeds this allowance runs alone. Zero serializes files and `usize::MAX` selects scheduling by input bytes alone. A single worker follows the ordinary serial path.
+* Each reservation charges four times the input bytes, 1 KiB per expanded VM word, 8 KiB per closure instance and 64 KiB per request. Shared children are counted at every occurrence. These estimates guide concurrency. They do not bound process RSS, allocator pages, stacks, retained input buffers or returned strings.
+
+When testing different allowances, lock the results with the same source hashes. Use distinct module names for repeated workload copies so that each incurs recovery. Measure a fresh process for each configuration, rotate order, and report first-call time, subsequent calls, peak RSS, and refusals together. Keep artificial pressure tests separate from application corpora. The folder CLI also schedules grouped work by input bytes. The validated expansion policy above applies to batches of raw bytecode in the Rust API.
