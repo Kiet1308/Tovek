@@ -139,7 +139,13 @@ impl Writer<'_, '_> {
         let Definition::Result(source) = self.ir.value(value).definition else {
             return Err(op.pc.issue(Refusal::Unsafe("unbound_value")));
         };
-        self.expression(source)
+        let expression = self.expression(source)?;
+        if self.ir.op(source).block != op.block
+            && !matches!(expression, RValue::Literal(ast::Literal::String(_)))
+        {
+            return Err(op.pc.issue(Refusal::Unsupported("non_text_key")));
+        }
+        Ok(expression)
     }
 
     fn list(&mut self, id: OpId, first: usize) -> Result<Vec<RValue>, Issue> {
@@ -336,8 +342,22 @@ impl Writer<'_, '_> {
                     } else {
                         0
                     };
-                for (part, line) in self.operand_lines.remove(&pc).unwrap_or_default() {
-                    origin.add_part(part, line);
+                if let Some(parts) = self.operand_lines.remove(&pc) {
+                    // The original line gap belonged to the fields of an
+                    // inline constructor. Once that table has a preceding
+                    // declaration, lay out the remaining call by width.
+                    let separate_table = matches!(opcode(instruction), LOP_CALL | LOP_CALLFB)
+                        && matches!(self.plan.inputs(op),[_,table,..] if
+                            matches!(self.ir.value(*table).definition,Definition::Result(build)
+                                if self.plan.steps[build.index()].action==Action::Bind
+                                && self.ir.op(build).block<op.block
+                                && opcode(self.ir.instruction(build))==LOP_DUPTABLE
+                                && self.lines(self.ir.op(build)).first()==lines.first()));
+                    if !separate_table {
+                        for (part, line) in parts {
+                            origin.add_part(part, line);
+                        }
+                    }
                 }
             }
             if step.action == Action::Inline {

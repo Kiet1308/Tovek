@@ -2,7 +2,7 @@
 //! field names never establish a concrete type. Competing roles abstain.
 
 use super::{as_call, field_role, module_leaf, string, useful};
-use crate::{BinaryOperation, Call, RValue};
+use crate::{BinaryOperation, Call, Literal, RValue, RcLocal};
 
 #[derive(Default)]
 pub(super) struct Signals {
@@ -16,6 +16,8 @@ pub(super) struct Signals {
     given_metatable: bool,
     id_pair: bool,
     by_id: bool,
+    guarded_fields: bool,
+    seed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +90,8 @@ impl Signals {
     }
 
     pub fn initializer(&mut self, value: &RValue) {
+        self.guarded_fields = matches!(value,RValue::Table(t) if t.0.iter().any(|(key,v)|
+            key.is_some() && matches!(v,RValue::IfExpression(_))));
         self.parent_chain = script_ancestor(value);
         self.metatable = frozen_index(value);
         self.predicate = comparison(value);
@@ -102,6 +106,10 @@ impl Signals {
 
     pub fn given_metatable(&mut self) {
         self.given_metatable = true;
+    }
+
+    pub fn initial_state(&mut self) {
+        self.seed = true;
     }
 
     pub fn by_id(&mut self) {
@@ -142,6 +150,11 @@ impl Signals {
         }
         if table && self.instance_field && self.given_metatable && !self.index_table {
             accept("instance", "metatable_instance_field")?;
+        } else if table && self.guarded_fields && self.given_metatable && !self.index_table {
+            accept("properties", "guarded_metatable_fields")?;
+        }
+        if self.seed {
+            accept("initial", "initial_state_and_target")?;
         }
         if self.id_pair && self.by_id {
             accept("id", "identifier_field_and_lookup")?;
@@ -163,6 +176,45 @@ impl Signals {
         }
         result
     }
+}
+
+/// An optional parameter feeds the field unchanged exactly when non-nil.
+/// Matching the binder on the wrong arm would name an unrelated default.
+pub(super) fn defaulted(value: &RValue) -> Option<&RcLocal> {
+    let RValue::IfExpression(select) = value else {
+        return None;
+    };
+    let RValue::Binary(test) = &*select.condition else {
+        return None;
+    };
+    let local = match (&*test.left, &*test.right) {
+        (RValue::Local(l), RValue::Literal(Literal::Nil))
+        | (RValue::Literal(Literal::Nil), RValue::Local(l)) => l,
+        _ => return None,
+    };
+    let (present, absent) = match test.operation {
+        BinaryOperation::NotEqual => (&*select.then_value, &*select.else_value),
+        BinaryOperation::Equal => (&*select.else_value, &*select.then_value),
+        _ => return None,
+    };
+    (present.as_local() == Some(local) && absent.as_local() != Some(local)).then_some(local)
+}
+
+/// The initial and target values of a state record are seeded from
+/// one input. Require the two fields on this same constructor.
+pub(super) fn state_seed(table: &crate::Table) -> Option<&RcLocal> {
+    let mut current = None;
+    let mut target = None;
+    for (key, value) in &table.0 {
+        match string(key.as_ref()?)? {
+            "Current" | "current" if current.is_none() => current = Some(value.as_local()?),
+            "Target" | "target" if target.is_none() => target = Some(value.as_local()?),
+            "Current" | "current" | "Target" | "target" => return None,
+            _ => {}
+        }
+    }
+    let seed = current?;
+    (seed == target?).then_some(seed)
 }
 
 /// Two static property reads from the very same receiver.

@@ -530,3 +530,41 @@ fn a_zero_hash_allocation_preserves_bracketed_data_stores() {
     });
     assert_eq!(source, job.execute().unwrap().source);
 }
+
+#[test]
+fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() {
+    let bytes = include_bytes!("fixtures/guarded_fields.luaubc");
+    let mut job = Request::new(bytes, 1);
+    let plain = job.execute().unwrap().source;
+    assert!(
+        plain.contains("function new(initial, rate, limit)"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("Limit = if limit ~= nil then limit else"),
+        "{plain}"
+    );
+    assert!(plain.contains("setmetatable(properties, class)"), "{plain}");
+    let different = plain.split("function changed(").nth(1).unwrap();
+    assert!(different.starts_with("current, target,"), "{different}");
+    assert!(
+        !different.lines().next().unwrap().contains("limit"),
+        "{different}"
+    );
+    job.analysis = true;
+    job.settings = EngineOptions::from(DecompileOptions {
+        emit_binding_provenance: true,
+        ..Default::default()
+    });
+    let artifact = job.execute().unwrap();
+    assert_eq!(artifact.source, plain);
+    let report = artifact.upvalue_analysis.unwrap().name_inference.unwrap();
+    let trace = report.to_string();
+    for reason in [
+        "defaulted_record_parameter",
+        "initial_state_and_target",
+        "guarded_metatable_fields",
+    ] {
+        assert!(trace.contains(reason), "{reason} missing");
+    }
+}

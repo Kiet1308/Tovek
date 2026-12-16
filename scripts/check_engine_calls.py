@@ -18,6 +18,17 @@ from bytecode_roundtrip import OPCODES, parse_chunk
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "guarded_fields": """
+local proxy = setmetatable({}, {__index = function(_, key) log("read", key) return 24 end})
+local a = f.new(7, 2, false)
+local b = f.new(proxy, nil, nil)
+for _, item in {a, b} do
+    log(item.Current == item.Target, item.Direction, item.Rate, item.Limit)
+    log(getmetatable(item) == f.meta)
+end
+log(f.changed(1,2,3,nil).Limit, f.changed(1,2,3,true).Limit)
+log(pcall(f.new, setmetatable({}, {__index = function() error("invalid", 0) end})))
+""",
     "store_hash": """
 for _, make in {f.make, f.dotted} do
     for _, keys in {{a="one", b="two"}, {a="default", b="one"}, {a=1,b="x"}} do

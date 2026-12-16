@@ -5,6 +5,7 @@ use super::ir::*;
 use crate::op_code::OpCode::*;
 
 mod carried;
+mod constructors;
 mod joins;
 mod storage;
 mod transfers;
@@ -498,7 +499,20 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
                             | LOP_SETTABLEN
                     )
                     && matches!(ir.value(source).definition, Definition::Result(writer) if matches!(opcode(ir.instruction(writer)), LOP_NEWTABLE | LOP_DUPTABLE));
-                *block = (op.closure.is_none() && !target).then_some(op.block);
+                // O0 keeps a constant key in a register across the two
+                // arms computing its value. A single-use text key can
+                // be emitted at the store. Replay checks the exact key
+                // operand, and emission declines non-string constants.
+                let key = if operand == 1
+                    && opcode(ir.instruction(OpId(i as u32))) == LOP_SETTABLE
+                    && let Definition::Result(load) = ir.value(source).definition
+                    && opcode(ir.instruction(load)) == LOP_LOADK
+                {
+                    Some(ir.op(load).block)
+                } else {
+                    None
+                };
+                *block = (op.closure.is_none() && !target).then_some(key.unwrap_or(op.block));
             }
         }
     }
@@ -506,7 +520,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
     let mut marker = None;
     let mut limits = Vec::new();
     let mut loops = transfers::Active::default();
-    let mut last_statement = None;
+    let mut constructors = constructors::Constructors::default();
     for (i, op) in ir.ops.iter().enumerate() {
         // A fused pair produces a regular single value.
         let code = if matches!(op.form, Form::Boolean(_)) {
@@ -690,29 +704,16 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
             _ => {}
         }
-        // A call like table.freeze({ __index = M }) fetches its callee
-        // before preparing the constructor. If that preparation has its
-        // own statements, the import needs a binding at its original PC.
-        // A FASTCALL looks up its fallback last and must stay inline.
+        let operands = &inputs[op.reads.indices()];
+        let id = OpId(i as u32);
         if matches!(code, LOP_CALL | LOP_CALLFB)
-            && marker.is_none()
-            && let Some(last) = last_statement
-            && let Some(&callee) = inputs[op.reads.indices()].first()
-            && let Definition::Result(source) = ir.value(callee).definition
-            && source < last
-            && steps[source.index()].action == Action::Inline
-            && opcode(ir.instruction(source)) == LOP_GETIMPORT
+            && let Some((source, value)) = constructors.snapshot(ir, &steps, marker, operands)
         {
             steps[source.index()].action = Action::Bind;
-            bindings[callee.index()] = Some(BindingId(binding_count as u32));
+            bindings[value.index()] = Some(BindingId(binding_count as u32));
             binding_count += 1;
         }
-        if !matches!(
-            action,
-            Action::Omit | Action::Forward | Action::Inline | Action::Iterator
-        ) {
-            last_statement = Some(OpId(i as u32));
-        }
+        constructors.observe(ir, id, code, operands, &joins.merges, action);
         steps.push(Step {
             action,
             fastcall: if matches!(code, LOP_CALL | LOP_CALLFB) {

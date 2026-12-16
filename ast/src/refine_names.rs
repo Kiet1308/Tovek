@@ -595,8 +595,13 @@ impl Graph {
     }
 
     fn role(&mut self, key: &RValue, value: &RValue) {
-        let (Some(key), RValue::Local(local)) = (string(key), value) else {
-            return;
+        let Some(key) = string(key) else { return };
+        let (local, reason) = match value {
+            RValue::Local(local) => (local, "record_field_value"),
+            other if let Some(local) = roles::defaulted(other)
+                && self.nodes.get(&local.stable_id()).is_some_and(|node|node.kind=="parameter")
+                => (local, "defaulted_record_parameter"),
+            _ => return,
         };
         if key == "__index" {
             return;
@@ -612,7 +617,7 @@ impl Graph {
             Candidate {
                 name,
                 priority: 85,
-                reason: "record_field_value",
+                reason,
                 witness: report_witness(self.options.emit_report, || key.into()),
                 from_binding: None,
             },
@@ -714,6 +719,11 @@ impl Graph {
                 return;
             }
             RValue::Table(table) => {
+                if let Some(seed) = roles::state_seed(table)
+                    && let Some(node) = self.nodes.get_mut(&seed.stable_id())
+                    && node.kind=="parameter" {
+                    node.signals.initial_state();
+                }
                 for (key, value) in &table.0 {
                     if let Some(key) = key {
                         self.key(key);

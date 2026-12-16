@@ -399,6 +399,16 @@ impl Replay<'_, '_> {
                     let parent = self.ir.op(source).block;
                     match self.plan.steps[source.index()].action {
                         Action::Inline if parent == op.block => self.visit(source, depth + 1)?,
+                        Action::Inline
+                            if self.scopes.visible(parent, op.block)
+                                && opcode(self.ir.instruction(id)) == LOP_SETTABLE
+                                && self.plan.inputs(op).get(1) == Some(&input)
+                                && self.ir.value(input).uses == 1
+                                && opcode(self.ir.instruction(source)) == LOP_LOADK
+                                && self.ir.op(source).effect == Effect::Pure =>
+                        {
+                            self.visit(source, depth + 1)?
+                        }
                         Action::For { step, .. } if parent < op.block && op.block < step => {}
                         Action::Bind | Action::Update(_) | Action::Carry
                             if self.scopes.visible(parent, op.block) => {}
