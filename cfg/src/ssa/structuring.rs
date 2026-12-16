@@ -232,32 +232,38 @@ fn try_remove_unnecessary_condition(function: &mut Function, node: NodeIndex) ->
     {
         let target = then_edge.target();
         function.usages = None;
-        // TODO: check if this works (+ restructuring/src/jump.rs)
-        let cond = function
+        let branch = function
             .block_mut(node)
             .unwrap()
             .pop()
             .unwrap()
             .into_if()
-            .unwrap()
-            .condition;
-        let new_stat = match cond {
+            .unwrap();
+        let new_stat = match branch.condition {
             ast::RValue::Call(call) => Some(call.into()),
             ast::RValue::MethodCall(method_call) => Some(method_call.into()),
             // Keep the condition as `local _ = cond` unless it is provably total:
             // a relational/arithmetic/index/length condition still RAISES on a type
             // mismatch even with no side effect, and dropping it loses that error
             // (C11). `is_total_pure` is stricter than `!has_side_effects()`.
-            cond if !ast::is_total_pure(&cond) => Some(
-                ast::Assign {
-                    node_origin: Default::default(),
-                    left: vec![ast::RcLocal::default().into()],
-                    right: vec![cond],
-                    prefix: true,
-                    parallel: false, compound: false,
+            cond if !ast::is_total_pure(&cond) => {
+                let local = ast::RcLocal::default();
+                let mut origin = ast::node_origins::Origin::default();
+                if let Some(trace) = &mut function.provenance {
+                    trace.condition_evaluation(&local);
+                    // The branch and its expression survive as an evaluation,
+                    // not as a source declaration or a debug layout hint.
+                    origin.merge(&branch.node_origin);
+                    if let Some(value) = ast::node_origins::value(&cond) {
+                        origin.merge(value);
+                    }
+                    origin.1 = Default::default();
                 }
-                .into(),
-            ),
+                let mut assign = ast::Assign::new(vec![local.into()], vec![cond]);
+                assign.node_origin = origin;
+                assign.prefix = true;
+                Some(assign.into())
+            }
             _ => None,
         };
         function.block_mut(node).unwrap().extend(new_stat);
@@ -414,6 +420,45 @@ mod tests {
 
     fn rclocal(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.to_string())))
+    }
+
+    #[test]
+    fn redundant_condition_preserves_lookup_and_branch_ancestry_without_a_storage_claim() {
+        use crate::block::{BlockEdge, BranchType};
+        use ast::node_origins::{Input, Origin};
+        let site = |statement| Origin::input(Input {
+            function: "root:p0".into(), block: 0, statement, value: None,
+        });
+        for trace in [false, true] {
+            let mut f = Function::new(0);
+            let start = f.new_block();
+            let exit = f.new_block();
+            f.set_entry(start);
+            let mut lookup = ast::Index::new(ast::Global::from("lib").into(), Literal::String(b"field".to_vec()).into());
+            lookup.node_origin = site(0);
+            let mut branch = If::new(lookup.into(), Block::default(), Block::default());
+            branch.node_origin = site(1);
+            f.block_mut(start).unwrap().push(branch.into());
+            f.set_edges(start, vec![(exit, BlockEdge::new(BranchType::Then)), (exit, BlockEdge::new(BranchType::Else))]);
+            if trace {
+                f.provenance = Some(Box::new(crate::provenance::FunctionTrace::new(0, "root:p0".into())));
+            }
+            assert!(super::try_remove_unnecessary_condition(&mut f, start));
+            let block = f.block(start).unwrap();
+            assert_eq!(block.len(), 1);
+            let assign = block[0].as_assign().unwrap();
+            let temp = assign.left[0].as_local().unwrap();
+            assert!(assign.prefix && matches!(&assign.right[..], [RValue::Index(_)]));
+            assert!(!temp.has_source_binding() && temp.0.lock().3.is_none());
+            if let Some(t) = f.provenance.as_ref() {
+                assert_eq!(t.condition_evaluations, [temp.stable_id()]);
+                let data = assign.node_origin.0.as_ref().unwrap();
+                assert_eq!(data.inputs.iter().map(|i| i.statement).collect::<Vec<_>>(), [0, 1]);
+                assert!(!data.cloned);
+            } else {
+                assert!(assign.node_origin.0.is_none());
+            }
+        }
     }
 
     // RcLocal identity is keyed on a creation-order id copied by Clone, so the

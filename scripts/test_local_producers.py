@@ -22,6 +22,14 @@ def fixture(size=1, omitted=0, name='branch_constructors', role='constructor_pro
 
 
 class LocalProducerTests(unittest.TestCase):
+    def test_retained_condition_is_synthetic_even_when_the_expression_has_an_input(self):
+        name = 'condition_evaluations'
+        trace, metadata = fixture(name=name, role='condition_evaluation')
+        self.assertEqual(validate_local_producers(trace, metadata), [])
+        self.assertEqual(introductions(trace)['b0']['rewrite_model'], 'retained-condition-evaluation-v1')
+        trace['final_bindings'][0]['lineage'] = ['b10']
+        self.assertTrue(validate_local_producers(trace, metadata))
+
     def test_unlocated_counts_separate_explicit_introductions_and_missing_origins(self):
         trace, metadata = fixture()
         for row in trace['final_bindings']:

@@ -4,6 +4,7 @@ import re
 MODEL = 'committed-emitter-local-introductions-v1'
 RECORD_LIMIT = 4096
 PASSES = {
+    'condition_evaluations': ('retained-condition-evaluation-v1', {'condition_evaluation'}),
     'call_receivers': ('assignment-receiver-snapshot-v1', {'evaluation_snapshot'}),
     'evaluation_order': ('leading-evaluation-snapshots-v1', {'evaluation_snapshot'}),
     'branch_constructors': ('luau-v9-private-property-diamond-v2',

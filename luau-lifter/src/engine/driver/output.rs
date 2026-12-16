@@ -113,14 +113,16 @@ pub(super) fn assemble(
             }));
         }
         if options.emit_binding_provenance {
-            analysis.binding_provenance = Some(source_recovery::provenance_report(
+            let (provenance, conditions) = source_recovery::provenance_report(
                 traces.bodies.into_iter().flatten().collect(),
                 &traces.redirected,
                 &mut body,
                 emission_map,
                 local_producers,
                 call_origins.take_report(),
-            ));
+            );
+            analysis.binding_provenance = Some(provenance);
+            analysis.condition_evaluations = conditions;
         }
         analysis
     });

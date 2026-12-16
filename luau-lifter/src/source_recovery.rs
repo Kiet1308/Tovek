@@ -59,18 +59,50 @@ pub(crate) fn naming_report(report: ast::refine_names::Report, legacy: ast::nami
     })
 }
 
+/// Keep only committed synthetic locals from the function bodies actually
+/// selected for printing. A later coalescing can remove a temp or attach
+/// real storage ancestry, in which case the synthetic ID is not its origin.
+fn condition_evaluations(
+    traces: &[Box<cfg::provenance::FunctionTrace>],
+    locals: &BTreeMap<u64, RcLocal>,
+) -> Option<ast::local_producers::Pass> {
+    use ast::local_producers::{Ledger, Pass, Role};
+    let mut ledger = Ledger::default();
+    let ids = traces.iter().flat_map(|trace| trace.condition_evaluations.iter().copied()).collect::<BTreeSet<_>>();
+    for id in ids {
+        let Some(local) = locals.get(&id) else { continue };
+        let metadata = local.0.lock();
+        if metadata.3.is_none() && metadata.2.is_empty() {
+            ledger.record(local, Role::ConditionEvaluation);
+        }
+    }
+    let introduced_locals = ledger.records.len() + ledger.omitted_records;
+    (introduced_locals != 0).then_some(Pass {
+        pass: "condition_evaluations",
+        rewrite_model: "retained-condition-evaluation-v1",
+        introduced_locals,
+        ledger,
+    })
+}
+
 pub(crate) fn provenance_report(
     traces: Vec<Box<cfg::provenance::FunctionTrace>>,
     redirected_inputs: &BTreeMap<u64, u64>,
     body: &mut ast::Block,
     emission_map: ast::emission_map::EmissionMap,
-    local_producers: Vec<ast::local_producers::Pass>,
+    mut local_producers: Vec<ast::local_producers::Pass>,
     call_origins: ast::call_origins::Report,
-) -> Value {
+) -> (Value, Option<Value>) {
     let id = |id| format!("b{id}");
     let ids = |items: &[u64]| items.iter().map(|&item| id(item)).collect::<Vec<_>>();
     let mut locals = BTreeMap::new();
     collect(body, &mut locals, &mut BTreeSet::new());
+    let conditions = condition_evaluations(&traces, &locals).map(|pass| {
+        let report = json!({"model": pass.rewrite_model, "introduced_locals": pass.introduced_locals,
+            "introduced_bindings": pass.ledger});
+        local_producers.push(pass);
+        report
+    });
     // Only diagnostic IDs change, after emission. An unmatched identity
     // remains visible in unknown_origins and marks the lineage incomplete.
     if !redirected_inputs.is_empty() {
@@ -245,7 +277,7 @@ pub(crate) fn provenance_report(
             "post_destruct_bindings": ids(&trace.post_destruct_bindings),
         })
     }).collect::<Vec<_>>();
-    json!({"schema_version": 1, "model": "ssa-storage-lineage-v1",
+    let report = json!({"schema_version": 1, "model": "ssa-storage-lineage-v1",
         "limits": {"records_per_function": cfg::provenance::RECORD_LIMIT, "ancestry_per_binding": ast::BindingLineage::LIMIT},
         "origin_granularity": "input instruction clusters per lifted statement and SSA definition write slot; exact final identifier spans link to binding storage ancestry, not nested value producer PCs",
         "contract": "Diagnostic ancestry only. Storage coalescing is not value/source-binding equality. No close, ownership, purity or totality certificate is created or transferred by this trace.",
@@ -270,7 +302,8 @@ pub(crate) fn provenance_report(
         "call_reconstruction": reconstructed_calls,
         "value_provenance": value_provenance,
         "limitations": "Exact final value identity is invalidated by uninstrumented rewrites. Input nested values and committed SSA inline events remain recorded; output regions carry bounded dependency ancestry or explicit unknown. No ancestry is an effect, source-identity, capture or lifetime proof.",
-    })
+    });
+    (report, conditions)
 }
 
 fn collect(
@@ -434,4 +467,29 @@ pub(crate) fn audit(
     let mapped_count = records.iter().filter(|r| r["status"] == "mapped").count();
     json!({"schema_version": 1, "recorded_names": records.len(), "mapped_names": mapped_count,
         "unmapped_names": records.len() - mapped_count, "records": records, "bindings": emitted_bindings})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_surviving_condition_bindings_without_input_ancestry_are_reported() {
+        let kept = RcLocal::default();
+        let removed = RcLocal::default();
+        let merged = RcLocal::default();
+        merged.record_definition_lineage();
+        let locals = BTreeMap::from([
+            (kept.stable_id(), kept.clone()),
+            (merged.stable_id(), merged.clone()),
+        ]);
+        let mut t = Box::new(cfg::provenance::FunctionTrace::new(0, "root:p0".into()));
+        t.condition_evaluation(&merged);
+        t.condition_evaluation(&removed);
+        t.condition_evaluation(&kept);
+        let pass = condition_evaluations(&[t], &locals).unwrap();
+        assert_eq!(pass.introduced_locals, 1);
+        assert_eq!(pass.ledger.records[0].binding_id, format!("b{}", kept.stable_id()));
+        assert!(condition_evaluations(&[], &locals).is_none());
+    }
 }

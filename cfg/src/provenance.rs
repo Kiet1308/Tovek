@@ -97,6 +97,9 @@ pub struct FunctionTrace {
     pub values: Vec<ValueOrigin>,
     pub inlines: Vec<InlineEvent>,
     pub selects: Vec<SelectResult>,
+    /// Temporary bindings evaluating otherwise redundant conditions.
+    /// Only surviving identities of the selected function are published.
+    pub condition_evaluations: Vec<u64>,
     pub pre_destruct_bindings: Vec<u64>,
     pub post_destruct_bindings: Vec<u64>,
     pub dropped_records: usize,
@@ -116,6 +119,7 @@ impl FunctionTrace {
             values: Vec::new(),
             inlines: Vec::new(),
             selects: Vec::new(),
+            condition_evaluations: Vec::new(),
             pre_destruct_bindings: Vec::new(),
             post_destruct_bindings: Vec::new(),
             dropped_records: 0,
@@ -130,6 +134,7 @@ impl FunctionTrace {
             + self.values.len()
             + self.inlines.len()
             + self.selects.len()
+            + self.condition_evaluations.len()
             >= RECORD_LIMIT
         {
             self.dropped_records += 1;
@@ -230,6 +235,10 @@ impl FunctionTrace {
 
     pub fn select_result(&mut self, result: SelectResult) {
         if self.room() { self.selects.push(result); }
+    }
+
+    pub fn condition_evaluation(&mut self, local: &RcLocal) {
+        if self.room() { self.condition_evaluations.push(local.stable_id()); }
     }
 
     /// Give a value an occurrence ID only after reserving a trace slot.

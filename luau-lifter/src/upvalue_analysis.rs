@@ -300,6 +300,9 @@ pub struct ScriptUpvalueAnalysis {
     /// Explicit receivers of otherwise unnamed property-assignment calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_receivers: Option<serde_json::Value>,
+    /// Evaluations retained when both successors have identical effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_evaluations: Option<serde_json::Value>,
     /// Private property diamonds reconstructed with explicit selected-value locals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_constructors: Option<serde_json::Value>,
@@ -655,6 +658,7 @@ pub(crate) fn reconcile_bindings(
         conditional_lowering: None,
         evaluation_order: None,
         call_receivers: None,
+        condition_evaluations: None,
         branch_constructors: None,
         table_open_list_snapshots: None,
         materialize_vectors: None,

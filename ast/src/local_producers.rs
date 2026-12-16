@@ -13,6 +13,7 @@ pub enum Role {
     ScalarSelectResult,
     ShortCircuitResult,
     EvaluationSnapshot,
+    ConditionEvaluation,
     ConstructorPropertyValue,
     ConstructorInitializerSnapshot,
     VectorConstructor,
