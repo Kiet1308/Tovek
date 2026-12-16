@@ -118,6 +118,11 @@ struct FolderArgs {
     /// Select the checked region planner or force the general structurer.
     #[arg(long, value_parser = ["general", "adaptive"])]
     engine: Option<String>,
+
+    /// Preserve disables helper inferences. Relaxed allows indirect debug
+    /// observers outside a guarded helper to see an additional call frame.
+    #[arg(long, default_value = "conservative", value_parser = ["conservative", "preserve", "relaxed"])]
+    call_frames: String,
     /// Source extension written by the folder decompiler.
     #[arg(long, default_value = "luau", value_parser = ["lua", "luau"])]
     output_extension: String,
@@ -223,6 +228,7 @@ fn main() {
                     ),
                 };
                 let mut options = luau_lifter::EngineOptions::from(options);
+                options.frames = parse_call_frames(&a.call_frames);
                 if a.preserve_builtin_arity {
                     options = options.with_libraries(luau_lifter::Libraries::Replaceable);
                 }
@@ -391,7 +397,8 @@ mod policy_tests {
 const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
 [--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--no-deinline] [--assume-no-nan] \
-[--assume-standard-libraries | --preserve-builtin-arity] [--engine general|adaptive] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
+[--assume-standard-libraries | --preserve-builtin-arity] [--engine general|adaptive] \
+[--call-frames conservative|preserve|relaxed] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
 
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
 /// swallows panic messages, so an `expect` here exited 101 with nothing said.
@@ -413,6 +420,7 @@ fn run_single_file() {
     let mut options = luau_lifter::DecompileOptions::default();
     let mut preserve_builtin_arity = false;
     let mut engine = luau_lifter::engine::Engine::default();
+    let mut frames = luau_lifter::engine::CallFrames::default();
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -436,6 +444,7 @@ fn run_single_file() {
             "--engine" => {
                 engine = parse_engine(&args.next().unwrap_or_default());
             }
+            "--call-frames" => frames = parse_call_frames(&args.next().unwrap_or_default()),
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
             "--allow-certified-dispatcher" => {
                 options.control_flow_policy =
@@ -468,6 +477,7 @@ fn run_single_file() {
 
     let mut settings = luau_lifter::EngineOptions::from(options);
     settings.engine = engine;
+    settings.frames = frames;
     if preserve_builtin_arity {
         if options.assume_standard_libraries {
             usage_error("--preserve-builtin-arity conflicts with --assume-standard-libraries");
@@ -527,6 +537,16 @@ fn run_single_file() {
         }
     }
     finish(0);
+}
+
+fn parse_call_frames(value: &str) -> luau_lifter::engine::CallFrames {
+    use luau_lifter::engine::CallFrames;
+    match value {
+        "conservative" => CallFrames::Conservative,
+        "preserve" => CallFrames::Preserve,
+        "relaxed" => CallFrames::Relaxed,
+        _ => usage_error("--call-frames requires conservative, preserve or relaxed"),
+    }
 }
 
 fn parse_engine(value: &str) -> luau_lifter::engine::Engine {

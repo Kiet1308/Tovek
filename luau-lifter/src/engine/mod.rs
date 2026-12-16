@@ -40,6 +40,21 @@ pub enum Libraries {
 pub const PRESERVE_BUILTIN_ARITY: u32 = 1 << 10;
 /// Force the general CFG structurer for comparison and recovery.
 pub const FORCE_GENERAL_CFG: u32 = 1 << 11;
+pub const PRESERVE_CALL_FRAMES: u32 = 1 << 12;
+pub const RELAX_CALL_FRAMES: u32 = 1 << 13;
+
+/// How to handle extra frames introduced by recovered calls.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
+pub enum CallFrames {
+    /// Keep the module-wide check for untracked frame observers.
+    #[default]
+    Conservative,
+    /// Disable helper reconstruction and synthesis.
+    Preserve,
+    /// Allow indirect debug observers outside the matched helper to see
+    /// another frame. Direct reads inside the helper remain disallowed.
+    Relaxed,
+}
 
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
 pub enum Engine {
@@ -57,6 +72,7 @@ pub struct EngineOptions {
     options: DecompileOptions,
     replaceable: bool,
     pub engine: Engine,
+    pub frames: CallFrames,
 }
 
 impl From<DecompileOptions> for EngineOptions {
@@ -65,6 +81,7 @@ impl From<DecompileOptions> for EngineOptions {
             options,
             replaceable: false,
             engine: Engine::default(),
+            frames: CallFrames::default(),
         }
     }
 }
@@ -95,11 +112,23 @@ impl EngineOptions {
         self.options.bits()
             | (u32::from(self.replaceable) * PRESERVE_BUILTIN_ARITY)
             | (u32::from(self.engine == Engine::General) * FORCE_GENERAL_CFG)
+            | (u32::from(self.frames == CallFrames::Preserve) * PRESERVE_CALL_FRAMES)
+            | (u32::from(self.frames == CallFrames::Relaxed) * RELAX_CALL_FRAMES)
     }
 
     pub fn from_flag_bits(bits: u32) -> Option<Self> {
-        let options =
-            DecompileOptions::from_flag_bits(bits & !(PRESERVE_BUILTIN_ARITY | FORCE_GENERAL_CFG))?;
+        let frames = match bits & (PRESERVE_CALL_FRAMES | RELAX_CALL_FRAMES) {
+            0 => CallFrames::Conservative,
+            PRESERVE_CALL_FRAMES => CallFrames::Preserve,
+            RELAX_CALL_FRAMES => CallFrames::Relaxed,
+            _ => return None,
+        };
+        let options = DecompileOptions::from_flag_bits(
+            bits & !(PRESERVE_BUILTIN_ARITY
+                | FORCE_GENERAL_CFG
+                | PRESERVE_CALL_FRAMES
+                | RELAX_CALL_FRAMES),
+        )?;
         let engine = if bits & FORCE_GENERAL_CFG != 0 {
             Engine::General
         } else {
@@ -113,6 +142,7 @@ impl EngineOptions {
             options,
             replaceable,
             engine,
+            frames,
         })
     }
 }
@@ -179,10 +209,11 @@ mod tests {
 
     #[test]
     fn flags_are_unambiguous_and_round_trip() {
-        for bits in 0..(FORCE_GENERAL_CFG << 1) {
+        for bits in 0..(RELAX_CALL_FRAMES << 1) {
             let parsed = EngineOptions::from_flag_bits(bits);
-            let conflict =
-                bits & PRESERVE_BUILTIN_ARITY != 0 && bits & crate::ASSUME_STANDARD_LIBRARIES != 0;
+            let conflict = bits & PRESERVE_BUILTIN_ARITY != 0
+                && bits & crate::ASSUME_STANDARD_LIBRARIES != 0
+                || bits & RELAX_CALL_FRAMES != 0 && bits & PRESERVE_CALL_FRAMES != 0;
             assert_eq!(parsed.map(EngineOptions::bits), (!conflict).then_some(bits));
         }
         assert!(EngineOptions::from_flag_bits(1 << 31).is_none());

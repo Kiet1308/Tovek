@@ -22,6 +22,7 @@
 //! operators, node kinds) to match exactly.
 
 mod constant_copies;
+pub mod guarded;
 pub(crate) mod kept_constants;
 mod local_queries;
 pub mod evidence;

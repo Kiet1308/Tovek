@@ -90,3 +90,77 @@ fn two_disjoint_projections_restore_both_calls_in_order() {
     );
     assert_eq!(source, recover(bytes, true, true));
 }
+
+#[test]
+fn early_return_and_guarded_assignment_restore_the_same_helper() {
+    for (bytes, name) in [
+        (
+            include_bytes!("fixtures/guarded_capture.luaubc").as_slice(),
+            "prepare(",
+        ),
+        (
+            include_bytes!("fixtures/guarded_short_circuit.luaubc").as_slice(),
+            "lookup(",
+        ),
+    ] {
+        let source = recover(bytes, false, true);
+        assert_eq!(source.matches(name).count(), 2, "{source}");
+        assert_eq!(source, recover(bytes, true, true));
+        assert_eq!(source.matches("inferred equivalent call").count(), 1);
+        let mut request = Request::new(bytes, 1);
+        request.settings.frames = luau_lifter::engine::CallFrames::Preserve;
+        assert!(
+            !request
+                .execute()
+                .unwrap()
+                .source
+                .contains("inferred equivalent call")
+        );
+    }
+}
+
+#[test]
+fn specialization_of_a_recursive_capture_needs_standard_type() {
+    let bytes = include_bytes!("fixtures/inlined_recursive_capture.luaubc");
+    let mut job = Request::new(bytes, 1);
+    job.settings = job
+        .settings
+        .with_libraries(luau_lifter::Libraries::Replaceable);
+    let portable = job.execute().unwrap().source;
+    assert_eq!(
+        portable.matches("local function visit(").count(),
+        2,
+        "{portable}"
+    );
+    job.settings = job
+        .settings
+        .with_libraries(luau_lifter::Libraries::Standard);
+    let standard = job.execute().unwrap().source;
+    assert_eq!(
+        standard.matches("local function visit(").count(),
+        1,
+        "{standard}"
+    );
+    assert!(standard.contains("return collect("), "{standard}");
+}
+
+#[test]
+fn indirect_stack_observation_is_an_explicit_tradeoff() {
+    use luau_lifter::engine::CallFrames;
+    let bytes = include_bytes!("fixtures/indirect_debug_reader.luaubc");
+    for frames in [
+        CallFrames::Conservative,
+        CallFrames::Preserve,
+        CallFrames::Relaxed,
+    ] {
+        let mut job = Request::new(bytes, 1);
+        job.settings.frames = frames;
+        let source = job.execute().unwrap().source;
+        assert_eq!(
+            source.matches("inferred equivalent call").count(),
+            usize::from(frames == CallFrames::Relaxed),
+            "{source}"
+        );
+        assert!(source.contains("debug.info(3, \"s\")"), "{source}");
+    }
+}

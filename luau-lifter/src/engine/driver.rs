@@ -17,6 +17,10 @@ pub(super) fn run(
     report: Option<&mut EngineReport>,
 ) -> Result<DecompileArtifact, DecompileFailure> {
     let mut options = request.settings.options();
+    if request.settings.frames == super::CallFrames::Preserve {
+        options.no_deinline = true;
+        options.no_synth_helpers = true;
+    }
     if options.compact_annotations && !(request.analysis && options.emit_binding_provenance) {
         return Err(DecompileFailure::message(
             "compact annotations require an artifact API with binding provenance",
@@ -551,10 +555,10 @@ fn attempt(
     // The passes below reach every function through this list, made
     // anew where one adds functions and dropped where one counts owners.
     let functions = ast::functions::Chunk::of(&body);
-    let recover_calls = request.settings.engine == Engine::Adaptive
+    let adaptive_calls = request.settings.engine == Engine::Adaptive
         && !options.no_deinline
-        && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined
-        && super::recover::calls::eligible(&body, facts);
+        && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined;
+    let recover_calls = adaptive_calls && super::recover::calls::eligible(&body, facts);
     if recover_calls {
         let _span = ast::telemetry::Span::new("RECOVER_CLOSED_CALLS");
         let changed = super::recover::calls::whole_functions(&mut body, facts);
@@ -635,7 +639,23 @@ fn attempt(
     }
     // Give enclosing statement calls first choice of their original
     // constructors. Commit only records left after statement recovery.
+    // Guarded regions have their own per-helper stack and capture proof.
+    if adaptive_calls && !facts.globals.dynamic_environment {
+        let guards = super::recover::calls::guarded(
+            &mut body,
+            facts,
+            request.settings.frames == super::CallFrames::Relaxed,
+        );
+        ast::telemetry::count("guarded_helper_calls", guards as u64);
+    }
     if recover_calls {
+        if super::present::standard_libraries(options, &globals) {
+            let changed = super::recover::calls::nested(&body, facts);
+            if changed > 0 {
+                ast::functions::refresh(&body);
+                ast::telemetry::count("nested_closure_calls", changed as u64);
+            }
+        }
         let _span = ast::telemetry::Span::new("RECOVER_RECORD_CALLS");
         let changed = super::recover::calls::records(&mut body, facts);
         ast::telemetry::count("record_helper_calls", changed as u64);

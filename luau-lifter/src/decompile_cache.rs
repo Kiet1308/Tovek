@@ -530,7 +530,7 @@ mod tests {
             a,
             cache.key(b"input", 203, "A/Widget/init.lua", defaults(), true)
         );
-        for shift in 0..=11 {
+        for shift in 0..=13 {
             let options = EngineOptions::from_flag_bits(1 << shift).unwrap();
             assert_ne!(
                 a,

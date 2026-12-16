@@ -3,6 +3,7 @@
 //! operations remain available to the established structural de-inliners.
 
 mod evidence;
+mod nested;
 mod records;
 mod select;
 mod summary;
@@ -210,6 +211,10 @@ pub(in crate::engine) fn records(body: &mut Block, facts: &Facts<'_>) -> usize {
     records::restore(body, facts)
 }
 
+pub(in crate::engine) fn nested(body: &Block, facts: &Facts<'_>) -> usize {
+    nested::restore(body, facts)
+}
+
 pub(in crate::engine) fn whole_functions(body: &mut Block, facts: &Facts<'_>) -> usize {
     let chunk = &facts.chunk;
     let decls = declarations(body, chunk);
@@ -327,4 +332,64 @@ fn arguments(args: &[Atom], summary: &Summary, parameters: &[RcLocal]) -> Option
             Some(RValue::Select(call.into()))
         })
         .collect()
+}
+
+/// Limit the control-sensitive matcher to unique inline witnesses for
+/// helpers with a guarded exit and a method dispatch.
+pub(in crate::engine) fn guarded(body: &mut Block, facts: &Facts<'_>, relax_frames: bool) -> usize {
+    use crate::{instruction::Instruction, op_code::OpCode::*};
+    let Some(copies) = &facts.copies else {
+        return 0;
+    };
+    let mut pairs = Vec::new();
+    for (&(owner, helper), &count) in &copies.copies {
+        let (owner, helper) = (owner as usize, helper as usize);
+        if count != 1 || owner == helper || owner == facts.chunk.main {
+            continue;
+        }
+        let Some(f) = facts.chunk.functions.get(helper) else {
+            continue;
+        };
+        if f.num_upvalues == 0
+            || f.num_parameters == 0
+            || f.is_vararg
+            || f.instructions.len() > 96
+            || f.function_name == 0
+        {
+            continue;
+        }
+        let mut returns = 0;
+        let mut method = false;
+        for &op in &f.instructions {
+            match op {
+                Instruction::BC {
+                    op_code: LOP_RETURN,
+                    ..
+                } => returns += 1,
+                Instruction::BC {
+                    op_code: LOP_NAMECALL,
+                    ..
+                } => method = true,
+                _ => {}
+            }
+        }
+        if !method || returns < 2 {
+            continue;
+        }
+        let mut lines: Vec<_> = facts
+            .source_lines(helper)
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&line| line != 0)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        pairs.push(ast::deinline::guarded::Candidate {
+            owner,
+            helper,
+            lines,
+        });
+    }
+    ast::deinline::guarded::restore(body, facts.chunk.main, &pairs, relax_frames)
 }

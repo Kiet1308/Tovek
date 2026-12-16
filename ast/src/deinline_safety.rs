@@ -466,12 +466,15 @@ impl CaptureSafety {
     /// `debug.info` (or the whole library, or a function calling it) may run
     /// under another name, so no code can be shown free of it.
     pub(crate) fn call_frames_untracked(&self) -> bool {
+        self.unresolved_debug_reference() || self.frames.observers.is_none()
+    }
+
+    pub(crate) fn unresolved_debug_reference(&self) -> bool {
         let frames = &self.frames;
         self.exhausted
             || frames.computed
             || frames.library > frames.members
             || frames.info > frames.info_calls
-            || frames.observers.is_none()
     }
 
     /// Whether running `statements` reads call frames: a `debug.info` call

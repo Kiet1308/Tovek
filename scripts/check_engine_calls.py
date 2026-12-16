@@ -17,6 +17,44 @@ from inline_oracle import compile_labeled, digest
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "guarded_capture": """
+local owner = { locks = {a=17, b=20} }
+function owner:build(key)
+    log("build", key)
+    if key == "b" then self.locks[key] = 0 end
+    return key
+end
+function owner:use(item) log("use", item) end
+local prepare, schedule = f(owner, "locks")
+log(schedule("a", 19)())
+log(schedule("a", 17)())
+log(schedule("b", 20)())
+log(prepare("b", 20))
+""",
+    "guarded_short_circuit": """
+local provider = { fetch = function(self, id) log("fetch", id) return id, "extra" end }
+local lookup, handler = f(provider, false)
+handler({Primary=17})(log)
+handler({Secondary=13})(log)
+handler({})(log)
+handler(false)(log)
+local _, useDefault = f(provider, 57)
+useDefault({Primary=11})(log)
+local t = setmetatable({}, { __index = function(self, key)
+    log("read", key)
+    if key == "Secondary" then return 23 end
+    return false
+end })
+handler(t)(log)
+log(lookup(t))
+""",
+    "inlined_recursive_capture": """
+local function transform(x) log("map", x) return {x, x+2} end
+local first = f.pipeline({1,2,3}, transform)
+log(table.concat(first, ","))
+log(table.concat(f.pipeline({8}, transform), ","))
+log(table.concat(f.collect({{5,{6}},7}, 2), ","))
+""",
     "guarded_results": """
 local g = f(function(a,b) return a,b,nil,91 end)
 log(g(false))
@@ -63,7 +101,8 @@ log(seen, f.lower(13))
 }
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
-EXPECTED = {"inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
+EXPECTED = {"guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
+            "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
 
 
@@ -98,6 +137,8 @@ def main():
                     raise ValueError(f"{name}: driver has no observations")
                 stats = work / "stats.json"
                 cli = [args.lifter, original, "--strict-no-synthetic-control"]
+                if name == "inlined_recursive_capture":
+                    cli.append("--assume-standard-libraries")
                 source = run(cli)
                 observed = run([*cli, "--stats-json", stats])
                 if observed != source:
