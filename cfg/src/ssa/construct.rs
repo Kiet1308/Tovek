@@ -912,14 +912,14 @@ fn mark_upvalues(
         let Some(open) = upvalues_open.open.get(&node).filter(|open| !open.is_empty()) else { continue };
         let mut mark = |value: &RcLocal, stat_index: usize| {
             let old_local = &old_locals[value];
-            let Some(locations) = open.get(old_local).and_then(|ranges| ranges.get(&stat_index)) else {
+            let Some(&site) = open.get(old_local).and_then(|ranges| ranges.get(stat_index)) else {
                 return;
             };
             if let Some(group) = incoming.get(old_local) {
                 assert!(group.contains(value));
             } else {
                 passed.entry(old_local.clone()).or_default()
-                    .entry(*locations.first().unwrap()).or_default().insert(value.clone());
+                    .entry(site).or_default().insert(value.clone());
             }
         };
         // Phi results in an already-open cell are further versions of it.
@@ -937,7 +937,7 @@ fn mark_upvalues(
     }
     // Definitions a loop-carried cell takes over from before the loop. `None`
     // is the value at function entry: the parameter in that register.
-    for (old_local, locations, version) in &upvalues_open.carried {
+    for (old_local, site, version) in &upvalues_open.carried {
         if incoming.contains_key(old_local) {
             continue;
         }
@@ -951,7 +951,7 @@ fn mark_upvalues(
             }
         };
         passed.entry(old_local.clone()).or_default()
-            .entry(*locations.first().unwrap()).or_default().insert(version);
+            .entry(*site).or_default().insert(version);
     }
     passed
 }

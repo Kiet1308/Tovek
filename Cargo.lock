@@ -290,6 +290,7 @@ dependencies = [
  "petgraph",
  "rangemap",
  "rustc-hash",
+ "smallvec",
  "thiserror 1.0.69",
  "triomphe",
  "tuple",

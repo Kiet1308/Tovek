@@ -1,13 +1,23 @@
 use std::collections::VecDeque;
 
 use ast::LocalRw;
+#[cfg(test)]
 use ast::FxIndexSet as IndexSet;
 use petgraph::stable_graph::NodeIndex;
 use petgraph::visit::NodeIndexable;
+#[cfg(test)]
 use rangemap::RangeInclusiveMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::function::Function;
+
+mod ranges;
+use ranges::Intervals;
+
+type Site = (NodeIndex, usize);
+
+#[cfg(test)]
+type ReferenceOpen = FxHashMap<NodeIndex, FxHashMap<ast::RcLocal, RangeInclusiveMap<usize, IndexSet<Site>>>>;
 
 /// The by-reference upvalues a statement captures — closures sitting directly on
 /// an assignment's right-hand side, matching the forward pass's detection in
@@ -95,18 +105,14 @@ pub(crate) struct UpvaluesOpen<'a> {
     // Each interval carries the stable minimum `(block, statement)` open site.
     // During dataflow, dense union-find handles replace growing sets of sites.
     // `mark_upvalues` uses that representative as the cell-group label; CLOSE is a transfer kill, not a name heuristic.
-    pub open: FxHashMap<
-        NodeIndex,
-        FxHashMap<ast::RcLocal, RangeInclusiveMap<usize, IndexSet<(NodeIndex, usize)>>>,
-    >,
+    pub open: FxHashMap<NodeIndex, FxHashMap<ast::RcLocal, Intervals<Site>>>,
     // Construction keeps this immutable until every open-cell query finishes.
     // Borrow it instead of cloning every SSA identity and register handle.
     old_locals: &'a FxHashMap<ast::RcLocal, ast::RcLocal>,
     /// Definitions reaching a loop whose cell stays open around it (see
-    /// `extend_loop_carried_cells`): the register, the cell's open-location
-    /// set, and the version to group, or `None` for the function's
-    /// parameter when no definition precedes the loop.
-    pub carried: Vec<(ast::RcLocal, IndexSet<(NodeIndex, usize)>, Option<ast::RcLocal>)>,
+    /// `extend_loop_carried_cells`): register, first capture and reaching
+    /// version. A missing version means the register is a parameter.
+    pub carried: Vec<(ast::RcLocal, Site, Option<ast::RcLocal>)>,
 }
 
 #[cfg(test)]
@@ -151,8 +157,8 @@ mod tests {
                 (before, register.clone()), (after, register.clone()),
             ]);
             let open = UpvaluesOpen::new(&function, &old_locals);
-            let first = open.open[&arm][&register].get(&0).unwrap().first();
-            let second = open.open[&join][&register].get(&0).unwrap().first();
+            let first = open.open[&arm][&register].get(0).unwrap();
+            let second = open.open[&join][&register].get(0).unwrap();
             assert_eq!(first == second, !close_before_join);
         }
     }
@@ -182,7 +188,7 @@ mod tests {
         let result = UpvaluesOpen::new(&function, &old_locals);
         assert_eq!(result.open, reference.open);
         let labels: Vec<_> = [(left, 0), (right, 0), (join, 1)].into_iter().map(|(node, index)| {
-            *result.open[&node][&register].get(&index).unwrap().first().unwrap()
+            *result.open[&node][&register].get(index).unwrap()
         }).collect();
         assert_eq!(labels, [(left, 0), (right, 0), (join, 1)]);
     }
@@ -230,6 +236,7 @@ mod tests {
             reference.open.retain(|_, open| !open.is_empty());
             let result = UpvaluesOpen::new(&function, &old_locals);
             assert_eq!(result.open, reference.open, "seed={seed}");
+            assert_eq!(result.carried, reference.carried, "carried values at seed={seed}");
         }
     }
 
@@ -247,18 +254,17 @@ mod tests {
         let result = UpvaluesOpen::new(&function, &old_locals);
         let ranges = &result.open[&entry][&register];
         assert_eq!(ranges.iter().count(), 1);
-        assert_eq!(ranges.get(&9_999).unwrap().first(), Some(&(entry, 0)));
+        assert_eq!(ranges.get(9_999), Some(&(entry, 0)));
     }
 
     #[test]
     fn backward_consumed_census_is_lazy_without_changing_ordered_cell_intervals() {
-        fn ordered(open: &UpvaluesOpen<'_>) -> Vec<(usize, u64, usize, usize, Vec<(usize, usize)>)> {
+        fn ordered(open: &UpvaluesOpen<'_>) -> Vec<(usize, u64, usize, usize, usize, usize)> {
             let mut rows = Vec::new();
             for (node, locals) in &open.open {
                 for (local, ranges) in locals {
-                    for (range, sites) in ranges.iter() {
-                        rows.push((node.index(), local.stable_id(), *range.start(), *range.end(),
-                            sites.iter().map(|(node, index)| (node.index(), *index)).collect()));
+                    for (range, (start, index)) in ranges.iter() {
+                        rows.push((node.index(), local.stable_id(), range.start, range.end, start.index(), *index));
                     }
                 }
             }
@@ -296,6 +302,7 @@ mod tests {
             CONSUMED_CENSUSES.with(|count| count.set(0));
             let actual = UpvaluesOpen::new(&function, &old_locals);
             assert_eq!(ordered(&actual), ordered(&expected), "mode {mode}");
+            assert_eq!(actual.carried, expected.carried, "carried values in mode {mode}");
             assert_eq!(CONSUMED_CENSUSES.with(std::cell::Cell::get), usize::from(matches!(mode, 1 | 3 | 6 | 7)),
                 "only a reached cross-block nil definition needs the full census, mode {mode}");
         }
@@ -387,26 +394,36 @@ impl<'a> UpvaluesOpen<'a> {
         while let Some(node) = work.pop_front() {
             queued.remove(&node);
             let block = function.block(node).unwrap();
-            let end = block.len().saturating_sub(1);
+            // Keep an entry position even in a block containing only phis.
+            let end = block.len().max(1);
             let mut current = incoming.get(&node).cloned().unwrap_or_default();
-            let mut ranges: FxHashMap<ast::RcLocal, RangeInclusiveMap<usize, usize>> =
-                FxHashMap::default();
+            let mut ranges = FxHashMap::<_, Intervals<usize>>::with_capacity_and_hasher(
+                current.len(), Default::default()
+            );
             for (local, &label) in &current {
-                ranges.entry(local.clone()).or_default().insert(0..=end, label);
+                ranges.entry(local.clone()).or_default().open(0, end, label);
             }
             for (index, statement) in block.iter().enumerate() {
                 for version in ref_upvalues(statement) {
                     let local = old_locals[version].clone();
                     let site = labels.site(local.clone(), node, index);
-                    let label = current.entry(local.clone()).or_insert(site);
-                    *label = labels.union(*label, site);
-                    ranges.entry(local).or_default().insert(index..=end, *label);
+                    match current.entry(local.clone()) {
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(site);
+                            ranges.entry(local).or_default().open(index, end, site);
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut slot) => {
+                            // The original handle in the interval already resolves
+                            // to this union, even when union-by-size moves its root.
+                            let joined = labels.union(*slot.get(), site);
+                            slot.insert(joined);
+                        }
+                    }
                 }
                 if let ast::Statement::Close(close) = statement {
                     for local in &close.locals {
-                        current.remove(local);
-                        if let Some(ranges) = ranges.get_mut(local) {
-                            ranges.remove(index..=end);
+                        if current.remove(local).is_some() {
+                            ranges.get_mut(local).unwrap().close(index);
                         }
                     }
                 }
@@ -450,11 +467,7 @@ impl<'a> UpvaluesOpen<'a> {
         let phase = ast::telemetry::Span::new("SSA_UPVALUES_CANONICALIZE");
         let open = ranges_by_node.into_iter().map(|(node, locals)| {
             let locals = locals.into_iter().map(|(local, ranges)| {
-                let ranges = ranges.iter().map(|(range, &label)| {
-                    let site = labels.representative(label);
-                    (range.clone(), IndexSet::from_iter([site]))
-                }).collect();
-                (local, ranges)
+                (local, ranges.resolve(|label| labels.representative(label)))
             }).collect();
             (node, locals)
         }).collect();
@@ -471,6 +484,7 @@ impl<'a> UpvaluesOpen<'a> {
         type Sites = IndexSet<(NodeIndex, usize)>;
         type Open = FxHashMap<ast::RcLocal, Sites>;
         let mut this = Self { open: Default::default(), old_locals, carried: Vec::new() };
+        let mut full = ReferenceOpen::default();
         let entry = function.entry().unwrap();
         let mut incoming: FxHashMap<NodeIndex, Open> = FxHashMap::default();
         let mut work = VecDeque::from([entry]);
@@ -507,7 +521,7 @@ impl<'a> UpvaluesOpen<'a> {
                     }
                 }
             }
-            this.open.insert(node, ranges);
+            full.insert(node, ranges);
             let mut successors = function.successor_blocks(node).collect::<Vec<_>>();
             successors.sort();
             successors.dedup();
@@ -525,7 +539,20 @@ impl<'a> UpvaluesOpen<'a> {
                 }
             }
         }
-        this.canonicalize_overlapping_opens();
+        // Keep the independent range-map and reaching-set implementation
+        // through canonicalization. Only translate the final intervals.
+        Self::canonicalize_overlapping_opens(&mut full);
+        this.open = full.into_iter().map(|(node, locals)| {
+            let locals = locals.into_iter().map(|(local, ranges)| {
+                let mut compact = Intervals::default();
+                for (range, sites) in ranges.iter() {
+                    assert_eq!(sites.len(), 1);
+                    compact.open(*range.start(), *range.end() + 1, *sites.first().unwrap());
+                }
+                (local, compact)
+            }).collect();
+            (node, locals)
+        }).collect();
         this.extend_open_backward::<false>(function);
         this
     }
@@ -534,7 +561,7 @@ impl<'a> UpvaluesOpen<'a> {
     /// the latter without CLOSE. Unify their site labels transitively; a CLOSE
     /// kills the reaching set above and therefore keeps distinct epochs apart.
     #[cfg(test)]
-    fn canonicalize_overlapping_opens(&mut self) {
+    fn canonicalize_overlapping_opens(full: &mut ReferenceOpen) {
         use std::collections::BTreeMap;
         type Key = (ast::RcLocal, NodeIndex, usize);
         fn root(parents: &BTreeMap<Key, Key>, key: &Key) -> Key {
@@ -546,7 +573,7 @@ impl<'a> UpvaluesOpen<'a> {
             current.clone()
         }
         let mut parents = BTreeMap::<Key, Key>::new();
-        for locals in self.open.values() {
+        for locals in full.values() {
             for (local, ranges) in locals {
                 for (_, sites) in ranges.iter() {
                     let Some(&(node, index)) = sites.first() else { continue; };
@@ -562,7 +589,7 @@ impl<'a> UpvaluesOpen<'a> {
                 }
             }
         }
-        for locals in self.open.values_mut() {
+        for locals in full.values_mut() {
             for (local, ranges) in locals {
                 *ranges = ranges.iter().map(|(range, sites)| {
                     let &(node, index) = sites.first().unwrap();
@@ -594,10 +621,8 @@ impl<'a> UpvaluesOpen<'a> {
     /// collapses to `local _ = ...`. That is a correctness bug — the closures
     /// call `:Disconnect()` on the still-`nil` declaration.
     ///
-    /// The fix walks backward from each capture to the reaching definition,
-    /// carrying the *same* open-location set so the group key
-    /// (`open_locations.first()`, the only thing `mark_upvalues` reads) is
-    /// preserved and the declaration lands in the capture's group. It is
+    /// Walk backward from each capture to the reaching definition, using
+    /// the capture's representative to group its declaration. This is
     /// deliberately conservative to avoid absorbing unrelated values that merely
     /// share a bytecode register (the lifter maps one register to one original
     /// local for the whole function):
@@ -628,11 +653,8 @@ impl<'a> UpvaluesOpen<'a> {
         let mut starts: Vec<(NodeIndex, usize, ast::RcLocal, (NodeIndex, usize))> = Vec::new();
         for (&node, locals) in &self.open {
             for (local, ranges) in locals {
-                if let Some((range, locs)) = ranges.iter().next() {
-                    debug_assert_eq!(locs.len(), 1);
-                    if let Some(&site) = locs.first() {
-                        starts.push((node, *range.start(), local.clone(), site));
-                    }
+                if let Some((start, &site)) = ranges.first() {
+                    starts.push((node, start, local.clone(), site));
                 }
             }
         }
@@ -830,13 +852,13 @@ impl<'a> UpvaluesOpen<'a> {
 
         // Precompute `(node, local_id)` pairs open at the end of `node` in one
         // linear pass over `self.open` so predecessor checks avoid nested map
-        // + RangeInclusiveMap lookups.
+        // and interval lookups.
         let mut open_at_end: FxHashSet<(NodeIndex, u64)> =
             FxHashSet::with_capacity_and_hasher(starts.len(), Default::default());
         for (&node, locals) in &self.open {
             let last_idx = block_last[node.index()];
             for (local, ranges) in locals {
-                if ranges.contains_key(&last_idx) {
+                if ranges.get(last_idx).is_some() {
                     open_at_end.insert((node, local.stable_id()));
                 }
             }
@@ -936,10 +958,10 @@ impl<'a> UpvaluesOpen<'a> {
                 }
                 let mut f = 0u8;
                 if let Some(ranges) = self.open.get(&u).and_then(|m| m.get(local)) {
-                    if ranges.contains_key(&0) {
+                    if ranges.get(0).is_some() {
                         f |= 1;
                     }
-                    if ranges.contains_key(&block_last[ui]) {
+                    if ranges.get(block_last[ui]).is_some() {
                         f |= 2;
                     }
                 }
@@ -1101,7 +1123,7 @@ impl<'a> UpvaluesOpen<'a> {
                 work.extend(predecessors);
             }
             for version in found.drain(..) {
-                self.carried.push((local.clone(), IndexSet::from_iter([site]), version));
+                self.carried.push((local.clone(), site, version));
             }
         }
     }
@@ -1269,9 +1291,9 @@ impl<'a> UpvaluesOpen<'a> {
         consumed
     }
 
-    /// Mark `local` open over `[from, block_len - 1]` in `node`, carrying `site`
-    /// (the cell's canonical first capture, the grouping key). Any pre-existing
-    /// locations at `from` are appended after, so `site` stays `.first()`.
+    /// A predecessor is enqueued only if it had no forward interval for this
+    /// register. Each pair is visited once, so the backward extension starts
+    /// the sole interval here and cannot overwrite an earlier capture.
     fn mark_open(
         &mut self,
         node: NodeIndex,
@@ -1289,10 +1311,7 @@ impl<'a> UpvaluesOpen<'a> {
             .or_default()
             .entry(local.clone())
             .or_default();
-        let mut new_locs = IndexSet::from_iter([site]);
-        if let Some(prev) = ranges.get(&from) {
-            new_locs.extend(prev.iter().copied());
-        }
-        ranges.insert(from..=block_len - 1, new_locs);
+        debug_assert!(ranges.first().is_none());
+        ranges.open(from, block_len, site);
     }
 }

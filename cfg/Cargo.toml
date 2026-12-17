@@ -21,8 +21,9 @@ itertools = "0.10.5"
 contracts = "0.6.3"
 hashlink = "0.8.1"
 array_tool = "1.0.3"
-rangemap = "1.0.3"
+smallvec = "1.15"
 tuple = "0.5.1"
 
 [dev-dependencies]
+rangemap = "1.0.3"
 triomphe = "0.1.8"

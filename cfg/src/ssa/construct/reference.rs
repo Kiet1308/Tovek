@@ -143,9 +143,9 @@ impl SsaConstructor<'_> {
 
     fn mark_version(&mut self, upvalues_open: &UpvaluesOpen<'_>, node: NodeIndex, stat_index: usize, value: RcLocal) {
         let old_local = &self.old_locals[&value];
-        let Some(open_locations) = upvalues_open.open.get(&node)
+        let Some(&site) = upvalues_open.open.get(&node)
             .and_then(|locals| locals.get(old_local))
-            .and_then(|ranges| ranges.get(&stat_index))
+            .and_then(|ranges| ranges.get(stat_index))
         else {
             return;
         };
@@ -153,7 +153,7 @@ impl SsaConstructor<'_> {
             assert!(new_upvalues_in.contains(&value));
         } else {
             self.upvalues_passed.entry(old_local.clone()).or_default()
-                .entry(*open_locations.first().unwrap()).or_default().insert(value);
+                .entry(site).or_default().insert(value);
         }
     }
 
@@ -177,7 +177,7 @@ impl SsaConstructor<'_> {
             self.function.block_mut(node).unwrap()
                 .retain(|statement| !matches!(statement, ast::Statement::Close(_)));
         }
-        for (old_local, locations, version) in &upvalues_open.carried {
+        for (old_local, site, version) in &upvalues_open.carried {
             if self.new_upvalues_in.contains_key(old_local) { continue; }
             let version = match version {
                 Some(version) => version.clone(),
@@ -187,7 +187,7 @@ impl SsaConstructor<'_> {
                 }
             };
             self.upvalues_passed.entry(old_local.clone()).or_default()
-                .entry(*locations.first().unwrap()).or_default().insert(version);
+                .entry(*site).or_default().insert(version);
         }
     }
 
