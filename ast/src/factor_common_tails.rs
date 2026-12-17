@@ -195,7 +195,7 @@ enum Action {
     /// Both arms end in the same sequence.  Move one copy after the `if`.
     MergeArms { at: usize, count: usize },
     /// Tail-position `if` (the last statement of a tail block) whose ENTIRE else
-    /// arm `S` is duplicated at the end of one or more LEAF paths of the then arm
+    /// arm or a suffix `S` is duplicated at the end of one or more LEAF paths of the then arm
     /// (a leaf = the deepest arm block reached by descending through
     /// last-statement `if`s). Hoist `S` after the `if`: strip it from the leaves
     /// that end with it (they now fall through into the hoisted copy) and append
@@ -206,6 +206,7 @@ enum Action {
     /// cannot see because the clones sit at different nesting depths.
     HoistLeafTails {
         at: usize,
+        count: usize,
         /// Leaf paths of the then arm as then/else choices from the arm's own
         /// last `if` downwards, with whether the leaf ends in `S` (strip) or
         /// needs the terminator.
@@ -269,9 +270,33 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         {
             return Some(Action::HoistLeafTails {
                 at,
+                count: else_block.len(),
                 leaves,
                 terminator,
             });
+        }
+
+        // A nested guard may bypass only the shared suffix of the other
+        // arm. Preserve the private prefix. The bypass can take a continue
+        // only where falling through already advances the enclosing loop.
+        if tail == Some(Tail::Continue)
+            && at + 1 == stmts.len()
+            && else_block.len() > 1
+            && let Some((Statement::If(split), prefix)) = then_block.0.split_last()
+            && !has_local_declaration(prefix)
+        {
+            let yes = common_suffix_len(&split.then_block.lock().0, &else_block.0);
+            let no = common_suffix_len(&split.else_block.lock().0, &else_block.0);
+            let count = yes.max(no);
+            let (private, suffix) = else_block.0.split_at(else_block.len() - count);
+            if !private.is_empty() && count > 0 && !has_local_declaration(private)
+                && should_factor_tail(suffix, mode)
+                && let Some(leaves) = find_leaf_hoist(&then_block.0, suffix)
+            {
+                return Some(Action::HoistLeafTails {
+                    at, count, leaves, terminator: Tail::Continue,
+                });
+            }
         }
 
         // Prefer an already-present parent continuation over manufacturing a
@@ -449,6 +474,7 @@ fn apply_action(stmts: &mut Vec<Statement>, action: Action) {
     match action {
         Action::HoistLeafTails {
             at,
+            count,
             leaves,
             terminator,
         } => {
@@ -456,8 +482,11 @@ fn apply_action(stmts: &mut Vec<Statement>, action: Action) {
                 let Statement::If(node) = &mut stmts[at] else {
                     unreachable!()
                 };
-                let mut hoisted: Vec<Statement> = std::mem::take(&mut node.else_block.lock().0);
-                let count = hoisted.len();
+                let mut hoisted = {
+                    let mut arm = node.else_block.lock();
+                    let keep = arm.len() - count;
+                    arm.0.split_off(keep)
+                };
                 let mut then_block = node.then_block.lock();
                 for (path, strip) in &leaves {
                     with_leaf(&mut then_block.0, path, &mut |leaf| {
@@ -754,6 +783,7 @@ fn alpha_stmt(a: &Statement, b: &Statement, ctx: &MatchCtx, bindings: &mut Bindi
         (Statement::Assign(x), Statement::Assign(y)) => {
             x.prefix == y.prefix
                 && x.parallel == y.parallel
+                && x.compound == y.compound
                 && x.left.len() == y.left.len()
                 && x.left
                     .iter()
@@ -1129,6 +1159,50 @@ mod tests {
             &[call("a"), Statement::Continue(Continue {})]
         ));
         assert!(block_alpha_eq(&inner.else_block.lock().0, &[call("b")]));
+    }
+
+    #[test]
+    fn hoists_a_partial_tail_past_a_nested_bypass() {
+        // while true do
+        //   if c then if d then a else b; S end   -- `a` bypasses S
+        //   else p; S end                         -- `p` is private to this arm
+        // end
+        let tail = [call("s1"), call("s2"), call("s3")];
+        let arm = |name| [vec![call(name)], tail.to_vec()].concat();
+        let shape = |private| cond_if(vec![cond_if(vec![call("a")], arm("b"))], [vec![private], tail.to_vec()].concat());
+        let mut body = Block(vec![loop_body(vec![shape(call("p"))])]);
+        assert!(factor_common_tails(&mut body));
+        let expected = Block(vec![loop_body([
+            vec![cond_if(
+                vec![cond_if(vec![call("a"), Statement::Continue(Continue {})], vec![call("b")])],
+                vec![call("p")],
+            )],
+            tail.to_vec(),
+        ].concat())]);
+        assert_eq!(body.to_string(), expected.to_string());
+
+        // A local declared by the private prefix must not lose its scope.
+        let declaration = Assign {
+            node_origin: Default::default(), left: vec![LValue::Local(RcLocal::default())],
+            right: vec![global("value")], prefix: true, parallel: false, compound: false,
+        };
+        let mut scoped = Block(vec![loop_body(vec![shape(declaration.into())])]);
+        assert!(!factor_common_tails(&mut scoped));
+        // Outside a loop there is no `continue` to take.
+        let mut plain = Block(vec![shape(call("p"))]);
+        assert!(!factor_common_tails(&mut plain));
+    }
+
+    #[test]
+    fn compound_and_plain_writes_are_different_tails() {
+        // `t[k()] += 1` evaluates its key once, the plain form twice.
+        let write = |compound| Statement::Assign(Assign {
+            node_origin: Default::default(), left: vec![LValue::Global(Global::from("total"))],
+            right: vec![global("step")], prefix: false, parallel: false, compound,
+        });
+        assert!(block_alpha_eq(&[write(true)], &[write(true)]));
+        assert!(!block_alpha_eq(&[write(true)], &[write(false)]));
+        assert!(!block_alpha_eq(&[write(false)], &[write(true)]));
     }
 
     #[test]
