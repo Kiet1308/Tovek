@@ -28,6 +28,11 @@ Băm 12,8%, cấp phát và giải phóng ~10%, khóa 5%, refcount 5%; bỏ hế
 Pha theo hàm chiếm 31%, de-inliner 23% trên bộ bench và 7% trên bộ public. So với V3 `7378e6a`:
 1,31x (bench, 1 luồng), ~1,4x (bench, 8 luồng), 1,11x (public, 1 luồng).
 
+Đo lại bản release `7eb43ca` (2026-12-18, 1 luồng, trong bộ nhớ, so với V3 `7378e6a`): 1,52x trên
+public `-O2`, 2,20x trên bench `-O2`, 1,72x trên cả 1.341 input. Hồ sơ vẫn phẳng: đặt tên 15%, lõi
+mới 17%, formatter 6%, khôi phục lời gọi 5%, phần còn lại chia cho khoảng 85 pass. Muốn 3x phải viết
+lại nửa sau (đặt tên và các pass AST) vào lõi mới.
+
 ## 1. Biểu diễn dữ liệu và bộ nhớ
 
 | Hướng | Kết quả đo | Nguồn |
