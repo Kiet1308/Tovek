@@ -18686,6 +18686,12 @@ mod tests {
         let branch = || if_stmt(global("condition"), vec![return_one(number(1.0))], vec![return_one(number(2.0))]);
         let mut block = vec![print_x(), print_x(), branch(), print_x(), branch(), print_x()];
         let mut cache = windows::Windows::default();
+        for (width, materialized) in [(3, 3), (3, 3), (4, 5), (3, 5)] {
+            let got = cache.get(&block, 0, width, || true);
+            assert_eq!(format!("{got:?}"), format!("{:?}", canon(&block[..width])));
+            // Only the fourth statement requires the if's middle form.
+            assert_eq!(cache.materialized(), materialized);
+        }
         for (at, removed, added) in [(0,0,2), (2,1,1), (4,2,0), (1,1,2)] {
             let n = block.len();
             // Exercise both cache-hit orders and leave a tail installed when editing.

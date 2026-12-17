@@ -164,18 +164,22 @@ struct Forms {
     begin: usize,
     middle: Vec<Statement>,
     tails: FxHashMap<usize, Statement>,
-    /// At most one tail is installed in middle. Its old statement is
-    /// parked in the corresponding tail entry for the duration of a read.
+    /// At most one tail is installed in middle. Its previous form, if
+    /// already requested, stays in the tail entry until the read ends.
+    /// An absent entry means the tail was appended. Only build a middle
+    /// form when some window actually continues past it.
     installed: Option<usize>,
 }
 
 impl Forms {
     fn restore(&mut self) {
         if let Some(i) = self.installed.take() {
-            std::mem::swap(
-                &mut self.middle[i - self.begin],
-                self.tails.get_mut(&i).unwrap(),
-            );
+            if let Some(middle) = self.tails.get_mut(&i) {
+                std::mem::swap(&mut self.middle[i - self.begin], middle);
+            } else {
+                debug_assert_eq!(self.begin + self.middle.len(), i + 1);
+                self.tails.insert(i, self.middle.pop().unwrap());
+            }
         }
     }
 
@@ -194,16 +198,22 @@ impl Forms {
             self.begin = range.start;
         }
         let end = self.begin + self.middle.len();
-        if range.end > end {
+        let as_tail = matches!(stmts[last], Statement::If(_));
+        let needed = if as_tail { last } else { range.end };
+        if needed > end {
             self.middle.extend(
-                stmts[end..range.end]
+                stmts[end..needed]
                     .iter()
                     .map(|s| canon_statement(s.clone(), false)),
             );
         }
-        if matches!(stmts[last], Statement::If(_)) {
-            let replacement = self.tails.entry(last).or_insert_with(tail);
-            std::mem::swap(&mut self.middle[last - self.begin], replacement);
+        if as_tail {
+            if last == self.begin + self.middle.len() {
+                self.middle.push(self.tails.remove(&last).unwrap_or_else(tail));
+            } else {
+                let replacement = self.tails.entry(last).or_insert_with(tail);
+                std::mem::swap(&mut self.middle[last - self.begin], replacement);
+            }
             self.installed = Some(last);
         }
         &self.middle[range.start - self.begin..range.end - self.begin]
