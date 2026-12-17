@@ -129,6 +129,12 @@ impl RegionPlan {
                 if self.inputs(reader).last() != Some(&ValueId(op.writes.start)) {
                     return None;
                 }
+                // `function M.f() end` looks `M` up and stores at once. Another
+                // function or a table made before the store is the sign of
+                // `local function f() end; return { f = f }`.
+                if ir.ops[site.op.index() + 1..i].iter().any(|between| matches!(between.effect, Effect::Allocate | Effect::Store | Effect::Call)) {
+                    return None;
+                }
                 match ir.instruction(OpId(i as u32)) {
                     // At low optimization the key has its own LOADK.
                     crate::instruction::Instruction::BC {
@@ -314,7 +320,11 @@ impl RegionPlan {
                             && matches!(opcode(reader), LOP_GETTABLEKS | LOP_GETTABLE | LOP_GETUDATAKS)
                             && id.index() + 1 < i)
                         || (producer.effect == Effect::Dynamic && (ir.reads[index] != value
-                            || matches!(opcode(reader), LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE))))
+                            || matches!(opcode(reader), LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE)
+                            // A chained expression written over several lines
+                            // holds its operands above the result it computes;
+                            // a local is below it.
+                            || (op.writes.len() == 1 && ir.value(value).reg < ir.values[op.writes.start as usize].reg))))
                     && line(producer).is_some_and(|n| n < use_line)
                 {
                     self.bind(producer, id);

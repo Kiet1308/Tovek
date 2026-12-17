@@ -181,7 +181,9 @@ pub(super) struct Evaluation<'a> {
 impl Evaluation<'_> {
     pub fn ordered(self, effect: Effect) -> bool {
         match effect {
-            Effect::Pure => false,
+            // Nothing can tell when a table or closure was made. Its fields and
+            // the cells it shares are operations and storage of their own.
+            Effect::Pure | Effect::Allocate => false,
             Effect::ReadCell(cell) => !self.readonly.get(cell.index()).copied().unwrap_or(false),
             _ => true,
         }

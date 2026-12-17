@@ -851,7 +851,16 @@ impl Attempt<'_> {
         }
         match value {
             RValue::IfExpression(node) => {
-                let (mut prefix, condition) = self.value(&node.condition)?;
+                let (mut prefix, mut condition) = self.value(&node.condition)?;
+                // `(p or script):WaitForChild(name)` needs no statement.
+                if condition == *node.then_value
+                    && !contains(&node.else_value)
+                    && let Some(selected) = crate::select_value::select_value(&mut condition, *node.then_value.clone(), *node.else_value.clone())
+                    && !contains(&selected)
+                {
+                    self.lowered += 1;
+                    return Ok((prefix, selected));
+                }
                 let local = self.fresh(Role::ScalarSelectResult)?;
                 let (mut yes, yes_value) = self.value(&node.then_value)?;
                 let (mut no, no_value) = self.value(&node.else_value)?;

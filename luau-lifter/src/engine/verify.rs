@@ -434,9 +434,10 @@ impl Replay<'_, '_> {
             self.plan.inputs(op)
         };
         // A confirmed FASTCALL fetches its fallback import *after* its
-        // arguments. Recompiling without optimization can fetch it first.
+        // arguments, and only for a call the source writes on that path:
+        // compiled again, `math.abs(f())` fetches it there again.
         // Only a known standard path may cross an observable argument.
-        let late = self.evaluation.stable_builtins && !inputs.is_empty()
+        let late = !inputs.is_empty()
             && self.plan.steps[id.index()].fastcall.is_some_and(|marker| matches!(
                 self.ir.instruction(marker), Instruction::BC { a, .. } if crate::builtins::builtin_paths(a).is_some()
             ));

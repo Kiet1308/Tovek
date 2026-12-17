@@ -365,9 +365,9 @@ fn dispatch_needs_an_exact_owner_and_equal_fallback_arguments() {
 }
 
 #[test]
-fn only_a_stable_builtin_may_cross_a_dynamic_argument() {
+fn only_a_confirmed_builtin_may_cross_a_dynamic_argument() {
     use super::super::{plan, verify};
-    let f = function(
+    let mut f = function(
         1,
         vec![
             bc(LOP_GETTABLEKS, 2, 0, 0),
@@ -379,21 +379,26 @@ fn only_a_stable_builtin_may_cross_a_dynamic_argument() {
             bc(LOP_RETURN, 1, 2, 0),
         ],
     );
+    // The marker shows a call written on the builtin's own path, whose
+    // import the compiler moves after the argument.
     let ir = build(ProtoId(0), &f).unwrap();
-    let candidate = || plan::propose(&ir).unwrap();
-    assert_eq!(
-        verify::check(&ir, candidate()).err().unwrap().cause,
-        Refusal::Unsafe("effect_order")
-    );
-    verify::check_evaluation(
-        &ir,
-        candidate(),
-        Evaluation {
-            stable_builtins: true,
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    // Without it, reading the callee late is another program.
+    f.instructions[2] = bc(LOP_NOP, 0, 0, 0);
+    let ir = build(ProtoId(0), &f).unwrap();
+    for stable_builtins in [false, true] {
+        let evaluation = Evaluation {
+            stable_builtins,
             readonly: &[],
-        },
-    )
-    .unwrap();
+        };
+        assert_eq!(
+            verify::check_evaluation(&ir, plan::propose(&ir).unwrap(), evaluation)
+                .err()
+                .unwrap()
+                .cause,
+            Refusal::Unsafe("effect_order")
+        );
+    }
 }
 
 #[test]
@@ -935,7 +940,7 @@ fn greater_than_spelling_must_keep_the_order_of_the_two_calls() {
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let proposed = || {
         let mut plan = plan::propose(&ir).unwrap();
-        plan.arrange(&ir, Evaluation::default()).unwrap();
+        plan.arrange(&ir, Evaluation::default(), &[]).unwrap();
         plan
     };
     let checked = verify::check(&ir, proposed()).unwrap();
@@ -966,6 +971,38 @@ fn greater_than_spelling_must_keep_the_order_of_the_two_calls() {
 }
 
 #[test]
+fn an_operand_read_too_early_keeps_its_local() {
+    use super::super::{
+        plan::{self, Action},
+        verify,
+    };
+    // local x = a.k; return b.k + x
+    let f = function(
+        2,
+        vec![
+            bc(LOP_GETTABLEKS, 2, 0, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_GETTABLEKS, 3, 1, 0),
+            bc(LOP_NOP, 0, 0, 0),
+            bc(LOP_ADD, 4, 3, 2),
+            bc(LOP_RETURN, 4, 2, 0),
+        ],
+    );
+    let ir = build(ProtoId(0), &f).unwrap();
+    let mut plan = plan::propose(&ir).unwrap();
+    assert_eq!(plan.steps[0].action, Action::Inline);
+    assert_eq!(
+        verify::check(&ir, plan::propose(&ir).unwrap()).err().unwrap().cause,
+        Refusal::Unsafe("effect_order")
+    );
+    plan.arrange(&ir, Evaluation::default(), &[]).unwrap();
+    // Only the first lookup needs a statement of its own.
+    assert_eq!(plan.steps[0].action, Action::Bind);
+    assert_eq!(plan.steps[1].action, Action::Inline);
+    verify::check(&ir, plan).unwrap();
+}
+
+#[test]
 fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
     use super::super::{facts::Facts, input::Input, plan, verify};
     let Input::Program(input) = Input::read(
@@ -977,8 +1014,27 @@ fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
         panic!()
     };
     let (facts, _) = Facts::build(input, false).unwrap();
+    let mut chunk = match Input::read(
+        include_bytes!("../../../tests/fixtures/checked_order.luaubc"),
+        1,
+        Default::default(),
+    )
+    .unwrap()
+    {
+        Input::Program(input) => input.into_chunk(),
+        _ => panic!(),
+    };
+    // An ordinary callee fetched after its arguments: every ordered read
+    // before it is out of place.
+    for proto in [4, 6] {
+        for instruction in &mut chunk.functions[proto].instructions {
+            if matches!(opcode(*instruction), LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3) {
+                *instruction = bc(LOP_NOP, 0, 0, 0);
+            }
+        }
+    }
     let replay = |proto: usize, readonly: &[bool]| {
-        let ir = for_output(ProtoId(proto as u32), &facts.chunk.functions[proto]).unwrap();
+        let ir = for_output(ProtoId(proto as u32), &chunk.functions[proto]).unwrap();
         let plan = plan::propose(&ir).unwrap();
         verify::check_evaluation(
             &ir,

@@ -112,6 +112,13 @@ fn choose(
             let id = OpId(i as u32);
             match plan.steps[i].action {
                 Action::Forward | Action::Omit => continue,
+                // A builtin call fetches its own import after the arguments.
+                Action::Inline
+                    if plan.steps.get(i + 1).is_some_and(|call| call.fastcall.is_some())
+                        && opcode(ir.instruction(id)) == LOP_GETIMPORT =>
+                {
+                    continue;
+                }
                 Action::Inline
                     if op.effect == Effect::Pure && !plan.inputs(op).contains(&output) =>
                 {

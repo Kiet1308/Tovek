@@ -68,7 +68,7 @@ pub(super) fn lower<'a>(
                     .get(function)
                     .map_or(&[], Vec::as_slice),
             };
-            proposed.arrange(ir, evaluation)?;
+            proposed.arrange(ir, evaluation, lines)?;
             proposed.check_cost(ir, lines)?;
             let checked = {
                 let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
