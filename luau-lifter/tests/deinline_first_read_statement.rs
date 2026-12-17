@@ -18,6 +18,6 @@ fn statement_helpers_take_a_first_read_argument() {
         .expect("fixture decompiles");
     // Rebuilt where the source called it, the first value it returns.
     assert!(source.contains("return sCurve(toCurveSpace(math.abs("), "{source}");
-    assert!(source.contains("syncTo(total)"), "{source}");
+    assert!(source.contains("syncTo(total) --"), "{source}");
     assert!(source.contains("keep(Vector2.new("), "{source}");
 }

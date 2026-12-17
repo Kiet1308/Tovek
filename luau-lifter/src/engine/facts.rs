@@ -60,7 +60,7 @@ impl<'a> Facts<'a> {
                 .map(decode_source_lines)
                 .collect::<Vec<_>>()
         });
-        let restored = match &mut lines {
+        let mut restored = match &mut lines {
             Some(lines) if let Some(watched) = calls => copies::restore(&mut chunk, lines, watched),
             _ => copies::Restored::default(),
         };
@@ -70,7 +70,9 @@ impl<'a> Facts<'a> {
             && n > 1
         {
             let (inlined, inlined_lines, line_owners) =
-                reconstruction_candidates::inlined_prototypes(&chunk.functions, lines);
+                restored.prototypes.take().unwrap_or_else(|| {
+                    reconstruction_candidates::inlined_prototypes(&chunk.functions, lines)
+                });
             let _span = ast::telemetry::Span::new("DESER_INLINED_COPIES");
             let copies =
                 reconstruction_candidates::inlined_copies(&chunk.functions, lines, chunk.main);

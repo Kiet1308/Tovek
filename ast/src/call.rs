@@ -126,9 +126,10 @@ impl Call {
         self
     }
 
-    /// An equivalent call a de-inliner inferred: what the formatter counts on
-    /// its helper's definition line, and marks with a site comment unless the
-    /// bytecode itself shows the call.
+    /// A call where the bytecode has the function's code in place of it: what
+    /// the formatter marks with a site comment and counts on its helper's
+    /// definition line. However sure the call is, hooking the function will not
+    /// catch it there, and the comment says so.
     pub fn is_inferred(&self) -> bool {
         self.rebuilt.is_some_and(crate::call_origins::Kind::is_inference)
     }

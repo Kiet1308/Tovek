@@ -18,6 +18,7 @@ use crate::{
     deserializer::{chunk::Chunk, constant::Constant, function::{Function, LBC_TYPE_FUNCTION}},
     instruction::Instruction,
     op_code::OpCode::{self, *},
+    reconstruction_candidates::inlined_prototypes,
     temporaries::{self, Access, Registers},
 };
 use compare::{Argument, Copy, Held, Match, Outcome, Shape};
@@ -47,7 +48,11 @@ pub(in crate::engine) struct Restored {
     /// Where each instruction stood in the input, for functions that changed,
     /// and last how many there were.
     origins: Vec<Option<Vec<u32>>>,
+    /// Whose each line is, if nothing changed since that was found out.
+    pub prototypes: Option<Prototypes>,
 }
+
+pub(in crate::engine) type Prototypes = (Vec<bool>, Vec<bool>, Vec<u32>);
 
 impl Restored {
     pub fn any(&self) -> bool {
@@ -113,16 +118,28 @@ pub(in crate::engine) fn restore(
     let mut restored = Restored {
         calls: vec![Vec::new(); count],
         origins: vec![None; count],
+        prototypes: None,
     };
     let reads = reads_stack(chunk.string_table.iter().copied());
     if !(2..=4096).contains(&count) {
         return restored;
     }
     let mut flags = Flags::default();
+    // What another round can make a difference to: functions that are not as they
+    // were in the last one or only now have one definition, and lines that were
+    // of another function.
+    let mut changed = vec![true; count];
+    let mut defined = vec![true; count];
+    let mut before = Vec::new();
     for _ in 0..ROUNDS {
-        let (_, _, owners) =
-            crate::reconstruction_candidates::inlined_prototypes(&chunk.functions, lines);
-        let mut round = Round::new(chunk, lines, &owners, reads && !watched);
+        let prototypes = inlined_prototypes(&chunk.functions, lines);
+        let (_, _, owners) = &prototypes;
+        let mut round = Round::new(chunk, lines, (owners, &before), &changed, reads && !watched);
+        for (function, defined) in defined.iter_mut().enumerate() {
+            let now = round.sites[function].is_some();
+            let earlier = std::mem::replace(defined, now);
+            round.fresh[function] |= now && !earlier;
+        }
         std::mem::swap(&mut round.flags, &mut flags);
         for caller in 0..count {
             round.caller(caller);
@@ -139,7 +156,12 @@ pub(in crate::engine) fn restore(
         } = round;
         flags = asked;
         if edits.iter().all(Vec::is_empty) {
+            restored.prototypes = Some(prototypes);
             break;
+        }
+        before = prototypes.2;
+        for (changed, edits) in changed.iter_mut().zip(&edits) {
+            *changed = !edits.is_empty();
         }
         chunk.string_table.extend(texts.into_inner());
         for (lines, relabelled) in lines.iter_mut().zip(relabelled) {
@@ -189,10 +211,14 @@ struct Round<'a, 'code> {
     unseen: bool,
     lines: &'a [Vec<Option<u32>>],
     owners: &'a [u32],
+    before: &'a [u32],
+    fresh: Vec<bool>,
     sites: Vec<Option<Site>>,
     /// (function, another whose code starts with a copy of it), sorted.
     starting: Vec<(usize, usize)>,
     shapes: FxHashMap<usize, Rc<Shape>>,
+    /// Where each function writes its registers.
+    writes: RefCell<FxHashMap<usize, Writes>>,
     edits: Vec<Vec<Edit>>,
     shifts: Vec<Vec<Shift>>,
     placed: Vec<Vec<Placed>>,
@@ -296,6 +322,31 @@ fn operations(code: &[Instruction]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+/// (register, instruction) of each write, and (instruction, first register) of
+/// each end of a scope, both in order.
+struct Writes {
+    of: Vec<(u8, usize)>,
+    closes: Vec<(usize, u8)>,
+}
+
+impl Writes {
+    fn of(code: &[Instruction]) -> Self {
+        let (mut of, mut closes) = (Vec::new(), Vec::new());
+        for pc in operations(code) {
+            if let Instruction::BC { op_code: LOP_CLOSEUPVALS, a, .. } = code[pc] {
+                closes.push((pc, a));
+            }
+            temporaries::accesses(code, pc, None, &mut |access, register| {
+                if access == Access::Write {
+                    of.push((register, pc));
+                }
+            });
+        }
+        of.sort_unstable();
+        Self { of, closes }
+    }
+}
+
 impl Shape {
     fn of(chunk: &Chunk<'_>, function: usize) -> Self {
         let code = &chunk.functions[function].instructions;
@@ -320,6 +371,7 @@ impl Shape {
         Self {
             targets,
             loops,
+            words: (0..code.len()).map(|pc| words::read(chunk, function, pc)).collect(),
             first: first(chunk, function),
         }
     }
@@ -341,7 +393,8 @@ impl<'a, 'code> Round<'a, 'code> {
     fn new(
         chunk: &'a Chunk<'code>,
         lines: &'a [Vec<Option<u32>>],
-        owners: &'a [u32],
+        (owners, before): (&'a [u32], &'a [u32]),
+        changed: &[bool],
         unseen: bool,
     ) -> Self {
         let count = chunk.functions.len();
@@ -384,6 +437,9 @@ impl<'a, 'code> Round<'a, 'code> {
             unseen,
             lines,
             owners,
+            before,
+            fresh: changed.to_vec(),
+            writes: RefCell::default(),
             sites,
             starting: Vec::new(),
             shapes: FxHashMap::default(),
@@ -491,7 +547,11 @@ impl<'a, 'code> Round<'a, 'code> {
                 // outermost, which comes last, is the one called.
                 let mut found = Vec::new();
                 let mut candidates = self.candidates(caller, helper);
-                candidates.retain(|&candidate| self.apart(caller, candidate, pc));
+                let line = self.lines[caller][pc].map_or(0, |line| line as usize);
+                let again = self.fresh[caller] || self.before.get(line) != self.owners.get(line);
+                candidates.retain(|&candidate| {
+                    (again || self.fresh[candidate]) && self.apart(caller, candidate, pc)
+                });
                 for candidate in candidates.into_iter().rev() {
                     match self.copy(caller, candidate, pc, stop, scopes) {
                         Ok(copy) => found.push(copy),
@@ -649,7 +709,7 @@ impl<'a, 'code> Round<'a, 'code> {
         // Why the last attempt that did all the function does was of no use.
         let reason = Cell::new("differs");
         let closes = |outcome: &Outcome| {
-            let Some(end) = self.end(caller, start, stop, outcome) else {
+            let Some(end) = self.end(caller, start, stop, outcome, scopes) else {
                 reason.set("no common end");
                 return None;
             };
@@ -751,7 +811,14 @@ impl<'a, 'code> Round<'a, 'code> {
 
     /// Where the caller goes on. Every way out leads there, and no other code
     /// jumps into the copy.
-    fn end(&self, caller: usize, start: usize, stop: usize, outcome: &Outcome) -> Option<usize> {
+    fn end(
+        &self,
+        caller: usize,
+        start: usize,
+        stop: usize,
+        outcome: &Outcome,
+        scopes: &Scopes,
+    ) -> Option<usize> {
         let code = &self.chunk.functions[caller].instructions;
         let last = start + outcome.visited.iter().rposition(|&visited| visited)?;
         // A jump at the very end is where the caller goes on.
@@ -785,11 +852,10 @@ impl<'a, 'code> Round<'a, 'code> {
                             if a == first && b == count)
             })
         };
-        let inside = |target: usize| start < target && target < end;
+        let first = scopes.jumps.partition_point(|&(target, _)| target <= start);
+        let mut into = scopes.jumps[first..].iter().take_while(|&&(target, _)| target < end);
         (outcome.exits.iter().all(|exit| same(exit.at))
-            && operations(code)
-                .filter(|pc| !(start..end).contains(pc))
-                .all(|pc| jump_target(code, pc).is_none_or(|target| !inside(target))))
+            && into.all(|(_, jump)| (start..end).contains(jump)))
         .then_some(end)
     }
 
@@ -822,31 +888,20 @@ impl<'a, 'code> Round<'a, 'code> {
 
     /// Whether a register keeps its variable between two instructions.
     fn kept(&self, variable: Variable, to: usize) -> bool {
-        let code = &self.chunk.functions[variable.home].instructions;
         let (from, to) = (variable.at.min(to), variable.at.max(to));
-        let mut pc = from;
-        while pc < to {
-            if let Instruction::BC {
-                op_code: LOP_CLOSEUPVALS,
-                a,
-                ..
-            } = code[pc]
-                && a <= variable.register
-            {
-                return false;
-            }
-            if !variable.shared && pc != from {
-                let mut writes = false;
-                temporaries::accesses(code, pc, None, &mut |access, written| {
-                    writes |= access == Access::Write && written == variable.register;
-                });
-                if writes {
-                    return false;
-                }
-            }
-            pc += 1 + usize::from(opcode(code[pc]).has_aux());
+        let mut cache = self.writes.borrow_mut();
+        let writes = cache
+            .entry(variable.home)
+            .or_insert_with(|| Writes::of(&self.chunk.functions[variable.home].instructions));
+        let closed = writes.closes.partition_point(|&(pc, _)| pc < from);
+        let mut closes = writes.closes[closed..].iter().take_while(|&&(pc, _)| pc < to);
+        if closes.any(|&(_, register)| register <= variable.register) {
+            return false;
         }
-        true
+        variable.shared || {
+            let next = writes.of.partition_point(|&write| write <= (variable.register, from));
+            writes.of.get(next).is_none_or(|&(register, pc)| register != variable.register || pc >= to)
+        }
     }
 
     fn held(&self, caller: usize, helper: usize, slot: u8, start: usize) -> Held {

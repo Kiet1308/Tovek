@@ -200,6 +200,8 @@ pub(super) struct Shape {
     pub targets: Vec<bool>,
     /// What each loop writes, by where it starts.
     pub loops: FxHashMap<usize, Registers>,
+    /// What its instructions do.
+    pub words: Vec<Option<(Word, usize)>>,
     /// The first operation, if the caller must have it too.
     pub first: Option<(u8, u128)>,
 }
@@ -522,8 +524,8 @@ impl<'code> Copy<'_, 'code> {
         let Some(Word::Act(next)) = self.ahead(end) else { return false };
         outcome.reached.iter().enumerate().any(|(pc, &reached)| {
             !reached
-                && matches!(words::read(self.chunk, self.helper, pc),
-                    Some((Word::Act(act), _)) if act.code == next.code && act.detail == next.detail && act.reads[1] == next.reads[1])
+                && matches!(self.helper(pc),
+                    Ok((Word::Act(act), _)) if act.code == next.code && act.detail == next.detail && act.reads[1] == next.reads[1])
         })
     }
 
@@ -592,7 +594,7 @@ impl<'code> Copy<'_, 'code> {
     }
 
     fn helper(&self, pc: usize) -> Result<(Word, usize), Fault> {
-        words::read(self.chunk, self.helper, pc).ok_or(Fault::Differs)
+        self.shape.words.get(pc).copied().flatten().ok_or(Fault::Differs)
     }
 
     fn caller(&self, pc: usize) -> Result<(Word, usize), Fault> {

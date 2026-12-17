@@ -93,11 +93,11 @@ for scope, methodology and remaining regressions.
 - **Reverses the Luau optimizer.** Tovek undoes `-O2` inlining — single-use temporaries,
   inlined expressions, and exploded table constructors are reassembled. Computed React event
   keys, drained `children` fields, callbacks, props and nested child tables are rebuilt from the
-  leaves upward into declarative UI trees. Code that line info and an operation-by-operation
-  comparison show to be the copy of a function becomes the call again, as if it had never been
-  inlined. Where only the shape of the code tells, every line such a call starts on ends with
+  leaves upward into declarative UI trees. Every line a recovered helper call starts on ends with
   `-- inferred equivalent call` (the call's first line when a function or table argument follows):
-  Tovek inferred a call that behaves the same, which says nothing about where the source called
+  the bytecode holds the helper's code there instead of a call, so hooking the helper does not
+  catch that place, however sure the recovery is.
+  It is a call that behaves the same, which alone says nothing about where the source called
   the helper. The helper's definition line states how many such calls the output holds:
   `local function emit(part, n) -- 3 equivalent calls inferred from this helper`.
   Luau keeps a helper's own lines on the code it inlines, so line info tells how many copies of

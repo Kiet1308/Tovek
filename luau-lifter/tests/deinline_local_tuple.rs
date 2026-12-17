@@ -22,5 +22,5 @@ fn helpers_returning_their_locals_rebuild() {
     assert!(source.contains("= makeTrack(instance)"), "{source}");
     assert!(source.contains("local bump, count = counter()"), "{source}");
     assert!(source.contains("local frameClock = FrameClock()"), "{source}");
-    assert!(source.contains("local result, v = toNames(instance:GetChildren())\n\tprint(result, v)"), "{source}");
+    assert!(source.contains("local result, v = toNames(instance:GetChildren()) -- inferred equivalent call\n\tprint(result, v)"), "{source}");
 }

@@ -56,8 +56,8 @@ như vậy được so **từng thao tác** với hàm của nó. Khớp hết t
 | `copies/frame.rs` | Khung gọi: dời mã tính đối số vào đúng ô, kết quả rơi đúng chỗ, `false` hay bỏ trống (`Flags`) |
 | `copies/rewrite.rs` | Ghép mã, đổi địa chỉ nhảy, dòng, biến debug |
 
-Lời gọi trả lại kiểu này không có chú thích `-- inferred equivalent call`, vì chính bytecode cho thấy nó. Xem vì sao một
-bản sao không thành lời gọi: `MEDAL_TRACE_RESTORE=1` (lý do và cặp pc dừng), `MEDAL_TRACE_GUESSES=1` (từng lần thử đối số).
+Mọi lời gọi trả lại, dù chắc đến đâu, đều giữ chú thích `-- inferred equivalent call`: nó báo cho người viết script rằng
+chỗ đó trong bytecode đã bị inline, nên `hookfunction` vào hàm sẽ không bắt được. Xem vì sao một bản sao không thành lời gọi: `MEDAL_TRACE_RESTORE=1` (lý do và cặp pc dừng), `MEDAL_TRACE_GUESSES=1` (từng lần thử đối số).
 Giải mã hỏng sau bước này thì chạy lại với mã để nguyên.
 
 Helper được in hai bản: một bản để **so khớp** với các bản sao Luau đã inline (dòng của bản sao là dòng của helper), và một
