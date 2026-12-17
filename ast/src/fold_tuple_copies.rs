@@ -32,9 +32,18 @@
 //! left = right
 //! right = v3
 //! ```
+//!
+//! and one of table slots through one for each value ([`fold_stores`]):
+//!
+//! ```lua
+//! local v3 = list[j]                    -->  list[i], list[j] = list[j], list[i]
+//! local v4 = list[i]
+//! list[i] = v3
+//! list[j] = v4
+//! ```
 
 
-use crate::{inline_temps::Usages, Block, LValue, RValue, RcLocal, Statement};
+use crate::{inline_temps::Usages, Block, LValue, RValue, RcLocal, Statement, Traverse};
 
 pub fn fold_tuple_copies(block: &mut Block) {
     // The shape is rare; count usage only when some block contains it.
@@ -42,6 +51,101 @@ pub fn fold_tuple_copies(block: &mut Block) {
         let usage = crate::inline_temps::collect_usage(block);
         crate::functions::each(block, |body, _| fold_block(body, &usage));
     }
+}
+
+/// Values taken into generated locals that the next statements store, in their
+/// order: what several targets compile to. Luau looks up the tables and keys of
+/// the targets first, so those are locals and constants here. For the final
+/// statements: where a temporary can stand in its store alone, it already does.
+pub fn fold_stores(block: &mut Block) {
+    if crate::functions::any(block, |body| any_block(body, &|stmts| (0..stmts.len()).any(|at| taken(&stmts[at..]).is_some()))) {
+        let usage = crate::inline_temps::collect_usage(block);
+        crate::functions::each(block, |body, _| stores(body, &usage));
+    }
+}
+
+/// Values one statement may store.
+const MAX_STORED: usize = 4;
+/// Columns such a statement may take.
+const MAX_WIDTH: usize = 96;
+
+/// How many declarations `statements` starts with that as many stores follow.
+fn taken(statements: &[Statement]) -> Option<usize> {
+    let single = |statement: &Statement, prefix: bool| matches!(statement, Statement::Assign(assign)
+        if assign.prefix == prefix && !assign.parallel && !assign.compound && assign.left.len() == 1 && assign.right.len() == 1);
+    let count = statements.iter().take(MAX_STORED + 1).take_while(|statement| single(statement, true)).count();
+    let stored = |at: usize| match (&statements[at], statements.get(count + at)) {
+        (Statement::Assign(value), Some(Statement::Assign(store))) => {
+            matches!((&value.left[0], &store.right[..]), (LValue::Local(value), [RValue::Local(stored)]) if value == stored)
+        }
+        _ => false,
+    };
+    ((2..=MAX_STORED).contains(&count)
+        && (0..count).all(|at| statements.get(count + at).is_some_and(|store| single(store, false)) && stored(at)))
+    .then_some(count)
+}
+
+fn stores(block: &mut Block, usage: &Usages) {
+    for statement in &mut block.0 {
+        crate::functions::child_blocks(statement, &mut |child| stores(child, usage));
+    }
+    for at in 0..block.0.len() {
+        if let Some(count) = block.0.get(at..).and_then(taken)
+            && let Some(whole) = whole(&block.0[at..at + 2 * count], count, usage)
+        {
+            block.0.splice(at..at + 2 * count, [whole.into()]);
+        }
+    }
+}
+
+fn whole(statements: &[Statement], count: usize, usage: &Usages) -> Option<crate::Assign> {
+    let assigns = |from: usize| statements[from..from + count].iter().filter_map(Statement::as_assign);
+    if !assigns(0).all(|value| value.left[0].as_local().is_some_and(|local| is_temporary(local, usage, 1))) {
+        return None;
+    }
+    let calls = assigns(0).any(|value| calls(&value.right[0]));
+    let mut written: Vec<&LValue> = Vec::new();
+    for store in assigns(count) {
+        let target = &store.left[0];
+        let steady = |value: &RValue| match value {
+            RValue::Literal(_) => true,
+            RValue::Local(local) => {
+                let changes = usage.get(local).is_none_or(|usage| usage.captured && usage.writes > 1);
+                !written.iter().any(|target| target.as_local() == Some(local)) && !(calls && changes)
+            }
+            _ => false,
+        };
+        let known = match target {
+            LValue::Local(_) => true,
+            LValue::Index(index) => steady(&index.left) && steady(&index.right),
+            _ => false,
+        };
+        if !known || written.contains(&target) {
+            return None;
+        }
+        written.push(target);
+    }
+    let mut whole = crate::Assign::new(
+        written.into_iter().cloned().collect(),
+        assigns(0).map(|value| value.right[0].clone()).collect(),
+    );
+    for assign in assigns(0).chain(assigns(count)) {
+        whole.node_origin.merge(&assign.node_origin);
+    }
+    (whole.to_string().len() <= MAX_WIDTH).then_some(whole)
+}
+
+fn calls(value: &RValue) -> bool {
+    matches!(value, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_))
+        || !value.visit_rvalues(&mut |value| !calls(value))
+}
+
+fn any_block(block: &Block, test: &impl Fn(&[Statement]) -> bool) -> bool {
+    let mut found = test(&block.0);
+    for statement in &block.0 {
+        crate::functions::child_blocks(statement, &mut |child| found |= any_block(child, test));
+    }
+    found
 }
 
 fn has_shape(block: &Block) -> bool {
@@ -249,6 +353,40 @@ mod tests {
         let mut block = Block(vec![declaration.into(), call, copy(&store, &temporary)]);
         fold_tuple_copies(&mut block);
         assert_eq!(block.to_string(), "ready, store = pcall(load)");
+    }
+
+    #[test]
+    fn values_taken_before_their_stores_are_one_assignment() {
+        use super::fold_stores;
+        use crate::{Index, Literal};
+        let named = |name: &str| RcLocal::new(Local::new(Some(name.into())));
+        let slot = |table: &RcLocal, key: &RcLocal| Index::new(table.clone().into(), key.clone().into());
+        let take = |temporary: &RcLocal, value: RValue| -> crate::Statement {
+            let mut take = Assign::new(vec![LValue::Local(temporary.clone())], vec![value]);
+            take.prefix = true;
+            take.into()
+        };
+        let put = |target: LValue, value: &RcLocal| -> crate::Statement { Assign::new(vec![target], vec![value.clone().into()]).into() };
+        let (list, i, j) = (named("list"), named("i"), named("j"));
+        let (a, b) = (RcLocal::default(), RcLocal::default());
+        let swap = vec![
+            take(&a, slot(&list, &j).into()), take(&b, slot(&list, &i).into()),
+            put(slot(&list, &i).into(), &a), put(slot(&list, &j).into(), &b),
+        ];
+        let mut block = Block(swap.clone());
+        fold_stores(&mut block);
+        assert_eq!(block.to_string(), "list[i], list[j] = list[j], list[i]");
+        // A temporary read again stays.
+        let mut read = Block(swap.iter().cloned().chain([Call::new(RValue::Global(Global::from("print")), vec![b.clone().into()]).into()]).collect());
+        fold_stores(&mut read);
+        assert_eq!(read.0.len(), 5);
+        // The second store looks its key up after the first changed it.
+        let mut moved = Block(vec![
+            take(&a, Literal::Number(1.0).into()), take(&b, slot(&list, &i).into()),
+            put(LValue::Local(j.clone()), &a), put(slot(&list, &j).into(), &b),
+        ]);
+        fold_stores(&mut moved);
+        assert_eq!(moved.0.len(), 4);
     }
 
     #[test]
