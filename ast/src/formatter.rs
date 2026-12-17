@@ -2239,7 +2239,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     fn format_block_no_indent(&mut self, block: &Block) -> fmt::Result {
         for item in Statements::new(block, self.next_line) {
-            let (shift, header) = match item.form {
+            let (joined, header) = match item.form {
                 Form::Trailing(comment) => {
                     write!(self.output, " ")?;
                     self.format_comment(comment)?;
@@ -2247,14 +2247,14 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 }
                 Form::Original => (None, None),
                 Form::Function(header) => (None, Some(header)),
-                Form::Shift(shift) => (Some(Statement::Assign(shift)), None),
+                Form::Joined(joined) => (Some(Statement::Assign(joined)), None),
             };
             for _ in 0..item.breaks {
                 writeln!(self.output)?;
             }
             let outer = self.output_plan.enter(!item.header && self.output_plan.holds(item.last));
             let outer_next = std::mem::replace(&mut self.next_line, item.next_line);
-            self.format_statement(shift.as_ref().unwrap_or(item.last), header)?;
+            self.format_statement(joined.as_ref().unwrap_or(item.last), header)?;
             self.next_line = outer_next;
             if item.separator {
                 write!(self.output, ";")?;
@@ -3571,11 +3571,20 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         self.end_site(outer)?;
         writeln!(self.output)?;
 
+        let outer_next = self.next_line;
+        // The other arm follows. An `elseif` has no line above its condition.
+        match r#if.else_block.lock().as_slice() {
+            [] => {}
+            [Statement::If(next)] if !next.is_scope() =>
+                self.next_line = crate::source_lines::condition(next).first().map(|line| line + 1),
+            [first, ..] => self.next_line = crate::source_lines::first_line(first),
+        }
         let then_block = r#if.then_block.lock();
         if !then_block.is_empty() {
             self.format_block(&then_block)?;
             writeln!(self.output)?;
         }
+        self.next_line = outer_next;
         // Arms (including a nested elseif arm) may share a structured block.
         // No later formatting uses this guard; release it before the next arm.
         drop(then_block);

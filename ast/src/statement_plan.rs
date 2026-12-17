@@ -22,7 +22,8 @@ pub(crate) enum Form<'a> {
     Original,
     Trailing(&'a Comment),
     Function(Definition<'a>),
-    Shift(Assign),
+    /// Several statements of the block as one.
+    Joined(Assign),
 }
 
 pub(crate) struct Item<'a> {
@@ -100,7 +101,9 @@ impl<'a> Iterator for Statements<'a> {
         let (width, form) = if let Some(definition) = local_function(body, start) {
             (2, Form::Function(definition))
         } else if let Some(shift) = local_shift(&body[start..]) {
-            (shift.left.len(), Form::Shift(shift))
+            (shift.left.len(), Form::Joined(shift))
+        } else if let Some(names) = local_names(&body[start..]) {
+            (names.left.len(), Form::Joined(names))
         } else {
             (1, Form::Original)
         };
@@ -130,7 +133,7 @@ impl<'a> Iterator for Statements<'a> {
 
 /// Only the same local can be in scope for a recursive local function.
 /// Borrow its existing body and retain the origin of the bare declaration.
-fn local_function(block: &Block, at: usize) -> Option<Definition<'_>> {
+fn local_function(block: &[Statement], at: usize) -> Option<Definition<'_>> {
     let Statement::Assign(declaration) = &block[at] else {
         return None;
     };
@@ -219,6 +222,38 @@ pub(crate) fn prints_as_compound(assign: &Assign) -> bool {
 /// accepted here. This predicate does not classify general expression purity.
 fn pure_repeatable(rvalue: &RValue) -> bool {
     matches!(rvalue, RValue::Local(_) | RValue::Literal(_))
+}
+
+/// Locals without a value that the source declares on one line.
+fn local_names(statements: &[Statement]) -> Option<Assign> {
+    let bare = |statement: &Statement| match statement {
+        Statement::Assign(assign) if assign.left.len() == 1 && declares_nil(assign) => assign.node_origin.1.first(),
+        _ => None,
+    };
+    let line = bare(statements.first()?)?;
+    let mut width = 0;
+    let count = statements
+        .iter()
+        .take_while(|statement| {
+            let Statement::Assign(assign) = statement else { return false };
+            width += assign.left.iter().map(|name| name.to_string().len() + 2).sum::<usize>();
+            width <= 88 && bare(statement) == Some(line)
+        })
+        .count();
+    // The last of them may belong to the function after it.
+    let count = count - usize::from(count > 1 && local_function(statements, count - 1).is_some());
+    if count < 2 {
+        return None;
+    }
+    let mut names = Assign::new(Vec::new(), Vec::new());
+    names.prefix = true;
+    for statement in &statements[..count] {
+        if let Statement::Assign(assign) = statement {
+            names.left.extend(assign.left.iter().cloned());
+            names.node_origin.merge(&assign.node_origin);
+        }
+    }
+    Some(names)
 }
 
 /// Read each source before its first write, so a chain of local copies

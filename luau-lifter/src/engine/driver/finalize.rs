@@ -211,8 +211,13 @@ pub(super) fn prepare(
         ast::fresh_closures::keep_fresh_closures(body);
     }
     ast::compound_bases::fold_compound_bases(body);
-    let contract =
-        crate::engine::present::builtin_contract(request.settings.libraries(), chunk, &globals);
+    let inlines = ctx.facts.restored.any() || ctx.facts.inlined.contains(&true);
+    let contract = crate::engine::present::builtin_contract(
+        request.settings.libraries(),
+        chunk,
+        globals,
+        inlines,
+    );
     ast::untruncate_arguments::untruncate_with_contract(body, contract, census.as_ref());
     // Preserve unfinished array stores and the original hash allocation.
     // An AUX word reading as an allocation only costs the walk.

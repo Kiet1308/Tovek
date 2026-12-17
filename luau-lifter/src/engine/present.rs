@@ -18,6 +18,7 @@ pub(super) fn builtin_contract(
     policy: Libraries,
     chunk: &Chunk<'_>,
     globals: &ast::ChunkGlobals,
+    inlines: bool,
 ) -> BuiltinContract {
     match policy {
         Libraries::Standard
@@ -27,7 +28,11 @@ pub(super) fn builtin_contract(
         {
             BuiltinContract::Standard
         }
-        Libraries::Compatibility if !builtins::spreads_one_result(chunk) => BuiltinContract::Legacy,
+        // A compiler that inlines takes one value of a builtin that gives one,
+        // with parentheses around the call or without.
+        Libraries::Compatibility if !builtins::spreads_one_result(chunk) => {
+            if inlines { BuiltinContract::Standard } else { BuiltinContract::Legacy }
+        }
         _ => BuiltinContract::Replaceable,
     }
 }

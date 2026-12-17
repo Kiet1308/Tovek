@@ -737,7 +737,7 @@ fn a_written_literal_call_keeps_the_copy_its_builtins_folded() {
 #[test]
 fn explicit_array_keys_beside_a_record_key_do_not_use_the_hash_part() {
     let source = decompile(EXPLICIT_ARRAY_KEYS_WITH_RECORD);
-    assert!(source.contains("SellRewards = {\n\t[1] = {\n\t\t{ Asset = \"Gold\", Amount = 25 }"), "{source}");
+    assert!(source.contains("SellRewards = {\n\t[1] = { { Asset = \"Gold\", Amount = 25 } },\n"), "{source}");
     assert!(source.contains("Secret = {"), "{source}");
 }
 

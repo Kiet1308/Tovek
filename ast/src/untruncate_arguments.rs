@@ -42,10 +42,13 @@ pub enum BuiltinContract {
 
 impl BuiltinContract {
     fn can_relax_return(self, call: &Call) -> bool {
+        if self == Self::Replaceable || call.group_callee { return false; }
         // Verified signatures from Luau 0.736. All other fixed-result calls
         // retain the existing adjustment at a return.
-        if self != Self::Standard || call.group_callee { return false; }
         match call.builtin_fastcall {
+            // At -O2 `return setmetatable(x, y)` takes one value as well.
+            Some((61, 2)) => true,
+            _ if self == Self::Legacy => false,
             // Math (except frexp/modf), bit32, type, the single-result
             // string functions, typeof, raw access and metatable functions.
             Some((2..=13 | 15..=19 | 21..=40 | 42..=51 | 55..=56 | 58 | 60..=64, 2)) => true,
@@ -295,6 +298,7 @@ mod tests {
         for (id, library, results, expected) in [
             (2, BuiltinContract::Replaceable, 2, false),
             (2, BuiltinContract::Legacy, 2, false),
+            (61, BuiltinContract::Legacy, 2, true),
             (2, BuiltinContract::Standard, 2, true),
             (18, BuiltinContract::Standard, 2, true),
             (19, BuiltinContract::Standard, 2, true),

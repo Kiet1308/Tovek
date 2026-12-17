@@ -217,9 +217,17 @@ pub(crate) fn spans_lines(table: &crate::Table, entries: Option<&Entries>, next:
     let stored = |value: &RValue| matches!(value, RValue::Local(_) | RValue::Global(_) | RValue::Index(_) | RValue::Unary(_));
     if table.0.iter().any(|(_, value)| stored(value)) { return Some(false); }
     // Constants are part of the constructor's template.
-    let constant = |value: &RValue| matches!(value, RValue::Literal(_));
+    fn constant(value: &RValue) -> bool {
+        match value {
+            RValue::Table(table) => table.0.iter().all(|(_, value)| constant(value)),
+            value => matches!(value, RValue::Literal(_)),
+        }
+    }
     let next = next.filter(|next| *next > start && table.0.iter().all(|(_, value)| constant(value)))?;
-    Some(next - start >= table.0.len() as u32 + 2)
+    // A blank line or a comment below is all that tells one entry apart.
+    let spread = table.0.len() > 1 && next - start >= table.0.len() as u32 + 2;
+    // A table inside may take the lines as well.
+    (!spread || table.0.iter().all(|(_, value)| matches!(value, RValue::Literal(_)))).then_some(spread)
 }
 
 /// [`entries`], and the line the last entry ends on.
@@ -476,6 +484,46 @@ mod tests {
         assert_eq!(block.to_string(), "first()\n\nnext()");
         seed_statement(&mut next, SourceLines::at(3));
         assert_eq!(Block(vec![first, next]).to_string(), "first()\nnext()");
+    }
+
+    #[test]
+    fn locals_declared_on_one_line_stay_together() {
+        use crate::{Assign, LValue, Local, RcLocal};
+        let declare = |name: &str, line: u32| -> Statement {
+            let local = RcLocal::new(Local::new(Some(name.to_string())));
+            let mut assign = Assign::new(vec![LValue::Local(local)], vec![]);
+            assign.prefix = true;
+            if line != 0 { assign.node_origin.1 = SourceLines::at(line); }
+            assign.into()
+        };
+        let body = Block(vec![declare("a", 2), declare("b", 2), declare("c", 3), declare("d", 0), declare("e", 0)]);
+        assert_eq!(body.to_string(), "local a, b\nlocal c\nlocal d\nlocal e");
+    }
+
+    #[test]
+    fn a_table_that_ends_an_arm_is_measured_to_the_other_arm() {
+        use crate::{Literal, Return, Table};
+        let number = |value| RValue::Literal(Literal::Number(value));
+        let pair = || RValue::Table(Table::new(vec![(None, number(1.0)), (None, number(2.0))]));
+        let text = |value: RValue, line, other, after| {
+            let mut value = value;
+            seed_value(&mut value, SourceLines::at(line));
+            let mut last: Statement = Return::new(vec![value]).into();
+            seed_statement(&mut last, SourceLines::at(line));
+            let at = |name: &str, line| {
+                let mut call: Statement = Call::new(Global::from(name).into(), vec![]).into();
+                seed_statement(&mut call, SourceLines::at(line));
+                call
+            };
+            let branch = crate::If::new(Global::from("c").into(), Block(vec![last]), Block(vec![at("other", other)]));
+            Block(vec![branch.into(), at("after", after)]).to_string()
+        };
+        assert!(text(pair(), 2, 4, 20).contains("\treturn { 1, 2 }\n"));
+        assert!(text(pair(), 2, 7, 20).contains("\treturn {\n\t\t1,\n"));
+        // Constants on one line stay there, however deep they are.
+        let nested = || RValue::Table(Table::new(vec![(None, pair()), (None, pair()), (None, pair())]));
+        assert!(text(nested(), 2, 4, 20).contains("\treturn { { 1, 2 }, { 1, 2 }, { 1, 2 } }\n"));
+        assert!(text(nested(), 2, 9, 20).contains("\treturn {\n"));
     }
 
     #[test]
