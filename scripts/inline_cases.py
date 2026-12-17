@@ -217,3 +217,26 @@ def manual_store(case):
     else:
         return None
     return header + "local function " + case.caller + body
+
+
+def manual_expression(case):
+    """Hand-written expressions with the same result register as an inline."""
+    if case.group not in {"O2g0-multi-manual", "O2g0-flat-manual", "O2g1-flat-manual"}:
+        return None
+    head, body = case.source.rsplit("local function " + case.caller, 1)
+    if case.family == "boolean_context":
+        body = body.replace("if n>=0 and n<m then", "if (n>=0 and n<m) :: boolean then")
+    elif case.family == "compare_constant":
+        body = re.sub(r"if n<0 then return 0 end\s+return n",
+                      "local v = if n<0 then 0 else n; return v", body)
+    else:
+        return None
+    return head + "local function " + case.caller + body
+
+
+def erased_actuals(case):
+    """The second result contains the first argument. The caller drops it."""
+    if case.family != "first_only" or case.side != "written" or case.opt != 2 or case.debug > 1:
+        return
+    for arg in ("m", "flag", "obj", "tap", "pair", "nil", "false", "true", "17", "0"):
+        yield case.source.replace("helper(n,m)", f"helper({arg},m)")

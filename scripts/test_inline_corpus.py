@@ -1,6 +1,6 @@
 """Negative controls for the checked-in inline corpus and its oracle."""
 import unittest
-from inline_cases import manual_store
+from inline_cases import erased_actuals, manual_expression, manual_store
 
 from check_inline_corpus import audit_claim, check_lock, emitted_arguments, inventory, mark_ambiguous, seal
 
@@ -52,6 +52,30 @@ class InlineCorpus(unittest.TestCase):
                 self.assertNotIn(case.helper + "(", caller)
                 self.assertIn("if false then", caller)
                 self.assertNotEqual(case.source, alternate)
+
+    def test_manual_expressions_and_erased_arguments_are_distinct_controls(self):
+        expressions, erased = [], []
+        for group in self.groups.values():
+            for case in group:
+                alternate = manual_expression(case)
+                if alternate is not None:
+                    self.assertEqual(case.side, "manual")
+                    original, revised = (s.rsplit("local function " + case.caller, 1)
+                                         for s in (case.source, alternate))
+                    self.assertEqual(original[0], revised[0])
+                    self.assertNotIn(case.helper + "(", revised[1])
+                    self.assertNotEqual(original[1], revised[1])
+                    expressions.append(alternate)
+                variants = list(erased_actuals(case))
+                if variants:
+                    self.assertEqual(case.expected, 1)
+                    self.assertEqual(len(set(variants)), 10)
+                    self.assertNotIn(case.source, variants)
+                    for variant in variants:
+                        self.assertEqual(variant.count("helper("), case.source.count("helper("))
+                        self.assertEqual(variant.count("\n"), case.source.count("\n"))
+                    erased.extend(variants)
+        self.assertEqual((len(expressions), len(erased)), (6, 40))
 
     def test_lost_recovery_wrong_prototype_and_unreported_call(self):
         row = dict(ambiguous=False, inlined=1)
