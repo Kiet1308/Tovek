@@ -291,14 +291,27 @@ impl CongruenceClass {
                 Ok(at) => self.members[at] = member,
             }
         } else {
-            let mut own = std::mem::take(&mut self.members).into_iter().peekable();
-            self.members.reserve(expected);
-            for member in other.members {
-                self.members.extend(std::iter::from_fn(|| own.next_if(|own| own.0 < member.0)));
-                own.next_if(|own| own.0 == member.0);
-                self.members.push(member);
+            // Read the original prefix and fill the union from the back.
+            // The gap holds the unconsumed donor plus one space per overlap.
+            let mut read = self.members.len();
+            let mut write = expected;
+            self.members.resize(expected, (Point::NOWHERE, NONE));
+            for member in other.members.into_iter().rev() {
+                while read != 0 && self.members[read - 1].0 > member.0 {
+                    read -= 1;
+                    write -= 1;
+                    self.members[write] = self.members[read];
+                }
+                if read != 0 && self.members[read - 1].0 == member.0 {
+                    read -= 1;
+                }
+                write -= 1;
+                self.members[write] = member;
             }
-            self.members.extend(own);
+            if read != write {
+                self.members.copy_within(write.., read);
+                self.members.truncate(expected - (write - read));
+            }
         }
         if self.members.len() < expected {
             self.bindings.take();
@@ -461,6 +474,36 @@ mod class_cache_tests {
             // path; no hidden assumption about metadata changes is introduced.
             class.insert(key, neutral, &names);
             assert!(class.bindings.get().is_none());
+        }
+    }
+
+    #[test]
+    fn descending_merge_matches_right_biased_union_for_every_overlap() {
+        let names: Vec<_> = (0..12).map(|_| RcLocal::default()).collect();
+        for mask in 0..64 {
+            for supplied in 0..64 {
+                let mut classes = [CongruenceClass::default(), CongruenceClass::default()];
+                let mut expected = BTreeMap::new();
+                for (side, bits) in [mask, supplied].into_iter().enumerate() {
+                    for i in 0..6 {
+                        if bits & (1 << i) != 0 {
+                            let key = Point::statement(0, i);
+                            let value = (side * 6 + i) as Id;
+                            classes[side].insert(key, value, &names);
+                            expected.insert(key, value);
+                        }
+                    }
+                }
+                let [mut class, donor] = classes;
+                class.members.reserve(12);
+                let storage = class.members.as_ptr();
+                class.bindings(&names);
+                donor.bindings(&names);
+                class.extend(donor, &names);
+                assert_eq!(class.members.as_ptr(), storage);
+                assert_eq!(class.members, expected.into_iter().collect::<Vec<_>>());
+                assert_eq!(class.bindings.get().is_none(), mask & supplied != 0);
+            }
         }
     }
 
@@ -2088,7 +2131,16 @@ impl<'a> Destructor<'a> {
                 true
             }
         } else if !self.check_interfere(left_class, right_class) {
-            self.merge_congruence_classes(left_class, right_class);
+            // The definition points are disjoint. Their sorted union (and
+            // therefore the emitted representative) is independent of which
+            // storage survives. Reassign only the smaller class's locals.
+            let left = self.class(left_class);
+            let right = self.class(right_class);
+            if !left.holds_cell && !right.holds_cell && left.members.len() < right.members.len() {
+                self.merge_congruence_classes(right_class, left_class);
+            } else {
+                self.merge_congruence_classes(left_class, right_class);
+            }
             true
         } else {
             false
@@ -3151,6 +3203,73 @@ mod copy_sharing_regressions {
             destructor.interference_stack.push((NONE, 0));
             assert_eq!(destructor.check_interfere(1, 0), !equal_values);
         }
+    }
+
+    #[test]
+    fn copy_chains_keep_the_earliest_definition_when_class_storage_changes() {
+        // Build two chains in interleaved definition order. The left class
+        // can start earlier or later than the right class, independently of
+        // their sizes. Compare against always keeping the left class.
+        for (a, b) in [(1, 32), (7, 16), (17, 8), (5, 5)] {
+            for first in [0, 1] {
+                let mut function = Function::new(0);
+                let block = function.new_block();
+                function.set_entry(block);
+                let values: Vec<_> = (0..a + b).map(|_| RcLocal::default()).collect();
+                let mut chains = [Vec::new(), Vec::new()];
+                for (i, local) in values.iter().enumerate() {
+                    let side = if chains[0].len() == a { 1 }
+                        else if chains[1].len() == b { 0 }
+                        else { (i + first) % 2 };
+                    chains[side].push(i);
+                    let value = if i == 0 { ast::Literal::Number(1.0).into() }
+                        else { ast::RValue::Local(values[i - 1].clone()) };
+                    function.block_mut(block).unwrap().push(
+                        ast::Assign::new(vec![local.clone().into()], vec![value]).into());
+                }
+                let mut d = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
+                d.build_def_use(true);
+                let ids: Vec<_> = values.iter().map(|local| d.locals.find(local).unwrap()).collect();
+                let [x, y] = chains.map(|chain| {
+                    let root = ids[chain[0]];
+                    for &i in &chain[1..] {
+                        assert!(d.try_coalesce_copy_by_value(ids[i], root));
+                    }
+                    root
+                });
+                let (left, right) = (d.class_of(x), d.class_of(y));
+                let storage = if a < b { right } else { left };
+                let mut expected = d.class(left).members.clone();
+                expected.extend(d.class(right).members.iter().copied());
+                expected.sort_unstable_by_key(|&(point, _)| point);
+                assert!(d.try_coalesce_copy_by_value(x, y));
+                assert_eq!(d.class(storage).members, expected);
+                assert!(ids.iter().all(|&id| d.locals[id].class == storage));
+                assert_eq!(d.class(storage).members[0].1, ids[0]);
+                let bindings = BindingSummary::from_locals(values.iter());
+                assert_eq!(d.class(storage).bindings(&d.locals.names), &bindings);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_definition_prevents_absorption_by_a_larger_class() {
+        let [a, b, c] = std::array::from_fn(|_| RcLocal::default());
+        let mut function = Function::new(0);
+        let block = function.new_block();
+        function.set_entry(block);
+        function.block_mut(block).unwrap().extend([
+            ast::Assign::new(vec![a.clone().into(), b.clone().into()],
+                vec![ast::Literal::Nil.into(), ast::Literal::Nil.into()]).into(),
+            ast::Assign::new(vec![c.clone().into()], vec![b.clone().into()]).into(),
+        ]);
+        let mut d = Destructor::new(&mut function, IndexMap::default(), FxHashSet::default());
+        d.build_def_use(true);
+        let [a, b, c] = [a, b, c].map(|local| d.locals.find(&local).unwrap());
+        assert!(d.try_coalesce_copy_by_value(c, b));
+        assert!(!d.try_coalesce_copy_by_value(a, c));
+        assert_ne!(d.class_of(a), d.class_of(b));
+        assert_eq!(d.class_of(b), d.class_of(c));
     }
 
     #[test]
