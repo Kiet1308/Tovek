@@ -1,7 +1,7 @@
 //! Rebuild record constructors only at the intersection of three facts:
 //! an exact helper SSA template, the same lexical definition in the current
 //! tree, and a remaining DUPTABLE allocation with matching owner, line,
-//! ordered keys and literal bits. Duplicate source lines alone buy nothing.
+//! ordered keys, argument order and literal bits. Duplicate source lines alone buy nothing.
 
 use super::binding;
 use crate::engine::{analysis, facts::Facts, ir::*};
@@ -15,7 +15,24 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 const MAX_FIELDS: usize = 6;
 const MAX_TEMPLATES: usize = 32;
-type Bits = [u64; MAX_FIELDS];
+/// Indexed by helper parameter position. Literal values keep their exact
+/// IEEE bits. A bit in `computed` represents a register filled before
+/// DUPTABLE and read by an adjacent store into the new record.
+#[derive(Clone, Copy, Default, Hash, Eq, PartialEq)]
+struct Inputs {
+    bits: [u64; MAX_FIELDS],
+    computed: u8,
+}
+
+impl Inputs {
+    fn literal(&mut self, slot: usize, n: f64) -> Option<()> {
+        if !n.is_finite() {
+            return None;
+        }
+        self.bits[slot] = n.to_bits();
+        Some(())
+    }
+}
 
 struct Template<'a> {
     helper: ProtoId,
@@ -141,49 +158,118 @@ impl<'a> Template<'a> {
                 .all(|((_, v), (_, slot))| v.as_local() == Some(&f.parameters[*slot]))
     }
 
-    fn raw_bits(&self, chunk: &Chunk<'_>, f: &Function, index: usize) -> Option<Bits> {
-        let Constant::TableWithConstants(items) = f.constants.get(index)? else {
+    fn raw_inputs(
+        &self,
+        chunk: &Chunk<'_>,
+        f: &Function,
+        lines: &[Option<u32>],
+        pc: usize,
+        targets: &std::cell::OnceCell<Vec<bool>>,
+    ) -> Option<Inputs> {
+        let Instruction::AD {
+            op_code: LOP_DUPTABLE,
+            a: reg,
+            d,
+            ..
+        } = f.instructions[pc]
+        else {
             return None;
         };
-        if items.len() != self.fields.len() {
+        let index = usize::try_from(d).ok()?;
+        let template = f.constants.get(index)?;
+        let n = self.fields.len();
+        let entry = |i: usize| match template {
+            Constant::Table(keys) if keys.len() == n => Some((keys[i], -1)),
+            Constant::TableWithConstants(items) if items.len() == n => Some(items[i]),
+            _ => None,
+        };
+        let mut inputs = Inputs::default();
+        let mut next = pc + 1;
+        for (i, &(expected, slot)) in self.fields.iter().enumerate() {
+            let (k, v) = entry(i)?;
+            if key(chunk, f, k)? != expected {
+                return None;
+            }
+            if v == -1 {
+                // Each register already holds its argument when DUPTABLE
+                // runs. Accept only the consecutive stores of this fresh
+                // allocation, in the template's private source region.
+                let Instruction::BC {
+                    op_code: LOP_SETTABLEKS,
+                    a,
+                    b,
+                    aux,
+                    ..
+                } = *f.instructions.get(next)?
+                else {
+                    return None;
+                };
+                if b != reg
+                    || aux as usize != k
+                    || lines.get(next) != Some(&Some(self.line))
+                    || a != reg.checked_add(1 + inputs.computed.count_ones() as u8)?
+                {
+                    return None;
+                }
+                inputs.computed |= 1 << slot;
+                next += 2;
+            } else {
+                let v = usize::try_from(v).ok()?;
+                if v >= index {
+                    return None;
+                }
+                let Constant::Number(number) = f.constants.get(v)? else {
+                    return None;
+                };
+                inputs.literal(slot, *number)?;
+            }
+        }
+        // A reordered set of constants is safe. Expressions can read cells
+        // or invoke metamethods, so keep the exact order of every operand.
+        if inputs.computed != 0
+            && (self.line as usize >= f.line_defined
+                || self
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &(_, slot))| i != slot))
+        {
             return None;
         }
-        let mut bits = Bits::default();
-        for (&(k, v), &(expected, slot)) in items.iter().zip(&self.fields) {
-            let v = usize::try_from(v).ok()?;
-            if v >= index || key(chunk, f, k)? != expected {
+        if inputs.computed != 0 {
+            let targets = targets.get_or_init(|| crate::jump_targets(&f.instructions));
+            if targets.get(pc + 1..next)?.iter().any(|&enters| enters) {
                 return None;
             }
-            let Constant::Number(number) = f.constants.get(v)? else {
-                return None;
-            };
-            if !number.is_finite() {
-                return None;
-            }
-            bits[slot] = number.to_bits();
         }
-        Some(bits)
+        Some(inputs)
     }
 
-    fn source_bits(&self, table: &Table) -> Option<Bits> {
+    fn source_inputs(&self, table: &Table) -> Option<Inputs> {
         if !self.matches_keys(table) {
             return None;
         }
-        let mut bits = Bits::default();
+        let mut inputs = Inputs::default();
         for ((_, expr), &(_, slot)) in table.0.iter().zip(&self.fields) {
-            let RValue::Literal(Literal::Number(n)) = expr else {
-                return None;
-            };
-            bits[slot] = n.to_bits();
+            match expr {
+                RValue::Literal(Literal::Number(n)) => inputs.literal(slot, *n)?,
+                // These syntax roots always deliver one value in both a
+                // keyed field and a final argument. Never open a call tail.
+                RValue::Local(_)
+                | RValue::Binary(_)
+                | RValue::Unary(_)
+                | RValue::IfExpression(_) => inputs.computed |= 1 << slot,
+                _ => return None,
+            }
         }
-        Some(bits)
+        Some(inputs)
     }
 }
 
 struct Census<'a> {
     templates: FxHashMap<u32, Template<'a>>,
     // Two allocations of a numerically identical object get two tickets.
-    sites: FxHashMap<(ProtoId, u32, Bits), usize>,
+    sites: FxHashMap<(ProtoId, u32, Inputs), usize>,
 }
 
 impl<'a> Census<'a> {
@@ -213,10 +299,10 @@ impl<'a> Census<'a> {
             }
             let owner = ProtoId(i as u32);
             let lines = facts.source_lines(i);
+            let targets = std::cell::OnceCell::new();
             for (pc, &insn) in f.instructions.iter().enumerate() {
                 let Instruction::AD {
                     op_code: LOP_DUPTABLE,
-                    d,
                     ..
                 } = insn
                 else {
@@ -229,9 +315,9 @@ impl<'a> Census<'a> {
                     continue;
                 };
                 if owner != t.helper
-                    && let Some(bits) = t.raw_bits(chunk, f, d as usize)
+                    && let Some(inputs) = t.raw_inputs(chunk, f, &lines, pc, &targets)
                 {
-                    *sites.entry((owner, line, bits)).or_default() += 1;
+                    *sites.entry((owner, line, inputs)).or_default() += 1;
                 }
             }
         }
@@ -291,7 +377,7 @@ impl Walk<'_> {
         self.scope.truncate(outer);
     }
 
-    fn recover(&mut self, owner: ProtoId, table: &Table) -> Option<ast::Call> {
+    fn recover(&mut self, owner: ProtoId, table: &mut Table) -> Option<ast::Call> {
         let lines = table.1.1;
         let line = lines.first()?;
         if lines.last()? != line {
@@ -303,13 +389,26 @@ impl Walk<'_> {
         if active.next().is_some() {
             return None;
         }
-        let bits = template.source_bits(table)?;
-        let count = self.census.sites.get_mut(&(owner, line, bits))?;
+        let inputs = template.source_inputs(table)?;
+        let count = self.census.sites.get_mut(&(owner, line, inputs))?;
+        // Expressions have no literal fingerprint. Do not assign them
+        // between multiple candidates on the same line.
+        if inputs.computed != 0 && *count != 1 {
+            return None;
+        }
         *count = count.checked_sub(1)?;
-        let arguments = bits[..template.fields.len()]
-            .iter()
-            .map(|&b| Literal::Number(f64::from_bits(b)).into())
-            .collect();
+        let arguments = if inputs.computed == 0 {
+            inputs.bits[..template.fields.len()]
+                .iter()
+                .map(|&b| Literal::Number(f64::from_bits(b)).into())
+                .collect()
+        } else {
+            // Preserve the existing AST occurrences and evaluation order.
+            std::mem::take(&mut table.0)
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect()
+        };
         let mut call =
             ast::Call::inferred_helper(local.clone(), template.helper.index(), arguments);
         call.one_result = true;
@@ -333,4 +432,119 @@ pub(super) fn restore(body: &mut Block, facts: &Facts<'_>) -> usize {
     };
     walk.block(body, ProtoId(facts.chunk.main as u32), 0);
     walk.restored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::input::Input;
+
+    fn facts() -> Facts<'static> {
+        let bytes = include_bytes!("../../../../tests/fixtures/inlined_dynamic_record.luaubc");
+        let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+            unreachable!()
+        };
+        Facts::build(program, false).unwrap().0
+    }
+
+    fn read(facts: &Facts<'_>, helper: u32, owner: usize) -> Option<Inputs> {
+        let template = Template::read(facts, ProtoId(helper))?;
+        let f = &facts.chunk.functions[owner];
+        let pc = f
+            .instructions
+            .iter()
+            .position(|&op| opcode(op) == LOP_DUPTABLE)?;
+        let lines = facts.source_lines(owner);
+        if lines[pc] != Some(template.line) {
+            return None;
+        }
+        template.raw_inputs(&facts.chunk, f, &lines, pc, &Default::default())
+    }
+
+    #[test]
+    fn computed_slots_are_ordered_private_and_filled_before_allocation() {
+        let baseline = facts();
+        assert_eq!(read(&baseline, 0, 1).unwrap().computed, 3);
+        let mixed = read(&baseline, 0, 2).unwrap();
+        assert_eq!(mixed.computed, 1);
+        assert_eq!(mixed.bits[1], (-0.0_f64).to_bits());
+        assert_eq!(read(&baseline, 0, 3).unwrap().computed, 3);
+        for manual in [4, 5] {
+            assert!(read(&baseline, 0, manual).is_none());
+        }
+        assert!(read(&baseline, 6, 7).is_none(), "reordered effects");
+        for edit in ["slot", "target", "key", "branch", "caller"] {
+            let mut data = facts();
+            let f = &mut data.chunk.functions[3];
+            let pc = f
+                .instructions
+                .iter()
+                .position(|&op| opcode(op) == LOP_DUPTABLE)
+                .unwrap();
+            let Instruction::BC { a, b, aux, .. } = &mut f.instructions[pc + 1] else {
+                unreachable!()
+            };
+            match edit {
+                "slot" => *a += 1,
+                "target" => *b += 1,
+                "key" => *aux += 1,
+                "branch" => {
+                    f.instructions[0] = Instruction::AD {
+                        op_code: LOP_JUMPIF,
+                        a: 0,
+                        d: pc as i16,
+                        aux: 0,
+                    }
+                }
+                "caller" => f.line_defined = 1,
+                _ => unreachable!(),
+            }
+            assert!(read(&data, 0, 3).is_none(), "{edit}");
+        }
+    }
+
+    #[test]
+    fn mixed_inputs_consume_one_unique_site_after_validation_only() {
+        let facts = facts();
+        let template = Template::read(&facts, ProtoId(0)).unwrap();
+        let line = template.line;
+        let point = RcLocal::default();
+        let bound = RcLocal::default();
+        let owner = ProtoId(2);
+        let key = (owner, line, read(&facts, 0, 2).unwrap());
+        let mut walk = Walk {
+            census: Census::new(&facts).unwrap(),
+            writes: Default::default(),
+            scope: vec![(ProtoId(0), point.clone())],
+            restored: 0,
+        };
+        let make = |number| {
+            let mut t = Table::new(vec![
+                (Some(Literal::from("x").into()), bound.clone().into()),
+                (
+                    Some(Literal::from("y").into()),
+                    Literal::Number(number).into(),
+                ),
+            ]);
+            t.1.1 = ast::source_lines::SourceLines::at(line);
+            t.2 = TableShape::Template { keys: 2 };
+            t
+        };
+        let mut wrong = make(0.0);
+        assert!(walk.recover(owner, &mut wrong).is_none());
+        assert_eq!(wrong.0.len(), 2);
+        let mut good = make(-0.0);
+        *walk.census.sites.get_mut(&key).unwrap() = 2;
+        assert!(walk.recover(owner, &mut good).is_none());
+        assert_eq!(good.0.len(), 2);
+        *walk.census.sites.get_mut(&key).unwrap() = 1;
+        let call = walk.recover(owner, &mut good).unwrap();
+        assert!(call.one_result);
+        assert_eq!(call.value.as_local(), Some(&point));
+        assert_eq!(call.arguments[0].as_local(), Some(&bound));
+        assert!(
+            matches!(call.arguments[1], RValue::Literal(Literal::Number(n)) if n.to_bits()==(-0.0_f64).to_bits())
+        );
+        assert!(walk.recover(owner, &mut make(-0.0)).is_none());
+    }
 }

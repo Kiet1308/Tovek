@@ -49,6 +49,29 @@ On Windows use `--bundle target/worker-bundle` after running `scripts/build_work
 - `disposition` counts each positive once and `ambiguity_evidence` keeps every witness. The current lock requires 364 calls with the reference argument expressions. Another 211 positives are indistinguishable from hand-written code with no call, and one further positive has an erased input. These are development results. They do not establish the precision or recall of the matcher on unrelated modules.
 - The lock records the old V3 claim counts at `7378e6a` and the specific positive cases that may no longer be lost. A gain in one family cannot hide a loss in another. When promoting new cases, inspect the labels, AST and VM results for each case. Keep input digests unchanged for this version of the corpus.
 
+## Record constructors on full programs
+
+The [record check](../../scripts/check_record_helpers.py) uses two files
+from the pinned Luau checkout. The stock and labeled compilers must produce
+identical bytecode on both the upstream source and the emitted Luau. The
+comparison retains the ordered owner, lexical prototype, callee, formal
+parameter counts, nesting depth and result count of each event. Recompilation
+of a single restored helper can produce many nested inline events.
+
+The pinned `physics` program has 428 events for `vec`, 22 for
+`createDistanceJoint`, 31 for `createRevoluteJoint` and four for
+`createWheelJoint`. The collision benchmark `cdx` has one for `RBNode_new`.
+The VM runs both sources at O0, O1 and O2 using identical local scaffolding
+in place of the benchmark module loader. Each program must complete its own
+checks. These observations cover the selected events and workloads only.
+
+```sh
+python3 scripts/check_record_helpers.py --luau "$LUAU" \
+  --compiler "$TOOLS/luau-compile" --labeled "$LABELED/luau-compile" \
+  --vm "$VM/benchmark-vm" --lifter target/release/luau-lifter \
+  --report target/record-helpers.json
+```
+
 ## Inspecting a decision
 
 Use `--stats-json <file>` and inspect `scripts[].engine.closed_helpers[]`. Each decision identifies its caller, attempt and eligible competitors. A successful decision lists the chosen prototypes in `committed` and a matching row per choice in `matches`. An omitted decision accrues to `omitted_helper_decisions`.

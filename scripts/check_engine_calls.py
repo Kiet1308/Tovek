@@ -714,6 +714,24 @@ end
 local out = f.computed(key, "payload", callback)
 log("after", out == observed, out.weight)
 """,
+    "inlined_dynamic_record": """
+local items = {}
+f.append(items, 4, false)
+f.append(items, 2, nil)
+log(items[4].x, items[4].y, items[2].x, items[2].y, items[4] == items[2])
+for _, name in {"project", "manual"} do
+    f[name](items, 8)
+    log(name, items[1].x, 1 / items[1].y)
+end
+for _, name in {"pair", "alternate"} do
+    local a = setmetatable({}, {__mul = function(_, n) log("multiply", n) return 13 end})
+    local b = setmetatable({}, {__add = function(_, n) log("add", n) return 9 end})
+    f[name](items, a, b)
+    for key, value in items[1] do log(name, key, value) end
+end
+f.holes(items, nil)
+log(items[1].x, items[1].z)
+""",
     "inlined_record": """
 local a,b,c = f.points()
 log(a.x, a.y, b.x, b.y, c.x, c.y, a == b, b == c)
@@ -742,6 +760,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_argument_schedule": 3,
             "inlined_result_transport": 3,
             "inlined_intermediate": 2,
+            "inlined_dynamic_record": 4,
             "inlined_record_overrides": 3,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,

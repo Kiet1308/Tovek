@@ -166,6 +166,15 @@ jobs:
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --lifter target/release/luau-lifter --report "$RUNNER_TEMP/engine-calls.json"
 
+      - name: Check record helpers on the pinned physics and collision benchmarks
+        run: |
+          python3 scripts/check_record_helpers.py \
+            --luau "$RUNNER_TEMP/luau" \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --labeled "$RUNNER_TEMP/labeled-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --report "$RUNNER_TEMP/engine-record-helpers.json"
+
       - name: Check read order around helpers that write a captured local
         run: |
           python3 scripts/check_capture_order.py \
