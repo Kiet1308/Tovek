@@ -35,6 +35,7 @@ mod required;
 pub mod evidence;
 mod fallback;
 mod collapsed;
+mod compared;
 pub(crate) mod fold;
 mod statement_values;
 mod text;
@@ -372,6 +373,8 @@ struct Target {
     /// parameter its pattern was specialized for, and the constant its
     /// calls pass there.
     inferred: Option<(RcLocal, InferredTruth)>,
+    /// For [`InferredTruth::Compared`]: the constant.
+    compared: Option<Literal>,
     /// The helper's own locals declared once as a function literal that
     /// DUPCLOSURE shares, and only ever called, there and in its own body
     /// (`local function DeepCopy(t) ... DeepCopy(v) ... end; return
@@ -2572,7 +2575,7 @@ struct Enclosing<'a> {
     parent: Option<&'a Enclosing<'a>>,
     /// A function body's parameters.
     params: &'a [RcLocal],
-    /// The condition of the `if` this block is the `then` arm of.
+    /// The condition of the `if` this block is an arm of.
     guard: Option<&'a RValue>,
 }
 
@@ -3859,7 +3862,7 @@ fn fold_site_temps(t: &Target, cand: &[Statement]) -> Option<Vec<Statement>> {
             && matches!(out[k + 1], Statement::Assign(_) | Statement::Call(_) | Statement::MethodCall(_) | Statement::Return(_))
             && reads_once(&out[k + 1..=k + 1], &local)
             && !local_queries::reads(&out[k + 2..], &local)
-            && crate::evaluation_order::can_sink(&out[k + 1], &local, &value, &|read| !t.captures.uncaptured(read))
+            && crate::evaluation_order::can_sink(&out[k + 1], &local, &value, &|read| !t.captures.uncaptured(read) && !t.captures.never_reassigned(read))
         {
             let mut done = false;
             out[k + 1].visit_rvalues_mut(&mut |child| {
@@ -5061,7 +5064,8 @@ fn deinline_block(
             let arm_loop_tail = loop_tail && Some(j) == last_statement;
             match s {
                 Statement::If(f) => {
-                    for (arm, guard) in [(&f.then_block, Some(&f.condition)), (&f.else_block, None)] {
+                    let guard = Some(&f.condition);
+                    for arm in [&f.then_block, &f.else_block] {
                         deinline_block(
                             &mut arm.lock().0,
                             targets,
@@ -5221,18 +5225,23 @@ fn deinline_block(
             &mut canon_cache,
         )
         .map(|hit| (hit, None));
-        // A constant inferred from a branch's truth (`value` nil, as
-        // `typeof(value) ~= "table"` holds) for a copy that is a whole `then`
-        // arm of an `if` testing what an `if` of the helper tests: that `if`
-        // is the helper's, run on the actual argument, and the copy is the
-        // whole `if` (`assertSignalLike(value)`), not its arm with a guessed
-        // argument (`if ... then assertSignalLike() end`).
+        // A constant inferred from a branch (`value` nil, as `typeof(value)
+        // ~= "table"` holds, or `mode` as the `"open"` it is compared with)
+        // for a copy that is a whole arm of an `if` testing what an `if` of
+        // the helper tests: that `if` is the helper's, run on the actual
+        // argument, and the copy is the whole `if` (`apply(part, mode)`), not
+        // its arm with a guessed argument (`if mode == "open" then
+        // apply(part, "open") end`).
         if let Some((hit, _)) = &found
-            && let Some(inferred) = &hit.inferred
             && let Some(guard) = around.guard
             && stmts[..i].iter().all(is_match_trivia)
             && stmts[i + hit.consume..].iter().all(is_match_trivia)
-            && targets.iter().filter(|t| t.f_local == hit.f_local).any(|t| tests_like(t, &t.pat, guard, inferred))
+            && targets.iter().filter(|t| t.f_local == hit.f_local).any(|t| {
+                t.param_order.iter().enumerate().any(|(at, param)| {
+                    (hit.inferred.as_ref() == Some(param) || matches!(hit.args.get(at), Some(RValue::Literal(_))))
+                        && tests_like(t, &t.pat, guard, param)
+                })
+            })
         {
             found = None;
         }
@@ -9607,7 +9616,7 @@ fn finish_unified_reading(
         if b.params.contains_key(param) {
             return refused("constant_parameter_still_read");
         }
-        b.params.insert(param.clone(), RValue::Literal(truth.literal()));
+        b.params.insert(param.clone(), RValue::Literal(t.compared.clone().unwrap_or_else(|| truth.literal())));
     }
     let mut args = Vec::with_capacity(t.param_order.len());
     let mut written = Vec::new();
@@ -9723,7 +9732,10 @@ fn finish_unified_reading(
             return refused("argument_made_in_region");
         }
         if !stable(a) && !(matches!(a, RValue::Table(_)) && stable_table(a, names_parameter(&t.pat, &t.param_order[idx]), &stable)) {
-            unstable.push((&t.param_order[idx], matches!(a, RValue::Local(_))));
+            // The operation consuming a register reads it; an upvalue is
+            // fetched where it stands, as any other value.
+            let in_register = matches!(a, RValue::Local(local) if !t.captures.upvalue_of(local, current_func.map(|function| function as usize)));
+            unstable.push((&t.param_order[idx], in_register));
             first_moved.get_or_insert(idx);
         }
         if reads_on_evaluation(a).iter().any(|read| region_writes.contains(*read)) {
@@ -9771,7 +9783,8 @@ fn finish_unified_reading(
     // truth of a select. A matching fallback literal is insufficient to
     // replace a caller's own constant with a call missing that parameter.
     let inferred = t.inferred.as_ref().map(|(param, _)| param.clone());
-    if (inferred.is_some() || !b.truths.is_empty()) && !specialization_reduces(t, site, &args) {
+    // Line evidence, which admits every compared constant, shows a copy.
+    if (inferred.is_some() || !b.truths.is_empty()) && t.compared.is_none() && !specialization_reduces(t, site, &args) {
         return refused("specialization_no_larger_than_call");
     }
     Some(Unified {
@@ -10973,6 +10986,8 @@ enum InferredTruth {
     /// A flag passed last as `false` that only switches extra work on,
     /// left out of the call ([`omittable`]): `nil` in the body.
     Omitted,
+    /// A constant the body compares the parameter with ([`Target::compared`]).
+    Compared,
 }
 
 impl InferredTruth {
@@ -10981,6 +10996,7 @@ impl InferredTruth {
             InferredTruth::True => Literal::Boolean(true),
             InferredTruth::False => Literal::Boolean(false),
             InferredTruth::Nil | InferredTruth::Omitted => Literal::Nil,
+            InferredTruth::Compared => unreachable!("the target holds the constant"),
         }
     }
 }
@@ -13902,7 +13918,10 @@ fn analyze_helper(
         evidence: evidence || below_floor,
         ..common.target(TKind::Void, pattern, &raw)
     });
-    let variants = specialization_variants(&target, &common, &body);
+    let mut variants = specialization_variants(&target, &common, &body);
+    if inlined {
+        variants.extend(compared::variants(&target, &common, &body));
+    }
     // The copies evaluated in place that only the size floors refuse are
     // matched where line info shows copies, by a twin of the target.
     let hosted_twin = (!evidence && inlined)
@@ -14227,6 +14246,7 @@ impl TargetCommon<'_> {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures,
             orphan: None,
             earlier_body: false,
@@ -15881,6 +15901,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -16697,6 +16718,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -16802,6 +16824,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -16897,6 +16920,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -17007,6 +17031,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -17375,6 +17400,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -17493,6 +17519,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -17709,6 +17736,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -17784,6 +17812,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,
@@ -19296,6 +19325,7 @@ mod tests {
             hosted: false,
             returns_cell: None,
             inferred: None,
+            compared: None,
             private_closures: Default::default(),
             orphan: None,
             earlier_body: false,

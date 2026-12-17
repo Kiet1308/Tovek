@@ -28,6 +28,16 @@ for _, at in { { 0.25, 1.5, -3 }, { 120, -0, 7.75 }, { -1e6, 33, 0.1 } } do
 end
 log(pcall(f, 1, 2, 3, "x") == false, pcall(f, 1, {}, 3) == false)
 """,
+    "inlined_compared_constants": """
+for _, case in { { 0, "open" }, { 1, "closed" }, { 2, "other" }, { 0, false } } do
+    local coder, probs = { range = 4096, low = 7 }, { 12, 40, 33 }
+    local part = setmetatable({ Position = 2, Moves = 0, Closed = 0 }, { __index = function(_, key) log("missing", key) end })
+    log(f(coder, probs, part, case[1], case[2]))
+    log(coder.range, coder.low, probs[1], probs[2], probs[3])
+    log(part.Position, part.Moves, part.Closed, part.Mode)
+end
+log(pcall(f, {}, { 1, 2, 3 }, {}, 0, "open") == false)
+""",
     "inlined_select_fallback": """
 local function traced(tag, value)
     return setmetatable({}, {
@@ -817,6 +827,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_intermediate": 2,
             "inlined_dynamic_record": 4,
             "inlined_default_arguments": 4,
+            "inlined_compared_constants": 8,
             "inlined_select_fallback": 2,
             "inlined_record_overrides": 3,
             "inlined_capture_before_return": 1,
@@ -987,6 +998,12 @@ def main():
                 if len(report) != 1:
                     raise ValueError(f"{name}: incomplete statistics")
                 check_decisions(raw, report[0]["engine"])
+                if name == "inlined_compared_constants" and opt == 2:
+                    wanted = (b", 1, 0)", b", 2, 1)", b" + 1, 1)", b', "open", ', b', "closed", ', b", mode, 3)")
+                    missing = [tail for tail in wanted if tail not in source]
+                    # The written copy of `encode` keeps its own shift.
+                    if missing or source.count(b".range, 3)") != 2:
+                        raise ValueError(f"wrong compared constant or a written copy became a call: {missing}")
                 if name == "inlined_default_arguments" and opt == 2:
                     helper = re.escape(report[0]["calls_by_helper"][0]["helper"].encode())
                     calls = re.findall(rb"(?<![\w.])" + helper + rb"\(", source)

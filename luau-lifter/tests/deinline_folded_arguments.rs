@@ -56,3 +56,26 @@ fn constant_arguments_of_a_helper_with_defaults_are_passed_again() {
         assert!(source.contains(written), "{written}\n{source}");
     }
 }
+
+/// A constant only compared (`if bit == 0`, `if mode == "open"`) leaves one
+/// arm and nothing of itself; an argument that is no constant leaves the
+/// whole branch, which is one call and not one per arm.
+#[test]
+fn constants_a_helper_compares_are_passed_again() {
+    const COMPARED: &[u8] = include_bytes!("fixtures/inlined_compared_constants.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(COMPARED, 1, None, Default::default())
+        .expect("fixture decompiles");
+    for call in [
+        "encode(state, list, 1, 0)",
+        "encode(state, list, 2, 1)",
+        "encode(state, list, position + 1, position)",
+        "price(list, 1, 0) + price(list, position + 1, 1)",
+        "apply(state2, \"open\", position2)",
+        "apply(state2, \"closed\", position)",
+        "apply(state2, mode, 3)",
+    ] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+    // One shift in the helper and one written by hand in the caller.
+    assert_eq!(source.matches(".range, 3)").count(), 2, "{source}");
+}
