@@ -2720,13 +2720,19 @@ fn build_last_occ(stmts: &[Statement], from: usize) -> FxHashMap<RcLocal, usize>
 }
 
 fn record_last_occ(stmts: &[Statement], range: std::ops::Range<usize>, last_occ: &mut FxHashMap<RcLocal, usize>) {
+    // Preserve a later occurrence outside the range. Inside it the last
+    // visit wins, even if a rotation moved that occurrence to the left.
+    let after = stmts.len() - range.end;
     let mut occ: FxHashSet<RcLocal> = FxHashSet::default();
     for k in range {
         collect_reads(&stmts[k..=k], &mut occ);
         collect_written(&stmts[k..=k], &mut occ);
         let from_end = stmts.len() - k;
         for v in occ.drain() {
-            last_occ.entry(v).and_modify(|last| *last = from_end.min(*last)).or_insert(from_end);
+            let last = last_occ.entry(v).or_insert(from_end);
+            if *last > after {
+                *last = from_end;
+            }
         }
     }
 }
@@ -3134,6 +3140,31 @@ fn tests_like(t: &Target, pattern: &[Statement], guard: &RValue, param: &RcLocal
         matches!(statement, Statement::If(branch) if tests(&branch.condition))
             || nested_blocks(statement).any(|block| tests_like(t, &block.lock().0, guard, param))
     })
+}
+
+/// Move a run of declarations to its final offset during a speculative match.
+/// The suffix after the rotation is untouched, including its liveness facts.
+fn move_declarations(
+    stmts: &mut [Statement],
+    from: usize,
+    to: usize,
+    count: usize,
+    canon: &mut CanonCache,
+    live: &mut Liveness,
+) {
+    let start = from.min(to);
+    let end = from.max(to) + count;
+    if from > to {
+        stmts[start..end].rotate_right(count);
+    } else {
+        stmts[start..end].rotate_left(count);
+    }
+    canon.spliced(stmts, start, end - start, end - start);
+    if let Some(index) = &mut live.index {
+        // This range still mentions exactly the same locals. Visiting all of
+        // them in their new order overwrites every affected last occurrence.
+        record_last_occ(stmts, start..end, index);
+    }
 }
 
 /// An [`inert_declaration`] right after `stmts[i]`, or one further: one a
@@ -5255,10 +5286,7 @@ fn deinline_block(
             while to > 0 && i - to < 3 && is_initialized_declaration(&stmts[to - 1]) {
                 to -= 1;
             }
-            let declaration = stmts.remove(at);
-            stmts.insert(to, declaration);
-            canon_cache.spliced(stmts, to, at + 1 - to, at + 1 - to);
-            last_occ.spliced(stmts, to, at + 1 - to, at + 1 - to);
+            move_declarations(stmts, at, to, 1, &mut canon_cache, &mut last_occ);
             let next = (i + 1..stmts.len()).find(|&k| !matches!(stmts[k], Statement::Empty(_))).unwrap_or(stmts.len());
             let retried = try_match_at(
                 stmts,
@@ -5285,20 +5313,14 @@ fn deinline_block(
                     // Right before the temps the call takes in, no higher.
                     let below = i - hit.absorbed.min(i - to);
                     if below > to {
-                        let declaration = stmts.remove(to);
-                        stmts.insert(below, declaration);
-                        canon_cache.spliced(stmts, to, below + 1 - to, below + 1 - to);
-                        last_occ.spliced(stmts, to, below + 1 - to, below + 1 - to);
+                        move_declarations(stmts, to, below, 1, &mut canon_cache, &mut last_occ);
                     }
                     i += 1;
                     anchor = next;
                     found = Some((hit, None));
                 }
                 other => {
-                    let declaration = stmts.remove(to);
-                    stmts.insert(at, declaration);
-                    canon_cache.spliced(stmts, to, at + 1 - to, at + 1 - to);
-                    last_occ.spliced(stmts, to, at + 1 - to, at + 1 - to);
+                    move_declarations(stmts, to, at, 1, &mut canon_cache, &mut last_occ);
                     if let Some(hit) = other {
                         newly.probe(current_func, &hit);
                         i += hit.consume + 1;
@@ -5336,10 +5358,7 @@ fn deinline_block(
             while to > 0 && at - to < 3 && is_initialized_declaration(&stmts[to - 1]) {
                 to -= 1;
             }
-            let moved: Vec<Statement> = stmts.drain(at..i).collect();
-            stmts.splice(to..to, moved);
-            canon_cache.spliced(stmts, to, i - to, i - to);
-            last_occ.spliced(stmts, to, i - to, i - to);
+            move_declarations(stmts, at, to, inert, &mut canon_cache, &mut last_occ);
             let retried = try_match_at(
                 stmts,
                 i,
@@ -5364,18 +5383,12 @@ fn deinline_block(
                 Some(hit) if hit.absorbed > 0 && !(hit.evidence && matches!(round, EvidenceRound::Probe)) => {
                     let below = to + temps - hit.absorbed.min(temps);
                     if below > to {
-                        let moved: Vec<Statement> = stmts.drain(to..to + inert).collect();
-                        stmts.splice(below..below, moved);
-                        canon_cache.spliced(stmts, to, i - to, i - to);
-                        last_occ.spliced(stmts, to, i - to, i - to);
+                        move_declarations(stmts, to, below, inert, &mut canon_cache, &mut last_occ);
                     }
                     found = Some((hit, None));
                 }
                 other => {
-                    let moved: Vec<Statement> = stmts.drain(to..to + inert).collect();
-                    stmts.splice(at..at, moved);
-                    canon_cache.spliced(stmts, to, i - to, i - to);
-                    last_occ.spliced(stmts, to, i - to, i - to);
+                    move_declarations(stmts, to, at, inert, &mut canon_cache, &mut last_occ);
                     if let Some(hit) = other.filter(|hit| hit.absorbed > 0) {
                         newly.probe(current_func, &hit);
                         probed_past = Some(hit.consume);
@@ -5394,10 +5407,7 @@ fn deinline_block(
         // copy, where it stays only with the call. Nothing between reads it.
         if found.is_none() && holds_copies {
             for (end, at) in distant_literal_results(stmts, i, ordered, targets) {
-                let declaration = stmts.remove(at);
-                stmts.insert(end, declaration);
-                canon_cache.spliced(stmts, end, at + 1 - end, at + 1 - end);
-                last_occ.spliced(stmts, end, at + 1 - end, at + 1 - end);
+                move_declarations(stmts, at, end, 1, &mut canon_cache, &mut last_occ);
                 let retried = try_match_at(
                     stmts,
                     i,
@@ -5422,10 +5432,7 @@ fn deinline_block(
                     found = Some((hit, None));
                     break;
                 }
-                let declaration = stmts.remove(end);
-                stmts.insert(at, declaration);
-                canon_cache.spliced(stmts, end, at + 1 - end, at + 1 - end);
-                last_occ.spliced(stmts, end, at + 1 - end, at + 1 - end);
+                move_declarations(stmts, end, at, 1, &mut canon_cache, &mut last_occ);
             }
         }
         // Guards SSA joined: a copy's own may be the last ones (`if c and c ~=
@@ -15335,6 +15342,47 @@ mod tests {
 
     fn global(name: &str) -> RValue {
         RValue::Global(Global::from(name))
+    }
+
+    #[test]
+    fn speculative_moves_and_rollbacks_match_fresh_liveness_and_windows() {
+        let a = local("a");
+        let b = local("b");
+        let c = local("c");
+        let original = vec![
+            assign_local(&a, number(1.0), true),
+            assign_local(&b, local_value(&a), true),
+            assign_local(&c, local_value(&b), true),
+            if_stmt(global("ok"), vec![assign_local(&b, local_value(&c), false)], vec![]),
+            assign_local(&a, number(4.0), false),
+            return_one(local_value(&c)),
+        ];
+        for count in 1..=3 {
+            for from in 0..=original.len() - count {
+                for to in 0..=original.len() - count {
+                    let mut stmts = original.clone();
+                    let mut reference = original.clone();
+                    let mut cache = CanonCache::default();
+                    let mut live = Liveness::default();
+                    live.index = Some(build_last_occ(&stmts, 0));
+                    cache.windows.get(&stmts, 0, stmts.len(), || true);
+                    for (src, dst) in [(from, to), (to, from)] {
+                        let moved: Vec<_> = reference.drain(src..src + count).collect();
+                        reference.splice(dst..dst, moved);
+                        move_declarations(&mut stmts, src, dst, count, &mut cache, &mut live);
+                        // If::eq rejects even the same branch. Compare the tree
+                        // snapshots as in the canonical window tests below.
+                        assert_eq!(format!("{stmts:?}"), format!("{reference:?}"));
+                        assert_eq!(live.index.as_ref().unwrap(), &build_last_occ(&reference, 0));
+                        for start in 0..stmts.len() {
+                            let cached = cache.windows.get(&stmts, start, stmts.len() - start, || true);
+                            assert_eq!(format!("{cached:?}"), format!("{:?}", canon(&reference[start..])));
+                        }
+                    }
+                    assert_eq!(format!("{stmts:?}"), format!("{original:?}"));
+                }
+            }
+        }
     }
 
     #[test]
