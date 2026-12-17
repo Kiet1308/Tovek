@@ -201,6 +201,56 @@ fn argument_effects_are_bijective_ordered_and_verified_separately_from_the_uses(
 }
 
 #[test]
+fn result_transport_maps_every_working_slot_and_the_final_return() {
+    use crate::instruction::Instruction;
+    let build = || {
+        fixtures(include_bytes!(
+            "../../../../tests/fixtures/inlined_result_transport.luaubc"
+        ))
+    };
+    let links = RetainedCalls::find(&build());
+    for (target, owner) in [(1, 0), (4, 3), (7, 6)] {
+        let chosen = links.choice(target, 0, owner).unwrap();
+        assert_eq!(chosen.evidence, evidence::Evidence::ResultCopy);
+        let expected = if target == 4 { [0, 1] } else { [1, 0] };
+        assert_eq!(chosen.args, expected.map(Atom::Argument));
+        for delta in [1, 2] {
+            let mut facts = build();
+            let code = &mut facts.chunk.functions[target].instructions;
+            let i = code.len() - delta;
+            let Instruction::BC { a, b, .. } = &mut code[i] else {
+                panic!()
+            };
+            if delta == 1 {
+                *a += 1;
+            } else {
+                *b = 2;
+            }
+            assert!(RetainedCalls::find(&facts).owner(target).is_none());
+        }
+    }
+    for id in [2, 5, 8, 9] {
+        assert!(links.owner(id).is_none());
+    }
+    let mut facts = build();
+    let Instruction::AD { d, .. } = &mut facts.chunk.functions[4].instructions[2] else {
+        panic!()
+    };
+    *d += 1;
+    assert!(RetainedCalls::find(&facts).owner(4).is_none());
+
+    // With matching register shapes the literal still belongs to the
+    // independently replayed effects. The two callbacks differ by one.
+    let mut facts = build();
+    let c = &mut facts.chunk.functions[7];
+    let Instruction::BC { c: key, .. } = c.instructions[4] else {
+        panic!()
+    };
+    c.constants[key as usize] = crate::deserializer::constant::Constant::Number(2.0);
+    assert!(RetainedCalls::find(&facts).owner(7).is_none());
+}
+
+#[test]
 fn reserved_results_require_an_unusual_argument_schedule_and_one_owner() {
     use crate::instruction::Instruction;
     let mut facts = fixtures(include_bytes!(

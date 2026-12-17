@@ -59,7 +59,10 @@
         "call_arg_order",
         "call_kept",
         "capture",
-        "nested_condition"
+        "loop",
+        "nested_condition",
+        "phi",
+        "step_log"
       ]
     },
     "O2g0-multi-manual": {
@@ -82,7 +85,10 @@
         "call_arg_order",
         "call_kept",
         "capture",
-        "nested_condition"
+        "loop",
+        "nested_condition",
+        "phi",
+        "step_log"
       ]
     },
     "O2g1-flat-manual": {
@@ -105,7 +111,10 @@
         "call_arg_order",
         "call_kept",
         "capture",
-        "nested_condition"
+        "loop",
+        "nested_condition",
+        "phi",
+        "step_log"
       ]
     },
     "O2g1-multi-manual": {

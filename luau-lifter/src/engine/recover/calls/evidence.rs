@@ -20,6 +20,7 @@ pub(super) enum Evidence {
     /// is chosen for presentation and may differ from the original.
     UnusedEffect,
     ArgumentSchedule,
+    ResultCopy,
     Embedded {
         start: usize,
         end: usize,

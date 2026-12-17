@@ -129,6 +129,7 @@ impl Choice {
             evidence::Evidence::EagerArguments => ("eager_arguments", None, None),
             evidence::Evidence::UnusedEffect => ("equivalent_unread_argument", None, None),
             evidence::Evidence::ArgumentSchedule => ("argument_schedule", None, None),
+            evidence::Evidence::ResultCopy => ("reserved_result_copy", None, None),
             evidence::Evidence::Embedded {
                 start,
                 end,
@@ -642,6 +643,7 @@ pub(in crate::engine) fn whole_functions(
                 evidence::Evidence::EagerArguments => "calls_eager_arguments",
                 evidence::Evidence::UnusedEffect => "calls_equivalent_unread_argument",
                 evidence::Evidence::ArgumentSchedule => "calls_argument_schedule",
+                evidence::Evidence::ResultCopy => "calls_reserved_result_copy",
                 evidence::Evidence::Embedded { .. } => {
                     unreachable!("embedded expression already committed")
                 }
