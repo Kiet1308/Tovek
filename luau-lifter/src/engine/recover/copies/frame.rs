@@ -153,7 +153,8 @@ impl Round<'_, '_> {
         let lands = results.first().and_then(|&(register, index)| {
             let base = usize::from(register).checked_sub(index)?;
             let all = results.iter().all(|&(register, index)| usize::from(register) == base + index);
-            (all && base >= floor).then_some(base)
+            let given = results.iter().any(|&(register, _)| self.assigned(caller, register, entry..copy.end, scopes));
+            (all && base >= floor && !given).then_some(base)
         });
         let lowest = match places.first() {
             Some(place) => Some(place.register),
@@ -313,6 +314,22 @@ impl Round<'_, '_> {
         self.flags.seen.entry((helper, parameter)).or_default().0 += 1;
         self.flags.asked.push((helper, parameter));
         self.flags.asked.len() as u32
+    }
+
+    /// Whether a way around some code keeps a value in a register that the code
+    /// gives another: an assignment to a local. `a and f()` tests what it keeps.
+    fn assigned(&self, caller: usize, register: u8, code: Range<usize>, scopes: &Scopes) -> bool {
+        let words = &self.chunk.functions[caller].instructions;
+        let first = scopes.jumps.partition_point(|&(target, _)| target < code.end);
+        scopes.jumps[first..].iter().any(|&(target, jump)| {
+            let mut tests = false;
+            jump < code.start && scopes.live[target].contains(register) && {
+                temporaries::accesses(words, jump, None, &mut |access, read| {
+                    tests |= access == Access::Read && read == register;
+                });
+                !tests
+            }
+        })
     }
 
     fn load(&mut self, caller: usize, to: u8, argument: Option<Argument>) -> Option<Instruction> {

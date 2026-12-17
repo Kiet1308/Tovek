@@ -69,4 +69,16 @@ local function bump(by)
 end
 function sink.bump(a) return bump(a) + bump(1) end
 
+-- Results that go into locals the caller has.
+local function joined(a, b, c, d) return function(...) return sink.run(a, b, c, d, ...) end end
+function sink.either(a, b)
+	return sink.new("either", function(done, failed, stop)
+		local good = done
+		if a then good = joined("good", a, done, failed) end
+		local bad = failed
+		if b then bad = joined("bad", b, done, failed) end
+		stop(function() sink.seen(good, bad) end)
+	end)
+end
+
 return sink

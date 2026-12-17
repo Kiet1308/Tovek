@@ -80,12 +80,24 @@ fn a_function_that_changes_a_shared_variable_is_called() {
     );
 }
 
+#[test]
+fn a_result_goes_into_the_local_the_caller_has() {
+    let source = decompile();
+    let either = function(&source, "either");
+    for line in [
+        "\t\t\tv2 = joined(\"good\", p, p3, p4) -- inferred equivalent call\n",
+        "\t\t\tv3 = joined(\"bad\", p2, p3, p4) -- inferred equivalent call\n",
+    ] {
+        assert!(either.contains(line), "{either}");
+    }
+}
+
 /// The comment tells that the function does not run as a call there: a hook on
 /// it catches nothing.
 #[test]
 fn every_call_and_every_helper_says_what_was_inlined() {
     let source = decompile();
-    for helper in ["noise", "clamped", "check", "vector", "fill", "getter", "wrapped", "bump"] {
+    for helper in ["noise", "clamped", "check", "vector", "fill", "getter", "wrapped", "bump", "joined"] {
         let head = source.lines().find(|line| line.starts_with(&format!("local function {helper}("))).unwrap();
         assert!(head.contains(" inferred from this helper"), "{head}");
         let call = format!("{helper}(");
