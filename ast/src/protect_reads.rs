@@ -29,9 +29,34 @@ fn first_call(statement: &Statement) -> Option<&Call> {
     }
 }
 
+// With debug names Luau can leave an immediately called closure in its
+// own declaration. The next compilation may inline it just as it would
+// a literal callee. Match by binding identity and skip inferred copies.
+fn named_callee<'a>(previous: &'a Statement, call: &Call) -> Option<&'a crate::Closure> {
+    let Statement::Assign(a) = previous else {
+        return None;
+    };
+    let ([LValue::Local(name)], [RValue::Closure(closure)]) = (&a.left[..], &a.right[..]) else {
+        return None;
+    };
+    (!a.parallel
+        && !a.compound
+        && !call.is_inferred()
+        && call.value.as_local() == Some(name)
+        && closure
+            .upvalues
+            .iter()
+            .any(|up| matches!(up, Upvalue::Ref(_))))
+    .then_some(closure)
+}
+
 fn possible(block: &Block) -> bool {
-    block.0.iter().filter_map(first_call).any(|call| {
+    block.0.iter().enumerate().any(|(index, statement)| {
+        let Some(call) = first_call(statement) else {
+            return false;
+        };
         matches!(&*call.value,RValue::Closure(c) if !c.upvalues.is_empty())
+            || index > 0 && named_callee(&block[index - 1], call).is_some()
             || call.callee_after_arguments
                 && matches!(
                     call.arguments.first(),
@@ -75,10 +100,7 @@ fn local_or_literal(value: &RValue) -> bool {
     )
 }
 
-fn immediate(call: &Call, safety: &CaptureSafety, temps: &mut Temps) {
-    let RValue::Closure(closure) = &*call.value else {
-        return;
-    };
+fn immediate(closure: &crate::Closure, safety: &CaptureSafety, temps: &mut Temps) {
     let captured = |value: &RValue| {
         matches!(value,RValue::Local(local) if safety.closure_written(local)
         && closure.upvalues.iter().any(|uv|matches!(uv,Upvalue::Ref(cell) if cell==local)))
@@ -211,8 +233,12 @@ pub fn protect_reads(body: &mut Block, stable_libraries: bool) -> Option<Pass> {
                 index += 1;
                 continue;
             };
-            if matches!(&*call.value, RValue::Closure(_)) {
-                immediate(call, &safety, &mut temps);
+            if let RValue::Closure(closure) = &*call.value {
+                immediate(closure, &safety, &mut temps);
+            } else if index > 0
+                && let Some(closure) = named_callee(&block[index - 1], call)
+            {
+                immediate(closure, &safety, &mut temps);
             }
             if !stable_libraries && late(call, &safety, &users) {
                 let remaining =
@@ -275,6 +301,93 @@ mod tests {
 
     fn returning(call: Call) -> Statement {
         Return::new(vec![RValue::Call(call)]).into()
+    }
+
+    #[test]
+    fn a_named_immediate_use_protects_the_read_before_a_call_only_with_matching_capture_evidence() {
+        use crate::{Binary, BinaryOperation, Closure, Function};
+        use by_address::ByAddress;
+        use parking_lot::Mutex;
+        use triomphe::Arc;
+        fn bind(name: &RcLocal, value: RValue) -> Statement {
+            let mut a = Assign::new(vec![name.clone().into()], vec![value]);
+            a.prefix = true;
+            a.into()
+        }
+        for case in [
+            "read",
+            "no_writer",
+            "gap",
+            "other",
+            "copy",
+            "rebuilt",
+            "pure",
+            "many",
+        ] {
+            let local = |name: &str| RcLocal::new(Local::new(Some(name.into())));
+            let (cell, writer, reader) = (local("cell"), local("writer"), local("reader"));
+            let closure = |body: Block, by_ref| Closure {
+                node_origin: Default::default(),
+                function: ByAddress(Arc::new(Mutex::new(Function {
+                    body,
+                    ..Default::default()
+                }))),
+                upvalues: vec![if by_ref {
+                    Upvalue::Ref(cell.clone())
+                } else {
+                    Upvalue::Copy(cell.clone())
+                }],
+            };
+            let mut body = Block(vec![bind(&cell, Literal::Number(10.0).into())]);
+            if case != "no_writer" {
+                let change = Assign::new(
+                    vec![cell.clone().into()],
+                    vec![Literal::Number(20.0).into()],
+                );
+                body.push(bind(
+                    &writer,
+                    closure(Block(vec![change.into()]), true).into(),
+                ));
+            }
+            let after = if case == "pure" {
+                Literal::Number(2.0).into()
+            } else {
+                Call::new(Global::from("invoke").into(), vec![writer.clone().into()]).into()
+            };
+            let expr = Binary::new(cell.clone().into(), after, BinaryOperation::Add);
+            let mut reads = Block(vec![Return::new(vec![expr.into()]).into()]);
+            if case == "many" {
+                reads.insert(0, inner().into());
+            }
+            body.push(bind(&reader, closure(reads, case != "copy").into()));
+            if case == "gap" {
+                body.push(inner().into());
+            }
+            let id = if case == "other" {
+                local("reader")
+            } else {
+                reader
+            };
+            let mut call = Call::new(id.into(), vec![]);
+            if case == "rebuilt" {
+                call = call.reconstructed(crate::call_origins::Kind::StatementDeinline);
+            }
+            body.push(returning(call));
+            let before = body.to_string();
+            let report = protect_reads(&mut body, false);
+            if case == "read" {
+                let pass = report.unwrap();
+                assert_eq!(pass.introduced_locals, 1);
+                assert_eq!(pass.ledger.records.len(), 1);
+                assert!(body.to_string().contains("local operand1 = cell"));
+                let first = body.to_string();
+                assert!(protect_reads(&mut body, false).is_none());
+                assert_eq!(first, body.to_string());
+            } else {
+                assert!(report.is_none(), "{case}: {body}");
+                assert_eq!(before, body.to_string());
+            }
+        }
     }
 
     #[test]
