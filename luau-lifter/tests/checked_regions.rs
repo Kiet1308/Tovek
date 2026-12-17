@@ -442,7 +442,7 @@ fn early_exits_are_explicit_and_keep_inner_and_outer_steps_separate() {
     );
     assert_eq!(
         output.lines().filter(|l| l.trim() == "continue").count(),
-        4,
+        2,
         "{output}"
     );
     let inner = output

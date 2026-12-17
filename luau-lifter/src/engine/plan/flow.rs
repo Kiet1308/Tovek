@@ -544,14 +544,30 @@ impl<'code> Builder<'_, 'code> {
         matches!(exit, Exit::Value { .. }).then_some(reach)
     }
 
-    /// Whether the boolean a join takes over an edge stands above the tests
-    /// from `first` on. One that a comparison gives is loaded among them.
-    fn loaded_above(&self, join: ValueId, edge: EdgeId, first: usize) -> bool {
-        self.argument(join, edge).is_some_and(|value| {
-            loaded_boolean(self.ir, value).is_some()
-                && matches!(self.ir.value(value).definition, Definition::Result(load)
-                    if self.ir.op(load).block.index() < first)
-        })
+    /// Whether a join takes the boolean of a comparison over an edge, rather
+    /// than one the variable had already: that of a comparison is loaded among
+    /// the tests in `first..=last` and goes nowhere but where they lead.
+    fn loaded_among(&self, join: ValueId, edge: EdgeId, first: usize, last: usize) -> bool {
+        let Some(value) = self.argument(join, edge) else {
+            return false;
+        };
+        if loaded_boolean(self.ir, value).is_none() {
+            return true;
+        }
+        // Several joins can take it where one jump was threaded past another.
+        let given = self
+            .ir
+            .incoming
+            .iter()
+            .filter(|input| {
+                let source = self.ir.edges[input.edge.index()].source.index();
+                input.value == value && first <= source && source <= last
+            })
+            .count();
+        let read = self.flow.reads[value.index()].0 as usize;
+        given + read == self.ir.value(value).uses as usize
+            && matches!(self.ir.value(value).definition, Definition::Result(load)
+                if self.ir.op(load).block.index() >= first)
     }
 
     /// Luau ends `a and b == c` with the boolean of the comparison, loaded on
@@ -798,7 +814,7 @@ impl<'code> Builder<'_, 'code> {
                                 return false;
                             }
                         }
-                        if self.loaded_above(join, other.edge, first) {
+                        if !self.loaded_among(join, other.edge, first, inner.last as usize) {
                             return false;
                         }
                         // `local x = true` above `if a == b then x = y end`.
@@ -1084,7 +1100,7 @@ impl<'code> Builder<'_, 'code> {
             // A single tested value is a version of the variable already.
             if let Some(output) = skipped.itself
                 && !matches!(self.flow.nodes[tree.index()], Node::Test(_))
-                && !self.loaded_above(output, skipped.edge, at)
+                && self.loaded_among(output, skipped.edge, at, last)
             {
                 self.flow.decisions.push(Decision {
                     head,
@@ -1111,11 +1127,19 @@ impl<'code> Builder<'_, 'code> {
                     at = arm;
                     continue;
                 }
-                // No arm ends where a nested `continue` goes.
+                // No arm ends where a nested `continue` goes. One statement
+                // reads better within the test than below a `continue`.
+                let brief = || {
+                    let acts = |op: &&Op| {
+                        matches!(op.effect, Effect::Store | Effect::Call | Effect::WriteCell(_))
+                    };
+                    arm + 1 == end
+                        && ir.ops[ir.blocks[arm].ops.indices()].iter().filter(acts).count() <= 1
+                };
                 let kind = leaves(skip).filter(|&kind| {
                     kind == Transfer::Break
-                        || around.skippable
                         || skip > end && !reaches(skip, next)
+                        || around.skippable && (arm >= end || !brief())
                 });
                 if let Some(kind) = kind
                     && (arm < end || reaches(arm, next))
