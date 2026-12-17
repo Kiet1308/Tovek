@@ -821,7 +821,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_record_overrides": 3,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
-            "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
+            "inlined_scalar_slices": 5, "inlined_returned_closure": 2,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
             "inlined_results": 3, "inlined_single_line": 1}
@@ -1056,7 +1056,8 @@ def main():
                 if name == "inlined_scalar_slices" and opt == 2:
                     actions = report[0]["engine"]["closed_helpers"]
                     pairs = sorted((e["caller"], h) for e in actions for h in e["committed"])
-                    if pairs != [(1, 0), (3, 2), (5, 4), (7, 6)] or predicted != 4:
+                    # `duplicated` returns a call of `scale` beside its written twin.
+                    if pairs != [(1, 0), (3, 2), (5, 4), (7, 6)] or predicted != 5 or b"return scale(" not in source:
                         raise ValueError(f"unexpected embedded calls: {pairs}")
                     if not any(e["caller"] == 10 and e["reason"] == "changed_expression" for e in actions):
                         raise ValueError("duplicate expression escaped revalidation")
