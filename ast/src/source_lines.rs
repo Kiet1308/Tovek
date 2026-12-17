@@ -324,11 +324,32 @@ pub(crate) fn condition(branch: &crate::If) -> SourceLines {
     lines
 }
 
+/// Lists ask for positions monotonically, sometimes repeating the
+/// previous lookahead. Leave an equal key in place so duplicates always
+/// resolve to the first occurrence. A table's hashed tags or merged
+/// metadata may be unordered. Preserve the same rule in that case.
+pub(crate) fn positions(origin: &node_origins::Origin) -> impl FnMut(usize) -> Option<u32> + '_ {
+    let mut parts = origin.parts();
+    let ordered = parts.is_sorted_by_key(|&(key, _)| key);
+    move |index| {
+        if !ordered {
+            return parts.iter().find(|&&(key, _)| key as usize == index).map(|&(_, line)| line);
+        }
+        while let Some((&(key, line), rest)) = parts.split_first() {
+            if key as usize >= index {
+                return (key as usize == index).then_some(line);
+            }
+            parts = rest;
+        }
+        None
+    }
+}
+
 /// Whether the source starts an argument of a call on a line of its own.
 pub(crate) fn arguments_on_lines(arguments: &[RValue], origin: &node_origins::Origin) -> bool {
     let (false, Some(mut end)) = (origin.parts().is_empty(), origin.1.first()) else { return false };
+    let mut line = positions(origin);
     arguments.iter().enumerate().any(|(index, argument)| {
-        let line = |index: usize| origin.parts().iter().find(|(part, _)| *part == index as u32).map(|(_, line)| *line);
         let start = line(index);
         let apart = start.is_some_and(|line| line > end);
         end = end_of(argument, start.unwrap_or(end), line(index + 1).unwrap_or(0)).max(start.unwrap_or(end));
@@ -340,16 +361,18 @@ pub(crate) fn arguments_on_lines(arguments: &[RValue], origin: &node_origins::Or
 fn end_of_list<'a>(items: impl Iterator<Item = &'a RValue>, origin: &node_origins::Origin, start: u32, next: u32) -> u32 {
     let mut first = None;
     let mut end = start;
+    let mut lookup = positions(origin);
     for (index, item) in items.enumerate() {
-        let line = origin.parts().iter().find(|(part, _)| *part == index as u32).map(|(_, line)| *line);
+        let line = lookup(index);
         if index == 0 { first = line; }
         end = end.max(end_of(item, line.unwrap_or(start), next));
     }
-    if let Some(last) = origin.parts().iter().map(|(_, line)| *line).max() { end = end.max(last); }
+    let last = origin.parts().iter().map(|(_, line)| *line).max();
+    if let Some(last) = last { end = end.max(last); }
     // Broken after the opening bracket, it closes on a line of its own.
     let broken = match first {
         Some(first) => first > start,
-        None => origin.parts().iter().any(|(_, line)| *line > start),
+        None => last.is_some_and(|line| line > start),
     };
     end + u32::from(broken)
 }
@@ -414,6 +437,25 @@ pub fn value(item: &RValue) -> SourceLines {
 mod tests {
     use super::*;
     use crate::{Block, Call, Global};
+
+    #[test]
+    fn sparse_operand_cursor_keeps_first_hits_and_repeated_lookahead() {
+        for order in [
+            vec![(0, 0), (0, 7), (2, 4), (2, 1), (5, 2), (RECEIVER, 7)],
+            vec![(RECEIVER, 9), (5, 2), (1, 4), (1, 9), (0, 5)],
+            Vec::new(),
+            (0..4000).map(|i| (2 * i, i + 1)).collect(),
+        ] {
+            let mut origin = node_origins::Origin::default();
+            for &(key, line) in &order { origin.add_part(key, line); }
+            let mut line = positions(&origin);
+            for index in (0..order.len() * 2 + 6).chain([RECEIVER as usize]) {
+                let expected = order.iter().find(|&&(part, _)| part as usize == index).map(|&(_, line)| line);
+                assert_eq!(line(index), expected);
+                assert_eq!(line(index), expected);
+            }
+        }
+    }
 
     #[test]
     fn gaps_survive_copies_without_changing_semantic_equality() {

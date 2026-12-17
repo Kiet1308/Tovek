@@ -3071,15 +3071,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     fn format_arg_list(&mut self, list: &[RValue], origin: &crate::node_origins::Origin, layout: Arguments) -> fmt::Result {
         let multiline = layout == Arguments::Lines;
         let outer_next = self.next_line;
+        let mut lookup = crate::source_lines::positions(origin);
         if multiline {
             self.line_break()?;
             self.indentation_level += 1;
         }
         for (index, rvalue) in list.iter().enumerate() {
             if multiline { self.indent()?; }
-            self.next_line = match origin.parts().iter().find(|(part, _)| *part as usize == index + 1) {
+            self.next_line = match lookup(index + 1) {
                 // It may follow on the line this one ends on.
-                Some((_, line)) => line.checked_add(u32::from(!multiline)),
+                Some(line) => line.checked_add(u32::from(!multiline)),
                 None if index + 1 == list.len() => outer_next.and_then(|line| line.checked_sub(u32::from(multiline))),
                 None => None,
             };
