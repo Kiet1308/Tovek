@@ -111,7 +111,7 @@ impl<W: fmt::Write> Formatter<'_, W> {
             layout_budget: Some(256),
             next_line: self.next_line,
             compact_annotations: self.compact_annotations,
-            inferred_calls: Default::default(),
+            output_plan: Default::default(),
         };
         let fits = render(&mut preview).is_ok();
         Preview { fits, multiline: width.already_multiline }

@@ -1,3 +1,6 @@
+//! Shared preparation for printing. A single walk indexes table allocation
+//! hints and counts inferred calls, including references in nested functions.
+//!
 //! Comments for the calls a de-inliner rebuilt. A rebuilt call carries its
 //! `rebuilt` attribute instead of a marker statement, so later passes fold and
 //! merge it like any other call. The formatter prints [`SITE_COMMENT`] at the
@@ -33,15 +36,15 @@ struct HelperCalls {
 /// hold one, a block statement's header node for its header.
 #[derive(Default)]
 struct Census {
+    tables: crate::statement_plan::TableHints,
     helpers: FxHashMap<u64, HelperCalls>,
     sites: FxHashSet<usize>,
 }
 
-/// The inferred calls of a whole tree, found before emission (a helper's
-/// definition prints before its calls), and where the site comment of the
-/// statement printing now stands.
+/// Immutable facts about the whole output and the current comment state.
+/// Sub-renderers borrow the same decisions without retaining AST owners.
 #[derive(Clone, Default)]
-pub(crate) struct InferredCalls {
+pub(crate) struct OutputPlan {
     census: Option<Rc<Census>>,
     site: Site,
 }
@@ -61,13 +64,17 @@ pub(crate) enum Site {
     Pending,
 }
 
-impl InferredCalls {
+impl OutputPlan {
     /// One walk over the tree, in the order it prints: an arm block two arms
     /// share prints, and counts, twice.
     pub(crate) fn count(block: &Block) -> Self {
         let mut census = Census::default();
         count_block(block, &mut census);
-        Self { census: (!census.sites.is_empty()).then(|| Rc::new(census)), site: Site::Off }
+        Self { census: (!census.sites.is_empty() || census.tables.needed()).then(|| Rc::new(census)), site: Site::Off }
+    }
+
+    pub(crate) fn group_initializer(&self, assign: &crate::Assign) -> bool {
+        self.census.as_ref().is_some_and(|c| c.tables.grouped(assign))
     }
 
     /// The comment on the definition line of the helper bound to `helper`,
@@ -151,6 +158,7 @@ fn own_address(statement: &Statement) -> usize {
 
 fn count_block(block: &Block, census: &mut Census) {
     for statement in block.iter() {
+        census.tables.observe(statement);
         let mut holds = matches!(statement, Statement::Call(call) if count_call(call, census));
         visit_own_values(statement, &mut |value| holds |= count_value(value, census));
         if holds {

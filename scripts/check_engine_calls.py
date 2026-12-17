@@ -19,6 +19,11 @@ from bytecode_dataflow import compare_dataflow
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "zero_hash_methods": """
+local record = f(7)
+for key in record do log(key, typeof(record[key])) end
+log(record:get(), record:show(), record:run())
+""",
     "import_argument_order": """
 local function exercise(lookup)
     local env = {}
@@ -654,7 +659,7 @@ def check_decisions(data, engine):
 
 
 def profiles(name):
-    if name == "import_argument_order":
+    if name in {"import_argument_order", "zero_hash_methods"}:
         # The stripped version can use the direct engine even when a
         # named input goes through the general CFG path.
         for opt in range(3):
@@ -687,7 +692,7 @@ def main():
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
             for opt, debug, engine in profiles(name):
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
-                pinned = name != "import_argument_order" or debug == 1
+                pinned = name not in {"import_argument_order", "zero_hash_methods"} or debug == 1
                 if opt == 2 and pinned and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
                 original = work / (name + ".luaubc")
@@ -746,7 +751,7 @@ def main():
                         flow = compare_dataflow(parse_chunk(raw, 1), parse_chunk(compiled.read_bytes(), 1))
                         if flow["status"] != "proved":
                             raise ValueError(f"{name} O{opt}: lost table evaluation order or result arity")
-                    if name == "store_hash" and target == opt:
+                    if name in {"store_hash", "zero_hash_methods"} and target == opt:
                         before, after = allocations(raw), allocations(compiled.read_bytes())
                         if not before or before != after:
                             raise ValueError(f"{name} O{opt} allocation changed from {before} to {after}")

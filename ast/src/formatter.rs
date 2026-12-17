@@ -16,14 +16,14 @@ use crate::{
 
 mod data;
 mod layout;
-mod site_comments;
+mod preparation;
 use layout::Arguments;
 use crate::statement_plan::{Statements, Form, Definition, compound_assignment_operator, declares_nil, should_wrap_left_rvalue};
 pub(crate) use crate::statement_plan::prints_as_compound;
 #[cfg(test)]
 use crate::statement_plan::local_shift;
-pub(crate) use site_comments::{InferredCalls, SITE_COMMENT};
-use site_comments::Site;
+pub(crate) use preparation::{OutputPlan, SITE_COMMENT};
+use preparation::Site;
 
 pub enum IndentationMode {
     Spaces(u8),
@@ -727,7 +727,7 @@ mod tests {
                 indentation_level: 0, indentation_mode: IndentationMode::Tab,
                 output: &mut output, colon_method_calls: Default::default(),
                 position_query: None, closure_observer: None, emission_map: None,
-                layout_budget: None, compact_annotations: false, next_line: None, inferred_calls: Default::default(),
+                layout_budget: None, compact_annotations: false, next_line: None, output_plan: Default::default(),
             };
             FORMAT_WORK.set(FormatWork::default());
             assert!(formatter.try_format_interpolation(bytes, &arguments).is_none());
@@ -1250,7 +1250,7 @@ mod tests {
             indentation_level: 0, indentation_mode: IndentationMode::Tab,
             output: &mut output, colon_method_calls: Default::default(), position_query: None,
             closure_observer: None, emission_map: None, layout_budget: None, compact_annotations: false,
-            next_line: Some(0), inferred_calls: Default::default(),
+            next_line: Some(0), output_plan: Default::default(),
         };
         let table = Table::new(vec![(None, boolean(true))]);
         formatter.format_table_as(&table, None, true, true).unwrap();
@@ -1615,7 +1615,7 @@ end");
         let mut formatter = super::Formatter { indentation_level: 0, indentation_mode: IndentationMode::Tab,
             output: &mut output, colon_method_calls: Default::default(), position_query: None, closure_observer: None,
             emission_map: Some(&mut exhausted), layout_budget: None, compact_annotations: true,
-            next_line: None, inferred_calls: Default::default() };
+            next_line: None, output_plan: Default::default() };
         formatter.format_comment(&crate::Comment::new(known.into())).unwrap();
         assert!(output.contains(known));
     }
@@ -1847,7 +1847,7 @@ pub(crate) fn format_arg_list(list: &[RValue]) -> String {
         emission_map: None,
         layout_budget: None,
         compact_annotations: false,
-        inferred_calls: Default::default(),
+        output_plan: Default::default(),
         next_line: None,
     }
     .format_arg_list(list, &Default::default(), Arguments::Flat);
@@ -1919,7 +1919,7 @@ pub struct Formatter<'a, W: fmt::Write> {
     pub(crate) layout_budget: Option<usize>,
     pub(crate) compact_annotations: bool,
     /// Inferred calls per helper, for the definition lines; empty in previews.
-    pub(crate) inferred_calls: InferredCalls,
+    pub(crate) output_plan: OutputPlan,
     /// The source line of what follows the value printing, where known.
     pub(crate) next_line: Option<u32>,
 }
@@ -2105,7 +2105,7 @@ pub fn write_with_emission_map<W: fmt::Write>(
             emission_map: detailed.then_some(&mut emission_map),
             layout_budget: None,
             compact_annotations,
-            inferred_calls: InferredCalls::count(main),
+            output_plan: OutputPlan::count(main),
             next_line: None,
         };
         formatter.format_block_no_indent(main)?;
@@ -2219,7 +2219,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             emission_map: None,
             layout_budget: None,
             compact_annotations: false,
-            inferred_calls: InferredCalls::count(main),
+            output_plan: OutputPlan::count(main),
             next_line: None,
         };
         formatter.format_block_no_indent(main)
@@ -2252,7 +2252,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             for _ in 0..item.breaks {
                 writeln!(self.output)?;
             }
-            let outer = self.inferred_calls.enter(!item.header && self.inferred_calls.holds(item.last));
+            let outer = self.output_plan.enter(!item.header && self.output_plan.holds(item.last));
             let outer_next = std::mem::replace(&mut self.next_line, item.next_line);
             self.format_statement(shift.as_ref().unwrap_or(item.last), header)?;
             self.next_line = outer_next;
@@ -2273,14 +2273,14 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     /// A block statement's header starts printing: its comment ends the
     /// header line, after `then`/`do` (see [`Self::end_site`]).
     fn begin_header_site<T>(&mut self, header: &T) -> Site {
-        let holds = self.inferred_calls.header_holds(header);
-        self.inferred_calls.enter(holds)
+        let holds = self.output_plan.header_holds(header);
+        self.output_plan.enter(holds)
     }
 
     /// The statement or header printed: the comment its last line still
     /// needs, if any; then the enclosing statement's state is back.
     fn end_site(&mut self, outer: Site) -> fmt::Result {
-        if self.inferred_calls.leave(outer) {
+        if self.output_plan.leave(outer) {
             self.site_comment()?;
         }
         Ok(())
@@ -2292,7 +2292,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     /// call followed by a function or a hugged table keeps its comment on
     /// its own first line.
     fn line_break(&mut self) -> fmt::Result {
-        if self.inferred_calls.line_ends() {
+        if self.output_plan.line_ends() {
             self.site_comment()?;
         }
         writeln!(self.output)
@@ -2693,7 +2693,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     /// The source has the function on one line, which fits.
     fn closure_on_line(&self, closure: &Closure) -> bool {
         crate::source_lines::function_on_line(closure)
-            && !self.inferred_calls.holds(&closure.function.lock().body[0])
+            && !self.output_plan.holds(&closure.function.lock().body[0])
             && self.fits_line(|preview| preview.format_closure_line(closure))
     }
 
@@ -2752,7 +2752,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         let mut definition_comment = None;
         if local_declaration && let LValue::Local(local) = name {
             self.format_local(local, "function_declaration")?;
-            definition_comment = self.inferred_calls.definition_comment(local.stable_id());
+            definition_comment = self.output_plan.definition_comment(local.stable_id());
         } else {
             self.format_lvalue(name)?;
         }
@@ -3303,7 +3303,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
 
     fn format_call_as(&mut self, call: &Call, layout: Arguments) -> fmt::Result {
         if call.is_inferred() {
-            self.inferred_calls.call_printed();
+            self.output_plan.call_printed();
         }
         let start = self.current_position();
         let wrap = call.group_callee || should_wrap_left_rvalue(&call.value);
@@ -3492,8 +3492,8 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         // a method call. Keep the outer site comment outside the backticks,
         // but use the final writer for positions, limits and closure events.
         let outer_next = self.next_line.take();
-        let detached = self.inferred_calls.detached();
-        let outer_sites = std::mem::replace(&mut self.inferred_calls, detached);
+        let detached = self.output_plan.detached();
+        let outer_sites = std::mem::replace(&mut self.output_plan, detached);
         let result = (|| {
             self.output.write_str("`")?;
             for (text, argument) in pieces.iter().zip(arguments) {
@@ -3514,7 +3514,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             self.output.write_str(&piece)?;
             self.output.write_str("`")
         })();
-        self.inferred_calls = outer_sites;
+        self.output_plan = outer_sites;
         self.next_line = outer_next;
         Some(result)
     }
@@ -3543,8 +3543,8 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     pub(crate) fn format_if(&mut self, r#if: &If) -> fmt::Result {
         if !r#if.is_scope()
             && crate::source_lines::branch_on_line(r#if)
-            && !self.inferred_calls.header_holds(r#if)
-            && !self.inferred_calls.holds(&r#if.then_block.lock()[0])
+            && !self.output_plan.header_holds(r#if)
+            && !self.output_plan.holds(&r#if.then_block.lock()[0])
             && self.fits_line(|preview| preview.format_if_line(r#if))
         {
             return self.format_if_line(r#if);
@@ -3716,7 +3716,10 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             } else if i + 1 == assign.right.len() && assign.left.len() > assign.right.len() {
                 self.format_filling_tail(rvalue)?;
             } else if assign.left.len() == 1 && assign.right.len() == 1 {
+                let group = self.output_plan.group_initializer(assign);
+                if group { write!(self.output, "(")?; }
                 self.format_hanging_value(rvalue)?;
+                if group { write!(self.output, ")")?; }
             } else {
                 self.format_rvalue(rvalue)?;
             }

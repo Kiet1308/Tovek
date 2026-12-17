@@ -124,7 +124,7 @@ impl fmt::Display for Closure {
             emission_map: None,
             layout_budget: None,
             compact_annotations: false,
-            inferred_calls: Default::default(),
+            output_plan: Default::default(),
             next_line: None,
         }
         .format_closure(self)

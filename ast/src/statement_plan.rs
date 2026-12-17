@@ -8,6 +8,9 @@ use crate::{
 };
 use itertools::Itertools;
 
+mod table_hints;
+pub(crate) use table_hints::TableHints;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Definition<'a> {
     pub name: &'a LValue,

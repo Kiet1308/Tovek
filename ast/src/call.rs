@@ -196,7 +196,7 @@ impl fmt::Display for Call {
             emission_map: None,
             layout_budget: None,
             compact_annotations: false,
-            inferred_calls: Default::default(),
+            output_plan: Default::default(),
             next_line: None,
         }
         .format_call(self)
@@ -280,7 +280,7 @@ impl fmt::Display for MethodCall {
             emission_map: None,
             layout_budget: None,
             compact_annotations: false,
-            inferred_calls: Default::default(),
+            output_plan: Default::default(),
             next_line: None,
         }
         .format_method_call(self)
