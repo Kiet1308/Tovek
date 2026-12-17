@@ -2206,22 +2206,19 @@ fn collapse_value_results(stmts: &mut Vec<Statement>, facts: &Collapse, live_out
     // at/after j" ⟺ `last_read[v]` is absent or `< j`. (The bounded `== 1`
     // read-count below stays an exact scan — a max-index cannot express "exactly
     // one".)
-    let mut last_read: FxHashMap<RcLocal, usize> = FxHashMap::default();
-    let mut last_write: FxHashMap<RcLocal, usize> = FxHashMap::default();
-    // Reuse the two scratch sets across statements (drain, don't reallocate),
-    // mirroring `build_last_occ`. `k` ascends, and within a statement every drained
-    // local is stored with the same `k`, so drain order is irrelevant.
-    let mut rd: FxHashSet<RcLocal> = FxHashSet::default();
-    let mut wr: FxHashSet<RcLocal> = FxHashSet::default();
-    for (k, s) in taken.iter().enumerate() {
-        collect_reads(std::slice::from_ref(s), &mut rd);
-        for v in rd.drain() {
-            last_read.insert(v, k);
-        }
-        collect_written(std::slice::from_ref(s), &mut wr);
-        for v in wr.drain() {
-            last_write.insert(v, k);
-        }
+    // One-past positions make a missing access zero. Both bounds see the
+    // same traversal of nested blocks, assignment addresses and closures.
+    #[derive(Default)]
+    struct Last { read_end: usize, write_end: usize }
+    let mut last: FxHashMap<u64, Last> = FxHashMap::default();
+    for (k, statement) in taken.iter().enumerate() {
+        local_queries::visit::<true, true>(std::slice::from_ref(statement), &mut |kind, v| {
+            let position = last.entry(v.stable_id()).or_default();
+            match kind {
+                local_queries::Access::Read => position.read_end = k + 1,
+                local_queries::Access::Write => position.write_end = k + 1,
+            }
+        });
     }
     // From the end, so that a value moved into the statement after it lets
     // the one before move in as well (`local a = f(); local b = g(); h(a,
@@ -2239,13 +2236,12 @@ fn collapse_value_results(stmts: &mut Vec<Statement>, facts: &Collapse, live_out
             && let Statement::Assign(a) = &statement
             && let Some((v, call)) = value_call_decl(a)
             && count_local_reads(std::slice::from_ref(next), &v) == 1
-            && last_read.get(&v).is_none_or(|k| k <= covers)
             && !live_out.contains(&v)
             && !crate::set_list::kept_apart(next)
             // `v`'s declaration is about to be removed, so `v` must not be
             // *written* anywhere we keep either — a later `v = ...` (e.g. inside
             // the collapsed `if`) would otherwise be left with no declaration.
-            && last_write.get(&v).is_none_or(|&k| k < i + 1)
+            && last.get(&v.stable_id()).is_none_or(|pos| pos.read_end <= *covers + 1 && pos.write_end <= i + 1)
             && let Some(collapsed) = collapse_use(next, &v, call, facts)
         {
             // The rebuilt call now lives inside `collapsed`, still carrying
@@ -2491,88 +2487,17 @@ pub(crate) fn reads_once(stmts: &[Statement], v: &RcLocal) -> bool {
 /// (set-presence ⟺ count > 0), but enumerates all read locals instead of
 /// counting one.
 pub(crate) fn collect_reads(stmts: &[Statement], out: &mut FxHashSet<RcLocal>) {
-    for s in stmts {
-        s.visit_local_reads(&mut |r| {
-            out.insert(r.clone());
-            true
-        });
-        match s {
-            Statement::If(f) => {
-                collect_reads(&f.then_block.lock().0, out);
-                collect_reads(&f.else_block.lock().0, out);
-            }
-            Statement::While(w) => collect_reads(&w.block.lock().0, out),
-            Statement::Repeat(r) => collect_reads(&r.block.lock().0, out),
-            Statement::NumericFor(nf) => collect_reads(&nf.block.lock().0, out),
-            Statement::GenericFor(gf) => collect_reads(&gf.block.lock().0, out),
-            _ => {}
-        }
-        visit_stmt_rvalues(s, &mut |rv| {
-            collect_reads_in_closures(rv, out);
-            true
-        });
-    }
-}
-
-/// Reads of locals captured inside closure bodies within `rv`. Structural mirror
-/// of `rvalue_closure_reads`.
-fn collect_reads_in_closures(rv: &RValue, out: &mut FxHashSet<RcLocal>) {
-    match rv {
-        RValue::Closure(c) => collect_reads(&c.function.0.lock().body.0, out),
-        RValue::Call(c) => {
-            collect_reads_in_closures(&c.value, out);
-            for a in &c.arguments {
-                collect_reads_in_closures(a, out);
-            }
-        }
-        RValue::MethodCall(m) => {
-            collect_reads_in_closures(&m.value, out);
-            for a in &m.arguments {
-                collect_reads_in_closures(a, out);
-            }
-        }
-        RValue::Index(ix) => {
-            collect_reads_in_closures(&ix.left, out);
-            collect_reads_in_closures(&ix.right, out);
-        }
-        RValue::Unary(u) => collect_reads_in_closures(&u.value, out),
-        RValue::Binary(b) => {
-            collect_reads_in_closures(&b.left, out);
-            collect_reads_in_closures(&b.right, out);
-        }
-        RValue::Table(t) => {
-            for (k, val) in &t.0 {
-                if let Some(k) = k {
-                    collect_reads_in_closures(k, out);
-                }
-                collect_reads_in_closures(val, out);
-            }
-        }
-        RValue::Select(Select::Call(c)) => {
-            collect_reads_in_closures(&c.value, out);
-            for a in &c.arguments {
-                collect_reads_in_closures(a, out);
-            }
-        }
-        RValue::Select(Select::MethodCall(m)) => {
-            collect_reads_in_closures(&m.value, out);
-            for a in &m.arguments {
-                collect_reads_in_closures(a, out);
-            }
-        }
-        RValue::IfExpression(e) => {
-            collect_reads_in_closures(&e.condition, out);
-            collect_reads_in_closures(&e.then_value, out);
-            collect_reads_in_closures(&e.else_value, out);
-        }
-        _ => {}
-    }
+    local_queries::visit::<true, false>(stmts, &mut |_, local| { out.insert(local.clone()); });
 }
 
 /// The locals a `repeat` condition reads, which its body's locals may be.
 fn condition_reads(condition: &RValue) -> FxHashSet<RcLocal> {
     let mut reads = FxHashSet::default();
-    collect_reads(&[Statement::Return(Return::new(vec![condition.clone()]))], &mut reads);
+    condition.visit_local_reads(&mut |local| {
+        reads.insert(local.clone());
+        true
+    });
+    local_queries::visit_closures::<true, false>(condition, &mut |_, local| { reads.insert(local.clone()); });
     reads
 }
 
@@ -2676,7 +2601,7 @@ impl<'a> Enclosing<'a> {
 struct Liveness<'a> {
     /// How far from the end of the block each local last occurs, which a
     /// splice above leaves as it is.
-    index: Option<FxHashMap<RcLocal, usize>>,
+    index: Option<FxHashMap<u64, usize>>,
     around: Option<&'a Enclosing<'a>>,
     declared_outside: std::cell::OnceCell<FxHashMap<RcLocal, usize>>,
 }
@@ -2713,27 +2638,24 @@ impl<'a> Liveness<'a> {
 /// rare accept; because the cursor only advances, occurrences below `from` are
 /// never queried (every future query uses `tail_start >= from`), so dropping them
 /// is sound.
-fn build_last_occ(stmts: &[Statement], from: usize) -> FxHashMap<RcLocal, usize> {
-    let mut last_occ: FxHashMap<RcLocal, usize> = FxHashMap::default();
+fn build_last_occ(stmts: &[Statement], from: usize) -> FxHashMap<u64, usize> {
+    let mut last_occ: FxHashMap<u64, usize> = FxHashMap::default();
     record_last_occ(stmts, from..stmts.len(), &mut last_occ);
     last_occ
 }
 
-fn record_last_occ(stmts: &[Statement], range: std::ops::Range<usize>, last_occ: &mut FxHashMap<RcLocal, usize>) {
+fn record_last_occ(stmts: &[Statement], range: std::ops::Range<usize>, last_occ: &mut FxHashMap<u64, usize>) {
     // Preserve a later occurrence outside the range. Inside it the last
     // visit wins, even if a rotation moved that occurrence to the left.
     let after = stmts.len() - range.end;
-    let mut occ: FxHashSet<RcLocal> = FxHashSet::default();
     for k in range {
-        collect_reads(&stmts[k..=k], &mut occ);
-        collect_written(&stmts[k..=k], &mut occ);
         let from_end = stmts.len() - k;
-        for v in occ.drain() {
-            let last = last_occ.entry(v).or_insert(from_end);
+        local_queries::visit::<true, true>(&stmts[k..=k], &mut |_, local| {
+            let last = last_occ.entry(local.stable_id()).or_insert(from_end);
             if *last > after {
                 *last = from_end;
             }
-        }
+        });
     }
 }
 
@@ -2762,7 +2684,8 @@ fn tail_has_live(
     // `from` are never inspected — see `build_last_occ`'s doc. Cheaper than from 0.
     let idx = last_occ.index.get_or_insert_with(|| build_last_occ(stmts, from));
     let tail = stmts.len() - tail_start;
-    set.iter().any(|v| idx.get(v).is_some_and(|&from_end| from_end <= tail)) || set.iter().any(|v| last_occ.live_after_block(v))
+    set.iter().any(|v| idx.get(&v.stable_id()).is_some_and(|&from_end| from_end <= tail))
+        || set.iter().any(|v| last_occ.live_after_block(v))
 }
 
 fn collapse_in_closures(rv: &mut RValue, facts: &Collapse) {
@@ -8215,8 +8138,9 @@ fn match_embedded_value(
     // write them anywhere, its nested blocks included. The call itself reads
     // those of written parameters ([`absorb_arguments`]).
     let mut host_locals = FxHashSet::default();
-    collect_reads(std::slice::from_ref(&host), &mut host_locals);
-    collect_written(std::slice::from_ref(&host), &mut host_locals);
+    local_queries::visit::<true, true>(std::slice::from_ref(&host), &mut |_, local| {
+        host_locals.insert(local.clone());
+    });
     fill_placeholder(&mut host, &placeholder, call.take().expect("the value taken"));
     if !host_locals.is_disjoint(&u.callee_locals) || tail_has_live(last_occ, stmts, i, d + 1, &u.callee_locals) {
         return None;
@@ -11054,7 +10978,7 @@ fn try_truth(
             specialize_block(&mut specialized, &bindings);
             let specialized = canonical::detached(specialized, true);
             // Below the floor only for a helper line evidence admits.
-            (!specialized.is_empty() && (t.evidence || anchor_score(&specialized, &t.param_order) >= 2))
+            (!specialized.is_empty() && (t.evidence || !below_anchor_floor(&specialized, &t.param_order, 0)))
                 .then(|| std::rc::Rc::new(specialized))
         })
         .clone()?;
@@ -12607,7 +12531,7 @@ fn any_structural_target(body: &Block, copies: Option<&evidence::Copies>) -> boo
         let loop_exit = kind == TKind::Value && !value_leaf_shape(&pattern)
             && (loop_return_split(&pattern).is_some() || loop_exit_shape(&pattern));
         // Below the floor only where line info shows copies (E1).
-        if anchor_score(&pattern, &g.parameters) + LOOP_EXIT_ANCHORS * usize::from(loop_exit) < 2
+        if below_anchor_floor(&pattern, &g.parameters, LOOP_EXIT_ANCHORS * usize::from(loop_exit))
             && !g.bytecode_proto_id.is_some_and(|proto| copies.is_some_and(|copies| copies.inlined_anywhere(proto)))
         {
             return false;
@@ -13771,7 +13695,7 @@ fn helper_gate<'a>(f_local: &RcLocal, g: &'a Function, lines: Option<&std::rc::R
     }
     let inlined = g.bytecode_proto_id.is_some_and(|proto| lines.is_some_and(|lines| lines.copies.inlined_anywhere(proto)));
     let exits_loop = loop_exit_at.is_some() || kind == TKind::Value && !value_leaf_shape(&pat);
-    let evidence = anchor_score(&pat, &g.parameters) + LOOP_EXIT_ANCHORS * usize::from(exits_loop) < 2;
+    let evidence = below_anchor_floor(&pat, &g.parameters, LOOP_EXIT_ANCHORS * usize::from(exits_loop));
     if evidence && !inlined {
         return Err(HelperAnalysis::RefusedLater(RejectReason::LowAnchorScore));
     }
@@ -13794,44 +13718,38 @@ fn analyze_helper(
     // Written params (see `Target::written_params`) are matched as callee
     // locals: the site materialises them as `local L = ARG` copies, or
     // coalesced them into a dead caller local (`absorb_arguments`).
-    let mut body_written: FxHashSet<RcLocal> = FxHashSet::default();
-    collect_written(&g.body.0, &mut body_written);
-    let written_params: Vec<RcLocal> = g
-        .parameters
-        .iter()
-        .filter(|p| body_written.contains(*p))
-        .cloned()
+    #[derive(Default)]
+    struct Usage { read: bool, written: bool }
+
+    // Inspect the original helper, including nested closures. Normalizing
+    // the pattern may remove a parameter read. Only parameters are queried.
+    let mut usage: FxHashMap<_, _> = g.parameters.iter()
+        .map(|parameter| (parameter.stable_id(), Usage::default()))
         .collect();
-    let params: FxHashSet<RcLocal> = g
-        .parameters
-        .iter()
-        .filter(|p| !body_written.contains(*p))
-        .cloned()
-        .collect();
-    // F6a: parameters the body never READS. Build the read-set in ONE pass over
-    // the RAW body (`g.body.0`) — O(body + params), not a per-param re-traversal,
-    // and over the body the helper ACTUALLY runs, which decouples F6a soundness
-    // from canon's drop-semantics (canon only ever removes read-free statements,
-    // so this yields the identical set today, but is self-evidently correct even
-    // if canon ever changes). `collect_reads` also enters the bodies of the
-    // closures `body_unsafe` admits, so a read there counts too.
-    //
-    // A WRITTEN param needs no special case: it appears in the body as an
-    // `LValue::Local(p)`, which `unify_local`'s param-identity branch forces the
-    // candidate to write through the *same* callee local — impossible at the call
-    // site (the caller writes a different register), so the whole match fails in
-    // `unify_block` BEFORE `try_unify_site`'s args loop. That holds whether or not
-    // the param is also read: a pure write-only `p = X` IS classified unread here
-    // (it has zero reads), but it can still never receive a wrong `nil`, because
-    // the site is refused upstream.
-    let mut body_reads: FxHashSet<RcLocal> = FxHashSet::default();
-    collect_reads(&g.body.0, &mut body_reads);
-    let unread: FxHashSet<RcLocal> = g
-        .parameters
-        .iter()
-        .filter(|p| !body_reads.contains(*p))
-        .cloned()
-        .collect();
+    if !usage.is_empty() {
+        local_queries::visit::<true, true>(&g.body.0, &mut |kind, local| {
+            if let Some(entry) = usage.get_mut(&local.stable_id()) {
+                match kind {
+                    local_queries::Access::Read => entry.read = true,
+                    local_queries::Access::Write => entry.written = true,
+                }
+            }
+        });
+    }
+    let mut written_params = Vec::new();
+    let mut params = FxHashSet::default();
+    let mut unread = FxHashSet::default();
+    for parameter in &g.parameters {
+        let access = &usage[&parameter.stable_id()];
+        if access.written {
+            written_params.push(parameter.clone());
+        } else {
+            params.insert(parameter.clone());
+        }
+        if !access.read {
+            unread.insert(parameter.clone());
+        }
+    }
     // §8 + P6: a Value target whose canon'd body is `<K leading non-branch
     // callee statements> ; <value branch>` is matched at the call site with the
     // RESULT-register decl INTERPOSED after those K leading statements (those
@@ -13881,7 +13799,7 @@ fn analyze_helper(
         .map(|raw| (canon(&raw), raw))
         .filter(|(pattern, _)| !pattern.is_empty() && !block_has_return(pattern))
         .map(|(pattern, raw)| {
-            let below_floor = anchor_score(&pattern, &g.parameters) < 2;
+            let below_floor = below_anchor_floor(&pattern, &g.parameters, 0);
             (pattern, raw, below_floor)
         })
         .filter(|&(_, _, below_floor)| !below_floor || inlined);
@@ -14126,7 +14044,7 @@ fn specialization_variants(t: &Target, common: &TargetCommon, raw: &[Statement])
             };
             // Below the floor, a variant needs line evidence too.
             if changed {
-                let below_floor = anchor_score(&specialized, &t.param_order) < 2;
+                let below_floor = below_anchor_floor(&specialized, &t.param_order, 0);
                 if !below_floor || inlined {
                     shapes.push((truth, specialized, below_floor));
                 }
@@ -14947,44 +14865,7 @@ pub(crate) fn collect_declared_locals(stmts: &[Statement], out: &mut FxHashSet<R
 }
 
 pub(crate) fn collect_written(stmts: &[Statement], out: &mut FxHashSet<RcLocal>) {
-    for s in stmts {
-        match s {
-            Statement::Assign(a) => {
-                for l in &a.left {
-                    if let LValue::Local(x) = l {
-                        out.insert(x.clone());
-                    }
-                }
-            }
-            Statement::NumericFor(nf) => {
-                out.insert(nf.counter.clone());
-                collect_written(&nf.block.lock().0, out);
-            }
-            Statement::GenericFor(gf) => {
-                for x in &gf.res_locals {
-                    out.insert(x.clone());
-                }
-                collect_written(&gf.block.lock().0, out);
-            }
-            Statement::SetList(sl) => {
-                out.insert(sl.object_local.clone());
-            }
-            Statement::If(f) => {
-                collect_written(&f.then_block.lock().0, out);
-                collect_written(&f.else_block.lock().0, out);
-            }
-            Statement::While(w) => collect_written(&w.block.lock().0, out),
-            Statement::Repeat(r) => collect_written(&r.block.lock().0, out),
-            _ => {}
-        }
-        // also any writes performed inside closures in this statement's rvalues
-        // (a closure that captures and writes an upvalue) — by `RcLocal` identity
-        // these are the same locals after `link_upvalues`.
-        visit_stmt_rvalues(s, &mut |rv| {
-            collect_written_in_closures(rv, out);
-            true
-        });
-    }
+    local_queries::visit::<false, true>(stmts, &mut |_, local| { out.insert(local.clone()); });
 }
 
 /// The locals evaluating `value` reads the values of: a closure captures by
@@ -15013,56 +14894,7 @@ fn reads_on_evaluation(value: &RValue) -> Vec<&RcLocal> {
 }
 
 fn collect_written_in_closures(rv: &RValue, out: &mut FxHashSet<RcLocal>) {
-    match rv {
-        RValue::Closure(c) => collect_written(&c.function.0.lock().body.0, out),
-        RValue::Call(c) => {
-            collect_written_in_closures(&c.value, out);
-            for a in &c.arguments {
-                collect_written_in_closures(a, out);
-            }
-        }
-        RValue::MethodCall(m) => {
-            collect_written_in_closures(&m.value, out);
-            for a in &m.arguments {
-                collect_written_in_closures(a, out);
-            }
-        }
-        RValue::Index(i) => {
-            collect_written_in_closures(&i.left, out);
-            collect_written_in_closures(&i.right, out);
-        }
-        RValue::Unary(u) => collect_written_in_closures(&u.value, out),
-        RValue::Binary(b) => {
-            collect_written_in_closures(&b.left, out);
-            collect_written_in_closures(&b.right, out);
-        }
-        RValue::Table(t) => {
-            for (k, val) in &t.0 {
-                if let Some(k) = k {
-                    collect_written_in_closures(k, out);
-                }
-                collect_written_in_closures(val, out);
-            }
-        }
-        RValue::Select(Select::Call(c)) => {
-            collect_written_in_closures(&c.value, out);
-            for a in &c.arguments {
-                collect_written_in_closures(a, out);
-            }
-        }
-        RValue::Select(Select::MethodCall(m)) => {
-            collect_written_in_closures(&m.value, out);
-            for a in &m.arguments {
-                collect_written_in_closures(a, out);
-            }
-        }
-        RValue::IfExpression(e) => {
-            collect_written_in_closures(&e.condition, out);
-            collect_written_in_closures(&e.then_value, out);
-            collect_written_in_closures(&e.else_value, out);
-        }
-        _ => {}
-    }
+    local_queries::visit_closures::<false, true>(rv, &mut |_, local| { out.insert(local.clone()); });
 }
 
 /// How specific a helper's pattern is: its fixed names
@@ -15071,13 +14903,28 @@ fn collect_written_in_closures(rv: &RValue, out: &mut FxHashSet<RcLocal>) {
 /// with itself, like a global; a parameter or a local of the body binds to
 /// anything.
 fn anchor_score(pattern: &[Statement], parameters: &[RcLocal]) -> usize {
-    let mut used = FxHashSet::default();
-    collect_reads(pattern, &mut used);
-    collect_written(pattern, &mut used);
+    anchors_in_block(pattern) + outer_anchors(pattern, parameters)
+}
+
+/// Ordinary matching only needs the threshold. Preserve the full score in
+/// the diagnostic above, without building sets for an already specific body.
+fn below_anchor_floor(pattern: &[Statement], parameters: &[RcLocal], bonus: usize) -> bool {
+    if bonus >= 2 { return false; }
+    let fixed = bonus + anchors_in_block(pattern);
+    fixed < 2 && fixed + outer_anchors(pattern, parameters) < 2
+}
+
+fn outer_anchors(pattern: &[Statement], parameters: &[RcLocal]) -> usize {
     let mut own = FxHashSet::default();
     collect_declared_locals(pattern, &mut own);
-    let outer = used.iter().filter(|l| !own.contains(*l) && !parameters.contains(l)).count();
-    anchors_in_block(pattern) + outer
+    own.extend(parameters.iter().cloned());
+    let mut outer = FxHashSet::default();
+    local_queries::visit::<true, true>(pattern, &mut |_, local| {
+        if !own.contains(local) {
+            outer.insert(local.stable_id());
+        }
+    });
+    outer.len()
 }
 
 fn anchors_in_block(stmts: &[Statement]) -> usize {
