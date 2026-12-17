@@ -41,6 +41,12 @@ class PerProfileGate(unittest.TestCase):
         self.assertEqual(result["transitions"]["unknown->proved"], 1)
         self.assertEqual([r["opt"] for r in result["regressions"]], [0])
 
+    def test_directive_replay_cannot_replace_a_lost_certificate(self):
+        row = self.report["rows"][0]
+        row["dataflow"]["status"] = "different"
+        row["directive_check"] = dict(status="replayed", dataflow=dict(status="proved"))
+        self.assertEqual(self.check()["regressions"][0]["current"], "different")
+
     def test_failures_and_new_disagreements_are_reported(self):
         self.assertEqual(self.check()["regressions"], [])
         a, b, c = self.report["rows"]
