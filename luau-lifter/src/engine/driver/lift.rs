@@ -67,6 +67,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
     let mut twins = Vec::new();
     let twin_globals = std::cell::OnceCell::new();
     let mut loaded_constants = ast::closure_identity::LoadedConstants::default();
+    let mut workspace = route::Workspace::default();
     while let Some((ast_func, func_id, static_function_id)) = stack.pop() {
         ast::reconstruction_search::register_function(Arc::as_ptr(&ast_func) as usize, func_id);
         let lines = facts.source_lines(func_id);
@@ -92,6 +93,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
         let region = if request.settings.engine == Engine::Adaptive {
             route::lower(
                 ctx,
+                &mut workspace,
                 func_id,
                 &lines,
                 static_function_id.as_deref(),

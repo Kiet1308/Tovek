@@ -480,11 +480,52 @@ fn guard(
 }
 
 pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
+    propose_in(ir, &mut Workspace::default())
+}
+
+/// Scratch for a single lifting job. Successful steps, bindings and
+/// inputs leave this workspace and travel with the proposal.
+#[derive(Default)]
+pub(super) struct Workspace {
+    steps: Vec<Step>,
+    bindings: Vec<Option<BindingId>>,
+    inputs: Vec<ValueId>,
+    origin: Vec<ValueId>,
+    uses: Vec<(usize, Option<BlockId>)>,
+    limits: Vec<BlockId>,
+}
+
+impl Workspace {
+    pub(super) fn recycle(&mut self, mut plan: RegionPlan) {
+        use super::scratch::empty;
+        empty(&mut plan.steps);
+        empty(&mut plan.inputs);
+        empty(&mut plan.bindings);
+        self.steps = plan.steps;
+        self.inputs = plan.inputs;
+        self.bindings = plan.bindings;
+    }
+}
+
+pub(super) fn propose_in(
+    ir: &FunctionIr<'_>,
+    scratch: &mut Workspace,
+) -> Result<RegionPlan, Issue> {
+    let result = build_plan(ir, scratch);
+    super::scratch::empty(&mut scratch.origin);
+    super::scratch::empty(&mut scratch.uses);
+    super::scratch::empty(&mut scratch.limits);
+    result
+}
+
+fn build_plan(ir: &FunctionIr<'_>, scratch: &mut Workspace) -> Result<RegionPlan, Issue> {
     let mut joins = joins::Joins::default();
     let mut carried = Vec::new();
-    let mut bindings = vec![None; ir.values.len()];
+    let mut bindings = std::mem::take(&mut scratch.bindings);
+    bindings.resize(ir.values.len(), None);
     let mut binding_count = 0usize;
-    let mut origin = Vec::with_capacity(ir.values.len());
+    let origin = &mut scratch.origin;
+    origin.reserve(ir.values.len());
     for (i, value) in ir.values.iter().enumerate() {
         match value.definition {
             Definition::Parameter => {
@@ -514,8 +555,10 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
         }
     }
-    let mut inputs = Vec::with_capacity(ir.reads.len());
-    let mut uses = vec![(0usize, None); ir.values.len()];
+    let mut inputs = std::mem::take(&mut scratch.inputs);
+    inputs.reserve(ir.reads.len());
+    let uses = &mut scratch.uses;
+    uses.resize(ir.values.len(), (0, None));
     let mut storage = storage::Storage::for_closures(ir);
     storage.preserve_loop_snapshots(ir, &carried);
     for cycle in &carried {
@@ -568,9 +611,10 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             }
         }
     }
-    let mut steps: Vec<Step> = Vec::with_capacity(ir.ops.len());
+    let mut steps = std::mem::take(&mut scratch.steps);
+    steps.reserve(ir.ops.len());
     let mut marker = None;
-    let mut limits = Vec::new();
+    let limits = &mut scratch.limits;
     let mut loops = transfers::Active::default();
     let mut constructors = constructors::Constructors::default();
     let mut record_end = 0;
@@ -665,7 +709,7 @@ pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
             LOP_JUMPIFNOT | LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
             | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                guard(ir, op, OpId(i as u32), &mut limits, &mut loops)?
+                guard(ir, op, OpId(i as u32), limits, &mut loops)?
             }
             LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_SETTABLE | LOP_SETTABLEKS
             | LOP_SETTABLEN | LOP_SETUDATAKS => Action::Statement,

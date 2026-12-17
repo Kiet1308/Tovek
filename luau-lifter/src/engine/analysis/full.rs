@@ -241,12 +241,26 @@ fn demand_driven_versions_match_edge_split_full_sweeps() {
             continue;
         };
         programs += 1;
+        let mut workspace = Workspace::default();
         for (index, function) in program.functions.iter().enumerate() {
             if function.instructions.len() > 1024 {
                 continue;
             }
             for normalized in [false, true] {
-                let Ok(ir) = construct(ProtoId(index as u32), function, normalized) else {
+                let id = ProtoId(index as u32);
+                let fresh = construct(id, function, normalized, &mut Workspace::default());
+                if normalized {
+                    let actual = workspace.with_output(id, function, |ir| {
+                        same_ir(fresh.as_ref().expect("unexpected acceptance"), ir);
+                        Ok(())
+                    });
+                    assert_eq!(
+                        actual.err().as_ref(),
+                        fresh.as_ref().err(),
+                        "{path:?} prototype {index}"
+                    );
+                }
+                let Ok(ir) = fresh else {
                     continue;
                 };
                 if usize::from(function.max_stack_size) * ir.blocks.len() > 8192 {
@@ -276,4 +290,23 @@ fn demand_driven_versions_match_edge_split_full_sweeps() {
     );
     assert!(programs >= 166 && checked[0] >= 1074 && checked[1] >= 1070);
     assert!(joins >= 1000 && split >= 2200);
+}
+
+/// Compare both directions of every index, not only final source text.
+/// The raw instruction and constant slices must be the current prototype's.
+pub(super) fn same_ir(a: &FunctionIr<'_>, b: &FunctionIr<'_>) {
+    assert_eq!(a.proto, b.proto);
+    assert!(std::ptr::eq(a.code, b.code));
+    assert!(std::ptr::eq(a.constants, b.constants));
+    assert_eq!(a.ops, b.ops);
+    assert_eq!(a.by_pc, b.by_pc);
+    assert_eq!(a.blocks, b.blocks);
+    assert_eq!(a.edges, b.edges);
+    assert_eq!(a.reads, b.reads);
+    assert_eq!(a.values, b.values);
+    assert_eq!(a.incoming, b.incoming);
+    assert_eq!(a.packs, b.packs);
+    assert_eq!(a.cells, b.cells);
+    assert_eq!(a.closures, b.closures);
+    assert_eq!(a.captures, b.captures);
 }

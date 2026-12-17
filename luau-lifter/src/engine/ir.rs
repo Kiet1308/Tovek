@@ -120,7 +120,7 @@ pub(super) enum Cell {
 
 /// A static creation site. Multiple executions of NEWCLOSURE at the same
 /// site can allocate distinct objects, including on successive iterations.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct ClosureSite {
     pub op: OpId,
     pub child: ProtoId,
@@ -203,14 +203,14 @@ pub(super) struct Edge {
     pub kind: EdgeKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Block {
     pub ops: Span,
     pub outgoing: Span,
     pub incoming: Vec<EdgeId>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Op {
     pub pc: Pc,
     pub end: Pc,
@@ -224,7 +224,7 @@ pub(super) struct Op {
     pub form: Form,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Form {
     Plain,
     /// A comparison followed by two private, complementary LOADBs.
@@ -234,7 +234,7 @@ pub(super) enum Form {
     Advance,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ForPair {
     pub base: Reg,
     pub step: Pc,
@@ -242,7 +242,7 @@ pub(super) struct ForPair {
     pub count: u8,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Comparison {
     pub result: Reg,
     pub negate: bool,

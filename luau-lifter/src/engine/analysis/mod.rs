@@ -7,6 +7,8 @@ mod layout;
 mod loops;
 mod operations;
 mod ssa;
+mod workspace;
+pub(super) use workspace::Workspace;
 #[cfg(test)]
 mod tests;
 
@@ -21,18 +23,25 @@ pub(super) use layout::fits_direct;
 use ssa::Versions;
 
 pub(super) fn build(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {
-    construct(proto, f, false)
+    construct(proto, f, false, &mut Workspace::default())
 }
 
 pub(super) fn for_output(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>, Issue> {
-    construct(proto, f, true)
+    construct(proto, f, true, &mut Workspace::default())
 }
 
-fn construct(proto: ProtoId, f: &Function, for_output: bool) -> Result<FunctionIr<'_>, Issue> {
-    let mut ir = layout::layout(proto, f, for_output)?;
-    let mut versions = Versions::new(&mut ir, f.max_stack_size, f.num_parameters)?;
+fn construct<'a>(
+    proto: ProtoId,
+    f: &'a Function,
+    for_output: bool,
+    workspace: &mut Workspace<'a>,
+) -> Result<FunctionIr<'a>, Issue> {
+    let mut ir = layout::layout(proto, f, for_output, workspace)?;
+    let versions = &mut workspace.versions;
+    versions.start(&mut ir, f.max_stack_size, f.num_parameters)?;
     let mut open = None;
-    let mut refs = Vec::new();
+    let refs = &mut workspace.refs;
+    refs.clear();
     for at in 0..ir.ops.len() {
         let id = OpId(at as u32);
         let pc = ir.op(id).pc;
@@ -101,7 +110,7 @@ fn construct(proto: ProtoId, f: &Function, for_output: bool) -> Result<FunctionI
                 op_code: LOP_NEWCLOSURE | LOP_DUPCLOSURE,
                 ..
             } => {
-                closure(&mut ir, f, id, &mut versions, &mut refs)?;
+                closure(&mut ir, f, id, versions, refs)?;
             }
             Instruction::BC {
                 op_code: LOP_CLOSEUPVALS,

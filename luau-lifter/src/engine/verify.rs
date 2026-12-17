@@ -24,6 +24,11 @@ impl<'ir, 'code> Checked<'ir, 'code> {
     pub fn parts(&self) -> (&'ir FunctionIr<'code>, &RegionPlan) {
         (self.ir, &self.plan)
     }
+
+    /// Consuming the checked value revokes the right to emit it.
+    pub fn recycle(self, planner: &mut super::plan::Workspace) {
+        planner.recycle(self.plan);
+    }
 }
 
 #[cfg(test)]
@@ -39,6 +44,37 @@ pub(super) fn check_evaluation<'ir, 'code>(
     plan: RegionPlan,
     evaluation: Evaluation<'_>,
 ) -> Result<Checked<'ir, 'code>, Issue> {
+    check_in(ir, plan, evaluation, &mut Workspace::default())
+}
+
+/// The replay derives its own source and storage maps. No memory is
+/// shared with the builder's version map or the planner's use counts.
+#[derive(Default)]
+pub(super) struct Workspace {
+    storage: Vec<Option<ValueId>>,
+    sources: Vec<ValueId>,
+    seen: Vec<bool>,
+}
+
+pub(super) fn check_in<'ir, 'code>(
+    ir: &'ir FunctionIr<'code>,
+    plan: RegionPlan,
+    evaluation: Evaluation<'_>,
+    scratch: &mut Workspace,
+) -> Result<Checked<'ir, 'code>, Issue> {
+    let result = replay(ir, plan, evaluation, scratch);
+    super::scratch::empty(&mut scratch.storage);
+    super::scratch::empty(&mut scratch.sources);
+    super::scratch::empty(&mut scratch.seen);
+    result
+}
+
+fn replay<'ir, 'code>(
+    ir: &'ir FunctionIr<'code>,
+    plan: RegionPlan,
+    evaluation: Evaluation<'_>,
+    scratch: &mut Workspace,
+) -> Result<Checked<'ir, 'code>, Issue> {
     if ir.proto != plan.proto
         || plan.steps.len() != ir.ops.len()
         || plan.inputs.len() != ir.reads.len()
@@ -53,10 +89,10 @@ pub(super) fn check_evaluation<'ir, 'code>(
     carried::check(ir, &plan, &scopes)?;
     closures::lifetimes(ir, &plan)?;
     let mut merged = 0usize;
-    let mut storage = vec![None; plan.binding_count];
-    let mut sources = (0..ir.values.len())
-        .map(|v| ValueId(v as u32))
-        .collect::<Vec<_>>();
+    let storage = &mut scratch.storage;
+    storage.resize(plan.binding_count, None);
+    let sources = &mut scratch.sources;
+    sources.extend((0..ir.values.len()).map(|v| ValueId(v as u32)));
     for (slot, value) in ir.values.iter().enumerate() {
         if carried::owner(&plan, ValueId(slot as u32), value.definition) {
             continue;
@@ -116,10 +152,11 @@ pub(super) fn check_evaluation<'ir, 'code>(
         return Err(Pc(0).issue(Refusal::Unsafe("unassigned_binding")));
     }
     let mut dispatch = None;
+    scratch.seen.resize(ir.ops.len(), false);
     let mut replay = Replay {
         ir,
         plan: &plan,
-        seen: vec![false; ir.ops.len()],
+        seen: &mut scratch.seen,
         previous: None,
         evaluation,
         scopes,
@@ -361,11 +398,11 @@ pub(super) fn check_evaluation<'ir, 'code>(
 struct Replay<'a, 'code> {
     ir: &'a FunctionIr<'code>,
     plan: &'a RegionPlan,
-    seen: Vec<bool>,
+    seen: &'a mut [bool],
     previous: Option<OpId>,
     evaluation: Evaluation<'a>,
     scopes: control::Scopes,
-    storage: Vec<Option<ValueId>>,
+    storage: &'a mut [Option<ValueId>],
 }
 
 impl Replay<'_, '_> {

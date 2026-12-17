@@ -12,9 +12,17 @@ use super::super::{
 };
 use crate::op_code::OpCode::*;
 
+#[derive(Default)]
+pub(super) struct Workspace<'a> {
+    analysis: analysis::Workspace<'a>,
+    planner: plan::Workspace,
+    verifier: verify::Workspace,
+}
+
 /// Reject expensive general cases by opcode before allocating an SSA arena.
-pub(super) fn lower(
-    context: &super::Context<'_, '_>,
+pub(super) fn lower<'a>(
+    context: &super::Context<'a, '_>,
+    workspace: &mut Workspace<'a>,
     function: usize,
     lines: &[Option<u32>],
     static_name: Option<&str>,
@@ -46,36 +54,40 @@ pub(super) fn lower(
         return Err(Pc(i as u32).issue(Unsupported(reason)));
     }
     let _profile = ast::telemetry::Span::new("REGION_PLAN");
-    let ir = analysis::for_output(ProtoId(function as u32), proto)?;
-    let mut proposed = plan::propose(&ir)?;
-    proposed.preserve_closures(&ir, facts, context.factories())?;
-    proposed.preserve_layout(&ir, lines);
-    let evaluation = Evaluation {
-        stable_builtins: present::standard_libraries(context.options, &context.globals),
-        readonly: facts
-            .captures
-            .readonly
-            .get(function)
-            .map_or(&[], Vec::as_slice),
-    };
-    proposed.arrange(&ir, evaluation)?;
-    proposed.check_cost(&ir, lines)?;
-    let checked = {
-        let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
-        verify::check_evaluation(&ir, proposed, evaluation)?
-    };
-    // No local is allocated until a plan passes. Save the allocator so
-    // synthetic register identities in a trace cannot affect the next job.
-    let outer = ast::current_local_id();
-    ast::set_local_id_base(id_base);
-    let emitted = emit::emit(
-        &checked,
-        &facts.chunk,
-        lines,
-        static_name,
-        context.options.emit_binding_provenance,
-        facts.chunk.version == 9 && facts.globals.sized_by_stores,
-    );
-    ast::set_local_id_base(outer);
-    emitted
+    workspace
+        .analysis
+        .with_output(ProtoId(function as u32), proto, |ir| {
+            let mut proposed = plan::propose_in(ir, &mut workspace.planner)?;
+            proposed.preserve_closures(ir, facts, context.factories())?;
+            proposed.preserve_layout(ir, lines);
+            let evaluation = Evaluation {
+                stable_builtins: present::standard_libraries(context.options, &context.globals),
+                readonly: facts
+                    .captures
+                    .readonly
+                    .get(function)
+                    .map_or(&[], Vec::as_slice),
+            };
+            proposed.arrange(ir, evaluation)?;
+            proposed.check_cost(ir, lines)?;
+            let checked = {
+                let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
+                verify::check_in(ir, proposed, evaluation, &mut workspace.verifier)?
+            };
+            // No local is allocated until a plan passes. Save the allocator so
+            // synthetic register identities in a trace cannot affect the next job.
+            let outer = ast::current_local_id();
+            ast::set_local_id_base(id_base);
+            let emitted = emit::emit(
+                &checked,
+                &facts.chunk,
+                lines,
+                static_name,
+                context.options.emit_binding_provenance,
+                facts.chunk.version == 9 && facts.globals.sized_by_stores,
+            );
+            ast::set_local_id_base(outer);
+            checked.recycle(&mut workspace.planner);
+            emitted
+        })
 }

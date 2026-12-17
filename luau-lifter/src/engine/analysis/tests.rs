@@ -1031,3 +1031,134 @@ fn a_loop_seed_move_needs_storage_independent_of_its_parameter() {
     proposed.steps[seed.index()].action = plan::Action::Forward;
     assert!(verify::check(&ir, proposed).is_err());
 }
+
+#[test]
+fn reuse_survives_malformed_operands_refused_plans_and_large_inputs() {
+    let mut fresh = function(
+        1,
+        vec![
+            ad(LOP_NEWCLOSURE, 1, 0),
+            bc(LOP_CAPTURE, 1, 0, 0),
+            bc(LOP_RETURN, 1, 2, 0),
+        ],
+    );
+    fresh.functions.push(16);
+    let plain = function(1, vec![bc(LOP_RETURN, 0, 2, 0)]);
+    let bad = function(0, vec![ad(LOP_LOADN, 1, 5), bc(LOP_RETURN, 0, 2, 0)]);
+    let mut many = vec![ad(LOP_LOADN, 0, 42); super::layout::SMALL_FRAME];
+    many.push(bc(LOP_RETURN, 0, 2, 0));
+    let wide = function(0, many);
+    let mut workspace = Workspace::default();
+    let id = ProtoId(17);
+    let mut address = None;
+    let rejection = Pc(0).issue(Refusal::Unsupported("refused_test_plan"));
+    let result = workspace.with_output(id, &fresh, |ir| {
+        assert_eq!(ir.captures.len(), 1);
+        address = Some(ir.ops.as_ptr());
+        Err::<(), _>(rejection)
+    });
+    assert_eq!(result, Err(rejection));
+    workspace
+        .with_output(ProtoId(18), &plain, |ir| {
+            assert_eq!(Some(ir.ops.as_ptr()), address);
+            super::full::same_ir(&for_output(ProtoId(18), &plain).unwrap(), ir);
+            Ok(())
+        })
+        .unwrap();
+    workspace
+        .with_output(ProtoId(19), &wide, |ir| {
+            assert_ne!(Some(ir.ops.as_ptr()), address);
+            Ok(())
+        })
+        .unwrap();
+    workspace
+        .with_output(ProtoId(20), &plain, |ir| {
+            assert_eq!(Some(ir.ops.as_ptr()), address);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        workspace.with_output(id, &bad, |_| panic!("unexpected callback")),
+        Err::<(), _>(Pc(1).issue(Refusal::Unsupported("unbound_register")))
+    );
+    workspace
+        .with_output(id, &fresh, |ir| {
+            super::full::same_ir(&for_output(id, &fresh).unwrap(), ir);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_large_allocation_is_released_even_if_it_contains_only_one_value() {
+    let mut buf = Vec::<u64>::with_capacity(8192);
+    buf.push(1);
+    crate::engine::scratch::empty(&mut buf);
+    assert_eq!(buf.capacity(), 0);
+    let mut plain = vec![9u32; 16];
+    let p = plain.as_ptr();
+    crate::engine::scratch::empty(&mut plain);
+    assert_eq!(plain.len(), 0);
+    assert_eq!(plain.as_ptr(), p);
+}
+
+#[test]
+fn a_rejected_plan_never_seeds_the_following_replay() {
+    use super::super::{input::Input, plan, verify};
+    let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    let chunk = program.into_chunk();
+    let ir = build(ProtoId(0), &chunk.functions[0]).unwrap();
+    let call = ir
+        .ops
+        .iter()
+        .position(|op| op.effect == Effect::Call)
+        .unwrap();
+    let plain = function(1, vec![bc(LOP_RETURN, 0, 2, 0)]);
+    let small = build(ProtoId(1), &plain).unwrap();
+    let mut builder = plan::Workspace::default();
+    let mut replay = verify::Workspace::default();
+    for defect in [
+        "valid",
+        "identity",
+        "storage",
+        "open_tail",
+        "arity",
+        "input",
+        "valid",
+    ] {
+        let mut plan = plan::propose_in(&ir, &mut builder).unwrap();
+        let mut fresh = plan::propose(&ir).unwrap();
+        for p in [&mut plan, &mut fresh] {
+            match defect {
+                "identity" => p.proto = ProtoId(90),
+                "storage" => p.bindings[0] = None,
+                "open_tail" => p.steps[call].tail = None,
+                "arity" => p.steps[call].demand = Some(Demand::One),
+                "input" => *p.inputs.last_mut().unwrap() = ValueId(u32::MAX),
+                _ => {}
+            }
+        }
+        let reference = verify::check(&ir, fresh).err();
+        let trial = verify::check_in(&ir, plan, Evaluation::default(), &mut replay);
+        assert_eq!(reference.as_ref(), trial.as_ref().err(), "{defect}");
+        assert_eq!(trial.is_ok(), defect == "valid");
+        if let Ok(verified) = trial {
+            verified.recycle(&mut builder);
+        }
+        for current in [&small, &ir] {
+            let p = plan::propose_in(current, &mut builder).unwrap();
+            let verified =
+                verify::check_in(current, p, Evaluation::default(), &mut replay).unwrap();
+            let (_, checked) = verified.parts();
+            let expected = plan::propose(current).unwrap();
+            assert_eq!(checked.steps, expected.steps);
+            assert_eq!(checked.inputs, expected.inputs);
+            assert_eq!(checked.bindings, expected.bindings);
+            assert_eq!(checked.binding_count, expected.binding_count);
+            verified.recycle(&mut builder);
+        }
+    }
+}

@@ -9,6 +9,7 @@ const UNSET: ValueId = ValueId(u32::MAX);
 const MAX_STATES: usize = 256 * 1024;
 pub(super) const MAX_OPERANDS: usize = 256 * 1024;
 
+#[derive(Default)]
 pub(super) struct Versions {
     width: usize,
     outgoing: Vec<ValueId>,
@@ -16,21 +17,31 @@ pub(super) struct Versions {
 }
 
 impl Versions {
-    pub fn new(ir: &mut FunctionIr<'_>, width: u8, parameters: u8) -> Result<Self, Issue> {
+    pub fn start(
+        &mut self,
+        ir: &mut FunctionIr<'_>,
+        width: u8,
+        parameters: u8,
+    ) -> Result<(), Issue> {
         let width = usize::from(width);
         let slots = width * ir.blocks.len();
         if slots > MAX_STATES {
             return Err(Pc(0).issue(Refusal::Budget("register_states")));
         }
-        let mut state = Self {
-            width,
-            outgoing: vec![UNSET; slots],
-            pending: Vec::new(),
-        };
+        self.width = width;
+        self.outgoing.clear();
+        self.outgoing.resize(slots, UNSET);
+        self.pending.clear();
         for r in 0..parameters {
-            state.write(ir, BlockId(0), Reg(r), Definition::Parameter, Pc(0))?;
+            self.write(ir, BlockId(0), Reg(r), Definition::Parameter, Pc(0))?;
         }
-        Ok(state)
+        Ok(())
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.width = 0;
+        crate::engine::scratch::empty(&mut self.outgoing);
+        crate::engine::scratch::empty(&mut self.pending);
     }
 
     fn slot(&self, block: BlockId, reg: Reg, pc: Pc) -> Result<usize, Issue> {
@@ -87,7 +98,7 @@ impl Versions {
         Ok(id)
     }
 
-    pub fn seal(mut self, ir: &mut FunctionIr<'_>) -> Result<(), Issue> {
+    pub fn seal(&mut self, ir: &mut FunctionIr<'_>) -> Result<(), Issue> {
         if self.pending.is_empty() {
             count_uses(ir);
             return Ok(());

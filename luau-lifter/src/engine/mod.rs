@@ -16,6 +16,7 @@ mod plan;
 mod present;
 mod recover;
 pub(crate) mod schedule;
+mod scratch;
 pub use schedule::BatchLimits;
 mod verify;
 

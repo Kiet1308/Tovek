@@ -7,6 +7,7 @@ use crate::{deserializer::function::Function, instruction::Instruction, op_code:
 const MAX_WORDS: usize = 32 * 1024;
 const MAX_LINEAR_WORDS: usize = 64 * 1024;
 const MAX_BLOCKS: usize = 4096;
+pub(super) const SMALL_FRAME: usize = 192;
 
 /// Long initialization routines can consist entirely of independent
 /// stores. There is no parameter propagation, control-flow search or
@@ -17,7 +18,7 @@ pub(in crate::engine) fn fits_direct(f: &Function) -> bool {
     if f.max_stack_size > 64 {
         return false;
     }
-    if code.len() <= 192 {
+    if code.len() <= SMALL_FRAME {
         return true;
     }
     if code.len() > MAX_LINEAR_WORDS || f.num_upvalues != 0 || f.num_parameters != 0 {
@@ -153,18 +154,22 @@ fn comparison(code: &[Instruction], start: usize, next: usize) -> Option<Compari
     })
 }
 
-pub(super) fn layout(
+pub(super) fn layout<'a>(
     proto: ProtoId,
-    f: &Function,
+    f: &'a Function,
     for_output: bool,
-) -> Result<FunctionIr<'_>, Issue> {
+    workspace: &mut super::Workspace<'a>,
+) -> Result<FunctionIr<'a>, Issue> {
     let code = &f.instructions;
     if code.is_empty() || (code.len() > MAX_WORDS && !(for_output && fits_direct(f))) {
         return Err(Pc(0).issue(Refusal::Budget("words")));
     }
-    let mut ops = Vec::with_capacity(code.len());
-    let mut by_pc = Vec::with_capacity(code.len());
-    let mut leaders = vec![false; code.len() + 1];
+    let mut ir = workspace.start(proto, code, &f.constants);
+    let ops = &mut ir.ops;
+    let by_pc = &mut ir.by_pc;
+    let leaders = &mut workspace.leaders;
+    leaders.clear();
+    leaders.resize(code.len() + 1, false);
     let mut entry_loop = false;
     leaders[0] = true;
     while by_pc.len() < code.len() {
@@ -214,7 +219,7 @@ pub(super) fn layout(
             form,
         });
     }
-    let mut blocks = Vec::new();
+    let blocks = &mut ir.blocks;
     if entry_loop {
         // A loop starting at PC zero still has two distinct initial and
         // repeated inputs. Its incoming edge owns no synthetic VM word.
@@ -242,22 +247,10 @@ pub(super) fn layout(
         blocks[op.block.index()].ops.end += 1;
     }
     let n = ops.len();
-    let mut ir = FunctionIr {
-        proto,
-        code,
-        constants: &f.constants,
-        ops,
-        by_pc,
-        edges: Vec::with_capacity(blocks.len()),
-        blocks,
-        values: Vec::with_capacity(n + usize::from(f.num_parameters)),
-        reads: Vec::with_capacity(n),
-        incoming: Vec::new(),
-        packs: Vec::new(),
-        cells: (0..f.num_upvalues).map(Cell::Upvalue).collect(),
-        closures: Vec::new(),
-        captures: Vec::new(),
-    };
+    ir.edges.reserve(blocks.len());
+    ir.values.reserve(n + usize::from(f.num_parameters));
+    ir.reads.reserve(n);
+    ir.cells.extend((0..f.num_upvalues).map(Cell::Upvalue));
     for i in 0..ir.blocks.len() {
         let source = BlockId(i as u32);
         if i == 0 && entry_loop {
