@@ -17,32 +17,87 @@ enum Layout {
     Folded(Vec<Statement>),
 }
 
-/// A read-only window may borrow a structured statement if none of the
-/// normalizations can change it. Nested returns participate in guard,
-/// return and select rewrites. A pair of single stores can fuse into a
-/// select even with no returns. Refuse both shapes without interpreting
-/// the condition. Closures are independent bodies, as in `canon`.
-fn unchanged(node: &Statement) -> bool {
-    if is_match_trivia(node) {
-        return false;
-    }
-    if let Statement::If(branch) = node {
-        let store = |block: &crate::Block| matches!(&block.0[..], [Statement::Assign(_)]);
-        let then_store = store(&branch.then_block.lock());
-        if then_store && store(&branch.else_block.lock()) {
-            return false;
-        }
-    }
-    super::nested_blocks(node).all(|block| {
-        block
-            .lock()
-            .0
-            .iter()
-            .all(|nested| !matches!(nested, Statement::Return(_)) && unchanged(nested))
-    })
+/// A returning branch may absorb the rest of a window. Keep that fact
+/// separate from the transformations inside the branch itself. The same
+/// statement can be the tail of one window and the middle of another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Plain,
+    Returns,
+    Rebuild,
 }
 
-fn direct(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<bool>>) -> bool {
+#[derive(PartialEq, Eq)]
+enum Leaf {
+    Other,
+    Result,
+    Store(u64),
+}
+
+fn leaf(stmts: &[Statement]) -> Leaf {
+    match stmts {
+        [Statement::Return(_)] => Leaf::Result,
+        [Statement::Assign(a)] if !a.prefix && !a.parallel && !a.compound => {
+            match (&a.left[..], &a.right[..]) {
+                ([crate::LValue::Local(x)], [_]) => Leaf::Store(x.stable_id()),
+                _ => Leaf::Other,
+            }
+        }
+        _ => Leaf::Other,
+    }
+}
+
+impl Form {
+    fn of(node: &Statement) -> Self {
+        if is_match_trivia(node) {
+            return Self::Rebuild;
+        }
+        if matches!(node, Statement::Return(_)) {
+            return Self::Returns;
+        }
+        let mut result = Self::Plain;
+        let mut previous = Leaf::Other;
+        for child in super::nested_blocks(node) {
+            let child = child.lock();
+            let arm = &child.0[..];
+            // A trailing void return may vanish. A declaration followed
+            // by a scalar select return may collapse into one statement.
+            if arm.last().is_some_and(void)
+                || matches!(arm, [.., Statement::Assign(_), Statement::Return(_)])
+            {
+                return Self::Rebuild;
+            }
+            // Only a pair of scalar returns or stores of the same local
+            // can form a diamond. Never lock both child blocks together.
+            let current = leaf(arm);
+            if current != Leaf::Other && previous == current {
+                return Self::Rebuild;
+            }
+            previous = current;
+            for (i, statement) in arm.iter().enumerate() {
+                let nested = Self::of(statement);
+                if !nested.borrowable(statement, i + 1 == arm.len()) {
+                    return Self::Rebuild;
+                }
+                if nested == Self::Returns {
+                    result = Self::Returns;
+                }
+            }
+        }
+        result
+    }
+
+    fn borrowable(self, node: &Statement, last: bool) -> bool {
+        match self {
+            Self::Plain => true,
+            Self::Returns => last || !matches!(node, Statement::If(_)),
+            Self::Rebuild => false,
+        }
+    }
+}
+
+fn direct(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<Form>>) -> bool {
+    let end = range.end;
     range.into_iter().all(|i| {
         if !crate::source_lines::compound(&stmts[i]) {
             return !is_match_trivia(&stmts[i]);
@@ -50,7 +105,9 @@ fn direct(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<bool>
         if facts.len() <= i {
             facts.resize(stmts.len(), None);
         }
-        *facts[i].get_or_insert_with(|| unchanged(&stmts[i]))
+        facts[i]
+            .get_or_insert_with(|| Form::of(&stmts[i]))
+            .borrowable(&stmts[i], i + 1 == end)
     })
 }
 
@@ -59,7 +116,7 @@ fn void(statement: &Statement) -> bool {
 }
 
 impl Layout {
-    fn of(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<bool>>) -> Self {
+    fn of(stmts: &[Statement], range: Range<usize>, facts: &mut Vec<Option<Form>>) -> Self {
         // N2 removes placeholders. N1 drops a single trailing void return.
         let mut indices = range.clone().filter(|&i| !is_match_trivia(&stmts[i]));
         let Some(mut tail) = indices.next_back() else {
@@ -96,7 +153,7 @@ impl Layout {
 pub(super) struct Windows {
     layouts: FxHashMap<(usize, usize), Layout>,
     forms: Forms,
-    unchanged: Vec<Option<bool>>,
+    unchanged: Vec<Option<Form>>,
     /// Return candidates always end at the end of the block. Keep the
     /// independently charged return cache separate from ordinary windows.
     returned: Option<Option<Vec<Statement>>>,
@@ -119,7 +176,9 @@ impl Windows {
     pub fn returned<'a>(&'a mut self, suffix: &'a [Statement]) -> &'a [Statement] {
         self.returned
             .get_or_insert_with(|| {
-                (!suffix.iter().all(unchanged) || suffix.last().is_some_and(void))
+                (suffix.last().is_some_and(void) || suffix.iter().enumerate().any(|(i, node)| {
+                    !Form::of(node).borrowable(node, i + 1 == suffix.len())
+                }))
                     .then(|| canon(suffix))
             })
             .as_deref()

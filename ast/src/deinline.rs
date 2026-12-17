@@ -3321,9 +3321,9 @@ fn unguard_owned(mut stmts: std::vec::IntoIter<Statement>) -> Vec<Statement> {
             // void return the terminal return is omitted; tail fall-through is
             // equivalent and `PREFIX` remains in the else arm.
             let guard: Option<(Vec<Statement>, Option<RValue>)> = {
-                let then = f.then_block.lock();
-                let els = f.else_block.lock();
-                if els.0.is_empty() {
+                let empty_else = f.else_block.lock().0.is_empty();
+                if empty_else {
+                    let then = f.then_block.lock();
                     match then.0.split_last() {
                         Some((Statement::Return(r), prefix)) if r.values.is_empty() => {
                             Some((prefix.to_vec(), None))
@@ -3430,10 +3430,15 @@ fn distributes_return(f: &If, rest: &[Statement]) -> bool {
 /// The `if` half of [`distributes_return`]: two or more open ends
 /// ([`open_ends`]) and a `return` on some path.
 fn is_distributing_if(f: &If) -> bool {
-    let then = f.then_block.lock();
-    let els = f.else_block.lock();
-    matches!((open_ends(&then.0), open_ends(&els.0)), (Some(a), Some(b)) if a + b >= 2)
-        && (block_has_return(&then.0) || block_has_return(&els.0))
+    // A shared continuation can be reachable from either arm. Never
+    // inspect one arm while holding the other arm's mutex.
+    let then = open_ends(&f.then_block.lock().0);
+    let els = open_ends(&f.else_block.lock().0);
+    if !matches!((then, els), (Some(a), Some(b)) if a + b >= 2) {
+        return false;
+    }
+    let returns = block_has_return(&f.then_block.lock().0);
+    returns || block_has_return(&f.else_block.lock().0)
 }
 
 /// `stmts` with a copy of `rest` at every path that falls off its end
@@ -3461,12 +3466,9 @@ fn graft_all(mut stmts: Vec<Statement>, rest: &[Statement]) -> Vec<Statement> {
 /// whole length against the real `canon_top`.
 fn is_foldable_guard(s: &Statement) -> bool {
     if let Statement::If(f) = s {
-        let guard = {
-            let then = f.then_block.lock();
-            let els = f.else_block.lock();
-            els.0.is_empty()
-                && matches!(then.0.last(), Some(Statement::Return(r)) if r.values.len() <= 1)
-        };
+        let empty_else = f.else_block.lock().0.is_empty();
+        let guard = empty_else
+            && matches!(f.then_block.lock().0.last(), Some(Statement::Return(r)) if r.values.len() <= 1);
         guard || is_open_guard(f)
     } else {
         false
@@ -10083,16 +10085,16 @@ fn cps_unify_loop_exit(
     else {
         return false;
     };
-    let pattern_then = pattern_guard.then_block.lock();
-    let pattern_else = pattern_guard.else_block.lock();
-    let candidate_then = candidate_guard.then_block.lock();
-    let candidate_else = candidate_guard.else_block.lock();
-    if !pattern_else.0.is_empty()
-        || !matches!(pattern_then.0.as_slice(), [Statement::Return(ret)] if ret.values.is_empty())
-        || !candidate_else.0.is_empty()
-    {
+    if !pattern_guard.else_block.lock().0.is_empty() {
         return false;
     }
+    if !matches!(pattern_guard.then_block.lock().0.as_slice(), [Statement::Return(ret)] if ret.values.is_empty()) {
+        return false;
+    }
+    if !candidate_guard.else_block.lock().0.is_empty() {
+        return false;
+    }
+    let candidate_then = candidate_guard.then_block.lock();
 
     let ctx = t.ctx();
     // Before `recover_guard_continue`, the structurer represents the callee's
@@ -18574,6 +18576,69 @@ mod tests {
         let got = cache.get(&diamond, 0, 1, || true);
         assert!(!std::ptr::eq(got, &diamond[..]));
         assert_eq!(format!("{got:?}"), format!("{:?}", canon(&diamond)));
+    }
+
+    #[test]
+    fn canonical_windows_handle_shared_branch_blocks() {
+        let mut branch = If::new(
+            global("flag"),
+            Block(vec![return_one(number(2.0))]),
+            Block::default(),
+        );
+        branch.else_block = branch.then_block.clone();
+        let nodes = [Statement::If(branch), return_one(number(3.0))];
+        assert!(!is_foldable_guard(&nodes[0]));
+        assert!(!is_distributing_if(nodes[0].as_if().unwrap()));
+        let expected = canon(&nodes);
+        let mut cache = windows::Windows::default();
+        let view = cache.get(&nodes, 0, 2, || true);
+        assert_eq!(format!("{view:?}"), format!("{expected:?}"));
+        assert_eq!(view.len(), 2);
+    }
+
+    #[test]
+    fn borrowed_arms_respect_the_tail_of_each_requested_window() {
+        let x = local("x");
+        let y = local("y");
+        let arms = vec![
+            vec![],
+            vec![print_x()],
+            vec![void_return()],
+            vec![return_one(local_value(&x))],
+            vec![assign_local(&x, number(2.0), false)],
+            vec![assign_local(&y, number(3.0), false)],
+            vec![assign_local(&x, number(4.0), true)],
+            vec![print_x(), return_one(number(2.0))],
+            vec![Statement::Empty(Empty {}), print_x()],
+            vec![assign_local(&x, number(2.0), true), return_one(RValue::Binary(
+                Binary::new(local_value(&x), number(3.0), BinaryOperation::Or),
+            ))],
+            vec![if_stmt(global("b"), vec![return_one(number(1.0))], vec![])],
+            vec![if_stmt(global("c"), vec![return_one(number(1.0))], vec![]), print_x()],
+        ];
+        for left in &arms {
+            for right in &arms {
+                let branch = if_stmt(global("test"), left.clone(), right.clone());
+                for first in [branch.clone(), crate::While::new(global("condition"), Block(vec![branch])).into()] {
+                    let nodes = [first, print_x(), return_one(number(1.0)), void_return()];
+                    let before = format!("{nodes:?}");
+                    let mut cache = windows::Windows::default();
+                    for width in [1, 2, 1, 4, 3, 2, 4, 1] {
+                        let expected = format!("{:?}", canon(&nodes[..width]));
+                        let window = cache.get(&nodes, 0, width, || true);
+                        assert_eq!(format!("{window:?}"), expected);
+                        let mut suffix = windows::Windows::default();
+                        assert_eq!(format!("{:?}", suffix.returned(&nodes[..width])), expected);
+                    }
+                    assert_eq!(format!("{nodes:?}"), before);
+                }
+            }
+        }
+        let nodes = [if_stmt(global("test"), vec![return_one(number(1.0))], vec![]), print_x()];
+        let mut cache = windows::Windows::default();
+        assert!(std::ptr::eq(cache.get(&nodes, 0, 1, || true), &nodes[..1]));
+        assert_eq!(cache.get(&nodes, 0, 2, || true).len(), 1);
+        assert!(std::ptr::eq(cache.get(&nodes, 0, 1, || true), &nodes[..1]));
     }
 
     #[test]
