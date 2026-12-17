@@ -5012,9 +5012,21 @@ fn deinline_block(
     // and the guard ⇄ nest canon (`unguard`) is sound there. `break`/`continue`
     // do NOT qualify (they leave the loop, not the function).
     let body_targets = BodyTargets::of(targets, current_func, newly);
+    let descend = newly.loud.as_ref().is_none_or(|loud| loud.may_have_work_below(current_func));
+    // The scan visits children before replacing any enclosing windows. The
+    // marks describe this revision only. Shared and detached bodies have no
+    // marks and continue to search every expression.
+    #[cfg(debug_assertions)]
+    if !descend {
+        for stmt in stmts.iter() {
+            crate::functions::closures(stmt, &mut |c| {
+                debug_assert!(!newly.loud.as_ref().unwrap().holds(&c.function));
+            });
+        }
+    }
     // Nothing is tried in this body: only its closures' bodies are scanned.
     if !body_targets.any_tried {
-        scan_closures(stmts, targets, decl_map, outer_active, newly);
+        if descend { scan_closures(stmts, targets, decl_map, outer_active, newly); }
         return;
     }
     if stmts.is_empty() { return; }
@@ -5130,13 +5142,12 @@ fn deinline_block(
             // `task.delay(8, function() ... end)` or `x:Connect(function() ... end)`.
             // A target in scope at the closure's definition is visible inside it
             // (as an upvalue), so we pass the current `active` set down.
-            visit_stmt_rvalues_mut(s, &mut |rv| {
-                recurse_into_closures(rv, targets, decl_map, &active, newly);
-                true
-            });
+            if descend {
+                scan_statement_closures(s, targets, decl_map, &active, newly);
+            }
             if let Some(declared) = target_decl_index(s, decl_map, targets) {
                 Order::declare(&mut children, &body_targets, declared.clone());
-                active.to_mut().extend(declared);
+                if descend { active.to_mut().extend(declared); }
             }
         }
     }
@@ -5678,7 +5689,7 @@ pub(crate) fn stmt_rvalues(s: &Statement) -> Vec<&RValue> {
 /// [`deinline_block`]'s recursion into the closures of a body none of whose
 /// positions is tried.
 fn scan_closures(
-    stmts: &mut [Statement],
+    stmts: &[Statement],
     targets: &[Target],
     decl_map: &FxHashMap<RcLocal, std::ops::Range<usize>>,
     outer_active: &[usize],
@@ -5687,108 +5698,71 @@ fn scan_closures(
     let mut active = std::borrow::Cow::Borrowed(outer_active);
     for s in stmts {
         for block in nested_blocks(s) {
-            scan_closures(&mut block.lock().0, targets, decl_map, &active, newly);
+            scan_closures(&block.lock().0, targets, decl_map, &active, newly);
         }
-        visit_stmt_rvalues_mut(s, &mut |rv| {
-            recurse_into_closures(rv, targets, decl_map, &active, newly);
-            true
-        });
+        scan_statement_closures(s, targets, decl_map, &active, newly);
         if let Some(declared) = target_decl_index(s, decl_map, targets) {
             active.to_mut().extend(declared);
         }
     }
 }
 
-fn recurse_into_closures(
-    rv: &mut RValue,
+fn scan_statement_closures(
+    statement: &Statement,
     targets: &[Target],
     decl_map: &FxHashMap<RcLocal, std::ops::Range<usize>>,
     active: &[usize],
     newly: &mut Progress,
 ) {
-    match rv {
-        RValue::Closure(c) => {
-            if newly.loud.as_ref().is_some_and(|loud| !loud.holds(&c.function)) {
-                return;
+    // Keep the matcher's operand order and exclusion of internal loop
+    // markers. Only the function behind a closure handle is mutated.
+    visit_stmt_rvalues(statement, &mut |root| {
+        crate::functions::value(root, &mut |value| {
+            if let RValue::Closure(c) = value {
+                scan_closure(c, targets, decl_map, active, newly);
             }
-            let fp = Arc::as_ptr(&c.function.0);
-            let active = function_scope(active, targets, fp, newly);
-            let active = active.as_ref();
-            let mut function = c.function.0.lock();
-            let function = &mut *function;
-            if let Some(lines) = &newly.lines {
-                lines.protos.borrow_mut().insert(fp, function.bytecode_proto_id);
-            }
-            // A body no target's pattern is may be one copy whole (`function
-            // M.open(x) return activate("Open", x) end`): no helper can come
-            // back into it as its call.
-            let pattern = targets.iter().any(|t| t.func_ptr == fp) || set_aside_body(fp, function, targets, newly);
-            deinline_block(
-                &mut function.body.0,
-                targets,
-                decl_map,
-                active,
-                None,
-                &[],
-                &Enclosing::function(&function.parameters),
-                Some(fp),
-                true,
-                pattern,
-                false,
-                newly,
-            );
-            scan_orphan_bodies(&function.orphans, targets, decl_map, active, newly);
-        }
-        RValue::Call(c) => {
-            recurse_into_closures(c.value.as_mut(), targets, decl_map, active, newly);
-            for a in &mut c.arguments {
-                recurse_into_closures(a, targets, decl_map, active, newly);
-            }
-        }
-        RValue::MethodCall(m) => {
-            recurse_into_closures(m.value.as_mut(), targets, decl_map, active, newly);
-            for a in &mut m.arguments {
-                recurse_into_closures(a, targets, decl_map, active, newly);
-            }
-        }
-        RValue::Index(i) => {
-            recurse_into_closures(i.left.as_mut(), targets, decl_map, active, newly);
-            recurse_into_closures(i.right.as_mut(), targets, decl_map, active, newly);
-        }
-        RValue::Unary(u) => {
-            recurse_into_closures(u.value.as_mut(), targets, decl_map, active, newly)
-        }
-        RValue::Binary(b) => {
-            recurse_into_closures(b.left.as_mut(), targets, decl_map, active, newly);
-            recurse_into_closures(b.right.as_mut(), targets, decl_map, active, newly);
-        }
-        RValue::Table(t) => {
-            for (k, v) in &mut t.0 {
-                if let Some(k) = k {
-                    recurse_into_closures(k, targets, decl_map, active, newly);
-                }
-                recurse_into_closures(v, targets, decl_map, active, newly);
-            }
-        }
-        RValue::Select(Select::Call(c)) => {
-            recurse_into_closures(c.value.as_mut(), targets, decl_map, active, newly);
-            for a in &mut c.arguments {
-                recurse_into_closures(a, targets, decl_map, active, newly);
-            }
-        }
-        RValue::Select(Select::MethodCall(m)) => {
-            recurse_into_closures(m.value.as_mut(), targets, decl_map, active, newly);
-            for a in &mut m.arguments {
-                recurse_into_closures(a, targets, decl_map, active, newly);
-            }
-        }
-        RValue::IfExpression(e) => {
-            recurse_into_closures(e.condition.as_mut(), targets, decl_map, active, newly);
-            recurse_into_closures(e.then_value.as_mut(), targets, decl_map, active, newly);
-            recurse_into_closures(e.else_value.as_mut(), targets, decl_map, active, newly);
-        }
-        _ => {}
+        });
+        true
+    });
+}
+
+fn scan_closure(
+    c: &Closure,
+    targets: &[Target],
+    decl_map: &FxHashMap<RcLocal, std::ops::Range<usize>>,
+    active: &[usize],
+    newly: &mut Progress,
+) {
+    if newly.loud.as_ref().is_some_and(|loud| !loud.holds(&c.function)) {
+        return;
     }
+    let fp = Arc::as_ptr(&c.function.0);
+    let active = function_scope(active, targets, fp, newly);
+    let active = active.as_ref();
+    let mut function = c.function.0.lock();
+    let function = &mut *function;
+    if let Some(lines) = &newly.lines {
+        lines.protos.borrow_mut().insert(fp, function.bytecode_proto_id);
+    }
+    // A body no target's pattern is may be one copy whole (`function
+    // M.open(x) return activate("Open", x) end`): no helper can come
+    // back into it as its call.
+    let pattern = targets.iter().any(|t| t.func_ptr == fp) || set_aside_body(fp, function, targets, newly);
+    deinline_block(
+        &mut function.body.0,
+        targets,
+        decl_map,
+        active,
+        None,
+        &[],
+        &Enclosing::function(&function.parameters),
+        Some(fp),
+        true,
+        pattern,
+        false,
+        newly,
+    );
+    scan_orphan_bodies(&function.orphans, targets, decl_map, active, newly);
 }
 
 /// A matched width, what its unification found, and (Gap B arm-return form)

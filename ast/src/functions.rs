@@ -209,6 +209,15 @@ impl Marked {
         self.body
     }
 
+    /// Whether a nested function can be marked. A missing mark is no
+    /// evidence about a detached body, so the caller may still descend.
+    pub(crate) fn may_have_work_below(&self, owner: Option<*const Mutex<Function>>) -> bool {
+        match owner {
+            None => self.body.inner,
+            Some(owner) => self.around.get(&owner.addr()).is_none_or(|mark| mark.inner),
+        }
+    }
+
     /// Whether there is work in `function` or a function below it.
     pub fn holds(&self, function: &Handle) -> bool {
         self.get(&function.0).is_some()
@@ -359,7 +368,8 @@ pub fn values<'a>(statement: &'a Statement, visit: &mut impl FnMut(&'a RValue)) 
     }
 }
 
-fn value<'a>(node: &'a RValue, visit: &mut impl FnMut(&'a RValue)) {
+/// One expression and its descendants, without entering closure bodies.
+pub(crate) fn value<'a>(node: &'a RValue, visit: &mut impl FnMut(&'a RValue)) {
     visit(node);
     match node {
         RValue::Local(_) | RValue::Global(_) | RValue::VarArg(_) | RValue::Literal(_) | RValue::Closure(_)
@@ -420,6 +430,41 @@ mod tests {
 
     fn returning(name: f64) -> Statement {
         Return::new(vec![Literal::Number(name).into()]).into()
+    }
+
+    #[test]
+    fn only_ancestors_need_to_search_expressions_for_work() {
+        let leaf = closure(vec![returning(3.0)]);
+        let parent = closure(vec![Return::new(vec![leaf.clone()]).into()]);
+        let other = closure(vec![returning(7.0)]);
+        let body = Block(vec![Return::new(vec![parent.clone(), other.clone()]).into()]);
+        let owner = |value: &RValue| match value {
+            RValue::Closure(c) => Arc::as_ptr(&c.function.0),
+            _ => unreachable!(),
+        };
+        let [leaf, parent, other] = [&leaf, &parent, &other].map(owner);
+        let _known = Chunk::of(&body);
+        for mask in 0..16 {
+            let marked = marked_functions(&body, |function| {
+                let flag = match function.map(|(handle, _)| Arc::as_ptr(&handle.0)) {
+                    None => 1,
+                    Some(id) if id == leaf => 2,
+                    Some(id) if id == parent => 4,
+                    Some(id) if id == other => 8,
+                    _ => unreachable!(),
+                };
+                mask & flag != 0
+            });
+            assert_eq!(marked.may_have_work_below(None), mask & 14 != 0);
+            if mask & 6 != 0 {
+                assert_eq!(marked.may_have_work_below(Some(parent)), mask & 2 != 0);
+            }
+            if mask & 2 != 0 { assert!(!marked.may_have_work_below(Some(leaf))); }
+            if mask & 8 != 0 { assert!(!marked.may_have_work_below(Some(other))); }
+            let detached = closure(Vec::new());
+            assert!(marked.may_have_work_below(Some(owner(&detached))));
+        }
+        assert!(unshared(&body));
     }
 
     #[test]
