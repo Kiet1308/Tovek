@@ -99,3 +99,27 @@ current build of `scripts/benchmark_vm`.
 python3 scripts/check_roact.py --vendor "$VENDOR" --compiler "$COMPILER" \
   --lifter target/release/luau-lifter --vm "$VM" --report engine-roact.json
 ```
+
+## Running the Luau benchmark programs
+
+`scripts/check_bench_runtime.py` compiles each program in the pinned
+`luau/bench` tree at O0, O1 and O2, decompiles it, compiles it again at the
+same level and runs both versions in the isolated VM. Sibling modules come
+from the same side of the comparison. The random seed is fixed and the clock
+counts its own calls, so the runs repeat.
+
+The first run wraps the standard libraries. It compares the order, arguments
+and results of up to 200,000 library calls, printed output, returned values
+and errors. A program that reaches this limit runs a second time to
+completion without the wrappers. Calls through string methods and contents
+of tables passed to a library are not recorded.
+
+This is a test over one execution of each program. Code that the program
+never reaches is not covered. `unstable` marks a program whose original
+version already differs between two runs, and `partial` one that did not
+finish within the VM's time limit.
+
+```sh
+python3 scripts/check_bench_runtime.py --bench "$LUAU/bench" --compiler "$COMPILER" \
+  --lifter target/release/luau-lifter --vm "$VM" --report bench-runtime.json
+```

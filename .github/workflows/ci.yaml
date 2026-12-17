@@ -175,6 +175,15 @@ jobs:
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --lifter target/release/luau-lifter --report "$RUNNER_TEMP/engine-record-helpers.json"
 
+      - name: Run Luau's own benchmark programs before and after decompilation
+        run: |
+          python3 scripts/check_bench_runtime.py \
+            --bench "$RUNNER_TEMP/luau/bench" \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --workers 2 \
+            --report "$RUNNER_TEMP/engine-bench-runtime.json"
+
       - name: Check read order around helpers that write a captured local
         run: |
           python3 scripts/check_capture_order.py \
