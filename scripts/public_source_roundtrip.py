@@ -19,6 +19,7 @@ from bytecode_dataflow import compare_dataflow
 from roadmap_v2 import ROOT, checked, compile_source, compiler_flags, fixture_path, run, sha256
 from expected_refusals import refusal_evidence
 from source_fidelity import compare_ast, parse_ast
+from source_profiles import check_profiles
 from output_quality import analyze_tree
 
 
@@ -43,6 +44,7 @@ def restore_pinned_line_endings(path, expected_sha256):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=pathlib.Path, default=ROOT / "docs/source_corpus_v2.json")
+    parser.add_argument("--proof-lock", type=pathlib.Path, help="Require per-file dataflow coverage for this manifest")
     parser.add_argument("--vendor", type=pathlib.Path, required=True)
     parser.add_argument("--checkout", action="store_true", help="fetch missing repositories at exact manifest commits")
     for name in ("compiler", "lifter"):
@@ -169,10 +171,17 @@ def main():
                 "dataflow": dict(collections.Counter(row["dataflow"]["status"] for row in rows if group in row.get("groups", []))),
                 "ast": dict(collections.Counter(row["source_fidelity"]["status"] for row in rows if group in row.get("groups", [])))}
         for group in sorted({group for row in rows for group in row.get("groups", [])})}
+    regressions = []
+    if args.proof_lock:
+        lock = json.loads(args.proof_lock.read_text(encoding="utf-8"))
+        report["coverage"] = check_profiles(manifest, report, lock)
+        regressions = report["coverage"]["regressions"]
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps(groups, indent=2))
-    return int(any(r["status"] not in ("passed", "expected_refusal") for r in rows))
+    for row in regressions:
+        print(f"Regression {row['repo']}/{row['file']} O{row['opt']} {row['previous']} -> {row['current']}")
+    return int(bool(regressions) or any(r["status"] not in ("passed", "expected_refusal") for r in rows))
 
 
 if __name__ == "__main__":

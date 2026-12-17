@@ -440,12 +440,27 @@ jobs:
       - name: V2 pinned public source and independent family holdout
         run: |
           python3 scripts/public_source_roundtrip.py \
+            --proof-lock docs/engine-v3/source-proofs.json \
             --vendor "$RUNNER_TEMP/roadmap-v2-vendor" --checkout \
             --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
             --lifter target/release/luau-lifter \
             --ast "$RUNNER_TEMP/luau-build/luau-ast" \
             --keep "$RUNNER_TEMP/roadmap-v2-public" \
             --report "$RUNNER_TEMP/roadmap-v2-public.json"
+
+      - name: Check V3 library and support files against their individual dataflow results
+        run: |
+          for group in holdout support; do
+            python3 scripts/public_source_roundtrip.py \
+              --manifest "docs/engine-v3/source-$group.json" \
+              --proof-lock docs/engine-v3/source-proofs.json \
+              --vendor "$RUNNER_TEMP/roadmap-v2-vendor" --checkout \
+              --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+              --lifter target/release/luau-lifter \
+              --ast "$RUNNER_TEMP/luau-build/luau-ast" \
+              --keep "$RUNNER_TEMP/engine-$group" \
+              --report "$RUNNER_TEMP/engine-$group.json"
+          done
 
       - name: V3 source stability with statistics and provenance
         run: |

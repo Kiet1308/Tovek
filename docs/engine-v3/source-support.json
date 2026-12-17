@@ -1,0 +1,1964 @@
+{
+  "schema_version": 1,
+  "compiler_commit": "c2ec0d4e5ca50796ba174a7565298f59aa572268",
+  "compiler_flags": [
+    "--fflags=false"
+  ],
+  "optimization_levels": [
+    0,
+    1,
+    2
+  ],
+  "debug_level": 1,
+  "selection": "Tracked Lua and Luau tests, examples, configuration and tools outside the production set, excluding previous public corpus files, type stubs and normalized duplicates. No source scripts are executed.",
+  "repositories": [
+    {
+      "name": "Cmdr",
+      "url": "https://github.com/evaera/Cmdr.git",
+      "commit": "ba4f0ffed0c3a0c90932f8e541cd362160bffd81",
+      "production_root": "Cmdr",
+      "split": "holdout",
+      "lineage": "evaera/Cmdr",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "5ce26f585fac1c13704e84552d86ba49c17069a740f3507dfd269729481d107b",
+        "url": "https://github.com/evaera/Cmdr/blob/ba4f0ffed0c3a0c90932f8e541cd362160bffd81/LICENSE"
+      }
+    },
+    {
+      "name": "Knit",
+      "url": "https://github.com/Sleitnick/Knit.git",
+      "commit": "bb1ecf3dea69ca89147b9abe802a8c14399cb5e5",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE.md",
+        "sha256": "53d88992d6d1772a0b9b45a3f7616a13c5163d7adf2a23874830ce14a1ade275",
+        "url": "https://github.com/Sleitnick/Knit/blob/bb1ecf3dea69ca89147b9abe802a8c14399cb5e5/LICENSE.md"
+      }
+    },
+    {
+      "name": "reflex",
+      "url": "https://github.com/littensy/reflex.git",
+      "commit": "935f3e4ee2e61f1f9abfde58f4176da26b1d623f",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE.md",
+        "sha256": "5442a1f4bf40509d78975ffb05e023a1108ba9b53acde7aa8573c3603a173a8a",
+        "url": "https://github.com/littensy/reflex/blob/935f3e4ee2e61f1f9abfde58f4176da26b1d623f/LICENSE.md"
+      }
+    },
+    {
+      "name": "Janitor",
+      "url": "https://github.com/howmanysmall/Janitor.git",
+      "commit": "47acf39d7b265fad409e438e976affa9468ff0a2",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "3495d8d3c67af3f446f89424079ef517876ce578ba914404def19086eafdc4b5",
+        "url": "https://github.com/howmanysmall/Janitor/blob/47acf39d7b265fad409e438e976affa9468ff0a2/LICENSE"
+      }
+    },
+    {
+      "name": "Fusion",
+      "url": "https://github.com/dphfox/Fusion.git",
+      "commit": "2790f7b6272bdf7cd0bbfee259a2f9d79ea20810",
+      "production_root": "src",
+      "split": "development",
+      "lineage": "dphfox/Fusion",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "8e78e73273c36189e2859a3c0bee9bc680bff9aede3d92a782732154a28d422a",
+        "url": "https://github.com/dphfox/Fusion/blob/2790f7b6272bdf7cd0bbfee259a2f9d79ea20810/LICENSE"
+      }
+    },
+    {
+      "name": "roact",
+      "url": "https://github.com/Roblox/roact.git",
+      "commit": "1676d95c4886d51ee2b21bfcd55c6e50ece799e5",
+      "production_root": "src",
+      "split": "development",
+      "lineage": "Roblox/roact",
+      "license": {
+        "spdx": "Apache-2.0",
+        "path": "LICENSE.txt",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "url": "https://github.com/Roblox/roact/blob/1676d95c4886d51ee2b21bfcd55c6e50ece799e5/LICENSE.txt"
+      }
+    },
+    {
+      "name": "promise",
+      "url": "https://github.com/evaera/roblox-lua-promise.git",
+      "commit": "031d429c82ee458a849e79fa523523bd349d7695",
+      "production_root": "lib",
+      "split": "development",
+      "lineage": "evaera/roblox-lua-promise",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE",
+        "sha256": "1b326bf4c7bb9ba78d58347790d2898fb41843b8be826f63a544b086a8cd185a",
+        "url": "https://github.com/evaera/roblox-lua-promise/blob/031d429c82ee458a849e79fa523523bd349d7695/LICENSE"
+      }
+    },
+    {
+      "name": "RbxUtil",
+      "url": "https://github.com/Sleitnick/RbxUtil.git",
+      "commit": "31f9120fca021e3dec275b42bc7047d626962082",
+      "production_root": "modules",
+      "split": "development",
+      "lineage": "Sleitnick/RbxUtil",
+      "license": {
+        "spdx": "MIT",
+        "path": "LICENSE.md",
+        "sha256": "eac5cea9d90ff61a5c59ca57c8b9fe6320573e01edf231aafe2eab0da4756879",
+        "url": "https://github.com/Sleitnick/RbxUtil/blob/31f9120fca021e3dec275b42bc7047d626962082/LICENSE.md"
+      }
+    },
+    {
+      "name": "Rodux",
+      "url": "https://github.com/Roblox/rodux.git",
+      "commit": "120e94ec609c4992c9f2da7c7ae45542b168fd25",
+      "production_root": "src",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "license": {
+        "spdx": "Apache-2.0",
+        "path": "LICENSE",
+        "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+        "url": "https://github.com/Roblox/rodux/blob/120e94ec609c4992c9f2da7c7ae45542b168fd25/LICENSE"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "repo": "Knit",
+      "file": "publish.luau",
+      "source_sha256": "a861812f0dd36c7354a673555f6ab970c410646280402f942d2759b1b1b59777",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Knit",
+      "file": "test/client/KnitClientTest.client.luau",
+      "source_sha256": "440dd0c29895b1f83c8527657ab977c6ed6aac8b9190f9015ad2593fd6bf3fd7",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Knit",
+      "file": "test/server/KnitServerTest.server.luau",
+      "source_sha256": "0420b35195dc14bffcc8e73614cd2d7aca7f1c43b5bcf0f88cce0d52279fedbe",
+      "split": "holdout",
+      "lineage": "Sleitnick/Knit",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/getDispatchers.spec.lua",
+      "source_sha256": "77d687609b973d0e2a3f61644f42f296e5df4cc9865c4dcb6ffa6965e24c6332",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/getState.spec.lua",
+      "source_sha256": "5ac5d597838c5c286b128c1ddb040d7b9fa77750394c91bdfad95730ed920088",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/init.spec.lua",
+      "source_sha256": "c3e76962acb5a63922e210aeb332efe4a99568afb8397091cc2dee233da618ca",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/observe.spec.lua",
+      "source_sha256": "eb3201f69a83dcf2735a20bcde3e958e54ca54b2f5b8e294de084750f62dbba2",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/observeWhile.spec.lua",
+      "source_sha256": "f8afd36578078e03ea5a92a7a6b2139d3c9c48abb8f9e6dfa6e3179ccedc0de4",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/once.spec.lua",
+      "source_sha256": "fc75865ebfbf92a7795f274e24327a228a05734b625647a185769efbd99a06d0",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/resetState.spec.lua",
+      "source_sha256": "465a0f18d30fd4fb421c533ea46c52693e80d5645d8e77b4a7ea7966d8af623a",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/setState.spec.lua",
+      "source_sha256": "1ec54fe44ee9ed88dd900c215d43c217cfb57013891d9a3bce9eba3c3bc97a6f",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/subscribe.spec.lua",
+      "source_sha256": "3b36f0a312d9ac983c75be868b79d3ff46d3afbe90ee9c232f14667d58d98c6c",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/Producer.spec/wait.spec.lua",
+      "source_sha256": "15bd2ce9e1e0334fc609438ad88fda9d79daf0f5db3e407dbb7b1c54934e7515",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/applyMiddleware.spec.lua",
+      "source_sha256": "4db297e4fefef1b48ac66c21134199a66cb5918939ee66a13b21c58da729f744",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/broadcast/createBroadcastReceiver.spec.lua",
+      "source_sha256": "a29fc73fd8b38653e4fc49d180d3722d9f9d8d59d838ac21ef91e0e68e04ca3c",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/broadcast/createBroadcaster.spec.lua",
+      "source_sha256": "7749f2ebd1c9452039a704e1773ebd1347781c9aedac82382a43f24a472608b8",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/combineProducers.spec.lua",
+      "source_sha256": "746ab38eba873a6b93331d52ffcc10bc6d336788729215f627a22e66e9266def",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/createSelector.spec.lua",
+      "source_sha256": "1bd8336255b12774e96baddaf76c97adb2f857d9e59d24d688185c789277cf80",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/createSelectArrayDiffs.spec.lua",
+      "source_sha256": "8422016ade3eb9db6eb61a7af7aba9b18b0effe650ca746cd8051a77334d475f",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/shallowEqual.spec.lua",
+      "source_sha256": "7eeebc4dccc5a2d1513e18dba180579d69f2bb9ec78d34783871d7da370121ad",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "src/utils/testSelector.spec.lua",
+      "source_sha256": "211802663341feabe4b45b3614f025a3ac760894e975e0fe32a81e64856de6ed",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "test/src/server/benchmarks/combined-dispatch.bench.lua",
+      "source_sha256": "c7b405df4ecb83e8d6566d7089f8fab9fbe9fc98e7d0af04b3048abd2524018a",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "test/src/server/benchmarks/create-selector.bench.lua",
+      "source_sha256": "09fa2eb2375a606006991c06c2469ccf11ff8daebac115e97fb1182c03122c03",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "test/src/server/benchmarks/dispatch-with-middleware.bench.lua",
+      "source_sha256": "6510337ef81b5590d5893428315dfa823a39f74e44b210702909d5e3f86a3a31",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "reflex",
+      "file": "test/src/server/benchmarks/dispatch.bench.lua",
+      "source_sha256": "51e3b90c9366291e3b46bfed7f67095e574eb86ce4dc238a13f73865a2030b13",
+      "split": "holdout",
+      "lineage": "littensy/reflex",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/BuildRelease.luau",
+      "source_sha256": "8db4b7088f032f73735d73f7f15bca6c214258eb6fa15aea8263078bfbceabe9",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Classes/FileInstance.luau",
+      "source_sha256": "02feabd37ceb604fed10969a29b0400cc4e03c39795407d6d1948e0780c1b7ff",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/EnableLoadModule.luau",
+      "source_sha256": "759d68b96ee55ac388ef7a4e6d68afb0ef041133ea520212b6aa99e53cdee1d4",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Packages/Chalk.luau",
+      "source_sha256": "dcd1b5dcb474d3037c794bc046fb1d4d2d974fc71aac35b636afb26e11cd5dc1",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Packages/SemanticVersion.luau",
+      "source_sha256": "23d2c4bf53fd52b61cc36b5842ec0d40316146f0246deab3af510257ab4136e3",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/UpdateVersion.luau",
+      "source_sha256": "073fb030aa79ca7177296268f735c69c236d7d3d64aeebd51da1fdbac08b480b",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Utilities/Destroy.luau",
+      "source_sha256": "335a2b05a8b04c0fc2d818a322db744ba379d2c6545d22672deb3bed85e27a43",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Utilities/FileSystemUtilities.luau",
+      "source_sha256": "c84a12cad0b172c026a177f930d215b55b61af7078b383d62e46040f129597f1",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Utilities/PathUtilities.luau",
+      "source_sha256": "a33ef1fd0d789d1a79e24814e054c452eeefe798f41eff95943e92bb3f61be6f",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": ".lune/Utilities/Warn.luau",
+      "source_sha256": "4a77d942d9497d7dc07cd94c276725918b66a9f22a763084a4f8853c432b6351",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/Duster.luau",
+      "source_sha256": "1d7ab113dd2654207457a8086a90897abafd4d0d8e6b7af9c4cbf5362fdd37ea",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/Janitor17/Promise.luau",
+      "source_sha256": "a432fb4213082b8b2e140ac0202b2e0f07edb47dad480ee1efd2c088ba4a421e",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/Janitor17/init.luau",
+      "source_sha256": "3b0b799179a9d7f5728092b25cce5689967350626b4893de2a0ab5b704269c5e",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/Maid.luau",
+      "source_sha256": "3dd80b5690a1579784acffac6f9698429688f36d65cfd51bed3df3df18b0dec1",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/Trove.luau",
+      "source_sha256": "65a2fe2bce35184912c923e97fefbb3fd5491472eeef21f01e27f3974604a75f",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/UltraJanitor18/init.luau",
+      "source_sha256": "7fcc837948d19474ac7e0f1cd311fc2278c63b10101a7c8ac1dcc4e11194b9c9",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/FairComparison.bench/init.luau",
+      "source_sha256": "acd2774b314b3277de2cc92f20b7d8bcedc0e79089d642cb7dce6b4d1f23c32c",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/UnfairComparison.bench/Janitor18/init.luau",
+      "source_sha256": "8d13d478b957d6237321def25472e1931b000733c656e7aa65cd62e8625bc65e",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/UnfairComparison.bench/Troveitor/init.luau",
+      "source_sha256": "53ea06fd242e57cda8728c6eed04aec8004c3bfe3a83620fb1c6c0932e8fe72d",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "benchmarks/UnfairComparison.bench/init.luau",
+      "source_sha256": "4b3123b596ce4b2fe3c127f0fd5f70119b485a6e2c80b27597214640a2532ea5",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "luau/run-package-tests.luau",
+      "source_sha256": "36d6e05714bbe69f239092a4b7bf529f7bb08edcc25a1977a9ac80fa8fc907a1",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "src/__tests__/Janitor.test.luau",
+      "source_sha256": "4e1e29e1d136c5435c337aeeb235c89d6c3e411abdefaae6fa7e61123caf9606",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Janitor",
+      "file": "src/jest.config.luau",
+      "source_sha256": "c96f5a58fe7fe648051981c4caac3d6e011a74f897e4215de9d26c2ac7e4c47f",
+      "split": "holdout",
+      "lineage": "howmanysmall/Janitor",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Animation/springCoefficients.spec.luau",
+      "source_sha256": "66d40cb5f55d90ec74c6765866ea095b6653628392ad0a92649c7fe70f2a2a22",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Graph/Observer.spec.luau",
+      "source_sha256": "39bfc6465f6478a899f0be1a31e5dc16a2d9ba24f5ec9bdd533dfdf5d39a9caf",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Graph/change.spec.luau",
+      "source_sha256": "042c37ded3c7c21db7ed13c468ea3362ae891960095c405c0c7ea86d3f3234f8",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Graph/evaluate.spec.luau",
+      "source_sha256": "6d4349898036c3bb75b9ab3f392f83217f0101ff6fd884cf7036d3267bc6df49",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/Attribute.spec.luau",
+      "source_sha256": "be45c323a8eebce8ce6ba9bc0ed35b2d35dd5645c31f9630ba6ea67882bb5a78",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/AttributeChange.spec.luau",
+      "source_sha256": "9bf1f46e56addea2d8206fa3a653ee2c34ab983cd3ffb052ccf9fecf79d6f757",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/AttributeOut.spec.luau",
+      "source_sha256": "3a95a2199ea33319f84c143326b309247e369e45376b0905095781d6fdf2b2ad",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/Children.spec.luau",
+      "source_sha256": "c8a951f00d1126cbf1e6dca80e9c9c6595852f4b20c02e6e7fa2aab9ac471d14",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/Hydrate.spec.luau",
+      "source_sha256": "33220e355ac5fdec89b075943fc2d6b9b6c70ec1b6f5506d88848c644b28ad65",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/New.spec.luau",
+      "source_sha256": "168ce880a860cc8748612837405f5e4144fcd1f00d58d910741a55fcecb122ca",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/OnChange.spec.luau",
+      "source_sha256": "18063c0049126f762660371009a644b81a988c46b8836b79bb8ec1c812275585",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/OnEvent.spec.luau",
+      "source_sha256": "a31016ab8d7ac5fee6ac2635cc0e1f31d7fdca6e3d00681fc775af234b16f7ed",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/Out.spec.luau",
+      "source_sha256": "affa3631ba40a24b04a00fe7ea9bbf01a8d674e05be5a2aeb0853fd4a09f739d",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/Tag.spec.luau",
+      "source_sha256": "6659d8a201b2b493971e33c643965068ffd8ee8018b35622bc6a878c97f6acdf",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Instances/applyInstanceProps.spec.luau",
+      "source_sha256": "42e94c3f60a554cbbebe5270b318ca9aa2efef0c2acfe7b163496473feba66ab",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Memory/deriveScope.spec.luau",
+      "source_sha256": "6f4b54f53b8026c27ed7f23a4cd735e4d8762726a23042e2303e1978a12a925f",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Memory/doCleanup.spec.luau",
+      "source_sha256": "94797aae69936e460d34dd662eee87467c953cc347b055fa7fd4b96b062a6460",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Memory/innerScope.spec.luau",
+      "source_sha256": "932f9471fd87d362750e0c1b6e2d528fef4dd11101bd8943424d5a780a81cfc6",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Memory/insert.spec.luau",
+      "source_sha256": "efc373e5c3008db2e55a14c15b15107e8e433ef6dd086f0d072b01465d0cbc59",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Memory/scoped.spec.luau",
+      "source_sha256": "c842a39ab0d43d0a68b85b942f62efb2f4ccb36620a712dcf501e6714fc922c7",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/State/Computed.spec.luau",
+      "source_sha256": "e5c0be214a5a01c9c44ce49a6a98b4f43dc10d59d61953e107e40182786e5113",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/State/ForKeys.spec.luau",
+      "source_sha256": "b1fef1ebe87be853524d6920b9e3c0835c977b34ddced9b916e3803eb8c5bcea",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/State/ForPairs.spec.luau",
+      "source_sha256": "9dc73cb788cd8949a6c440dd48e8c42ffda59c4900b9dd34506012f8b522add4",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/State/ForValues.spec.luau",
+      "source_sha256": "a9a3e738e153f5325cc7d91426d7565d132b463c956057ba1f5fa25253c91e8e",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/State/Value.spec.luau",
+      "source_sha256": "fdbab4747c72b45fd746e1f2e22039cf7bfb0b1b7776057e1d182d65de12a998",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Utility/Contextual.spec.luau",
+      "source_sha256": "ed90aa9367a3384de3587386a6a365c45b3aad1e21123ad39085502422af8963",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Utility/Safe.spec.luau",
+      "source_sha256": "f81551724400c42567b9c32ec2ffff4bb9d5420ba72a573a18463c787140810c",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/Utility/isSimilar.spec.luau",
+      "source_sha256": "eb9df078a42b46eaaa354a66f0c8afd878e974f63b1503bc7fa1deef2c7ddeae",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Spec/_Integration/DynamicGraphs.spec.lua",
+      "source_sha256": "62e63f526fee9e9e1232100a7b1b7a5cc1695cb474638de68b13f89d763d0d67",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/SpecExternal.luau",
+      "source_sha256": "73b12fe38997bbeb864f70a361fcde71694174bafd1a94e4ca03b06f72067133",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/Context.luau",
+      "source_sha256": "2731d05987a407634ae6c682c5921b11aecf14178cc59ae0cedcca34cbe4ef39",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/Expectation.luau",
+      "source_sha256": "ae75ac7700bf1daf6f55abe796c089026b4f3d0c437112311d8196f73ee2ca3f",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/ExpectationContext.luau",
+      "source_sha256": "a6dc245afac8f13e93a61d201637eb5e5a254278dcfb13681e5048aaf87a4e94",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/LifecycleHooks.luau",
+      "source_sha256": "b79137516ab954c07911b8136f803e094b44a27aacd10c05e3d58d8faffd4320",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/Reporters/TeamCityReporter.luau",
+      "source_sha256": "5ff63b1aacd004015d71dcaf5d79828816b34217a4db25562ff3e735cb0ecac6",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/Reporters/TextReporter.luau",
+      "source_sha256": "b27e63810a76363512dd2d1d6c8c9985f77eb3ba987c8b1240b2ea59cafe05ed",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/Reporters/TextReporterQuiet.luau",
+      "source_sha256": "5f0b7632eea63378f8c3212b80dcfe7947f292cdd309ab129317258d4c8c19ea",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestBootstrap.luau",
+      "source_sha256": "6ffafcad29b1fd1b6638d7294704348baf8197722e6e1ee89ef5ad8a460b66bf",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestEnum.luau",
+      "source_sha256": "cddfd45079fe0acb4343cda751949e421cd2568c5e5496f199e853575281b956",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestPlan.luau",
+      "source_sha256": "a6a436e483c095fafa4a9d6331f7938e9e4faf5a089877d89de602c81d6cae92",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestPlanner.luau",
+      "source_sha256": "5fcf522ac92f791e1daf9815d6a0a99be85839e0968a18376c87c1da8c1cc582",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestResults.luau",
+      "source_sha256": "7143cff0120354de5a6b6300d992cc3c30151530a01593b0021a63cc04600f46",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestRunner.luau",
+      "source_sha256": "8f4a560cbbed420a51d98fd55f10a16321025b4edab2ab4dae19799beed740a1",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/TestSession.luau",
+      "source_sha256": "d0626a973baeb110a0573b00c46ed9fc43013ca5c9a7c1e44886c2615d4b65cf",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestEZ/init.luau",
+      "source_sha256": "0a212e26130b63be539ec8bf31b17cc66c49ed18f03abaaefeaa4b74d698433a",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/TestVars.luau",
+      "source_sha256": "381bacee93a12901c96bea5fa270147812062444854147bbcee733eeba3093ea",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Util/FiniteTime.luau",
+      "source_sha256": "a0912b72ede320692e6e15e7d263bba2a21d87238603c17c63e0e2ede46b6c8e",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/Util/Graphs.luau",
+      "source_sha256": "560e1ded439b0828049239cc7177989402179adb9503c72e33fdfbd499b0fca3",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Fusion",
+      "file": "test/init.server.luau",
+      "source_sha256": "63df8d292e779c1e29eedec9a643703d82c6525002c326f9bf8409ea40a2307c",
+      "split": "holdout",
+      "lineage": "dphfox/Fusion",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "benchmarks/hello.bench.lua",
+      "source_sha256": "a1ddb40ce542328e90bf53b7ce9dc0b09b206528306a9400ec4a533576a1a24a",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "benchmarks/init.server.lua",
+      "source_sha256": "e06b6f50dd898392d10f8ad600b7935182afcbbb38015e6bfb21eaaddd43a6f3",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "benchmarks/update.bench.lua",
+      "source_sha256": "888a3a8b0acfb37f5e199868bf9793f7928c13c18e53f9512fb76b747f63f0e5",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "bin/bench.lua",
+      "source_sha256": "4800f243f78f8812bb43be33d6aca618217908880c46c0c370b95c220c2b4b9c",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "bin/run-tests.server.lua",
+      "source_sha256": "a8d6081c0f1f73b4204bd719c1dd51a7bfb8a377dedb8e267b319ee3534ece3a",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "bin/spec.lua",
+      "source_sha256": "a79ea0495de0bb73d99979032dace080bd3f9c7bea210b99fad9b3899f7cd916",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/binding/init.lua",
+      "source_sha256": "2d20cb09c81e9bfeae734bd38fe072034e6683a93980aa57a87a9ca522924b06",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/changed-signal/init.lua",
+      "source_sha256": "2aade66f37bdb4b2fc1ef9c6cbd558472db9dda9928f1b2ffe2e41f11ed0fb26",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/clock/init.lua",
+      "source_sha256": "7151a01e7f7a1fe4a45a6e3fb0e72f5c5eff9dea887c44fce7ea9bf1d99eb07f",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/event/init.lua",
+      "source_sha256": "947d949c663841884487cada7f15ae049230adcd8a771636831bc55cfd2f042d",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/hello-roact/init.lua",
+      "source_sha256": "0dc202575b5a303b837dbc22a148c100ac0c063dedc6b1610c2e20dc9b3cd3a1",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/init.client.lua",
+      "source_sha256": "36d820aad652e8369f58564805ec644dad2007a58ce10eab00e1e39c6c7b142a",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/ref/init.lua",
+      "source_sha256": "bc25ead5a1376faa869fc43ca5d51a04fe983464c668bacfe33b0419febfc784",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "examples/stress-test/init.lua",
+      "source_sha256": "442d6205962db92fdc291bf4254d8fad7b14acc270622a4e9c310627f3d39cc5",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Binding.spec.lua",
+      "source_sha256": "7f944543846101002c861ad4e19213e516676ee9601c6d89dd39d956bfd01ae5",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/context.spec.lua",
+      "source_sha256": "2633ba2a3f5a7ffe8559849def86235ff78ace783ba0977fb284e215216aad95",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/defaultProps.spec.lua",
+      "source_sha256": "6af067642dfd4c316b6cd21f93df87e925662984e1e8656c5693d7ae441957e0",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/didMount.spec.lua",
+      "source_sha256": "eaf67240a311d82f6da883fabd338e66ad334d12ed24012304130d3d5fa210f5",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/didUpdate.spec.lua",
+      "source_sha256": "9f482452d30fe349c05e69c0ba0a55d9ba864feaba135cf3c52c0e14ac3d7c2f",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/extend.spec.lua",
+      "source_sha256": "d877d5e5fc2ff7f8bcfc4c90b422dc0206be4aea41b1d0b7a4dbf632145bbf75",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/getDerivedStateFromProps.spec.lua",
+      "source_sha256": "6bf0ac5d8e3d4e7fc8001387a9fbe15e2167c7f6f81a53f91fff46ecaf326674",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/getElementTraceback.spec.lua",
+      "source_sha256": "bed7c7289ba9c8538ea894aa0d1b8d2b190a6ec3e602a1c5ba97f373740eefd7",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/init.spec.lua",
+      "source_sha256": "a49a1dc25f61ddae7694cc84afab1aac06d2a95e8ddd2ee316fd63984bcd91f9",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/legacyContext.spec.lua",
+      "source_sha256": "10aeb98e03adbd64e493e47ae5420f108003abfc1423b02b22058bc5b3b937d7",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/render.spec.lua",
+      "source_sha256": "8813122b9aebee11562587f5a583bd820f57dac9bd654d1a6e82c01144fe4921",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/setState.spec.lua",
+      "source_sha256": "58927057a2dde889bdfaa5ae625058c624fbd32f5265c6d3351f342936985ac2",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/shouldUpdate.spec.lua",
+      "source_sha256": "703fc0d86dcfbe41436b61cb30fe02d71509a751462ad0db90b6406af72104fe",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/validateProps.spec.lua",
+      "source_sha256": "99df56bd202f138f19801fc2fa479544a80a60e3e8e1d5f3e9d87e129e3aaabe",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/willUnmount.spec.lua",
+      "source_sha256": "7b397bf2112e50808c81f2562eb6b7cf858db4c900740075ca3f7886aac373ab",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Component.spec/willUpdate.spec.lua",
+      "source_sha256": "2d22c244202e0ff922f6f5aa7de8af7a1e3e355eb0b25822ace990610c7b4dec",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Config.spec.lua",
+      "source_sha256": "0ce8b705422e151a9e4f6d20eb20afc023c470dca4ee1d43cd1b8622f9ca89af",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/ElementKind.spec.lua",
+      "source_sha256": "ed34ab17862dd048b02cbdfa075f087ada1d5b632b1386d93903d5acb6a91d6d",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/ElementUtils.spec.lua",
+      "source_sha256": "5f87688a8ddb53430f023391212325a927eed40d31d07f5047ad76496d18ce33",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/GlobalConfig.spec.lua",
+      "source_sha256": "89a9e28cd3f61a538470bb033bc6eb6846fc2c7b5f56079502d40d168e11390e",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/PropMarkers/Change.spec.lua",
+      "source_sha256": "c885f0f41a6b956471deb20140561c35aa3fe4c39eb8532b190ce86ea7c26b17",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/PropMarkers/Event.spec.lua",
+      "source_sha256": "e8cd1f5211b3ee3440aec3a493b054059ca29135f62797bcba7170bc9b5dfad6",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/PureComponent.spec.lua",
+      "source_sha256": "02e1f7e6fa725edc665d3af68796fb1c1fe8292eccc18392d621d10c2eef0627",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/RobloxRenderer.spec.lua",
+      "source_sha256": "eabd0e1e2d3b16b8008c0efe91c02df136731d1c1b1adb8ad517989b7de6beae",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/SingleEventManager.spec.lua",
+      "source_sha256": "756466b20f8eff7362f99cb26b162a8e12edec2588a187d4070d6f8715db733f",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Symbol.spec.lua",
+      "source_sha256": "8aade51203f46b86b7728c5bc8c57c85e47bb3ff386c33de19e29b71a279a07a",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/Type.spec.lua",
+      "source_sha256": "c1ae2444f5dbe48e443f00d380dbf3c832772532a238d9d32f3d1e87e1db5d18",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/assertDeepEqual.spec.lua",
+      "source_sha256": "bee8f6c387d74687a164926c866222f87700c19199d57c8dfbb6c106976a60a6",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/assign.spec.lua",
+      "source_sha256": "2b1b97385d219efdca48b3b4493348277a455f2a2aa4e1335c4c0915b0b25063",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createContext.spec.lua",
+      "source_sha256": "ba2535f841a027a1768d164abef790792cdf6475a2279eff193105f0d207fd7d",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createElement.spec.lua",
+      "source_sha256": "cdcf772a3d91ea8d362d757f0689b7942121e63afa01e66084f0d09e18fa55a2",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createFragment.spec.lua",
+      "source_sha256": "6fa7bf75db4517409ac82e2348e5256a0a94b0a38cdee0dc818a25a663375430",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createReconciler.spec.lua",
+      "source_sha256": "27a23b1a335ed7ac767620f4f62bbd12489ed4d7be9b6d7a3329864e9d7c323f",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createReconcilerCompat.spec.lua",
+      "source_sha256": "d61cc571dc5aae604fbf5fde45bb5945eabb451c912b29df86a3fdc5b00d1a09",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createRef.spec.lua",
+      "source_sha256": "3dce11ffdda342618e5658e8f2c1e5dbabadf41257ad764ce71391ee0af9e30c",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createSignal.spec.lua",
+      "source_sha256": "f14499ff4d68f5d3589be06c9880711efb751eef51cc030007718ddbf8e80476",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/createSpy.spec.lua",
+      "source_sha256": "36efc2eabbcdaab26e02e0c5526967aa5b1682cf8a9e826bee6ed69a7c160497",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/forwardRef.spec.lua",
+      "source_sha256": "eb3f674409ce152053d1647cfadfff7642b280072cbae77c2962d4a1697f1d2d",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/getDefaultInstanceProperty.spec.lua",
+      "source_sha256": "456dcfe58d9519a99b845c60e36526b84a6c0ffe473ff859218b019af6371d3d",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/init.spec.lua",
+      "source_sha256": "11664346c16161349f253f539debd0f9429abf094a32d41b8f042ba02f8696bc",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/oneChild.spec.lua",
+      "source_sha256": "32ad1c5e0c62a42c51230528e6a1b7d89ad6728e281c31a9f91ee07ba7781c75",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "roact",
+      "file": "src/strict.spec.lua",
+      "source_sha256": "5ee9362756f52c608e2d9447c442d725e6d99c45c9aa2c0480de56cfe2d024f9",
+      "split": "holdout",
+      "lineage": "Roblox/roact",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "promise",
+      "file": "lib/init.spec.lua",
+      "source_sha256": "875cbd3bf4bfb75c1d5ef44c29541a8bd560a0c72cd97a1c12aabf0ee2e71d1c",
+      "split": "holdout",
+      "lineage": "evaera/roblox-lua-promise",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "promise",
+      "file": "runTests.server.lua",
+      "source_sha256": "fb8716838ff0a07621305e949efaa62aaeb1f2921c82ce34a1a517267a9a89de",
+      "split": "holdout",
+      "lineage": "evaera/roblox-lua-promise",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "ci/RunTests.luau",
+      "source_sha256": "6b6306e0456ea5126b654a588514d9e99621cf5ec07bccd83fc072d03e74a59f",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "ci/Test.luau",
+      "source_sha256": "f73c325daaad253fb580cd81804c526e8277bf42dafda6fa8cf31934520a0d1d",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/buffer-util/Buffer.test.luau",
+      "source_sha256": "b2e592a2814ce908ba924ec1f768d77501c253c7a0c15db8009279442f160ea7",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/component/init.test.luau",
+      "source_sha256": "1f01d64b6a3ce11ab9dab42b5c18c2ccc3a7039084d61ed8004f643549bc4494",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/concur/init.test.luau",
+      "source_sha256": "332dc84a3b35982c1045249763938e79a9aebf71d67e8322723c158a5745334a",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/enum-list/init.test.luau",
+      "source_sha256": "d2d5c9055681f7b650cb4569396fcdcaa7a47838c05f4c2d6bfc1c9ea45c6fb7",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/option/init.test.luau",
+      "source_sha256": "e6273820e80913d23e2d70ebbee24bd7ad1de32f12c437f7c5d77bebeda5a3a2",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/ser/init.test.luau",
+      "source_sha256": "cef771c5e49bf1e7722d9bac0c22658e000f82a841c0820bf43e42a098a8e8a3",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/shake/init.test.luau",
+      "source_sha256": "4bb561ff912e36a2e5df75d52460f7693da6e77b66348a0fdfd215ff5437b72e",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/signal/init.test.luau",
+      "source_sha256": "124fb877609ce603dffc799c9d7a8d37601abd4d267a8eeb4a1c91cf921994a2",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/silo/init.test.luau",
+      "source_sha256": "f3fb3937cbe0952a44cfc2bac76622653969fe64da0ab11f1002073edbfca6b6",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/symbol/init.test.luau",
+      "source_sha256": "65efb98c9b1c7489dd0882b97d43954399b56ce95ba73353f5478f511261e668",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/table-util/init.test.luau",
+      "source_sha256": "161664b2832ea8e541387eb949e205d35d288d1e99cdd81938f4e3c7e03420fa",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/timer/init.test.luau",
+      "source_sha256": "43354674a2c5d62a89b6121a7b9e2e7365c5611eaf15e0a8cbf1ce6bf93e81f9",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/trove/init.test.luau",
+      "source_sha256": "3d5b04c0a3391bd71db41fc5630a41d91471153bf71117da52dc42569d3da4e4",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "RbxUtil",
+      "file": "modules/wait-for/init.test.luau",
+      "source_sha256": "63a7a927289054fa834bf8abfffb05e81c17a6df89f30dd11865d9a3a35b0967",
+      "split": "holdout",
+      "lineage": "Sleitnick/RbxUtil",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/NoYield.spec.lua",
+      "source_sha256": "994dfdae3e0c22bba70d862434bb09c0cfb7b24b4366eca946301001323cff81",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/Signal.spec.lua",
+      "source_sha256": "e21ed01454c6f0b4d5435eb6372c5776b62568453682178e402e8a00a05c0791",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/Store.spec.lua",
+      "source_sha256": "2586dfef47fba2496d2ad347add350829d1e0c9e5dd63e3cd24a78485d62b831",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/combineReducers.spec.lua",
+      "source_sha256": "c92eee1478acfbde45534d981750384a2276cac024f46f9335209d04ec8df82e",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/createReducer.spec.lua",
+      "source_sha256": "633e41bf76f98930c95258ea12f048e3c2357f5d063c2f45d10340dd8ec865ed",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/init.spec.lua",
+      "source_sha256": "f369f9ad97f4d79f9b42e76d4cd229492b3411c9aa5addd774df9f237dc18359",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/loggerMiddleware.spec.lua",
+      "source_sha256": "7e9972f6d3d556930a64d3ddfc44dffcb84951a38cc84f4e9aa4edc4fd77e8ed",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/makeActionCreator.spec.lua",
+      "source_sha256": "7742e8df48b69d994673c206ca722f9f4012ef8c2eee83db117003ab4b025520",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "src/thunkMiddleware.spec.lua",
+      "source_sha256": "2e62a7273a0aaf521f412222858ff3c5b3d597bf8304381d117ee72ee644832c",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "test/lemur.lua",
+      "source_sha256": "e09fd516b6216dec28359639a071278c0fd0f7a37c82d891e86a2fbeb9ead240",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    },
+    {
+      "repo": "Rodux",
+      "file": "test/runner.server.lua",
+      "source_sha256": "c2a1b77495b10b6ed9220850c3838981b13368781e6bec9051185c36ac5526d3",
+      "split": "holdout",
+      "lineage": "Roblox/rodux",
+      "groups": [
+        "support"
+      ]
+    }
+  ]
+}
