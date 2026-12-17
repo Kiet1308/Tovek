@@ -174,7 +174,6 @@ pub(super) enum Effect {
 /// reference stable, never a field, method or lookup through that reference.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Evaluation<'a> {
-    pub stable_builtins: bool,
     pub readonly: &'a [bool],
 }
 
@@ -272,6 +271,25 @@ impl FunctionIr<'_> {
     /// The initial parameter edge, when present, precedes all VM words.
     pub fn first_block(&self) -> usize {
         usize::from(self.blocks[0].ops.len() == 0)
+    }
+
+    /// Whether an operand has a register of its own in the frame of the
+    /// operation, where a local is copied in turn. Any other reads the local
+    /// in place, after all the operands around it.
+    pub fn copies_operand(&self, id: OpId, index: usize) -> bool {
+        use crate::op_code::OpCode::*;
+        let op = self.op(id);
+        match opcode(self.instruction(id)) {
+            LOP_CALL | LOP_CALLFB | LOP_CONCAT => true,
+            LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_SETLIST => index != 0,
+            LOP_RETURN => op.reads.len() > 1 || op.consumes.is_some(),
+            _ => matches!(op.form, Form::For(_)),
+        }
+    }
+
+    /// No edge enters the block: code after a `break` or a `return`.
+    pub fn unreachable(&self, block: BlockId) -> bool {
+        block.0 != 0 && self.blocks[block.index()].incoming.is_empty()
     }
 
     pub fn op(&self, id: OpId) -> &Op {

@@ -3251,7 +3251,8 @@ fn fuse_assign_diamond(statement: &mut Statement) {
     }
 }
 
-/// `local u = E; return u or b` (or `u and b`) as `return E or b`: the step SSA
+/// `local u = E; return u or b` (or `u and b`, or either stored into the
+/// result of a copy) as `return E or b`: the step SSA
 /// takes after fusing a select that read `u` twice into one that reads it
 /// once, which is how the copy Luau inlined into a caller reads. `u` must be
 /// read only there, first, and not by `E`. Nested blocks only: the top-level
@@ -3259,11 +3260,15 @@ fn fuse_assign_diamond(statement: &mut Statement) {
 fn fold_select_temp(stmts: &mut Vec<Statement>) {
     let mut real = (0..stmts.len()).rev().filter(|&i| !is_match_trivia(&stmts[i]));
     let (Some(ret_at), Some(decl_at)) = (real.next(), real.next()) else { return };
-    let (Statement::Assign(decl), Statement::Return(ret)) = (&stmts[decl_at], &stmts[ret_at]) else {
-        return;
+    let Statement::Assign(decl) = &stmts[decl_at] else { return };
+    let values = match &stmts[ret_at] {
+        Statement::Return(ret) => &ret.values,
+        Statement::Assign(store) if !store.prefix && !store.parallel && !store.compound
+            && matches!(store.left.as_slice(), [LValue::Local(_)]) => &store.right,
+        _ => return,
     };
     let ([LValue::Local(temp)], [init], [RValue::Binary(select)]) =
-        (decl.left.as_slice(), decl.right.as_slice(), ret.values.as_slice())
+        (decl.left.as_slice(), decl.right.as_slice(), values.as_slice())
     else {
         return;
     };
@@ -3280,12 +3285,18 @@ fn fold_select_temp(stmts: &mut Vec<Statement>) {
     // The fold has been accepted. Reuse both operand boxes and the
     // return's single slot, retaining the original child origins.
     let init = stmts[decl_at].as_assign_mut().unwrap().right.pop().unwrap();
-    let Statement::Return(ret) = &mut stmts[ret_at] else { unreachable!() };
-    let RValue::Binary(select) = &mut ret.values[0] else { unreachable!() };
+    let value = match &mut stmts[ret_at] {
+        Statement::Return(ret) => {
+            ret.node_origin = Default::default();
+            ret.site = Default::default();
+            &mut ret.values[0]
+        }
+        Statement::Assign(store) => &mut store.right[0],
+        _ => unreachable!(),
+    };
+    let RValue::Binary(select) = value else { unreachable!() };
     *select.left = init;
     select.node_origin = Default::default();
-    ret.node_origin = Default::default();
-    ret.site = Default::default();
     stmts.remove(decl_at);
 }
 
@@ -4579,7 +4590,23 @@ pub(crate) fn unify_rvalue(
                     _ => false,
                 }
             }
-            if a.operation == d.operation {
+            let nested = |binary: &Binary| matches!(binary.operation, And | Or)
+                && matches!(binary.right.as_ref(), RValue::Binary(right) if right.operation == binary.operation);
+            if a.operation == d.operation && nested(a) != nested(d) {
+                // `a or (b or c)` is `(a or b) or c`: the same operands in the
+                // same order, wherever the branches they come from were joined.
+                let before = b.clone();
+                if unify_rvalue(ctx, &a.left, &d.left, b).is_ok() && unify_rvalue(ctx, &a.right, &d.right, b).is_ok() {
+                    return Ok(());
+                }
+                *b = before;
+                let (mut pattern, mut site) = (p.clone(), c.clone());
+                crate::normalize_conditions::group_spine(&mut pattern);
+                crate::normalize_conditions::group_spine(&mut site);
+                let (RValue::Binary(a), RValue::Binary(d)) = (&pattern, &site) else { return Err(()) };
+                unify_rvalue(ctx, &a.left, &d.left, b)?;
+                unify_rvalue(ctx, &a.right, &d.right, b)
+            } else if a.operation == d.operation {
                 unify_rvalue(ctx, &a.left, &d.left, b)?;
                 unify_rvalue(ctx, &a.right, &d.right, b)
             } else if matches!((a.operation, d.operation), (LessThan, GreaterThan) | (GreaterThan, LessThan)
@@ -11801,9 +11828,24 @@ fn seed_unify_stmt(ctx: &MatchCtx, pattern: &Statement, candidate: &Statement, b
             seed_unify_values(ctx, &left.arguments, &right.arguments, b);
         }
         (Statement::If(left), Statement::If(right)) => {
-            seed_unify_value(ctx, &left.condition, &right.condition, b);
-            seed_unify_block_in(ctx, &left.then_block.lock().0, &right.then_block.lock().0, b);
-            seed_unify_block_in(ctx, &left.else_block.lock().0, &right.else_block.lock().0, b);
+            // `if a and b then E else S end` stands for `if not a or not b
+            // then S else E end` ([`unify_stmt`]).
+            let operator = |value: &RValue| match value {
+                RValue::Binary(binary) => Some(binary.operation),
+                _ => None,
+            };
+            let mut condition = right.condition.clone();
+            let mut arms = (&right.then_block, &right.else_block);
+            if operator(&left.condition) != operator(&condition) {
+                let negated = Unary::new(condition.clone(), UnaryOperation::Not).reduce_condition();
+                if operator(&left.condition) == operator(&negated) {
+                    condition = negated;
+                    arms = (arms.1, arms.0);
+                }
+            }
+            seed_unify_value(ctx, &left.condition, &condition, b);
+            seed_unify_block_in(ctx, &left.then_block.lock().0, &arms.0.lock().0, b);
+            seed_unify_block_in(ctx, &left.else_block.lock().0, &arms.1.lock().0, b);
         }
         (Statement::While(left), Statement::While(right)) => {
             seed_unify_value(ctx, &left.condition, &right.condition, b);

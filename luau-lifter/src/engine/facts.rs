@@ -60,17 +60,17 @@ impl<'a> Facts<'a> {
             )
         });
 
-        let (mut inlined, inlined_lines, copies) = if let Some(lines) = &lines
+        let (mut inlined, inlined_lines, line_owners, copies) = if let Some(lines) = &lines
             && n > 1
         {
-            let (inlined, inlined_lines) =
+            let (inlined, inlined_lines, line_owners) =
                 reconstruction_candidates::inlined_prototypes(&chunk.functions, lines);
             let _span = ast::telemetry::Span::new("DESER_INLINED_COPIES");
             let copies =
                 reconstruction_candidates::inlined_copies(&chunk.functions, lines, chunk.main);
-            (inlined, inlined_lines, copies)
+            (inlined, inlined_lines, line_owners, copies)
         } else {
-            (vec![false; n], Vec::new(), None)
+            (vec![false; n], Vec::new(), Vec::new(), None)
         };
         let mut contains_copies = vec![false; n];
         if let Some(copies) = &copies {
@@ -113,6 +113,7 @@ impl<'a> Facts<'a> {
         let captures = CaptureEffects::build(&chunk);
         let globals = Arc::new(ast::ChunkGlobals {
             inlined_lines,
+            line_owners,
             ..chunk_globals(&chunk)
         });
         if globals.unspellable && code_names_environment_function(&chunk) {

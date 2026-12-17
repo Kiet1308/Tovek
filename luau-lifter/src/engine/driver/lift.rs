@@ -39,6 +39,99 @@ impl Work {
     }
 }
 
+/// One prototype and the form its body takes: the one copies of it are
+/// compared with, or the one that is printed.
+#[derive(Clone, Copy)]
+struct Body<'a, 'code, 'c, 'r> {
+    ctx: &'code Context<'c, 'r>,
+    function: usize,
+    lines: &'a [Option<u32>],
+    typed_locals: &'a [crate::lifter::TypedLocalHint],
+    globals: &'a std::sync::Arc<ast::ChunkGlobals>,
+    presentation: bool,
+}
+
+impl<'code> Body<'_, 'code, '_, '_> {
+    fn lift(
+        self,
+        workspace: &mut route::Workspace<'code>,
+        target: &Handle,
+        name: Option<String>,
+        position: u64,
+        report: Option<&mut EngineReport>,
+    ) -> (Work, Vec<ast::RcLocal>, Vec<Child>) {
+        let Self {
+            ctx,
+            function: id,
+            lines,
+            ..
+        } = self;
+        let (chunk, facts, options) = (&ctx.facts.chunk, ctx.facts, ctx.options);
+        let region = if ctx.request.settings.engine == Engine::Adaptive {
+            route::lower(
+                ctx,
+                workspace,
+                id,
+                lines,
+                name.as_deref(),
+                position * ID_STRIDE,
+                self.globals,
+                self.typed_locals,
+            )
+        } else {
+            Err(Pc(0).issue(Refusal::Unsupported("general_requested")))
+        };
+        if let Some(report) = report {
+            report.record(
+                position as usize - 1,
+                id,
+                chunk.functions[id].instructions.len(),
+                region.as_ref().err().copied(),
+            );
+        }
+        if let Ok(output) = region {
+            ast::telemetry::count("region_functions", 1);
+            let mut target = target.lock();
+            target.parameters = output.parameters;
+            target.is_variadic = chunk.functions[id].is_vararg;
+            target.body = output.body;
+            target.orphans = output.orphans;
+            // Copies of a helper are compared with their constructors whole.
+            if !self.presentation && (facts.inlined[id] || facts.contains_copies[id]) {
+                ast::rebuild_table_literals::rebuild_compared(&mut target.body, self.globals);
+            }
+            return (Work::Checked(output.trace), output.upvalues, output.children);
+        }
+        ast::telemetry::count("cfg_functions", 1);
+        let lifted_start = ast::current_local_id();
+        let (mut function, upvalues, children) = Lifter::lift_with_lines(
+            &chunk.functions,
+            &chunk.string_table,
+            chunk.version,
+            id,
+            name,
+            self.typed_locals,
+            ctx.request.analysis && options.emit_binding_provenance,
+            Some(position * ID_STRIDE),
+            lines,
+        );
+        function.lifted_ids = lifted_start..ast::current_local_id();
+        function.globals = self.globals.clone();
+        if chunk.functions[id].constants.len() > i16::MAX as usize {
+            std::sync::Arc::make_mut(&mut function.globals).sized_by_stores = false;
+        }
+        function.may_hold_closures = !children.is_empty();
+        function.keep_imports = id == chunk.main
+            && chunk.version == 9
+            && ctx.request.settings.engine == Engine::Adaptive
+            && ctx.sharing == ast::coalesce_locals::Sharing::Apart;
+        // Unknown without line info.
+        function.inlined_elsewhere =
+            !self.presentation && (facts.inlined[id] || !facts.lines_known);
+        (Work::General(function), upvalues, children)
+    }
+}
+
 pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineReport>) -> Units {
     let _profile = ast::telemetry::Span::new("DESER_LIFT");
     let _timer = prof::Timer::new(&prof::DESER_LIFT);
@@ -89,69 +182,21 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
             }
             typed_local_hints_from_bytecode(proto.type_info.as_ref(), &chunk.userdata_type_names)
         };
-        let lifted_start = ast::current_local_id();
-        let region = if request.settings.engine == Engine::Adaptive {
-            route::lower(
-                ctx,
-                &mut workspace,
-                func_id,
-                &lines,
-                static_function_id.as_deref(),
-                (lifted.len() as u64 + 1) * ID_STRIDE,
-            )
-        } else {
-            Err(Pc(0).issue(Refusal::Unsupported("general_requested")))
+        let request = Body {
+            ctx,
+            function: func_id,
+            lines: &lines,
+            typed_locals: &typed_locals,
+            globals,
+            presentation: false,
         };
-        if let Some(report) = report.as_deref_mut() {
-            report.record(
-                lifted.len(),
-                func_id,
-                chunk.functions[func_id].instructions.len(),
-                region.as_ref().err().copied(),
-            );
-        }
-        if let Ok(output) = region {
-            ast::telemetry::count("region_functions", 1);
-            {
-                let mut target = ast_func.lock();
-                target.parameters = output.parameters;
-                target.is_variadic = chunk.functions[func_id].is_vararg;
-                target.body = output.body;
-            }
-            lifted.push((ast_func, Work::Checked(output.trace), output.upvalues));
-            enqueue(
-                &mut stack,
-                output.children,
-                &mut loaded_constants,
-                inlined_prototypes,
-                retained_calls,
-            );
-            continue;
-        }
-        ast::telemetry::count("cfg_functions", 1);
-        let (mut function, upvalues, child_functions) = Lifter::lift_with_lines(
-            &chunk.functions,
-            &chunk.string_table,
-            chunk.version,
-            func_id,
+        let (work, upvalues, child_functions) = request.lift(
+            &mut workspace,
+            &ast_func,
             static_function_id,
-            &typed_locals,
-            emit_upvalue_analysis && options.emit_binding_provenance,
-            Some((lifted.len() as u64 + 1) * ID_STRIDE),
-            &lines,
+            lifted.len() as u64 + 1,
+            report.as_deref_mut(),
         );
-        function.lifted_ids = lifted_start..ast::current_local_id();
-        function.globals = globals.clone();
-        if chunk.functions[func_id].constants.len() > i16::MAX as usize {
-            std::sync::Arc::make_mut(&mut function.globals).sized_by_stores = false;
-        }
-        function.may_hold_closures = !child_functions.is_empty();
-        function.keep_imports = func_id == chunk.main
-            && chunk.version == 9
-            && request.settings.engine == Engine::Adaptive
-            && ctx.sharing == ast::coalesce_locals::Sharing::Apart;
-        // Unknown without line info.
-        function.inlined_elsewhere = inlined_prototypes[func_id] || !lines_known;
         // One holding copies of others would lose the calls rebuilt in it.
         let twin = (inlined_prototypes[func_id]
             && lines_known
@@ -168,38 +213,32 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
                 }
                 twin
             });
-        lifted.push((ast_func.clone(), Work::General(function), upvalues));
+        lifted.push((ast_func.clone(), work, upvalues));
         if let Some(twin) = twin {
-            let lifted_start = ast::current_local_id();
             let trace = emit_upvalue_analysis && options.emit_binding_provenance;
-            let identity = if trace {
-                ast_func.lock().bytecode_function_id.clone()
-            } else {
-                None
-            };
-            let (mut function, upvalues, _) = Lifter::lift_with_lines(
-                &chunk.functions,
-                &chunk.string_table,
-                chunk.version,
-                func_id,
-                identity,
-                &typed_locals,
-                trace,
-                Some((lifted.len() as u64 + 1) * ID_STRIDE),
-                &lines,
-            );
-            function.lifted_ids = lifted_start..ast::current_local_id();
-            function.globals = twin_globals
-                .get_or_init(|| {
-                    std::sync::Arc::new(ast::ChunkGlobals {
-                        inlined_lines: Vec::new(),
-                        ..(**globals).clone()
-                    })
+            let identity = trace
+                .then(|| ast_func.lock().bytecode_function_id.clone())
+                .flatten();
+            let globals = twin_globals.get_or_init(|| {
+                std::sync::Arc::new(ast::ChunkGlobals {
+                    inlined_lines: Vec::new(),
+                    ..(**globals).clone()
                 })
-                .clone();
-            function.may_hold_closures = false;
+            });
+            let (work, upvalues, _) = Body {
+                globals,
+                presentation: true,
+                ..request
+            }
+            .lift(
+                &mut workspace,
+                &twin,
+                identity,
+                lifted.len() as u64 + 1,
+                None,
+            );
             twins.push((ast_func.clone(), twin.clone(), lifted.len() - 1));
-            lifted.push((twin, Work::General(function), upvalues));
+            lifted.push((twin, work, upvalues));
         }
         enqueue(
             &mut stack,

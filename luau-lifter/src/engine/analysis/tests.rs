@@ -44,6 +44,97 @@ fn ad(op_code: crate::op_code::OpCode, a: u8, d: i16) -> Instruction {
     }
 }
 
+fn chunk(bytes: &'static [u8]) -> crate::deserializer::chunk::Chunk<'static> {
+    use crate::engine::input::Input;
+    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
+        panic!()
+    };
+    program.into_chunk()
+}
+
+/// Take a value out of its variable, and drop a variable left without any.
+fn unbind(plan: &mut crate::engine::plan::RegionPlan, value: ValueId) {
+    let binding = plan.bindings[value.index()].take().unwrap();
+    if plan.bindings.contains(&Some(binding)) {
+        return;
+    }
+    plan.sites.remove(binding.index());
+    plan.binding_count -= 1;
+    for other in plan.bindings.iter_mut().flatten() {
+        if *other > binding {
+            other.0 -= 1;
+        }
+    }
+}
+
+/// A variable of its own for what this operation computes.
+fn bind(plan: &mut crate::engine::plan::RegionPlan, ir: &FunctionIr<'_>, id: OpId) {
+    use crate::engine::plan::{Action, Site};
+    plan.steps[id.index()].action = Action::Bind;
+    plan.bindings[ir.op(id).writes.start as usize] = Some(BindingId(plan.binding_count as u32));
+    plan.binding_count += 1;
+    plan.sites.push(Site::At(id));
+}
+
+/// Read the source of a copy wherever the plan read the copy itself.
+fn forward(plan: &mut crate::engine::plan::RegionPlan, ir: &FunctionIr<'_>, copy: OpId) {
+    let output = ValueId(ir.op(copy).writes.start);
+    let source = plan.inputs(ir.op(copy))[0];
+    plan.steps[copy.index()].action = crate::engine::plan::Action::Forward;
+    unbind(plan, output);
+    for input in plan.inputs.iter_mut().filter(|input| **input == output) {
+        *input = source;
+    }
+}
+
+/// Every variable with several versions needs each of their stores: give them
+/// one by one a variable of their own.
+fn every_version_is_needed(ir: &FunctionIr<'_>) -> usize {
+    use crate::engine::{plan, verify};
+    let versions: Vec<_> = {
+        let plan = plan::propose(ir).unwrap();
+        (0..ir.values.len())
+            .filter(|&value| {
+                plan.bindings[value].is_some()
+                    && plan
+                        .bindings
+                        .iter()
+                        .filter(|&&binding| binding == plan.bindings[value])
+                        .count()
+                        > 1
+            })
+            .collect()
+    };
+    for &value in &versions {
+        let mut lost = plan::propose(ir).unwrap();
+        lost.bindings[value] = Some(BindingId(lost.binding_count as u32));
+        lost.binding_count += 1;
+        lost.sites.push(match ir.values[value].definition {
+            Definition::Result(id) => plan::Site::At(id),
+            _ => plan::Site::At(OpId(0)),
+        });
+        assert!(verify::check(ir, lost).is_err(), "version {value}");
+    }
+    versions.len()
+}
+
+/// Turn around what the statement at this operation tests.
+fn flip(plan: &mut crate::engine::plan::RegionPlan, at: usize) {
+    use crate::engine::plan::{Action, Node, NodeId};
+    let flipped = NodeId(plan.nodes.len() as u32);
+    let (Action::Guard { test, .. }
+    | Action::Header(test)
+    | Action::Until(test)
+    | Action::Transfer {
+        test: Some(test), ..
+    }) = &mut plan.steps[at].action
+    else {
+        panic!("{:?}", plan.steps[at].action)
+    };
+    plan.nodes.push(Node::Not(*test));
+    *test = flipped;
+}
+
 #[test]
 #[should_panic(expected = "edge EdgeId")]
 fn full_sweep_catches_a_swapped_pair_even_with_the_same_reaching_set() {
@@ -224,11 +315,7 @@ fn refuse_a_jump_into_the_middle_of_a_method_or_an_unknown_read() {
 #[test]
 fn checked_guard_rejects_swapping_results_or_losing_a_tail() {
     use super::super::{input::Input, plan, verify};
-    let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let chunk = program.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/guarded_results.luaubc"));
     let ir = build(ProtoId(0), &chunk.functions[0]).unwrap();
     let candidate = || plan::propose(&ir).unwrap();
     let checked = verify::check(&ir, candidate()).unwrap();
@@ -250,7 +337,8 @@ fn checked_guard_rejects_swapping_results_or_losing_a_tail() {
     assert!(verify::check(&ir, changed).is_err());
     let mut changed = candidate();
     changed.steps[0].action = plan::Action::Guard {
-        negate: false,
+        test: plan::NodeId(0),
+        arm: BlockId(0),
         split: BlockId(0),
         after: BlockId(0),
     };
@@ -264,10 +352,11 @@ fn checked_guard_rejects_swapping_results_or_losing_a_tail() {
     );
     let mut changed = candidate();
     let outputs = ir.ops[call].writes.start as usize;
+    unbind(&mut changed, ValueId(outputs as u32));
     changed.bindings[outputs] = changed.bindings[outputs + 1];
     assert_eq!(
         verify::check(&ir, changed).err().unwrap().cause,
-        Refusal::Unsafe("overlapping_binding")
+        Refusal::Unsafe("overwritten_input")
     );
 }
 
@@ -289,9 +378,7 @@ fn a_call_must_not_overtake_a_mutable_capture_read() {
         .unwrap();
     assert_eq!(rejected, Pc(0).issue(Refusal::Unsafe("effect_order")));
     let mut snapshot = plan::propose(&ir).unwrap();
-    snapshot.steps[0].action = plan::Action::Bind;
-    snapshot.bindings[1] = Some(BindingId(snapshot.binding_count as u32));
-    snapshot.binding_count += 1;
+    bind(&mut snapshot, &ir, OpId(0));
     verify::check(&ir, snapshot).unwrap();
 }
 
@@ -307,7 +394,7 @@ fn materialize_the_guarded_pack_with_pc_ancestry() {
     let ir = build(ProtoId(0), f).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
     let lines = crate::upvalue_analysis::decode_source_lines(f);
-    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0"), true, false).unwrap();
+    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0"), true, &Default::default(), &[]).unwrap();
     assert_eq!(materialized.upvalues.len(), 2);
     assert_eq!(materialized.parameters.len(), 1);
     let call = ir.ops.iter().find(|op| op.effect == Effect::Call).unwrap();
@@ -336,11 +423,7 @@ fn materialize_the_guarded_pack_with_pc_ancestry() {
 #[test]
 fn dispatch_needs_an_exact_owner_and_equal_fallback_arguments() {
     use super::super::{input::Input, plan, verify};
-    let bytes = include_bytes!("../../../tests/fixtures/builtin_profiles.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let mut chunk = program.into_chunk();
+    let mut chunk = chunk(include_bytes!("../../../tests/fixtures/builtin_profiles.luaubc"));
     let f = &mut chunk.functions[0];
     let ir = build(ProtoId(0), f).unwrap();
     let mut candidate = plan::propose(&ir).unwrap();
@@ -386,19 +469,13 @@ fn only_a_confirmed_builtin_may_cross_a_dynamic_argument() {
     // Without it, reading the callee late is another program.
     f.instructions[2] = bc(LOP_NOP, 0, 0, 0);
     let ir = build(ProtoId(0), &f).unwrap();
-    for stable_builtins in [false, true] {
-        let evaluation = Evaluation {
-            stable_builtins,
-            readonly: &[],
-        };
-        assert_eq!(
-            verify::check_evaluation(&ir, plan::propose(&ir).unwrap(), evaluation)
-                .err()
-                .unwrap()
-                .cause,
-            Refusal::Unsafe("effect_order")
-        );
-    }
+    assert_eq!(
+        verify::check(&ir, plan::propose(&ir).unwrap())
+            .err()
+            .unwrap()
+            .cause,
+        Refusal::Unsafe("effect_order")
+    );
 }
 
 #[test]
@@ -408,11 +485,7 @@ fn nested_arms_cannot_swap_sign_or_discard_a_live_return() {
         plan::{self, Action},
         verify,
     };
-    let bytes = include_bytes!("../../../tests/fixtures/checked_branches.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let chunk = program.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_branches.luaubc"));
     let ir = build(ProtoId(0), &chunk.functions[0]).unwrap();
     verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
     let mut wrong_arm = plan::propose(&ir).unwrap();
@@ -423,13 +496,10 @@ fn nested_arms_cannot_swap_sign_or_discard_a_live_return() {
     assert!(verify::check(&ir, wrong_arm).is_err());
     let ir = build(ProtoId(1), &chunk.functions[1]).unwrap();
     let mut flipped = plan::propose(&ir).unwrap();
-    let Action::Guard { negate, .. } = &mut flipped.steps[0].action else {
-        panic!()
-    };
-    *negate = !*negate;
+    flip(&mut flipped, 0);
     assert_eq!(
         verify::check(&ir, flipped).err().unwrap().cause,
-        Refusal::Unsafe("condition_polarity")
+        Refusal::Unsupported("branch_topology")
     );
     let mut lost = plan::propose(&ir).unwrap();
     lost.steps[2].action = Action::ImplicitReturn;
@@ -442,8 +512,8 @@ fn nested_arms_cannot_swap_sign_or_discard_a_live_return() {
 #[test]
 fn updating_a_parameter_must_preserve_a_deferred_snapshot() {
     use super::super::{plan, verify};
-    // The MOVE to r1 saves the old r0. Reusing its binding is unsound
-    // when the return still needs that snapshot after the assignment.
+    // The MOVE to r1 saves the old r0, which the return needs after r0 has
+    // been assigned.
     let f = function(
         1,
         vec![
@@ -459,8 +529,14 @@ fn updating_a_parameter_must_preserve_a_deferred_snapshot() {
         ],
     );
     let ir = build(ProtoId(0), &f).unwrap();
-    let candidate = plan::propose(&ir).unwrap();
-    assert_eq!(candidate.steps[2].action, plan::Action::Update(ValueId(0)));
+    let mut candidate = plan::propose(&ir).unwrap();
+    candidate.bindings[ir.op(OpId(3)).writes.start as usize] = Some(BindingId(0));
+    candidate.steps[3].action = plan::Action::Bind;
+    for input in &mut candidate.inputs[ir.op(OpId(7)).reads.indices()][..2] {
+        *input = ValueId(ir.op(OpId(3)).writes.start);
+    }
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    forward(&mut candidate, &ir, OpId(0));
     assert_eq!(
         verify::check(&ir, candidate).err().unwrap().cause,
         Refusal::Unsafe("overwritten_input")
@@ -512,34 +588,47 @@ fn only_private_boolean_pairs_collapse_into_a_single_value() {
 
 #[test]
 fn joins_cannot_substitute_the_wrong_initial_value_or_lose_one_writer() {
-    use super::super::{input::Input, plan, verify};
-    let bytes = include_bytes!("../../../tests/fixtures/checked_branches.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let chunk = program.into_chunk();
+    use super::super::{plan, verify};
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_branches.luaubc"));
     let ir = for_output(ProtoId(2), &chunk.functions[2]).unwrap();
     let candidate = || plan::propose(&ir).unwrap();
     verify::check(&ir, candidate()).unwrap();
-    let mut lost = candidate();
-    let writer = lost
-        .steps
-        .iter_mut()
-        .find(|s| matches!(s.action, plan::Action::StoreJoin(_)))
-        .unwrap();
-    writer.action = plan::Action::Forward;
-    assert_eq!(
-        verify::check(&ir, lost).err().unwrap().cause,
-        Refusal::Unsafe("join_transport")
-    );
-    let mut extra = candidate();
-    extra.steps[0].action = plan::Action::StoreJoin(extra.merges[0].output);
-    assert!(verify::check(&ir, extra).is_err());
+    // Two values of one join are an expression: each arm gives its own.
+    let [decision] = candidate().decisions[..] else {
+        panic!()
+    };
+    let plan::Node::Select(test, yes, no) = candidate().nodes[decision.tree.index()] else {
+        panic!()
+    };
+    for wrong in [
+        plan::Node::Select(test, no, yes),
+        plan::Node::Select(test, yes, yes),
+        plan::Node::And(test, yes),
+        plan::Node::Or(test, no),
+    ] {
+        let mut changed = candidate();
+        changed.nodes[decision.tree.index()] = wrong;
+        assert!(verify::check(&ir, changed).is_err(), "{wrong:?}");
+    }
+    for (last, output) in [
+        (BlockId(decision.last.0 - 1), decision.output),
+        (decision.last, ValueId(0)),
+    ] {
+        let mut changed = candidate();
+        changed.decisions[0].last = last;
+        changed.decisions[0].output = output;
+        assert!(verify::check(&ir, changed).is_err());
+    }
+    // The value an assignment replaces on one path only.
     let ir = for_output(ProtoId(4), &chunk.functions[4]).unwrap();
-    let candidate = || plan::propose(&ir).unwrap();
-    verify::check(&ir, candidate()).unwrap();
-    let mut wrong = candidate();
-    wrong.merges[0].initial = Some(ValueId(0));
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    assert_eq!(every_version_is_needed(&ir), 3);
+    let mut wrong = plan::propose(&ir).unwrap();
+    for (value, binding) in ir.values.iter().zip(&mut wrong.bindings) {
+        if value.definition != Definition::Parameter && *binding == Some(BindingId(1)) {
+            *binding = Some(BindingId(0));
+        }
+    }
     assert_eq!(
         verify::check(&ir, wrong).err().unwrap().cause,
         Refusal::Unsafe("join_transport")
@@ -559,7 +648,10 @@ fn conditional_updates_cannot_overwrite_a_saved_copy() {
         ],
     );
     let ir = for_output(ProtoId(0), &f).unwrap();
-    let candidate = plan::propose(&ir).unwrap();
+    let mut candidate = plan::propose(&ir).unwrap();
+    assert_eq!(candidate.steps[0].action, plan::Action::Bind);
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    forward(&mut candidate, &ir, OpId(0));
     assert_eq!(
         verify::check(&ir, candidate).err().unwrap().cause,
         Refusal::Unsafe("overwritten_input")
@@ -568,12 +660,8 @@ fn conditional_updates_cannot_overwrite_a_saved_copy() {
 
 #[test]
 fn cell_replay_distinguishes_closing_a_register_from_reusing_its_binding() {
-    use super::super::{input::Input, plan, verify};
-    let bytes = include_bytes!("../../../tests/fixtures/checked_captures.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let mut chunk = program.into_chunk();
+    use super::super::{plan, verify};
+    let mut chunk = chunk(include_bytes!("../../../tests/fixtures/checked_captures.luaubc"));
     let f = &mut chunk.functions[9];
     let ir = for_output(ProtoId(9), f).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
@@ -592,71 +680,74 @@ fn cell_replay_distinguishes_closing_a_register_from_reusing_its_binding() {
         !captured.contains(&BindingId(0)),
         "a moved copy is not the input cell"
     );
+    // One variable for both closures would share what each of them adds.
+    let mut joined = plan::propose(&ir).unwrap();
+    let source = joined.inputs(ir.op(ir.closures[1].op))[0];
+    joined.bindings[source.index()] = Some(captured[0]);
+    assert!(verify::check(&ir, joined).is_err());
+    // Without the close both closures do share it.
     f.instructions[4] = bc(LOP_NOP, 0, 0, 0);
     let ir = for_output(ProtoId(9), f).unwrap();
-    assert_eq!(
-        verify::check(&ir, plan::propose(&ir).unwrap())
-            .err()
-            .unwrap()
-            .cause,
-        Refusal::Unsupported("parent_cell_access")
-    );
+    let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let (_, steps) = checked.parts();
+    let [a, b] = [0, 1].map(|site: usize| {
+        let source = steps.inputs(ir.op(ir.closures[site].op))[0];
+        steps.bindings[source.index()].unwrap()
+    });
+    assert_eq!(a, b);
 }
 
 #[test]
-fn shared_cells_abstain_if_the_parent_reads_after_invoking_a_child() {
+fn a_shared_variable_is_read_where_the_vm_reads_it() {
     use super::super::{plan, verify};
     let mut f = function(
         1,
         vec![
             ad(LOP_NEWCLOSURE, 1, 0),
             bc(LOP_CAPTURE, 1, 0, 0),
+            bc(LOP_MOVE, 2, 0, 0),
             bc(LOP_CALL, 1, 1, 1),
-            bc(LOP_CLOSEUPVALS, 0, 0, 0),
-            bc(LOP_RETURN, 0, 2, 0),
+            bc(LOP_RETURN, 2, 2, 0),
         ],
     );
     f.functions.push(0);
+    // The copy is older than what the call leaves in the variable.
     let ir = for_output(ProtoId(1), &f).unwrap();
-    let result = verify::check(&ir, plan::propose(&ir).unwrap());
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let mut late = plan::propose(&ir).unwrap();
+    assert_eq!(late.steps[1].action, plan::Action::Bind);
+    forward(&mut late, &ir, OpId(1));
     assert_eq!(
-        result.err().unwrap().cause,
-        Refusal::Unsupported("parent_cell_access")
+        verify::check(&ir, late).err().unwrap().cause,
+        Refusal::Unsafe("shared_order")
     );
 }
 
 #[test]
 fn replay_checks_both_loop_transfers_and_iterator_width() {
-    use super::super::{input::Input, plan, verify};
-    let Input::Program(input) = Input::read(
-        include_bytes!("../../../tests/fixtures/checked_iteration.luaubc"),
-        1,
-        Default::default(),
-    )
-    .unwrap() else {
-        panic!()
+    use super::super::{
+        plan::{self, Action},
+        verify,
     };
-    let chunk = input.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_iteration.luaubc"));
     let ir = for_output(ProtoId(5), &chunk.functions[5]).unwrap();
     let candidate = || plan::propose(&ir).unwrap();
-    let checked = verify::check(&ir, candidate()).unwrap();
-    let cycle = checked.parts().1.carried[0];
-    assert!(cycle.entry.is_some() && cycle.exit.is_some());
-    let mut swapped = candidate();
-    swapped.carried[0].entry = cycle.exit;
-    assert!(verify::check(&ir, swapped).is_err());
-    let mut missing = candidate();
-    missing.carried.clear();
-    assert!(verify::check(&ir, missing).is_err());
+    verify::check(&ir, candidate()).unwrap();
+    assert_eq!(every_version_is_needed(&ir), 4);
+    let find = |wanted: fn(&Action) -> bool| {
+        candidate().steps.iter().position(|step| wanted(&step.action)).unwrap()
+    };
     let mut wrong = candidate();
-    let plan::Action::For { packed, .. } = &mut wrong.steps[cycle.head.index()].action else {
+    let Action::For { packed, .. } =
+        &mut wrong.steps[find(|action| matches!(action, Action::For { .. }))].action
+    else {
         panic!()
     };
     assert!(*packed);
     *packed = false;
     assert!(verify::check(&ir, wrong).is_err());
     let mut broken = candidate();
-    broken.steps[cycle.advance.index()].action = plan::Action::Omit;
+    broken.steps[find(|action| *action == Action::Advance)].action = Action::Omit;
     assert!(verify::check(&ir, broken).is_err());
 }
 
@@ -694,32 +785,29 @@ fn for_frames_cannot_leak_or_be_read_as_ordinary_registers() {
 }
 
 #[test]
-fn removing_a_callee_snapshot_before_an_argument_store_is_detected() {
+fn a_constructor_taken_apart_cannot_leave_its_call_behind() {
     use super::super::{
-        input::Input,
         plan::{self, Action},
         verify,
     };
-    let bytes = include_bytes!("../../../tests/fixtures/import_constructor.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let chunk = program.into_chunk();
-    let f = &chunk.functions[0];
-    let ir = for_output(ProtoId(0), f).unwrap();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/import_constructor.luaubc"));
+    let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let mut plan = plan::propose(&ir).unwrap();
-    assert_eq!(plan.steps[0].action, Action::Bind);
     assert_eq!(opcode(ir.instruction(OpId(0))), LOP_GETIMPORT);
-    let binding = plan.bindings[ir.op(OpId(0)).writes.start as usize]
-        .take()
+    assert_eq!(plan.steps[0].action, Action::Inline);
+    let table = plan
+        .steps
+        .iter()
+        .position(|step| matches!(step.action, Action::Build(_)))
         .unwrap();
-    plan.steps[0].action = Action::Inline;
-    for other in plan.bindings.iter_mut().flatten() {
-        if *other > binding {
-            other.0 -= 1;
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    // The stores of its fields run before the function is looked up.
+    bind(&mut plan, &ir, OpId(table as u32));
+    for step in &mut plan.steps {
+        if step.action == Action::Field {
+            step.action = Action::Statement;
         }
     }
-    plan.binding_count -= 1;
     assert_eq!(
         verify::check(&ir, plan).err().unwrap().cause,
         Refusal::Unsafe("effect_order")
@@ -728,96 +816,73 @@ fn removing_a_callee_snapshot_before_an_argument_store_is_detected() {
 
 #[test]
 fn guarded_recurrences_require_the_written_and_bypass_versions() {
-    use super::super::{input::Input, plan, verify};
-    let Input::Program(input) = Input::read(
-        include_bytes!("../../../tests/fixtures/checked_reductions.luaubc"),
-        1,
-        Default::default(),
-    )
-    .unwrap() else {
-        panic!()
-    };
-    let chunk = input.into_chunk();
+    use super::super::{plan, verify};
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_reductions.luaubc"));
     for id in 0..=3 {
         let ir = for_output(ProtoId(id), &chunk.functions[id as usize]).unwrap();
-        let candidate = || plan::propose(&ir).unwrap();
-        let accepted = verify::check(&ir, candidate()).unwrap();
-        let cycles = &accepted.parts().1.carried;
-        let n = cycles.iter().position(|c| c.merge.is_some()).unwrap();
-        let cycle = cycles[n];
-        let mut changed = candidate();
-        changed.carried[n].merge = None;
-        assert!(verify::check(&ir, changed).is_err());
-        let mut changed = candidate();
-        changed.carried[n].merge = cycle.entry;
-        assert!(verify::check(&ir, changed).is_err());
-        let mut changed = candidate();
-        changed.carried[n].update = cycle.head;
-        assert!(verify::check(&ir, changed).is_err());
-        if id == 2 {
-            assert_eq!(cycles.len(), 3);
-            let mut changed = candidate();
-            changed.carried.swap(0, 1);
-            // Parallel checks may enumerate independent cycles either way.
-            verify::check(&ir, changed).unwrap();
-        }
+        verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+        assert!(every_version_is_needed(&ir) >= 3, "p{id}");
     }
 }
 
 #[test]
 fn while_check_rejects_hoisted_tests_wrong_edges_and_crossed_recurrences() {
     use super::super::{
-        input::Input,
-        plan::{self, Action},
+        plan::{self, Action, LoopKind},
         verify,
     };
-    let Input::Program(input) = Input::read(
-        include_bytes!("../../../tests/fixtures/checked_while.luaubc"),
-        1,
-        Default::default(),
-    )
-    .unwrap() else {
-        panic!()
-    };
-    let chunk = input.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_while.luaubc"));
     for index in 0..4 {
         let f = &chunk.functions[index];
         let ir = for_output(ProtoId(index as u32), f).unwrap();
         assert_eq!(ir.first_block(), usize::from(index == 0 || index == 3));
         assert_eq!(ir.op(ir.by_pc[0]).pc, Pc(0));
         let candidate = || plan::propose(&ir).unwrap();
-        let accepted = verify::check(&ir, candidate()).unwrap();
-        let (_, plan) = accepted.parts();
-        let guard = plan
+        verify::check(&ir, candidate()).unwrap();
+        let guard = candidate()
             .steps
             .iter()
-            .position(|step| matches!(step.action, Action::While { .. }))
+            .position(|step| matches!(step.action, Action::Header(_)))
             .unwrap();
-        let Action::While { latch, negate } = plan.steps[guard].action else {
+        let mut wrong = candidate();
+        flip(&mut wrong, guard);
+        assert!(verify::check(&ir, wrong).is_err());
+        let [cycle] = candidate().loops[..] else {
             panic!()
         };
-        let mut wrong = candidate();
-        wrong.steps[guard].action = Action::While {
-            latch,
-            negate: !negate,
+        let LoopKind::While { body } = cycle.kind else {
+            panic!()
         };
-        assert!(verify::check(&ir, wrong).is_err());
-        let mut wrong = candidate();
-        wrong.steps[guard].action = Action::While {
-            latch: BlockId(latch.0 + 1),
-            negate,
-        };
-        assert!(verify::check(&ir, wrong).is_err());
-        let mut missing = candidate();
-        missing.steps[(ir.blocks[latch.index()].ops.end - 1) as usize].action = Action::Omit;
-        assert!(verify::check(&ir, missing).is_err());
-        if index == 2 {
-            assert_eq!(plan.carried.len(), 2);
-            let mut wrong = candidate();
-            wrong.carried[0].entry = wrong.carried[1].entry;
-            assert!(verify::check(&ir, wrong).is_err());
+        for wrong in [
+            plan::Loop {
+                latch: BlockId(cycle.latch.0 + 1),
+                ..cycle
+            },
+            plan::Loop {
+                kind: LoopKind::Forever,
+                ..cycle
+            },
+            plan::Loop {
+                kind: LoopKind::Repeat,
+                ..cycle
+            },
+            plan::Loop {
+                kind: LoopKind::While {
+                    body: BlockId(body.0 + 1),
+                },
+                ..cycle
+            },
+        ] {
+            let mut changed = candidate();
+            changed.loops[0] = wrong;
+            assert!(verify::check(&ir, changed).is_err(), "p{index} {wrong:?}");
         }
-        if index == 3 {
+        let mut missing = candidate();
+        missing.steps[(ir.blocks[cycle.latch.index()].ops.end - 1) as usize].action = Action::Omit;
+        assert!(verify::check(&ir, missing).is_err());
+        if index < 3 {
+            assert!(every_version_is_needed(&ir) >= 3, "p{index}");
+        } else {
             let test = ir
                 .ops
                 .iter()
@@ -826,10 +891,10 @@ fn while_check_rejects_hoisted_tests_wrong_edges_and_crossed_recurrences() {
             assert!(test < guard);
             // Evaluating this once outside the loop might never terminate.
             let mut hoisted = candidate();
-            hoisted.steps[test].action = Action::Bind;
+            bind(&mut hoisted, &ir, OpId(test as u32));
             assert_eq!(
                 verify::check(&ir, hoisted).err().unwrap().cause,
-                Refusal::Unsupported("while_protocol")
+                Refusal::Unsafe("statement_in_condition")
             );
         }
     }
@@ -842,15 +907,7 @@ fn an_exit_must_replay_its_polarity_and_exact_innermost_target() {
         plan::{self, Action, Transfer},
         verify,
     };
-    let Input::Program(input) = Input::read(
-        include_bytes!("../../../tests/fixtures/checked_exits.luaubc"),
-        1,
-        Default::default(),
-    )
-    .unwrap() else {
-        panic!()
-    };
-    let chunk = input.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_exits.luaubc"));
     for index in 0..5 {
         let ir = for_output(ProtoId(index), &chunk.functions[index as usize]).unwrap();
         let proposed = || plan::propose(&ir).unwrap();
@@ -859,7 +916,7 @@ fn an_exit_must_replay_its_polarity_and_exact_innermost_target() {
         for (i, step) in checked.parts().1.steps.iter().enumerate() {
             let Action::Transfer {
                 kind,
-                negate: Some(polarity),
+                test: Some(test),
             } = step.action
             else {
                 continue;
@@ -873,17 +930,15 @@ fn an_exit_must_replay_its_polarity_and_exact_innermost_target() {
             };
             bad.steps[i].action = Action::Transfer {
                 kind: switched,
-                negate: Some(polarity),
+                test: Some(test),
             };
             assert!(verify::check(&ir, bad).is_err());
             let mut bad = proposed();
-            bad.steps[i].action = Action::Transfer {
-                kind,
-                negate: Some(!polarity),
-            };
+            flip(&mut bad, i);
             assert!(verify::check(&ir, bad).is_err());
         }
-        assert_eq!(transfers, if index == 2 { 1 } else { 2 }, "p{index}");
+        // Without lines the last loop reads `while test() and not stop() do`.
+        assert_eq!(transfers, if matches!(index, 2 | 4) { 1 } else { 2 }, "p{index}");
     }
 }
 
@@ -917,26 +972,17 @@ fn nil_elision_never_drops_an_argument_or_a_captured_cell_update() {
     );
     f.functions.push(0);
     let ir = for_output(ProtoId(1), &f).unwrap();
-    let candidate = plan::propose(&ir).unwrap();
-    assert_eq!(candidate.steps[1].action, Action::Omit);
-    assert_eq!(
-        verify::check(&ir, candidate).err().unwrap().cause,
-        Refusal::Unsupported("parent_cell_access")
-    );
+    verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+    let mut candidate = plan::propose(&ir).unwrap();
+    assert_eq!(candidate.steps[1].action, Action::Bind);
+    candidate.steps[1].action = Action::Omit;
+    assert!(verify::check(&ir, candidate).is_err());
 }
 
 #[test]
 fn greater_than_spelling_must_keep_the_order_of_the_two_calls() {
     use super::super::{input::Input, plan, verify};
-    let Input::Program(input) = Input::read(
-        include_bytes!("../../../tests/fixtures/checked_order.luaubc"),
-        1,
-        Default::default(),
-    )
-    .unwrap() else {
-        panic!()
-    };
-    let chunk = input.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/checked_order.luaubc"));
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let proposed = || {
         let mut plan = plan::propose(&ir).unwrap();
@@ -1039,10 +1085,7 @@ fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
         verify::check_evaluation(
             &ir,
             plan,
-            Evaluation {
-                stable_builtins: false,
-                readonly,
-            },
+            Evaluation { readonly },
         )
         .map(|_| ())
         .map_err(|issue| issue.cause)
@@ -1059,33 +1102,24 @@ fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
 
 #[test]
 fn a_loop_seed_move_needs_storage_independent_of_its_parameter() {
-    use super::super::{input::Input, plan, verify};
-    let Input::Program(input) = Input::read(
-        include_bytes!("../../../tests/fixtures/inlined_reductions.luaubc"),
-        1,
-        Default::default(),
-    )
-    .unwrap() else {
-        panic!()
-    };
-    let chunk = input.into_chunk();
+    use super::super::{plan, verify};
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/inlined_reductions.luaubc"));
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let mut proposed = plan::propose(&ir).unwrap();
-    let [cycle] = &proposed.carried[..] else {
-        panic!()
-    };
-    let Definition::Result(seed) = ir.value(cycle.initial).definition else {
-        panic!()
-    };
-    assert_eq!(opcode(ir.instruction(seed)), LOP_MOVE);
+    let seed = ir
+        .ops
+        .iter()
+        .enumerate()
+        .map(|(i, _)| OpId(i as u32))
+        .find(|&id| opcode(ir.instruction(id)) == LOP_MOVE)
+        .unwrap();
     assert_eq!(proposed.steps[seed.index()].action, plan::Action::Bind);
+    let copy = ir.op(seed).writes.start as usize;
     let original = ir.operands(seed)[0];
-    assert_ne!(
-        proposed.bindings[cycle.initial.index()],
-        proposed.bindings[original.index()]
-    );
+    assert_ne!(proposed.bindings[copy], proposed.bindings[original.index()]);
     verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
-    proposed.steps[seed.index()].action = plan::Action::Forward;
+    assert_eq!(every_version_is_needed(&ir), 4);
+    forward(&mut proposed, &ir, seed);
     assert!(verify::check(&ir, proposed).is_err());
 }
 
@@ -1162,11 +1196,7 @@ fn a_large_allocation_is_released_even_if_it_contains_only_one_value() {
 #[test]
 fn a_rejected_plan_never_seeds_the_following_replay() {
     use super::super::{input::Input, plan, verify};
-    let bytes = include_bytes!("../../../tests/fixtures/guarded_results.luaubc");
-    let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
-        panic!()
-    };
-    let chunk = program.into_chunk();
+    let chunk = chunk(include_bytes!("../../../tests/fixtures/guarded_results.luaubc"));
     let ir = build(ProtoId(0), &chunk.functions[0]).unwrap();
     let call = ir
         .ops
@@ -1186,7 +1216,7 @@ fn a_rejected_plan_never_seeds_the_following_replay() {
         "input",
         "valid",
     ] {
-        let mut plan = plan::propose_in(&ir, &mut builder).unwrap();
+        let mut plan = plan::propose_in(&ir, &[], &Default::default(), &mut builder).unwrap();
         let mut fresh = plan::propose(&ir).unwrap();
         for p in [&mut plan, &mut fresh] {
             match defect {
@@ -1206,7 +1236,7 @@ fn a_rejected_plan_never_seeds_the_following_replay() {
             verified.recycle(&mut builder);
         }
         for current in [&small, &ir] {
-            let p = plan::propose_in(current, &mut builder).unwrap();
+            let p = plan::propose_in(current, &[], &Default::default(), &mut builder).unwrap();
             let verified =
                 verify::check_in(current, p, Evaluation::default(), &mut replay).unwrap();
             let (_, checked) = verified.parts();

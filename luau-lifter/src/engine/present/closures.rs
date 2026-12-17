@@ -42,6 +42,7 @@ pub(super) fn captures(
     index: ClosureSiteId,
     locals: &[RcLocal],
     parents: &[RcLocal],
+    copied: bool,
 ) -> Vec<Upvalue> {
     let site = &ir.closures[index.index()];
     let mut reads = plan.inputs(ir.op(site.op)).iter();
@@ -57,7 +58,10 @@ pub(super) fn captures(
             Capture::Reference(_) => {
                 let binding = plan.bindings[reads.next().unwrap().index()].unwrap();
                 let local = &locals[binding.index()];
-                local.0.lock().4.assigned = true;
+                // What a copy of a helper captures is an argument of its call.
+                if !copied {
+                    local.0.lock().4.assigned = true;
+                }
                 Upvalue::Ref(local.clone())
             }
         })

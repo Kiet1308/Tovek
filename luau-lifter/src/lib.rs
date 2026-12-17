@@ -205,6 +205,7 @@ fn chunk_globals(chunk: &deserializer::chunk::Chunk) -> ast::ChunkGlobals {
     }
     ast::ChunkGlobals {
         inlined_lines: Vec::new(),
+        line_owners: Vec::new(),
         defined_on: chunk.functions.iter().map(|function| u32::try_from(function.line_defined).unwrap_or(u32::MAX)).collect(),
         sized_by_stores: chunk.functions.iter().any(|function| function.instructions.iter().any(emitted_from_o1)),
         dynamic_environment: chunk.string_table.iter().any(|string| *string == b"getfenv" || *string == b"setfenv"),
@@ -1878,6 +1879,9 @@ fn decompile_function(
             Arc::clone(&block),
             upvalues_in.iter().chain(&params),
         );
+    }
+    if holds_copies {
+        ast::flatten_guards::unnest_loop_exits(&mut block.lock());
     }
     // Nested functions are lowered, and diagnosed, on their own.
     let diagnostic = if residual {

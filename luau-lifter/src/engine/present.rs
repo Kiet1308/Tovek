@@ -2,7 +2,7 @@
 
 mod closures;
 pub(super) mod emit;
-mod selections;
+mod decisions;
 use super::Libraries;
 use crate::{DecompileOptions, builtins, deserializer::chunk::Chunk};
 use ast::untruncate_arguments::BuiltinContract;

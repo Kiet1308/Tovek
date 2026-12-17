@@ -4,7 +4,7 @@
 
 use super::super::{
     ir::*,
-    plan::{Action, RegionPlan},
+    plan::{Action, RegionPlan, flow},
 };
 use crate::{instruction::Instruction, op_code::OpCode::*};
 
@@ -46,6 +46,11 @@ pub(super) fn check(
     };
     let numeric = op_code == LOP_FORNPREP;
     let expected = if numeric { last.end } else { last.pc };
+    let target = head.end.index().checked_add_signed(skip as isize);
+    // The jump past a numeric loop may follow the one after it.
+    if target != Some(expected.index()) && !numeric {
+        return Err(bad());
+    }
     if numeric != pair.numeric
         || a != base
         || pair.base.0 != base
@@ -53,7 +58,6 @@ pub(super) fn check(
         || next != if numeric { LOP_FORNLOOP } else { LOP_FORGLOOP }
         || !matches!(last.form, Form::Advance)
         || plan.steps[update.index()].action != Action::Advance
-        || head.end.index().checked_add_signed(skip as isize) != Some(expected.index())
         || (last.pc.index() + 1).checked_add_signed(back as isize) != Some(head.end.index())
         || last.reads.len() != 0
         || last.writes.len() != 0
@@ -72,7 +76,7 @@ pub(super) fn check(
         || done.kind != EdgeKind::Fallthrough
         || first.target.index() != head.block.index() + 1
         || repeat.target != first.target
-        || done.target != exit.target
+        || flow::landing(ir, done.target.index()) != flow::landing(ir, exit.target.index())
         || done.target.index() != step.index() + 1
     {
         return Err(bad());
@@ -132,16 +136,12 @@ pub(super) fn check(
     }
     // Every visible variable belongs only to the body of this trip.
     // A fresh scratch register may replace a frame slot after the exit.
-    // Every store outside the private frame needs its own verified
-    // recurrence. An inner loop may own scratch above this frame.
+    // Variables outside the private frame are followed on their own. An
+    // inner loop may own scratch above this frame.
     for index in id.index() + 1..update.index() {
         let op = &ir.ops[index];
         if op.writes.indices().any(|v| {
-            usize::from(ir.values[v].reg.0) < limit
-                && !plan
-                    .carried
-                    .iter()
-                    .any(|r| r.head == id && r.update.index() == index && ir.values[v].reg.0 < base)
+            (usize::from(base)..limit).contains(&usize::from(ir.values[v].reg.0))
         }) {
             return Err(op.pc.issue(Refusal::Unsupported("loop_carried_store")));
         }

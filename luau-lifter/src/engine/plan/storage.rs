@@ -1,55 +1,24 @@
-//! Storage constraints that must be known before forwarding MOVE chains.
+//! Storage constraints that closures put on a frame, known before any MOVE is
+//! forwarded.
 
 use super::super::ir::*;
-use super::{Action, Recurrence};
 use crate::op_code::OpCode::*;
 
 #[derive(Default)]
-pub(super) struct Storage(Vec<Option<Action>>);
+pub(super) struct Storage {
+    /// Operations whose result is a local although nothing else says so.
+    kept: Vec<OpId>,
+    /// (value, the version of the same local before it)
+    updates: Vec<(ValueId, ValueId)>,
+}
 
 impl Storage {
-    pub fn action(&self, index: usize) -> Option<Action> {
-        self.0.get(index).copied().flatten()
+    pub fn keeps(&self, op: OpId) -> bool {
+        self.kept.contains(&op)
     }
 
-    /// A pre-update MOVE read on the far side of an update is a real
-    /// snapshot. Forwarding it would turn visit(old, current) into two
-    /// reads of current. No extra scan is needed outside loop recurrences.
-    pub fn preserve_loop_snapshots(&mut self, ir: &FunctionIr<'_>, carried: &[Recurrence]) {
-        if carried.is_empty() {
-            return;
-        }
-        for cycle in carried {
-            if let Definition::Result(seed) = ir.value(cycle.initial).definition
-                && opcode(ir.instruction(seed)) == LOP_MOVE
-            {
-                if self.0.is_empty() {
-                    self.0.resize(ir.ops.len(), None);
-                }
-                self.0[seed.index()] = Some(Action::Bind);
-            }
-        }
-        for (index, consumer) in ir.ops.iter().enumerate() {
-            for &input in &ir.reads[consumer.reads.indices()] {
-                let Definition::Result(source) = ir.value(input).definition else {
-                    continue;
-                };
-                if opcode(ir.instruction(source)) != LOP_MOVE {
-                    continue;
-                }
-                let [before] = ir.operands(source) else {
-                    continue;
-                };
-                if carried.iter().any(|c| {
-                    c.entry == Some(*before) && source < c.update && c.update.index() < index
-                }) {
-                    if self.0.is_empty() {
-                        self.0.resize(ir.ops.len(), None);
-                    }
-                    self.0[source.index()] = Some(Action::Bind);
-                }
-            }
-        }
+    pub fn updates(&self) -> impl Iterator<Item = (ValueId, ValueId)> + '_ {
+        self.updates.iter().copied()
     }
 
     pub fn for_closures(ir: &FunctionIr<'_>) -> Self {
@@ -57,12 +26,6 @@ impl Storage {
         if ir.closures.is_empty() {
             return slots;
         }
-        let mut mark = |id: OpId, action| {
-            if slots.0.is_empty() {
-                slots.0.resize(ir.ops.len(), None);
-            }
-            slots.0[id.index()] = Some(action);
-        };
         for site in &ir.closures {
             let mut reads = ir.operands(site.op).iter();
             for capture in &ir.captures[site.captures.indices()] {
@@ -76,17 +39,7 @@ impl Storage {
                 {
                     // Never forward a copied-from binding into a new
                     // mutable cell. It would make the two values alias.
-                    let dest = ValueId(u32::from(ir.value(source).reg.0));
-                    let action = if ir
-                        .values
-                        .get(dest.index())
-                        .is_some_and(|v| v.definition == Definition::Parameter && v.uses == 0)
-                    {
-                        Action::Update(dest)
-                    } else {
-                        Action::Bind
-                    };
-                    mark(op, action);
+                    slots.kept.push(op);
                 }
             }
         }
@@ -105,14 +58,13 @@ impl Storage {
                     && writes.len() == 1
                     && value.uses != 0
                 {
-                    mark(initial, Action::Bind);
-                    mark(id, Action::Update(ValueId(ir.op(initial).writes.start)));
+                    slots.updates.push((ValueId(slot as u32), initial));
                 }
                 if value.uses == 0 && opcode(ir.instruction(id)) == LOP_LOADNIL {
                     if pending.len() <= reg {
                         pending.resize(reg + 1, None);
                     }
-                    pending[reg] = Some(id);
+                    pending[reg] = Some(ValueId(slot as u32));
                 }
             }
         }

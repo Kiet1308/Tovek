@@ -544,7 +544,7 @@ fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() 
         plain.contains("Limit = if limit ~= nil then limit else"),
         "{plain}"
     );
-    assert!(plain.contains("setmetatable(properties, class)"), "{plain}");
+    assert!(plain.contains("local object = setmetatable({\n"), "{plain}");
     let different = plain.split("function changed(").nth(1).unwrap();
     assert!(different.starts_with("current, target,"), "{different}");
     assert!(
@@ -563,7 +563,6 @@ fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() 
     for reason in [
         "defaulted_record_parameter",
         "initial_state_and_target",
-        "guarded_metatable_fields",
     ] {
         assert!(trace.contains(reason), "{reason} missing");
     }

@@ -23,7 +23,8 @@ fn guard_return_is_not_fused_into_and_or() {
     let source = decompile();
     assert!(!source.contains(" and 1 or "), "{source}");
     assert!(source.contains("\t\treturn 1\n\tend\n"), "{source}");
-    assert!(source.contains("\treturn 1 + math.clamp("), "{source}");
+    // The call stores into the local it reads, as in the source.
+    assert!(source.contains("\tv2 = math.clamp(v2, 0, 1)\n\treturn 1 + v2 * (p3 - 1)\n"), "{source}");
 }
 
 #[test]

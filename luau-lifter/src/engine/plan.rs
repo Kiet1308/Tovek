@@ -4,13 +4,11 @@
 use super::ir::*;
 use crate::op_code::OpCode::*;
 
-mod carried;
 mod constructors;
-mod joins;
+pub(super) mod flow;
 mod order;
 mod storage;
-mod transfers;
-pub(super) use carried::Recurrence;
+mod webs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Transfer {
@@ -19,22 +17,90 @@ pub(super) enum Transfer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NodeId(pub u32);
+
+impl NodeId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// An expression over the tests of a decision, in evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Node {
+    /// What a conditional jump tests: an operand, or a comparison as it is
+    /// when true.
+    Test(OpId),
+    /// The value joined over an edge that tests nothing more.
+    Value { value: ValueId, edge: EdgeId },
+    Not(NodeId),
+    And(NodeId, NodeId),
+    Or(NodeId, NodeId),
+    Select(NodeId, NodeId, NodeId),
+}
+
+/// A joined value that one expression over several blocks computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Decision {
+    /// The first test. Control leaves the straight line here.
+    pub head: OpId,
+    pub tree: NodeId,
+    pub last: BlockId,
+    pub output: ValueId,
+    pub kind: DecisionKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DecisionKind {
+    /// Nothing else reaches the join, so the straight line goes on there.
+    Whole,
+    /// Control goes on to a join that other values reach as well.
+    Partial,
+    /// `x = a and b` and a test of `x`: one outcome takes the value to its
+    /// join, the other goes on to compute another.
+    Kept,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LoopKind {
+    Forever,
+    /// The blocks before the body compute the condition and nothing else.
+    While { body: BlockId },
+    Repeat,
+}
+
+/// The blocks between the target of a back edge and the jump itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Loop {
+    pub head: BlockId,
+    pub latch: BlockId,
+    pub kind: LoopKind,
+}
+
+/// Where a binding is declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Site {
+    Parameter,
+    /// With the value of the operation that stores it first.
+    At(OpId),
+    /// Without one, above the statement this jump ends or the loop opens.
+    Before(OpId),
+    Loop(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Omit,
     Forward,
     Inline,
-    /// A private template and its ordered lookup/store pairs. Field
-    /// stores are replayed inside this expression at its only use.
-    /// Each set bit is a dynamic field's position in the original
-    /// template. Unset positions retain their preloaded constants.
-    Record(u32),
+    /// A table with the stores of its fields up to this one, at its only use.
+    Build(OpId),
     Field,
+    /// Store the results into their bindings, declaring those whose site
+    /// is this operation.
     Bind,
-    /// A result immediately copied over a live local in the entry block.
-    Update(ValueId),
-    Carry,
-    DeclareJoin(ValueId),
-    StoreJoin(ValueId),
+    /// `local x` from a nil nothing reads.
+    Declare(BindingId),
     /// A fixed triple used exclusively as a generic iterator.
     Iterator,
     For {
@@ -42,21 +108,26 @@ pub(super) enum Action {
         packed: bool,
     },
     Advance,
-    /// A pre-test loop. The last block of the body jumps to the header.
-    While {
-        negate: bool,
-        latch: BlockId,
-    },
     Back,
+    /// The test of a decision below its first one.
+    Member,
+    /// The first test of a decision with a value. Without a binding the
+    /// value stands at its only use.
+    Choose(u32),
+    /// The first test of a `while` condition.
+    Header(NodeId),
+    /// The first test after `until`.
+    Until(NodeId),
     Transfer {
         kind: Transfer,
-        negate: Option<bool>,
+        test: Option<NodeId>,
     },
     Statement,
-    /// Fallthrough is the then arm, [block + 1, split). The else arm
-    /// occupies [split, after). Both can end in a return.
+    /// The then arm is [arm, split). The else arm occupies [split, after).
+    /// Both can end in a return.
     Guard {
-        negate: bool,
+        test: NodeId,
+        arm: BlockId,
         split: BlockId,
         after: BlockId,
     },
@@ -84,18 +155,20 @@ pub(super) struct RegionPlan {
     pub inputs: Vec<ValueId>,
     pub bindings: Vec<Option<BindingId>>,
     pub binding_count: usize,
-    pub merges: Vec<Merge>,
-    pub carried: Vec<Recurrence>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Merge {
-    pub output: ValueId,
-    pub guard: OpId,
-    /// One arm only. The skipped edge carries the initial value.
-    pub initial: Option<ValueId>,
-    /// A LOADNIL that corresponds to a standalone source declaration.
-    pub declaration: Option<OpId>,
+    pub sites: Vec<Site>,
+    pub nodes: Vec<Node>,
+    /// In the order of their first tests.
+    pub decisions: Vec<Decision>,
+    /// In the order they open.
+    pub loops: Vec<Loop>,
+    /// The block whose straight line each block continues.
+    pub home: Vec<BlockId>,
+    /// Functions a later pass may move into the store of their own name.
+    pub folds: Vec<OpId>,
+    /// Function literals nothing reads, as Luau inlined every call of them.
+    pub aside: Vec<OpId>,
+    /// The table each field store fills, of a table built in place.
+    pub receivers: Vec<Option<OpId>>,
 }
 
 impl RegionPlan {
@@ -113,16 +186,20 @@ impl RegionPlan {
             if site.captures.len() != child.num_upvalues as usize {
                 return Err(op.pc.issue(Refusal::Unsafe("capture_count")));
             }
-            if facts.inlined[site.child.index()] {
-                return Err(op.pc.issue(Refusal::Unsupported("inlined_child")));
-            }
             if retained_calls.is_some_and(|index| index.keeps(site.child.index()))
                 && self.steps[site.op.index()].action == Action::Inline
             {
                 self.bind(op, site.op);
                 continue;
             }
-            if self.steps[site.op.index()].action != Action::Inline || child.function_name == 0 {
+            if child.function_name == 0 {
+                let unread = ir.value(ValueId(op.writes.start)).uses == 0;
+                if unread && facts.inlined[site.child.index()] {
+                    self.aside.push(site.op);
+                }
+                continue;
+            }
+            if self.steps[site.op.index()].action != Action::Inline {
                 continue;
             }
             let direct = ir.ops.iter().enumerate().find_map(|(i, reader)| {
@@ -170,68 +247,110 @@ impl RegionPlan {
                     _ => None,
                 }
             });
-            if !matches!(direct, Some(crate::deserializer::constant::Constant::String(name)) if *name == child.function_name)
-            {
+            let own = matches!(direct, Some(crate::deserializer::constant::Constant::String(name)) if *name == child.function_name);
+            // Calls of a function Luau inlined may still be rebuilt, so its
+            // local and the store of its own name both stay until then.
+            let inlined = facts.inlined[site.child.index()];
+            if own && inlined {
+                self.folds.push(site.op);
+            }
+            if !own || inlined {
                 self.bind(op, site.op);
             }
         }
         Ok(())
     }
 
-    pub fn merge(&self, id: ValueId) -> Option<&Merge> {
-        self.merges.iter().find(|m| m.output == id)
-    }
-
     pub fn inputs(&self, op: &Op) -> &[ValueId] {
         &self.inputs[op.reads.indices()]
     }
 
-    /// A single expression can straddle a choice. This planner binds
-    /// cross-block reads, so prefer general expression scheduling if that
-    /// would turn same-line operands into artificial declarations.
-    pub fn check_cost(&self, ir: &FunctionIr<'_>, lines: &[Option<u32>]) -> Result<(), Issue> {
-        for merge in &self.merges {
-            let guard = ir.op(merge.guard);
-            let Some(line) = lines.get(guard.pc.index()).copied().flatten() else {
-                continue;
-            };
-            let Definition::Join { block, .. } = ir.value(merge.output).definition else {
-                unreachable!()
-            };
-            for j in ir.blocks[block.index()].ops.indices() {
-                if lines.get(ir.ops[j].pc.index()) != Some(&Some(line)) {
-                    continue;
-                }
-                for &input in self.inputs(&ir.ops[j]) {
-                    let value = ir.value(input);
-                    if value.uses == 1
-                        && merge.initial != Some(input)
-                        && let Definition::Result(id) = value.definition
-                        && self.steps[id.index()].action == Action::Bind
-                        && let producer = ir.op(id)
-                        && producer.block == guard.block
-                        && producer.writes.len() == 1
-                        && lines.get(producer.pc.index()) == Some(&Some(line))
-                    {
-                        return Err(producer
-                            .pc
-                            .issue(Refusal::Unsupported("crossing_expression")));
-                    }
-                }
-            }
+    /// The decision that computes all of a joined value.
+    pub fn decision(&self, output: ValueId) -> Option<&Decision> {
+        self.decisions
+            .iter()
+            .find(|d| d.output == output && d.kind == DecisionKind::Whole)
+    }
+
+    /// Whether a decision hands its value to the join over this edge.
+    pub fn decides(&self, ir: &FunctionIr<'_>, output: ValueId, source: BlockId) -> bool {
+        self.decisions.iter().any(|d| {
+            d.output == output && ir.op(d.head).block <= source && source <= d.last
+        })
+    }
+
+    /// The value a guard stores before it tests it.
+    pub fn kept(&self, id: OpId) -> Option<&Decision> {
+        let at = self
+            .decisions
+            .binary_search_by_key(&id, |decision| decision.head)
+            .ok()?;
+        Some(&self.decisions[at]).filter(|d| d.kind == DecisionKind::Kept)
+    }
+
+    /// What a statement that ends in a jump evaluates there.
+    pub fn tree(&self, id: OpId) -> Option<NodeId> {
+        match self.steps[id.index()].action {
+            Action::Guard { test, .. } | Action::Header(test) | Action::Until(test) => Some(test),
+            Action::Transfer { test, .. } => test,
+            Action::Choose(index) => Some(self.decisions[index as usize].tree),
+            _ => None,
         }
-        Ok(())
+    }
+
+    /// An operation another statement evaluates, or one that says nothing.
+    pub fn deferred(&self, id: OpId) -> bool {
+        match self.steps[id.index()].action {
+            Action::Omit
+            | Action::Forward
+            | Action::Inline
+            | Action::Iterator
+            | Action::Field
+            | Action::Build(_)
+            | Action::Member => true,
+            Action::Choose(index) => {
+                self.bindings[self.decisions[index as usize].output.index()].is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// Both blocks run whenever either does, one straight after the other.
+    pub fn straight(&self, a: BlockId, b: BlockId) -> bool {
+        self.home[a.index()] == self.home[b.index()]
     }
 
     fn bind(&mut self, op: &Op, id: OpId) {
+        if let Action::Build(last) = self.steps[id.index()].action {
+            // The fields are statements again.
+            for field in id.index() + 1..=last.index() {
+                if self.steps[field].action == Action::Field
+                    && self.receivers[field] == Some(id)
+                {
+                    self.steps[field].action = Action::Statement;
+                }
+            }
+        }
         self.steps[id.index()].action = Action::Bind;
-        self.bindings[op.writes.start as usize] = Some(BindingId(self.binding_count as u32));
+        self.store(ValueId(op.writes.start), id);
+    }
+
+    fn store(&mut self, value: ValueId, id: OpId) {
+        self.bindings[value.index()] = Some(BindingId(self.binding_count as u32));
         self.binding_count += 1;
+        self.sites.push(Site::At(id));
     }
 
     /// Recover a declaration on a line of its own. A multiline argument
     /// preceding its call can have a *later* line; keep that inline.
-    pub fn preserve_layout(&mut self, ir: &FunctionIr<'_>, lines: &[Option<u32>]) {
+    /// A copy of a helper keeps its canonical form: its lines are the
+    /// helper's, and its calls are matched against that one body.
+    pub fn preserve_layout(
+        &mut self,
+        ir: &FunctionIr<'_>,
+        lines: &[Option<u32>],
+        globals: &ast::ChunkGlobals,
+    ) {
         if lines.is_empty() {
             return;
         }
@@ -242,20 +361,35 @@ impl RegionPlan {
                 .flatten()
                 .filter(|&n| n > 0)
         };
+        let copied = |op: &Op| {
+            line(op).is_some_and(|line| globals.is_copied(ast::source_lines::SourceLines::at(line)))
+        };
         for (i, op) in ir.ops.iter().enumerate() {
             if self.steps[i].action == Action::Forward {
                 continue;
             }
             let reader = ir.instruction(OpId(i as u32));
             let Some(use_line) = line(op) else { continue };
+            // A RETURN has the line its last result starts on. Results made in
+            // place are no locals, unless the list is nothing but locals.
+            let listed = opcode(reader) == LOP_RETURN
+                && op.reads.len() + usize::from(op.consumes.is_some()) > 1
+                && (op.consumes.is_some()
+                    || ir.operands(OpId(i as u32)).last().is_some_and(|&last| match ir.value(last).definition {
+                        Definition::Result(id) => line(ir.op(id)) == Some(use_line),
+                        _ => false,
+                    }));
             for index in op.reads.indices() {
                 let value = self.inputs[index];
+                if listed && ir.reads[index] == value {
+                    continue;
+                }
                 // A defaulted local can survive a branch as a join. A later
                 // MOVE into a call frame still refers to its original binding.
                 if ir.reads[index] != value
                     && let Definition::Join { .. } = ir.value(value).definition
-                    && let Some(initial) = self.merge(value).and_then(|m| m.initial)
-                    && let Definition::Result(start) = ir.value(initial).definition
+                    && let Some(binding) = self.bindings[value.index()]
+                    && let Site::At(start) = self.sites[binding.index()]
                     && self.steps[start.index()].action == Action::Bind
                     && line(ir.op(start)).is_some_and(|n| n < use_line)
                 {
@@ -265,6 +399,9 @@ impl RegionPlan {
                     continue;
                 };
                 let producer = ir.op(id);
+                if copied(producer) {
+                    continue;
+                }
                 // A list flush inherits the last element's line. An
                 // earlier argument written directly into its list slot
                 // is still inside the constructor, not a declaration.
@@ -332,165 +469,12 @@ impl RegionPlan {
                 }
             }
         }
-        if ir.blocks.len() >= 3 {
-            self.terminal_arms(ir, &line, ir.first_block(), ir.blocks.len(), true, 0);
-        }
-    }
-
-    /// A same-line void return can be the compiler's jump out of an
-    /// if/else in tail position. Include the rest of the lexical arm in
-    /// the else only when it cannot fall through to more work. The replay
-    /// checks the actual continuation of every suppressed return.
-    fn terminal_arms(
-        &mut self,
-        ir: &FunctionIr<'_>,
-        line: &impl Fn(&Op) -> Option<u32>,
-        mut at: usize,
-        end: usize,
-        exits: bool,
-        depth: u8,
-    ) {
-        if depth > 32 {
-            return;
-        }
-        let empty = |id| {
-            matches!(
-                ir.instruction(id),
-                crate::instruction::Instruction::BC {
-                    op_code: LOP_RETURN,
-                    b: 1,
-                    ..
-                }
-            )
-        };
-        while at < end {
-            let guard = ir.blocks[at].ops.end as usize - 1;
-            if let Action::While { latch, .. } = self.steps[guard].action {
-                at = latch.index() + 1;
-                continue;
-            }
-            if let Action::For { step, .. } = self.steps[guard].action {
-                // Falling off a for body advances the loop.
-                at = step.index() + 1;
-                continue;
-            }
-            let Action::Guard {
-                negate,
-                split,
-                mut after,
-            } = self.steps[guard].action
-            else {
-                at += 1;
-                continue;
-            };
-            if split.index() <= at + 1 || split > after || after.index() > end {
-                return;
-            }
-            let arm = &ir.blocks[split.index() - 1];
-            let ret = OpId(arm.ops.end - 1);
-            if exits
-                && split == after
-                && split.index() < end
-                && (arm.ops.len() >= 2
-                    || (ret.0 != 0 && matches!(ir.op(OpId(ret.0 - 1)).form, Form::Advance)))
-                && empty(ret)
-                && line(ir.op(ret)).is_some_and(|n| {
-                    line(ir.op(OpId(ret.0 - 1))) == Some(n) && line(&ir.ops[guard]) != Some(n)
-                })
-            {
-                self.steps[ret.index()].action = Action::ImplicitReturn;
-                after = BlockId(end as u32);
-                self.steps[guard].action = Action::Guard {
-                    negate,
-                    split,
-                    after,
-                };
-            }
-            let returns = if after.index() == end {
-                exits
-            } else {
-                let next = &ir.blocks[after.index()];
-                next.ops.len() == 1 && empty(OpId(next.ops.start))
-            };
-            self.terminal_arms(ir, line, at + 1, split.index(), returns, depth + 1);
-            self.terminal_arms(ir, line, split.index(), after.index(), returns, depth + 1);
-            at = after.index();
-        }
     }
 }
 
-/// A jump over the alternative is a possible else delimiter. The verifier
-/// reconstructs every edge implied by these source ranges, including the
-/// continuation of nested arms. No block is duplicated.
-fn guard(
-    ir: &FunctionIr<'_>,
-    op: &Op,
-    id: OpId,
-    limits: &mut Vec<BlockId>,
-    loops: &mut transfers::Active,
-) -> Result<Action, Issue> {
-    let [taken, _] = ir.successors(op.block) else {
-        return Err(op.pc.issue(Refusal::Unsupported("condition_edges")));
-    };
-    while limits.last().is_some_and(|&end| end <= op.block) {
-        limits.pop();
-    }
-    let negate = match ir.instruction(id) {
-        crate::instruction::Instruction::AD {
-            op_code: LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS,
-            aux,
-            ..
-        } => aux >> 31 == 0,
-        instruction => matches!(
-            opcode(instruction),
-            LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
-        ),
-    };
-    if let Some(transfer) = loops.jump(ir, op.block, Some(!negate)) {
-        return Ok(transfer);
-    }
-    // The compiler can thread an inner arm's final jump directly to
-    // the continuation of an outer arm. Its physical end is still in
-    // the enclosing scope. Replay checks the actual destination.
-    let end = limits
-        .last()
-        .copied()
-        .unwrap_or(BlockId(ir.blocks.len() as u32));
-    let split = taken.target.min(end);
-    if split.index() <= op.block.index() + 1 {
-        return Err(op.pc.issue(Refusal::Unsupported("non_forward_arm")));
-    }
-    let after = match ir.successors(BlockId(split.0 - 1)) {
-        [jump] if jump.kind == EdgeKind::Jump && jump.target > split => jump.target.min(end),
-        _ => split,
-    };
-    if after < end {
-        limits.push(after);
-    }
-    if split < after {
-        limits.push(split);
-    }
-    if after == split
-        && split == taken.target
-        && let [back] = ir.successors(BlockId(split.0 - 1))
-        && back.kind == EdgeKind::Jump
-        && back.target == op.block
-        && opcode(ir.instruction(OpId(ir.blocks[back.source.index()].ops.end - 1))) == LOP_JUMPBACK
-    {
-        return Ok(Action::While {
-            negate,
-            latch: back.source,
-        });
-    }
-    Ok(Action::Guard {
-        negate,
-        split,
-        after,
-    })
-}
-
+/// Without line info or copies of helpers to keep apart.
 pub(super) fn propose(ir: &FunctionIr<'_>) -> Result<RegionPlan, Issue> {
-    propose_in(ir, &mut Workspace::default())
+    propose_in(ir, &[], &Default::default(), &mut Workspace::default())
 }
 
 /// Scratch for a single lifting job. Successful steps, bindings and
@@ -501,8 +485,7 @@ pub(super) struct Workspace {
     bindings: Vec<Option<BindingId>>,
     inputs: Vec<ValueId>,
     origin: Vec<ValueId>,
-    uses: Vec<(usize, Option<BlockId>)>,
-    limits: Vec<BlockId>,
+    uses: Vec<(u32, Option<BlockId>)>,
 }
 
 impl Workspace {
@@ -519,164 +502,284 @@ impl Workspace {
 
 pub(super) fn propose_in(
     ir: &FunctionIr<'_>,
+    lines: &[Option<u32>],
+    globals: &ast::ChunkGlobals,
     scratch: &mut Workspace,
 ) -> Result<RegionPlan, Issue> {
-    let result = build_plan(ir, scratch);
+    let result = build_plan(ir, lines, globals, scratch);
     super::scratch::empty(&mut scratch.origin);
     super::scratch::empty(&mut scratch.uses);
-    super::scratch::empty(&mut scratch.limits);
     result
 }
 
-fn build_plan(ir: &FunctionIr<'_>, scratch: &mut Workspace) -> Result<RegionPlan, Issue> {
-    let mut joins = joins::Joins::default();
-    let mut carried = Vec::new();
-    let mut bindings = std::mem::take(&mut scratch.bindings);
-    bindings.resize(ir.values.len(), None);
-    let mut binding_count = 0usize;
+fn build_plan(
+    ir: &FunctionIr<'_>,
+    lines: &[Option<u32>],
+    globals: &ast::ChunkGlobals,
+    scratch: &mut Workspace,
+) -> Result<RegionPlan, Issue> {
+    let parameters = ir
+        .values
+        .iter()
+        .take_while(|value| value.definition == Definition::Parameter)
+        .count();
+    let line = |id: OpId| lines.get(ir.op(id).pc.index()).copied().flatten();
+    let copied_line = |line| globals.is_copied(ast::source_lines::SourceLines::at(line));
+    let copied = |op: &Op| {
+        lines
+            .get(op.pc.index())
+            .copied()
+            .flatten()
+            .is_some_and(copied_line)
+    };
+    let reads = flow::reads(ir);
+    let builds = constructors::Builds::find(ir, &reads, &copied);
+    let mut flow = flow::find(ir, reads, &builds, lines, &copied_line)?;
+    let storage = storage::Storage::for_closures(ir);
+    let mut webs = webs::Webs::find(ir, &flow, &storage, parameters, &copied);
+    let private = std::mem::take(&mut flow.inner);
+    let inner = |value: ValueId| private.get(value.index()).copied().unwrap_or(false);
+
+    // One canonical source per read.
     let origin = &mut scratch.origin;
-    origin.reserve(ir.values.len());
-    for (i, value) in ir.values.iter().enumerate() {
-        match value.definition {
-            Definition::Parameter => {
-                bindings[i] = Some(BindingId(binding_count as u32));
-                binding_count += 1;
-            }
-            Definition::Join { block, inputs } => {
-                let output = ValueId(i as u32);
-                carried::collect(ir, &mut carried, output, block, inputs)?;
-            }
-            _ => {}
-        }
-        origin.push(ValueId(i as u32));
-    }
-    // A request for the value at an internal join can precede a request
-    // for its loop header. Classify it only after all owners are known.
-    if ir.blocks.len() > 1 {
-        for (i, value) in ir.values.iter().enumerate() {
-            if let Definition::Join { block, inputs } = value.definition {
-                let id = ValueId(i as u32);
-                if !carried
-                    .iter()
-                    .any(|c| c.entry == Some(id) || c.merge == Some(id) || c.exit == Some(id))
-                {
-                    joins.propose(ir, id, block, inputs)?;
-                }
-            }
-        }
-    }
+    origin.extend((0..ir.values.len()).map(|value| ValueId(value as u32)));
     let mut inputs = std::mem::take(&mut scratch.inputs);
     inputs.reserve(ir.reads.len());
     let uses = &mut scratch.uses;
     uses.resize(ir.values.len(), (0, None));
-    let mut storage = storage::Storage::for_closures(ir);
-    storage.preserve_loop_snapshots(ir, &carried);
-    for cycle in &carried {
-        uses[cycle.initial.index()] = (1, None);
-    }
-    for merge in &joins.merges {
-        if let Some(initial) = merge.initial {
-            uses[initial.index()] = (1, None);
-        }
-    }
+    let kept = |webs: &webs::Webs, id: OpId, value: ValueId| {
+        (webs.root(value).is_some() && !inner(value) && webs.placed.binary_search(&id).is_err())
+            || storage.keeps(id)
+            || webs.snapshots.binary_search(&id).is_ok()
+    };
     for (i, op) in ir.ops.iter().enumerate() {
-        let copied = opcode(ir.instruction(OpId(i as u32))) == LOP_MOVE
-            && joins.action(i).is_none()
-            && !carried.iter().any(|c| c.update.index() == i)
-            && storage.action(i).is_none();
+        let id = OpId(i as u32);
+        let code = opcode(ir.instruction(id));
+        let forwarded = code == LOP_MOVE && !kept(&webs, id, ValueId(op.writes.start));
         for (operand, value) in ir.reads[op.reads.indices()].iter().enumerate() {
             let source = origin[value.index()];
             inputs.push(source);
-            if copied {
+            if forwarded {
                 origin[op.writes.start as usize] = source;
-            } else {
-                let (count, block) = &mut uses[source.index()];
-                *count += 1;
-                // A capture needs a stable local even at a single use.
-                let target = operand == 0
-                    && op.effect == Effect::Store
-                    && matches!(
-                        opcode(ir.instruction(OpId(i as u32))),
-                        LOP_SETLIST
-                            | LOP_SETTABLE
-                            | LOP_SETTABLEKS
-                            | LOP_SETUDATAKS
-                            | LOP_SETTABLEN
-                    )
-                    && matches!(ir.value(source).definition, Definition::Result(writer) if matches!(opcode(ir.instruction(writer)), LOP_NEWTABLE | LOP_DUPTABLE));
-                // O0 keeps a constant key in a register across the two
-                // arms computing its value. A single-use text key can
-                // be emitted at the store. Replay checks the exact key
-                // operand, and emission declines non-string constants.
-                let key = if operand == 1
-                    && opcode(ir.instruction(OpId(i as u32))) == LOP_SETTABLE
-                    && let Definition::Result(load) = ir.value(source).definition
-                    && opcode(ir.instruction(load)) == LOP_LOADK
-                {
-                    Some(ir.op(load).block)
-                } else {
-                    None
-                };
-                *block = (op.closure.is_none() && !target).then_some(key.unwrap_or(op.block));
+                continue;
             }
+            // The stores of a constructor are part of it.
+            if operand == 0 && builds.field(ir, id).is_some() {
+                continue;
+            }
+            let (count, block) = &mut uses[source.index()];
+            *count += 1;
+            // A capture needs a stable local even at a single use.
+            let target = operand == 0
+                && op.effect == Effect::Store
+                && matches!(
+                    code,
+                    LOP_SETLIST
+                        | LOP_SETTABLE
+                        | LOP_SETTABLEKS
+                        | LOP_SETUDATAKS
+                        | LOP_SETTABLEN
+                )
+                && matches!(ir.value(source).definition, Definition::Result(writer) if matches!(opcode(ir.instruction(writer)), LOP_NEWTABLE | LOP_DUPTABLE));
+            // O0 keeps a constant key in a register across the two
+            // arms computing its value. A single-use text key can
+            // be emitted at the store. Replay checks the exact key
+            // operand, and emission declines non-string constants.
+            let key = if operand == 1
+                && code == LOP_SETTABLE
+                && let Definition::Result(load) = ir.value(source).definition
+                && opcode(ir.instruction(load)) == LOP_LOADK
+            {
+                Some(flow.home[ir.op(load).block.index()])
+            } else {
+                None
+            };
+            *block = (op.closure.is_none() && !target)
+                .then_some(key.unwrap_or(flow.home[op.block.index()]));
         }
     }
-    let mut steps = std::mem::take(&mut scratch.steps);
-    steps.reserve(ir.ops.len());
+    webs.declare(ir, &flow, parameters, &inputs);
+    for node in &mut flow.nodes {
+        if let Node::Value { value, edge } = node {
+            let block = match ir.value(*value).definition {
+                Definition::Result(id) if private[value.index()] => ir.op(id).block,
+                _ => ir.edges[edge.index()].source,
+            };
+            *value = origin[value.index()];
+            let (count, used) = &mut uses[value.index()];
+            *count += 1;
+            *used = Some(flow.home[block.index()]);
+        }
+    }
+
+    let mut bindings = std::mem::take(&mut scratch.bindings);
+    bindings.resize(ir.values.len(), None);
+    let mut plan = RegionPlan {
+        proto: ir.proto,
+        steps: std::mem::take(&mut scratch.steps),
+        inputs,
+        bindings,
+        binding_count: 0,
+        sites: Vec::new(),
+        nodes: Vec::new(),
+        decisions: Vec::new(),
+        loops: Vec::new(),
+        home: Vec::new(),
+        folds: Vec::new(),
+        aside: Vec::new(),
+        receivers: Vec::new(),
+    };
+    plan.steps.reserve(ir.ops.len());
+    for parameter in 0..parameters {
+        plan.bindings[parameter] = Some(BindingId(parameter as u32));
+        plan.sites.push(Site::Parameter);
+    }
+    plan.binding_count = parameters;
+    // Every version of a variable takes the binding of its first one.
+    let shared = |plan: &mut RegionPlan, root: u32| {
+        if plan.bindings[root as usize].is_none() {
+            let site = webs.sites.iter().find(|&&(web, _)| web == root);
+            plan.bindings[root as usize] = Some(BindingId(plan.binding_count as u32));
+            plan.binding_count += 1;
+            plan.sites
+                .push(site.map_or(Site::At(OpId(0)), |&(_, site)| site));
+        }
+        plan.bindings[root as usize].unwrap()
+    };
+    // A table is allocated before its fields are computed: a value that was
+    // there already is a local of the source.
+    let store = |id: OpId| {
+        matches!(
+            opcode(ir.instruction(id)),
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST
+        )
+    };
+    let above_its_table = |id: OpId| {
+        // A local function takes calls that code like it may stand for. Only
+        // lines tell those apart from code the source repeats.
+        if ir.op(id).closure.is_some() && line(id).is_none() {
+            return false;
+        }
+        let first = ValueId(ir.op(id).writes.start);
+        let (mut value, mut own) = (first, 0);
+        loop {
+            let (count, reader) = flow.reads[value.index()];
+            if count > 1 && value == first && store(reader) {
+                // Its own fields do not read it.
+                own = (id.index() + 1..reader.index())
+                    .map(|other| OpId(other as u32))
+                    .filter(|&other| store(other) && ir.operands(other)[0] == value)
+                    .count() as u32;
+            }
+            if count != own + 1 {
+                return false;
+            }
+            own = 0;
+            if opcode(ir.instruction(reader)) == LOP_MOVE {
+                value = ValueId(ir.op(reader).writes.start);
+                if kept(&webs, reader, value) {
+                    return false;
+                }
+                continue;
+            }
+            return store(reader)
+                && matches!(ir.value(ir.operands(reader)[0]).definition, Definition::Result(table)
+                    if id < table
+                        && matches!(opcode(ir.instruction(table)), LOP_NEWTABLE | LOP_DUPTABLE)
+                        && !copied(ir.op(id))
+                        && !copied(ir.op(table)));
+        }
+    };
     let mut marker = None;
-    let limits = &mut scratch.limits;
-    let mut loops = transfers::Active::default();
-    let mut constructors = constructors::Constructors::default();
-    let mut record_end = 0;
+    let mut next_decision = 0;
     for (i, op) in ir.ops.iter().enumerate() {
+        let id = OpId(i as u32);
         // A fused pair produces a regular single value.
         let code = if matches!(op.form, Form::Boolean(_)) {
             LOP_LOADB
         } else {
-            opcode(ir.instruction(OpId(i as u32)))
+            opcode(ir.instruction(id))
         };
         let demand = op.produces.map(|id| ir.packs[id.index()].demand);
+        let mut declared = false;
+        let stored = op
+            .writes
+            .indices()
+            .any(|slot| !inner(ValueId(slot as u32)) && webs.root(ValueId(slot as u32)).is_some())
+            && webs.placed.binary_search(&id).is_err();
+        let decided = flow
+            .decisions
+            .get(next_decision)
+            .is_some_and(|decision| decision.head == id);
+        let kept_value = decided && flow.decisions[next_decision].kind == DecisionKind::Kept;
+        if kept_value && let Some(root) = webs.root(flow.decisions[next_decision].output) {
+            shared(&mut plan, root);
+            next_decision += 1;
+        }
+        let decided = decided && !kept_value;
         let action = match code {
-            _ if !carried.is_empty() && carried.iter().any(|c| c.update.index() == i) => {
-                Action::Carry
+            _ if ir.unreachable(op.block) => Action::Omit,
+            _ if decided => {
+                let decision = flow.decisions[next_decision];
+                next_decision += 1;
+                let output = decision.output;
+                if let Some(root) = webs.root(output) {
+                    shared(&mut plan, root);
+                } else {
+                    let (mut count, mut reader) = flow.reads[output.index()];
+                    while count == 1
+                        && opcode(ir.instruction(reader)) == LOP_MOVE
+                        && !kept(&webs, reader, ValueId(ir.op(reader).writes.start))
+                    {
+                        (count, reader) =
+                            flow.reads[ir.op(reader).writes.start as usize];
+                    }
+                    let join = flow.home[decision.last.index() + 1];
+                    let alone = uses[output.index()] == (1, Some(join));
+                    let later = count == 1 && line(reader) > line(id) && !copied(op);
+                    let spelled = matches!(flow.nodes[decision.tree.index()], Node::Select(..))
+                        && count == 1
+                        && !copied(op)
+                        && code_returns(ir, reader);
+                    if !alone || later || spelled {
+                        plan.store(output, id);
+                        declared = count != 0 && line(reader) > line(id);
+                    }
+                }
+                Action::Choose(next_decision as u32 - 1)
             }
             _ if let Form::For(pair) = op.form => {
                 let step = ir.op(ir.by_pc[pair.step.index()]).block;
-                while limits.last().is_some_and(|&end| end <= op.block) {
-                    limits.pop();
-                }
-                limits.push(step);
                 for slot in op.writes.indices() {
-                    bindings[slot] = Some(BindingId(binding_count as u32));
-                    binding_count += 1;
+                    plan.store(ValueId(slot as u32), id);
                 }
-                let packed = steps.last().is_some_and(|s| s.action == Action::Iterator);
+                let packed = plan.steps.last().is_some_and(|s| s.action == Action::Iterator);
                 // A generator saved below the protocol base was a local,
                 // not an explicit "f(), nil, nil". This survives -g0.
                 if !pair.numeric
                     && !packed
-                    && let Some(&generator) = inputs[op.reads.indices()].first()
+                    && let Some(&generator) = plan.inputs[op.reads.indices()].first()
                     && ir.value(generator).reg < pair.base
                     && let Definition::Result(source) = ir.value(generator).definition
-                    && source.index() < steps.len()
-                    && steps[source.index()].demand == Some(Demand::One)
-                    && steps[source.index()].action == Action::Inline
+                    && source.index() < plan.steps.len()
+                    && plan.steps[source.index()].demand == Some(Demand::One)
+                    && plan.steps[source.index()].action == Action::Inline
                 {
-                    steps[source.index()].action = Action::Bind;
-                    steps[source.index()].declared = true;
-                    bindings[generator.index()] = Some(BindingId(binding_count as u32));
-                    binding_count += 1;
+                    plan.bind(ir.op(source), source);
+                    plan.steps[source.index()].declared = true;
                 }
                 Action::For { step, packed }
             }
             _ if matches!(op.form, Form::Advance) => Action::Advance,
+            _ if let Some(action) = flow.actions.get(i).copied().flatten() => action,
             _ if demand == Some(Demand::Fixed(3))
+                && !stored
                 && ir.ops.get(i + 1).is_some_and(|next| {
                     matches!(next.form, Form::For(ForPair { numeric: false, .. }))
                         && next.block == op.block
                         && next.reads.len() == 3
                         && op.writes.len() == 3
-                        && inputs[next.reads.indices()]
+                        && plan.inputs[next.reads.indices()]
                             .iter()
                             .zip(op.writes.indices())
                             .all(|(&v, slot)| v.index() == slot && ir.value(v).uses == 1)
@@ -684,43 +787,74 @@ fn build_plan(ir: &FunctionIr<'_>, scratch: &mut Workspace) -> Result<RegionPlan
             {
                 Action::Iterator
             }
-            _ if let Some(action) = joins.action(i) => action,
-            LOP_NOP | LOP_PREPVARARGS | LOP_CLOSEUPVALS => Action::Omit,
-            LOP_JUMP | LOP_JUMPX => loops.jump(ir, op.block, None).unwrap_or(Action::Omit),
+            LOP_NOP | LOP_PREPVARARGS | LOP_CLOSEUPVALS | LOP_JUMP | LOP_JUMPX => Action::Omit,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
-                marker = Some(OpId(i as u32));
+                marker = Some(id);
                 Action::Omit
             }
-            _ if let Some(Action::Update(old)) = storage.action(i) => {
-                bindings[op.writes.start as usize] = bindings[old.index()];
-                Action::Update(old)
+            LOP_LOADNIL if let Some(root) = webs.declares(id) => {
+                Action::Declare(shared(&mut plan, root))
             }
-            _ if storage.action(i) == Some(Action::Bind) => {
-                bindings[op.writes.start as usize] = Some(BindingId(binding_count as u32));
-                binding_count += 1;
+            _ if stored => {
+                for slot in op.writes.indices() {
+                    let value = ValueId(slot as u32);
+                    if let Some(root) = webs.root(value) {
+                        shared(&mut plan, root);
+                    } else {
+                        plan.store(value, id);
+                    }
+                }
                 Action::Bind
+            }
+            LOP_MOVE if kept(&webs, id, ValueId(op.writes.start)) => {
+                plan.store(ValueId(op.writes.start), id);
+                Action::Bind
+            }
+            LOP_MOVE => Action::Forward,
+            // A decision reads the boolean off its own comparison.
+            LOP_LOADB if op.writes.len() == 1
+                && inner(ValueId(op.writes.start))
+                && uses[op.writes.start as usize].0 == 0 =>
+            {
+                Action::Omit
             }
             // An unused nil can be a declaration whose only use was in
             // erased type information. It has no effect or result pack.
-            // Closure storage, joins and loop writes already took priority.
             LOP_LOADNIL
                 if op.writes.len() == 1 && ir.values[op.writes.start as usize].uses == 0 =>
             {
                 Action::Omit
             }
-            LOP_MOVE => Action::Forward,
-            LOP_RETURN => Action::Return,
-            LOP_DUPTABLE if let Some(slots) = constructors::record(ir, i) => {
-                record_end = i + 1 + 2 * slots.count_ones() as usize;
-                Action::Record(slots)
+            // So is what a copy of a helper computes for a result its call drops.
+            LOP_LOADN | LOP_LOADK | LOP_LOADKX | LOP_LOADB | LOP_GETUPVAL
+                if matches!(op.effect, Effect::Pure | Effect::ReadCell(_))
+                    && copied(op)
+                    && ir.values[op.writes.start as usize].uses == 0 =>
+            {
+                Action::Omit
             }
-            LOP_SETTABLEKS if i < record_end => Action::Field,
-            LOP_JUMPBACK => Action::Back,
+            LOP_RETURN => Action::Return,
+            LOP_NEWTABLE | LOP_DUPTABLE
+                if let Some(build) = builds.of(id)
+                    && uses[op.writes.start as usize]
+                        == (1, Some(flow.home[op.block.index()]))
+                    && !above_its_table(id) =>
+            {
+                Action::Build(build.last)
+            }
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETLIST
+                if let Some(build) = builds.field(ir, id)
+                    && matches!(plan.steps[build.table.index()].action, Action::Build(_)) =>
+            {
+                if plan.receivers.is_empty() {
+                    plan.receivers.resize(ir.ops.len(), None);
+                }
+                plan.receivers[i] = Some(build.table);
+                Action::Field
+            }
             LOP_JUMPIFNOT | LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
             | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
-            | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                guard(ir, op, OpId(i as u32), limits, &mut loops)?
-            }
+            | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => Action::Member,
             LOP_SETUPVAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_SETTABLE | LOP_SETTABLEKS
             | LOP_SETTABLEN | LOP_SETUDATAKS => Action::Statement,
             LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA
@@ -734,99 +868,30 @@ fn build_plan(ir: &FunctionIr<'_>, scratch: &mut Workspace) -> Result<RegionPlan
             | LOP_MUL | LOP_DIV | LOP_MOD | LOP_IDIV | LOP_POW | LOP_ADDK | LOP_SUBK | LOP_MULK
             | LOP_DIVK | LOP_MODK | LOP_IDIVK | LOP_POWK | LOP_SUBRK | LOP_DIVRK | LOP_NOT
             | LOP_MINUS | LOP_LENGTH | LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA
-            | LOP_GETUDATAKS | LOP_GETVARARGS | LOP_CONCAT => {
+            | LOP_GETUDATAKS | LOP_GETVARARGS | LOP_CONCAT | LOP_AND | LOP_OR | LOP_ANDK
+            | LOP_ORK => {
                 if demand == Some(Demand::Open) {
                     Action::Inline
                 } else if op.writes.len() == 0 {
                     return Err(op.pc.issue(Refusal::Unsupported("empty_definition")));
-                } else if matches!(
-                    code,
-                    LOP_ADD
-                        | LOP_SUB
-                        | LOP_MUL
-                        | LOP_DIV
-                        | LOP_MOD
-                        | LOP_IDIV
-                        | LOP_POW
-                        | LOP_ADDK
-                        | LOP_SUBK
-                        | LOP_MULK
-                        | LOP_DIVK
-                        | LOP_MODK
-                        | LOP_IDIVK
-                        | LOP_POWK
-                ) && ir.closures.is_empty()
-                    && let Some(&old) = inputs[op.reads.indices()].first()
-                    && ir.value(old).definition == Definition::Parameter
-                    && ir.value(old).reg == ir.values[op.writes.start as usize].reg
-                {
-                    bindings[op.writes.start as usize] = bindings[old.index()];
-                    Action::Update(old)
-                } else if demand == Some(Demand::One)
-                    && op.block == BlockId(0)
-                    && ir.closures.is_empty()
-                    && let Some(crate::instruction::Instruction::BC {
-                        op_code: LOP_MOVE,
-                        a,
-                        b,
-                        ..
-                    }) = ir.code.get(op.end.index()).copied()
-                    // Registers above the result base belonged to the call
-                    // frame. A MOVE there cannot update a pre-call local.
-                    && a < b
-                    && ir.values[op.writes.start as usize].reg == Reg(b)
-                    && ir.values[op.writes.start as usize].uses == 1
-                    && let Some(old) = ir.values[..op.writes.start as usize]
-                        .iter()
-                        .rposition(|v| v.reg == Reg(a))
-                    && let previous = origin[old]
-                    && bindings[previous.index()].is_some()
-                    && (inputs[op.reads.indices()].contains(&previous)
-                        || (ir.value(previous).definition == Definition::Parameter
-                            && uses[op.writes.start as usize].0 > 1))
-                {
-                    bindings[op.writes.start as usize] = bindings[previous.index()];
-                    Action::Update(previous)
                 } else if op.writes.len() == 1
-                    && uses[op.writes.start as usize] == (1, Some(op.block))
+                    && uses[op.writes.start as usize]
+                        == (1, Some(flow.home[op.block.index()]))
+                    && !above_its_table(id)
                 {
                     Action::Inline
                 } else {
                     for slot in op.writes.indices() {
-                        // The source often declares a required module for
-                        // type information alone. Keep its one-result call
-                        // and binding even if there are no runtime reads.
-                        if uses[slot].0 == 0
-                            && op.writes.len() == 1
-                            && !(op.effect == Effect::Call && demand == Some(Demand::One))
-                        {
-                            return Err(op.pc.issue(Refusal::Unsupported("unused_expression")));
-                        }
-                        bindings[slot] = Some(BindingId(binding_count as u32));
-                        binding_count += 1;
+                        // A value nothing reads is still a local of the source.
+                        plan.store(ValueId(slot as u32), id);
                     }
+                    declared = op.writes.len() == 1 && above_its_table(id);
                     Action::Bind
                 }
             }
             _ => return Err(op.pc.issue(Refusal::Unsupported("general_operation"))),
         };
-        match action {
-            Action::While { latch: step, .. } | Action::For { step, .. } => {
-                loops.enter(ir, OpId(i as u32), &carried, step)
-            }
-            _ => {}
-        }
-        let operands = &inputs[op.reads.indices()];
-        let id = OpId(i as u32);
-        if matches!(code, LOP_CALL | LOP_CALLFB)
-            && let Some((source, value)) = constructors.snapshot(ir, &steps, marker, operands)
-        {
-            steps[source.index()].action = Action::Bind;
-            bindings[value.index()] = Some(BindingId(binding_count as u32));
-            binding_count += 1;
-        }
-        constructors.observe(ir, id, code, operands, &joins.merges, action);
-        steps.push(Step {
+        plan.steps.push(Step {
             action,
             fastcall: if matches!(code, LOP_CALL | LOP_CALLFB) {
                 marker.take()
@@ -835,31 +900,27 @@ fn build_plan(ir: &FunctionIr<'_>, scratch: &mut Workspace) -> Result<RegionPlan
             },
             demand,
             tail: op.consumes,
-            declared: false,
+            declared,
             reversed_relation: false,
         });
     }
-    for cycle in &carried {
-        for version in cycle.versions(ir) {
-            bindings[version.index()] = bindings[cycle.initial.index()];
+    for value in 0..ir.values.len() {
+        if let Some(root) = webs.root(ValueId(value as u32))
+            && root != value as u32
+        {
+            plan.bindings[value] = plan.bindings[root as usize];
         }
     }
-    for merge in &joins.merges {
-        bindings[merge.output.index()] = if let Some(initial) = merge.initial {
-            bindings[initial.index()]
-        } else {
-            let binding = BindingId(binding_count as u32);
-            binding_count += 1;
-            Some(binding)
-        };
+    for &copy in &webs.placed {
+        plan.bindings[ir.op(copy).writes.start as usize] = None;
     }
-    Ok(RegionPlan {
-        proto: ir.proto,
-        steps,
-        inputs,
-        bindings,
-        binding_count,
-        merges: joins.merges,
-        carried,
-    })
+    plan.nodes = flow.nodes;
+    plan.decisions = flow.decisions;
+    plan.loops = flow.loops;
+    plan.home = flow.home;
+    Ok(plan)
+}
+
+fn code_returns(ir: &FunctionIr<'_>, id: OpId) -> bool {
+    opcode(ir.instruction(id)) == LOP_RETURN
 }

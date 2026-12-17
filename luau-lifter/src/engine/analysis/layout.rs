@@ -7,7 +7,7 @@ use crate::{deserializer::function::Function, instruction::Instruction, op_code:
 const MAX_WORDS: usize = 32 * 1024;
 const MAX_LINEAR_WORDS: usize = 64 * 1024;
 const MAX_BLOCKS: usize = 4096;
-pub(super) const SMALL_FRAME: usize = 192;
+pub(super) const SMALL_FRAME: usize = 32768;
 
 /// Long initialization routines can consist entirely of independent
 /// stores. There is no parameter propagation, control-flow search or
@@ -15,9 +15,6 @@ pub(super) const SMALL_FRAME: usize = 192;
 /// their AUX words. Check the plan's binding and expression limits as usual.
 pub(in crate::engine) fn fits_direct(f: &Function) -> bool {
     let code = &f.instructions;
-    if f.max_stack_size > 64 {
-        return false;
-    }
     if code.len() <= SMALL_FRAME {
         return true;
     }
@@ -296,9 +293,43 @@ pub(super) fn layout<'a>(
         }
         ir.blocks[i].outgoing = Span::between(start, ir.edges.len());
     }
+    if for_output {
+        drop_unreachable(&mut ir);
+    }
     if !ir.blocks[0].incoming.is_empty() {
         // A virtual entry with separate initial arguments is required.
         return Err(Pc(0).issue(Refusal::Unsupported("entry_backedge")));
     }
     Ok(ir)
+}
+
+/// Luau keeps the jumps it compiles after a `break`. They lead nowhere from
+/// nowhere: forget their edges, and those of what only they enter.
+fn drop_unreachable(ir: &mut FunctionIr<'_>) {
+    let count = ir.blocks.len();
+    let mut reached = vec![false; count];
+    let mut pending = vec![0usize];
+    while let Some(block) = pending.pop() {
+        if std::mem::replace(&mut reached[block], true) {
+            continue;
+        }
+        pending.extend(
+            ir.successors(BlockId(block as u32))
+                .iter()
+                .map(|edge| edge.target.index()),
+        );
+    }
+    if reached.iter().all(|&reached| reached) {
+        return;
+    }
+    for block in 0..count {
+        let edges = &ir.edges;
+        if reached[block] {
+            ir.blocks[block]
+                .incoming
+                .retain(|edge| reached[edges[edge.index()].source.index()]);
+        } else {
+            ir.blocks[block].incoming.clear();
+        }
+    }
 }

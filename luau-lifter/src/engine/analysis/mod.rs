@@ -48,6 +48,13 @@ fn construct<'a>(
         let block = ir.op(id).block;
         let instruction = ir.instruction(id);
         let form = ir.ops[at].form;
+        if for_output && ir.unreachable(block) {
+            let reads = ir.reads.len();
+            let writes = ir.values.len();
+            ir.ops[at].reads = Span::between(reads, reads);
+            ir.ops[at].writes = Span::between(writes, writes);
+            continue;
+        }
         ir.ops[at].effect = match form {
             Form::Boolean(_) => Effect::Dynamic,
             Form::For(_) | Form::Advance => Effect::Control,
@@ -110,14 +117,16 @@ fn construct<'a>(
                 op_code: LOP_NEWCLOSURE | LOP_DUPCLOSURE,
                 ..
             } => {
-                closure(&mut ir, f, id, versions, refs)?;
+                closure(&mut ir, f, id, versions, refs, for_output)?;
             }
             Instruction::BC {
                 op_code: LOP_CLOSEUPVALS,
                 a,
                 ..
             } => {
-                refs.retain(|(reg, _)| reg.0 < a);
+                if ir.blocks.len() == 1 {
+                    refs.retain(|(reg, _)| reg.0 < a);
+                }
             }
             _ => {}
         }
@@ -140,6 +149,7 @@ fn closure(
     id: OpId,
     versions: &mut Versions,
     refs: &mut Vec<(Reg, CellId)>,
+    for_output: bool,
 ) -> Result<(), Issue> {
     let op = ir.op(id);
     let (pc, end, block) = (op.pc, op.end, op.block);
@@ -179,8 +189,9 @@ fn closure(
                 if a == 0 {
                     Capture::Value(value)
                 } else {
-                    if ir.blocks.len() != 1 {
-                        // A conditional CLOSEUPVALS needs the full cell analysis.
+                    // With branches one cell stands for all a register ever
+                    // has. The replay tells them apart by their variables.
+                    if ir.blocks.len() != 1 && !for_output {
                         return Err(pc.issue(Refusal::Unsupported("conditional_cell_lifetime")));
                     }
                     let cell = refs

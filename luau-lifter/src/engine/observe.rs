@@ -255,10 +255,10 @@ impl Observer {
                     "set_list"
                 }
                 Action::Guard { .. } => "if",
-                Action::While { .. } => "while",
-                Action::Transfer {
-                    negate: Some(_), ..
-                } => "if",
+                Action::Member | Action::Choose(_) => "if",
+                Action::Header(_) => "while",
+                Action::Until(_) => "repeat",
+                Action::Transfer { test: Some(_), .. } => "if",
                 Action::Transfer { .. } => "break",
                 Action::Back => "empty",
                 Action::For { .. }
@@ -306,15 +306,35 @@ impl Observer {
                     .map(|arg| values[arg.value.index()].stable_id())
                     .collect(),
             );
-            let Some(merge) = plan.merge(ValueId(i as u32)) else {
-                continue;
-            };
-            let head = ir.op(merge.guard).block;
             let predecessor = |arg: &Incoming| ir.edges[arg.edge.index()].source.index();
             let [a, b] = &ir.incoming[inputs.indices()] else {
-                unreachable!()
+                continue;
             };
-            let (yes, no) = if predecessor(a) == head.index() + 1 {
+            let accepted = |test: OpId| {
+                let first = ir.op(test).block.index() + 1;
+                match plan.steps[test.index()].action {
+                    Action::Guard { arm, split, .. } => arm.index()..split.index(),
+                    _ => first..first + 1,
+                }
+            };
+            let Some(test) = plan
+                .decision(ValueId(i as u32))
+                .map(|decision| decision.head)
+                .or_else(|| {
+                    // The statement whose two arms each give one of the values.
+                    ir.blocks[..block.index()].iter().find_map(|above| {
+                        let test = OpId(above.ops.end.checked_sub(1)?);
+                        let arms = accepted(test);
+                        (matches!(plan.steps[test.index()].action, Action::Guard { after, .. } if after == block)
+                            && arms.contains(&predecessor(a)) != arms.contains(&predecessor(b)))
+                        .then_some(test)
+                    })
+                })
+            else {
+                continue;
+            };
+            let head = ir.op(test).block;
+            let (yes, no) = if accepted(test).contains(&predecessor(a)) {
                 (a, b)
             } else {
                 (b, a)
@@ -323,9 +343,9 @@ impl Observer {
                 phase: "checked_plan",
                 branch: head.index(),
                 join: block.index(),
-                binding: values[merge.output.index()].stable_id(),
+                binding: values[i].stable_id(),
                 condition_bindings: ir
-                    .operands(merge.guard)
+                    .operands(test)
                     .iter()
                     .map(|v| values[v.index()].stable_id())
                     .collect(),
@@ -346,10 +366,9 @@ impl Observer {
         for (slot, value) in values.iter().enumerate() {
             let dest = match ir.values[slot].definition {
                 Definition::Result(id)
-                    if let Action::StoreJoin(join) | Action::DeclareJoin(join) =
-                        plan.steps[id.index()].action =>
+                    if let Action::Declare(binding) = plan.steps[id.index()].action =>
                 {
-                    plan.bindings[join.index()]
+                    Some(binding)
                 }
                 _ => plan.bindings[slot],
             };

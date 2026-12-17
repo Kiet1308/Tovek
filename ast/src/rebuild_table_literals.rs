@@ -17,6 +17,43 @@ pub fn rebuild_table_literals(block: &mut Block) -> bool {
     rebuild_with_captured(block, &captured, &single_write)
 }
 
+/// The constructors of code that holds copies of helpers, before those are
+/// compared. A store the caller makes into the table a helper returns is none
+/// of its fields, and nothing moves to meet one.
+pub fn rebuild_compared(block: &mut Block, globals: &crate::ChunkGlobals) {
+    let usage = crate::inline_temps::collect_usage(block);
+    let captured = usage.iter().filter(|(_, usage)| usage.captured).map(|(local, _)| local.clone()).collect();
+    let single_write = usage.iter().filter(|(_, usage)| usage.writes == 1).map(|(local, _)| local.clone()).collect();
+    rebuild_compared_in(block, globals, &captured, &single_write);
+}
+
+fn rebuild_compared_in(
+    block: &mut Block,
+    globals: &crate::ChunkGlobals,
+    captured: &rustc_hash::FxHashSet<RcLocal>,
+    single_write: &rustc_hash::FxHashSet<RcLocal>,
+) {
+    let mut parted = false;
+    let mut index = 0;
+    while index < block.0.len() {
+        crate::functions::child_blocks(&block.0[index], &mut |child| rebuild_compared_in(child, globals, captured, single_write));
+        if let Some(object) = table_constructor_local(&block.0[index]) {
+            let lines = crate::source_lines::statement(&block.0[index]);
+            let stores = block.0[index + 1..].iter().take_while(|statement| {
+                statement.as_assign().is_some_and(|store| field_assignment_parts(store, &object).is_some())
+            });
+            let own = stores.clone().take_while(|store| globals.same_function(lines, crate::source_lines::statement(store))).count();
+            if own < stores.count() {
+                block.0.insert(index + 1 + own, crate::Empty {}.into());
+                parted = true;
+            }
+        }
+        index += 1;
+    }
+    rebuild_current_block(block, captured, single_write);
+    if parted { block.0.retain(|statement| !matches!(statement, Statement::Empty(_))); }
+}
+
 pub(crate) fn rebuild_with_captured(
     block: &mut Block,
     captured: &rustc_hash::FxHashSet<RcLocal>,

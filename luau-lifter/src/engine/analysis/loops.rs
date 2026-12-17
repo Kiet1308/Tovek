@@ -7,7 +7,7 @@ use super::super::ir::*;
 use crate::{instruction::Instruction, op_code::OpCode::*, temporaries::Access};
 
 pub(super) fn decode(code: &[Instruction], pc: Pc) -> Result<Form, Issue> {
-    let Instruction::AD { op_code, a, d, .. } = code[pc.index()] else {
+    let Instruction::AD { op_code, a: base, d, .. } = code[pc.index()] else {
         return Ok(Form::Plain);
     };
     let numeric = match op_code {
@@ -17,24 +17,25 @@ pub(super) fn decode(code: &[Instruction], pc: Pc) -> Result<Form, Issue> {
         _ => return Ok(Form::Plain),
     };
     let bad = || pc.issue(Refusal::Unsupported("threaded_for"));
-    let step = (pc.index() + usize::from(!numeric))
-        .checked_add_signed(d as isize)
-        .ok_or_else(bad)?;
-    let Some(&Instruction::AD {
-        op_code: next,
-        a: base,
-        d: back,
-        aux,
-    }) = code.get(step)
-    else {
+    let step = (pc.index() + usize::from(!numeric)).wrapping_add_signed(d as isize);
+    let closes = |at: usize| {
+        matches!(code.get(at), Some(&Instruction::AD { op_code: next, a, d: back, .. })
+            if a == base
+                && next == if numeric { LOP_FORNLOOP } else { LOP_FORGLOOP }
+                && (at + 1).checked_add_signed(back as isize) == Some(pc.index() + 1))
+    };
+    // The jump past a loop follows the one that stands after it.
+    let step = if step > pc.index() && closes(step) {
+        step
+    } else if numeric {
+        (pc.index() + 1..code.len()).find(|&at| closes(at)).ok_or_else(bad)?
+    } else {
         return Err(bad());
     };
-    if step <= pc.index()
-        || a != base
-        || next != if numeric { LOP_FORNLOOP } else { LOP_FORGLOOP }
-        || (step + 1).checked_add_signed(back as isize) != Some(pc.index() + 1)
-        || step + 1 + usize::from(!numeric) >= code.len()
-    {
+    let Instruction::AD { aux, .. } = code[step] else {
+        return Err(bad());
+    };
+    if step + 1 + usize::from(!numeric) >= code.len() {
         return Err(bad());
     }
     let count = if numeric { 1 } else { aux as u8 };

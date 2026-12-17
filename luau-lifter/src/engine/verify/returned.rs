@@ -108,7 +108,7 @@ pub(in crate::engine) fn fields(checked: &Checked<'_, '_>, strings: &[&[u8]]) ->
     for (i, step) in plan.steps[..plan.steps.len() - 1].iter().enumerate() {
         let id = OpId(i as u32);
         match step.action {
-            Action::Inline | Action::Record(_) | Action::Field | Action::Forward | Action::Omit => {
+            Action::Inline | Action::Build(_) | Action::Field | Action::Forward | Action::Omit => {
             }
             Action::Bind => {
                 if stack.len() >= 32 || (stack.is_empty() && id != root) {

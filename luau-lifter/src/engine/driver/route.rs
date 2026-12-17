@@ -4,10 +4,7 @@ use super::super::{
     analysis,
     ir::*,
     plan,
-    present::{
-        self,
-        emit::{self, Materialized},
-    },
+    present::emit::{self, Materialized},
     verify,
 };
 use crate::op_code::OpCode::*;
@@ -27,19 +24,14 @@ pub(super) fn lower<'a>(
     lines: &[Option<u32>],
     static_name: Option<&str>,
     id_base: u64,
+    globals: &ast::ChunkGlobals,
+    typed_locals: &[crate::lifter::TypedLocalHint],
 ) -> Result<Materialized, Issue> {
     use Refusal::{Budget, Unsupported};
     let facts = context.facts;
     let proto = &facts.chunk.functions[function];
-    if facts.inlined[function] || facts.contains_copies[function] {
-        return Err(Pc(0).issue(Unsupported("helper_region")));
-    }
     if !proto.debug_locals.is_empty()
         || !proto.debug_upvalue_name_indices.is_empty()
-        || proto
-            .type_info
-            .as_ref()
-            .is_some_and(|t| !t.local_types.is_empty())
     {
         return Err(Pc(0).issue(Unsupported("debug_ranges")));
     }
@@ -48,7 +40,7 @@ pub(super) fn lower<'a>(
     }
     for (i, &insn) in proto.instructions.iter().enumerate() {
         let reason = match opcode(insn) {
-            LOP_FASTPCALL => "builtin_fallback",
+            LOP_FASTPCALL => "fastpcall",
             _ => continue,
         };
         return Err(Pc(i as u32).issue(Unsupported(reason)));
@@ -57,11 +49,10 @@ pub(super) fn lower<'a>(
     workspace
         .analysis
         .with_output(ProtoId(function as u32), proto, |ir| {
-            let mut proposed = plan::propose_in(ir, &mut workspace.planner)?;
+            let mut proposed = plan::propose_in(ir, lines, globals, &mut workspace.planner)?;
             proposed.preserve_closures(ir, facts, context.retained_calls())?;
-            proposed.preserve_layout(ir, lines);
+            proposed.preserve_layout(ir, lines, globals);
             let evaluation = Evaluation {
-                stable_builtins: present::standard_libraries(context.options, &context.globals),
                 readonly: facts
                     .captures
                     .readonly
@@ -69,7 +60,6 @@ pub(super) fn lower<'a>(
                     .map_or(&[], Vec::as_slice),
             };
             proposed.arrange(ir, evaluation, lines)?;
-            proposed.check_cost(ir, lines)?;
             let checked = {
                 let _profile = ast::telemetry::Span::new("VERIFY_PLAN");
                 verify::check_in(ir, proposed, evaluation, &mut workspace.verifier)?
@@ -84,7 +74,8 @@ pub(super) fn lower<'a>(
                 lines,
                 static_name,
                 context.options.emit_binding_provenance,
-                facts.chunk.version == 9 && facts.globals.sized_by_stores,
+                globals,
+                typed_locals,
             );
             ast::set_local_id_base(outer);
             checked.recycle(&mut workspace.planner);

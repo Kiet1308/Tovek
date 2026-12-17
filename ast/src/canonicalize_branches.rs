@@ -531,6 +531,9 @@ fn chain_adjacent_return_ifs(statements: &mut Vec<Statement>) {
         };
         let mut constants = vec![first_constant];
         let mut end = index + 1;
+        // Where a line fits between every two arms, `end` then `if` and a blank
+        // line then `elseif` look the same: a long dispatch reads as one chain.
+        let mut spaced = None;
         while end < statements.len() {
             let Some((next_scrutinee, next_constant)) = return_arm_discriminator(&statements[end])
             else {
@@ -540,13 +543,17 @@ fn chain_adjacent_return_ifs(statements: &mut Vec<Statement>) {
                 || constants
                     .iter()
                     .any(|constant| rvalue_exact_eq(constant, &next_constant))
-                || crate::source_lines::ended_before(&statements[end - 1], &statements[end])
             {
                 break;
+            }
+            if crate::source_lines::ended_before(&statements[end - 1], &statements[end]) {
+                if !crate::source_lines::leaves_one_line(&statements[end - 1], &statements[end]) { break; }
+                spaced.get_or_insert(end);
             }
             constants.push(next_constant);
             end += 1;
         }
+        if let Some(first) = spaced && end - index < 4 { end = first; }
 
         if end == index + 1 {
             index += 1;
@@ -565,6 +572,12 @@ fn chain_adjacent_return_ifs(statements: &mut Vec<Statement>) {
         statements.insert(index, chain);
         index += 1;
     }
+}
+
+/// Two arms of one chain that compares a value with constants.
+pub(crate) fn same_dispatch(first: &Statement, next: &Statement) -> bool {
+    matches!((return_arm_discriminator(first), return_arm_discriminator(next)),
+        (Some((a, _)), Some((b, _))) if rvalue_exact_eq(&a, &b))
 }
 
 fn return_arm_discriminator(statement: &Statement) -> Option<(RValue, RValue)> {

@@ -27,7 +27,7 @@ impl Writer<'_, '_> {
             self.range(prep.block.index() + 1, step.index(), &mut body)?;
             return Ok(NumericFor::new(initial, limit, stride, locals.pop().unwrap(), body).into());
         }
-        let values = if packed {
+        let mut values = if packed {
             vec![self.expression(OpId(id.0 - 1))?]
         } else {
             self.list(id, 0)?
@@ -43,10 +43,14 @@ impl Writer<'_, '_> {
         let global = |value: &RValue, name: &[u8]| matches!(value,RValue::Global(g) if g.0==name);
         // The optimized VM protocols have a stricter shape than a
         // generic iterator. Aliases still need the general alias proof.
+        let call = |value: &RValue, name: &[u8]| {
+            matches!(value, RValue::Call(call) | RValue::Select(ast::Select::Call(call))
+                if global(&call.value, name))
+        };
         let proven = match (prep_kind, values.as_slice()) {
             (ForPrepKind::Generic, _) => true,
-            (ForPrepKind::Inext, [RValue::Call(call)]) => global(&call.value, b"ipairs"),
-            (ForPrepKind::Next, [RValue::Call(call)]) => global(&call.value, b"pairs"),
+            (ForPrepKind::Inext, [value]) => call(value, b"ipairs"),
+            (ForPrepKind::Next, [value]) => call(value, b"pairs"),
             (ForPrepKind::Next, [generator, _, RValue::Literal(ast::Literal::Nil)]) => {
                 global(generator, b"next")
             }
@@ -54,6 +58,16 @@ impl Writer<'_, '_> {
         };
         if !proven {
             return Err(prep.pc.issue(Refusal::Unsupported("iterator_alias")));
+        }
+        let explicit_nil_args =
+            Lifter::has_explicit_nil_args(self.ir.code, prep.pc.index(), pair.base.0);
+        // Luau loads the two the source leaves out.
+        if !explicit_nil_args
+            && let [first, RValue::Literal(ast::Literal::Nil), RValue::Literal(ast::Literal::Nil)] =
+                values.as_slice()
+            && !matches!(first, RValue::Call(_) | RValue::VarArg(_) | RValue::Select(_))
+        {
+            values.truncate(1);
         }
         let origin = ForOrigin {
             prep_pc: prep.pc.index(),
@@ -66,11 +80,7 @@ impl Writer<'_, '_> {
             aux,
             bytecode_version: self.chunk.version,
             vm_profile: VmProfileId::Luau,
-            explicit_nil_args: Lifter::has_explicit_nil_args(
-                self.ir.code,
-                prep.pc.index(),
-                pair.base.0,
-            ),
+            explicit_nil_args,
         };
         self.range(prep.block.index() + 1, step.index(), &mut body)?;
         Ok(GenericFor::new_with_origin(locals, values, body, origin).into())

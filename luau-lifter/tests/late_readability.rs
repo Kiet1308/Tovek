@@ -454,7 +454,7 @@ fn a_helper_capturing_its_loop_variable_is_called_in_that_iteration() {
 #[test]
 fn a_caller_declaration_inside_a_copy_leaves_it_whole() {
     let source = decompile(INTERLEAVED_DECLARATION);
-    assert!(source.contains("return math.max(v, 0, hashInt(value, 7) % 10000 / 10000 - 0.5) * p -- inferred equivalent call
+    assert!(source.contains("local v2 = math.max(v, 0, hashInt(value, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
     assert!(source.contains("local v3 = hashInt(value, 41) % 10000 / 10000 * 0.22 + 1 -- inferred equivalent call
 "), "{source}");
@@ -473,7 +473,7 @@ fn guards_joined_across_nested_copies_are_calls() {
 #[test]
 fn an_argument_temp_goes_into_a_call_inside_an_expression() {
     let source = decompile(ARGUMENT_TEMP_INTO_HOST);
-    assert!(source.contains("return math.max(v, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) * p2 -- inferred equivalent call
+    assert!(source.contains("local v2 = math.max(v, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
     assert!(!source.contains("local id"), "{source}");
 }

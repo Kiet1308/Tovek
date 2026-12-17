@@ -154,9 +154,17 @@ pub(super) fn open_operand(
     let op = ir.op(id);
     let pc = op.pc;
     let Some(first) = first else {
-        if open.is_some() && op.effect != Effect::FastPath {
-            // A gap may clobber the dynamic top or change the time of a
-            // lookup. The general lifter handles non-adjacent producers.
+        // A gap may clobber the dynamic top or change the time of a lookup.
+        // Only the callee a FASTCALL falls back to loads below the pack.
+        if let Some(pack) = *open
+            // A return closes the shared locals once its results are there.
+            && !matches!(op.effect, Effect::FastPath | Effect::Close(_))
+            && !(ir.op(OpId(id.0 - 1)).effect == Effect::FastPath
+                && matches!(ir.instruction(id),
+                    Instruction::AD { op_code: LOP_GETIMPORT, a, .. }
+                    | Instruction::BC { op_code: LOP_GETUPVAL | LOP_MOVE, a, .. }
+                        if a < ir.packs[pack.index()].base.0))
+        {
             return Err(pc.issue(Refusal::Unsupported("open_pack_gap")));
         }
         return Ok(None);

@@ -20,6 +20,7 @@ use crate::{function::Function, ssa::param_dependency_graph::ParamDependencyGrap
 use super::upvalues::UpvaluesOpen;
 
 pub mod straight;
+pub use straight::function_binding;
 mod versions;
 
 #[cfg(test)]

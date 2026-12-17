@@ -36,8 +36,8 @@ pub(crate) fn retain(function: &Function, name: Option<&str>) -> bool {
 /// the de-inliner ([`ast::Function::inlined_by_compiler`]); the de-inliner
 /// still proves every call it rebuilds. Without line info nothing is.
 /// O(lines spanned + PCs).
-/// Also which lines are such a function's.
-pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32>>]) -> (Vec<bool>, Vec<bool>) {
+/// Also which lines are such a function's, and whose each line is.
+pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32>>]) -> (Vec<bool>, Vec<bool>, Vec<u32>) {
     let mut inlined = vec![false; functions.len()];
     let mut spans: Vec<Option<(u32, u32)>> = functions
         .iter()
@@ -49,11 +49,11 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
         })
         .collect();
     enclose_children(functions, &mut spans);
-    let Some(last) = spans.iter().flatten().map(|&(_, end)| end).max() else { return (inlined, Vec::new()) };
+    let Some(last) = spans.iter().flatten().map(|&(_, end)| end).max() else { return (inlined, Vec::new(), Vec::new()) };
     // Pathological line numbers would make the owner table large; such
     // input keeps every binder as before.
     if last as usize > LINE_LIMIT {
-        return (inlined, Vec::new());
+        return (inlined, Vec::new(), Vec::new());
     }
     let opcode_of = |instruction: &Instruction| match instruction {
         Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. } => *op_code,
@@ -160,7 +160,7 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
         }
     }
     let lines = owner.iter().map(|&owner| inlined.get(owner as usize).copied().unwrap_or(false)).collect();
-    (inlined, lines)
+    (inlined, lines, owner)
 }
 
 /// A function's span holds the functions written inside it: its own code

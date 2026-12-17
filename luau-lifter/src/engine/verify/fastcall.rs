@@ -5,17 +5,24 @@
 
 use super::super::ir::*;
 use super::{Action, Instruction, RegionPlan};
-use crate::op_code::OpCode::*;
+use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Argument {
     Register(u8),
     Constant(u32),
+    /// A position or width `bit32.extract` takes packed into one constant.
+    Packed,
 }
 
 pub(super) fn target(ir: &FunctionIr<'_>, plan: &RegionPlan, marker: OpId) -> Result<OpId, Issue> {
-    let call = checked_target(ir, marker)?;
-    if plan.steps[call.index() - 1].action != Action::Inline {
+    let (call, load) = resolve(ir, marker, true)?;
+    // An import stands at the call. An alias the source made of the builtin
+    // may as well be a local.
+    if !matches!(
+        plan.steps[load.index()].action,
+        Action::Inline | Action::Forward
+    ) {
         return Err(ir
             .op(marker)
             .pc
@@ -28,7 +35,14 @@ pub(super) fn target(ir: &FunctionIr<'_>, plan: &RegionPlan, marker: OpId) -> Re
 /// spelling. The region emitter also needs to inline the import. A helper
 /// comparison retains an explicit lookup event instead.
 pub(in crate::engine) fn checked_target(ir: &FunctionIr<'_>, marker: OpId) -> Result<OpId, Issue> {
-    use Argument::{Constant, Register};
+    resolve(ir, marker, false).map(|(call, _)| call)
+}
+
+/// The call a marker stands for and the operation that loads its callee.
+/// `named` also takes a callee from a local or an upvalue, and `select` with
+/// the arguments of the function.
+fn resolve(ir: &FunctionIr<'_>, marker: OpId, named: bool) -> Result<(OpId, OpId), Issue> {
+    use Argument::{Constant as Literal, Packed, Register};
     let op = ir.op(marker);
     let pc = op.pc;
     let Instruction::BC {
@@ -43,7 +57,9 @@ pub(in crate::engine) fn checked_target(ir: &FunctionIr<'_>, marker: OpId) -> Re
     };
     let unsupported = || pc.issue(Refusal::Unsupported("builtin_fallback"));
     let invalid = || pc.issue(Refusal::Unsafe("builtin_operands"));
-    if builtin != 54 && crate::builtins::builtin_paths(builtin).is_none() {
+    const EXTRACT: u8 = 59;
+    let packed = named && builtin == EXTRACT && op_code == LOP_FASTCALL2K;
+    if builtin != 54 && !packed && crate::builtins::builtin_paths(builtin).is_none() {
         return Err(unsupported());
     }
     let call_pc = pc.index() + 1 + usize::from(c);
@@ -63,25 +79,47 @@ pub(in crate::engine) fn checked_target(ir: &FunctionIr<'_>, marker: OpId) -> Re
     let expected: &[Argument] = match op_code {
         LOP_FASTCALL1 => &[Register(b)],
         LOP_FASTCALL2 => &[Register(b), Register(aux as u8)],
-        LOP_FASTCALL2K => &[Register(b), Constant(aux)],
+        LOP_FASTCALL2K if packed => &[Register(b), Packed, Packed],
+        LOP_FASTCALL2K => &[Register(b), Literal(aux)],
         LOP_FASTCALL3 => &[Register(b), Register(aux as u8), Register((aux >> 8) as u8)],
         // The generic marker takes the arguments directly from CALL.
         LOP_FASTCALL if call.0 == marker.0 + 2 => &[],
         _ => return Err(unsupported()),
     };
-    if !expected.is_empty() && usize::from(count) != 1 + expected.len() {
+    const SELECT: u8 = 57;
+    let spread = named
+        && builtin == SELECT
+        && op_code == LOP_FASTCALL1
+        && count == 0
+        && opcode(ir.instruction(OpId(call.0 - 1))) == LOP_GETVARARGS;
+    if !expected.is_empty() && usize::from(count) != 1 + expected.len() && !spread {
         // select(index, ...) uses a different open-pack protocol.
         return Err(unsupported());
     }
-    let load = OpId(call.0 - 1);
-    if !matches!(ir.instruction(load), Instruction::AD { op_code: LOP_GETIMPORT, a, .. } if a == base)
-    {
+    // The fallback of `select` loads its callee before the arguments.
+    let load = OpId(if spread { marker.0 + 1 } else { call.0 - 1 });
+    let end = if spread { call.index() - 1 } else { call.index() };
+    let loads = match ir.instruction(load) {
+        Instruction::AD {
+            op_code: LOP_GETIMPORT,
+            a,
+            ..
+        } => a == base,
+        Instruction::BC {
+            op_code: LOP_GETUPVAL | LOP_MOVE,
+            a,
+            ..
+        } => named && a == base,
+        _ => false,
+    };
+    if !loads {
         return Err(unsupported());
     }
     // Each argument is already in the call frame or is loaded once by
     // the fallback. No writes outside those slots may disappear on a hit.
     let mut written = 0u8;
-    for i in marker.index() + 1..call.index() {
+    let mut fields = [None; 2];
+    for i in marker.index() + 1..end {
         let id = OpId(i as u32);
         let writes = ir.op(id).writes;
         if writes.len() != 1 || ir.values[writes.start as usize].uses != 1 {
@@ -111,12 +149,35 @@ pub(in crate::engine) fn checked_target(ir: &FunctionIr<'_>, marker: OpId) -> Re
                 a,
                 d,
                 ..
-            } if d >= 0 => (a, Constant(d as u32)),
+            } if d >= 0 => (a, Literal(d as u32)),
+            Instruction::AD { a, .. } if packed => (a, Packed),
             _ => return Err(unsupported()),
         };
         let slot = usize::from(dst)
             .checked_sub(usize::from(base) + 1)
             .ok_or_else(invalid)?;
+        let actual = if packed && slot != 0 {
+            let number = match ir.instruction(id) {
+                Instruction::AD {
+                    op_code: LOP_LOADN,
+                    d,
+                    ..
+                } => Some(f64::from(d)),
+                Instruction::AD {
+                    op_code: LOP_LOADK,
+                    d,
+                    ..
+                } => match ir.constants.get(d as usize) {
+                    Some(Constant::Number(number)) => Some(*number),
+                    _ => None,
+                },
+                _ => None,
+            };
+            *fields.get_mut(slot - 1).ok_or_else(invalid)? = number;
+            Packed
+        } else {
+            actual
+        };
         if expected.get(slot) != Some(&actual) || written & (1 << slot) != 0 {
             return Err(invalid());
         }
@@ -129,5 +190,15 @@ pub(in crate::engine) fn checked_target(ir: &FunctionIr<'_>, marker: OpId) -> Re
             return Err(invalid());
         }
     }
-    Ok(call)
+    if packed {
+        let [Some(position), Some(width)] = fields else {
+            return Err(unsupported());
+        };
+        if !matches!(ir.constants.get(aux as usize), Some(Constant::Number(both))
+            if *both == position + (width - 1.0) * 32.0)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok((call, load))
 }

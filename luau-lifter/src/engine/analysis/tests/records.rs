@@ -63,9 +63,9 @@ fn computed_destination_keeps_every_effect_and_store_pc() {
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let p = plan::propose(&ir).unwrap();
     assert_eq!(p.binding_count, 0);
-    assert_eq!(p.steps[2].action, Action::Record(0b011));
+    assert_eq!(p.steps[2].action, Action::Build(OpId(6)));
     let checked = verify::check(&ir, p).unwrap();
-    let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, false).unwrap();
+    let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, &Default::default(), &[]).unwrap();
     assert_eq!(
         result.body.to_string().trim(),
         "dst[key] = { x = A, y = B, z = 17 }"
@@ -95,11 +95,11 @@ fn record_replay_rejects_missing_foreign_and_reordered_writes() {
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let fresh = || plan::propose(&ir).unwrap();
     for (at, action) in [
-        (2, Action::Record(0)),
-        (2, Action::Record(1)),
-        (2, Action::Record(0b101)),
-        (2, Action::Record(0b1001)),
-        (2, Action::Record(255)),
+        (2, Action::Build(OpId(2))),
+        (2, Action::Build(OpId(4))),
+        (2, Action::Build(OpId(5))),
+        (2, Action::Build(OpId(7))),
+        (2, Action::Build(OpId(255))),
         (2, Action::Inline),
         (4, Action::Statement),
         (6, Action::Omit),
@@ -132,17 +132,23 @@ fn record_replay_rejects_missing_foreign_and_reordered_writes() {
 
 #[test]
 fn distinct_bytecode_slots_with_the_same_key_cannot_be_fused() {
-    for key in [b"x".as_slice(), b"if", b"a b"] {
+    let print = |key: &'static [u8]| {
         let mut chunk = program();
         chunk.string_table[5] = key;
         let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
         let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
+        emit::emit(&checked, &chunk, &[], None, false, &Default::default(), &[])
+            .map(|output| output.body.to_string().trim().to_owned())
+            .map_err(|issue| issue.cause)
+    };
+    assert_eq!(
+        print(b"x"),
+        Err(Refusal::Unsupported("constructor_field"))
+    );
+    for (key, spelled) in [(&b"if"[..], "[\"if\"]"), (b"a b", "[\"a b\"]")] {
         assert_eq!(
-            emit::emit(&checked, &chunk, &[], None, false, false)
-                .err()
-                .unwrap()
-                .cause,
-            Refusal::Unsupported("record_keys")
+            print(key).unwrap(),
+            format!("dst[key] = {{ x = A, {spelled} = B, z = 17 }}")
         );
     }
 }
@@ -153,13 +159,17 @@ fn an_escaped_object_or_reused_field_cannot_be_treated_as_a_private_constructor(
         let mut chunk = program();
         chunk.functions[0].instructions[14] = bc(LOP_RETURN, r, 2, 0);
         let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
-        let p = plan::propose(&ir).unwrap();
-        assert_eq!(p.steps[2].action, Action::Bind);
-        // Pulling the allocation and its fields above the destination is also unsafe.
-        assert_eq!(
-            verify::check(&ir, p).err().unwrap().cause,
-            Refusal::Unsafe("effect_order")
-        );
+        // A statement of its own for either would run above the destination.
+        assert!(verify::check(&ir, plan::propose(&ir).unwrap()).is_err());
+        let mut p = plan::propose(&ir).unwrap();
+        p.arrange(&ir, Evaluation::default(), &[]).unwrap();
+        if r == 2 {
+            assert_eq!(p.steps[2].action, Action::Bind);
+            verify::check(&ir, p).unwrap();
+        } else {
+            // No local can start while the constructor is being filled.
+            assert!(verify::check(&ir, p).is_err());
+        }
     }
 }
 
@@ -174,7 +184,7 @@ fn long_straight_line_records_have_a_bounded_trace_and_no_dangling_inputs() {
     assert!(fits_direct(f));
     let ir = for_output(ProtoId(0), f).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
-    let write = |trace| emit::emit(&checked, &chunk, &[], Some("root:p0"), trace, false).unwrap();
+    let write = |trace| emit::emit(&checked, &chunk, &[], Some("root:p0"), trace, &Default::default(), &[]).unwrap();
     let observed = write(true);
     assert_eq!(observed.body.len(), 4000);
     assert_eq!(observed.body.to_string(), write(false).body.to_string());
@@ -234,20 +244,17 @@ fn large_frames_skip_aux_payloads_and_decline_non_linear_or_unbounded_work() {
 
 #[test]
 fn constants_keep_their_slots_before_between_and_after_lookups() {
-    for (pairs, mask, expected) in [
+    for (pairs, expected) in [
         (
             vec![(6, 7), (4, -1), (5, -1)],
-            0b110,
             "dst[key] = { z = 17, x = A, y = B }",
         ),
         (
             vec![(4, -1), (6, 7), (5, -1)],
-            0b101,
             "dst[key] = { x = A, z = 17, y = B }",
         ),
         (
             vec![(4, -1), (5, -1), (6, 7)],
-            0b011,
             "dst[key] = { x = A, y = B, z = 17 }",
         ),
     ] {
@@ -255,9 +262,9 @@ fn constants_keep_their_slots_before_between_and_after_lookups() {
         chunk.functions[0].constants[8] = Constant::TableWithConstants(pairs);
         let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
         let p = plan::propose(&ir).unwrap();
-        assert_eq!(p.steps[2].action, Action::Record(mask));
+        assert_eq!(p.steps[2].action, Action::Build(OpId(6)));
         let checked = verify::check(&ir, p).unwrap();
-        let result = emit::emit(&checked, &chunk, &[], None, false, false).unwrap();
+        let result = emit::emit(&checked, &chunk, &[], None, false, &Default::default(), &[]).unwrap();
         assert_eq!(result.body.to_string().trim(), expected);
     }
 }

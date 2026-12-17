@@ -1170,6 +1170,8 @@ pub struct ChunkGlobals {
     pub sized_by_stores: bool,
     /// Whether a line is one of a function Luau inlined somewhere.
     pub inlined_lines: Vec<bool>,
+    /// The innermost function whose span each line is in.
+    pub line_owners: Vec<u32>,
     /// The line each prototype is defined on.
     pub defined_on: Vec<u32>,
 }
@@ -1179,6 +1181,16 @@ impl ChunkGlobals {
     /// one it did.
     pub fn is_copied(&self, lines: crate::source_lines::SourceLines) -> bool {
         lines.first().and_then(|line| self.inlined_lines.get(line as usize)).copied().unwrap_or(false)
+    }
+
+    /// Whether two pieces of code were written in one function, as far as
+    /// their lines say.
+    pub fn same_function(&self, a: crate::source_lines::SourceLines, b: crate::source_lines::SourceLines) -> bool {
+        let owner = |lines: crate::source_lines::SourceLines| lines.first().and_then(|line| self.line_owners.get(line as usize));
+        match (owner(a), owner(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
     }
 
     /// A library name with no recorded environment/root write in this chunk;

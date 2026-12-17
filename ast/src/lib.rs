@@ -188,7 +188,7 @@ pub(crate) fn single_value(value: RValue) -> RValue {
 /// `value` without a `Select`'s one-result adjustment, for a place that
 /// takes one value anyway (an operand) or passes it to a callee that drops
 /// the rest (a non-variadic helper's last argument).
-pub(crate) fn untruncated(value: RValue) -> RValue {
+pub fn untruncated(value: RValue) -> RValue {
     match value {
         RValue::Select(Select::Call(call)) => RValue::Call(call),
         RValue::Select(Select::MethodCall(call)) => RValue::MethodCall(call),

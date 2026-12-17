@@ -20,6 +20,30 @@ output.
 
 Riêng phần tăng tốc giữ output **giống hệt từng byte** trên 23.196 script (6 corpus).
 
+## Lõi mới (`luau-lifter/src/engine`)
+
+Mỗi hàm đi qua một đường duy nhất: **phân tích → kế hoạch → kiểm tra độc lập → in**. Kế hoạch không khớp bytecode thì
+hàm đó lùi về đường CFG cũ, không in code đoán. Bảng `--stats-json` ghi lý do và pc của từng lần lùi.
+
+| Bước | Nơi | Việc |
+|---|---|---|
+| Phân tích | `analysis/` | Chia bytecode thành thao tác, khối, SSA. Khối không tới được giữ chỗ nhưng không có cạnh |
+| Kế hoạch | `plan/flow.rs` | Gộp khối thành cây `and`/`or`/`if`-expression, nhánh, vòng lặp |
+| | `plan/webs.rs` | Các phiên bản của một thanh ghi gặp nhau ở chỗ nhập nhánh là **một biến**; chọn chỗ khai báo |
+| | `plan/constructors.rs` | Bảng và các phép gán field của nó thành một hằng bảng |
+| | `plan/order.rs` | Thứ tự tính toán sai thì cho toán hạng một `local`, không từ chối hàm |
+| Kiểm tra | `verify/control.rs`, `verify/decisions.rs` | Dựng lại mọi cạnh từ cấu trúc và từ cây điều kiện |
+| | `verify/variables.rs` | Theo từng cạnh: biến có đang giữ đúng giá trị mà VM đọc không |
+| | `verify/cells.rs` | Vòng đời biến mà closure chia sẻ |
+| | `verify.rs` | Mỗi thao tác chạy đúng một lần, đúng thứ tự |
+| In | `present/` | Dựng AST. Không quyết định gì về nghĩa |
+
+Muốn sửa cách viết thì sửa `plan/` hoặc `present/`. `verify/` không dùng kết quả trung gian của `plan/`, nên luật mới
+viết sai sẽ bị từ chối (hàm lùi về đường cũ) thay vì in ra code sai.
+
+Helper được in hai bản: một bản để **so khớp** với các bản sao Luau đã inline (dòng của bản sao là dòng của helper), và một
+bản để **hiển thị**. Khi đổi dạng in của mã nằm trên dòng của helper, phải đổi cho cả helper và bản sao.
+
 ## Luật chất lượng mới
 
 | Mặt | Luật | Nơi |

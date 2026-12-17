@@ -68,7 +68,7 @@ pub(crate) fn block_size(stmts: &[Statement]) -> usize {
 //   otherwise    ->  not (cond)   (the formatter parenthesises by precedence)
 // Relational operators are deliberately NOT flipped: `not (a < b)` differs from
 // `a >= b` when an operand is NaN, so we keep an explicit `not`.
-pub(crate) fn negate(cond: RValue) -> RValue {
+pub fn negate(cond: RValue) -> RValue {
     match cond {
         RValue::Unary(u) if u.operation == UnaryOperation::Not => *u.value,
         RValue::Binary(b)
@@ -299,6 +299,54 @@ fn guard_split(f: If, pull: Pull) -> (Statement, Vec<Statement>) {
             If::new(condition, Block(then_stmts), Block::default()).from_branch(node_origin).into(),
             else_stmts,
         ),
+    }
+}
+
+/// An arm that returns a value and what follows it, returning one as well, are
+/// two branches of the source where neither is short: no jump says so.
+pub fn nest_long_arms(block: &mut Block) {
+    let returns = |block: &[Statement]| matches!(block.last(), Some(Statement::Return(r)) if !r.values.is_empty());
+    let long = |statement: &Statement| matches!(statement, Statement::If(f)
+        if f.else_block.lock().0.is_empty() && {
+            let then = f.then_block.lock();
+            then.0.len() > 1 && returns(&then.0) && block_size(&then.0) > MAX_LIFTED_GUARD_BODY_SIZE
+        });
+    if !returns(&block.0) {
+        return;
+    }
+    // One line between them is as much an `else` as an `end`.
+    let apart = |block: &Block, index: usize| {
+        let (first, next) = (&block.0[index], &block.0[index + 1]);
+        !crate::source_lines::ended_before(first, next) || crate::source_lines::leaves_one_line(first, next)
+    };
+    let mut rest = 1;
+    for index in (0..block.0.len() - 1).rev() {
+        if rest > MAX_LIFTED_GUARD_BODY_SIZE && long(&block.0[index])
+            && !crate::canonicalize_branches::same_dispatch(&block.0[index], &block.0[index + 1])
+            && (apart(block, index) || index > 0 && long(&block.0[index - 1]) && apart(block, index - 1))
+        {
+            let otherwise = block.0.split_off(index + 1);
+            let Statement::If(f) = &block.0[index] else { unreachable!() };
+            f.else_block.lock().0 = otherwise;
+        }
+        rest += block_size(&block.0[index..index + 1]);
+    }
+}
+
+/// `if c then break else X end` is `if c then break end X`: the form loops have
+/// where helpers and the copies of them are compared. An arm that does more
+/// before it goes on with the loop keeps its `else`.
+pub fn unnest_loop_exits(block: &mut Block) {
+    let mut index = 0;
+    while index < block.0.len() {
+        crate::functions::child_blocks(&block.0[index], &mut unnest_loop_exits);
+        if let Statement::If(branch) = &block.0[index]
+            && matches!(branch.then_block.lock().0.as_slice(), [.., Statement::Break(_)] | [Statement::Continue(_)])
+        {
+            let rest = std::mem::take(&mut branch.else_block.lock().0);
+            block.0.splice(index + 1..index + 1, rest);
+        }
+        index += 1;
     }
 }
 

@@ -64,7 +64,7 @@ fn pinned_module_returns_one_tree_with_every_vm_operation_in_its_trace() {
     let ir = for_output(ProtoId(chunk.main as u32), &chunk.functions[chunk.main]).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
     assert!(verify::returned::fields(&checked, &chunk.string_table).is_some());
-    let emitted = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, false).unwrap();
+    let emitted = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, &Default::default(), &[]).unwrap();
     assert!(matches!(
         emitted.body.0.as_slice(),
         [ast::Statement::Return(_)]
@@ -87,7 +87,7 @@ fn complete_private_tree_preserves_store_order_and_locations() {
     assert!(grouped(&chunk));
     let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
-    let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, false).unwrap();
+    let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, &Default::default(), &[]).unwrap();
     let [ast::Statement::Return(ret)] = &result.body.0[..] else {
         panic!()
     };

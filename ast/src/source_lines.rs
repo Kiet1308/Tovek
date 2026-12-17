@@ -51,6 +51,12 @@ pub(crate) fn ended_before(first: &Statement, next: &Statement) -> bool {
     first_line(next).is_some_and(|start| last_line(first, start).is_some_and(|end| end < start))
 }
 
+/// Whether one line stands between the `if` `first` without its `end` and
+/// `next`: that `end`, or a blank line above an `elseif`.
+pub(crate) fn leaves_one_line(first: &Statement, next: &Statement) -> bool {
+    first_line(next).is_some_and(|start| last_line(first, start).is_some_and(|end| end + 1 == start))
+}
+
 /// Whether the source has `next` where an `end` of the `if` `first` would
 /// stand: as its `elseif`.
 pub(crate) fn continues(first: &Statement, next: &Statement) -> bool {

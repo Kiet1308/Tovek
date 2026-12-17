@@ -280,6 +280,16 @@ fn normalize_in_statement(
     normalize_expression_roots(statement, assume_no_nan, facts);
 }
 
+/// Part C alone, for one expression.
+pub(crate) fn group_spine(value: &mut RValue) {
+    if let RValue::Binary(binary) = value
+        && matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or)
+    {
+        let operation = binary.operation;
+        finish_spine(value, Some(operation));
+    }
+}
+
 /// Keep reassociation pending while a parent will flatten the same spine anyway.
 /// Other rewrites still run in their original postorder. At an operator boundary
 /// (or a special ternary/boolean rule), materialize the child first so that the

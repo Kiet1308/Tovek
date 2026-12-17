@@ -27,19 +27,34 @@ pub(super) fn read(id: ProtoId, function: &Function) -> Option<Summary> {
     let proposal = plan::propose(&ir).ok()?;
     let checked = verify::check_evaluation(&ir, proposal, Evaluation::default()).ok()?;
     let (_, plan) = checked.parts();
-    let [cycle] = &plan.carried[..] else {
-        return None;
-    };
-    let prep = ir.op(cycle.head);
+    let head = OpId(before.ops.end.checked_sub(1)?);
+    let update = OpId(body.ops.start);
+    let prep = ir.op(head);
     let Form::For(pair) = prep.form else {
         return None;
     };
-    if !pair.numeric
-        || cycle.merge.is_some()
-        || cycle.head.0 + 1 != before.ops.end
-        || cycle.update.0 != body.ops.start
-        || cycle.advance.0 != next.ops.start
-    {
+    if !pair.numeric || ir.op(update).writes.len() != 1 {
+        return None;
+    }
+    // The first trip and the empty loop start from one value. Every other trip
+    // and the normal exit continue with the last update.
+    let updated = ValueId(ir.op(update).writes.start);
+    let joined = |at: u32| {
+        let mut found = ir.values.iter().enumerate().filter_map(|(i, value)| match value.definition {
+            Definition::Join { block, inputs } if block.0 == at => Some((ValueId(i as u32), inputs)),
+            _ => None,
+        });
+        let (output, inputs) = found.next()?;
+        let [first, last] = &ir.incoming[inputs.indices()] else {
+            return None;
+        };
+        let source = |input: &Incoming| ir.edges[input.edge.index()].source.0;
+        (found.next().is_none() && (source(first), source(last)) == (0, 2) && last.value == updated)
+            .then_some((output, first.value))
+    };
+    let (entry, initial_value) = joined(1)?;
+    let (exit, skipped) = joined(3)?;
+    if skipped != initial_value {
         return None;
     }
 
@@ -49,7 +64,7 @@ pub(super) fn read(id: ProtoId, function: &Function) -> Option<Summary> {
     for i in 0..function.num_parameters {
         values[usize::from(i)] = Some(Atom::Argument(i));
     }
-    for i in before.ops.start as usize..cycle.head.index() {
+    for i in before.ops.start as usize..head.index() {
         let op = &ir.ops[i];
         if op.writes.len() != 1 {
             return None;
@@ -86,7 +101,7 @@ pub(super) fn read(id: ProtoId, function: &Function) -> Option<Summary> {
         return None;
     };
     let args = [
-        values[cycle.initial.index()]?,
+        values[initial_value.index()]?,
         values[initial.index()]?,
         values[limit.index()]?,
         values[stride.index()]?,
@@ -94,12 +109,11 @@ pub(super) fn read(id: ProtoId, function: &Function) -> Option<Summary> {
 
     // The body has exactly one operation. Even for ADD or MUL the two
     // orders can call a metamethod with different operands.
-    let operator = Operator::arithmetic(opcode(ir.instruction(cycle.update)))?;
-    let [a, b] = plan.inputs(ir.op(cycle.update)) else {
+    let operator = Operator::arithmetic(opcode(ir.instruction(update)))?;
+    let [a, b] = plan.inputs(ir.op(update)) else {
         return None;
     };
     let counter = ValueId(prep.writes.start);
-    let entry = cycle.entry?;
     let counter_first = if (*a, *b) == (entry, counter) {
         false
     } else if (*a, *b) == (counter, entry) {
@@ -111,7 +125,7 @@ pub(super) fn read(id: ProtoId, function: &Function) -> Option<Summary> {
     let ret = after.ops.end.checked_sub(1)? as usize;
     if !(after.ops.start as usize..ret).all(|i| plan.steps[i].action == Action::Forward)
         || plan.steps[ret].action != Action::Return
-        || plan.inputs(&ir.ops[ret]) != [cycle.exit?]
+        || plan.inputs(&ir.ops[ret]) != [exit]
     {
         return None;
     }

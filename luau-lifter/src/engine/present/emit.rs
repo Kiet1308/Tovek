@@ -8,11 +8,10 @@ mod returned;
 use super::super::{
     ir::*,
     observe::Observer,
-    plan::{Action, RegionPlan, Transfer},
+    plan::{Action, Loop, LoopKind, RegionPlan, Site, Transfer},
     verify::Checked,
 };
 use super::closures;
-use super::selections::{self, Alternative, Selection};
 use crate::lifter::constructors::{self, Child};
 use crate::{
     deserializer::chunk::Chunk, instruction::Instruction, lifter::scalar_literal,
@@ -26,6 +25,8 @@ use ast::{
 pub(in crate::engine) struct Materialized {
     pub body: ast::Block,
     pub children: Vec<Child>,
+    /// See [`ast::Function::orphans`].
+    pub orphans: Vec<(RcLocal, ast::Closure)>,
     pub parameters: Vec<RcLocal>,
     pub upvalues: Vec<RcLocal>,
     pub trace: Option<Box<cfg::provenance::FunctionTrace>>,
@@ -37,7 +38,8 @@ pub(in crate::engine) fn emit(
     lines: &[Option<u32>],
     parent: Option<&str>,
     trace: bool,
-    predicts_fields: bool,
+    globals: &ast::ChunkGlobals,
+    typed_locals: &[crate::lifter::TypedLocalHint],
 ) -> Result<Materialized, Issue> {
     let (ir, plan) = checked.parts();
     let f = &chunk.functions[ir.proto.index()];
@@ -49,6 +51,7 @@ pub(in crate::engine) fn emit(
     for parameter in &locals[..usize::from(f.num_parameters)] {
         parameter.0.lock().4.parameter = true;
     }
+    hint_types(ir, plan, &locals, typed_locals);
     let upvalues: Vec<_> = (0..f.num_upvalues).map(|_| RcLocal::default()).collect();
     let observer = parent
         .filter(|_| trace)
@@ -56,8 +59,13 @@ pub(in crate::engine) fn emit(
     let mut writer = Writer {
         ir,
         plan,
-        choices: selections::choices(checked, lines),
-        predicts_fields,
+        opened: 0,
+        until: None,
+        orphans: Vec::new(),
+        operand_of: None,
+        building: Vec::new(),
+        predicts_fields: chunk.version == 9 && globals.sized_by_stores,
+        globals,
         children: closures::instantiate(checked, chunk, parent),
         chunk,
         lines,
@@ -66,6 +74,12 @@ pub(in crate::engine) fn emit(
         upvalues,
         observer,
     };
+    writer.roles();
+    for &id in &plan.folds {
+        if let Some(site) = ir.op(id).closure {
+            writer.children[site.index()].0.lock().named_store_fold = true;
+        }
+    }
     let mut body = ast::Block::default();
     if ir.proto.index() == chunk.main
         && f.num_parameters == 0 && f.num_upvalues == 0
@@ -80,28 +94,82 @@ pub(in crate::engine) fn emit(
     Ok(Materialized {
         body,
         children: writer.children,
+        orphans: writer.orphans,
         parameters: writer.locals,
         upvalues: writer.upvalues,
         trace: writer.observer.map(|observer| observer.trace),
     })
 }
 
-struct Writer<'a, 'code> {
-    ir: &'a FunctionIr<'code>,
-    plan: &'a RegionPlan,
-    choices: Vec<Selection>,
+/// A local without a better name is called after its recorded type.
+fn hint_types(
+    ir: &FunctionIr<'_>,
+    plan: &RegionPlan,
+    locals: &[RcLocal],
+    typed_locals: &[crate::lifter::TypedLocalHint],
+) {
+    if typed_locals.is_empty() {
+        return;
+    }
+    let ranges = crate::metadata_index::RegisterRanges::new(
+        typed_locals
+            .iter()
+            .map(|local| (local.register, local.start_pc, local.end_pc)),
+    );
+    let mut found = Vec::new();
+    for (i, op) in ir.ops.iter().enumerate() {
+        for slot in op.writes.indices() {
+            found.clear();
+            ranges.covering(ir.values[slot].reg.0, op.pc.index(), &mut found);
+            // A decision gives its variable what its operands are.
+            let binding = plan.bindings[slot].or_else(|| {
+                plan.decisions
+                    .iter()
+                    .find(|decision| {
+                        let first = ir.op(decision.head).block;
+                        ir.value(decision.output).reg == ir.values[slot].reg
+                            && first <= op.block
+                            && op.block <= decision.last
+                            && i >= ir.blocks[first.index()].ops.start as usize
+                    })
+                    .and_then(|decision| plan.bindings[decision.output.index()])
+            });
+            if let (Some(binding), Some(&index)) = (binding, found.iter().min()) {
+                locals[binding.index()]
+                    .0
+                    .lock()
+                    .1
+                    .get_or_insert_with(|| typed_locals[index].name.clone());
+            }
+        }
+    }
+}
+
+pub(super) struct Writer<'a, 'code> {
+    pub(super) ir: &'a FunctionIr<'code>,
+    pub(super) plan: &'a RegionPlan,
+    /// How many loops have been opened, in their order.
+    opened: usize,
+    /// The condition of the innermost `repeat`, once its test is reached.
+    until: Option<(OpId, RValue)>,
+    orphans: Vec<(RcLocal, ast::Closure)>,
+    /// The operation around the decision being spelled.
+    pub(super) operand_of: Option<OpId>,
+    /// The tables whose fields are being filled.
+    building: Vec<(ValueId, RcLocal)>,
     predicts_fields: bool,
+    pub(super) globals: &'a ast::ChunkGlobals,
     children: Vec<Child>,
     chunk: &'a Chunk<'code>,
     lines: &'a [Option<u32>],
     operand_lines: rustc_hash::FxHashMap<usize, Vec<(u32, u32)>>,
-    locals: Vec<RcLocal>,
+    pub(super) locals: Vec<RcLocal>,
     upvalues: Vec<RcLocal>,
-    observer: Option<Observer>,
+    pub(super) observer: Option<Observer>,
 }
 
 impl Writer<'_, '_> {
-    fn lines(&self, op: &Op) -> SourceLines {
+    pub(super) fn lines(&self, op: &Op) -> SourceLines {
         let range = op.pc.index()..op.end.index();
         SourceLines::of(
             self.lines
@@ -111,6 +179,11 @@ impl Writer<'_, '_> {
                 .copied()
                 .flatten(),
         )
+    }
+
+    /// Whether an operation belongs to a copy of a helper.
+    pub(super) fn copied(&self, id: OpId) -> bool {
+        self.globals.is_copied(self.lines(self.ir.op(id)))
     }
 
     fn literal(&self, id: OpId, index: usize) -> Result<ast::Literal, Issue> {
@@ -135,26 +208,46 @@ impl Writer<'_, '_> {
     fn read(&mut self, id: OpId, operand: usize) -> Result<RValue, Issue> {
         let op = self.ir.op(id);
         let value = self.plan.inputs(op)[operand];
-        if let Some(&choice) = self
-            .choices
-            .iter()
-            .find(|choice| choice.inline_at == Some(id) && choice.output == value)
-        {
-            return self.selection(choice);
+        if self.plan.bindings[value.index()].is_none() {
+            match self.ir.value(value).definition {
+                Definition::Join { .. } => {
+                    let decision = *self
+                        .plan
+                        .decision(value)
+                        .ok_or_else(|| op.pc.issue(Refusal::Unsafe("unbound_value")))?;
+                    return self.decided(decision, id);
+                }
+                Definition::Result(source)
+                    if !self.plan.straight(self.ir.op(source).block, op.block)
+                        && !self.building.iter().any(|(table, _)| *table == value) =>
+                {
+                    let expression = self.expression(source)?;
+                    return if matches!(expression, RValue::Literal(ast::Literal::String(_))) {
+                        Ok(expression)
+                    } else {
+                        Err(op.pc.issue(Refusal::Unsupported("non_text_key")))
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.value(value)
+    }
+
+    pub(super) fn value(&mut self, value: ValueId) -> Result<RValue, Issue> {
+        if let Some((_, local)) = self.building.iter().find(|(table, _)| *table == value) {
+            return Ok(local.clone().into());
         }
         if let Some(binding) = self.plan.bindings[value.index()] {
             return Ok(self.locals[binding.index()].clone().into());
         }
-        let Definition::Result(source) = self.ir.value(value).definition else {
-            return Err(op.pc.issue(Refusal::Unsafe("unbound_value")));
-        };
-        let expression = self.expression(source)?;
-        if self.ir.op(source).block != op.block
-            && !matches!(expression, RValue::Literal(ast::Literal::String(_)))
-        {
-            return Err(op.pc.issue(Refusal::Unsupported("non_text_key")));
+        match self.ir.value(value).definition {
+            Definition::Result(source) => self.expression(source),
+            Definition::Join { .. } if let Some(&decision) = self.plan.decision(value) => {
+                self.decided(decision, decision.head)
+            }
+            _ => Err(Pc(0).issue(Refusal::Unsafe("unbound_value"))),
         }
-        Ok(expression)
     }
 
     fn list(&mut self, id: OpId, first: usize) -> Result<Vec<RValue>, Issue> {
@@ -174,7 +267,8 @@ impl Writer<'_, '_> {
         let instruction = self.ir.instruction(id);
         let op = self.ir.op(id);
         let step = self.plan.steps[id.index()];
-        let one = step.demand == Some(Demand::One);
+        // A fixed number of results is adjusted as one is.
+        let one = matches!(step.demand, Some(Demand::One | Demand::Fixed(_)));
         let mut value: RValue = match instruction {
             Instruction::AD {
                 op_code: LOP_DUPTABLE,
@@ -202,6 +296,7 @@ impl Writer<'_, '_> {
                     site,
                     &self.locals,
                     &self.upvalues,
+                    self.copied(id),
                 ),
             }
             .into(),
@@ -319,6 +414,8 @@ impl Writer<'_, '_> {
                         LOP_MOD | LOP_MODK => Binary::Mod,
                         LOP_IDIV | LOP_IDIVK => Binary::IDiv,
                         LOP_POW | LOP_POWK => Binary::Pow,
+                        LOP_AND | LOP_ANDK => Binary::And,
+                        LOP_OR | LOP_ORK => Binary::Or,
                         _ => return Err(op.pc.issue(Refusal::Unsupported("expression_opcode"))),
                     };
                     let operand = self.read(id, 0)?;
@@ -369,28 +466,45 @@ impl Writer<'_, '_> {
                     }
                 }
             }
-            if matches!(step.action, Action::Inline | Action::Record(_)) {
+            if matches!(step.action, Action::Inline | Action::Build(_)) {
                 node_origins::inlined(&mut value);
             }
         }
-        if let Action::Record(mut slots) = step.action {
-            let RValue::Table(table) = &mut value else {
-                return Err(op.pc.issue(Refusal::Unsafe("record_allocation")));
-            };
-            if !table.has_named_template_slots() {
-                return Err(op.pc.issue(Refusal::Unsupported("record_keys")));
-            }
-            let mut store = id;
-            while slots != 0 {
-                let slot = slots.trailing_zeros() as usize;
-                slots &= slots - 1;
-                store = OpId(store.0 + 2);
-                table.0[slot].1 = self.read(store, 1)?;
-                let tag = table.0[slot].0.as_ref().and_then(ast::Table::key_tag);
-                table.note_line(tag, self.lines(self.ir.op(store)).first());
-            }
+        if let Action::Build(last) = step.action {
+            value = self.filled(id, last, value)?;
         }
         Ok(value)
+    }
+
+    /// The stores of its fields go into a constructor one by one, as they
+    /// would into one that declares a local.
+    fn filled(&mut self, id: OpId, last: OpId, table: RValue) -> Result<RValue, Issue> {
+        let local = RcLocal::default();
+        let mut init = Assign::new(vec![local.clone().into()], vec![table]);
+        init.prefix = true;
+        let mut init: Statement = init.into();
+        self.building
+            .push((ValueId(self.ir.op(id).writes.start), local));
+        let mut next_slot = 0;
+        for field in (id.0 + 1..=last.0).map(OpId) {
+            if self.plan.receivers[field.index()] != Some(id) {
+                continue;
+            }
+            let mut store = self.statement(field)?;
+            self.locate(field, &mut store);
+            if !fill(&mut init, &mut store, &mut next_slot) {
+                return Err(self
+                    .ir
+                    .op(field)
+                    .pc
+                    .issue(Refusal::Unsupported("constructor_field")));
+            }
+        }
+        self.building.pop();
+        let Statement::Assign(mut init) = init else {
+            unreachable!()
+        };
+        Ok(init.right.pop().unwrap())
     }
 
     fn statement(&mut self, id: OpId) -> Result<Statement, Issue> {
@@ -477,7 +591,7 @@ impl Writer<'_, '_> {
         Some(self.plan.inputs(self.ir.op(guard))[0])
     }
 
-    fn condition(&mut self, id: OpId, negate: bool) -> Result<RValue, Issue> {
+    pub(super) fn condition(&mut self, id: OpId, negate: bool) -> Result<RValue, Issue> {
         let pc = self.ir.op(id).pc;
         let Instruction::AD { op_code, aux, .. } = self.ir.instruction(id) else {
             return Err(pc.issue(Refusal::Unsafe("condition_form")));
@@ -519,28 +633,133 @@ impl Writer<'_, '_> {
                     _ => return Err(pc.issue(Refusal::Unsafe("relation_operands"))),
                 };
                 ast::Binary::new(right, left, operator).into()
+            } else if matches!(left, RValue::Literal(_)) && !matches!(right, RValue::Literal(_)) {
+                // `x > 0` compiles to `0 < x`.
+                let operator = match comparison {
+                    Binary::LessThan => Binary::GreaterThan,
+                    Binary::LessThanOrEqual => Binary::GreaterThanOrEqual,
+                    comparison => comparison,
+                };
+                ast::Binary::new(right, left, operator).into()
             } else {
                 ast::Binary::new(left, right, comparison).into()
             }
         };
         if negate {
-            value = ast::Unary::new(value, Unary::Not).into();
+            value = super::decisions::negated(value);
         }
         Ok(value)
     }
 
     fn range(&mut self, mut block: usize, end: usize, body: &mut ast::Block) -> Result<(), Issue> {
         while block < end {
+            if let Some(around) = self.plan.loops.get(self.opened)
+                && around.head.index() == block
+            {
+                block = self.looping(body)?;
+                continue;
+            }
             self.block(block, body)?;
             let last = self.ir.blocks[block].ops.end as usize - 1;
             block = match self.plan.steps[last].action {
                 Action::Guard { after, .. } => after.index(),
                 Action::For { step, .. } => step.index() + 1,
-                Action::While { latch, .. } => latch.index() + 1,
+                Action::Choose(index) => {
+                    self.plan.decisions[index as usize].last.index() + 1
+                }
+                Action::Transfer { test: Some(_), .. } | Action::Until(_) => {
+                    self.after_condition(block)
+                }
                 _ => block + 1,
             };
         }
+        ast::flatten_guards::nest_long_arms(body);
         Ok(())
+    }
+
+    /// The block a condition falls through to: past every block that only
+    /// computes one of its operands.
+    fn after_condition(&self, block: usize) -> usize {
+        let mut last = block;
+        let mut nodes = Vec::new();
+        let id = OpId(self.ir.blocks[block].ops.end - 1);
+        nodes.extend(self.plan.tree(id));
+        while let Some(node) = nodes.pop() {
+            use super::super::plan::Node::*;
+            match self.plan.nodes[node.index()] {
+                Test(id) => last = last.max(self.ir.op(id).block.index()),
+                Not(a) => nodes.push(a),
+                And(a, b) | Or(a, b) => nodes.extend([a, b]),
+                Select(a, b, c) => nodes.extend([a, b, c]),
+                Value { edge, .. } => {
+                    last = last.max(self.ir.edges[edge.index()].source.index());
+                }
+            }
+        }
+        last + 1
+    }
+
+    /// Open the next loop and return the block after it.
+    fn looping(&mut self, body: &mut ast::Block) -> Result<usize, Issue> {
+        let index = self.opened;
+        let around = self.plan.loops[index];
+        self.opened += 1;
+        self.hoist(Site::Loop(index as u32), body);
+        let mut end = around.latch.index() + 1;
+        let mut inner = ast::Block::default();
+        let (id, mut statement): (OpId, Statement) = match around.kind {
+            LoopKind::Forever => {
+                self.range(around.head.index(), end, &mut inner)?;
+                let id = OpId(self.ir.blocks[around.head.index()].ops.start);
+                (id, ast::While::new(ast::Literal::Boolean(true).into(), inner).into())
+            }
+            LoopKind::While { body: first } => {
+                let (id, tree) = (around.head.index()..first.index())
+                    .find_map(|block| {
+                        let id = OpId(self.ir.blocks[block].ops.end - 1);
+                        match self.plan.steps[id.index()].action {
+                            Action::Header(tree) => Some((id, tree)),
+                            _ => None,
+                        }
+                    })
+                    .ok_or_else(|| Pc(0).issue(Refusal::Unsafe("loop_header")))?;
+                let condition = self.test(tree)?;
+                self.range(first.index(), end, &mut inner)?;
+                (id, ast::While::new(condition, inner).into())
+            }
+            LoopKind::Repeat => {
+                let outer = self.until.take();
+                self.range(around.head.index(), end, &mut inner)?;
+                let (id, condition) = std::mem::replace(&mut self.until, outer)
+                    .ok_or_else(|| Pc(0).issue(Refusal::Unsafe("loop_condition")))?;
+                if self.copied(id) && self.returns_after(around, end) {
+                    // Where a copy of this helper returns from within the loop it
+                    // jumps past what follows: that goes into the loop as well.
+                    let mut arm = ast::Block::default();
+                    self.block(end, &mut arm)?;
+                    end += 1;
+                    let mut last = ast::If::new(condition, arm, ast::Block::default()).into();
+                    self.locate(id, &mut last);
+                    inner.0.push(last);
+                    let id = OpId(self.ir.blocks[around.head.index()].ops.start);
+                    (id, ast::While::new(ast::Literal::Boolean(true).into(), inner).into())
+                } else {
+                    (id, ast::Repeat::new(condition, inner).into())
+                }
+            }
+        };
+        self.locate(id, &mut statement);
+        body.0.push(statement);
+        Ok(end)
+    }
+
+    /// Whether a function returns from within a loop, and in the block after it.
+    fn returns_after(&self, around: Loop, after: usize) -> bool {
+        let returns = |block: &Block| {
+            self.plan.steps[block.ops.end as usize - 1].action == Action::Return
+        };
+        self.ir.blocks[around.head.index()..after].iter().any(returns)
+            && self.ir.blocks.get(after).is_some_and(returns)
     }
 
     fn stored_value(&mut self, id: OpId) -> Result<RValue, Issue> {
@@ -549,41 +768,6 @@ impl Writer<'_, '_> {
         } else {
             self.expression(id)
         }
-    }
-
-    fn selection(&mut self, choice: Selection) -> Result<RValue, Issue> {
-        let invert = matches!(choice.other, Alternative::Flag { value: true, .. });
-        let condition = self.condition(choice.guard, choice.negate != invert)?;
-        let then_value = self.stored_value(choice.then_value)?;
-        let mut value: RValue = match choice.other {
-            Alternative::Value(other) => {
-                let alternative = self.stored_value(other)?;
-                if matches!(then_value, RValue::Literal(ast::Literal::String(_)))
-                    || (matches!(then_value, RValue::Literal(ast::Literal::Number(_)))
-                        && choice.inline_at.is_some_and(|use_site| {
-                            self.plan.steps[use_site.index()].action == Action::Inline
-                        }))
-                {
-                    let accepted = ast::Binary::new(condition, then_value, Binary::And);
-                    ast::Binary::new(accepted.into(), alternative, Binary::Or).into()
-                } else {
-                    ast::IfExpression::new(condition, then_value, alternative).into()
-                }
-            }
-            Alternative::Flag { value, .. } => ast::Binary::new(
-                condition,
-                then_value,
-                if value { Binary::Or } else { Binary::And },
-            )
-            .into(),
-        };
-        if let Some(origin) = node_origins::value_mut(&mut value) {
-            origin.1 = self.lines(self.ir.op(choice.guard));
-            if let Some(observer) = &self.observer {
-                observer.statement(self.ir, choice.guard, origin);
-            }
-        }
-        Ok(value)
     }
 
     fn return_at(&self, id: OpId, values: Vec<RValue>) -> Result<Statement, Issue> {
@@ -599,7 +783,7 @@ impl Writer<'_, '_> {
         Ok(ast::Return { site, values, ..Default::default() }.into())
     }
 
-    fn locate(&self, id: OpId, statement: &mut Statement) {
+    pub(super) fn locate(&self, id: OpId, statement: &mut Statement) {
         if let Some(origin) = node_origins::statement_mut(statement) {
             if let Some(observer) = &self.observer && origin.0.is_none() {
                 observer.statement(self.ir, id, origin);
@@ -616,14 +800,18 @@ impl Writer<'_, '_> {
             let id = OpId(i as u32);
             let op = self.ir.op(id);
             let mut statement: Statement = match self.plan.steps[i].action {
-                Action::Transfer { kind, negate } => {
+                Action::Transfer { kind, test } => {
+                    let tested = self.keep(id, body)?;
                     let action: Statement = match kind {
                         Transfer::Break => ast::Break {}.into(),
                         Transfer::Continue => ast::Continue {}.into(),
                     };
-                    if let Some(negate) = negate {
+                    if let Some(test) = test {
                         ast::If::new(
-                            self.condition(id, negate)?,
+                            match tested {
+                                Some(value) => value,
+                                None => self.test(test)?,
+                            },
                             ast::Block(vec![action]),
                             ast::Block::default(),
                         )
@@ -632,47 +820,62 @@ impl Writer<'_, '_> {
                         action
                     }
                 }
-                Action::While { negate, latch } => {
-                    let condition = self.condition(id, negate)?;
-                    let mut loop_body = ast::Block::default();
-                    self.range(block + 1, latch.index() + 1, &mut loop_body)?;
-                    ast::While::new(condition, loop_body).into()
+                Action::Until(test) => {
+                    let condition = self.test(test)?;
+                    self.until = Some((id, condition));
+                    continue;
                 }
-                Action::For { step, packed } => self.for_loop(id, step, packed)?,
+                Action::Choose(index) => {
+                    let decision = self.plan.decisions[index as usize];
+                    if self.plan.bindings[decision.output.index()].is_some() {
+                        self.choose(id, decision, body)?;
+                        next_slot = 0;
+                    }
+                    continue;
+                }
+                Action::For { step, packed } => {
+                    self.hoist(Site::Before(id), body);
+                    self.for_loop(id, step, packed)?
+                }
                 Action::Omit
                 | Action::Back
                 | Action::Inline
-                | Action::Record(_)
+                | Action::Build(_)
                 | Action::Field
                 | Action::Forward
                 | Action::ImplicitReturn
                 | Action::Iterator
+                | Action::Member
+                | Action::Header(_)
                 | Action::Advance => {
                     continue;
                 }
-                Action::DeclareJoin(output) => self.declare(output, true),
-                Action::StoreJoin(output) => {
-                    let binding = self.plan.bindings[output.index()].unwrap();
-                    let value = self.stored_value(id)?;
-                    Assign::new(
-                        vec![self.locals[binding.index()].clone().into()],
-                        vec![value],
-                    )
-                    .into()
+                Action::Declare(binding) => self.declare(binding),
+                Action::Bind if self.plan.aside.contains(&id) => {
+                    let RValue::Closure(literal) = self.expression(id)? else {
+                        return Err(op.pc.issue(Refusal::Unsafe("function_literal")));
+                    };
+                    self.orphans.push((RcLocal::default(), literal));
+                    continue;
                 }
-                Action::Bind | Action::Update(_) | Action::Carry => {
-                    if self
-                        .choices
-                        .iter()
-                        .any(|s| matches!(s.other, Alternative::Flag{init, ..} if init == id))
-                    {
-                        continue;
+                // A helper's own call for a result nothing takes.
+                Action::Bind
+                    if op.effect == Effect::Call
+                        && op.writes.len() == 1
+                        && self.ir.values[op.writes.start as usize].uses == 0
+                        && self.copied(id) =>
+                {
+                    match ast::untruncated(self.expression(id)?) {
+                        RValue::Call(call) => call.into(),
+                        RValue::MethodCall(call) => call.into(),
+                        _ => return Err(op.pc.issue(Refusal::Unsafe("non_call_statement"))),
                     }
+                }
+                Action::Bind => {
                     // Luau sizes a standalone empty constructor from dotted
                     // field stores only. Printing t["k"] as t.k would change
                     // hash allocation, and possibly iteration order.
                     let unsized_fields = self.predicts_fields
-                        && self.plan.steps[i].action == Action::Bind
                         && matches!(
                             self.ir.instruction(id),
                             Instruction::BC {
@@ -683,6 +886,7 @@ impl Writer<'_, '_> {
                             }
                         );
                     let mut left = Vec::with_capacity(op.writes.len());
+                    let mut declared = Vec::new();
                     for value in op.writes.indices() {
                         let binding = self.plan.bindings[value]
                             .ok_or_else(|| op.pc.issue(Refusal::Unsafe("missing_binding")))?;
@@ -692,9 +896,20 @@ impl Writer<'_, '_> {
                         if unsized_fields {
                             self.locals[binding.index()].0.lock().4.bracket_stores = true;
                         }
+                        if self.plan.sites[binding.index()] == Site::At(id) {
+                            declared.push(binding);
+                        }
                         left.push(self.locals[binding.index()].clone().into());
                     }
-                    let declaration = opcode(self.ir.instruction(id)) == LOP_LOADNIL
+                    // `local` takes all of the results or none.
+                    let prefix = declared.len() == left.len();
+                    if !prefix {
+                        for binding in declared {
+                            body.0.push(self.declare(binding));
+                        }
+                    }
+                    let declaration = prefix
+                        && opcode(self.ir.instruction(id)) == LOP_LOADNIL
                         && self.ir.values[op.writes.start as usize].uses == 0;
                     let values = if declaration {
                         if let [LValue::Local(local)] = &left[..] {
@@ -704,8 +919,14 @@ impl Writer<'_, '_> {
                     } else {
                         vec![self.stored_value(id)?]
                     };
+                    if let ([LValue::Local(local)], [RValue::Closure(closure)]) =
+                        (&left[..], &values[..])
+                        && let Some(name) = cfg::ssa::construct::function_binding(closure)
+                    {
+                        local.0.lock().add_source_binding(name);
+                    }
                     let mut assign = Assign::new(left, values);
-                    assign.prefix = self.plan.steps[i].action == Action::Bind;
+                    assign.prefix = prefix;
                     assign.into()
                 }
                 Action::Statement => self.statement(id)?,
@@ -717,45 +938,22 @@ impl Writer<'_, '_> {
                     }
                     self.return_at(id, values)?
                 }
-                Action::Guard { .. }
-                    if let Some(&choice) = self.choices.iter().find(|s| s.guard == id) =>
-                {
-                    if choice.inline_at.is_some() {
-                        continue;
-                    }
-                    let local = self.locals
-                        [self.plan.bindings[choice.output.index()].unwrap().index()]
-                    .clone();
-                    let used_later = self.lines(op).first().is_some_and(|line| {
-                        self.ir
-                            .ops
-                            .iter()
-                            .find(|reader| self.plan.inputs(reader).contains(&choice.output))
-                            .and_then(|reader| self.lines(reader).first())
-                            .is_some_and(|next| next > line)
-                    });
-                    local.0.lock().4.declared = used_later;
-                    let mut assign = Assign::new(vec![local.into()], vec![self.selection(choice)?]);
-                    assign.prefix = true;
-                    assign.into()
-                }
                 Action::Guard {
-                    negate,
+                    test,
+                    arm: first,
                     split,
                     after,
                 } => {
-                    if let Some(merge) =
-                        self.plan.merges.iter().find(|m| {
-                            m.guard == id && m.initial.is_none() && m.declaration.is_none()
-                        })
-                    {
-                        body.0.push(self.declare(merge.output, false));
-                    }
-                    let condition = self.condition(id, negate)?;
+                    self.hoist(Site::Before(id), body);
+                    let condition = match self.keep(id, body)? {
+                        Some(value) => value,
+                        None => self.test(test)?,
+                    };
                     let mut arm = ast::Block::default();
-                    self.range(block + 1, split.index(), &mut arm)?;
+                    self.range(first.index(), split.index(), &mut arm)?;
                     let mut other = ast::Block::default();
                     self.range(split.index(), after.index(), &mut other)?;
+                    break_last(&mut other);
                     // Adjacent short-circuit tests share the same skipped
                     // continuation. Neither arm may carry a statement
                     // before the inner test or a live alternative.
@@ -771,6 +969,9 @@ impl Writer<'_, '_> {
                             ast::Binary::new(condition, inner.condition, Binary::And).into();
                         inner.node_origin = Default::default();
                         inner.into()
+                    } else if arm.0.is_empty() && !other.0.is_empty() {
+                        // The jump past a condition that does nothing when true.
+                        ast::If::new(super::decisions::negated(condition), other, arm).into()
                     } else {
                         ast::If::new(condition, arm, other).into()
                     }
@@ -780,29 +981,100 @@ impl Writer<'_, '_> {
             if op.effect == Effect::Store
                 && body.0.len() > first
                 && let Some(previous) = body.0.last_mut()
-                && ast::rebuild_table_literals::fill_constructor(
-                    previous,
-                    &mut statement,
-                    &mut next_slot,
-                )
+                // A store of the caller is no field of the table a helper
+                // returns to it.
+                && node_origins::statement(previous).is_none_or(|table| {
+                    self.globals.same_function(table.1, self.lines(op))
+                })
+                && fill(previous, &mut statement, &mut next_slot)
             {
                 continue;
             }
             next_slot = 0;
             body.0.push(statement);
+            if matches!(opcode(self.ir.instruction(id)), LOP_MOVE | LOP_SETUPVAL)
+                && let [read] = self.plan.inputs(op)
+                && self.ir.value(*read).uses == 1
+            {
+                exchange(&mut body.0);
+            }
         }
         Ok(())
     }
+}
 
-    fn declare(&self, output: ValueId, explicit: bool) -> Statement {
-        let local = self.locals[self.plan.bindings[output.index()].unwrap().index()].clone();
-        {
-            let mut info = local.0.lock();
-            info.4.declared_nil = explicit;
-            info.4.conditional_result = self.ir.value(output).uses > 1;
-        }
-        let mut declaration = Assign::new(vec![local.into()], vec![]);
-        declaration.prefix = true;
-        declaration.into()
+/// `local t = a; a = b; b = t` is how Luau compiles `a, b = b, a`. Nothing else
+/// reads the temporary.
+fn exchange(statements: &mut Vec<Statement>) {
+    let locals = |statement: &Statement| match statement {
+        Statement::Assign(assign) => match (&assign.left[..], &assign.right[..]) {
+            ([LValue::Local(to)], [RValue::Local(from)]) => {
+                Some((assign.prefix, to.clone(), from.clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let [.., first, second, third] = &statements[..] else {
+        return;
+    };
+    let (Some((true, saved, a)), Some((false, into, b)), Some((false, last, read))) =
+        (locals(first), locals(second), locals(third))
+    else {
+        return;
+    };
+    if into != a || last != b || read != saved || a == b {
+        return;
     }
+    let mut swap = Assign::new(
+        vec![a.clone().into(), b.clone().into()],
+        vec![b.into(), a.into()],
+    );
+    if let Some(origin) = node_origins::statement(second) {
+        swap.node_origin = origin.snapshot();
+    }
+    statements.truncate(statements.len() - 3);
+    statements.push(swap.into());
+}
+
+/// `else if not c then break end ... end` is `elseif c then ... else break end`.
+fn break_last(block: &mut ast::Block) {
+    if block.0.len() < 2
+        || !matches!(&block.0[0], Statement::If(leave)
+            if leave.else_block.lock().0.is_empty()
+                && matches!(leave.then_block.lock().0[..], [Statement::Break(_)]))
+    {
+        return;
+    }
+    let body = block.0.split_off(1);
+    let Some(Statement::If(leave)) = block.0.pop() else {
+        unreachable!()
+    };
+    let ast::If {
+        node_origin,
+        condition,
+        then_block,
+        ..
+    } = leave;
+    let leave = std::mem::take(&mut *then_block.lock());
+    let condition = ast::flatten_guards::negate(condition);
+    block.0.push(
+        ast::If::new(condition, ast::Block(body), leave)
+            .from_branch(node_origin)
+            .into(),
+    );
+}
+
+/// The fields of a constructor go into it whether it declares its variable or
+/// only stores into it: they are checked to read neither.
+fn fill(previous: &mut Statement, statement: &mut Statement, next_slot: &mut usize) -> bool {
+    let Statement::Assign(init) = previous else {
+        return false;
+    };
+    let declares = std::mem::replace(&mut init.prefix, true);
+    let filled = ast::rebuild_table_literals::fill_constructor(previous, statement, next_slot);
+    if let Statement::Assign(init) = previous {
+        init.prefix = declares;
+    }
+    filled
 }

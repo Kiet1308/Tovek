@@ -12,14 +12,15 @@
 //! ```
 //!
 //! The jump comes back where the register is that of a variable the source
-//! declares and assigns later.
+//! declares and assigns later, and inside `return a or b and c`, whose other
+//! operands jump to the last RETURN with the value they test.
 
 use rustc_hash::FxHashSet;
 
 use crate::{
     deserializer::function::Function,
     instruction::Instruction,
-    op_code::OpCode::{LOP_JUMP, LOP_LOADNIL, LOP_RETURN},
+    op_code::OpCode::{LOP_JUMP, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_LOADNIL, LOP_RETURN},
     temporaries::{accesses, opens, successors, unit_length, Access, Registers},
 };
 
@@ -38,6 +39,7 @@ pub(crate) fn unfold(function: &mut Function, lines: &[Option<u32>], inlined: &[
         let target = returns[index + 1..].iter().find(|&&(_, other)| other == register)?.0;
         // Its line is that of the statement before the jump.
         let unit = units.at.iter().position(|unit| unit.pc == pc)?;
+        if units.chained(function, pc, target, register) { return Some((pc, target)); }
         let before = units.at[..unit].last()?;
         let line = |pc: usize| lines.get(pc).copied().flatten();
         if line(pc)? != line(before.pc + before.length - 1)? || line(target)? <= line(pc)?
@@ -85,6 +87,15 @@ impl Units {
             units.at.push(unit);
         }
         Some(units)
+    }
+
+    /// Whether `pc` stands between a test of the register that keeps its value
+    /// for the RETURN at `target` and that RETURN: both are in one expression.
+    fn chained(&self, function: &Function, pc: usize, target: usize, register: u8) -> bool {
+        self.leaders.contains(&target) && self.at.iter().take_while(|unit| unit.pc < pc).any(|unit| {
+            matches!(function.instructions[unit.pc], Instruction::AD { op_code: LOP_JUMPIF | LOP_JUMPIFNOT, a, d, .. }
+                if a == register && (unit.pc + 1).checked_add_signed(isize::from(d)) == Some(target))
+        })
     }
 
     /// Whether the register of the value stored at `stored` is one a `local`

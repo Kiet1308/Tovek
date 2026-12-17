@@ -2,12 +2,12 @@
 //! can observe it while it is being filled. Keep the allocation, each
 //! lookup and each store in the original effect stream.
 
-use super::{Action, Definition, FunctionIr, Issue, OpId, Refusal, RegionPlan, ValueId, opcode};
+use super::{Action, Definition, FunctionIr, Issue, OpId, Refusal, RegionPlan, ValueId};
 use crate::{deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
 
 /// Loader order and the fields that still need a store. This mask is
 /// reconstructed here independently of the planner's proposed mask.
-pub(super) struct Template<'a> {
+pub(in crate::engine) struct Template<'a> {
     data: &'a Constant,
     slots: u32,
 }
@@ -72,71 +72,106 @@ impl<'a> Template<'a> {
     }
 }
 
+/// The stores from a table to the last of its fields, as the one expression
+/// that reads the table sees them: nothing else can observe it before.
 pub(super) fn check(
     ir: &FunctionIr<'_>,
     plan: &RegionPlan,
     build: OpId,
-    slots: u32,
+    last: OpId,
 ) -> Result<(), Issue> {
     let op = ir.op(build);
     let invalid = || op.pc.issue(Refusal::Unsafe("record_ownership"));
     let unsupported = || op.pc.issue(Refusal::Unsupported("record_template"));
-    let Instruction::AD {
-        op_code: LOP_DUPTABLE,
-        d,
-        ..
-    } = ir.instruction(build)
-    else {
+    if op.writes.len() != 1 || last <= build || last.index() >= ir.ops.len() {
         return Err(invalid());
-    };
+    }
     let table = ValueId(op.writes.start);
-    let count = slots.count_ones() as usize;
-    let end = build.index() + 1 + 2 * count;
-    if count == 0
-        || op.writes.len() != 1
-        || end >= ir.ops.len()
-        || ir.value(table).uses != count as u32 + 1
-        || ir.op(OpId(end as u32)).block != op.block
-    {
+    if plan.bindings[table.index()].is_some() {
         return Err(invalid());
     }
-
-    let mut template = Template::read(ir, d as usize).ok_or_else(unsupported)?;
-    if template.mask() != slots {
-        return Err(unsupported());
-    }
-
-    for k in 0..count {
-        let read = OpId(build.0 + 1 + 2 * k as u32);
-        let store = OpId(read.0 + 1);
-        let (_, key) = template.next_store().ok_or_else(unsupported)?;
-        if !matches!(
-            ir.instruction(store),
-            Instruction::BC { op_code: LOP_SETTABLEKS, aux, .. } if aux as usize == key
-        ) {
-            return Err(unsupported());
-        }
-        let [object, value] = ir.operands(store) else {
-            return Err(invalid());
-        };
-        if *object != table
-            || ir.value(*value).definition != Definition::Result(read)
-            || ir.value(*value).uses != 1
-            || !matches!(opcode(ir.instruction(read)), LOP_GETGLOBAL | LOP_GETIMPORT)
-            || !ir.operands(read).is_empty()
-            || plan.steps[read.index()].action != Action::Inline
-            || plan.steps[store.index()].action != Action::Field
-            || plan.inputs(ir.op(store)) != ir.operands(store)
-        {
+    let mut template = match ir.instruction(build) {
+        Instruction::AD {
+            op_code: LOP_DUPTABLE,
+            d,
+            ..
+        } => Some(Template::read(ir, d as usize).ok_or_else(unsupported)?),
+        Instruction::BC {
+            op_code: LOP_NEWTABLE,
+            ..
+        } => None,
+        _ => return Err(invalid()),
+    };
+    let mut items = 0;
+    let mut stores = 0;
+    for i in build.index() + 1..=last.index() {
+        let id = OpId(i as u32);
+        let store = ir.op(id);
+        let owned = plan.steps[i].action == Action::Field
+            && plan.receivers.get(i) == Some(&Some(build));
+        let uses = plan.inputs(store).iter().filter(|&&v| v == table).count();
+        if uses != usize::from(owned) || owned && ir.operands(id).first() != Some(&table) {
             return Err(invalid());
         }
+        if !owned {
+            continue;
+        }
+        stores += 1;
+        match (&mut template, ir.instruction(id)) {
+            (Some(template), store) => {
+                let key = match store {
+                    Instruction::BC {
+                        op_code: LOP_SETTABLEKS,
+                        aux,
+                        ..
+                    } => Some(aux as usize),
+                    Instruction::BC {
+                        op_code: LOP_SETTABLE,
+                        ..
+                    } => match ir.value(ir.operands(id)[1]).definition {
+                        Definition::Result(load) => match ir.instruction(load) {
+                            Instruction::AD {
+                                op_code: LOP_LOADK,
+                                d,
+                                ..
+                            } => Some(d as usize),
+                            Instruction::BC {
+                                op_code: LOP_LOADKX,
+                                aux,
+                                ..
+                            } => Some(aux as usize),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if template.mask() == 0
+                    || key.is_none()
+                    || template.next_store().map(|(_, key)| key) != key
+                {
+                    return Err(unsupported());
+                }
+            }
+            (
+                None,
+                Instruction::BC {
+                    op_code: LOP_SETLIST,
+                    aux,
+                    ..
+                },
+            ) if aux as usize == items + 1 => {
+                items += store.reads.len() - 1;
+                if store.consumes.is_some() && id != last {
+                    return Err(unsupported());
+                }
+            }
+            _ => return Err(unsupported()),
+        }
     }
-    let escape = OpId(end as u32);
-    if !matches!(
-        opcode(ir.instruction(escape)),
-        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
-    ) || ir.operands(escape).last() != Some(&table)
-        || plan.steps[end].action != Action::Statement
+    if plan.receivers.get(last.index()) != Some(&Some(build))
+        || template.is_some_and(|template| template.mask() != 0)
+        || ir.value(table).uses != stores + 1
     {
         return Err(invalid());
     }

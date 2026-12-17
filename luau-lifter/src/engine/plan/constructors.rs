@@ -1,145 +1,223 @@
-//! Dependencies spanning a constructor. Record exactly the tables whose
-//! fields take values from joins, and the most recent emitted statement.
-//! The forward checker separately verifies operand order and all snapshots.
+//! Tables built inside another expression. No statement can start while an
+//! operand of another is pending, so a table made above one, and read in its
+//! place there, is a constructor of the source with all of its fields.
 
-use super::{Action, FunctionIr, Merge, OpId, Step, ValueId};
-use crate::engine::ir::{Definition, Effect, opcode};
-use crate::instruction::Instruction;
-use crate::op_code::OpCode::{self, *};
+use crate::{engine::ir::*, instruction::Instruction, op_code::OpCode::*};
+use crate::engine::verify::records::Template;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Build {
+    pub table: OpId,
+    /// The last store of a field.
+    pub last: OpId,
+    /// What reads the finished table, unless a join does.
+    pub reader: Option<OpId>,
+}
 
 #[derive(Default)]
-pub(super) struct Constructors {
-    guarded: Vec<ValueId>,
-    previous: Option<OpId>,
+pub(super) struct Builds(Vec<Build>);
+
+/// An operand in the frame of a call or a list. A local is copied there.
+pub(super) fn in_frame(ir: &FunctionIr<'_>, reader: OpId) -> bool {
+    match opcode(ir.instruction(reader)) {
+        LOP_CONCAT | LOP_SETLIST | LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA => true,
+        LOP_RETURN => ir.op(reader).reads.len() > 1 || ir.op(reader).consumes.is_some(),
+        _ => false,
+    }
 }
 
-impl Constructors {
-    pub fn observe(
-        &mut self,
+/// The constant that names the field of a store.
+fn field_key(ir: &FunctionIr<'_>, store: OpId) -> Option<usize> {
+    match ir.instruction(store) {
+        Instruction::BC {
+            op_code: LOP_SETTABLEKS,
+            aux,
+            ..
+        } => Some(aux as usize),
+        // Without optimizations the key has a register.
+        Instruction::BC {
+            op_code: LOP_SETTABLE,
+            ..
+        } => {
+            let Definition::Result(load) = ir.value(ir.operands(store)[1]).definition else {
+                return None;
+            };
+            match ir.instruction(load) {
+                Instruction::AD {
+                    op_code: LOP_LOADK,
+                    d,
+                    ..
+                } => Some(d as usize),
+                Instruction::BC {
+                    op_code: LOP_LOADKX,
+                    aux,
+                    ..
+                } => Some(aux as usize),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+impl Builds {
+    pub fn find(
         ir: &FunctionIr<'_>,
-        id: OpId,
-        op: OpCode,
-        args: &[ValueId],
-        merges: &[Merge],
-        action: Action,
-    ) {
-        if !merges.is_empty()
-            && matches!(op, LOP_SETTABLEKS | LOP_SETTABLE)
-            && let [table, .., stored] = args
-            && merges.iter().any(|m| m.output == *stored)
-            && let Definition::Result(builder) = ir.value(*table).definition
-            && opcode(ir.instruction(builder)) == LOP_DUPTABLE
-            && !self.guarded.contains(table)
-        {
-            self.guarded.push(*table);
+        reads: &[(u32, OpId)],
+        copied: &dyn Fn(&Op) -> bool,
+    ) -> Self {
+        let mut found = Self::default();
+        // The table around a nested constructor comes first.
+        for i in 0..ir.ops.len() {
+            let id = OpId(i as u32);
+            if matches!(
+                opcode(ir.instruction(id)),
+                LOP_NEWTABLE | LOP_DUPTABLE
+            ) && let Some(build) = found.build(ir, reads, id, copied)
+            {
+                found.0.push(build);
+            }
         }
-        if !matches!(
-            action,
-            Action::Omit
-                | Action::Forward
-                | Action::Inline
-                | Action::Iterator
-                | Action::Record(_)
-                | Action::Field
-        ) {
-            self.previous = Some(id);
-        }
+        found
     }
 
-    /// Return the unique temporary that should be printed at its own
-    /// definition before this call. No ordering proof is inferred here.
-    pub fn snapshot(
+    fn build(
         &self,
         ir: &FunctionIr<'_>,
-        steps: &[Step],
-        marker: Option<OpId>,
-        inputs: &[ValueId],
-    ) -> Option<(OpId, ValueId)> {
-        match marker {
-            None => {
-                // An ordinary call fetches its callee before constructing
-                // its arguments. Keep an early import ahead of the stores.
-                let previous = self.previous?;
-                let &callee = inputs.first()?;
-                let Definition::Result(source) = ir.value(callee).definition else {
-                    return None;
-                };
-                (source < previous
-                    && steps.get(source.index())?.action == Action::Inline
-                    && opcode(ir.instruction(source)) == LOP_GETIMPORT)
-                    .then_some((source, callee))
+        reads: &[(u32, OpId)],
+        table: OpId,
+        copied: &dyn Fn(&Op) -> bool,
+    ) -> Option<Build> {
+        let op = ir.op(table);
+        let value = ValueId(op.writes.start);
+        let mut left = reads[value.index()].0;
+        let joined = ir.value(value).uses - left;
+        let mut template = match ir.instruction(table) {
+            Instruction::AD {
+                op_code: LOP_DUPTABLE,
+                d,
+                ..
+            } => Some(Template::read(ir, d as usize)?),
+            _ => None,
+        };
+        let mut items = 0;
+        let mut last = None;
+        let mut reader = None;
+        for i in table.index() + 1..ir.ops.len() {
+            if left == 0 {
+                break;
             }
-            Some(marker) => {
-                // setmetatable constructs its first argument, reads the
-                // metatable cell, then performs a delayed fallback lookup.
-                // Retain that order even under a replaceable environment.
-                if self.guarded.is_empty()
-                    || !matches!(ir.instruction(marker), Instruction::BC { a: 61, .. })
-                {
-                    return None;
-                }
-                let &[_, table, meta] = inputs else {
-                    return None;
+            let id = OpId(i as u32);
+            let operands = ir.operands(id);
+            let count = operands.iter().filter(|&&read| read == value).count() as u32;
+            if count == 0 {
+                continue;
+            }
+            left -= count;
+            let code = opcode(ir.instruction(id));
+            let field = count == 1
+                && operands[0] == value
+                && match (&mut template, ir.instruction(id)) {
+                    (Some(template), _) => field_key(ir, id).is_some_and(|key| {
+                        template.mask() != 0
+                            && template.next_store().is_some_and(|(_, next)| next == key)
+                    }),
+                    (None, Instruction::BC { op_code: LOP_SETLIST, aux, .. }) => {
+                        let first = aux as usize == items + 1;
+                        items += operands.len() - 1;
+                        first
+                    }
+                    _ => false,
                 };
-                let Definition::Result(cell) = ir.value(meta).definition else {
-                    return None;
-                };
-                (self.guarded.contains(&table)
-                    && steps.get(cell.index())?.action == Action::Inline
-                    && matches!(ir.op(cell).effect, Effect::ReadCell(_)))
-                .then_some((cell, meta))
+            if field {
+                last = Some(id);
+            } else if left == 0 && !matches!(code, LOP_NEWCLOSURE | LOP_DUPCLOSURE) {
+                reader = Some(id);
+            } else {
+                return None;
             }
         }
-    }
-}
-
-/// A computed destination can precede the value's entire constructor.
-/// A separate table declaration would cross those destination reads.
-/// Nominate only a contiguous run with a single final escape. The checker
-/// validates the template itself, all SSA versions and the effect order.
-pub(super) fn record(ir: &FunctionIr<'_>, start: usize) -> Option<u32> {
-    use crate::deserializer::constant::Constant;
-    let build = &ir.ops[start];
-    if build.writes.len() != 1 || ir.blocks.len() != 1 {
-        return None;
-    }
-    let table = ValueId(build.writes.start);
-    let count = ir.value(table).uses.checked_sub(1)?;
-    if !(1..=32).contains(&count) {
-        return None;
-    }
-    let end = start + 1 + count as usize * 2;
-    let store = ir.ops.get(end)?;
-    if !matches!(
-        opcode(ir.instruction(OpId(end as u32))),
-        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN
-    ) || ir.reads[store.reads.indices()].last() != Some(&table)
-    {
-        return None;
-    }
-    for i in (start + 1..end).step_by(2) {
-        let value = OpId(i as u32);
-        let field = OpId(i as u32 + 1);
-        if !matches!(opcode(ir.instruction(value)), LOP_GETGLOBAL | LOP_GETIMPORT)
-            || opcode(ir.instruction(field)) != LOP_SETTABLEKS
-            || ir.operands(field) != [table, ValueId(ir.op(value).writes.start)]
-            || ir.value(ValueId(ir.op(value).writes.start)).uses != 1
+        let last = last?;
+        if joined > 1
+            || (joined == 1) == reader.is_some()
+            || template.is_some_and(|template| template.mask() != 0)
         {
             return None;
         }
+        let inside = match reader {
+            None => true,
+            Some(reader) => {
+                copied(op) && opcode(ir.instruction(reader)) != LOP_MOVE
+                    || in_frame(ir, reader)
+                    || self.pending(ir, table, reader)
+            }
+        };
+        inside.then_some(Build {
+            table,
+            last,
+            reader,
+        })
     }
-    let Instruction::AD { d, .. } = ir.instruction(OpId(start as u32)) else {
-        return None;
-    };
-    let slots = match ir.constants.get(d as usize)? {
-        Constant::Table(keys) if keys.len() == count as usize => u32::MAX >> (32 - count),
-        Constant::TableWithConstants(pairs) if pairs.len() <= 32 => pairs
-            .iter()
-            .enumerate()
-            .fold(0u32, |mask, (position, &(_, value))| {
-                mask | (u32::from(value == -1) << position)
-            }),
-        _ => return None,
-    };
-    (slots.count_ones() == count).then_some(slots)
+
+    /// Whether the store that reads a table has computed where to put it
+    /// before the table was made.
+    fn pending(&self, ir: &FunctionIr<'_>, table: OpId, reader: OpId) -> bool {
+        let value = ValueId(ir.op(table).writes.start);
+        let operands = ir.operands(reader);
+        if !matches!(
+            opcode(ir.instruction(reader)),
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS
+        ) || operands.last() != Some(&value)
+        {
+            return false;
+        }
+        let Definition::Result(object) = ir.value(operands[0]).definition else {
+            return false;
+        };
+        if opcode(ir.instruction(object)) == LOP_DUPTABLE {
+            // A field of a constructor around it.
+            let Instruction::AD { d, .. } = ir.instruction(object) else {
+                return false;
+            };
+            return Template::read(ir, d as usize).is_some_and(|mut template| {
+                field_key(ir, reader).is_some_and(|key| {
+                    std::iter::from_fn(|| (template.mask() != 0).then(|| template.next_store())?)
+                        .any(|(_, name)| name == key)
+                })
+            });
+        }
+        operands[..operands.len() - 1].iter().any(|&place| {
+            let place = ir.value(place);
+            place.uses == 1
+                && place.reg < ir.value(value).reg
+                && matches!(place.definition, Definition::Result(id)
+                    if id < table
+                        && !matches!(opcode(ir.instruction(id)), LOP_MOVE | LOP_NEWTABLE)
+                        && ir.op(id).effect != Effect::Pure)
+        })
+    }
+
+    pub fn of(&self, table: OpId) -> Option<&Build> {
+        let at = self
+            .0
+            .binary_search_by_key(&table, |build| build.table)
+            .ok()?;
+        Some(&self.0[at])
+    }
+
+    /// The constructor a store fills a field of.
+    pub fn field(&self, ir: &FunctionIr<'_>, store: OpId) -> Option<&Build> {
+        if self.0.is_empty()
+            || !matches!(
+                opcode(ir.instruction(store)),
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETLIST
+            )
+        {
+            return None;
+        }
+        let Definition::Result(table) = ir.value(ir.operands(store)[0]).definition else {
+            return None;
+        };
+        self.of(table).filter(|build| store <= build.last)
+    }
 }
