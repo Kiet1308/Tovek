@@ -1,6 +1,6 @@
 # Measuring the Luau engine
 
-Run two compiled releases with the same Rust toolchain, native target, allocator, CPU affinity, strict policy, bytecode and names. Keep their binaries and reports in separate directories. The API example is shared with V3 at `7378e6a`. Build the CLI and API example in each checkout.
+Run two compiled releases with the same Rust toolchain, native target, allocator, CPU affinity, strict policy, bytecode and names. Keep their binaries and reports in separate directories. The example uses API entry points shared with V3 at `7378e6a`. Build the CLI and API example in each checkout.
 
 ```sh
 cargo build --locked --release -p luau-lifter --bin luau-lifter --example benchmark_api
@@ -27,6 +27,34 @@ The comparison runs a fresh strict CLI export per build to lock its own expected
 - The paired ratio is the median of the per-session reference time divided by candidate time. A number greater than one favors the candidate for timing. For memory it means the candidate used less. The percentile interval resamples whole pairs and describes variation on the measured machine. Review the individual samples and rerun under controlled load if unstable.
 
 Do not infer runtime equivalence, source quality, or single-file latency from a batch speed ratio. Compare VM observations, independent compiler events, the source audit and per-file timings separately. Reports and source trees stay in the requested local directory.
+
+## Individual file latency
+
+Add `--per-file` to the comparison command. Both API executables must be
+built with the same revision of `luau-lifter/examples/benchmark_api.rs`.
+For an older release such as `7378e6a`, place the current example in the
+isolated build directory for that revision before building. Use a fresh
+`--keep` directory for each mode.
+
+The probe calls `try_decompile_bytecode_with_options` sequentially inside
+the constructed Rayon pool. Multiple workers can help with a single file.
+No cross-file results or ASTs are reused by the caller. The probe times
+each API call, checks the returned source against that build's strict CLI
+hash and drops it before calling the next file. Both processes start at
+the same index, which rotates across rounds and sessions. The first sweep
+contains the first encounter with each file in that process. Only its first
+input pays for process-wide lazy initialization.
+
+`results.json` uses the schema `tovek-file-comparison/1`. Its `files`
+array records per-input first and warm durations in nanoseconds. For a
+single session the warm statistic of a file is the median of its timed
+repeats. The report takes the median per build and the median paired
+speed ratio across sessions. In `summary`, p50, p95 and p99 use nearest
+ranks over files **within each session**, then the same paired analysis
+as the batch results. The warm sweep statistic takes the median of the
+sums of call durations. Process peak memory includes the preloaded corpus,
+thread stacks, the allocator and output verification. Individual file
+memory usage cannot be inferred from that process peak.
 
 ## Memory pressure
 

@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 
-from compare_engine_release import measure, paired, verify_inventory
+from compare_engine_release import file_measurements, latency_quantiles, measure, paired, script_costs, verify_inventory
 
 
 class Pairing(unittest.TestCase):
@@ -45,6 +45,34 @@ class Pairing(unittest.TestCase):
         low, high = stats["paired_bootstrap_95"]
         self.assertLessEqual(low, stats["paired_median_ratio"])
         self.assertGreaterEqual(high, stats["paired_median_ratio"])
+
+    def test_first_and_warm_file_timings_are_keyed_by_manifest_index(self):
+        def sample(i, offset, a, b):
+            return dict(round=i, offset=offset, seconds=(a + b) / 1e9,
+                        ordered_hashes_sha256="digest", file_ns=[a, b])
+
+        rows = [sample(0, 1, 1100, 700), sample(1, 1, 250, 600), sample(2, 0, 450, 400)]
+        data = file_measurements(rows, 2, 2, 1, "digest")
+        self.assertEqual(data, ([1100, 700], (350, 500)))
+        for change in ({"round": 2}, {"offset": 0}, {"seconds": 1}, {"ordered_hashes_sha256": "other"},
+                       {"file_ns": [850]}, {"file_ns": [0, 850]}, {"file_ns": [True, 849]}):
+            with self.assertRaises(ValueError):
+                file_measurements([rows[0], rows[1] | change, rows[2]], 2, 2, 1, "digest")
+        with self.assertRaises(ValueError):
+            file_measurements(rows, 2, 3, 1, "digest")
+
+    def test_tail_latency_uses_files_as_observations(self):
+        result = latency_quantiles([list(range(100, 0, -1)), list(range(101, 201))])
+        self.assertEqual(result["first_p95_seconds"], 95 / 1e9)
+        self.assertEqual(result["warm_p99_seconds"], 199 / 1e9)
+
+    def test_file_ratios_pair_sessions_before_taking_medians(self):
+        items = [dict(path="test.lua", bytes=111)]
+        pairs = [dict(reference=([x], [20]), candidate=([y], [10]))
+                 for x, y in [(100, 10), (1, 1), (50, 100)]]
+        row, = script_costs(items, pairs)
+        self.assertEqual(row["first_ns"], dict(reference=50, candidate=10, paired_median_ratio=1))
+        self.assertEqual(row["warm_ns"]["paired_median_ratio"], 2)
 
     def test_observes_real_processes_and_fails_closed_on_tool_error(self):
         with tempfile.TemporaryDirectory() as tmp:

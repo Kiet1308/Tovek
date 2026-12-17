@@ -36,6 +36,11 @@ struct Args {
     threads: usize,
     #[arg(long, default_value_t = 7)]
     rounds: usize,
+    /// Time separate calls instead of one batch. The offset is zero-based.
+    #[arg(long)]
+    per_file: bool,
+    #[arg(long, requires = "per_file")]
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +76,47 @@ fn bounded_read(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
         .read_to_end(&mut bytes)?;
     anyhow::ensure!(bytes.len() as u64 <= limit, "input byte limit exceeded");
     Ok(bytes)
+}
+
+/// One request at a time in an already constructed Rayon pool. Rotate
+/// the first file while retaining manifest order in the measurement, and
+/// validate and drop each result before decompiling the next input.
+fn individual_round(
+    loaded: &[Loaded],
+    key: u8,
+    options: DecompileOptions,
+    round: usize,
+    offset: usize,
+) -> anyhow::Result<serde_json::Value> {
+    let mut elapsed = vec![0_u64; loaded.len()];
+    let mut hashes = vec![String::new(); loaded.len()];
+    let mut output_bytes = 0usize;
+    for step in 0..loaded.len() {
+        let index = (offset + step) % loaded.len();
+        let item = &loaded[index];
+        let path = &item.spec.path;
+        let started = Instant::now();
+        let value = luau_lifter::try_decompile_bytecode_with_options(
+            &item.bytecode,
+            key,
+            Some(path),
+            options,
+        );
+        elapsed[index] = u64::try_from(started.elapsed().as_nanos())?;
+        let mut source = value.map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
+        source.push('\n');
+        output_bytes += source.len();
+        hashes[index] = hash(source.as_bytes());
+        anyhow::ensure!(
+            hashes[index] == item.spec.source_sha256,
+            "source differs from locked CLI output: {path}"
+        );
+    }
+    let seconds = elapsed.iter().sum::<u64>() as f64 / 1e9;
+    Ok(serde_json::json!({
+        "round": round, "offset": offset, "seconds": seconds, "file_ns": elapsed,
+        "ordered_hashes_sha256": hash(hashes.concat().as_bytes()), "output_bytes": output_bytes
+    }))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -155,7 +201,23 @@ fn main() -> anyhow::Result<()> {
     };
     let mut rows = Vec::with_capacity(args.rounds + 1);
     let mut expected_tree = None;
+    if args.per_file {
+        anyhow::ensure!(
+            !cfg!(feature = "allocation-counts")
+                && inputs.len() == loaded.len()
+                && args.offset.unwrap_or(0) < loaded.len(),
+            "per-file timings require nonempty scripts, an in-range offset and an uninstrumented allocator"
+        );
+    }
     for round in 0..=args.rounds {
+        if args.per_file {
+            let offset = (args.offset.unwrap_or(0) + round * loaded.len() / (args.rounds + 1))
+                % loaded.len();
+            rows.push(pool.install(|| {
+                individual_round(&loaded, manifest.decode_key, options, round, offset)
+            })?);
+            continue;
+        }
         #[cfg(feature = "allocation-counts")]
         let allocation_start = allocation_counts::begin();
         let started = Instant::now();
@@ -213,8 +275,8 @@ fn main() -> anyhow::Result<()> {
         "manifest_sha256": hash(&manifest_bytes), "option_bits": options.bits(), "decode_key": manifest.decode_key,
         "group": args.group, "threads": args.threads, "scripts": loaded.len(), "nonempty_scripts": inputs.len(),
         "decoded_input_bytes": input_bytes, "allocation_instrumented": cfg!(feature = "allocation-counts"),
-        "api": "decompile_batch_with_options", "rows": rows,
-        "contract": "Input loading/base64 decode, Rayon pool creation, hashing and caller result disposal are outside timing. Round zero is the first call, followed by repeated calls in the same process. All source bytes match the locked CLI hashes. This is not cold filesystem-cache timing.",
+        "api": if args.per_file { "try_decompile_bytecode_with_options" } else { "decompile_batch_with_options" }, "rows": rows,
+        "contract": "Input loading, base64 decoding, pool creation, hashing and caller result disposal are outside timing. Round zero is the first sweep of preloaded inputs. Later rounds share the process. File durations use manifest order, and offset identifies the first input visited in a sweep. All source bytes match the locked CLI hashes.",
         "allocation_contract": "Separate instrumented build: successful Rust global allocator calls and requested payload bytes, including full new sizes for reallocations. Live/peak requested payloads include preloaded inputs and retained API results. Allocator arenas, native allocations and OS working set are not inferred from these counts. Instrumented timings are not performance samples."});
     if let Some(parent) = args.report.parent() {
         std::fs::create_dir_all(parent)?;
