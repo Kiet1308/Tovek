@@ -23,6 +23,11 @@ Quy tắc:
 - Chi phí nằm ở **lượng việc** của thuật toán, không ở cấu trúc dữ liệu. Vì vậy các thay
   đổi biểu diễn bên dưới đều chỉ cho vài phần trăm hoặc không gì cả.
 
+Đo lại trên `v3-new-arch` (`43691a8`, 2026-12-17, lấy mẫu ngăn xếp, 1 luồng): hồ sơ vẫn phẳng.
+Băm 12,8%, cấp phát và giải phóng ~10%, khóa 5%, refcount 5%; bỏ hết cả bốn cũng chỉ được ~1,5x.
+Pha theo hàm chiếm 31%, de-inliner 23% trên bộ bench và 7% trên bộ public. So với V3 `7378e6a`:
+1,31x (bench, 1 luồng), ~1,4x (bench, 8 luồng), 1,11x (public, 1 luồng).
+
 ## 1. Biểu diễn dữ liệu và bộ nhớ
 
 | Hướng | Kết quả đo | Nguồn |
@@ -36,6 +41,7 @@ Quy tắc:
 | Compact `RValue` (enum nhỏ hơn) | Thời gian chậm hơn 1,30% | [2026-09-27-followup.md](2026-09-27-followup.md), mục Compact RValue |
 | Early SSA sealing | Loại: đổi output và xung đột với guard provenance | 2026-09-27-followup.md, mục Early SSA sealing |
 | Allocator riêng: free list theo lớp kích thước, thread-local, inline được, đặt trước mimalloc | 1 luồng 15,8 → 17,0 s và 16,4 → 16,8 s; script lớn nhất chậm hơn ~30% | corpus 3.401 script công khai, 2026-11-30 |
+| Gọi `mi_malloc` thẳng cho kiểu căn 8/16 byte, thay vì luôn qua `mi_malloc_aligned` của crate `mimalloc` | 1 luồng: −1,8% trên 202 file bench (12/12 cặp nhanh hơn), −0,7% trên 171 file public. Không nhận: thêm một `GlobalAlloc` tự viết bằng `unsafe` cho mức lợi này | nhánh `v3-new-arch`, 2026-12-17 |
 | Refcount và khóa không atomic ở mọi nơi (bản vá `triomphe`, `parking_lot`), cận trên | ~6% (15,6 → 14,7 s); cùng allocator riêng không thêm gì | như trên |
 | Chuyển sang compact IR sớm (W13) | Loại trước khi làm: số đo giảm statement lấy ở giai đoạn sau, không áp dụng được | 2026-09-27-followup.md, W13 |
 | Băm local theo phạm vi / thêm finalizer (W14) | Chỉ có mô hình đếm thao tác, không đo được speedup | 2026-09-27-followup.md, W14 |
