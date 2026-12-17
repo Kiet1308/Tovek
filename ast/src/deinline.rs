@@ -9717,14 +9717,12 @@ fn finish_unified_reading(
     }) {
         return refused("select_arm_not_truthy");
     }
-    let mut inferred = None;
-    if let Some((param, _)) = &t.inferred {
-        // A `nil` stays written: Luau's inliner weighs a constant argument,
-        // not one left out, and the copy has another shape only for one.
-        if !specialization_is_honest(t, site.statements()?, &args) {
-            return refused("specialization_no_larger_than_call");
-        }
-        inferred = Some(param.clone());
+    // An ordinary unification can also infer a parameter solely from the
+    // truth of a select. A matching fallback literal is insufficient to
+    // replace a caller's own constant with a call missing that parameter.
+    let inferred = t.inferred.as_ref().map(|(param, _)| param.clone());
+    if (inferred.is_some() || !b.truths.is_empty()) && !specialization_reduces(t, site, &args) {
+        return refused("specialization_no_larger_than_call");
     }
     Some(Unified {
         // Every target is non-variadic, so a trailing call's extra results
@@ -10737,6 +10735,10 @@ fn try_seeded_specialization(t: &Target, cwin: &[Statement], current_func: Optio
 /// code: `table.clone(t)` never becomes `Copy(t, false)`, not even inside
 /// the copy of another helper (`DeepCopy`'s `table.clone(tbl)`).
 fn specialization_is_honest(t: &Target, cwin: &[Statement], args: &[RValue]) -> bool {
+    specialization_reduces(t, MatchedRegion::Statements(cwin), args)
+}
+
+fn specialization_reduces(t: &Target, site: MatchedRegion<'_>, args: &[RValue]) -> bool {
     fn nodes(value: &RValue) -> usize {
         if is_import_path(value) {
             return 1;
@@ -10767,7 +10769,10 @@ fn specialization_is_honest(t: &Target, cwin: &[Statement], args: &[RValue]) -> 
         };
         count + blocks.into_iter().map(|block| block.lock().0.iter().map(statement_nodes).sum::<usize>()).sum::<usize>()
     }
-    let window: usize = cwin.iter().map(statement_nodes).sum();
+    let window: usize = match site {
+        MatchedRegion::Statements(stmts) => stmts.iter().map(statement_nodes).sum(),
+        MatchedRegion::Expression(value) => 1 + nodes(value),
+    };
     // `f(args)` as a statement, or the value of the store a value window
     // ends with: the statement, the call, its callee and its arguments.
     let call = 2 + usize::from(t.kind == TKind::Value) + args.iter().map(nodes).sum::<usize>();
@@ -19297,6 +19302,34 @@ mod tests {
         target.identity_params =
             parameters.iter().filter(|p| leaves.iter().any(|leaf| matches!(leaf, RValue::Local(l) if l == *p))).cloned().collect();
         target
+    }
+
+    #[test]
+    fn a_select_fallback_alone_cannot_claim_an_omitted_argument_call() {
+        let flag = local("flag");
+        let mut target = helper_target(
+            TKind::Value,
+            &[return_one(Binary::new(
+                Binary::new(local_value(&flag), field(local_value(&flag), "code"), BinaryOperation::And).into(),
+                number(0.0),
+                BinaryOperation::Or,
+            ).into())],
+            std::slice::from_ref(&flag),
+        );
+        // Simulate a helper with independent evidence of other copies.
+        target.hosted = true;
+        target.fold = Some(Default::default());
+        let zero = number(0.0);
+        let mut bindings = Bindings::default();
+        unify_returned_value(&target.ctx(), target.returned_expression().unwrap(), &zero, &mut bindings).unwrap();
+        assert_eq!(bindings.truths, [flag]);
+        let result = local("result");
+        let scope = crate::reconstruction_stats::enter(true);
+        assert!(finish_hosted(&target, &zero, &result, bindings, None).is_none());
+        let store = assign_local(&result, zero, false);
+        assert!(try_unify_site(&target, &[store], None).is_none());
+        let stats = scope.finish(&Block::default());
+        assert_eq!(stats.refused_sites.get("specialization_no_larger_than_call"), Some(&2), "{:?}", stats.refused_sites);
     }
 
     #[test]
