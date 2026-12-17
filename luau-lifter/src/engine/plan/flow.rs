@@ -544,6 +544,16 @@ impl<'code> Builder<'_, 'code> {
         matches!(exit, Exit::Value { .. }).then_some(reach)
     }
 
+    /// Whether the boolean a join takes over an edge stands above the tests
+    /// from `first` on. One that a comparison gives is loaded among them.
+    fn loaded_above(&self, join: ValueId, edge: EdgeId, first: usize) -> bool {
+        self.argument(join, edge).is_some_and(|value| {
+            loaded_boolean(self.ir, value).is_some()
+                && matches!(self.ir.value(value).definition, Definition::Result(load)
+                    if self.ir.op(load).block.index() < first)
+        })
+    }
+
     /// Luau ends `a and b == c` with the boolean of the comparison, loaded on
     /// both ways out. `x = false; if b == c then x = true end` reads the same
     /// alone. It is an operand where the tests above keep their own value.
@@ -787,6 +797,9 @@ impl<'code> Builder<'_, 'code> {
                             if stored && below {
                                 return false;
                             }
+                        }
+                        if self.loaded_above(join, other.edge, first) {
+                            return false;
                         }
                         // `local x = true` above `if a == b then x = y end`.
                         if let Some(above) = self.line(head)
@@ -1071,6 +1084,7 @@ impl<'code> Builder<'_, 'code> {
             // A single tested value is a version of the variable already.
             if let Some(output) = skipped.itself
                 && !matches!(self.flow.nodes[tree.index()], Node::Test(_))
+                && !self.loaded_above(output, skipped.edge, at)
             {
                 self.flow.decisions.push(Decision {
                     head,

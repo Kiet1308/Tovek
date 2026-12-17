@@ -646,50 +646,6 @@ fn build_plan(
         }
         plan.bindings[root as usize].unwrap()
     };
-    // A table is allocated before its fields are computed: a value that was
-    // there already is a local of the source.
-    let store = |id: OpId| {
-        matches!(
-            opcode(ir.instruction(id)),
-            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST
-        )
-    };
-    let above_its_table = |id: OpId| {
-        // A local function takes calls that code like it may stand for. Only
-        // lines tell those apart from code the source repeats.
-        if ir.op(id).closure.is_some() && line(id).is_none() {
-            return false;
-        }
-        let first = ValueId(ir.op(id).writes.start);
-        let (mut value, mut own) = (first, 0);
-        loop {
-            let (count, reader) = flow.reads[value.index()];
-            if count > 1 && value == first && store(reader) {
-                // Its own fields do not read it.
-                own = (id.index() + 1..reader.index())
-                    .map(|other| OpId(other as u32))
-                    .filter(|&other| store(other) && ir.operands(other)[0] == value)
-                    .count() as u32;
-            }
-            if count != own + 1 {
-                return false;
-            }
-            own = 0;
-            if opcode(ir.instruction(reader)) == LOP_MOVE {
-                value = ValueId(ir.op(reader).writes.start);
-                if kept(&webs, reader, value) {
-                    return false;
-                }
-                continue;
-            }
-            return store(reader)
-                && matches!(ir.value(ir.operands(reader)[0]).definition, Definition::Result(table)
-                    if id < table
-                        && matches!(opcode(ir.instruction(table)), LOP_NEWTABLE | LOP_DUPTABLE)
-                        && !copied(ir.op(id))
-                        && !copied(ir.op(table)));
-        }
-    };
     let mut marker = None;
     let mut next_decision = 0;
     for (i, op) in ir.ops.iter().enumerate() {
@@ -837,8 +793,7 @@ fn build_plan(
             LOP_NEWTABLE | LOP_DUPTABLE
                 if let Some(build) = builds.of(id)
                     && uses[op.writes.start as usize]
-                        == (1, Some(flow.home[op.block.index()]))
-                    && !above_its_table(id) =>
+                        == (1, Some(flow.home[op.block.index()])) =>
             {
                 Action::Build(build.last)
             }
@@ -877,7 +832,6 @@ fn build_plan(
                 } else if op.writes.len() == 1
                     && uses[op.writes.start as usize]
                         == (1, Some(flow.home[op.block.index()]))
-                    && !above_its_table(id)
                 {
                     Action::Inline
                 } else {
@@ -885,7 +839,6 @@ fn build_plan(
                         // A value nothing reads is still a local of the source.
                         plan.store(ValueId(slot as u32), id);
                     }
-                    declared = op.writes.len() == 1 && above_its_table(id);
                     Action::Bind
                 }
             }

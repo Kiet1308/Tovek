@@ -718,7 +718,8 @@ fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFa
         return false;
     }
     let local = local.clone();
-    let generated = is_generated_temp(&local);
+    let brief = reads_better_in_place(&local, replacement, &block[use_index]);
+    let generated = brief || is_generated_temp(&local);
     let named_table = !generated && matches!(&replacement, RValue::Table(_));
     if replacement.any_local_read(&mut |read| *read == local) {
         return false;
@@ -768,7 +769,7 @@ fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFa
     // What a comparison tested as a value is now: a helper's call.
     let predicate = matches!(&replacement, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_))
         && local.0.lock().4.assigned && !local.has_source_binding();
-    if local.preserve_binding() && !named_function && !predicate {
+    if local.preserve_binding() && !brief && !named_function && !predicate {
         crate::telemetry::count("inline_refused_source_binding", 1);
         return false;
     }
@@ -1453,8 +1454,51 @@ fn for_each_method_call_rvalue_mut(method_call: &mut MethodCall, f: &mut impl Fn
 
 pub(crate) fn is_generated_temp(local: &RcLocal) -> bool {
     let local = local.0.lock();
-    !local.preserve_binding()
-        && local.0.as_deref().and_then(|name| name.strip_prefix('v')).is_some_and(|rest| rest.bytes().all(|c| c.is_ascii_digit()))
+    !local.preserve_binding() && is_numbered(&local)
+}
+
+/// `v`, `v2`, ...: no name was found.
+fn is_numbered(local: &crate::Local) -> bool {
+    local.0.as_deref().and_then(|name| name.strip_prefix('v')).is_some_and(|rest| rest.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// The source gave a value a line of its own, but no name is known for it: a
+/// short one says more where it is read (`p[hash(list, i) + 1]`) than `v5`
+/// does. Longer ones, and any the statement would grow too long with, keep
+/// their line.
+fn reads_better_in_place(local: &RcLocal, value: &RValue, statement: &Statement) -> bool {
+    const VALUE: usize = 8;
+    const STATEMENT: usize = 24;
+    let nameless = {
+        let local = local.0.lock();
+        local.4.declared && !local.4.assigned && !local.4.conditional_result && local.2.is_empty() && is_numbered(&local)
+    };
+    fn weigh(value: &RValue, left: &mut usize) -> bool {
+        if *left == 0 || matches!(value, RValue::Table(_) | RValue::Closure(_) | RValue::IfExpression(_)) {
+            return false;
+        }
+        *left -= 1;
+        value.visit_rvalues(&mut |child| weigh(child, left))
+    }
+    // A call is hard to make out within a text.
+    fn in_text(value: &RValue, local: &RcLocal) -> bool {
+        matches!(value, RValue::MethodCall(text) | RValue::Select(Select::MethodCall(text)) if crate::formatter::prints_as_interpolation(text))
+            && value.any_local_read(&mut |read| read == local)
+            || !value.visit_rvalues(&mut |child| !in_text(child, local))
+    }
+    let mut room = STATEMENT;
+    nameless && weigh(value, &mut { VALUE })
+        && (!value.has_side_effects() || statement.visit_rvalues(&mut |value| !in_text(value, local)))
+        && statement.visit_rvalues(&mut |value| {
+            let mut own = room;
+            let fits = match value {
+                // What a constructor or function holds stands on its lines.
+                RValue::Table(_) | RValue::Closure(_) => true,
+                value => weigh(value, &mut own),
+            };
+            room = own;
+            fits
+        })
 }
 
 pub(crate) fn is_movable_single_value(rvalue: &RValue) -> bool {
@@ -2735,6 +2779,27 @@ components.Component = component");
         inline_single_use_temps(&mut block);
 
         assert_eq!(block.to_string(), "return { Name = \"Child\" }");
+    }
+
+    #[test]
+    fn only_a_short_nameless_value_leaves_the_line_the_source_gave_it() {
+        let call = |argument: RValue| -> RValue { Select::Call(Call::new(global("hash"), vec![argument])).into() };
+        let run = |name: &str, value: RValue, reader: &dyn Fn(RValue) -> RValue| {
+            let temp = local(name);
+            temp.0.lock().4.declared = true;
+            let mut block = Block(vec![declare(&temp, value), Return::new(vec![reader(local_value(&temp))]).into()]);
+            super::rebuild_ui_expression_trees(&mut block);
+            block.0.len()
+        };
+        let plain = |read: RValue| -> RValue { Binary::new(read, number(1.0), BinaryOperation::Add).into() };
+        assert_eq!(run("v2", call(number(3.0)), &plain), 1);
+        assert_eq!(run("count", call(number(3.0)), &plain), 2, "a name says what it is");
+        let long = (0..6).fold(call(number(3.0)), |sum, _| Binary::new(sum, number(2.0), BinaryOperation::Mul).into());
+        assert_eq!(run("v2", long, &plain), 2);
+        let text = |read: RValue| -> RValue {
+            Select::MethodCall(crate::MethodCall::new(string("at %*"), "format".into(), vec![read])).into()
+        };
+        assert_eq!(run("v2", call(number(3.0)), &text), 2, "a call within a text");
     }
 
     #[test]

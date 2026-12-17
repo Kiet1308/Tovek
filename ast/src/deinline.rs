@@ -9811,7 +9811,8 @@ fn finish_unified_reading(
     // replace a caller's own constant with a call missing that parameter.
     let inferred = t.inferred.as_ref().map(|(param, _)| param.clone());
     // Line evidence, which admits every compared constant, shows a copy.
-    if (inferred.is_some() || !b.truths.is_empty()) && t.compared.is_none() && !specialization_reduces(t, site, &args) {
+    // Nor is a constant that is all `p and X` gives for it (`isGpr(false)`).
+    if (inferred.is_some() || b.folded || !b.truths.is_empty()) && t.compared.is_none() && !specialization_reduces(t, site, &args) {
         return refused("specialization_no_larger_than_call");
     }
     Some(Unified {
@@ -19474,6 +19475,26 @@ mod tests {
         assert!(try_unify_site(&target, &[store], None).is_none());
         let stats = scope.finish(&Block::default());
         assert_eq!(stats.refused_sites.get("specialization_no_larger_than_call"), Some(&2), "{:?}", stats.refused_sites);
+    }
+
+    #[test]
+    fn a_false_constant_alone_cannot_claim_a_call_given_false() {
+        // `return p and p.kind` gives `false` for it, as does any `false`.
+        let p = local("p");
+        let mut target = helper_target(
+            TKind::Value,
+            &[return_one(Binary::new(local_value(&p), field(local_value(&p), "kind"), BinaryOperation::And).into())],
+            std::slice::from_ref(&p),
+        );
+        target.hosted = true;
+        target.fold = Some(Default::default());
+        let constant = RValue::Literal(Literal::Boolean(false));
+        let mut bindings = Bindings::default();
+        unify_returned_value(&target.ctx(), target.returned_expression().unwrap(), &constant, &mut bindings).unwrap();
+        assert_eq!(bindings.params.get(&p), Some(&constant));
+        let result = local("result");
+        assert!(finish_hosted(&target, &constant, &result, bindings, None).is_none());
+        assert!(try_unify_site(&target, &[assign_local(&result, constant, false)], None).is_none());
     }
 
     #[test]

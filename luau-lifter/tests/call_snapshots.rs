@@ -85,13 +85,14 @@ fn late_lookup_keeps_the_snapshot_unless_the_libraries_are_stable() {
 
 #[test]
 fn mutable_captures_are_read_before_their_sibling_call() {
-    // Read above the constructor it is a key of, one is a local of the source.
-    for (engine, count, stored) in [
-        (Engine::General, 15, "receiver7[key8] = callback("),
-        (Engine::Adaptive, 14, "receiver6[key7] = callback("),
-    ] {
-        let source = check(OPERANDS, engine, Libraries::Replaceable, count);
-        for pattern in ["local operand", "local receiver", "local key", stored] {
+    for engine in [Engine::General, Engine::Adaptive] {
+        let source = check(OPERANDS, engine, Libraries::Replaceable, 15);
+        for pattern in [
+            "local operand",
+            "local receiver",
+            "local key",
+            "receiver7[key8] = callback(",
+        ] {
             assert!(source.contains(pattern), "{pattern} in {source}");
         }
     }
