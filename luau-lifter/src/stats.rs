@@ -51,6 +51,7 @@ pub fn write_json() -> io::Result<()> {
     }
     let export = serde_json::json!({
         "schema": "tovek-stats/2",
+        "owner_contract": "calls_by_owner groups rebuilt calls by enclosing and helper prototype plus source argument count. Null marks an unknown identity. Omitted calls stay in the total. A matching count cannot prove the position or arguments of a source call.",
         "contract": "reconstructed_calls counts the calls the de-inliners rebuilt in the final tree, per printed copy; calls_by_helper lists them per helper binding with the bytecode prototype its function was lifted from (null when unknown) and its printed name; refused_helpers counts helpers the statement de-inliner refused as targets and never rebuilt a call of; refused_sites counts refused site attempts (one site may be tried more than once).",
         "scripts": scripts.iter().map(|(script, stats, engine)| Script { script, stats, engine }).collect::<Vec<_>>(),
     });

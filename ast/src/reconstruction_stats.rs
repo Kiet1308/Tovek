@@ -80,6 +80,9 @@ pub struct Stats {
     /// lifted from: helpers that print alike (two local `fn`s) stay apart,
     /// and the census of inlined copies joins on the prototype.
     pub calls_by_helper: Vec<HelperCalls>,
+    /// The same count grouped by enclosing prototype and callee.
+    pub calls_by_owner: Vec<OwnedCalls>,
+    pub omitted_owner_calls: usize,
     /// Helpers the statement de-inliner refused as targets (and never
     /// rebuilt a call of), by reason.
     pub refused_helpers: BTreeMap<&'static str, usize>,
@@ -117,17 +120,66 @@ pub struct Helpers {
     pub synthesized: usize,
 }
 
+/// Distinct printed relationships are capped per script. A full table
+/// keeps counting its existing entries and explicitly reports missing calls.
+const OWNER_LIMIT: usize = crate::call_origins::EVENT_LIMIT;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct OwnedCalls {
+    pub owner: Option<usize>,
+    pub helper: Option<usize>,
+    /// Argument expressions in source, before any runtime pack expansion.
+    pub arguments: usize,
+    pub calls: usize,
+}
+
+#[derive(Default)]
+struct Owners {
+    counts: FxHashMap<(Option<usize>, Option<u64>, usize), usize>,
+    omitted: usize,
+}
+
+impl Owners {
+    fn record(&mut self, owner: Option<usize>, callee: Option<u64>, arguments: usize) {
+        let key = (owner, callee, arguments);
+        if self.counts.len() < OWNER_LIMIT {
+            *self.counts.entry(key).or_default() += 1;
+        } else if let Some(count) = self.counts.get_mut(&key) {
+            *count += 1;
+        } else {
+            self.omitted += 1;
+        }
+    }
+
+    fn resolve(self, protos: &FxHashMap<u64, Option<usize>>) -> Vec<OwnedCalls> {
+        let mut rows = BTreeMap::new();
+        for ((owner, callee, arguments), count) in self.counts {
+            let helper = callee.and_then(|id| protos.get(&id).copied().flatten());
+            *rows.entry((owner, helper, arguments)).or_insert(0) += count;
+        }
+        rows.into_iter().map(|((owner, helper, arguments), calls)| OwnedCalls {
+            owner, helper, arguments, calls,
+        }).collect()
+    }
+}
+
 impl Scope {
     /// The numbers for `body`, the final tree, with the refusals recorded.
     pub fn finish(self, body: &Block) -> Stats {
+        self.finish_with_owner(body, None)
+    }
+
+    /// Resolve the enclosing prototype of calls directly in a module too.
+    pub fn finish_with_owner(self, body: &Block, main: Option<usize>) -> Stats {
+        let mut owners = Owners::default();
         let mut stats = Stats::default();
         // Rebuilt calls per helper binding, with the binding.
         let mut callees: FxHashMap<u64, (RcLocal, usize)> = FxHashMap::default();
         let mut unbound = 0;
         let mut synthesized = FxHashSet::default();
         // The prototype of each binding defined as a lifted function.
-        let mut protos: FxHashMap<u64, usize> = FxHashMap::default();
-        count_block(body, &mut protos, &mut |call| {
+        let mut protos = FxHashMap::default();
+        count_block(body, main, &mut protos, &mut |owner, call| {
             let callee = match &*call.value {
                 RValue::Local(local) => Some(local),
                 _ => None,
@@ -145,6 +197,7 @@ impl Scope {
                 }
             }
             calls.total += 1;
+            owners.record(owner, callee.map(RcLocal::stable_id), call.arguments.len());
             match callee {
                 Some(local) => callees.entry(local.stable_id()).or_insert_with(|| (local.clone(), 0)).1 += 1,
                 None => unbound += 1,
@@ -154,10 +207,12 @@ impl Scope {
         let name = |local: &RcLocal| local.0.0.lock().0.clone().unwrap_or_else(|| "?".to_string());
         stats.calls_by_helper = callees
             .iter()
-            .map(|(id, (local, calls))| HelperCalls { proto: protos.get(id).copied(), helper: name(local), calls: *calls })
+            .map(|(id, (local, calls))| HelperCalls { proto: protos.get(id).copied().flatten(), helper: name(local), calls: *calls })
             .chain((unbound > 0).then(|| HelperCalls { proto: None, helper: "?".into(), calls: unbound }))
             .collect();
         stats.calls_by_helper.sort_unstable();
+        stats.omitted_owner_calls = owners.omitted;
+        stats.calls_by_owner = owners.resolve(&protos);
         if let Some(state) = STATE.with(|state| state.borrow_mut().take()) {
             for (binder, reason) in state.refused_helpers {
                 if !callees.contains_key(&binder) {
@@ -174,35 +229,46 @@ impl Scope {
 /// Every call in `block`: nested blocks, and each closure literal's body as
 /// often as it is printed. Records, in `protos`, the prototype of every local
 /// defined as a lifted function (`local function f`, `f = function`).
-fn count_block(block: &Block, protos: &mut FxHashMap<u64, usize>, visit: &mut impl FnMut(&crate::Call)) {
+fn count_block(
+    block: &Block,
+    owner: Option<usize>,
+    protos: &mut FxHashMap<u64, Option<usize>>,
+    visit: &mut impl FnMut(Option<usize>, &crate::Call),
+) {
     for statement in &block.0 {
         match statement {
-            Statement::Call(call) => visit(call),
+            Statement::Call(call) => visit(owner, call),
             Statement::Assign(assign) => {
                 for (target, value) in assign.left.iter().zip(&assign.right) {
-                    if let (LValue::Local(local), RValue::Closure(closure)) = (target, value)
-                        && let Some(proto) = closure.function.lock().bytecode_proto_id
-                    {
-                        protos.insert(local.stable_id(), proto);
+                    if let (LValue::Local(local), RValue::Closure(closure)) = (target, value) {
+                        let proto = closure.function.lock().bytecode_proto_id;
+                        // More than one distinct definition cannot be resolved
+                        // from the final binding alone, even if the names agree.
+                        protos.entry(local.stable_id()).and_modify(|known| {
+                            if *known != proto { *known = None; }
+                        }).or_insert(proto);
                     }
                 }
             }
             _ => {}
         }
         statement.traverse_rvalues_ref(&mut |value| match value {
-            RValue::Call(call) | RValue::Select(Select::Call(call)) => visit(call),
-            RValue::Closure(closure) => count_block(&closure.function.lock().body, protos, &mut *visit),
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => visit(owner, call),
+            RValue::Closure(closure) => {
+                let function = closure.function.lock();
+                count_block(&function.body, function.bytecode_proto_id, protos, &mut *visit);
+            }
             _ => {}
         });
         match statement {
             Statement::If(r#if) => {
-                count_block(&r#if.then_block.lock(), protos, visit);
-                count_block(&r#if.else_block.lock(), protos, visit);
+                count_block(&r#if.then_block.lock(), owner, protos, visit);
+                count_block(&r#if.else_block.lock(), owner, protos, visit);
             }
-            Statement::While(r#while) => count_block(&r#while.block.lock(), protos, visit),
-            Statement::Repeat(repeat) => count_block(&repeat.block.lock(), protos, visit),
-            Statement::NumericFor(numeric_for) => count_block(&numeric_for.block.lock(), protos, visit),
-            Statement::GenericFor(generic_for) => count_block(&generic_for.block.lock(), protos, visit),
+            Statement::While(r#while) => count_block(&r#while.block.lock(), owner, protos, visit),
+            Statement::Repeat(repeat) => count_block(&repeat.block.lock(), owner, protos, visit),
+            Statement::NumericFor(numeric_for) => count_block(&numeric_for.block.lock(), owner, protos, visit),
+            Statement::GenericFor(generic_for) => count_block(&generic_for.block.lock(), owner, protos, visit),
             _ => {}
         }
     }
@@ -281,6 +347,58 @@ mod tests {
             HelperCalls { proto: Some(7), helper: "fn".into(), calls: 1 },
         ]);
         assert_eq!(stats.helpers.reconstructed, 2);
+    }
+
+    #[test]
+    fn owner_counts_use_the_final_tree_even_for_later_definitions_and_shared_bodies() {
+        let helper = RcLocal::default();
+        let closure = |proto, body| Closure {
+            node_origin: Default::default(),
+            function: ByAddress(Arc::new(Mutex::new(Function {
+                bytecode_proto_id: proto, body, ..Default::default()
+            }))),
+            upvalues: vec![],
+        };
+        let declared = |proto| Assign::new(
+            vec![helper.clone().into()],
+            vec![closure(Some(proto), Block::default()).into()],
+        ).into();
+        let inner = closure(Some(3), Block(vec![
+            Statement::Call(rebuilt(&helper, Kind::StatementDeinline)),
+            Statement::Call(rebuilt(&helper, Kind::TerminalSynthesis)),
+        ]));
+        let called = Call::new(helper.clone().into(), vec![Literal::Nil.into(), inner.clone().into()])
+            .reconstructed(Kind::ExpressionDeinline);
+        let mut block = Block(vec![
+            If::new(Literal::Boolean(true).into(), Block(vec![Statement::Call(called)]), Block::default()).into(),
+            Statement::Call(Call::new(crate::Global::from("take").into(), vec![inner.into()])),
+            declared(7),
+        ]);
+        let stats = enter(true).finish_with_owner(&block, Some(9));
+        assert_eq!(stats.calls_by_owner, [
+            OwnedCalls { owner: Some(3), helper: Some(7), arguments: 0, calls: 2 },
+            OwnedCalls { owner: Some(9), helper: Some(7), arguments: 2, calls: 1 },
+        ]);
+        assert_eq!(stats.omitted_owner_calls, 0);
+        assert_eq!(stats.synthesized_calls, 2);
+        block.0.extend([declared(8), declared(7)]);
+        let ambiguous = enter(true).finish(&block);
+        assert!(ambiguous.calls_by_owner.iter().all(|row| row.helper.is_none()));
+        assert_eq!(ambiguous.calls_by_owner[0].owner, None);
+        assert_eq!(ambiguous.calls_by_helper[0].proto, None);
+    }
+
+    #[test]
+    fn owner_limit_preserves_repeated_keys_and_accounts_for_overflow() {
+        let mut owners = Owners::default();
+        for i in 0..OWNER_LIMIT + 9 {
+            owners.record(Some(i), Some(1), 0);
+        }
+        owners.record(Some(0), Some(1), 0);
+        assert_eq!(owners.omitted, 9);
+        let rows = owners.resolve(&FxHashMap::from_iter([(1, Some(2))]));
+        assert_eq!(rows.len(), OWNER_LIMIT);
+        assert_eq!(rows[0].calls, 2);
     }
 
     /// A helper's last refusal counts, unless it was accepted later or one

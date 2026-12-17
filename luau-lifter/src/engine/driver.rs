@@ -205,7 +205,7 @@ fn attempt(
     if stats::enabled() {
         stats::record(
             ctx.request.script_name,
-            stats_scope.finish(&body),
+            stats_scope.finish_with_owner(&body, Some(ctx.facts.chunk.main)),
             report.as_deref().cloned().unwrap_or_default(),
         );
     }
