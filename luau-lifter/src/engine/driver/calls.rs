@@ -166,9 +166,7 @@ pub(super) fn recover(
     }
     {
         ptime!(S_CLEANUP_RETURNS);
-        ast::cleanup_returns::return_after_loops(body);
-        ast::cleanup_returns::cleanup_redundant_returns(body);
-        ast::flatten_guards::flatten_terminal_tail_guards(body);
+        ast::functions::ControlWork::select(body).returns();
     }
     // Restore the per-iteration snapshot of a by-value (`Upvalue::Copy`)
     // capture that out-of-SSA coalescing merged onto a mutated (loop)

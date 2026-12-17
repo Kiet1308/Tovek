@@ -149,10 +149,12 @@ pub(super) fn run(
     // Later select lowering only wraps values in literal `not`; the
     // manufactured `not (a < b)` would be turned into the NaN-unsafe
     // `a >= b` if any later pass reduced it.
-    {
+    let mut control = {
         ptime!(S_GUARD_CONTINUE);
-        ast::recover_guard_continue::recover_guard_continue(body);
-    }
+        let mut control = ast::functions::ControlWork::select(body);
+        control.guards();
+        control
+    };
     // Late conditional/guard reconstruction can expose an already-dead
     // suffix after `return` (and Luau requires return to be last in its
     // block). This cleanup only truncates unreachable statements and
@@ -160,15 +162,13 @@ pub(super) fn run(
     // condition, so the NaN-safety invariant above remains intact.
     {
         ptime!(S_CLEANUP_RETURNS);
-        ast::cleanup_returns::return_after_loops(body);
-        ast::cleanup_returns::cleanup_redundant_returns(body);
-        ast::flatten_guards::flatten_terminal_tail_guards(body);
+        control.returns();
     }
-    ctx.dump("final_guards", body);
+    ctx.dump("final_guards", control.body());
     // Presentation-only control flow runs after every helper matcher.
     // It keeps lexical declarations scoped and never complements a
     // comparison or moves a continue across a loop condition.
-    ast::cleanup_control_flow::cleanup_control_flow(body);
+    control.finish();
     ctx.dump("final_control_flow", body);
     (functions, legacy_naming)
 }

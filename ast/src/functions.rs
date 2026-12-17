@@ -11,6 +11,9 @@ use triomphe::Arc;
 
 use crate::{Block, Closure, Function, LValue, RValue, RcLocal, Select, Statement, Traverse, Upvalue};
 
+mod control;
+pub use control::ControlWork;
+
 type Handle = ByAddress<Arc<Mutex<Function>>>;
 
 /// A function below a body, and the one it is created in: its index, or

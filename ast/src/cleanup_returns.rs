@@ -29,10 +29,12 @@ use crate::{Block, Literal, LocalRw, RValue, RcLocal, Return, Statement};
 /// Entry point. Falling off the end of a chunk and `return` with zero values are
 /// equivalent, so the root tail is cleaned just like every nested function tail.
 pub fn cleanup_redundant_returns(block: &mut Block) {
-    crate::functions::each(block, |body, _| {
-        clean_same_function_block(body);
-        strip_trailing_void_return(body);
-    });
+    crate::functions::each(block, |body, _| clean_body(body));
+}
+
+pub(crate) fn clean_body(body: &mut Block) {
+    clean_same_function_block(body);
+    strip_trailing_void_return(body);
 }
 
 /// `while true do ... break ... end return x`: the one way out of the loop
@@ -41,7 +43,7 @@ pub fn return_after_loops(block: &mut Block) {
     crate::functions::each(block, |body, _| after_loop(body));
 }
 
-fn after_loop(block: &mut Block) {
+pub(crate) fn after_loop(block: &mut Block) {
     for statement in &block.0 {
         crate::functions::child_blocks(statement, &mut |child| after_loop(child));
     }

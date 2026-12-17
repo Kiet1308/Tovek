@@ -372,7 +372,7 @@ pub fn flatten_terminal_tail_guards(block: &mut Block) {
     crate::functions::each(block, |body, _| flatten_tail_guards(body));
 }
 
-fn flatten_tail_guards(block: &mut Block) {
+pub(crate) fn flatten_tail_guards(block: &mut Block) {
     for s in block.0.iter_mut() {
         match s {
             Statement::If(f) => {

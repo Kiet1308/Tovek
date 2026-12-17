@@ -80,7 +80,7 @@ pub fn recover_guard_continue(block: &mut Block) {
 /// (b), when this block is a loop body, peel its trailing guard chain. Children
 /// are processed before the current block is peeled, so a hoisted body's nested
 /// loops have already had their own guards recovered.
-fn process_block(block: &mut Block, is_loop_body: bool) {
+pub(crate) fn process_block(block: &mut Block, is_loop_body: bool) {
     for statement in &mut block.0 {
         descend_into(statement);
     }

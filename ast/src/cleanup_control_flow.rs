@@ -24,7 +24,11 @@ impl Flow {
 }
 
 pub fn cleanup_control_flow(block: &mut Block) {
-    crate::functions::each(block, |body, _| { cleanup_block(body, false); });
+    crate::functions::each(block, |body, _| cleanup_body(body));
+}
+
+pub(crate) fn cleanup_body(body: &mut Block) {
+    cleanup_block(body, false);
 }
 
 fn trivia(statement: &Statement) -> bool {
