@@ -62,6 +62,22 @@ Pha theo hàm chiếm 31%, de-inliner 23% trên bộ bench và 7% trên bộ pub
 | Deinline: giới hạn khoảng cách tới dòng của helper (8 câu) trong `LineFilter`, ngoài phần chứng minh được | 0%: dải dòng của helper quá rộng để loại thêm vị trí nào | corpus 3.401 script công khai, 2026-11-30 |
 | Deinline: gác cửa sổ của target có thể specialize bằng câu đầu của pattern thường | Không hợp lệ, không đo: specialization thay tham số rồi `reduce()` gập biểu thức (`x = p + 1` với `p = 2` thành `x = 3`), nên câu đầu không unify với pattern thường vẫn có thể khớp. Gác câu đầu (`head_refused`) chỉ dùng cho target không specialize được | m2a-perf, 2026-10-09 |
 
+### Nhánh `v3-new-arch`, 18/12/2026
+
+Đo bằng chu kỳ CPU của một luồng trên 169 file public và 210 file bench ở `-O2`, trong bộ nhớ, so với V3 `7378e6a`.
+
+| Hướng | Kết quả đo |
+|---|---|
+| Bỏ 12 pass không đổi output nào trong 1.341 input (`expr_deinline`, `rehoist_constants`, `rebalance_expressions`, ...) | 0,9–1,0% |
+| Bỏ thêm 11 pass chỉ đổi 1–7 output (`inline_single_use_temps`, `copy_cleanup`, ...) | 4,0% public, 6,9% bench; không nhận, vì input `-g0` và hàm quá 200 biến vẫn cần chúng |
+| `decompile-folder`: đọc, dịch và ghi chồng lên nhau thay vì đọc hết trước | 0%: Windows tạo và mở file gần như lần lượt từng file. Riêng tạo 1.340 file đã mất ~0,17–0,20 s, đọc ~0,06 s, trong 0,40 s của cả lượt chạy 24 luồng |
+| Nới giới hạn 160 biến cùng lúc để hàm 21.614 lệnh của `typeset` đi qua lõi mới | 0% |
+| Khôi phục lời gọi: sửa phép đoán tại chỗ thay vì chạy lại từ đầu | 0% |
+| Khôi phục lời gọi: giữ lệnh đã giải mã của hàm gọi | 0% (giữ của hàm được gọi thì lợi 7% ở file có nhiều phép đoán, đã nhận) |
+| Khôi phục lời gọi: dừng sớm khi hàm gọi thiếu một lệnh mà hàm được gọi luôn làm | Bớt 4% số phép đoán, 0% thời gian |
+| `RcLocal` một luồng (`Rc`, không khóa) thay cho `triomphe` + `parking_lot` | 1–2% |
+| PGO (`llvm-tools`) | 2–3% |
+
 ### Public V2.7, 27/10/2026: chia sẻ thêm một lượt decode source lines
 
 Thử truyền Vec source lines từ prototype setup sang Lifter để tránh decode hai lần cho M6. Output byte-identical trên 513 input public. Release A/B cùng nightly-2026-06-15, ghim CPU, cache artifact tắt; benchmark_v2.py dùng output directory ấm, 25 sample xen kẽ mỗi bên: 1 worker median 0,669725 → 0,682328 s (+1,88%), 4 workers 0,199420 → 0,197583 s (-0,92%). Lượt thăm dò 7 sample cũng không có lợi ở một luồng. Không giữ thay đổi vì không cải thiện mục tiêu một luồng; không dùng việc giảm số lần decode làm bằng chứng speedup. Raw reports, source patch và binary ở `/workspace/work/v27/lines-repeat-t{1,4}.json`, `lines-rejected.patch`, `luau-lifter-lines`; không có private dump/Windows timing claim.

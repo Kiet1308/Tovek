@@ -9,7 +9,7 @@ use crate::{
     temporaries::Registers,
 };
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 /// Where the caller has a variable the function captures.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -200,10 +200,8 @@ pub(super) struct Shape {
     pub targets: Vec<bool>,
     /// What each loop writes, by where it starts.
     pub loops: FxHashMap<usize, Registers>,
-    /// What its instructions do.
-    pub words: Vec<Option<(Word, usize)>>,
-    /// The first operation, if the caller must have it too.
-    pub first: Option<(u8, u128)>,
+    /// What its instructions do, as far as one was looked at.
+    pub words: Vec<OnceCell<Option<(Word, usize)>>>,
 }
 
 pub(super) struct Copy<'a, 'code> {
@@ -329,6 +327,21 @@ impl State {
         self.entry.remove(register);
         for (table, ..) in &mut self.filled {
             if *table == register {
+                *table = GONE;
+            }
+        }
+    }
+
+    /// Everything from a register up is gone.
+    fn clear(&mut self, from: u8) {
+        for value in &mut self.values {
+            value.held = value.held.below(from);
+        }
+        self.constants.retain(|(held, _)| *held < from);
+        self.copies.retain(|(held, _)| *held < from);
+        self.entry = self.entry.below(from);
+        for (table, ..) in &mut self.filled {
+            if *table >= from {
                 *table = GONE;
             }
         }
@@ -594,7 +607,8 @@ impl<'code> Copy<'_, 'code> {
     }
 
     fn helper(&self, pc: usize) -> Result<(Word, usize), Fault> {
-        self.shape.words.get(pc).copied().flatten().ok_or(Fault::Differs)
+        let word = self.shape.words.get(pc).ok_or(Fault::Differs)?;
+        word.get_or_init(|| words::read(self.chunk, self.helper, pc)).ok_or(Fault::Differs)
     }
 
     fn caller(&self, pc: usize) -> Result<(Word, usize), Fault> {
@@ -1235,12 +1249,8 @@ impl<'code> Copy<'_, 'code> {
             for value in &mut state.values[usize::from(mine).min(slots)..slots] {
                 *value = Value::default();
             }
-            for register in theirs..=u8::MAX {
-                if state.entry.contains(register) || run.written.contains(register) {
-                    state.write(register);
-                }
-                run.written.insert(register);
-            }
+            state.clear(theirs);
+            run.written = Registers::all().without(&Registers::all().below(theirs)).either(&run.written);
         }
         // The caller read a shared variable before this and still has what it
         // read. The function alone does not show that: inlined again, its code

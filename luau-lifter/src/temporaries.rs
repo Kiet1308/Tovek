@@ -32,8 +32,24 @@ impl Registers {
         Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
     }
 
+    /// Those before a register.
+    pub fn below(&self, register: u8) -> Self {
+        let (full, part) = (usize::from(register >> 6), (1 << (register & 63)) - 1);
+        Self(std::array::from_fn(|word| match word.cmp(&full) {
+            std::cmp::Ordering::Less => self.0[word],
+            std::cmp::Ordering::Equal => self.0[word] & part,
+            std::cmp::Ordering::Greater => 0,
+        }))
+    }
+
     pub fn iter(self) -> impl Iterator<Item = u8> {
-        (0..=u8::MAX).filter(move |&register| self.contains(register))
+        self.0.into_iter().enumerate().flat_map(|(index, mut word)| {
+            std::iter::from_fn(move || {
+                let bit = (word != 0).then(|| word.trailing_zeros() as u8)?;
+                word &= word - 1;
+                Some(index as u8 * 64 + bit)
+            })
+        })
     }
 
     pub fn insert(&mut self, register: u8) {

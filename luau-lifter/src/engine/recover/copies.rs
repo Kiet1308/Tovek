@@ -27,7 +27,7 @@ use rewrite::{Edit, Rank, Shift};
 use rustc_hash::FxHashMap;
 use scopes::{Scopes, takes_open};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 use words::{Const, Word};
@@ -131,6 +131,7 @@ pub(in crate::engine) fn restore(
     let mut changed = vec![true; count];
     let mut defined = vec![true; count];
     let mut before = Vec::new();
+    let (mut shapes, mut writes) = (FxHashMap::default(), FxHashMap::default());
     for _ in 0..ROUNDS {
         let prototypes = inlined_prototypes(&chunk.functions, lines);
         let (_, _, owners) = &prototypes;
@@ -141,6 +142,8 @@ pub(in crate::engine) fn restore(
             round.fresh[function] |= now && !earlier;
         }
         std::mem::swap(&mut round.flags, &mut flags);
+        round.shapes = shapes;
+        round.writes = RefCell::new(writes);
         for caller in 0..count {
             round.caller(caller);
         }
@@ -152,9 +155,11 @@ pub(in crate::engine) fn restore(
             relabelled,
             texts,
             flags: asked,
+            shapes: known,
+            writes: places,
             ..
         } = round;
-        flags = asked;
+        (flags, shapes, writes) = (asked, known, places.into_inner());
         if edits.iter().all(Vec::is_empty) {
             restored.prototypes = Some(prototypes);
             break;
@@ -163,6 +168,8 @@ pub(in crate::engine) fn restore(
         for (changed, edits) in changed.iter_mut().zip(&edits) {
             *changed = !edits.is_empty();
         }
+        shapes.retain(|&function, _| !changed[function]);
+        writes.retain(|&function, _| !changed[function]);
         chunk.string_table.extend(texts.into_inner());
         for (lines, relabelled) in lines.iter_mut().zip(relabelled) {
             for (code, line) in relabelled {
@@ -217,6 +224,9 @@ struct Round<'a, 'code> {
     /// (function, another whose code starts with a copy of it), sorted.
     starting: Vec<(usize, usize)>,
     shapes: FxHashMap<usize, Rc<Shape>>,
+    eligible: Vec<OnceCell<bool>>,
+    /// The first operation of each function, if a caller must have it too.
+    first: Vec<OnceCell<Option<(u8, u128)>>>,
     /// Where each function writes its registers.
     writes: RefCell<FxHashMap<usize, Writes>>,
     edits: Vec<Vec<Edit>>,
@@ -371,8 +381,7 @@ impl Shape {
         Self {
             targets,
             loops,
-            words: (0..code.len()).map(|pc| words::read(chunk, function, pc)).collect(),
-            first: first(chunk, function),
+            words: vec![OnceCell::new(); code.len()],
         }
     }
 }
@@ -443,6 +452,8 @@ impl<'a, 'code> Round<'a, 'code> {
             sites,
             starting: Vec::new(),
             shapes: FxHashMap::default(),
+            eligible: vec![OnceCell::new(); count],
+            first: vec![OnceCell::new(); count],
             edits: (0..count).map(|_| Vec::new()).collect(),
             shifts: (0..count).map(|_| Vec::new()).collect(),
             placed: (0..count).map(|_| Vec::new()).collect(),
@@ -539,10 +550,6 @@ impl<'a, 'code> Round<'a, 'code> {
             }
             let mut begins = true;
             if grown <= MAX_WORDS && self.eligible(helper) {
-                let live = live.get_or_insert_with(|| {
-                    Scopes::of(self.chunk, caller, |pc| self.copied(caller, pc).is_some())
-                });
-                let Some(scopes) = live.as_ref() else { return };
                 // The function that accounts for the most code, and of several the
                 // outermost, which comes last, is the one called.
                 let mut found = Vec::new();
@@ -552,7 +559,16 @@ impl<'a, 'code> Round<'a, 'code> {
                 candidates.retain(|&candidate| {
                     (again || self.fresh[candidate]) && self.apart(caller, candidate, pc)
                 });
+                candidates.retain(|&candidate| {
+                    let same = self.begins(caller, candidate, pc);
+                    begins &= same || candidate != helper;
+                    same
+                });
+                if !candidates.is_empty() && live.is_none() {
+                    live = Some(Scopes::of(self.chunk, caller, |pc| self.copied(caller, pc).is_some()));
+                }
                 for candidate in candidates.into_iter().rev() {
+                    let Some(Some(scopes)) = &live else { return };
                     match self.copy(caller, candidate, pc, stop, scopes) {
                         Ok(copy) => found.push(copy),
                         Err(started) if candidate == helper => begins = started,
@@ -560,7 +576,9 @@ impl<'a, 'code> Round<'a, 'code> {
                     }
                 }
                 found.sort_by_key(|copy| std::cmp::Reverse(copy.code.end));
-                let call = found.iter().find_map(|copy| self.call(caller, copy, own, scopes));
+                let call = live.iter().flatten().find_map(|scopes| {
+                    found.iter().find_map(|copy| self.call(caller, copy, own, scopes))
+                });
                 if let Some(call) = call {
                     grown += call.grown;
                     pc = call.end;
@@ -582,7 +600,7 @@ impl<'a, 'code> Round<'a, 'code> {
             }
             // Another copy of the function may follow one that is not seen
             // through, where the first thing it does stands again.
-            let first = self.shapes.get(&helper).and_then(|shape| shape.first);
+            let first = self.first(helper);
             let starts = |pc: usize| match words::read(self.chunk, caller, pc) {
                 Some((Word::Act(act), _)) => first == Some((act.code, act.detail)),
                 _ => false,
@@ -621,12 +639,37 @@ impl<'a, 'code> Round<'a, 'code> {
     }
 
     fn eligible(&self, helper: usize) -> bool {
-        let f = &self.chunk.functions[helper];
-        !f.is_vararg
-            && f.instructions.len() <= MAX_HELPER_WORDS
-            && self.sites[helper].is_some()
-            && self.unread(helper)
-            && (!self.unseen || self.quiet(helper, 8))
+        *self.eligible[helper].get_or_init(|| {
+            let f = &self.chunk.functions[helper];
+            !f.is_vararg
+                && f.instructions.len() <= MAX_HELPER_WORDS
+                && self.sites[helper].is_some()
+                && self.unread(helper)
+                && (!self.unseen || self.quiet(helper, 8))
+        })
+    }
+
+    fn first(&self, function: usize) -> Option<(u8, u128)> {
+        *self.first[function].get_or_init(|| first(self.chunk, function))
+    }
+
+    /// Whether the code may start as the function does, as far as that is the
+    /// same for all arguments.
+    fn begins(&self, caller: usize, helper: usize, mut pc: usize) -> bool {
+        // A loop may have been unrolled.
+        let first = self.first(helper).filter(|&(code, _)| code != LOP_FORNPREP as u8);
+        let Some(first) = first else { return true };
+        for _ in 0..64 {
+            match words::read(self.chunk, caller, pc) {
+                Some((
+                    Word::Nothing | Word::Jump | Word::Constant { .. } | Word::Move { .. } | Word::ReadUpvalue { .. },
+                    next,
+                )) => pc = next,
+                Some((Word::Act(act), _)) => return (act.code, act.detail) == first,
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Whether a function only calls what the script does not define, or other
@@ -1025,4 +1068,3 @@ fn results(
     }
     Some(results)
 }
-
