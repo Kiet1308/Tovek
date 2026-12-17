@@ -17,6 +17,42 @@ struct CellFacts {
     closure_written: bool,
 }
 
+/// Observations of one function handle within one tree revision. Multiple
+/// occurrences share the body, but may receive different incoming cells.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FunctionInputs {
+    locals: CaptureSet,
+    occurrences: u32,
+    ambiguous: bool,
+}
+
+impl FunctionInputs {
+    /// A fresh body must be visited after its first inputs are published,
+    /// so even a recursive encounter sees them before locking the body.
+    fn observe(&mut self, incoming: CaptureSet) -> bool {
+        self.occurrences += 1;
+        if self.occurrences == 1 {
+            self.locals = incoming;
+            true
+        } else {
+            if self.locals != incoming {
+                self.ambiguous = true;
+                for &id in incoming.iter() { self.locals.insert(id); }
+            }
+            false
+        }
+    }
+}
+
+/// The creation site matters only for snapshots read by value. It can
+/// serve as timing evidence only when there was one occurrence.
+struct CapturedCopies {
+    locals: CaptureSet,
+    owner: Option<usize>,
+    order: u32,
+    loop_depth: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct CaptureSafety {
     cells: FxHashMap<u64, CellFacts>,
@@ -29,18 +65,13 @@ pub(crate) struct CaptureSafety {
     /// How the module reaches `debug.info`, which reads call frames.
     frames: FrameReads,
     /// The locals each function reads as upvalues, by its identity.
-    upvalues: FxHashMap<usize, CaptureSet>,
-    /// Shared function bodies whose closure occurrences disagree on incoming locals.
-    ambiguous_upvalues: FxHashSet<usize>,
-    /// Value captures read a snapshot, not a later value of the same SSA-coalesced local.
-    copied_upvalues: FxHashMap<usize, CaptureSet>,
+    upvalues: FxHashMap<usize, FunctionInputs>,
+    /// Only closures copying a local need a creation site.
+    copied_upvalues: FxHashMap<usize, CapturedCopies>,
     /// The walk's steps that tell when each local is written and copied, and
     /// what they come to ([`Self::copy_timing`]).
     events: Vec<Event>,
     copy_timing: std::cell::OnceCell<FxHashMap<u64, CopyTiming>>,
-    /// Each function's closure: the function creating it, the order of that
-    /// statement, and the loops around it there ([`Self::copies_agree_at`]).
-    created: FxHashMap<usize, (Option<usize>, u32, usize)>,
     /// The order of the statement being walked, counting from the module's first.
     order: u32,
     statement_order: u32,
@@ -48,7 +79,8 @@ pub(crate) struct CaptureSafety {
     loops: usize,
     /// Who may run a function that assigns a cell (see [`Self::private_writers`]).
     calls: CallGraph,
-    visited: FxHashSet<usize>,
+    /// Shape-only traversal has no input facts to use as its visited set.
+    shape_visited: FxHashSet<usize>,
     nodes: usize,
     literal_bytes: usize,
     /// The caller guarantees that numbers will not be respelled through libraries.
@@ -91,9 +123,7 @@ struct CallGraph {
     reads: Vec<u64>,
     called: Vec<Called>,
     counted: std::cell::OnceCell<Counted>,
-    /// Each function's closure expressions, and the one local declarations
-    /// bind them to (`local function f`), when every one of them does.
-    closures: FxHashMap<usize, u32>,
+    /// The one local that declares a function, when the bindings agree.
     bound: FxHashMap<usize, (u32, Option<u64>)>,
     /// The functions assigning each cell.
     writers: FxHashMap<u64, FxHashSet<usize>>,
@@ -172,7 +202,6 @@ impl CaptureSafety {
     pub(crate) fn new(body: &Block) -> Self {
         let mut result = Self::default();
         result.block::<FULL, 200_000>(&body.0, 0, &CaptureSet::default(), None);
-        result.visited.clear();
         result.frames.observers = result.frame_observers();
         result
     }
@@ -184,7 +213,6 @@ impl CaptureSafety {
     pub(crate) fn captures(body: &Block) -> Self {
         let mut result = Self::default();
         result.block::<CAPTURES, 200_000>(&body.0, 0, &CaptureSet::default(), None);
-        result.visited.clear();
         result
     }
 
@@ -192,7 +220,6 @@ impl CaptureSafety {
     pub(crate) fn writes_for_read_timing(body: &Block) -> Self {
         let mut result = Self::default();
         result.block::<TIMING, 200_000>(&body.0, 0, &CaptureSet::default(), None);
-        result.visited.clear();
         // The full walk also charges deep expressions and literal bytes.
         // Check the observable subset wherever both budgets allow it.
         #[cfg(debug_assertions)]
@@ -202,7 +229,6 @@ impl CaptureSafety {
                 debug_assert_eq!(result.nodes, full.nodes);
                 debug_assert_eq!(result.cells, full.cells);
                 debug_assert_eq!(result.upvalues, full.upvalues);
-                debug_assert_eq!(result.ambiguous_upvalues, full.ambiguous_upvalues);
                 debug_assert_eq!(result.calls.bound, full.calls.bound);
             }
         }
@@ -235,7 +261,7 @@ impl CaptureSafety {
             let counted = self.counted();
             let called_only = counted.reads.get(&name).copied().unwrap_or(0)
                 == counted.callee_reads.get(&name).copied().unwrap_or(0);
-            if declarations != calls.closures.get(&function).copied().unwrap_or(0)
+            if declarations != self.upvalues.get(&function).map_or(0, |input| input.occurrences)
                 || self.cell(name).rebound
                 || !called_only
             {
@@ -273,7 +299,7 @@ impl CaptureSafety {
                 let name = name?;
                 let called_only = counted.reads.get(&name).copied().unwrap_or(0)
                     == counted.callee_reads.get(&name).copied().unwrap_or(0);
-                if declarations != calls.closures.get(&function).copied().unwrap_or(0)
+                if declarations != self.upvalues.get(&function).map_or(0, |input| input.occurrences)
                     || self.cell(name).rebound
                     || !called_only
                 {
@@ -318,7 +344,7 @@ impl CaptureSafety {
     /// The helper's by-value captures still agree with reads at a call site:
     /// no write to them follows a closure capturing them ([`CopyTiming`]).
     pub(crate) fn copies_unchanged(&self, function: usize) -> bool {
-        !self.exhausted && self.copied_upvalues.get(&function).is_none_or(|locals| locals.iter().all(|local| {
+        !self.exhausted && self.copied_upvalues.get(&function).is_none_or(|capture| capture.locals.iter().all(|local| {
             !self.cell(*local).assigned || self.copy_timing().get(local).is_some_and(|timing| {
                 !timing.unordered && timing.last_write.is_none_or(|write| write < timing.first_capture)
             })
@@ -335,7 +361,7 @@ impl CaptureSafety {
         if self.copies_unchanged(helper) {
             return true;
         }
-        !self.exhausted && self.copied_upvalues.get(&helper).is_none_or(|locals| locals.iter().all(|local| {
+        !self.exhausted && self.copied_upvalues.get(&helper).is_none_or(|capture| capture.locals.iter().all(|local| {
             if !self.cell(*local).assigned {
                 return true;
             }
@@ -357,16 +383,14 @@ impl CaptureSafety {
     fn creation_in(&self, mut function: Option<usize>, local: u64, timing: &CopyTiming) -> Option<u32> {
         while function != timing.owner {
             let identity = function?;
-            if self.calls.closures.get(&identity) != Some(&1)
-                || !self.copied_upvalues.get(&identity).is_some_and(|copied| copied.contains(&local))
-            {
+            let creation = self.copied_upvalues.get(&identity)?;
+            if self.upvalues.get(&identity)?.occurrences != 1 || !creation.locals.contains(&local) {
                 return None;
             }
-            let &(owner, order, loop_depth) = self.created.get(&identity)?;
-            if owner == timing.owner {
-                return (loop_depth == timing.loop_depth).then_some(order);
+            if creation.owner == timing.owner {
+                return (creation.loop_depth == timing.loop_depth).then_some(creation.order);
             }
-            function = owner;
+            function = creation.owner;
         }
         None
     }
@@ -481,7 +505,7 @@ impl CaptureSafety {
     /// The full census saw each function body once. Required before using
     /// ordinary tree walkers that do not track repeated closure identities.
     pub(crate) fn unique_function_bodies(&self) -> bool {
-        !self.exhausted && self.calls.closures.values().all(|&occurrences| occurrences == 1)
+        !self.exhausted && self.upvalues.values().all(|input| input.occurrences == 1)
     }
 
     /// A census that knows nothing, as one past its budget.
@@ -547,7 +571,7 @@ impl CaptureSafety {
         self.calls.bound.iter().filter_map(|(identity, &(_, binding))| {
             let name = binding?;
             self.upvalues.get(identity)
-                .is_some_and(|cells| cells.iter().any(|&id| self.cell(id).closure_written))
+                .is_some_and(|input| input.locals.iter().any(|&id| self.cell(id).closure_written))
                 .then_some(name)
         }).collect()
     }
@@ -586,7 +610,7 @@ impl CaptureSafety {
     pub(crate) fn register_of(&self, local: &crate::RcLocal, function: Option<usize>) -> bool {
         !self.exhausted
             && function.is_none_or(|function| {
-                self.upvalues.get(&function).is_some_and(|upvalues| !upvalues.contains(&local.stable_id()))
+                self.upvalues.get(&function).is_some_and(|input| !input.locals.contains(&local.stable_id()))
             })
     }
 
@@ -594,8 +618,8 @@ impl CaptureSafety {
     /// occurrence; union membership alone cannot prove an eager GETUPVAL read.
     pub(crate) fn upvalue_of(&self, local: &crate::RcLocal, function: Option<usize>) -> bool {
         !self.exhausted && function.is_some_and(|function| {
-            !self.ambiguous_upvalues.contains(&function)
-                && self.upvalues.get(&function).is_some_and(|upvalues| upvalues.contains(&local.stable_id()))
+            self.upvalues.get(&function).is_some_and(|input|
+                !input.ambiguous && input.locals.contains(&local.stable_id()))
         })
     }
 
@@ -894,27 +918,15 @@ impl CaptureSafety {
 
     fn closure<const FACTS: u8, const NODE_LIMIT: usize>(&mut self, closure: &crate::Closure, depth: usize, owner: Option<usize>) {
         let identity = triomphe::Arc::as_ptr(&closure.function.0) as usize;
-        if FACTS >= TIMING {
-            *self.calls.closures.entry(identity).or_default() += 1;
-        }
-        if FACTS >= FULL {
-            self.created.entry(identity).or_insert((owner, self.statement_order, self.loops));
-        }
-        if FACTS >= CAPTURES {
+        let first = if FACTS >= CAPTURES {
             let incoming = closure.upvalues.iter().map(|capture| {
                 let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
                 local.stable_id()
-            }).collect::<CaptureSet>();
-            match self.upvalues.entry(identity) {
-                std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(incoming); }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if entry.get() != &incoming {
-                        self.ambiguous_upvalues.insert(identity);
-                        for &id in incoming.iter() { entry.get_mut().insert(id); }
-                    }
-                }
-            }
-        }
+            }).collect();
+            self.upvalues.entry(identity).or_default().observe(incoming)
+        } else {
+            self.shape_visited.insert(identity)
+        };
         for capture in &closure.upvalues {
             if !self.spend::<NODE_LIMIT>(depth) { return; }
             if FACTS >= CAPTURES {
@@ -926,15 +938,18 @@ impl CaptureSafety {
             if FACTS >= FULL {
                 let (Upvalue::Ref(local) | Upvalue::Copy(local)) = capture;
                 if matches!(capture, Upvalue::Copy(_)) {
-                    self.copied_upvalues.entry(identity).or_default().insert(local.stable_id());
+                    self.copied_upvalues.entry(identity).or_insert_with(|| CapturedCopies {
+                        locals: CaptureSet::default(), owner,
+                        order: self.statement_order, loop_depth: self.loops,
+                    }).locals.insert(local.stable_id());
                 }
                 // A cell's closure may copy it into a nested one at any later time.
                 self.events.push(Event::Captured { local: local.stable_id(), owner, order: self.statement_order });
             }
         }
-        if self.visited.insert(identity) {
+        if first {
             // The two write censuses need the function's incoming cells.
-            let upvalues = if FACTS >= TIMING { self.upvalues[&identity].clone() } else { Default::default() };
+            let upvalues = if FACTS >= TIMING { self.upvalues[&identity].locals.clone() } else { Default::default() };
             let (loops, statement_order) = (std::mem::take(&mut self.loops), self.statement_order);
             let function = closure.function.0.lock();
             if FACTS >= FULL {
@@ -1456,6 +1471,38 @@ mod tests {
     }
 
     #[test]
+    fn closure_occurrences_keep_union_ambiguity_and_copy_sites_separate() {
+        let pool: Vec<_> = (0..4).map(|_| crate::RcLocal::default()).collect();
+        for first in 0..16 {
+            for next in 0..16 {
+                let handle = by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function::default())));
+                let identity = triomphe::Arc::as_ptr(&handle.0) as usize;
+                let occurrence = |mask, copy| {
+                    let upvalues = pool.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0)
+                        .map(|(_, local)| if copy { Upvalue::Copy(local.clone()) } else { Upvalue::Ref(local.clone()) })
+                        .collect();
+                    RValue::Closure(crate::Closure { node_origin: Default::default(), function: handle.clone(), upvalues })
+                };
+                // Repeating the union cannot clear a previous disagreement.
+                let body = Block(vec![crate::Return::new(vec![
+                    occurrence(first, false), occurrence(next, true), occurrence(first | next, false),
+                ]).into()]);
+                let facts = CaptureSafety::new(&body);
+                assert!(!facts.unique_function_bodies());
+                assert_eq!(facts.upvalues[&identity].occurrences, 3);
+                assert_eq!(facts.copied_upvalues.contains_key(&identity), next != 0);
+                for (i, local) in pool.iter().enumerate() {
+                    let captured = (first | next) & (1 << i) != 0;
+                    assert_eq!(facts.register_of(local, Some(identity)), !captured);
+                    assert_eq!(facts.upvalue_of(local, Some(identity)), first == next && captured);
+                    assert_eq!(facts.copied_upvalues.get(&identity)
+                        .is_some_and(|site| site.locals.contains(&local.stable_id())), next & (1 << i) != 0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn capture_census_answers_captures_as_the_full_census() {
         let locals: Vec<crate::RcLocal> = (0..4).map(|_| crate::RcLocal::default()).collect();
         let function = |body: Vec<Statement>| by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function {
@@ -1551,7 +1598,7 @@ mod tests {
         let safety = CaptureSafety::writes_for_read_timing(&body);
         assert!(!safety.never_reassigned(&cell));
         assert!(safety.closure_written(&cell));
-        assert_eq!(safety.calls.closures[&identity], 2);
+        assert_eq!(safety.upvalues[&identity].occurrences, 2);
 
         closure.function.lock().body.0.push(crate::Return::new(vec![closure.clone().into()]).into());
         for safety in [CaptureSafety::writes_for_read_timing(&body)] {
