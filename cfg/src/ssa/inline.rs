@@ -1228,6 +1228,7 @@ fn fold_table_constructor_field_assignments(
     local_usages: &mut Usages,
     upvalue_to_group: &IndexMap<ast::RcLocal, ast::RcLocal>,
     sized_by_stores: bool,
+    caller_line: Option<u32>,
     usage_changed: &mut impl FnMut(&ast::RcLocal),
 ) -> bool {
     let mut changed = false;
@@ -1252,6 +1253,13 @@ fn fold_table_constructor_field_assignments(
         }
 
         let table_index = i;
+        // Preserve the returned shape of an earlier helper. Stores in the
+        // caller can overwrite even literal defaults before the table's
+        // first use. Keep them separate until the helper matcher has run.
+        // A line difference only defers folding, never proves a call.
+        let copied_before = caller_line.filter(|&entry|
+            matches!(table.2, ast::TableShape::Template { .. })
+                && table.1.1.last().is_some_and(|line| line < entry));
         let initial_len = block[table_index].as_assign().unwrap().right[0]
             .as_table()
             .unwrap()
@@ -1260,6 +1268,11 @@ fn fold_table_constructor_field_assignments(
         let mut listed = None;
         i += 1;
         while i < block.len() {
+            if copied_before.is_some_and(|entry| block[i].as_assign()
+                .and_then(|store| store.node_origin.1.first()).is_some_and(|line| line >= entry))
+            {
+                break;
+            }
             let Some((key, value)) = block[i]
                 .as_assign()
                 .and_then(|assign| field_assignment_parts(assign, &object_local))
@@ -1531,6 +1544,7 @@ pub fn inline_with_readonly_captures(
         drop(dead_timer);
         let _tables_timer = ast::prof::Timer::new(&ast::prof::I_TABLES);
         let sized_by_stores = function.globals.sized_by_stores;
+        let caller_line = function.globals.defined_on.get(function.id).copied();
         for node_index in 0..schedule.nodes.len() {
             let node = schedule.nodes[node_index];
             let block = function.block_mut(node).unwrap();
@@ -1541,6 +1555,7 @@ pub fn inline_with_readonly_captures(
                 &mut local_usages,
                 upvalue_to_group,
                 sized_by_stores,
+                caller_line,
                 &mut |local| schedule.usage_changed(local),
             );
             if folded {
@@ -1791,12 +1806,34 @@ mod tests {
                     vec![ast::Literal::Number(1.0).into()]).into(),
             ]);
             assert_eq!(fold_table_constructor_field_assignments(&mut block, &mut super::Usages::default(),
-                &IndexMap::default(), sized_by_stores, &mut |_| {}), folds, "{sized_by_stores} {hash}");
+                &IndexMap::default(), sized_by_stores, None, &mut |_| {}), folds, "{sized_by_stores} {hash}");
+        }
+    }
+
+    #[test]
+    fn returns_an_earlier_template_before_applying_the_callers_stores() {
+        for (owner, created, updated, folds) in [
+            (Some(20), 3, 21, false), (Some(20), 3, 20, false), (Some(20), 3, 5, true),
+            (Some(20), 20, 21, true), (None, 3, 21, true), (Some(20), 3, 0, true)
+        ] {
+            let object = RcLocal::default();
+            let mut table = Table(vec![(Some(string("enabled")), boolean(false))],
+                Default::default(), ast::TableShape::Template { keys: 1 });
+            table.1.1 = ast::source_lines::SourceLines::at(created);
+            let mut update = field_assign(&object, string("enabled"), boolean(true));
+            update.as_assign_mut().unwrap().node_origin.1 = ast::source_lines::SourceLines::at(updated);
+            let mut block = Block(vec![
+                Assign::new(vec![object.clone().into()], vec![table.into()]).into(), update,
+            ]);
+            assert_eq!(fold_table_constructor_field_assignments(&mut block,
+                &mut super::Usages::default(), &IndexMap::default(), true, owner, &mut |_| {}), folds);
+            assert_eq!(first_table(&block).0[0].1, boolean(folds));
+            assert_eq!(block[1].as_empty().is_some(), folds);
         }
     }
 
     fn fold_fields(block: &mut Block) -> bool {
-        fold_table_constructor_field_assignments(block, &mut super::Usages::default(), &IndexMap::default(), true, &mut |_| {})
+        fold_table_constructor_field_assignments(block, &mut super::Usages::default(), &IndexMap::default(), true, None, &mut |_| {})
     }
 
     fn inline_block(block: Block) -> Block {
@@ -2389,6 +2426,7 @@ mod tests {
             &mut super::Usages::default(),
             &protected,
             true,
+            None,
             &mut |_| {},
         ));
         assert_eq!(captured.to_string(), before);

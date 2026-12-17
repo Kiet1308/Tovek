@@ -124,11 +124,18 @@ enum ReturnRole {
 
 struct FunctionRoles {
     parameters: Vec<u64>,
+    key_value_slots: Option<[u8; 2]>,
     // Only a straight-line body with a fixed tuple of scalar local/field
     // reads. Field names describe result roles, not effect-free value aliases.
     // Never a guessed open pack, implicit nil, branch or nested-function return.
     returns: Option<Vec<ReturnRole>>,
     variadic: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CallTarget {
+    id: u64,
+    rebuilt: bool,
 }
 
 struct ResultUse {
@@ -160,7 +167,7 @@ struct Graph {
     reads: Vec<(u64, String)>,
     derived: Vec<(u64, String, &'static str)>,
     joins: Vec<(u64, u64, u64)>,
-    calls: Vec<(Option<u64>, Vec<Option<u64>>)>,
+    calls: Vec<(Option<CallTarget>, Vec<Option<u64>>)>,
     /// `local value = use(state)`: (value, state).
     state_reads: Vec<(u64, u64)>,
     /// Locals declared as a table constructor.
@@ -175,8 +182,7 @@ struct Graph {
     /// `local a, b = helper(...)` calls the de-inliner rebuilt: (helper,
     /// result locals, the constant arguments by position).
     rebuilt_results: Vec<(u64, Vec<Option<u64>>, Vec<Option<RValue>>)>,
-    /// The function each local is declared as, read only for the helpers of
-    /// `rebuilt_results`.
+    /// Function bodies used to name the result locals of rebuilt calls.
     closures: BTreeMap<u64, Arc<Mutex<Function>>>,
     report: Report,
 }
@@ -657,7 +663,7 @@ impl Graph {
             self.merge_bases.push(base.stable_id());
         }
         self.calls.push((
-            local_id(&call.value),
+            local_id(&call.value).map(|id| CallTarget { id, rebuilt: call.rebuilt.is_some() }),
             call.arguments.iter().map(local_id).collect(),
         ));
         if matches!(&*call.value, RValue::Global(g) if g.0 == b"assert")
@@ -951,6 +957,7 @@ impl Graph {
                                     });
                                     self.functions.insert(local.stable_id(), FunctionRoles {
                                         parameters: function.parameters.iter().map(RcLocal::stable_id).collect(),
+                                        key_value_slots: roles::key_value_slots(&function),
                                         returns, variadic: function.is_variadic,
                                     });
                                 }
@@ -1087,8 +1094,9 @@ impl Graph {
                 self.report.refused_edges += 1;
             }
         }
+        let mut record_roles = Vec::new();
         for (callee, arguments) in &self.calls {
-            let Some(id) = callee.filter(|id| self.resolvable_function(*id)) else {
+            let Some(CallTarget { id, rebuilt }) = callee.filter(|target| self.resolvable_function(target.id)) else {
                 self.report.unresolved_calls += 1;
                 continue;
             };
@@ -1103,6 +1111,22 @@ impl Graph {
                 self.report.refused_edges += 1;
                 continue;
             }
+            // A restored constructor call moves the table uses out of
+            // its caller. Keep those roles on the caller's parameters,
+            // without treating the two bindings as aliases.
+            if rebuilt
+                && let Some([key, value]) = function.key_value_slots.map(|slots| slots.map(usize::from))
+                && let (Some(k), Some(v)) = (arguments[key], arguments[value])
+                && k != v
+            {
+                for (slot, actual, name) in [(key, k, "key"), (value, v, "value")] {
+                    if self.immutable(parameters[slot]) && self.immutable(actual)
+                        && self.nodes[&actual].kind == "parameter"
+                    {
+                        record_roles.push((actual, name, parameters[slot], id));
+                    }
+                }
+            }
             for (parameter, argument) in parameters.iter().zip(arguments) {
                 if let Some(argument) = argument
                     && self.immutable(*parameter)
@@ -1113,6 +1137,13 @@ impl Graph {
                     self.report.refused_edges += 1;
                 }
             }
+        }
+        for (id, name, parameter, helper) in record_roles {
+            self.candidate(id, Candidate {
+                name: name.into(), priority: 81, reason: "rebuilt_record_input",
+                witness: report_witness(self.options.emit_report, || format!("return field {name} in helper b{helper}")),
+                from_binding: Some(parameter),
+            });
         }
         let mut result_fields = Vec::new();
         for result in &self.results {
@@ -2003,10 +2034,11 @@ mod tests {
                     let callee = locals[index].stable_id();
                     graph.functions.insert(callee, FunctionRoles {
                         parameters: vec![locals[next() % 24].stable_id()],
+                        key_value_slots: None,
                         returns: Some(vec![ReturnRole::Binding(locals[next() % 24].stable_id()), ReturnRole::Field("payload".into())]),
                         variadic: index == 7,
                     });
-                    graph.calls.push((Some(callee), vec![Some(locals[next() % 32].stable_id())]));
+                    graph.calls.push((Some(CallTarget { id: callee, rebuilt: false }), vec![Some(locals[next() % 32].stable_id())]));
                     graph.results.push(ResultUse { callee: Some(callee), arguments: Some(1),
                         destinations: vec![Some(locals[next() % 24].stable_id()), Some(locals[next() % 24].stable_id())] });
                 }
@@ -3014,6 +3046,41 @@ mod tests {
             assert_eq!(selected.to_string(), if conflict { "v" } else { "props3" });
             if !conflict {
                 assert!(report.bindings.iter().flat_map(|r| &r.candidates).any(|c| c.reason == "private_diamond_role_consensus"));
+            }
+        }
+    }
+
+    #[test]
+    fn key_value_roles_follow_only_unambiguous_rebuilt_arguments() {
+        use crate::call_origins::Kind;
+        for case in ["fields", "source", "duplicate", "computed", "same", "mutable", "reassigned", "short", "named"] {
+            let helper = local("make");
+            let (key, value) = (local("a"), local("b"));
+            let mut entries = vec![(Some(text("key")), key.clone().into()), (Some(text("value")), value.clone().into())];
+            if case == "duplicate" { entries.push((Some(text("key")), value.clone().into())); }
+            if case == "computed" { entries.push((Some(global("field")), value.clone().into())); }
+            let body = Block(vec![Return::new(vec![Table::new(entries).into()]).into()]);
+            let (x, y) = (local(if case == "named" { "customer" } else { "object" }), local("p"));
+            let mut args = vec![y.clone().into(), x.clone().into()];
+            if case == "same" { args[0] = x.clone().into(); }
+            if case == "short" { args.pop(); }
+            let mut call = Call::new(helper.clone().into(), args);
+            call.rebuilt = (case != "source").then_some(Kind::StatementDeinline);
+            let mut uses = Vec::new();
+            if case == "mutable" { uses.push(Assign::new(vec![x.clone().into()], vec![global("other")]).into()); }
+            uses.push(Return::new(vec![call.into()]).into());
+            let mut root = vec![declare(&helper, closure(vec![value, key.clone()], body))];
+            if case == "reassigned" { root.push(Assign::new(vec![helper.clone().into()], vec![global("other")]).into()); }
+            root.extend(function(vec![x.clone(), y.clone()], uses).0);
+            let report = run(&Block(root));
+            let evidence = report.bindings.iter().find(|row| row.id == x.stable_id()).unwrap()
+                .candidates.iter().find(|candidate| candidate.reason == "rebuilt_record_input");
+            if matches!(case, "fields" | "named") {
+                assert_eq!(evidence.unwrap().from_binding, Some(key.stable_id()));
+                assert_eq!(x.to_string(), if case == "fields" { "key" } else { "customer" });
+                assert_eq!(y.to_string(), "value");
+            } else {
+                assert!(evidence.is_none(), "{case}");
             }
         }
     }

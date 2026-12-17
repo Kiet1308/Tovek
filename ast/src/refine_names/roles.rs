@@ -200,6 +200,30 @@ pub(super) fn defaulted(value: &RValue) -> Option<&RcLocal> {
     (present.as_local() == Some(local) && absent.as_local() != Some(local)).then_some(local)
 }
 
+/// The two field values of a key/value record can come from parameters
+/// in either order. Require two different direct inputs to a single
+/// returned table. A dynamic key might overwrite an earlier field.
+pub(super) fn key_value_slots(f: &crate::Function) -> Option<[u8; 2]> {
+    let [crate::Statement::Return(ret)] = &f.body.0[..] else { return None };
+    let [RValue::Table(table)] = &ret.values[..] else { return None };
+    if f.is_variadic || !(2..=32).contains(&f.parameters.len()) || table.0.len() > 64 {
+        return None;
+    }
+    let mut pair = [None; 2];
+    for (key, value) in &table.0 {
+        let field = match string(key.as_ref()?)? {
+            "key" => 0,
+            "value" => 1,
+            _ => continue,
+        };
+        let source = value.as_local()?;
+        let slot = f.parameters.iter().position(|p| p == source)?;
+        if pair[field].replace(slot as u8).is_some() { return None; }
+    }
+    let [Some(key), Some(value)] = pair else { return None };
+    (key != value).then_some([key, value])
+}
+
 /// The initial and target values of a state record are seeded from
 /// one input. Require the two fields on this same constructor.
 pub(super) fn state_seed(table: &crate::Table) -> Option<&RcLocal> {

@@ -66,7 +66,7 @@ impl Graph {
         let mut invoked = FxHashSet::default();
         let mut cleaned = FxHashSet::default();
         for (callee, args) in &self.calls {
-            let (Some(id), [arg]) = (callee, &args[..]) else {
+            let (Some(super::CallTarget { id, .. }), [arg]) = (callee, &args[..]) else {
                 continue;
             };
             invoked.insert(*id);

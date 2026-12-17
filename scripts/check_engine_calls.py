@@ -691,6 +691,29 @@ log(f.choose(false, 12))
 log(f.manual(true, nil))
 log(f.manual(false, 12))
 """,
+    "inlined_record_overrides": """
+local old = {key = 7}
+local key = {compareTo = function(_, other) log("compare", other); return other - 8 end}
+for _, name in {"attach", "direct"} do
+    local a = f[name](key, false, old)
+    local b = f[name](key, nil, nil)
+    log(name, a.key == key, a.value, a.weight, a.enabled, a.parent == old, rawget(b, "value"))
+    log(a.origin.x, a.origin.y, a.origin == b.origin)
+    a.origin.x = 11
+    log(b.origin.x)
+    for field in a do log("field", field) end
+end
+local same = {key = 8}
+log("early", f.attach(key, "same", same) == same)
+local observed
+local function callback(node)
+    log("before", node.enabled, node.weight, node.parent, node.origin.x, node.origin.y)
+    observed = node
+    return 42, 64
+end
+local out = f.computed(key, "payload", callback)
+log("after", out == observed, out.weight)
+""",
     "inlined_record": """
 local a,b,c = f.points()
 log(a.x, a.y, b.x, b.y, c.x, c.y, a == b, b == c)
@@ -719,6 +742,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_argument_schedule": 3,
             "inlined_result_transport": 3,
             "inlined_intermediate": 2,
+            "inlined_record_overrides": 3,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
             "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
@@ -895,6 +919,11 @@ def main():
                                     for callee in entry["committed"])
                     if owners != sorted((event["owner"], event["helper"]) for event in events):
                         raise ValueError(f"{name}: wrong callback attribution: {owners}")
+                if name == "inlined_record_overrides" and opt == 2:
+                    counts = [(entry["proto"], entry["calls"]) for entry in report[0]["calls_by_helper"]]
+                    if (sorted(counts) != [(0, 1), (1, 2)] or b"function attach(key, value, parent)" not in source
+                            or b"= buildNode(key, value)" not in source):
+                        raise ValueError(f"lost constructor, caller stores or binding roles: {counts}")
                 if name == "inlined_intermediate" and opt == 2:
                     choices = [(entry["caller"], m["prototype"], m["arguments"])
                                for entry in report[0]["engine"]["closed_helpers"]
