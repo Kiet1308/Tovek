@@ -741,6 +741,10 @@ impl Progress {
         let counted = self.probed.entry((function, hit.f_local.clone())).or_insert((0, hit.proto, true));
         counted.0 += hit.shaped;
         counted.2 &= hit.by_lines;
+        if crate::env_flag!("MEDAL_TRACE_EVIDENCE") {
+            let args: Vec<String> = hit.args.iter().map(|arg| arg.to_string()).collect();
+            eprintln!("PROBE helper={} {} shaped={} by_lines={} ({})", hit.f_local, hit.mode, hit.shaped, hit.by_lines, args.join(", "));
+        }
     }
 
     /// Whether line info shows no copy in `function`: no target has a role there.

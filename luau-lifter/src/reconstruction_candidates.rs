@@ -406,6 +406,14 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
             .or_insert_with(|| lines_after(&functions[helper as usize], &lines[helper as usize], from))
             .contains(&to)
     };
+    // A helper's copies of `inner` in its own code, when no loop of it could
+    // be unrolled into more of them in a copy.
+    let loops: Vec<bool> = functions
+        .iter()
+        .map(|function| {
+            function.instructions.iter().any(|instruction| matches!(opcode_of(instruction), LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP))
+        })
+        .collect();
     let mut copies = ast::deinline::evidence::Copies::new(main);
     // The callers with a fully folded copy or a constant inside a copy,
     // whose constant references are counted once every copy is.
@@ -643,6 +651,10 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
         // The copy going on is one load of a constant, folded whole: the
         // next operation on the helper's line is another copy.
         let mut complete = false;
+        // The copies of other helpers begun right inside `current`, by
+        // helper, and whether its own code ran since the last one.
+        let mut begun: Vec<(u32, u32)> = Vec::new();
+        let mut own_code = false;
         // The function literals the caller made since its last statement
         // while no copy went on, and those of the copy going on
         // (`copy_literals`), made right before it (its arguments) or in it:
@@ -908,9 +920,35 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
                     } else {
                         [innermost(line, opcode, pc).or_else(|| literal_at(&copy_literals, line, opcode, pc)), None]
                     };
+                    let mut another = false;
                     for inner in fresh.into_iter().flatten() {
                         if inner == helper || nested.iter().any(|state| state.0 == inner) {
                             continue;
+                        }
+                        if nested.is_empty() && !through_literal {
+                            let at = begun.iter().position(|&(seen, _)| seen == inner).unwrap_or_else(|| {
+                                begun.push((inner, 0));
+                                begun.len() - 1
+                            });
+                            begun[at].1 += 1;
+                            // One more than the helper's code holds: the copy
+                            // ended, and another follows right after it
+                            // (`range(1, 2), range(3, 4)`, each with its own
+                            // copy of `random`).
+                            let held = copies.copies.get(&(helper, inner)).copied().unwrap_or(0);
+                            let more = held > 0 && begun[at].1 > held && !loops[helper as usize];
+                            // Its first operand is all that shows the next copy
+                            // where the inner one's line goes on after it.
+                            if more && own_code {
+                                *copies.copies.entry((caller_id, helper)).or_default() += 1;
+                                begun.clear();
+                                begun.push((inner, 1));
+                                current = Some(start_copy(helper, helpers[helper as usize].as_ref().unwrap().first, pc));
+                            } else if more {
+                                another = true;
+                                break;
+                            }
+                            own_code = false;
                         }
                         if ast::env_flag!("MEDAL_TRACE_COPIES") {
                             let around = nested.last().map_or(helper, |state| state.0);
@@ -920,6 +958,11 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
                         nested.push(start_copy(inner, line, pc));
                         nested_in = Some(inner);
                     }
+                    if another {
+                        current = None;
+                        last_line = None;
+                        continue;
+                    }
                 } else if nested.is_empty() && fold_copy(&mut copies, helper, helper, pc) {
                     // Another copy, folded whole, right after one on the
                     // helper's line (`f(frames(k), frames(2))`): the helper's
@@ -927,6 +970,7 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
                     *copies.copies.entry((caller_id, helper)).or_default() += 1;
                     complete = true;
                 }
+                own_code |= nested.is_empty();
                 if let Some(inner) = nested_in {
                     copies.present.insert((caller_id, inner));
                     for outer in std::iter::once(helper).chain(nested.iter().map(|state| state.0)).filter(|&outer| outer != inner) {
@@ -952,6 +996,8 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
                 }
             };
             nested.clear();
+            begun.clear();
+            own_code = false;
             current = found.map(|inner| {
                 let helper = enclosing(inner, pc);
                 if ast::env_flag!("MEDAL_TRACE_COPIES") {
@@ -966,6 +1012,7 @@ pub(crate) fn inlined_copies(functions: &[Function], lines: &[Vec<Option<u32>>],
                     *copies.nested_copies.entry((caller_id, inner)).or_default() += 1;
                     copies.present.insert((caller_id, inner));
                     copies.nested.insert((caller_id, helper, inner));
+                    begun.push((inner, 1));
                     nested.push(start_copy(inner, line, pc));
                 }
                 start_copy(helper, line, pc)
@@ -1766,6 +1813,42 @@ mod tests {
             &[2, 3, 3, 3, 3, 5, 5, 9]), 1);
         // The caller's own use of the value stays on the copy's line.
         assert_eq!(count(&[LOP_GETUPVAL, LOP_CALL, LOP_MULK, LOP_ADDK, LOP_RETURN], &[3, 3, 3, 3, 9]), 1);
+    }
+
+    #[test]
+    fn copies_are_told_apart_by_the_copies_inside_them() {
+        use OpCode::*;
+        // p0, line 2: `random()`; p1, line 5: `return lo + random() * (hi -
+        // lo)`, holding one copy of p0. Luau leaves the operations after an
+        // inlined call on that call's line.
+        let random = || prototype(1, &[LOP_GETUPVAL, LOP_CALL, LOP_RETURN]);
+        let range = |tail: &[OpCode]| prototype(4, &[&[LOP_GETUPVAL, LOP_CALL, LOP_SUB, LOP_MUL, LOP_ADD], tail, &[LOP_RETURN]].concat());
+        let main = || prototype(1, &[LOP_NEWCLOSURE, LOP_NEWCLOSURE, LOP_NEWCLOSURE, LOP_RETURN]);
+        let copy = [LOP_LOADN, LOP_GETUPVAL, LOP_CALL, LOP_MULK, LOP_ADD];
+        let count = |tail: &[OpCode], body: &[OpCode], own: &[u32]| {
+            let lines = vec![
+                vec![Some(2); 3],
+                [&[Some(2), Some(2), Some(5), Some(5), Some(5)], &vec![Some(5); tail.len()][..], &[Some(5)]].concat(),
+                own.iter().copied().map(Some).collect(),
+                vec![Some(1), Some(4), Some(8), Some(10)],
+            ];
+            let mut caller = prototype(8, body);
+            for instruction in &mut caller.instructions {
+                if matches!(instruction, Instruction::BC { op_code: LOP_LOADN, .. }) {
+                    *instruction = Instruction::AD { op_code: LOP_LOADN, a: 0, d: 3, aux: 0 };
+                }
+            }
+            let copies = inlined_copies(&[random(), range(tail), caller, main()], &lines, 3).unwrap();
+            (copies.copies(Some(2), 1), copies.copies(Some(2), 0))
+        };
+        // `range(1, 2), range(3, 4)`.
+        let pair = [&copy[..], &copy, &[LOP_RETURN]].concat();
+        assert_eq!(count(&[], &pair, &[5, 2, 2, 2, 2, 5, 2, 2, 2, 2, 9]), (2, 0));
+        // `range(1, 2), random()`: none of `range`'s code before the second.
+        let mixed = [&copy[..], &[LOP_GETUPVAL, LOP_CALL, LOP_RETURN]].concat();
+        assert_eq!(count(&[], &mixed, &[5, 2, 2, 2, 2, 2, 2, 9]), (1, 1));
+        // A loop of the helper may have been unrolled: no more than one.
+        assert_eq!(count(&[LOP_FORNLOOP], &pair, &[5, 2, 2, 2, 2, 5, 2, 2, 2, 2, 9]).0, 1);
     }
 
     #[test]
