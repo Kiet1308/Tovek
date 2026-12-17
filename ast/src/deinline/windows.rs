@@ -176,10 +176,12 @@ impl Windows {
     pub fn returned<'a>(&'a mut self, suffix: &'a [Statement]) -> &'a [Statement] {
         self.returned
             .get_or_insert_with(|| {
-                (suffix.last().is_some_and(void) || suffix.iter().enumerate().any(|(i, node)| {
-                    !Form::of(node).borrowable(node, i + 1 == suffix.len())
-                }))
-                    .then(|| canon(suffix))
+                (suffix.last().is_some_and(void)
+                    || suffix
+                        .iter()
+                        .enumerate()
+                        .any(|(i, node)| !Form::of(node).borrowable(node, i + 1 == suffix.len())))
+                .then(|| canon(suffix))
             })
             .as_deref()
             .unwrap_or(suffix)
@@ -260,15 +262,32 @@ impl Forms {
         let as_tail = matches!(stmts[last], Statement::If(_));
         let needed = if as_tail { last } else { range.end };
         if needed > end {
-            self.middle.extend(
-                stmts[end..needed]
-                    .iter()
-                    .map(|s| canon_statement(s.clone(), false)),
-            );
+            let tails = &mut self.tails;
+            self.middle.extend((end..needed).map(|i| {
+                let statement = &stmts[i];
+                // A loop backedge always stops tail propagation. The same
+                // canonical body works in a singleton, in the middle and at
+                // the end. Keep it across disjoint reads of this revision.
+                if matches!(
+                    statement,
+                    Statement::While(_)
+                        | Statement::Repeat(_)
+                        | Statement::NumericFor(_)
+                        | Statement::GenericFor(_)
+                ) {
+                    tails
+                        .entry(i)
+                        .or_insert_with(|| canon_statement(statement.clone(), false))
+                        .clone()
+                } else {
+                    canon_statement(statement.clone(), false)
+                }
+            }));
         }
         if as_tail {
             if last == self.begin + self.middle.len() {
-                self.middle.push(self.tails.remove(&last).unwrap_or_else(tail));
+                self.middle
+                    .push(self.tails.remove(&last).unwrap_or_else(tail));
             } else {
                 let replacement = self.tails.entry(last).or_insert_with(tail);
                 std::mem::swap(&mut self.middle[last - self.begin], replacement);

@@ -18642,6 +18642,45 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_windows_share_a_normalized_loop_until_it_changes() {
+        let held = local("held");
+        let loop_at = |value| crate::While::new(
+            global("running"),
+            Block(vec![if_stmt(
+                global("flag"),
+                vec![assign_local(&held, number(value), false)],
+                vec![assign_local(&held, number(2.0), false)],
+            )]),
+        ).into();
+        let body = |statement: &Statement| match statement {
+            Statement::While(node) => node.block.clone(),
+            _ => panic!("expected a while loop"),
+        };
+        for singleton_first in [false, true] {
+            let mut nodes = vec![print_x(), loop_at(1.0), print_x()];
+            let mut cache = windows::Windows::default();
+            let read = |cache: &mut windows::Windows, nodes: &[Statement], single| {
+                let (start, width, offset) = if single { (1, 1, 0) } else { (0, 3, 1) };
+                let window = cache.get(nodes, start, width, || true);
+                assert_eq!(format!("{window:?}"), format!("{:?}", canon(&nodes[start..start + width])));
+                body(&window[offset])
+            };
+            let first = read(&mut cache, &nodes, singleton_first);
+            assert!(!Arc::ptr_eq(&first, &body(&nodes[1])));
+            cache.clear();
+            assert!(Arc::ptr_eq(&first, &read(&mut cache, &nodes, !singleton_first)));
+            nodes[1] = loop_at(3.0);
+            cache.spliced(&nodes, 1, 1, 1);
+            assert!(!Arc::ptr_eq(&first, &read(&mut cache, &nodes, true)));
+            nodes.insert(0, print_x());
+            cache.spliced(&nodes, 0, 0, 1);
+            assert!(matches!(cache.get(&nodes, 1, 1, || true), [Statement::Call(_)]));
+            let moved = cache.get(&nodes, 2, 1, || true);
+            assert_eq!(format!("{moved:?}"), format!("{:?}", canon(&nodes[2..3])));
+        }
+    }
+
+    #[test]
     fn changing_the_last_if_does_not_rewrite_another_windows_middle() {
         let branch = || if_stmt(global("condition"), vec![return_one(number(1.0))], vec![return_one(number(2.0))]);
         let mut block = vec![print_x(), print_x(), branch(), print_x(), branch(), print_x()];
