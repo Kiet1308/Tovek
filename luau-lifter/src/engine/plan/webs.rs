@@ -322,6 +322,8 @@ impl Webs {
         inner: &dyn Fn(ValueId) -> bool,
     ) {
         let n = ir.values.len();
+        // The operations each loop runs again.
+        let mut rounds: Option<Vec<std::ops::Range<usize>>> = None;
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
             if opcode(ir.instruction(id)) != LOP_MOVE || !copied(op) {
@@ -407,7 +409,28 @@ impl Webs {
                         || !beside
                         || stores.iter().any(|&store| follows(here, store) && follows(store, used)))
             };
-            let apart = !old.iter().any(overwritten)
+            // The next round reads the source again, from before the loop.
+            let made = match ir.value(source).definition {
+                Definition::Result(made) => made.index(),
+                Definition::Join { block, .. } => ir.blocks[block.index()].ops.start as usize,
+                _ => 0,
+            };
+            let rounds = rounds.get_or_insert_with(|| {
+                let first = |block: BlockId| ir.blocks[block.index()].ops.indices();
+                let loops = flow.loops.iter().map(|l| first(l.head).start..first(l.latch).end);
+                let steps = ir.ops.iter().enumerate().filter_map(|(i, op)| match op.form {
+                    Form::For(pair) => Some(i + 1..ir.by_pc[pair.step.index()].index() + 1),
+                    _ => None,
+                });
+                loops.chain(steps).collect()
+            });
+            let again = rounds.iter().any(|round| {
+                round.contains(&i)
+                    && made < round.start
+                    && stores.iter().any(|(store, _)| round.contains(store))
+            });
+            let apart = !again
+                && !old.iter().any(overwritten)
                 && !new.iter().filter(|&&(j, _)| j > first).any(|&stored| {
                     follows(stored, here) || old.iter().any(|&used| follows(stored, used))
                 });

@@ -564,8 +564,12 @@ impl<'code> Builder<'_, 'code> {
                 input.value == value && first <= source && source <= last
             })
             .count();
-        let read = self.flow.reads[value.index()].0 as usize;
-        given + read == self.ir.value(value).uses as usize
+        // `x and true or false` tests the constant itself.
+        let (read, reader) = self.flow.reads[value.index()];
+        let tested = read == 0
+            || read == 1 && (first..=last).contains(&self.ir.op(reader).block.index());
+        tested
+            && given + read as usize == self.ir.value(value).uses as usize
             && matches!(self.ir.value(value).definition, Definition::Result(load)
                 if self.ir.op(load).block.index() >= first)
     }
