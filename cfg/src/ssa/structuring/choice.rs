@@ -76,13 +76,98 @@ impl<'a> Arm<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    Automatic,
+    Expression,
+    Declaration,
+}
+
+/// A literal may travel directly on a branch edge. Only recover a
+/// one-line expression when the other value and its use agree with that
+/// layout. A result on an earlier line gets its own binding so that later
+/// operand lowering does not reintroduce an anonymous temporary.
+fn constant_choice(
+    f: &Function,
+    head: NodeIndex,
+    test: &ast::If,
+    yes: &Arm<'_>,
+    no: &Arm<'_>,
+    captured: &impl Fn(&RcLocal) -> bool,
+) -> Option<Form> {
+    let via = match (yes.via, no.via) {
+        (None, Some(v)) if literal(yes.value) => Some(v),
+        (Some(v), None) if literal(no.value) => Some(v),
+        (None, None)
+            if literal(yes.value)
+                && no.value.as_local().is_some()
+                && matches!(&test.condition, RValue::Binary(_)) =>
+        {
+            None
+        }
+        _ => return None,
+    };
+    // A pre-existing short circuit may already share the literal
+    // fallback. Preserve its value and let the Boolean pass collapse
+    // both tests together instead of emitting the fallback twice.
+    if [yes.value, no.value].iter().any(|value| {
+        matches!(value, RValue::Binary(node) if matches!(node.operation,
+            ast::BinaryOperation::Or | ast::BinaryOperation::And))
+    }) || f.inlined_elsewhere
+        || yes.join == head
+        || captured(yes.parameter)
+        || f.predecessor_blocks(yes.join).nth(2).is_some()
+        || [&test.condition, yes.value, no.value]
+            .iter()
+            .any(|v| v.nests_deeper_than(ast::MAX_INLINED_DEPTH - 2))
+    {
+        return None;
+    }
+    let line = test.node_origin.1.first()?;
+    if test.node_origin.1.last() != Some(line) {
+        return None;
+    }
+    if let Some(v) = via {
+        let span = ast::source_lines::statement(&f.block(v)?[0]);
+        if span.first() != Some(line) || span.last() != Some(line) {
+            return None;
+        }
+    }
+    let first = f.block(yes.join)?.first()?;
+    let next = ast::source_lines::statement(first).first()?;
+    if next > line && !f.globals.is_copied(test.node_origin.1) {
+        return Some(Form::Declaration);
+    }
+    if next != line {
+        return None;
+    }
+    let single = |args: &[RValue]| matches!(args, [RValue::Local(x)] if x == yes.parameter);
+    match first {
+        Statement::Return(r) if single(&r.values) => Some(Form::Expression),
+        Statement::Assign(a) if a.left.len() == 1 && a.left[0].as_local().is_some() => match &a
+            .right[..]
+        {
+            [RValue::MethodCall(m) | RValue::Select(ast::Select::MethodCall(m))]
+                if single(&m.arguments) =>
+            {
+                Some(Form::Expression)
+            }
+            [RValue::Call(c) | RValue::Select(ast::Select::Call(c))] if single(&c.arguments) => {
+                Some(Form::Expression)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 struct Choice {
     parameter: RcLocal,
     join: NodeIndex,
     inputs: [RValue; 2],
     transports: [EdgeIndex; 2],
     remove: [Option<NodeIndex>; 2],
-    expression: bool,
+    form: Form,
 }
 
 impl Choice {
@@ -104,7 +189,10 @@ impl Choice {
         let remove = [then_arm.via, else_arm.via];
         // A full diamond must compute a private value, not perform two
         // alternative writes through distinct cells. Decline loop headers.
-        let mut expression = false;
+        let mut form = Form::Automatic;
+        if luau && let Some(kind) = constant_choice(f, head, test, &then_arm, &else_arm, captured) {
+            form = kind;
+        }
         if let [Some(a), Some(b)] = remove {
             if join == head || captured(param) {
                 return None;
@@ -128,7 +216,7 @@ impl Choice {
                         return None;
                     }
                 }
-                expression = true;
+                form = Form::Expression;
             }
             if [&test.condition, then_arm.value, else_arm.value]
                 .into_iter()
@@ -143,7 +231,7 @@ impl Choice {
             inputs: [then_arm.value.clone(), else_arm.value.clone()],
             transports: [then_arm.transport, else_arm.transport],
             remove,
-            expression,
+            form,
         })
     }
 
@@ -154,9 +242,9 @@ impl Choice {
             inputs: [yes, no],
             transports,
             remove,
-            expression,
+            form,
         } = self;
-        let value = if expression {
+        let value = if form != Form::Automatic {
             let branch = f
                 .block_mut(head)
                 .unwrap()
@@ -178,6 +266,9 @@ impl Choice {
         // inherits the same binding roles consulted by the expression check.
         let collapsed = [head, remove[0].unwrap_or(head), remove[1].unwrap_or(head)];
         let result = collapsed_value_local(f, &parameter, join, &collapsed);
+        if form == Form::Declaration {
+            result.0.lock().4.declared = true;
+        }
         // Both rows were checked to have exactly this one destination.
         for transport in transports {
             f.graph_mut()[transport].arguments[0].1 = result.clone().into();
@@ -197,6 +288,13 @@ impl Choice {
         block.insert(position, selected(result, value, lines));
         true
     }
+}
+
+fn literal(value: &ast::RValue) -> bool {
+    matches!(
+        value,
+        ast::RValue::Literal(ast::Literal::String(_) | ast::Literal::Number(_))
+    )
 }
 
 pub(super) fn collapse(
@@ -285,6 +383,67 @@ mod tests {
                 *expr.left.as_binary().unwrap().right,
                 ast::Literal::Number(1.0).into()
             );
+        }
+    }
+
+    #[test]
+    fn direct_constants_keep_only_the_proved_scalar_position() {
+        use ast::source_lines::SourceLines;
+        for case in [
+            "return",
+            "save",
+            "missing",
+            "multi",
+            "mixed",
+            "captured",
+            "helper",
+            "lua51",
+            "other_use",
+            "call",
+        ] {
+            let (mut f, head, join, param, _) = selection([false, true]);
+            let arm = f.conditional_edges(head).unwrap().1.target();
+            let at = SourceLines::at;
+            let test = f.block_mut(head).unwrap()[0].as_if_mut().unwrap();
+            test.node_origin.1 = at(if case == "missing" { 0 } else { 7 });
+            let rhs = f.block_mut(arm).unwrap()[0].as_assign_mut().unwrap();
+            rhs.node_origin.1 = at(if case == "multi" { 8 } else { 7 });
+            if case == "mixed" {
+                rhs.right[0] = ast::Binary::new(
+                    ast::Global::from("a").into(),
+                    ast::Literal::Number(1.0).into(),
+                    ast::BinaryOperation::Or,
+                )
+                .into();
+            }
+            let used = if case == "other_use" {
+                RcLocal::default()
+            } else {
+                param.clone()
+            };
+            let mut result: Statement = if case == "call" {
+                let call = ast::Call::new(ast::Global::from("use").into(), vec![used.into()]);
+                ast::Assign::new(vec![RcLocal::default().into()], vec![call.into()]).into()
+            } else {
+                ast::Return::new(vec![used.into()]).into()
+            };
+            ast::source_lines::seed_statement(&mut result, at(if case == "save" { 9 } else { 7 }));
+            f.block_mut(join).unwrap().push(result);
+            f.inlined_elsewhere = case == "helper";
+            let captured = |local: &RcLocal| case == "captured" && local == &param;
+            let before = param.0.lock().4;
+            let plan = Choice::propose(&f, head, &captured, case != "lua51").unwrap();
+            assert_eq!(param.0.lock().4, before);
+            assert_eq!(plan.form == Form::Declaration, case == "save", "{case}");
+            assert_eq!(
+                plan.form == Form::Expression,
+                matches!(case, "return" | "call"),
+                "{case}"
+            );
+            if plan.form != Form::Automatic {
+                assert!(plan.apply(&mut f, head));
+                assert_eq!(param.0.lock().4.declared, case == "save");
+            }
         }
     }
 
