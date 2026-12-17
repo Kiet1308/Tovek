@@ -1,7 +1,7 @@
 //! Per-chunk data. Compute before entering the retry loop. Nothing in this
 //! module depends on presentation, the number of workers, or observer flags.
 
-use super::recover::calls::RetainedCalls;
+use super::recover::{calls::RetainedCalls, copies};
 use std::{borrow::Cow, cell::OnceCell, rc::Rc, sync::Arc};
 
 use ast::{deinline::evidence, reconstruction_search};
@@ -27,6 +27,8 @@ pub(super) struct Facts<'a> {
     pub self_updates: Vec<bool>,
     pub lines_known: bool,
     pub copies: Option<Rc<evidence::Copies>>,
+    /// The calls put back in place of inlined copies.
+    pub restored: copies::Restored,
     // Absence here means a chunk larger than the whole-file search budget.
     // Its line tables are decoded one function at a time to bound peak memory.
     lines: Option<Rc<Vec<Vec<Option<u32>>>>>,
@@ -36,6 +38,7 @@ impl<'a> Facts<'a> {
     pub fn build(
         input: VerifiedChunk<'a>,
         analysis: bool,
+        calls: Option<bool>,
     ) -> Result<(Self, Option<RawUpvalueAnalysis>), DecompileFailure> {
         let mut chunk = input.into_chunk();
         if ast::env_flag!("MEDAL_DUMP_TYPES") {
@@ -50,15 +53,18 @@ impl<'a> Facts<'a> {
             .iter()
             .map(|p| p.instructions.len())
             .sum::<usize>();
-        let lines = (n <= 4096 && pc_count <= reconstruction_search::PC_LIMIT).then(|| {
-            Rc::new(
-                chunk
-                    .functions
-                    .iter()
-                    .map(decode_source_lines)
-                    .collect::<Vec<_>>(),
-            )
+        let mut lines = (n <= 4096 && pc_count <= reconstruction_search::PC_LIMIT).then(|| {
+            chunk
+                .functions
+                .iter()
+                .map(decode_source_lines)
+                .collect::<Vec<_>>()
         });
+        let restored = match &mut lines {
+            Some(lines) if let Some(watched) = calls => copies::restore(&mut chunk, lines, watched),
+            _ => copies::Restored::default(),
+        };
+        let lines = lines.map(Rc::new);
 
         let (mut inlined, inlined_lines, line_owners, copies) = if let Some(lines) = &lines
             && n > 1
@@ -146,6 +152,7 @@ impl<'a> Facts<'a> {
                 self_updates,
                 lines_known,
                 copies: copies.map(evidence::index),
+                restored,
                 lines,
             },
             raw,

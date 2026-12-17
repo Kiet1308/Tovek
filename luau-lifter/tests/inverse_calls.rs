@@ -35,14 +35,9 @@ fn fixed_pack_hole_and_permuted_arguments_survive_projection() {
     let bytes = include_bytes!("fixtures/inlined_tuple.luaubc");
     let output = recover(bytes, false, true);
     assert!(output.contains("return project(p3, p, p2)"), "{output}");
-    assert_eq!(
-        output.matches("inferred equivalent call").count(),
-        1,
-        "{output}"
-    );
     assert!(output.contains("return p2, nil, p3, p"), "{output}");
     assert_eq!(output, recover(bytes, true, true));
-    assert!(!recover(bytes, false, false).contains("inferred equivalent call"));
+    assert!(!recover(bytes, false, false).contains("return project("));
 }
 
 #[test]
@@ -83,11 +78,7 @@ fn two_disjoint_projections_restore_both_calls_in_order() {
     assert!(source.contains("= swap(p, p2)"), "{source}");
     assert!(source.contains("swap(p3, p4)"), "{source}");
     assert!(source.contains("return p2, p, p4, p3"), "{source}");
-    assert_eq!(
-        source.matches("inferred equivalent call").count(),
-        2,
-        "{source}"
-    );
+    assert_eq!(source.matches("= swap(").count(), 2, "{source}");
     assert_eq!(source, recover(bytes, true, true));
 }
 
@@ -106,16 +97,10 @@ fn early_return_and_guarded_assignment_restore_the_same_helper() {
         let source = recover(bytes, false, true);
         assert_eq!(source.matches(name).count(), 2, "{source}");
         assert_eq!(source, recover(bytes, true, true));
-        assert_eq!(source.matches("inferred equivalent call").count(), 1);
         let mut request = Request::new(bytes, 1);
         request.settings.frames = luau_lifter::engine::CallFrames::Preserve;
-        assert!(
-            !request
-                .execute()
-                .unwrap()
-                .source
-                .contains("inferred equivalent call")
-        );
+        let source = request.execute().unwrap().source;
+        assert_eq!(source.matches(name).count(), 1, "{source}");
     }
 }
 
@@ -156,9 +141,10 @@ fn indirect_stack_observation_is_an_explicit_tradeoff() {
         let mut job = Request::new(bytes, 1);
         job.settings.frames = frames;
         let source = job.execute().unwrap().source;
+        // `lookup` calls a method, which is taken not to read the stack.
         assert_eq!(
-            source.matches("inferred equivalent call").count(),
-            usize::from(frames == CallFrames::Relaxed),
+            source.matches("lookup(").count(),
+            1 + usize::from(frames != CallFrames::Preserve),
             "{source}"
         );
         assert!(source.contains("debug.info(3, \"s\")"), "{source}");

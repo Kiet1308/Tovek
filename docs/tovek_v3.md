@@ -41,6 +41,25 @@ hàm đó lùi về đường CFG cũ, không in code đoán. Bảng `--stats-js
 Muốn sửa cách viết thì sửa `plan/` hoặc `present/`. `verify/` không dùng kết quả trung gian của `plan/`, nên luật mới
 viết sai sẽ bị từ chối (hàm lùi về đường cũ) thay vì in ra code sai.
 
+### Trả lại lời gọi ngay ở bytecode (`engine/recover/copies`)
+
+Luau `-O2` chép mã của hàm cục bộ vào chỗ gọi; line info cho biết mã nào là của hàm nào. Trước khi phân tích, mỗi đoạn
+như vậy được so **từng thao tác** với hàm của nó. Khớp hết thì cả đoạn thành lại `nạp hàm; đối số; CALL`, nên mọi bước sau
+đọc đúng bytecode mà trình biên dịch sinh ra khi không inline. Không khớp thì để nguyên, bộ de-inline trên AST lo phần còn lại
+(và toàn bộ file `-g0`).
+
+| Nơi | Việc |
+|---|---|
+| `copies.rs` | Tìm chỗ bắt đầu, thử các hàm có thể, mỗi vòng một lớp inline (`ROUNDS`). Chọn hàm giải thích được nhiều mã nhất |
+| `copies/compare.rs` | Chạy hàm và đoạn mã song song: mỗi thanh ghi của hàm đang nằm ở những thanh ghi nào. Đối số là hằng thì tính ngược (`solve`), rẽ nhánh bị bỏ thì thử từng khả năng (`Guess`) |
+| `copies/words.rs` | Một lệnh làm gì, không phụ thuộc dạng hằng hay dạng thanh ghi |
+| `copies/frame.rs` | Khung gọi: dời mã tính đối số vào đúng ô, kết quả rơi đúng chỗ, `false` hay bỏ trống (`Flags`) |
+| `copies/rewrite.rs` | Ghép mã, đổi địa chỉ nhảy, dòng, biến debug |
+
+Lời gọi trả lại kiểu này không có chú thích `-- inferred equivalent call`, vì chính bytecode cho thấy nó. Xem vì sao một
+bản sao không thành lời gọi: `MEDAL_TRACE_RESTORE=1` (lý do và cặp pc dừng), `MEDAL_TRACE_GUESSES=1` (từng lần thử đối số).
+Giải mã hỏng sau bước này thì chạy lại với mã để nguyên.
+
 Helper được in hai bản: một bản để **so khớp** với các bản sao Luau đã inline (dòng của bản sao là dòng của helper), và một
 bản để **hiển thị**. Khi đổi dạng in của mã nằm trên dòng của helper, phải đổi cho cả helper và bản sao.
 

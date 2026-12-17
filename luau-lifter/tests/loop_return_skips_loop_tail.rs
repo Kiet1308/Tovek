@@ -12,7 +12,9 @@ const BYTECODE: &[u8] = include_bytes!("fixtures/loop_return_skips_loop_tail.lua
 
 #[test]
 fn loop_return_past_a_branching_tail_structures_under_a_flag() {
-    let source = luau_lifter::try_decompile_bytecode_with_options(BYTECODE, 1, None, Default::default())
+    // As calls the copies need no flag.
+    let options = luau_lifter::DecompileOptions { no_deinline: true, ..Default::default() };
+    let source = luau_lifter::try_decompile_bytecode_with_options(BYTECODE, 1, None, options)
         .expect("fixture decompiles");
     assert!(!source.contains("goto"), "{source}");
     assert!(source.contains("flag = false"), "{source}");

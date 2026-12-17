@@ -362,6 +362,9 @@ impl Writer<'_, '_> {
                         call.first_argument_saved = fast != LOP_FASTCALL && b < base;
                         call.builtin_fastcall = Some((a, c));
                     }
+                    if self.plan.restored.binary_search(&id).is_ok() {
+                        call = call.reconstructed(ast::call_origins::Kind::Inlined);
+                    }
                     if one {
                         RValue::Select(call.into())
                     } else {

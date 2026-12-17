@@ -196,9 +196,10 @@ fn count_value(value: &RValue, census: &mut Census) -> bool {
     holds
 }
 
-/// Counts `call` on its helper when inferred; whether it is.
+/// Counts `call` on its helper when inferred from how code looks; whether it
+/// is. A call the bytecode itself shows needs no comment.
 fn count_call(call: &Call, census: &mut Census) -> bool {
-    if !call.is_inferred() {
+    if !call.is_inferred() || call.rebuilt == Some(Kind::Inlined) {
         return false;
     }
     if let RValue::Local(helper) = call.value.as_ref() {

@@ -8,7 +8,7 @@ fn fixtures(bytes: &[u8]) -> Facts<'_> {
     let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
         panic!()
     };
-    Facts::build(program, false).unwrap().0
+    Facts::build(program, false, None).unwrap().0
 }
 
 fn declaration(i: usize) -> Declaration {

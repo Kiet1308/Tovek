@@ -109,10 +109,11 @@ impl Call {
         Self::new(binding.into(), arguments).reconstructed(crate::call_origins::Kind::StatementDeinline)
     }
 
-    pub(crate) fn reconstructed(mut self, producer: crate::call_origins::Kind) -> Self {
+    pub fn reconstructed(mut self, producer: crate::call_origins::Kind) -> Self {
         self.rebuilt = Some(producer);
         if crate::call_origins::enabled() {
             self.node_origin = crate::node_origins::Origin::synthesized(match producer {
+            crate::call_origins::Kind::Inlined => "inlined",
             crate::call_origins::Kind::StatementDeinline => "statement_deinline",
             crate::call_origins::Kind::ExpressionDeinline => "expression_deinline",
             crate::call_origins::Kind::ArithmeticDeinline => "arithmetic_deinline",
@@ -125,8 +126,9 @@ impl Call {
         self
     }
 
-    /// An equivalent call a de-inliner inferred: what the formatter marks
-    /// with a site comment and counts on its helper's definition line.
+    /// An equivalent call a de-inliner inferred: what the formatter counts on
+    /// its helper's definition line, and marks with a site comment unless the
+    /// bytecode itself shows the call.
     pub fn is_inferred(&self) -> bool {
         self.rebuilt.is_some_and(crate::call_origins::Kind::is_inference)
     }

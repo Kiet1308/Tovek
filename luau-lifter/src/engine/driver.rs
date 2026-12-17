@@ -39,7 +39,7 @@ pub(super) fn run<'a>(
     let _profile_context = ast::telemetry::enter(profile_context.clone());
     let _profile_file = ast::telemetry::Span::new("DECOMPILE");
     ast::telemetry::count("input_bytes", request.bytecode.len() as u64);
-    let (facts, mut raw) = {
+    let (mut facts, mut raw) = {
         let _span = ast::telemetry::Span::new("DESER_LIFT");
         let _timer = prof::Timer::new(&prof::DESER_LIFT);
         match prepared
@@ -53,7 +53,11 @@ pub(super) fn run<'a>(
                     upvalue_analysis: None,
                 });
             }
-            Input::Program(input) => Facts::build(input, request.analysis)?,
+            Input::Program(input) => {
+                let watched = request.settings.frames == super::CallFrames::Relaxed;
+                let calls = (!options.no_deinline).then_some(watched);
+                Facts::build(input, request.analysis, calls)?
+            },
         }
     };
     let mut sharing = Default::default();
@@ -80,12 +84,27 @@ pub(super) fn run<'a>(
             Ok(artifact) => return Ok(artifact),
             Err(Stop::Sharing(next)) => sharing = next,
             Err(Stop::Compact) => options.compact_style = true,
+            // A call may not fit where the code it stands for does: once more
+            // with that code as it is.
+            Err(stop @ (Stop::List(_) | Stop::Failure(_))) if facts.restored.any() => {
+                if ast::env_flag!("MEDAL_TRACE_RESTORE") {
+                    eprintln!("RESTORE given up: {stop:?}");
+                }
+                let Input::Program(input) =
+                    Input::read(request.bytecode, request.encode_key, limits)?
+                else {
+                    unreachable!("the same bytecode was read before");
+                };
+                (facts, _) = Facts::build(input, false, None)?;
+                sharing = Default::default();
+            }
             Err(Stop::List(next)) => calls = next,
             Err(Stop::Failure(error)) => return Err(error),
         }
     }
 }
 
+#[derive(Debug)]
 enum Stop {
     Failure(DecompileFailure),
     Sharing(Sharing),

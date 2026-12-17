@@ -48,7 +48,7 @@ fn constant_arguments_of_a_helper_with_defaults_are_passed_again() {
     const DEFAULTS: &[u8] = include_bytes!("fixtures/inlined_default_arguments.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(DEFAULTS, 1, None, Default::default())
         .expect("fixture decompiles");
-    for call in ["noise(p, p2, p3, 2, 50)", "noise(p + noise(p, 0, p3, 5, 7, true) * 10, 0, p3, 17, 40)", "noise(p, p2, p3), "] {
+    for call in ["noise(p, p2, p3, 2, 50)", "noise(p + noise(p, 0, p3, 5, 7, true) * 10, 0, p3, 17, 40)", "noise(p, p2, p3)\n"] {
         assert!(source.contains(call), "{call}\n{source}");
     }
     // Written by hand in the caller: one equal to a copy, one no seed gives.

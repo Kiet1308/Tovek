@@ -17,10 +17,12 @@ fn long_guard_chain_shares_its_tail() {
 }
 
 /// "residual goto/label would be invalid Luau" (#11, #12); the `while` helper
-/// decompiled, but lost what its second loop found.
+/// decompiled, but lost what its second loop found. Its copies, left as they are.
 #[test]
 fn a_return_from_a_loop_skips_the_code_after_it() {
-    let source = decompile(include_bytes!("fixtures/loop_return_past_code.luaubc"));
+    let bytecode = include_bytes!("fixtures/loop_return_past_code.luaubc");
+    let options = luau_lifter::DecompileOptions { no_deinline: true, ..Default::default() };
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, options).expect("fixture decompiles");
     assert!(!source.contains("controlFlowState"), "{source}");
     let body = source.split("local function useWhile(").nth(1).expect("useWhile").split("\nend").next().unwrap();
     let found = body.split("print(\"while\", ").nth(1).expect("the result is printed").split('.').next().unwrap();

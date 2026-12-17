@@ -93,7 +93,9 @@ for scope, methodology and remaining regressions.
 - **Reverses the Luau optimizer.** Tovek undoes `-O2` inlining — single-use temporaries,
   inlined expressions, and exploded table constructors are reassembled. Computed React event
   keys, drained `children` fields, callbacks, props and nested child tables are rebuilt from the
-  leaves upward into declarative UI trees. Every line a recovered helper call starts on ends with
+  leaves upward into declarative UI trees. Code that line info and an operation-by-operation
+  comparison show to be the copy of a function becomes the call again, as if it had never been
+  inlined. Where only the shape of the code tells, every line such a call starts on ends with
   `-- inferred equivalent call` (the call's first line when a function or table argument follows):
   Tovek inferred a call that behaves the same, which says nothing about where the source called
   the helper. The helper's definition line states how many such calls the output holds:
@@ -198,7 +200,8 @@ inliner removed that frame. Code of the script that reads frames (`debug.info` o
 a caller, or of a function or its name) is never moved into a helper, nor code
 calling one that reads past its caller's source (its caller's name, or a frame
 above): the caller it sees may become the helper, in the same script. Code in
-other scripts is assumed not to inspect this script's frames.
+other scripts, and the methods of objects, are assumed not to inspect this
+script's frames.
 
 A rebuilt call that names a constant the copy folded away (`fade(part, true)`)
 stands only where the copy is larger than the call: a copy reduced to one call

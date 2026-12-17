@@ -7,8 +7,7 @@
 //! cutscene scripts, ~30 sites). A returned local that a closure captures
 //! (`counter`) is only a snapshot after a call: the copy declares that
 //! snapshot into the caller's local, which the straight tuple form matches
-//! (`local bump, count = counter()`). A returned
-//! parameter is the caller's argument (`toNames` hands its list back). And a
+//! (`local bump, count = counter()`). `toNames` hands its list back. And a
 //! helper whose only distinctive statement is a closure (`FrameClock`) is
 //! identified by that closure's prototype.
 
@@ -18,10 +17,10 @@ const BYTECODE: &[u8] = include_bytes!("fixtures/deinline_local_tuple.luaubc");
 fn helpers_returning_their_locals_rebuild() {
     let source = luau_lifter::try_decompile_bytecode_with_options(BYTECODE, 1, None, Default::default())
         .expect("fixture decompiles");
-    assert!(source.contains("local set, key = makeTrack(CurrentCamera)"), "{source}");
+    assert!(source.contains("local track, key = makeTrack(CurrentCamera)"), "{source}");
     assert!(source.contains("= makeTrack(p)"), "{source}");
     assert!(source.contains("= makeTrack(instance)"), "{source}");
     assert!(source.contains("local bump, count = counter()"), "{source}");
     assert!(source.contains("local frameClock = FrameClock()"), "{source}");
-    assert!(source.contains("print(toNames(children), children)"), "{source}");
+    assert!(source.contains("local result, v = toNames(instance:GetChildren())\n\tprint(result, v)"), "{source}");
 }

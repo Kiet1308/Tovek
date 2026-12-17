@@ -8,7 +8,14 @@ pub const CALLEE_LIMIT: usize = 50_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Kind { StatementDeinline, ExpressionDeinline, ArithmeticDeinline, TerminalSynthesis }
+pub enum Kind {
+    /// The compiler had put the function's code in place of the call.
+    Inlined,
+    StatementDeinline,
+    ExpressionDeinline,
+    ArithmeticDeinline,
+    TerminalSynthesis,
+}
 
 impl Kind {
     /// A de-inliner's equivalent call, as opposed to a call to a helper

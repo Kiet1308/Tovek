@@ -3303,7 +3303,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     fn format_call_as(&mut self, call: &Call, layout: Arguments) -> fmt::Result {
-        if call.is_inferred() {
+        if call.is_inferred() && call.rebuilt != Some(crate::call_origins::Kind::Inlined) {
             self.output_plan.call_printed();
         }
         let start = self.current_position();

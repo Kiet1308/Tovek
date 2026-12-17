@@ -12,10 +12,30 @@ use std::num::NonZeroU32;
 use crate::{instruction::Instruction, lifter::loop_jump_target, op_code::OpCode};
 use OpCode::*;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Registers([u64; 4]);
 
 impl Registers {
+    pub fn all() -> Self {
+        Self([u64::MAX; 4])
+    }
+
+    pub fn both(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] & other.0[word]))
+    }
+
+    pub fn either(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] | other.0[word]))
+    }
+
+    pub fn without(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = u8> {
+        (0..=u8::MAX).filter(move |&register| self.contains(register))
+    }
+
     pub fn insert(&mut self, register: u8) {
         self.0[usize::from(register >> 6)] |= 1 << (register & 63);
     }

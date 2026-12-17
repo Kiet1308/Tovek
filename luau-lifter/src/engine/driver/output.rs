@@ -114,7 +114,15 @@ pub(super) fn assemble(
         }
         if options.emit_binding_provenance {
             let (provenance, conditions) = source_recovery::provenance_report(
-                traces.bodies.into_iter().flatten().collect(),
+                traces
+                    .bodies
+                    .into_iter()
+                    .flatten()
+                    .map(|mut trace| {
+                        ctx.facts.restored.locate(&mut trace);
+                        trace
+                    })
+                    .collect(),
                 &traces.redirected,
                 &mut body,
                 emission_map,

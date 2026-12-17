@@ -62,6 +62,7 @@ pub struct Lifter<'a> {
     current_node: Option<NodeIndex>,
     upvalues: Vec<ast::RcLocal>,
     source_lines: &'a [Option<u32>],
+    restored: &'a [u32],
     operand_lines: FxHashMap<usize, Vec<(u32, u32)>>,
     moves: Option<Box<Moves>>,
 }
@@ -232,7 +233,7 @@ impl<'a> Lifter<'a> {
     ) {
         let lines = crate::upvalue_analysis::decode_source_lines(&f_list[function_id]);
         Lifter::lift_with_lines(f_list, str_list, bytecode_version, function_id,
-            static_function_id, typed_locals, trace_provenance, versions, &lines)
+            static_function_id, typed_locals, trace_provenance, versions, &lines, &[])
     }
 
     pub fn lift_with_lines(
@@ -246,12 +247,15 @@ impl<'a> Lifter<'a> {
         // The first id of the function's versions, if it may be lifted in them.
         versions: Option<u64>,
         source_lines: &'a [Option<u32>],
+        // Calls put back in place of inlined code.
+        restored: &'a [u32],
     ) -> (
         Function,
         Vec<ast::RcLocal>,
         Vec<constructors::Child>,
     ) {
         let mut context = Self {
+            restored,
             function_list: f_list,
             string_table: str_list,
             typed_locals,
@@ -1149,6 +1153,9 @@ impl<'a> Lifter<'a> {
                             call.builtin_fastcall = builtin.map(|builtin| (builtin, c));
                         }
                         self.note_operand_lines(&mut call.node_origin, pc);
+                        if self.restored.binary_search(&(pc as u32)).is_ok() {
+                            call = call.reconstructed(ast::call_origins::Kind::Inlined);
+                        }
 
                         if c != 0 {
                             if c == 1 {

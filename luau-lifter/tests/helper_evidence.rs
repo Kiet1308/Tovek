@@ -6,18 +6,18 @@ use luau_lifter::{
 
 #[test]
 fn decisions_are_in_result_order_and_follow_the_request() {
-    let mut job = Request::new(include_bytes!("fixtures/inlined_pairs.luaubc"), 1);
+    // Without line info: the bytecode itself shows no calls to put back.
+    let mut job = Request::new(include_bytes!("fixtures/inlined_intermediate.luaubc"), 1);
     let text = job.execute().unwrap().source;
     let mut report = EngineReport::default();
     let observed = job.execute_with_report(&mut report).unwrap();
     assert_eq!(observed.source, text);
-    assert_eq!(report.closed_helpers.len(), 1);
-    let d = &report.closed_helpers[0];
-    assert_eq!(d.caller, 1);
-    assert_eq!(d.attempt, 1);
-    assert_eq!(d.candidates, [0]);
-    assert_eq!(d.committed, [0, 0]);
-    assert_eq!(d.reason, "committed");
+    let decisions: Vec<_> = report.closed_helpers.iter().map(|d| (d.caller, d.attempt, d.reason)).collect();
+    assert_eq!(decisions, [(1, 1, "committed"), (5, 1, "committed")]);
+    for d in &report.closed_helpers {
+        assert_eq!(d.candidates, [d.caller - 1]);
+        assert_eq!(d.committed, [d.caller - 1]);
+    }
     assert_eq!(report.omitted_helper_decisions, 0);
     assert_eq!(
         observed.source.matches("inferred equivalent call").count(),

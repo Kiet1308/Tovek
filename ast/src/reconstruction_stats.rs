@@ -93,6 +93,8 @@ pub struct Stats {
 #[derive(Debug, Default, Serialize)]
 pub struct Calls {
     pub total: usize,
+    /// Calls the bytecode shows the compiler put code in place of.
+    pub inlined: usize,
     /// Statement sites: `f(x)`, `local r = f(x)`, and a call the statement
     /// de-inliner rebuilt inside another statement.
     pub statement: usize,
@@ -187,6 +189,7 @@ impl Scope {
             let calls = &mut stats.reconstructed_calls;
             match call.rebuilt {
                 None => return,
+                Some(Kind::Inlined) => calls.inlined += 1,
                 Some(Kind::StatementDeinline) => calls.statement += 1,
                 Some(Kind::ExpressionDeinline) => calls.expression += 1,
                 Some(Kind::ArithmeticDeinline) => calls.arithmetic += 1,

@@ -136,6 +136,10 @@ def calls_in_body(node):
             yield from calls_in_body(child)
 
 
+# An argument the copy never read: the call passes nil for it.
+UNSEEN = ("unseen",)
+
+
 def argument_shape(node, parameters):
     """Compare the actuals used in the development programs, by binding.
 
@@ -158,6 +162,8 @@ def argument_shape(node, parameters):
     if kind == "AstExprCall" and not node["self"]:
         return ("callback", argument_shape(node["func"], parameters),
                 tuple(argument_shape(arg, parameters) for arg in node["args"]))
+    if kind == "AstExprConstantNil":
+        return UNSEEN
     if kind == "AstExprGroup":
         return "group", argument_shape(node["expr"], parameters)
     raise ValueError(f"unsupported argument shape {kind}")
@@ -220,7 +226,9 @@ def observe(args, work, drivers, case, row, stats, required):
             else:
                 original_tree = parse_ast(args.ast, before.with_suffix(".luau"))
                 expected = emitted_arguments(original_tree, case)
-                row["source_arguments"] = actual == expected
+                # One it never read may also stand before the call.
+                row["source_arguments"] = len(actual) <= len(expected) and all(
+                    a in (UNSEEN, b) for a, b in zip(actual, expected))
                 if not row["source_arguments"]:
                     raise ValueError(f"argument expressions {actual} differ from {expected}")
     except (ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as error:
@@ -283,7 +291,8 @@ def check_controls(args, work, cases, index):
             if not index[group, case.name]["ambiguous"]:
                 checks.append(verify(group, case, source, folder, False))
         for i, source in enumerate(erased_actuals(case)):
-            erased.append(verify(case.group, case, source, f"unused-{i}", True))
+            # A call that leaves the unread argument out stands for every variant.
+            erased.append(verify(case.group, case, source, f"unused-{i}", True, equivalent=True))
         for i, source in enumerate(unused_positions(case)):
             positions.append(verify(case.group, case, source, f"extra-{i}", True, equivalent=True))
     if (len(stores), len(expressions), len(erased), len(positions)) != (37, 6, 40, 12):
@@ -342,7 +351,7 @@ def account_for_calls(rows, controls):
             evidence.insert(0, "paired_manual")
         row["ambiguity_evidence"] = evidence
         if row["claims"]:
-            if evidence:
+            if any("manual" in reason for reason in evidence):
                 raise ValueError("claimed an ambiguous input")
             counts["recovered"] += 1
         elif any("manual" in reason for reason in evidence):

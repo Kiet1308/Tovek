@@ -165,6 +165,8 @@ pub(super) struct RegionPlan {
     pub home: Vec<BlockId>,
     /// Functions a later pass may move into the store of their own name.
     pub folds: Vec<OpId>,
+    /// Calls put back in place of a copy of their function.
+    pub restored: Vec<OpId>,
     /// Function literals nothing reads, as Luau inlined every call of them.
     pub aside: Vec<OpId>,
     /// The table each field store fills, of a table built in place.
@@ -180,6 +182,9 @@ impl RegionPlan {
         facts: &super::facts::Facts<'_>,
         retained_calls: Option<&super::recover::calls::RetainedCalls>,
     ) -> Result<(), Issue> {
+        if let Some(calls) = facts.restored.calls.get(ir.proto.index()) {
+            self.restored = calls.iter().map(|&pc| ir.by_pc[pc as usize]).collect();
+        }
         for site in &ir.closures {
             let op = ir.op(site.op);
             let child = &facts.chunk.functions[site.child.index()];
@@ -626,6 +631,7 @@ fn build_plan(
         loops: Vec::new(),
         home: Vec::new(),
         folds: Vec::new(),
+        restored: Vec::new(),
         aside: Vec::new(),
         receivers: Vec::new(),
     };

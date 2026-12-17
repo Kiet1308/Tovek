@@ -114,6 +114,7 @@ impl<'code> Body<'_, 'code, '_, '_> {
             ctx.request.analysis && options.emit_binding_provenance,
             Some(position * ID_STRIDE),
             lines,
+            facts.restored.calls.get(id).map_or(&[], Vec::as_slice),
         );
         function.lifted_ids = lifted_start..ast::current_local_id();
         function.globals = self.globals.clone();
