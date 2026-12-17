@@ -9,6 +9,7 @@ mod temporaries;
 mod unfold_returns;
 mod value_provenance;
 mod capture_effects;
+mod incoming_cells;
 mod bytecode_validate;
 mod builtins;
 mod reconstruction_candidates;
@@ -1470,6 +1471,7 @@ impl CellGroups<'_> {
     /// value, and the inliner folds a copy into it (`a = b`), making `a` and
     /// `b` one variable.
     fn adopt_replacements(&mut self, local_map: &FxHashMap<ast::RcLocal, ast::RcLocal>) {
+        if self.upvalue_to_group.is_empty() || local_map.is_empty() { return; }
         let mut adopted = local_map.iter().filter_map(|(from, to)| {
             let cell = self.upvalue_to_group.get(from)?;
             let mut to = to;
@@ -1500,6 +1502,7 @@ fn unwritten_cells(
     mut passed_roots: FxHashSet<ast::RcLocal>,
     written_slots: Option<&[Vec<bool>]>,
 ) -> FxHashSet<ast::RcLocal> {
+    if passed_roots.is_empty() { return passed_roots; }
     let Some(written_slots) = written_slots else { return FxHashSet::default() };
     for (_, block) in function.blocks() {
         for statement in block.iter() {
@@ -1594,13 +1597,6 @@ fn decompile_function(
         .collect::<Vec<_>>();
     // Only numeric IDs are retained: an effect certificate must not add AST
     // owners or alter the reference-count based reconstruction decisions.
-    let readonly_roots = upvalues_in.iter().zip(readonly_upvalues)
-        .filter_map(|(local, &readonly)| readonly.then_some(local.stable_id()))
-        .collect::<FxHashSet<_>>();
-    let readonly_capture_ids = upvalue_in_groups.iter()
-        .filter(|(root, _)| readonly_roots.contains(&root.stable_id()))
-        .flat_map(|(root, group)| std::iter::once(root).chain(group.iter()))
-        .map(ast::RcLocal::stable_id).collect::<FxHashSet<_>>();
     // Every other local, including a cell passed to a child closure, is a
     // register of this function.
     let incoming = || upvalue_in_groups.iter()
@@ -1610,9 +1606,15 @@ fn decompile_function(
     let cell_count = incoming_count + upvalue_passed_groups.iter().map(|group| group.len() + 1).sum::<usize>();
     let mut incoming_upvalue_ids = FxHashSet::with_capacity_and_hasher(incoming_count, Default::default());
     incoming_upvalue_ids.extend(incoming().map(ast::RcLocal::stable_id));
+    let readonly_capture_ids = incoming_cells::readonly(
+        &upvalues_in, readonly_upvalues, &upvalue_in_groups, &incoming_upvalue_ids,
+    );
     let mut protected_upvalue_locals = FxHashSet::with_capacity_and_hasher(cell_count, Default::default());
     protected_upvalue_locals.extend(incoming().chain(passed()).cloned());
-    let mut local_capture_bindings = passed().cloned().collect::<FxHashSet<_>>();
+    let mut local_capture_bindings = FxHashSet::with_capacity_and_hasher(
+        cell_count - incoming_count, Default::default(),
+    );
+    local_capture_bindings.extend(passed().cloned());
     let passed_roots = passed_group_roots.iter().cloned().collect::<FxHashSet<_>>();
     let mut upvalue_to_group = IndexMap::with_capacity_and_hasher(cell_count, Default::default());
     upvalue_to_group.extend(upvalue_in_groups
@@ -1651,6 +1653,7 @@ fn decompile_function(
     let rounds_left = (function.graph().node_count()
         + function.graph().edge_weights().map(|edge| edge.arguments.len()).sum::<usize>()
         + 1).saturating_mul(4).max(64);
+    let initial_cell_versions = upvalue_to_group.len();
     let mut cells = CellGroups {
         upvalue_to_group: &mut upvalue_to_group,
         protected: &mut protected_upvalue_locals,
@@ -1664,12 +1667,19 @@ fn decompile_function(
             function: format!("p{function_id}"), message: "CFG simplification exceeded its size-derived iteration budget".into(),
         }), function.provenance.take());
     }
-    // Values that took a passed cell's place in cleanup are its versions too.
-    let adopted_captures = upvalue_to_group.iter()
-        .filter(|(local, cell)| local_capture_bindings.contains(*cell) && !local_capture_bindings.contains(*local))
-        .map(|(local, _)| local.clone())
-        .collect::<Vec<_>>();
-    local_capture_bindings.extend(adopted_captures);
+    // Cleanup only appends versions. Follow their group roots without
+    // revisiting every original version or allocating a second list.
+    if !local_capture_bindings.is_empty() {
+        for index in initial_cell_versions..upvalue_to_group.len() {
+            let (local, root) = upvalue_to_group.get_index(index).unwrap();
+            if local_capture_bindings.contains(root) {
+                local_capture_bindings.insert(local.clone());
+            }
+        }
+    }
+    #[cfg(debug_assertions)]
+    debug_assert!(upvalue_to_group.iter().all(|(local, root)|
+        !local_capture_bindings.contains(root) || local_capture_bindings.contains(local)));
     // cfg::dot::render_to(&function, &mut std::io::stdout()).unwrap();
     if ast::env_flag!("MEDAL_DUMP_CFG") {
         debug_dump_cfg(&function, "pre-destruct");
