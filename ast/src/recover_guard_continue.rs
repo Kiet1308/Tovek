@@ -186,73 +186,56 @@ fn peel_trailing_guards(body: &mut Vec<Statement>) {
 /// left-to-right order, and `or` preserves the original conditional evaluation
 /// of every later predicate (including side effects).
 fn merge_adjacent_terminal_guards(body: &mut Vec<Statement>) {
-    if !body.windows(2).any(|pair| guards_have_same_terminal(&pair[0], &pair[1])) {
-        return;
-    }
-    let input = std::mem::take(body);
-    let mut output = Vec::with_capacity(input.len());
-    let mut input = input.into_iter().peekable();
-
-    while let Some(first) = input.next() {
-        let Some(mut disjuncts) = guard_disjunct_count(&first) else {
-            output.push(first);
-            continue;
-        };
-        let mut merged_cost = guard_condition_cost(&first).unwrap();
-        let mut run = Vec::with_capacity(MAX_MERGED_GUARD_DISJUNCTS);
-        run.push(first);
-
-        while let Some(next) = input.peek() {
-            if !guards_have_same_terminal(&run[0], next) {
-                break;
-            }
-            let Some(next_disjuncts) = guard_disjunct_count(next) else {
-                break;
-            };
-            let next_cost = guard_condition_cost(next).unwrap();
-            if disjuncts + next_disjuncts > MAX_MERGED_GUARD_DISJUNCTS
-                || merged_cost.saturating_add(1).saturating_add(next_cost) > MAX_MERGED_GUARD_COST
-            {
-                break;
-            }
-            disjuncts += next_disjuncts;
-            merged_cost += 1 + next_cost;
-            run.push(input.next().unwrap());
+    let (mut read, mut write) = (0, 0);
+    while read < body.len() {
+        let width = guard_run_len(&body[read..]);
+        if width > 1 {
+            merge_guard_run(&mut body[read..read + width]);
         }
-
-        if run.len() == 1 {
-            output.push(run.pop().unwrap());
-        } else {
-            output.push(merge_guard_run(run));
+        if read != write {
+            body.swap(read, write);
         }
+        write += 1;
+        read += width;
     }
-    *body = output;
+    body.truncate(write);
 }
 
-fn merge_guard_run(guards: Vec<Statement>) -> Statement {
-    let mut guards = guards.into_iter();
-    let Statement::If(first) = guards.next().unwrap() else {
-        unreachable!()
-    };
-    let mut conditions = Vec::with_capacity(guards.size_hint().0 + 1);
-    conditions.push(first.condition);
-    let terminal = std::mem::take(&mut first.then_block.lock().0)
-        .pop()
-        .expect("mergeable guard must have one terminal statement");
-
-    for guard in guards {
-        let Statement::If(guard) = guard else {
-            unreachable!()
-        };
-        conditions.push(guard.condition);
+/// Inspect a borrowed run up to the readability budget. A return of one
+/// leaves the first statement alone and considers the next one afresh.
+fn guard_run_len(body: &[Statement]) -> usize {
+    let [first @ Statement::If(_), Statement::If(_), ..] = body else { return 1 };
+    let Some(mut count) = guard_disjunct_count(first) else { return 1 };
+    let mut cost = guard_condition_cost(first).unwrap();
+    let mut width = 1;
+    for next in &body[1..] {
+        if count >= MAX_MERGED_GUARD_DISJUNCTS || cost >= MAX_MERGED_GUARD_COST
+            || !guards_have_same_terminal(first, next)
+        {
+            break;
+        }
+        let Some(extra) = guard_disjunct_count(next) else { break };
+        count += extra;
+        cost = cost.saturating_add(1).saturating_add(guard_condition_cost(next).unwrap());
+        if count > MAX_MERGED_GUARD_DISJUNCTS || cost > MAX_MERGED_GUARD_COST {
+            break;
+        }
+        width += 1;
     }
+    width
+}
 
-    If::new(
-        merge_guard_conditions(conditions),
-        Block(vec![terminal]),
-        Block::default(),
-    )
-    .into()
+fn merge_guard_run(guards: &mut [Statement]) {
+    let mut conditions = Vec::with_capacity(guards.len());
+    for guard in guards.iter_mut() {
+        let Statement::If(branch) = guard else { unreachable!() };
+        conditions.push(std::mem::replace(&mut branch.condition, crate::Literal::Nil.into()));
+    }
+    // Only the header is synthetic. Keep both arm owners intact: another
+    // statement may still reference this very same terminal block.
+    let Statement::If(first) = &mut guards[0] else { unreachable!() };
+    first.node_origin = Default::default();
+    first.condition = merge_guard_conditions(conditions);
 }
 
 /// Prefer the positive-source shape `not (a and b)` when every guard predicate
@@ -330,16 +313,18 @@ fn and_conjunct_count(value: &RValue) -> usize {
 }
 
 fn guards_have_same_terminal(left: &Statement, right: &Statement) -> bool {
-    let apart = crate::source_lines::ended_before(left, right);
-    let (Statement::If(left), Statement::If(right)) = (left, right) else {
+    let (Statement::If(a), Statement::If(b)) = (left, right) else {
         return false;
     };
-    if apart || !right.else_block.lock().0.is_empty() {
+    if std::ptr::eq(&*a.then_block, &*b.then_block)
+        || !b.else_block.lock().0.is_empty()
+        || crate::source_lines::ended_before(left, right)
+    {
         return false;
     }
 
-    let left_then = left.then_block.lock();
-    let right_then = right.then_block.lock();
+    let left_then = a.then_block.lock();
+    let right_then = b.then_block.lock();
     match (left_then.0.as_slice(), right_then.0.as_slice()) {
         ([Statement::Continue(_)], [Statement::Continue(_)])
         | ([Statement::Break(_)], [Statement::Break(_)]) => true,
@@ -539,6 +524,45 @@ mod tests {
 
     fn if_then_else(condition: RValue, then: Vec<Statement>, els: Vec<Statement>) -> Statement {
         If::new(condition, Block(then), Block(els)).into()
+    }
+
+    #[test]
+    fn adjacent_guards_do_not_lock_the_same_arm_twice() {
+        let first = if_then(global("a"), vec![Continue {}.into()]);
+        let mut shared = vec![first.clone(), first];
+        super::merge_adjacent_terminal_guards(&mut shared);
+        assert_eq!(shared.len(), 2);
+        assert!(shared.iter().all(is_continue_guard));
+    }
+
+    #[test]
+    fn merging_preserves_shared_terminals_and_existing_empty_placeholders() {
+        let make = |name| if_then(global(name), vec![Continue {}.into()]);
+        let first = make("a");
+        let outside = first.clone();
+        let mut body = vec![first, make("b"), crate::Empty {}.into(),
+            call_stmt("visible"), make("c"), make("d"), call_stmt("after")];
+        let address = body.as_ptr();
+        super::merge_adjacent_terminal_guards(&mut body);
+        assert_eq!(body.as_ptr(), address);
+        assert!(is_continue_guard(&outside));
+        assert!(matches!(body.as_slice(), [Statement::If(_), Statement::Empty(_),
+            Statement::Call(_), Statement::If(_), Statement::Call(_)]));
+        let source = Block(body).to_string();
+        assert!(source.contains("a or b") && source.contains("c or d"), "{source}");
+        assert!(source.find("visible").unwrap() < source.find("after").unwrap());
+    }
+
+    #[test]
+    fn over_budget_pairs_and_isolated_guards_reuse_their_storage() {
+        let full = || or(or(global("a"), global("b")), or(global("c"), global("d")));
+        let mut statements = vec![super::guard(full()), super::guard(global("e")),
+            call_stmt("run"), super::guard(global("f"))];
+        let before = format!("{statements:?}");
+        let ptr = statements.as_ptr();
+        super::merge_adjacent_terminal_guards(&mut statements);
+        assert_eq!(statements.as_ptr(), ptr);
+        assert_eq!(format!("{statements:?}"), before);
     }
 
     // --- assertion helpers ---
