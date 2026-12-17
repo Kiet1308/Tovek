@@ -65,3 +65,37 @@ and stack inspection, resource limits and observations of GC timing.
 When the budget runs out, a register is invalid or the proof fails, the
 result remains `unknown`. The checker never overrides a symbolic
 disagreement or edits the source being evaluated.
+
+## Running the Roact package outside Roblox
+
+`scripts/check_roact.py` reads the same hash-pinned module and spec files
+as the public and support jobs. It compiles and decompiles every module
+separately. The sandbox's `--chunks` mode passes already loaded functions
+to a driver. There is no filesystem or bytecode loading API in the guest.
+The Luau driver supplies the module tree, cached imports, separate script
+environments and a small subset of the test API. This exercises dynamic
+module environments, including their effect on Luau import caching.
+
+For each of O0, O1 and O2, each spec runs in a fresh VM in all four
+combinations of original and reconstructed test and library. Every trace
+must match the original O0 run. A pinned digest covers the original suite
+and case names, import order, expectation kinds, explicit skips and case
+completions. All 37 library modules must be loaded at least once. A
+negative control swaps two captured bindings inside the host component
+suite and must fail at the first affected test.
+
+The 37 runnable spec files contain 178 executed cases and five upstream
+skips. The driver observes 422 calls to `expect` in one traversal. Other
+assertions inside module code also execute. The 444 VM runs repeat this
+test set across profiles and combinations. Five additional spec files
+need Roblox instances or platform services and remain outside this VM
+check. See `ROBLOX_ONLY` in the runner. A passing spec does not change any
+dataflow verdict.
+
+Run after the pinned source jobs with the same vendor directory and the
+current build of `scripts/benchmark_vm`.
+
+```sh
+python3 scripts/check_roact.py --vendor "$VENDOR" --compiler "$COMPILER" \
+  --lifter target/release/luau-lifter --vm "$VM" --report engine-roact.json
+```

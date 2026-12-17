@@ -471,6 +471,15 @@ jobs:
               --report "$RUNNER_TEMP/engine-$group.json"
           done
 
+      - name: Replay Roact specs against original and reconstructed module sets
+        run: |
+          python3 scripts/check_roact.py \
+            --vendor "$RUNNER_TEMP/roadmap-v2-vendor" \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --lifter target/release/luau-lifter \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --report "$RUNNER_TEMP/engine-roact.json"
+
       - name: V3 source stability with statistics and provenance
         run: |
           python3 scripts/check_engine.py \

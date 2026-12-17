@@ -1,4 +1,4 @@
-// Execute compiler-produced bytecode, then an independently compiled driver.
+// Execute compiler-produced bytecode with an independently compiled driver.
 // No filesystem, module loader, loadstring or network API is exposed to Luau.
 #include "lua.h"
 #include "lualib.h"
@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 
 struct Budget
@@ -41,9 +42,32 @@ static std::string read(const char* path)
     return std::string(std::istreambuf_iterator<char>(stream), {});
 }
 
+// Pass unexecuted chunks as varargs. Only the host can supply bytecode.
+// The driver controls module identities, dependencies and initialization.
+static int runChunks(lua_State* state, int count, char** paths)
+{
+    if (!lua_checkstack(state, count))
+        throw std::runtime_error("insufficient space for chunk arguments");
+    for (int i = 0; i < count; ++i)
+    {
+        std::string bytes = read(paths[i]);
+        std::string name = i == 0 ? "@driver" : "@chunk" + std::to_string(i);
+        int status = luau_load(state, name.c_str(), bytes.data(), bytes.size(), 0);
+        if (status)
+            return status;
+    }
+    return lua_pcall(state, count - 1, 0, 0);
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 3) { fprintf(stderr, "usage: benchmark-vm subject.luaubc driver.luaubc\n"); return 2; }
+    bool chunks = argc > 1 && strcmp(argv[1], "--chunks") == 0;
+    if (chunks ? argc < 4 : argc != 3)
+    {
+        fprintf(stderr, "usage: benchmark-vm subject.luaubc driver.luaubc\n"
+                        "       benchmark-vm --chunks driver.luaubc module.luaubc ...\n");
+        return 2;
+    }
     // Match --fflags=false, enabling only execution of serialized CALLFB.
     for (auto* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
         flag->value = strcmp(flag->name, "LuauCallFeedback") == 0;
@@ -61,14 +85,19 @@ int main(int argc, char** argv)
     int status = 0;
     try
     {
-        std::string subject = read(argv[1]), driver = read(argv[2]);
-        status = luau_load(state, "@subject", subject.data(), subject.size(), 0);
-        if (!status) status = lua_pcall(state, 0, 1, 0);
-        if (!status)
+        if (chunks)
+            status = runChunks(state, argc - 2, argv + 2);
+        else
         {
-            lua_setglobal(state, "f");
-            status = luau_load(state, "@driver", driver.data(), driver.size(), 0);
-            if (!status) status = lua_pcall(state, 0, 0, 0);
+            std::string subject = read(argv[1]), driver = read(argv[2]);
+            status = luau_load(state, "@subject", subject.data(), subject.size(), 0);
+            if (!status) status = lua_pcall(state, 0, 1, 0);
+            if (!status)
+            {
+                lua_setglobal(state, "f");
+                status = luau_load(state, "@driver", driver.data(), driver.size(), 0);
+                if (!status) status = lua_pcall(state, 0, 0, 0);
+            }
         }
         if (status) fprintf(stderr, "%s\n", lua_tostring(state, -1));
     }
