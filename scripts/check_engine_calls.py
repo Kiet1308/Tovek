@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -19,6 +20,37 @@ from bytecode_dataflow import compare_dataflow
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_select_fallback": """
+local function traced(tag, value)
+    return setmetatable({}, {
+        __index = function(_, key)
+            log(tag, key)
+            return value[key]
+        end,
+    })
+end
+for _, data in {
+    { kind = "amount", value = -7, text = "99" },
+    { kind = "amount", value = 0, text = "21" },
+    { kind = "amount", value = false, text = "15" },
+    { kind = "amount", text = "absent" },
+    { kind = "ignored", value = 9 },
+} do
+    local value = traced("entry", data)
+    log(f({
+        traced("add", { mode = "add", payload = value }),
+        traced("replace", { mode = "replace", payload = value }),
+    }, false))
+end
+log(f({{ mode = "add" }, { mode = "replace", payload = false }}))
+log(f({{ mode = "replace", payload = { kind = "amount", value = 9 } }, { mode = "clear" }}, 12))
+local bad = pcall(f, {{ mode = "add", payload = { kind = "amount", value = {} } }})
+log(bad)
+for _, mode in {"replace", "written", "negative"} do
+    local total, value = f({{ mode = mode, payload = { kind = "amount", text = "?" } }})
+    log(total, value, 1 / value)
+end
+""",
     "returned_table_tree": """
 local function inspect(value)
     for k, v in value do
@@ -776,6 +808,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_result_transport": 3,
             "inlined_intermediate": 2,
             "inlined_dynamic_record": 4,
+            "inlined_select_fallback": 2,
             "inlined_record_overrides": 3,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
@@ -945,6 +978,16 @@ def main():
                 if len(report) != 1:
                     raise ValueError(f"{name}: incomplete statistics")
                 check_decisions(raw, report[0]["engine"])
+                if name == "inlined_select_fallback" and opt == 2:
+                    labels = [(e["owner"], e["helper"], e["depth"], e["result_count"]) for e in events]
+                    owners = report[0]["calls_by_owner"]
+                    if (labels != [(1, 0, 0, 1)] * 2 or owners != [
+                            dict(owner=1, helper=0, arguments=1, calls=2)] or report[0]["omitted_owner_calls"]):
+                        raise ValueError(f"lost argument or incorrect fallback attribution {labels} {owners}")
+                    helper = re.escape(report[0]["calls_by_helper"][0]["helper"].encode())
+                    if (len(re.findall(rb"\b" + helper + rb"\(\w+\.payload\)", source)) != 2
+                            or b"or -0" not in source):
+                        raise ValueError("lost a written fallback, a signed zero or a helper argument")
                 predicted = report[0]["reconstructed_calls"]["total"]
                 if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
                     raise ValueError(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")

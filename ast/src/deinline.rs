@@ -33,6 +33,7 @@ mod local_queries;
 mod order;
 mod required;
 pub mod evidence;
+mod fallback;
 pub(crate) mod fold;
 mod statement_values;
 mod text;
@@ -1080,6 +1081,10 @@ fn holds_rebuilt_call(stmts: &[Statement], callee: &RcLocal) -> bool {
 /// window whose nodes carry lines, none of them the helper's, is code
 /// written out (`a + (b - a) * t` beside a copy of `lerp`).
 fn written_elsewhere(window: &[Statement], helper: crate::source_lines::SourceLines) -> bool {
+    helper.known() && helper_overlap(window, helper) == Some(false)
+}
+
+fn helper_overlap(window: &[Statement], helper: crate::source_lines::SourceLines) -> Option<bool> {
     use crate::source_lines::SourceLines;
     // Whether a node of `stmts` carries the helper's lines; `known`: any lines.
     fn walk(stmts: &[Statement], helper: SourceLines, known: &mut bool) -> bool {
@@ -1090,7 +1095,8 @@ fn written_elsewhere(window: &[Statement], helper: crate::source_lines::SourceLi
         })
     }
     let mut known = false;
-    helper.known() && !walk(window, helper, &mut known) && known
+    let overlap = walk(window, helper, &mut known);
+    known.then_some(overlap)
 }
 
 /// Whether line info shows every statement of `window` with lines, one at
@@ -6204,6 +6210,9 @@ fn try_match_at(
         // A value stored into a local the caller already has.
         if hit.is_none() && t.assigns && t.kind == TKind::Value && !t.hosted_only && assign_head_may_match(t, anchor_stmt, anchor_key) {
             hit = match_assigned_value(stmts, i, t, is_func_body_top, last_occ, canon_cache, current_func);
+            if hit.is_none() && i == anchor && !(is_func_body_top && i == 0 && stmts.len() == 1) {
+                hit = fallback::assigned(t, &stmts[i], current_func);
+            }
         }
         // A copy evaluated in place, after the store of a whole value above,
         // which takes in the temps Luau made for its arguments.
@@ -8308,8 +8317,8 @@ fn match_hosted_value(
     let mut first = None;
     let bind = |value: &RValue| {
         let mut bindings = Bindings::default();
-        if !specialized {
-            unify_returned_value(&t.ctx(), pattern, value, &mut bindings).ok()?;
+        if !specialized && unify_returned_value(&t.ctx(), pattern, value, &mut bindings).is_err() {
+            return fallback::hosted(t, current_func, pattern, value);
         }
         Some(bindings)
     };
