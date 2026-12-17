@@ -36,3 +36,32 @@ The top-level `directive_checks` summary is supplemental. Its
 the bytes at the requested level. An execution error makes the job fail.
 A successful replay never changes the primary dataflow status, the
 original denominator, the fidelity score or the proof lock.
+
+## Tracking equal register values across control flow
+
+`scripts/bytecode_value_graph.py` runs only after the earlier checks return
+`unknown`. It reuses the bytecode decoder, definition analysis, CFG and
+immediate open-pack validation. External main upvalues or a by-reference
+capture exclude the entire chunk. An unpaired open-pack function must
+match the original register graph exactly.
+
+The checker pairs parameters by position. At each pair of instructions
+it maintains a partition of both register files. Two slots in the same
+class must hold equal values on **every** incoming path. The intersection
+at a join groups slots by their pair of old and arriving labels. Losing
+an equality schedules the block again, including on back edges.
+
+Only a private `MOVE` or `LOADNIL` can advance independently. All other
+steps require a bijection of reachable instruction sites, equal operation
+and operand shapes, equal values for all inputs and the same ordered
+successors. Results use fresh paired classes outside the entire incoming
+range. A result from a previous loop iteration therefore cannot silently
+stand in for the current result. Caller clobbers, conditional writes,
+the implicit iterator index, concatenation scratch slots and recursive
+closure captures receive explicit handling.
+
+This is a sufficient test within the graph model. It excludes debugger
+and stack inspection, resource limits and observations of GC timing.
+When the budget runs out, a register is invalid or the proof fails, the
+result remains `unknown`. The checker never overrides a symbolic
+disagreement or edits the source being evaluated.

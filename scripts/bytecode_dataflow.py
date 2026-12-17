@@ -409,5 +409,12 @@ def compare_dataflow(original, rebuilt, *, budget=20000):
         return {**closed, 'acyclic_unknown': result['reasons'], 'structural_unknown': graph,
                 'private_storage_unknown': private, 'reference_context_unknown': reference,
                 'adjacent_packs_unknown': adjacent}
+    from bytecode_value_graph import compare_value_graph
+    values = compare_value_graph(original, rebuilt, budget=budget)
+    if values['status'] == 'proved':
+        return {**values, 'acyclic_unknown': result['reasons'], 'structural_unknown': graph,
+                'private_storage_unknown': private, 'reference_context_unknown': reference,
+                'adjacent_packs_unknown': adjacent, 'closed_reads_unknown': closed}
     return {**result, 'graph': graph, 'private_storage': private,
-            'reference_context': reference, 'adjacent_packs': adjacent, 'closed_reads': closed}
+            'reference_context': reference, 'adjacent_packs': adjacent, 'closed_reads': closed,
+            'private_values': values}
