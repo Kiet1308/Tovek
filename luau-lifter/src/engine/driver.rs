@@ -115,8 +115,8 @@ impl<'a, 'input> Context<'a, 'input> {
             && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined
     }
 
-    fn factories(&self) -> Option<&super::recover::calls::factories::Factories> {
-        self.adaptive_calls().then(|| self.facts.factories())
+    fn retained_calls(&self) -> Option<&super::recover::calls::RetainedCalls> {
+        self.adaptive_calls().then(|| self.facts.retained_calls())
     }
 
     fn new(

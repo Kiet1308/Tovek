@@ -58,7 +58,7 @@ pub(super) fn lower<'a>(
         .analysis
         .with_output(ProtoId(function as u32), proto, |ir| {
             let mut proposed = plan::propose_in(ir, &mut workspace.planner)?;
-            proposed.preserve_closures(ir, facts, context.factories())?;
+            proposed.preserve_closures(ir, facts, context.retained_calls())?;
             proposed.preserve_layout(ir, lines);
             let evaluation = Evaluation {
                 stable_builtins: present::standard_libraries(context.options, &context.globals),

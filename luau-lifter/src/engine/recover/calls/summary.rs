@@ -175,12 +175,15 @@ fn import_path(constants: &[Constant], slot: i16, aux: u32) -> Option<[usize; 3]
 }
 
 pub(super) fn eligible(f: &Function) -> bool {
+    closed(f) && f.function_name != 0
+}
+
+pub(super) fn closed(f: &Function) -> bool {
     !f.is_vararg
         && f.num_upvalues == 0
         && (1..=16).contains(&f.num_parameters)
         && (1..=64).contains(&f.instructions.len())
         && f.max_stack_size <= 64
-        && f.function_name != 0
 }
 
 impl Summary {
@@ -228,7 +231,7 @@ impl Summary {
     }
 
     fn read_parameters(id: ProtoId, f: &Function, parameters: u8) -> Option<Self> {
-        if !eligible(f) {
+        if !closed(f) {
             return None;
         }
         if f.instructions

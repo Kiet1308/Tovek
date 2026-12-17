@@ -201,6 +201,57 @@ fn argument_effects_are_bijective_ordered_and_verified_separately_from_the_uses(
 }
 
 #[test]
+fn reserved_results_require_an_unusual_argument_schedule_and_one_owner() {
+    use crate::instruction::Instruction;
+    let mut facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_argument_schedule.luaubc"
+    ));
+    let links = RetainedCalls::find(&facts);
+    let (x, y) = (Atom::Snapshot(0), Atom::Snapshot(1));
+    let other = Atom::Argument(2);
+    for (caller, helper, expected) in [(1, 0, [x, y]), (3, 2, [x, other]), (5, 4, [other, x])] {
+        assert_eq!(links.owner(caller), Some(helper));
+        let call = links.choice(caller, 0, helper).unwrap();
+        assert_eq!(call.args, expected);
+        assert_eq!(call.evidence, evidence::Evidence::ArgumentSchedule);
+        assert!(links.keeps(caller) && links.keeps(helper));
+        assert!(links.choice(caller, 0, helper + 1).is_none());
+    }
+    // Six independent manual bodies, then two indistinguishable helpers.
+    for id in 6..=14 {
+        assert!(
+            links.owner(id).is_none() && !links.keeps(id),
+            "unexpected p{id}"
+        );
+    }
+    let root = facts.chunk.main;
+    let children = &mut facts.chunk.functions[root].functions;
+    children.retain(|&id| id != 13);
+    assert_eq!(RetainedCalls::find(&facts).owner(14), Some(12));
+    // Defeat the budget after a seemingly unique candidate.
+    let original = facts.chunk.functions[root].functions.clone();
+    facts.chunk.functions[root].functions.resize(65, 13);
+    assert!(RetainedCalls::find(&facts).owner(1).is_none());
+    facts.chunk.functions[root].functions = original;
+
+    // Move the second evaluation into the first one's slot, then return
+    // a different register. Neither may borrow the original certificate.
+    let saved = facts.chunk.functions[1].instructions.clone();
+    let Instruction::BC { a, .. } = &mut facts.chunk.functions[1].instructions[5] else {
+        panic!()
+    };
+    *a -= 1;
+    assert_eq!(RetainedCalls::find(&facts).owner(1), None);
+    facts.chunk.functions[1].instructions = saved;
+    let Instruction::BC { a, .. } = facts.chunk.functions[1].instructions.last_mut().unwrap()
+    else {
+        panic!()
+    };
+    *a += 1;
+    assert_eq!(RetainedCalls::find(&facts).owner(1), None);
+}
+
+#[test]
 fn only_one_unread_argument_can_hold_the_reserved_callback_effect() {
     let facts = fixtures(include_bytes!(
         "../../../../tests/fixtures/inlined_unread_actual.luaubc"
@@ -525,7 +576,6 @@ fn embedded_results_keep_their_only_exit_and_require_exact_immediates() {
 #[test]
 fn stripped_factories_require_one_owner_and_a_complete_capture_bijection() {
     use crate::instruction::Instruction;
-    use factories::Factories;
 
     let build = || {
         let mut facts = fixtures(include_bytes!(
@@ -539,7 +589,7 @@ fn stripped_factories_require_one_owner_and_a_complete_capture_bijection() {
         facts
     };
     let mut facts = build();
-    let ids = Factories::find(&facts.chunk);
+    let ids = RetainedCalls::find(&facts);
     assert_eq!(ids.owner(2), Some(1));
     assert_eq!(ids.owner(5), Some(4));
     assert_eq!(ids.owner(7), None);
@@ -559,7 +609,7 @@ fn stripped_factories_require_one_owner_and_a_complete_capture_bijection() {
     // The factory captures formal 1 before formal 0. Swapping the caller
     // operands must reverse the arguments of the reconstructed call.
     facts.chunk.functions[5].instructions.swap(1, 2);
-    let swapped = Factories::find(&facts.chunk);
+    let swapped = RetainedCalls::find(&facts);
     assert_eq!(
         swapped.choice(5, 0, 4).unwrap().args,
         vec![Atom::Argument(1), Atom::Argument(0)]
@@ -598,7 +648,7 @@ fn stripped_factories_require_one_owner_and_a_complete_capture_bijection() {
             "foreign" => fs[main].functions.retain(|&id| id != 4),
             _ => unreachable!(),
         }
-        assert_eq!(Factories::find(&facts.chunk).owner(5), None, "{case}");
+        assert_eq!(RetainedCalls::find(&facts).owner(5), None, "{case}");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Per-chunk data. Compute before entering the retry loop. Nothing in this
 //! module depends on presentation, the number of workers, or observer flags.
 
-use super::recover::calls::factories::Factories;
+use super::recover::calls::RetainedCalls;
 use std::{borrow::Cow, cell::OnceCell, rc::Rc, sync::Arc};
 
 use ast::{deinline::evidence, reconstruction_search};
@@ -23,7 +23,7 @@ pub(super) struct Facts<'a> {
     pub globals: Arc<ast::ChunkGlobals>,
     pub inlined: Vec<bool>,
     pub contains_copies: Vec<bool>,
-    factories: OnceCell<Factories>,
+    retained_calls: OnceCell<RetainedCalls>,
     pub self_updates: Vec<bool>,
     pub lines_known: bool,
     pub copies: Option<Rc<evidence::Copies>>,
@@ -135,7 +135,7 @@ impl<'a> Facts<'a> {
         );
         Ok((
             Self {
-                factories: OnceCell::new(),
+                retained_calls: OnceCell::new(),
                 chunk,
                 pc_count,
                 captures,
@@ -153,12 +153,12 @@ impl<'a> Facts<'a> {
 
     /// Only adaptive call recovery asks for this index. Retry attempts
     /// reuse the same bytecode evidence without retaining any AST nodes.
-    pub fn factories(&self) -> &Factories {
-        self.factories.get_or_init(|| {
+    pub fn retained_calls(&self) -> &RetainedCalls {
+        self.retained_calls.get_or_init(|| {
             if self.pc_count > reconstruction_search::PC_LIMIT || self.globals.dynamic_environment {
-                Factories::default()
+                RetainedCalls::default()
             } else {
-                Factories::find(&self.chunk)
+                RetainedCalls::find(self)
             }
         })
     }

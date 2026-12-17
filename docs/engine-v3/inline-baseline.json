@@ -56,7 +56,10 @@
       "ambiguous_positives": 33,
       "v3_claims": 0,
       "require": [
-        "capture"
+        "call_arg_order",
+        "call_kept",
+        "capture",
+        "nested_condition"
       ]
     },
     "O2g0-multi-manual": {
@@ -76,7 +79,10 @@
       "ambiguous_positives": 33,
       "v3_claims": 0,
       "require": [
-        "capture"
+        "call_arg_order",
+        "call_kept",
+        "capture",
+        "nested_condition"
       ]
     },
     "O2g1-flat-manual": {
@@ -96,7 +102,10 @@
       "ambiguous_positives": 33,
       "v3_claims": 0,
       "require": [
-        "capture"
+        "call_arg_order",
+        "call_kept",
+        "capture",
+        "nested_condition"
       ]
     },
     "O2g1-multi-manual": {

@@ -4,11 +4,12 @@
 
 mod embedded;
 mod evidence;
-pub(in crate::engine) mod factories;
+mod factories;
 #[cfg(test)]
 mod index_tests;
 mod nested;
 mod records;
+mod registers;
 mod select;
 mod signature;
 mod summary;
@@ -19,6 +20,70 @@ use ast::{Block, LValue, RValue, RcLocal, Statement};
 use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
 use summary::{Atom, Projection, Summary};
+
+/// Bytecode relationships which can require a declaration to survive
+/// lifting even without its debug name. These witnesses are disjoint:
+/// factories create a child, register copies cannot create one.
+struct Invocation {
+    owner: usize,
+    args: Vec<Atom>,
+    eager: usize,
+    evidence: evidence::Evidence,
+}
+
+#[derive(Default)]
+pub(in crate::engine) struct RetainedCalls {
+    enabled: bool,
+    by_caller: rustc_hash::FxHashMap<usize, Invocation>,
+    bindings: Vec<usize>,
+}
+
+impl RetainedCalls {
+    pub(in crate::engine) fn find(facts: &Facts<'_>) -> Self {
+        let mut found = Self::default();
+        let chunk = &facts.chunk;
+        if !(3..=4096).contains(&chunk.functions.len()) || chunk.version != 9 {
+            return found;
+        }
+        factories::collect(chunk, &mut found);
+        found.enabled = !chunk
+            .string_table
+            .iter()
+            .any(|s| matches!(*s, b"debug" | b"traceback"));
+        if found.enabled {
+            registers::collect(facts, &mut found);
+        }
+        found.bindings.sort_unstable();
+        found.bindings.dedup();
+        found
+    }
+
+    fn retain(&mut self, caller: usize, site: Invocation) {
+        self.bindings.extend([caller, site.owner]);
+        self.by_caller.insert(caller, site);
+    }
+
+    pub(in crate::engine) fn keeps(&self, id: usize) -> bool {
+        !self.bindings.is_empty() && self.bindings.binary_search(&id).is_ok()
+    }
+
+    fn owner(&self, id: usize) -> Option<usize> {
+        self.by_caller.get(&id).map(|site| site.owner)
+    }
+
+    fn choice(&self, caller: usize, helper: usize, owner: usize) -> Option<Choice> {
+        let site = self.by_caller.get(&caller)?;
+        (site.owner == owner).then(|| Choice {
+            helper,
+            outputs: 1,
+            eager: site.eager,
+            read_after: None,
+            args: site.args.clone(),
+            evidence: site.evidence,
+            projection: Projection::All,
+        })
+    }
+}
 
 struct Declaration {
     binder: u64,
@@ -63,6 +128,7 @@ impl Choice {
             evidence::Evidence::InnerParameter => ("inner_parameter", None, None),
             evidence::Evidence::EagerArguments => ("eager_arguments", None, None),
             evidence::Evidence::UnusedEffect => ("equivalent_unread_argument", None, None),
+            evidence::Evidence::ArgumentSchedule => ("argument_schedule", None, None),
             evidence::Evidence::Embedded {
                 start,
                 end,
@@ -143,7 +209,7 @@ fn declarations(body: &Block, facts: &Facts<'_>) -> Vec<Declaration> {
                 .as_ref()
                 .is_some_and(|name| ast::valid_source_name(name));
         if f.closure_constant.is_none()
-            || (!named && !facts.factories().keeps(id))
+            || (!named && !facts.retained_calls().keeps(id))
             || f.parameters.len() != usize::from(proto.num_parameters)
         {
             continue;
@@ -207,8 +273,8 @@ fn proposals(
             }
             continue;
         };
-        let factory = facts.factories().owner(caller.proto.index());
-        if let Some(owner) = factory
+        let linked = facts.retained_calls().owner(caller.proto.index());
+        if let Some(owner) = linked
             && let Some(helper) = decls[..target]
                 .iter()
                 .position(|d| d.proto.index() == owner)
@@ -222,7 +288,7 @@ fn proposals(
         let c = &facts.chunk.functions[caller.proto.index()];
         let embedded = embedded::possible(c);
         let site = caller.summary(&facts.chunk);
-        if site.is_none() && !embedded && factory.is_none() {
+        if site.is_none() && !embedded && linked.is_none() {
             audit.decision(target, &[], &[], "unsupported_summary");
             continue;
         };
@@ -231,7 +297,7 @@ fn proposals(
         let statement = before_read.map(|(effects, _)| signature::Shape::required(effects));
         candidates.retain(|&index| {
             let helper = &decls[index];
-            if factory == Some(helper.proto.index()) {
+            if linked == Some(helper.proto.index()) {
                 return true;
             }
             let shape = helper.shape.get_or_init(|| {
@@ -265,7 +331,7 @@ fn proposals(
             let callee = &decls[helper];
             if let Some(choice) =
                 facts
-                    .factories()
+                    .retained_calls()
                     .choice(caller.proto.index(), helper, callee.proto.index())
             {
                 return Some(choice);
@@ -392,21 +458,7 @@ fn restore_parameters(
 }
 
 pub(in crate::engine) fn eligible(body: &Block, facts: &Facts<'_>) -> bool {
-    let chunk = &facts.chunk;
-    if chunk.functions.len() < 3
-        || chunk.functions.len() > 4096
-        || chunk.version != 9
-        || body.len() < 2
-        || facts.globals.dynamic_environment
-        || facts.pc_count > ast::reconstruction_search::PC_LIMIT
-        || chunk
-            .string_table
-            .iter()
-            .any(|s| matches!(*s, b"debug" | b"traceback"))
-    {
-        return false;
-    }
-    true
+    body.len() >= 2 && facts.retained_calls().enabled
 }
 
 pub(in crate::engine) fn records(body: &mut Block, facts: &Facts<'_>) -> usize {
@@ -589,6 +641,7 @@ pub(in crate::engine) fn whole_functions(
                 evidence::Evidence::InnerParameter => "calls_inner_parameter",
                 evidence::Evidence::EagerArguments => "calls_eager_arguments",
                 evidence::Evidence::UnusedEffect => "calls_equivalent_unread_argument",
+                evidence::Evidence::ArgumentSchedule => "calls_argument_schedule",
                 evidence::Evidence::Embedded { .. } => {
                     unreachable!("embedded expression already committed")
                 }

@@ -250,6 +250,26 @@ log(f.width("hello"))
 log(f.width(setmetatable({}, {__len=function() log("len") return 42 end})))
 log(pcall(f.width, setmetatable({}, {__len=function() error("length", 0) end})))
 """,
+    "inlined_argument_schedule": """
+for _, name in {"backwards", "reused", "guarded", "separate", "forwards", "shared",
+                "duplicated", "conditional", "prior", "ambiguous"} do
+    for _, fail in {0, 1, 2} do
+        local count = 0
+        local function tap(value)
+            count += 1
+            log(name, count, value)
+            if fail == count then error("callback failed", 0) end
+            return 10 * count + value, false, "discarded"
+        end
+        log(pcall(f[name], tap, 3, 5))
+        log("calls", count)
+    end
+end
+for _, flag in {false, true} do
+    local function check(value) log("read", value) return false, 99 end
+    log("condition", flag, f.guarded(check, 1, flag), f.conditional(check, 1, flag))
+end
+""",
     "inlined_unread_actual": """
 for _, name in {"trailing", "leading", "separate", "assigned", "excess", "manual"} do
     for mode = 1, 4 do
@@ -640,6 +660,7 @@ log(seen, f.lower(13))
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
             "inlined_unread_actual": 5,
+            "inlined_argument_schedule": 3,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
             "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
@@ -741,6 +762,10 @@ ALL_PROFILES = {"import_argument_order", "zero_hash_methods", "captured_relation
 
 
 def profiles(name):
+    if name == "inlined_argument_schedule":
+        for opt in range(3):
+            yield opt, 0, "adaptive"
+        return
     if name == "inlined_returned_closure":
         yield 2, 0, "adaptive"
         yield 2, 1, "adaptive"
@@ -812,6 +837,13 @@ def main():
                                     for callee in entry["committed"])
                     if owners != sorted((event["owner"], event["helper"]) for event in events):
                         raise ValueError(f"{name}: wrong callback attribution: {owners}")
+                if name == "inlined_argument_schedule" and opt == 2:
+                    owners = sorted((entry["caller"], match["prototype"]) for entry in
+                                    report[0]["engine"]["closed_helpers"] for match in entry.get("matches", [])
+                                    if match["evidence"] == "argument_schedule")
+                    if (owners != [(1, 0), (3, 2), (5, 4)] or predicted != 3
+                            or sorted((e["owner"], e["helper"]) for e in events) != owners + [(14, 12)]):
+                        raise ValueError(f"unexpected stripped callback choices: {owners}")
                 if name == "inlined_unread_actual" and opt == 2:
                     decisions = report[0]["engine"]["closed_helpers"]
                     accepted = [(entry["caller"], match["prototype"], match["arguments"])

@@ -19,6 +19,7 @@ pub(super) enum Evidence {
     /// The callback effect is known. Its position among ignored arguments
     /// is chosen for presentation and may differ from the original.
     UnusedEffect,
+    ArgumentSchedule,
     Embedded {
         start: usize,
         end: usize,
