@@ -19,6 +19,21 @@ from bytecode_dataflow import compare_dataflow
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "returned_table_tree": """
+local function inspect(value)
+    for k, v in value do
+        log(k, v)
+    end
+end
+log(f.first.label, f.first.ready, f.first.invoked, f.last.invoked)
+inspect(f.first)
+inspect(f.large)
+f.large.k3 = nil
+f.large.extra = "new"
+f.large.k3 = 103
+inspect(f.large)
+inspect(f.last)
+""",
     "captured_relations": """
 for _, bound in {3, 4, 5, 0/0} do
     local check = f.compare(bound)
@@ -1002,11 +1017,11 @@ def main():
                                               f"-O{target}", "-g1", rebuilt]))
                     check_relation = (name == "captured_relations" and engine == "adaptive"
                                       and opt in (1, 2) and debug == 1)
-                    if (name == "constructor_positions" or check_relation) and target == opt:
+                    if (name in {"constructor_positions", "returned_table_tree"} or check_relation) and target == opt:
                         flow = compare_dataflow(parse_chunk(raw, 1), parse_chunk(compiled.read_bytes(), 1))
                         if flow["status"] != "proved":
                             raise ValueError(f"{name} O{opt}: lost the evaluation order certificate")
-                    if name in {"store_hash", "zero_hash_methods"} and target == opt:
+                    if name in {"store_hash", "zero_hash_methods", "returned_table_tree"} and target == opt:
                         before, after = allocations(raw), allocations(compiled.read_bytes())
                         if not before or before != after:
                             raise ValueError(f"{name} O{opt} allocation changed from {before} to {after}")

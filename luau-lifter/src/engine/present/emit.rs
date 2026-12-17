@@ -3,6 +3,7 @@
 //! general structurer.
 
 mod loops;
+mod returned;
 
 use super::super::{
     ir::*,
@@ -66,7 +67,15 @@ pub(in crate::engine) fn emit(
         observer,
     };
     let mut body = ast::Block::default();
-    writer.range(ir.first_block(), ir.blocks.len(), &mut body)?;
+    if ir.proto.index() == chunk.main
+        && f.num_parameters == 0 && f.num_upvalues == 0
+        && let Some(parts) = crate::engine::verify::returned::fields(checked, &chunk.string_table)
+    {
+        body.0.push(writer.returned_table(parts)?);
+        ast::telemetry::count("returned_table_trees", 1);
+    } else {
+        writer.range(ir.first_block(), ir.blocks.len(), &mut body)?;
+    }
     writer.locals.truncate(usize::from(f.num_parameters));
     Ok(Materialized {
         body,
@@ -577,6 +586,28 @@ impl Writer<'_, '_> {
         Ok(value)
     }
 
+    fn return_at(&self, id: OpId, values: Vec<RValue>) -> Result<Statement, Issue> {
+        let op = self.ir.op(id);
+        let Instruction::BC { a, .. } = self.ir.instruction(id) else {
+            return Err(op.pc.issue(Refusal::Unsafe("return_opcode")));
+        };
+        let site = ast::ReturnSite {
+            address: op.pc.0 + 1,
+            register: a,
+            last: id.index() + 1 == self.ir.ops.len(),
+        };
+        Ok(ast::Return { site, values, ..Default::default() }.into())
+    }
+
+    fn locate(&self, id: OpId, statement: &mut Statement) {
+        if let Some(origin) = node_origins::statement_mut(statement) {
+            if let Some(observer) = &self.observer && origin.0.is_none() {
+                observer.statement(self.ir, id, origin);
+            }
+            origin.1 = self.lines(self.ir.op(id));
+        }
+    }
+
     fn block(&mut self, block: usize, body: &mut ast::Block) -> Result<(), Issue> {
         // Only stores of this block can extend an unobserved initializer.
         let mut next_slot = 0;
@@ -679,25 +710,12 @@ impl Writer<'_, '_> {
                 }
                 Action::Statement => self.statement(id)?,
                 Action::Return => {
-                    let Instruction::BC { a, .. } = self.ir.instruction(id) else {
-                        return Err(op.pc.issue(Refusal::Unsafe("return_opcode")));
-                    };
                     let last = i + 1 == self.ir.ops.len();
                     let values = self.list(id, 0)?;
                     if last && values.is_empty() {
                         continue;
                     }
-                    let site = ast::ReturnSite {
-                        address: op.pc.0 + 1,
-                        register: a,
-                        last,
-                    };
-                    ast::Return {
-                        site,
-                        values,
-                        ..Default::default()
-                    }
-                    .into()
+                    self.return_at(id, values)?
                 }
                 Action::Guard { .. }
                     if let Some(&choice) = self.choices.iter().find(|s| s.guard == id) =>
@@ -758,14 +776,7 @@ impl Writer<'_, '_> {
                     }
                 }
             };
-            if let Some(origin) = node_origins::statement_mut(&mut statement) {
-                if let Some(observer) = &self.observer
-                    && origin.0.is_none()
-                {
-                    observer.statement(self.ir, id, origin);
-                }
-                origin.1 = self.lines(op);
-            }
+            self.locate(id, &mut statement);
             if op.effect == Effect::Store
                 && body.0.len() > first
                 && let Some(previous) = body.0.last_mut()

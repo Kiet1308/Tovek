@@ -8,6 +8,7 @@ pub(super) mod fastcall;
 mod joins;
 mod loops;
 mod records;
+pub(super) mod returned;
 
 use super::{
     ir::*,

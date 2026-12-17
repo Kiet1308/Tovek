@@ -1,6 +1,7 @@
 use super::*;
 
 mod records;
+mod returned;
 
 fn function(params: u8, code: Vec<Instruction>) -> Function {
     Function {
