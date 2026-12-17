@@ -34,6 +34,7 @@ mod order;
 mod required;
 pub mod evidence;
 mod fallback;
+mod collapsed;
 pub(crate) mod fold;
 mod statement_values;
 mod text;
@@ -417,6 +418,9 @@ struct Target {
     /// For a fold variant: its pattern has a select a constant truth decides
     /// ([`parameter_select`]), whose copies load no constant.
     folds_truth: bool,
+    /// For a collapsed variant ([`collapsed`]): the parameters its folded
+    /// declarations read, which only a constant argument folds away.
+    constant_params: Vec<RcLocal>,
     captures: std::rc::Rc<crate::deinline_safety::CaptureSafety>,
     search: std::rc::Rc<crate::deinline_safety::SearchBudget>,
 }
@@ -736,7 +740,7 @@ impl Progress {
     fn probe(&mut self, function: Option<FnPtr>, hit: &Hit) {
         let counted = self.probed.entry((function, hit.f_local.clone())).or_insert((0, hit.proto, true));
         counted.0 += hit.shaped;
-        counted.2 &= hit.by_lines && hit.shaped == 1;
+        counted.2 &= hit.by_lines;
     }
 
     /// Whether line info shows no copy in `function`: no target has a role there.
@@ -926,8 +930,8 @@ fn admitted_pairs(progress: &Progress) -> FxHashSet<(Option<FnPtr>, RcLocal)> {
         }
         if crate::env_flag!("MEDAL_TRACE_EVIDENCE") {
             eprintln!(
-                "EVIDENCE caller=p{:?} helper={} proto=p{:?} hits={} rebuilt={} copies={copies}+{nested} folded_left={} admit={admit}",
-                count.caller, binder, count.helper, count.hits, count.rebuilt, count.folded_left
+                "EVIDENCE caller=p{:?} helper={} proto=p{:?} hits={} rebuilt={} copies={copies}+{nested} folded_left={} by_lines={} admit={admit}",
+                count.caller, binder, count.helper, count.hits, count.rebuilt, count.folded_left, count.by_lines
             );
         }
         if admit {
@@ -1104,6 +1108,37 @@ fn helper_overlap(window: &[Statement], helper: crate::source_lines::SourceLines
 fn on_helper_lines(window: &[Statement], helper: crate::source_lines::SourceLines) -> bool {
     let mut known = window.iter().map(statement_lines).filter(|lines| lines.known()).peekable();
     known.peek().is_some() && known.all(|lines| lines.overlaps(helper))
+}
+
+/// Whether line info shows `value` outside the helper's lines.
+fn off_helper_lines(value: &RValue, helper: crate::source_lines::SourceLines) -> bool {
+    crate::node_origins::value(value).is_some_and(|origin| origin.1.known() && helper.known() && !origin.1.overlaps(helper))
+}
+
+/// Whether line info shows `value` among the helper's own lines. A select
+/// the structurer made of a branch has no line itself: the operations it
+/// chooses between with one must show it then.
+fn value_on_helper_lines(value: &RValue, helper: crate::source_lines::SourceLines) -> bool {
+    fn shown(value: &RValue, helper: crate::source_lines::SourceLines) -> Option<bool> {
+        if let Some(origin) = crate::node_origins::value(value).filter(|origin| origin.1.known()) {
+            return Some(origin.1.overlaps(helper));
+        }
+        let select = match value {
+            RValue::Binary(binary) => matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or),
+            RValue::Unary(unary) => unary.operation == UnaryOperation::Not,
+            RValue::IfExpression(_) => true,
+            _ => false,
+        };
+        let mut found = None;
+        if select {
+            value.visit_rvalues(&mut |operand| {
+                found = shown(operand, helper).or(found);
+                found != Some(false)
+            });
+        }
+        found
+    }
+    shown(value, helper) == Some(true)
 }
 
 /// The stores a helper's body opens with into a table parameter
@@ -6249,12 +6284,13 @@ fn try_match_at(
             if t.evidence && hit.host.is_some() && let (Some(pattern), Some(statement)) = (t.hosted_value(), stmts.get(anchor)) {
                 let mut shaped = 0;
                 holds_shape(statement, &mut |value| {
-                    if value_kind(value) == value_kind(pattern) && {
+                    if value_kind(value) == value_kind(pattern) && !off_helper_lines(value, t.own_lines) && {
                         let mut bindings = Bindings::default();
                         unify_returned_value(&t.ctx(), pattern, value, &mut bindings).is_ok()
                             && resolve_equations(t, &mut bindings, current_func).is_ok()
                     } {
                         shaped += 1;
+                        hit.by_lines &= value_on_helper_lines(value, t.own_lines);
                     }
                     false
                 });
@@ -8350,9 +8386,7 @@ fn match_hosted_value(
             return None;
         }
         // Code on other lines than the helper's is no copy of it.
-        let elsewhere = crate::node_origins::value(value)
-            .is_some_and(|origin| origin.1.known() && t.own_lines.known() && !origin.1.overlaps(t.own_lines));
-        if elsewhere || !charge_unify(t, &[]) {
+        if off_helper_lines(value, t.own_lines) || !charge_unify(t, &[]) {
             return None;
         }
         let bindings = if first.as_ref().is_some_and(|(seen, _)| std::ptr::eq(*seen, value)) {
@@ -8403,7 +8437,7 @@ fn match_hosted_value(
     // before the statement.
     let mut found: Option<(Unified, bool, usize)> = None;
     let (mut place, mut by_lines) = (0, false);
-    let on_lines = |value: &RValue| crate::node_origins::value(value).is_some_and(|origin| origin.1.overlaps(t.own_lines));
+    let on_lines = |value: &RValue| value_on_helper_lines(value, t.own_lines);
     let whole = whole_store(statement);
     let (mut leading, mut absorbs) = (false, false);
     // The values offered up to the one taken: the statement is copied, all
@@ -9544,6 +9578,9 @@ fn finish_unified_reading(
     }
     if let Err(reason) = resolve_equations(t, &mut b, current_func) {
         return reason.and_then(refused);
+    }
+    if t.constant_params.iter().any(|param| !matches!(b.params.get(param), Some(RValue::Literal(_)))) {
+        return refused("collapsed_argument_not_constant");
     }
     // Only a copy says that Luau folded a constant here.
     if (b.folded || !b.truths.is_empty())
@@ -13900,12 +13937,14 @@ fn analyze_helper(
     // own, which line evidence admits.
     let folded = g.bytecode_proto_id.is_some_and(|proto| lines.is_some_and(|lines| lines.copies.constants_in_copies_anywhere(proto)));
     let fold_twin = pure.and_then(|pure| fold_variant(&target, &common, &body, pure, folded));
+    let collapsed = pure.filter(|_| folded).map(|pure| collapsed::variants(&target, &common, &body, pure)).unwrap_or_default();
     let mut found = vec![target];
     found.extend(discard_target);
     found.extend(variants);
     found.extend(hosted_twin);
     found.extend(select_twin);
     found.extend(fold_twin);
+    found.extend(collapsed);
     Ok(found)
 }
 
@@ -14033,27 +14072,9 @@ fn specialization_variants(t: &Target, common: &TargetCommon, raw: &[Statement])
     }
     let mut variants = Vec::new();
     for param in &t.truth_params {
-        let specialize = |truth: InferredTruth| {
-            // `canon` deep-copies every block-bearing statement, avoiding
-            // mutation of the recovered function body's shared Arcs.
-            let mut specialized = canon(&t.pat);
-            specialize_block(&mut specialized, &FxHashMap::from_iter([(param.clone(), RValue::Literal(truth.literal()))]));
-            canonical::detached(specialized, true)
-        };
-        // A flag passed last that only switches extra work on, where `nil`
-        // specializes the body alike, is left out ([`omittable`]).
-        let falsy = if t.optional_params.contains(param) {
-            InferredTruth::Nil
-        } else if omittable(t, param)
-            && crate::factor_common_tails::block_alpha_eq(&specialize(InferredTruth::False), &specialize(InferredTruth::Nil))
-        {
-            InferredTruth::Omitted
-        } else {
-            InferredTruth::False
-        };
         let mut shapes: Vec<(InferredTruth, Vec<Statement>, bool)> = Vec::new();
-        for truth in [InferredTruth::True, falsy] {
-            let specialized = specialize(truth);
+        for truth in [InferredTruth::True, falsy_truth(t, param)] {
+            let specialized = specialized_pattern(t, param, truth);
             let changed = match t.kind {
                 TKind::Value => specialized.len() != t.pat.len() && value_leaf_shape(&specialized),
                 TKind::Void => specialized.len() > t.pat.len() && !block_has_return(&specialized),
@@ -14087,6 +14108,33 @@ fn specialization_variants(t: &Target, common: &TargetCommon, raw: &[Statement])
         }
     }
     variants
+}
+
+/// `t`'s pattern as Luau compiles it for the constant `truth` of `param`.
+fn specialized_pattern(t: &Target, param: &RcLocal, truth: InferredTruth) -> Vec<Statement> {
+    // `canon` deep-copies every block-bearing statement, avoiding
+    // mutation of the recovered function body's shared Arcs.
+    let mut specialized = canon(&t.pat);
+    specialize_block(&mut specialized, &FxHashMap::from_iter([(param.clone(), RValue::Literal(truth.literal()))]));
+    canonical::detached(specialized, true)
+}
+
+/// The false value a variant passes for `param`. A flag passed last that
+/// only switches extra work on, where `nil` specializes the body alike, is
+/// left out ([`omittable`]).
+fn falsy_truth(t: &Target, param: &RcLocal) -> InferredTruth {
+    if t.optional_params.contains(param) {
+        InferredTruth::Nil
+    } else if omittable(t, param)
+        && crate::factor_common_tails::block_alpha_eq(
+            &specialized_pattern(t, param, InferredTruth::False),
+            &specialized_pattern(t, param, InferredTruth::Nil),
+        )
+    {
+        InferredTruth::Omitted
+    } else {
+        InferredTruth::False
+    }
 }
 
 /// The facts a helper's targets share, whatever pattern each matches.
@@ -14187,6 +14235,7 @@ impl TargetCommon<'_> {
             own_lines: self.own_lines,
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: self.captures.clone(),
             search: Default::default(),
         }
@@ -15840,6 +15889,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         }
@@ -16655,6 +16705,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         };
@@ -16759,6 +16810,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         };
@@ -16853,6 +16905,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         };
@@ -16962,6 +17015,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         };
@@ -17329,6 +17383,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         };
@@ -17446,6 +17501,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         }
@@ -17661,6 +17717,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         }
@@ -17735,6 +17792,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         }
@@ -19246,6 +19304,7 @@ mod tests {
             own_lines: Default::default(),
             select_truthy: Vec::new(),
             folds_truth: false,
+            constant_params: Vec::new(),
             captures: Default::default(),
             search: Default::default(),
         };

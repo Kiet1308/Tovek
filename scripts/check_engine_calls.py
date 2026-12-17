@@ -20,6 +20,14 @@ from bytecode_dataflow import compare_dataflow
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "inlined_default_arguments": """
+for _, at in { { 0.25, 1.5, -3 }, { 120, -0, 7.75 }, { -1e6, 33, 0.1 } } do
+    log(f(at[1], at[2], at[3], 2))
+    log(f(at[1], at[2], at[3]))
+    log(f(at[1], at[2], at[3], -1.5))
+end
+log(pcall(f, 1, 2, 3, "x") == false, pcall(f, 1, {}, 3) == false)
+""",
     "inlined_select_fallback": """
 local function traced(tag, value)
     return setmetatable({}, {
@@ -808,6 +816,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_result_transport": 3,
             "inlined_intermediate": 2,
             "inlined_dynamic_record": 4,
+            "inlined_default_arguments": 4,
             "inlined_select_fallback": 2,
             "inlined_record_overrides": 3,
             "inlined_capture_before_return": 1,
@@ -978,6 +987,13 @@ def main():
                 if len(report) != 1:
                     raise ValueError(f"{name}: incomplete statistics")
                 check_decisions(raw, report[0]["engine"])
+                if name == "inlined_default_arguments" and opt == 2:
+                    helper = re.escape(report[0]["calls_by_helper"][0]["helper"].encode())
+                    calls = re.findall(rb"(?<![\w.])" + helper + rb"\(", source)
+                    missing = [tail for tail in (rb", 2, 50)", rb", 5, 7, true)", rb", 17, 40)") if tail not in source]
+                    # The definition, four calls, and both written expressions kept.
+                    if missing or len(calls) != 5 or source.count(b"/ 50 + 34 + 618") != 2:
+                        raise ValueError(f"wrong constant arguments or a written expression became a call: {missing}")
                 if name == "inlined_select_fallback" and opt == 2:
                     labels = [(e["owner"], e["helper"], e["depth"], e["result_count"]) for e in events]
                     owners = report[0]["calls_by_owner"]

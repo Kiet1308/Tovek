@@ -39,3 +39,20 @@ fn an_optional_flag_left_out_is_left_out_again() {
     }
     assert_eq!(source.matches("error(").count(), 1, "{source}");
 }
+
+/// Defaults declared as locals and a flag choosing between two returns:
+/// constant arguments fold the declarations and the branch away, and two such
+/// copies can follow each other with no code of the caller between.
+#[test]
+fn constant_arguments_of_a_helper_with_defaults_are_passed_again() {
+    const DEFAULTS: &[u8] = include_bytes!("fixtures/inlined_default_arguments.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(DEFAULTS, 1, None, Default::default())
+        .expect("fixture decompiles");
+    for call in ["noise(p, p2, p3, 2, 50)", "noise(p + noise(p, 0, p3, 5, 7, true) * 10, 0, p3, 17, 40)", "noise(p, p2, p3), "] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+    // Written by hand in the caller: one equal to a copy, one no seed gives.
+    for written in ["p3 / 50 - 4)", "p3 / 50 - 5)"] {
+        assert!(source.contains(written), "{written}\n{source}");
+    }
+}
