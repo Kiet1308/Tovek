@@ -20,6 +20,7 @@ pub(super) enum Evidence {
         start: usize,
         end: usize,
         child: Option<ProtoId>,
+        by_capture: bool,
     },
 }
 

@@ -639,6 +639,40 @@ def allocations(data):
             for _, op, _, b, _, _, _, aux in f.insns if OPCODES[op] == "NEWTABLE"]
 
 
+def check_capture_link(helper, caller, item):
+    """Reconstruct the recorded substitution directly from both CAPTURE lists."""
+    args = item["arguments"]
+    if not args or len(args) != helper.num_params or len(args) > 16:
+        raise ValueError("invalid factory parameter count")
+    limit = len(args) + 1
+    if len(helper.insns) != limit + 1 or len(caller.insns) <= limit + 1:
+        raise ValueError("missing result handoff")
+    slots = []
+    for body in (helper, caller):
+        pc, code, destination, _, _, child, *_ = body.insns[0]
+        if (pc or OPCODES[code] != "NEWCLOSURE" or not 0 <= child < len(body.children)
+                or body.children[child] != item["child_prototype"]):
+            raise ValueError("wrong factory child")
+        captured = []
+        for _, code, mode, register, *_ in body.insns[1:limit]:
+            if OPCODES[code] != "CAPTURE" or mode or register >= body.num_params:
+                raise ValueError("factory must copy parameters by value")
+            captured.append(register)
+        slots.append(captured)
+        at, code, a, b, *_ = body.insns[limit]
+        if body is helper:
+            if OPCODES[code] != "RETURN" or a != destination or b != 2:
+                raise ValueError("factory does not return exactly its closure")
+        elif (OPCODES[code] != "MOVE" or b != destination
+              or item["embedded_pcs"] != [0, at + 1] or item["results"] != "scalar"):
+            raise ValueError("incorrect embedded closure boundary")
+    if sorted(slots[0]) != list(range(len(args))):
+        raise ValueError("missing or repeated capture slot")
+    for formal, actual in zip(*slots, strict=True):
+        if args[formal] != {"kind": "parameter", "slot": actual}:
+            raise ValueError("wrong argument for captured parameter")
+
+
 def check_decisions(data, engine):
     """Check diagnostic coordinates against the original compiler bytes."""
     protos = parse_chunk(data, 1).protos
@@ -670,6 +704,8 @@ def check_decisions(data, engine):
                     "GETTABLE", "GETTABLEKS", "GETTABLEN"
                 }:
                     raise ValueError("retained read is not a table read outside a void helper")
+            if item["evidence"] == "closure_capture":
+                check_capture_link(child, source, item)
             if item["evidence"] == "embedded_interval":
                 start, end = item["embedded_pcs"]
                 if start not in operations or end not in operations or start >= end or item["results"] != "scalar":
@@ -687,6 +723,9 @@ ALL_PROFILES = {"import_argument_order", "zero_hash_methods", "captured_relation
 
 
 def profiles(name):
+    if name == "inlined_returned_closure":
+        yield 2, 0, "adaptive"
+        yield 2, 1, "adaptive"
     if name in ALL_PROFILES:
         # The stripped version can use the direct engine even when a
         # named input goes through the general CFG path.
@@ -721,6 +760,8 @@ def main():
             for opt, debug, engine in profiles(name):
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 pinned = name not in ALL_PROFILES or debug == 1
+                if name == "inlined_returned_closure":
+                    pinned = debug == 2
                 if opt == 2 and pinned and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
                 original = work / (name + ".luaubc")
@@ -766,6 +807,9 @@ def main():
                         raise ValueError("duplicate expression escaped revalidation")
                 if name == "inlined_returned_closure" and opt == 2:
                     actions = report[0]["engine"]["closed_helpers"]
+                    if debug < 2 and any(m["evidence"] != "closure_capture"
+                                         for a in actions for m in a.get("matches", [])):
+                        raise ValueError("stripped factory lacks capture evidence")
                     pairs = sorted((e["caller"], h) for e in actions for h in e["committed"])
                     if pairs != [(2, 1), (5, 4)] or predicted != 2:
                         raise ValueError(f"unexpected closure substitutions: {pairs}")

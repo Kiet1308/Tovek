@@ -105,6 +105,7 @@ impl RegionPlan {
         &mut self,
         ir: &FunctionIr<'_>,
         facts: &super::facts::Facts<'_>,
+        factories: Option<&super::recover::calls::factories::Factories>,
     ) -> Result<(), Issue> {
         for site in &ir.closures {
             let op = ir.op(site.op);
@@ -114,6 +115,12 @@ impl RegionPlan {
             }
             if facts.inlined[site.child.index()] {
                 return Err(op.pc.issue(Refusal::Unsupported("inlined_child")));
+            }
+            if factories.is_some_and(|index| index.keeps(site.child.index()))
+                && self.steps[site.op.index()].action == Action::Inline
+            {
+                self.bind(op, site.op);
+                continue;
             }
             if self.steps[site.op.index()].action != Action::Inline || child.function_name == 0 {
                 continue;

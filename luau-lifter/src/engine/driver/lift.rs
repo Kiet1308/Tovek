@@ -52,6 +52,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
     let held_copies = &facts.contains_copies;
     let lines_known = facts.lines_known;
     let mut lifted = Vec::with_capacity(chunk.functions.len().min(128));
+    let factories = ctx.factories();
     let root_function_id = emit_upvalue_analysis.then(|| format!("root:p{}", chunk.main));
     let root_function = Arc::<Mutex<ast::Function>>::default();
     if let Some(root_function_id) = root_function_id.as_ref() {
@@ -121,6 +122,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
                 output.children,
                 &mut loaded_constants,
                 inlined_prototypes,
+                factories,
             );
             continue;
         }
@@ -202,6 +204,7 @@ pub(super) fn prepare(ctx: &Context<'_, '_>, mut report: Option<&mut EngineRepor
             child_functions,
             &mut loaded_constants,
             inlined_prototypes,
+            factories,
         );
     }
     Units {
@@ -216,6 +219,7 @@ fn enqueue(
     child_functions: Vec<Child>,
     loaded_constants: &mut ast::closure_identity::LoadedConstants,
     inlined_prototypes: &[bool],
+    factories: Option<&crate::engine::recover::calls::factories::Factories>,
 ) {
     if child_functions.is_empty() {
         return;
@@ -229,7 +233,11 @@ fn enqueue(
     // order independent of heap addresses.
     loaded_constants.record_prototype(child_functions.iter().map(|(function, _, _)| &function.0));
     for (child, func_index, _) in &child_functions {
-        child.0.lock().inlined_by_compiler = inlined_prototypes[*func_index];
+        let mut f = child.0.lock();
+        f.inlined_by_compiler = inlined_prototypes[*func_index];
+        if factories.is_some_and(|h| h.keeps(*func_index)) {
+            f.retain_for_reconstruction = true;
+        }
     }
     let mut children = child_functions;
     children.sort_by_key(|&(_, func_index, _)| func_index);

@@ -55,7 +55,9 @@
       "inlined": 48,
       "ambiguous_positives": 33,
       "v3_claims": 0,
-      "require": []
+      "require": [
+        "capture"
+      ]
     },
     "O2g0-multi-manual": {
       "count": 48,
@@ -73,7 +75,9 @@
       "inlined": 48,
       "ambiguous_positives": 33,
       "v3_claims": 0,
-      "require": []
+      "require": [
+        "capture"
+      ]
     },
     "O2g1-flat-manual": {
       "count": 48,
@@ -91,7 +95,9 @@
       "inlined": 48,
       "ambiguous_positives": 33,
       "v3_claims": 0,
-      "require": []
+      "require": [
+        "capture"
+      ]
     },
     "O2g1-multi-manual": {
       "count": 48,

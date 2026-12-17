@@ -48,7 +48,7 @@ pub(super) fn lower(
     let _profile = ast::telemetry::Span::new("REGION_PLAN");
     let ir = analysis::for_output(ProtoId(function as u32), proto)?;
     let mut proposed = plan::propose(&ir)?;
-    proposed.preserve_closures(&ir, facts)?;
+    proposed.preserve_closures(&ir, facts, context.factories())?;
     proposed.preserve_layout(&ir, lines);
     let evaluation = Evaluation {
         stable_builtins: present::standard_libraries(context.options, &context.globals),

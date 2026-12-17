@@ -30,6 +30,36 @@ fn parameter(ir: &FunctionIr<'_>, capture: Capture) -> Option<u8> {
     (value.definition == Definition::Parameter).then_some(value.reg.0)
 }
 
+/// With stripped symbols the shared child can witness a fresh closure
+/// copy. Recover parameter order from capture slots, not register numbers.
+/// The same boundary proof used for debug intervals must still accept it.
+pub(in crate::engine::recover::calls) fn by_capture(
+    helper: &FunctionIr<'_>,
+    caller: &FunctionIr<'_>,
+    arity: u8,
+) -> Option<(Vec<Atom>, ProtoId, usize)> {
+    let (_, formal) = creation(helper)?;
+    let (_, actual) = creation(caller)?;
+    if !(1..=16).contains(&arity)
+        || formal.len() != usize::from(arity)
+        || formal.len() != actual.len()
+    {
+        return None;
+    }
+    let mut slots = vec![None; formal.len()];
+    for (&from, &to) in formal.iter().zip(actual) {
+        let slot = usize::from(parameter(helper, from)?);
+        let arg = Atom::Argument(parameter(caller, to)?);
+        if slots.get_mut(slot)?.replace(arg).is_some() {
+            return None;
+        }
+    }
+    let args = slots.into_iter().collect::<Option<Vec<_>>>()?;
+    let end = caller.ops.get(1)?.end.index();
+    let child = verify(helper, caller, &args, end)?;
+    Some((args, child, end))
+}
+
 pub(super) fn verify(
     h: &FunctionIr<'_>,
     c: &FunctionIr<'_>,
@@ -123,6 +153,6 @@ pub(super) fn replace(
     );
     call.one_result = true;
     call.node_origin.merge(&copy.node_origin);
-    caller.body[0].as_assign_mut().unwrap().right[0] = call.into();
+    caller.body[0].as_assign_mut().unwrap().right[0] = ast::Select::Call(call).into();
     Some(())
 }

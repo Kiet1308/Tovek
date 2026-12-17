@@ -475,6 +475,86 @@ fn embedded_results_keep_their_only_exit_and_require_exact_immediates() {
 }
 
 #[test]
+fn stripped_factories_require_one_owner_and_a_complete_capture_bijection() {
+    use crate::instruction::Instruction;
+    use factories::Factories;
+
+    let build = || {
+        let mut facts = fixtures(include_bytes!(
+            "../../../../tests/fixtures/inlined_returned_closure.luaubc"
+        ));
+        for f in &mut facts.chunk.functions {
+            f.function_name = 0;
+            f.debug_locals.clear();
+            f.debug_upvalue_name_indices.clear();
+        }
+        facts
+    };
+    let mut facts = build();
+    let ids = Factories::find(&facts.chunk);
+    assert_eq!(ids.owner(2), Some(1));
+    assert_eq!(ids.owner(5), Some(4));
+    assert_eq!(ids.owner(7), None);
+    let choice = ids.choice(5, 0, 4).unwrap();
+    assert_eq!(choice.args, vec![Atom::Argument(0), Atom::Argument(1)]);
+    assert!(matches!(
+        choice.evidence,
+        evidence::Evidence::Embedded {
+            by_capture: true,
+            start: 0,
+            child: Some(ProtoId(3)),
+            ..
+        }
+    ));
+    assert!(ids.choice(5, 0, 1).is_none());
+
+    // The factory captures formal 1 before formal 0. Swapping the caller
+    // operands must reverse the arguments of the reconstructed call.
+    facts.chunk.functions[5].instructions.swap(1, 2);
+    let swapped = Factories::find(&facts.chunk);
+    assert_eq!(
+        swapped.choice(5, 0, 4).unwrap().args,
+        vec![Atom::Argument(1), Atom::Argument(0)]
+    );
+    for case in [
+        "ref",
+        "proto",
+        "duplicate",
+        "escape",
+        "wrong_return",
+        "rival",
+        "foreign",
+    ] {
+        let mut facts = build();
+        let main = facts.chunk.main;
+        let fs = &mut facts.chunk.functions;
+        match case {
+            "ref" => {
+                if let Instruction::BC { a, .. } = &mut fs[5].instructions[1] {
+                    *a = 1
+                }
+            }
+            "proto" => fs[5].functions[0] = 0,
+            "duplicate" => fs[4].instructions[1] = fs[4].instructions[2],
+            "escape" => {
+                if let Instruction::BC { b, .. } = &mut fs[5].instructions[3] {
+                    *b = 1
+                }
+            }
+            "wrong_return" => {
+                if let Instruction::BC { a, .. } = &mut fs[4].instructions[3] {
+                    *a = 0
+                }
+            }
+            "rival" => fs[main].functions.push(4),
+            "foreign" => fs[main].functions.retain(|&id| id != 4),
+            _ => unreachable!(),
+        }
+        assert_eq!(Factories::find(&facts.chunk).owner(5), None, "{case}");
+    }
+}
+
+#[test]
 fn returned_closures_need_exact_child_identity_and_ordered_by_value_inputs() {
     use crate::instruction::Instruction;
     let mut facts = fixtures(include_bytes!(

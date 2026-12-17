@@ -1,7 +1,8 @@
 //! Per-chunk data. Compute before entering the retry loop. Nothing in this
 //! module depends on presentation, the number of workers, or observer flags.
 
-use std::{borrow::Cow, rc::Rc, sync::Arc};
+use super::recover::calls::factories::Factories;
+use std::{borrow::Cow, cell::OnceCell, rc::Rc, sync::Arc};
 
 use ast::{deinline::evidence, reconstruction_search};
 
@@ -22,6 +23,7 @@ pub(super) struct Facts<'a> {
     pub globals: Arc<ast::ChunkGlobals>,
     pub inlined: Vec<bool>,
     pub contains_copies: Vec<bool>,
+    factories: OnceCell<Factories>,
     pub self_updates: Vec<bool>,
     pub lines_known: bool,
     pub copies: Option<Rc<evidence::Copies>>,
@@ -133,6 +135,7 @@ impl<'a> Facts<'a> {
         );
         Ok((
             Self {
+                factories: OnceCell::new(),
                 chunk,
                 pc_count,
                 captures,
@@ -146,6 +149,18 @@ impl<'a> Facts<'a> {
             },
             raw,
         ))
+    }
+
+    /// Only adaptive call recovery asks for this index. Retry attempts
+    /// reuse the same bytecode evidence without retaining any AST nodes.
+    pub fn factories(&self) -> &Factories {
+        self.factories.get_or_init(|| {
+            if self.pc_count > reconstruction_search::PC_LIMIT || self.globals.dynamic_environment {
+                Factories::default()
+            } else {
+                Factories::find(&self.chunk)
+            }
+        })
     }
 
     pub fn search(&self) -> reconstruction_search::Scope {

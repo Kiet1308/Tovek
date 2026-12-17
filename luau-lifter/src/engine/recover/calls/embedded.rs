@@ -15,7 +15,7 @@ use crate::op_code::OpCode::*;
 use crate::reconstruction_candidates::parameters::inner;
 use ast::{LocalRw, RValue, RcLocal, Statement, Traverse};
 use std::ops::Range;
-mod closure;
+pub(super) mod closure;
 
 pub(super) fn possible(f: &Function) -> bool {
     f.debug_locals.len() <= 128
@@ -347,6 +347,7 @@ pub(super) fn candidate(
             start: span.start,
             end: span.end,
             child,
+            by_capture: false,
         },
     })
 }

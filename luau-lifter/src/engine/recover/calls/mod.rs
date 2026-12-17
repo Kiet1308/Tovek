@@ -4,6 +4,7 @@
 
 mod embedded;
 mod evidence;
+pub(in crate::engine) mod factories;
 #[cfg(test)]
 mod index_tests;
 mod nested;
@@ -61,8 +62,17 @@ impl Choice {
             evidence::Evidence::PrivateLine => ("private_line", None, None),
             evidence::Evidence::InnerParameter => ("inner_parameter", None, None),
             evidence::Evidence::EagerArguments => ("eager_arguments", None, None),
-            evidence::Evidence::Embedded { start, end, child } => (
-                "embedded_interval",
+            evidence::Evidence::Embedded {
+                start,
+                end,
+                child,
+                by_capture,
+            } => (
+                if by_capture {
+                    "closure_capture"
+                } else {
+                    "embedded_interval"
+                },
                 Some([start, end]),
                 child.map(|p| p.index()),
             ),
@@ -107,7 +117,8 @@ fn binding(statement: &Statement) -> Option<(&RcLocal, &ast::Closure)> {
     (assign.prefix && closure.upvalues.is_empty()).then_some((local, closure))
 }
 
-fn declarations(body: &Block, chunk: &Chunk<'_>) -> Vec<Declaration> {
+fn declarations(body: &Block, facts: &Facts<'_>) -> Vec<Declaration> {
+    let chunk = &facts.chunk;
     let mut unique = FxHashSet::default();
     let mut repeated = FxHashSet::default();
     let mut declarations = Vec::new();
@@ -126,12 +137,13 @@ fn declarations(body: &Block, chunk: &Chunk<'_>) -> Vec<Declaration> {
         let Some(proto) = chunk.functions.get(id) else {
             continue;
         };
-        if f.closure_constant.is_none()
-            || !summary::eligible(proto)
-            || f.parameters.len() != usize::from(proto.num_parameters)
-            || f.name
+        let named = summary::eligible(proto)
+            && f.name
                 .as_ref()
-                .is_none_or(|name| !ast::valid_source_name(name))
+                .is_some_and(|name| ast::valid_source_name(name));
+        if f.closure_constant.is_none()
+            || (!named && !facts.factories().keeps(id))
+            || f.parameters.len() != usize::from(proto.num_parameters)
         {
             continue;
         }
@@ -194,13 +206,22 @@ fn proposals(
             }
             continue;
         };
+        let factory = facts.factories().owner(caller.proto.index());
+        if let Some(owner) = factory
+            && let Some(helper) = decls[..target]
+                .iter()
+                .position(|d| d.proto.index() == owner)
+            && let Err(at) = candidates.binary_search(&helper)
+        {
+            candidates.insert(at, helper);
+        }
         if candidates.is_empty() {
             continue;
         }
         let c = &facts.chunk.functions[caller.proto.index()];
         let embedded = embedded::possible(c);
         let site = caller.summary(&facts.chunk);
-        if site.is_none() && !embedded {
+        if site.is_none() && !embedded && factory.is_none() {
             audit.decision(target, &[], &[], "unsupported_summary");
             continue;
         };
@@ -209,6 +230,9 @@ fn proposals(
         let statement = before_read.map(|(effects, _)| signature::Shape::required(effects));
         candidates.retain(|&index| {
             let helper = &decls[index];
+            if factory == Some(helper.proto.index()) {
+                return true;
+            }
             let shape = helper.shape.get_or_init(|| {
                 signature::Shape::offered(&facts.chunk.functions[helper.proto.index()])
             });
@@ -238,6 +262,13 @@ fn proposals(
         fuel = remaining;
         let mut matches = candidates.iter().copied().filter_map(|helper| {
             let callee = &decls[helper];
+            if let Some(choice) =
+                facts
+                    .factories()
+                    .choice(caller.proto.index(), helper, callee.proto.index())
+            {
+                return Some(choice);
+            }
             let h = &facts.chunk.functions[callee.proto.index()];
             let solve = |pattern: &Summary| {
                 let (site, read_after) = match (pattern.width(), before_read) {
@@ -377,7 +408,7 @@ pub(in crate::engine) fn whole_functions(
     report: Option<&mut crate::engine::EngineReport>,
 ) -> usize {
     let chunk = &facts.chunk;
-    let decls = declarations(body, chunk);
+    let decls = declarations(body, facts);
     if decls.len() < 2 {
         return 0;
     }
@@ -443,6 +474,7 @@ pub(in crate::engine) fn whole_functions(
                 start,
                 end,
                 child: returned,
+                ..
             } = choice.evidence
         {
             let Some((local, child, proto)) = live_helper(choice) else {

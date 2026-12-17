@@ -109,6 +109,16 @@ struct Context<'a, 'input> {
 }
 
 impl<'a, 'input> Context<'a, 'input> {
+    fn adaptive_calls(&self) -> bool {
+        self.request.settings.engine == super::Engine::Adaptive
+            && !self.options.no_deinline
+            && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined
+    }
+
+    fn factories(&self) -> Option<&super::recover::calls::factories::Factories> {
+        self.adaptive_calls().then(|| self.facts.factories())
+    }
+
     fn new(
         request: Request<'a>,
         facts: &'a Facts<'input>,

@@ -5,7 +5,6 @@ use super::{
     Context,
     link::{Helpers, Lineage},
 };
-use crate::engine::Engine;
 
 pub(super) fn recover(
     ctx: &Context<'_, '_>,
@@ -28,9 +27,7 @@ pub(super) fn recover(
     let script_name = request.script_name;
     let facts = ctx.facts;
     let globals = &ctx.globals;
-    let adaptive_calls = request.settings.engine == Engine::Adaptive
-        && !options.no_deinline
-        && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined;
+    let adaptive_calls = ctx.adaptive_calls();
     let recover_calls = adaptive_calls && crate::engine::recover::calls::eligible(body, facts);
     if recover_calls {
         let _span = ast::telemetry::Span::new("RECOVER_CLOSED_CALLS");

@@ -1532,6 +1532,9 @@ impl Graph {
             } else if node.overflow {
                 "candidate_budget_exhausted"
             } else if !(generated(&node.before) || generic_parameter || module_key || weak(node)
+                || base_name(node) == "fn" && self.immutable(id)
+                    && node.candidates.iter().any(|c| c.reason == "record_field_value")
+                    && self.closures.get(&id).is_some_and(|handle| handle.lock().name.is_none())
                 || matches!(base_name(node), "parent" | "frozen" | "text")
                     && node.candidates.iter().any(|c| c.priority == 92)
                 || matches!(base_name(node), "input" | "tweenInfo" | "raycastResult")
