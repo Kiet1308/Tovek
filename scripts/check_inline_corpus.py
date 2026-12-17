@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 
 from bytecode_roundtrip import parse_chunk
-from inline_cases import Case, corpus
+from inline_cases import Case, corpus, manual_store
 from inline_oracle import PIN, compile_labeled, digest
 from source_fidelity import parse_ast
 
@@ -218,6 +218,31 @@ def decompile(args, work, group, cases):
     return stats
 
 
+def check_manual_stores(args, work, cases, index):
+    """Verify additional byte-identical counterexamples outside the frozen pairs."""
+    checks = []
+    for case in cases:
+        source = manual_store(case)
+        if source is None:
+            continue
+        group = case.group.removesuffix("manual") + ("call" if case.order else "written")
+        target = index[group, case.name]
+        if target["ambiguous"]:
+            continue
+        path = work / group / "alternate" / (case.name + ".luau")
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(source.encode())
+        raw, events = compile_labeled(args.compiler, args.labeled, path, case.opt, case.debug)
+        original = work / group / "original" / (case.name + ".luaubc")
+        if events or not target["inlined"] or original.read_bytes() != raw or target["claims"]:
+            raise ValueError(f"{group}/{case.name}: failed alternate store control")
+        checks.append(dict(group=group, case=case.name, source_sha256=digest(path.read_bytes()),
+                           bytecode_sha256=digest(raw)))
+    if len(checks) != 37:
+        raise ValueError(f"expected 37 additional controls, found {len(checks)}")
+    return checks
+
+
 def check(args, work):
     groups, lock = inventory()
     cases = [case for block in groups.values() for case in block]
@@ -246,13 +271,15 @@ def check(args, work):
                                   matched=sum(r["matched"] for r in subset),
                                   errors=sum(bool(r["errors"]) for r in subset))
             print(group, results[group], flush=True)
+    controls = check_manual_stores(args, work, cases, index)
     keys = next(iter(results.values()))
     summary = {key: sum(group[key] for group in results.values()) for key in keys}
     summary.update(arguments_checked=sum(row["arguments"] is not None for row in rows),
                    arguments_correct=sum(row["arguments"] is True for row in rows))
     tools = {k: digest(getattr(args, k).read_bytes()) for k in ("compiler", "labeled", "lifter", "vm", "ast")}
     return dict(schema=1, compiler=PIN, lock_sha256=digest(LOCK.read_bytes()), tools=tools,
-                v3_revision=lock["v3_revision"], summary=summary, groups=results, rows=rows)
+                v3_revision=lock["v3_revision"], summary=summary, groups=results, rows=rows,
+                additional_manual_stores=controls)
 
 
 def main():

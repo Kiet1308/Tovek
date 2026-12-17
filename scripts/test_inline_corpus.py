@@ -1,5 +1,6 @@
 """Negative controls for the checked-in inline corpus and its oracle."""
 import unittest
+from inline_cases import manual_store
 
 from check_inline_corpus import audit_claim, check_lock, emitted_arguments, inventory, mark_ambiguous, seal
 
@@ -38,6 +39,19 @@ class InlineCorpus(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "indistinguishable"):
                 audit_claim(self.case, row, stats(1), set())
         self.assertEqual(audit_claim(self.case, rows[2], stats(1), {"100"}), 1)
+
+    def test_alternate_stores_change_only_a_manual_caller(self):
+        for group in self.groups.values():
+            for case in group:
+                alternate = manual_store(case)
+                if alternate is None:
+                    continue
+                self.assertEqual(case.side, "manual")
+                head, caller = alternate.rsplit("local function " + case.caller, 1)
+                self.assertEqual(head, case.source.rsplit("local function " + case.caller, 1)[0])
+                self.assertNotIn(case.helper + "(", caller)
+                self.assertIn("if false then", caller)
+                self.assertNotEqual(case.source, alternate)
 
     def test_lost_recovery_wrong_prototype_and_unreported_call(self):
         row = dict(ambiguous=False, inlined=1)

@@ -8,6 +8,7 @@ Labels come from the compiler and are never passed to the decompiler.
 
 from dataclasses import dataclass
 import random
+import re
 
 
 @dataclass(frozen=True)
@@ -187,3 +188,32 @@ def permutations():
 def corpus():
     yield from examples()
     yield from permutations()
+
+
+def manual_store(case):
+    """A second hand-written shape with a dedicated result register.
+
+    A syntactic write makes the local mutable to the compiler. Its dead
+    branch emits no instructions at O2. The caller still has no helper call.
+    """
+    if case.side != "manual" or case.group not in {
+        "g0-multi-manual", "O2g0-multi-manual", "O2g0-flat-manual", "O2g1-flat-manual",
+    }:
+        return None
+    header, body = case.source.rsplit("local function " + case.caller, 1)
+
+    def store(match):
+        values = match[1].split(", ")
+        names = ", ".join(f"slot{i}" for i in range(len(values)))
+        return f"local {names} = {match[1]}; if false then {names} = nil end; return {names}"
+
+    if case.family in {"tuple3", "guard_return", "two_guards", "clamp_low", "branch_tuple"}:
+        body = re.sub(r"return (arg\d+[A-D](?:, arg\d+[A-D])*)", store, body)
+    elif case.family in {"identity", "first_only"}:
+        body = re.sub(r"local (\w+)\s*=\s*(n|m)\s+return \1\b",
+                      r"local \1 = \2; if false then \1 = nil end; return \1", body)
+    elif case.family == "guard":
+        body = re.sub(r"return (n)\b", store, body)
+    else:
+        return None
+    return header + "local function " + case.caller + body
