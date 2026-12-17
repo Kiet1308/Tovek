@@ -1941,6 +1941,8 @@ thread_local! {
 }
 
 const PREFERRED_LINE_WIDTH: usize = 120;
+/// Entries of a table that one line may hold, as the source has them.
+const MAX_ROW: usize = 40;
 
 /// Stops as soon as a group cannot fit flat. No rendered String is allocated
 /// and a multiline literal/closure is never scanned through its body.
@@ -2431,9 +2433,13 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         let (padding, padding_key) = table.hash_padding().map_err(|_| fmt::Error)?;
         let bracketed = if sequential_keys || padding > 0 { 0 } else { table.bracketed_record_keys(entries.as_ref()) };
         let should_space = !table.0.is_empty();
-        let entries = entries.filter(|_| should_format).or_else(|| {
-            if should_format && sequential_keys && padding == 0 { self.numeric_rows(table) } else { None }
-        });
+        // A row may be longer in the source than reads well.
+        let short = |entries: &crate::source_lines::Entries| entries.starts.len() < MAX_ROW
+            || entries.starts.split(|start| *start != Start::SameLine).all(|row| row.len() < MAX_ROW);
+        let mut entries = entries.filter(|_| should_format);
+        if should_format && sequential_keys && padding == 0 && !entries.as_ref().is_some_and(short) {
+            entries = self.numeric_rows(table).or(entries);
+        }
         let outer_next = self.next_line;
         write!(self.output, "{{")?;
         if should_format {
@@ -2499,6 +2505,10 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 }
                 if !is_last {
                     match entries.as_ref().map(|entries| entries.starts[index + 1]) {
+                        Some(Start::SameLine) if should_format && self.column() > PREFERRED_LINE_WIDTH + 20 => {
+                            self.line_break()?;
+                            self.indent()?;
+                        }
                         Some(Start::SameLine) => write!(self.output, " ")?,
                         Some(Start::AfterBlank) => {
                             self.line_break()?;

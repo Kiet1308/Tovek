@@ -24,16 +24,20 @@ pub(crate) fn operand_lines(instructions: &[Instruction], lines: &[Option<u32>])
         while matches!(instructions.get(pc), Some(Instruction::BC { op_code: LOP_NOP, .. })) { pc += 1; }
         lines.get(pc).copied().flatten()
     };
-    // The operands in `first..end`, evaluated from `begin` on.
-    let operands = |written: &[usize; 256], begin: usize, first: usize, end: usize, start: Option<u32>| -> Option<Vec<(u32, u32)>> {
-        let start = start?;
+    // The line of the constructor each register holds, whose items may take
+    // several SETLISTs.
+    let mut constructed = [None; 256];
+    // The operands in `first..end`, evaluated from `begin` on, of what stands
+    // on `top`.
+    let operands = |written: &[usize; 256], begin: usize, first: usize, end: usize, start: Option<u32>, top: Option<u32>| -> Option<Vec<(u32, u32)>> {
+        let (start, top) = (start?, top?);
         let operands = (first..end.min(256)).enumerate().filter_map(|(index, register)| {
             let line = line(if index == 0 { begin } else { written[register - 1] }).filter(|line| *line >= start)?;
             Some((index as u32, line))
         });
         // Most sites fit one line. Only replay the register lookup and
         // allocate a complete list if a later line actually needs it.
-        operands.clone().any(|(_, line)| line > start).then(|| operands.collect())
+        operands.clone().any(|(_, line)| line > top).then(|| operands.collect())
     };
     for (pc, instruction) in instructions.iter().enumerate() {
         match *instruction {
@@ -48,7 +52,7 @@ pub(crate) fn operand_lines(instructions: &[Instruction], lines: &[Option<u32>])
                         Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, a: base, .. } if base == a));
                     let begin = if method { receiver } else { written[usize::from(a)] };
                     let first = usize::from(a) + 1 + usize::from(method);
-                    let mut operands = operands(&written, begin, first, end, lines[pc]);
+                    let mut operands = operands(&written, begin, first, end, lines[pc], lines[pc]);
                     if method && let Some(line) = chained.take() {
                         operands.get_or_insert_default().push((ast::source_lines::RECEIVER, line));
                     }
@@ -69,7 +73,11 @@ pub(crate) fn operand_lines(instructions: &[Instruction], lines: &[Option<u32>])
                     // The constructor, or its SETLIST before this one.
                     let begin = written[usize::from(a)];
                     let start = begin.checked_sub(1).and_then(|pc| lines[pc]);
-                    if let Some(operands) = operands(&written, begin, usize::from(b), end, start) { found.insert(pc, operands); }
+                    let more = begin.checked_sub(1).is_some_and(|before| matches!(instructions[before],
+                        Instruction::BC { op_code: LOP_SETLIST, a: table, .. } if table == a));
+                    if !more { constructed[usize::from(a)] = start; }
+                    let top = constructed[usize::from(a)];
+                    if let Some(operands) = operands(&written, begin, usize::from(b), end, start, top) { found.insert(pc, operands); }
                     written[usize::from(a)] = pc + 1;
                 }
                 LOP_GETVARARGS => {

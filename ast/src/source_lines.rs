@@ -246,10 +246,20 @@ fn entry_lines(table: &crate::Table) -> Option<(Entries, u32)> {
         lines.get(&tag).copied()
     }).collect();
     let mut end = table.1.1.first()?;
+    // Where the entries without a line end, and whether they share one.
+    let mut run = (0, false);
     let starts = table.0.iter().enumerate().map(|(index, (_, item))| {
         let next = lines.get(index + 1).copied().flatten().unwrap_or(0);
-        // An entry whose store carries no line has one of its own.
-        let line = lines[index].or_else(|| value(item).first().filter(|line| *line >= end)).unwrap_or(end + 1);
+        // An entry whose store carries no line has one of its own, where the
+        // lines up to the next known one are enough for that.
+        let line = lines[index].or_else(|| value(item).first().filter(|line| *line >= end)).unwrap_or_else(|| {
+            if index >= run.0 {
+                let at = (index..lines.len()).find(|&at| lines[at].is_some());
+                let next = at.and_then(|at| lines[at]);
+                run = (at.unwrap_or(lines.len()), next.is_some_and(|line| line <= end + (at.unwrap_or(index) - index) as u32));
+            }
+            if run.1 { end } else { end + 1 }
+        });
         let start = if line <= end { Start::SameLine }
             else if index > 0 && line > end + 1 { Start::AfterBlank }
             else { Start::Line };
@@ -484,6 +494,23 @@ mod tests {
         assert_eq!(block.to_string(), "first()\n\nnext()");
         seed_statement(&mut next, SourceLines::at(3));
         assert_eq!(Block(vec![first, next]).to_string(), "first()\nnext()");
+    }
+
+    #[test]
+    fn entries_without_a_line_of_their_own_share_the_one_above() {
+        use crate::{Literal, Table};
+        let rows = |lines: [u32; 4]| {
+            let mut table = Table::new((0..4).map(|n| (None, RValue::Literal(Literal::Number(f64::from(n))))).collect());
+            table.1.1 = SourceLines::at(1);
+            for (index, line) in lines.into_iter().enumerate().filter(|(_, line)| *line != 0) {
+                table.1.add_part(Table::item_tag(index), line);
+            }
+            entries(&table).unwrap().starts.iter().map(|start| if *start == Start::SameLine { ' ' } else { '/' }).collect::<String>()
+        };
+        assert_eq!(rows([0, 0, 2, 2]), "/ / ");
+        assert_eq!(rows([0, 0, 0, 4]), "/  /");
+        assert_eq!(rows([0, 0, 4, 4]), "/// ");
+        assert_eq!(rows([2, 0, 0, 3]), "/  /");
     }
 
     #[test]
