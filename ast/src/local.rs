@@ -141,10 +141,14 @@ pub struct SourceBinding {
 
 /// Debug metadata is untrusted input. Never repair spelling and label it recovered.
 pub fn valid_source_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(name, "and" | "break" | "do" | "else" | "elseif" | "end" | "false"
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !reserved_identifier(name)
+}
+
+pub(crate) fn reserved_identifier(name: &str) -> bool {
+    matches!(name, "and" | "break" | "do" | "else" | "elseif" | "end" | "false"
             | "for" | "function" | "goto" | "if" | "in" | "local" | "nil" | "not"
             | "or" | "repeat" | "return" | "then" | "true" | "until" | "while")
 }

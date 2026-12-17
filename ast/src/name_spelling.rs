@@ -110,6 +110,32 @@ pub(crate) fn suffix_of(name: &str, base: &str) -> Option<usize> {
     digits.parse().ok().filter(|&counter| counter >= 2)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum IdentifierCase {
+    LowerCamel,
+    Pascal,
+    Preserve,
+}
+
+/// Only derived spellings can be cleaned. Debug metadata must already
+/// be a legal identifier. Inferred `self` would capture the receiver and
+/// suppress method recovery, so only that pass may introduce it.
+pub(crate) fn sanitize_with_case(raw: &str, case: IdentifierCase) -> Option<String> {
+    let mut bytes = raw.bytes().filter(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let first = bytes.next()?;
+    let mut name = String::with_capacity(raw.len().min(128) + usize::from(first.is_ascii_digit()));
+    name.push(char::from(first));
+    name.extend(bytes.map(char::from));
+    match case {
+        IdentifierCase::LowerCamel => lower_camel_in_place(&mut name),
+        IdentifierCase::Pascal => name[..1].make_ascii_uppercase(),
+        IdentifierCase::Preserve => {}
+    }
+    if first.is_ascii_digit() { name.insert(0, '_'); }
+    (!matches!(name.as_str(), "_" | "self") && !crate::local::reserved_identifier(&name))
+        .then_some(name)
+}
+
 /// Lowercase the leading word of an identifier, in place, the way source
 /// spells it in lowerCamel:
 /// - a leading capital run is an acronym, kept together and lowercased up to
@@ -124,44 +150,38 @@ pub(crate) fn suffix_of(name: &str, base: &str) -> Option<usize> {
 ///   conventional spelling (`CFrame` -> `cframe`, `UDim2` -> `udim2`).
 ///
 /// Leading underscores are not part of the word and are left untouched.
-pub(crate) fn lower_camel_in_place(chars: &mut [char]) {
-    let start = chars.iter().position(|&c| c != '_').unwrap_or(chars.len());
-    let word = &mut chars[start..];
-    if word.is_empty() {
+fn lower_camel_in_place(name: &mut str) {
+    // The sanitizer only emits ASCII. All byte offsets are character
+    // boundaries and the output can keep its original allocation.
+    debug_assert!(name.is_ascii());
+    let start = name.len() - name.trim_start_matches('_').len();
+    let text = &mut name[start..];
+    let word = text.as_bytes();
+    if word.is_empty() || word[0].is_ascii_lowercase() {
         return;
     }
-    if word.iter().any(char::is_ascii_uppercase) && !word.iter().any(char::is_ascii_lowercase) {
-        let letters = word.iter().filter(|c| c.is_ascii_alphabetic()).count();
-        let constant = word.contains(&'_') || (word.iter().any(char::is_ascii_digit) && letters >= 3);
-        if !constant {
-            word.iter_mut().for_each(|c| c.make_ascii_lowercase());
-        }
+    if !word.iter().any(u8::is_ascii_lowercase) {
+        let constant = word.contains(&b'_') || (word.iter().any(u8::is_ascii_digit)
+            && word.iter().filter(|byte| byte.is_ascii_alphabetic()).take(3).count() == 3);
+        if !constant { text.make_ascii_lowercase(); }
         return;
     }
-    let first_segment = word.split(|&c| c == '_').next().unwrap_or_default();
-    if first_segment.len() < word.len() && !first_segment.iter().any(char::is_ascii_lowercase) {
+    if let Some(at) = word.iter().position(|&byte| byte == b'_')
+        && !word[..at].iter().any(u8::is_ascii_lowercase)
+    {
         return;
     }
-    for (prefix, spelled) in [("CFrame", "cframe"), ("UDim", "udim")] {
-        if word.len() >= prefix.len() && word.iter().zip(prefix.chars()).all(|(&c, p)| c == p) {
-            for (slot, c) in word.iter_mut().zip(spelled.chars()) {
-                *slot = c;
-            }
+    for prefix in ["CFrame", "UDim"] {
+        if text.starts_with(prefix) {
+            text[..prefix.len()].make_ascii_lowercase();
             return;
         }
     }
-    let run = word.iter().take_while(|c| c.is_ascii_uppercase()).count();
-    let end = match run {
-        0 => 0,
-        1 => 1,
-        _ => {
-            let next_lower = word.get(run).is_some_and(char::is_ascii_lowercase);
-            // `IDs`, `NPCsFolder`: a plural `s` belongs to the acronym.
-            let plural = word.get(run) == Some(&'s') && !word.get(run + 1).is_some_and(char::is_ascii_lowercase);
-            if next_lower && !plural { run - 1 } else { run }
-        }
-    };
-    word[..end].iter_mut().for_each(|c| c.make_ascii_lowercase());
+    let run = word.iter().take_while(|byte| byte.is_ascii_uppercase()).count();
+    // A plural s belongs to the acronym in IDs or NPCsFolder.
+    let plural = word.get(run) == Some(&b's') && !word.get(run + 1).is_some_and(u8::is_ascii_lowercase);
+    let next_word = run > 1 && word.get(run).is_some_and(u8::is_ascii_lowercase) && !plural;
+    text[..run - usize::from(next_word)].make_ascii_lowercase();
 }
 
 #[cfg(test)]
@@ -169,9 +189,76 @@ mod tests {
     use super::*;
 
     fn lower(raw: &str) -> String {
-        let mut chars: Vec<char> = raw.chars().collect();
-        lower_camel_in_place(&mut chars);
-        chars.into_iter().collect()
+        let mut name = raw.to_owned();
+        lower_camel_in_place(&mut name);
+        name
+    }
+
+    #[test]
+    fn filtered_ascii_spelling_matches_character_rules() {
+        fn original_char_case(chars: &mut [char]) {
+            let start = chars.iter().position(|&c| c != '_').unwrap_or(chars.len());
+            let word = &mut chars[start..];
+            if word.is_empty() {
+                return;
+            }
+            if word.iter().any(char::is_ascii_uppercase) && !word.iter().any(char::is_ascii_lowercase) {
+                let letters = word.iter().filter(|c| c.is_ascii_alphabetic()).count();
+                let constant = word.contains(&'_') || (word.iter().any(char::is_ascii_digit) && letters >= 3);
+                if !constant {
+                    word.iter_mut().for_each(|c| c.make_ascii_lowercase());
+                }
+                return;
+            }
+            let first_segment = word.split(|&c| c == '_').next().unwrap_or_default();
+            if first_segment.len() < word.len() && !first_segment.iter().any(char::is_ascii_lowercase) {
+                return;
+            }
+            for (prefix, spelled) in [("CFrame", "cframe"), ("UDim", "udim")] {
+                if word.len() >= prefix.len() && word.iter().zip(prefix.chars()).all(|(&c, p)| c == p) {
+                    for (slot, c) in word.iter_mut().zip(spelled.chars()) {
+                        *slot = c;
+                    }
+                    return;
+                }
+            }
+            let run = word.iter().take_while(|c| c.is_ascii_uppercase()).count();
+            let end = match run {
+                0 => 0,
+                1 => 1,
+                _ => {
+                    let next_lower = word.get(run).is_some_and(char::is_ascii_lowercase);
+                    // `IDs`, `NPCsFolder`: a plural `s` belongs to the acronym.
+                    let plural = word.get(run) == Some(&'s') && !word.get(run + 1).is_some_and(char::is_ascii_lowercase);
+                    if next_lower && !plural { run - 1 } else { run }
+                }
+            };
+            word[..end].iter_mut().for_each(|c| c.make_ascii_lowercase());
+        }
+        fn reference(raw: &str, case: IdentifierCase) -> Option<String> {
+            let mut chars: Vec<_> = raw.chars().filter(|c| c.is_ascii_alphanumeric() || *c=='_').collect();
+            match case {
+                IdentifierCase::LowerCamel => original_char_case(&mut chars),
+                IdentifierCase::Pascal if !chars.is_empty() => chars[0].make_ascii_uppercase(),
+                _ => {}
+            }
+            if chars.first()?.is_ascii_digit() { chars.insert(0,'_'); }
+            let name:String=chars.into_iter().collect();
+            (crate::valid_source_name(&name) && !matches!(name.as_str(),"self"|"_")).then_some(name)
+        }
+        for head in ["", "_", "___", "9", "+- ", "a", "C", "UI", "IDs", "MAX_", "CFrame", "UDim", "ô_🌿"] {
+            for tail in ["_","__","_i","a","VALUE","Item","s","sX","sFolder","4","0abc","2_A","2D","é","'._","\0a"] {
+                for middle in ["","A","s","1","ID_","=A=","🍵"] {
+                    let raw=format!("{head}{middle}{tail}");
+                    for case in [IdentifierCase::LowerCamel, IdentifierCase::Preserve, IdentifierCase::Pascal] {
+                        assert_eq!(sanitize_with_case(&raw, case), reference(&raw,case), "{raw:?}");
+                    }
+                }
+            }
+        }
+        for raw in ["", "self", "S+elf", "_", "if", "goto", "T-hen", "elseif", "While", "end", "🌿"] {
+            assert_eq!(sanitize_with_case(raw, IdentifierCase::LowerCamel), None);
+        }
     }
 
     #[test]

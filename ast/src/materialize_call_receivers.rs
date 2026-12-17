@@ -222,27 +222,8 @@ fn callee_name(value: &RValue) -> Option<String> {
 }
 
 fn sanitize_hint(raw: &str) -> Option<String> {
-    const KEYWORDS: &[&str] = &[
-        "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if",
-        "in", "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-    ];
-    let mut chars = raw
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
-        .collect::<Vec<_>>();
-    if chars.is_empty() {
-        return None;
-    }
-    crate::name_spelling::lower_camel_in_place(&mut chars);
-    if chars[0].is_ascii_digit() {
-        chars.insert(0, '_');
-    }
-    let name: String = chars.into_iter().collect();
-    if name == "_" || name == "self" || KEYWORDS.contains(&name.as_str()) {
-        None
-    } else {
-        Some(name)
-    }
+    use crate::name_spelling::{IdentifierCase, sanitize_with_case};
+    sanitize_with_case(raw, IdentifierCase::LowerCamel)
 }
 
 #[cfg(test)]

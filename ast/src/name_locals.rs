@@ -10,24 +10,13 @@ use crate::{
     RValue, RcLocal, Select, Statement, Table, Traverse, UnaryOperation,
 };
 
-// Lua syntactic keywords. A generated name must never be one of these.
-const RESERVED_KEYWORDS: &[&str] = &[
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
-    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
-];
+use crate::name_spelling::{IdentifierCase, sanitize_with_case};
 
 /// Stable identity of a local, based on the address of its backing allocation.
 /// Using the address (instead of cloning the `Arc`) avoids inflating the
 /// strong count, which `name_one` relies on to detect unused locals.
 fn local_ptr(local: &RcLocal) -> usize {
     &*local.0 .0 as *const _ as usize
-}
-
-#[derive(Clone, Copy)]
-enum IdentifierCase {
-    LowerCamel,
-    Pascal,
-    Preserve,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -55,43 +44,6 @@ pub struct NameLocalOptions {
     pub dont_reuse_var: bool,
     /// How vector constants will print; naming keeps that global free.
     pub vector_spelling: crate::materialize_vectors::VectorSpelling,
-}
-
-/// Turn an arbitrary hint string (a field name, service name, type name, ...)
-/// into a valid local identifier, or `None` if it can't be used.
-fn sanitize_with_case(raw: &str, case: IdentifierCase) -> Option<String> {
-    let mut chars: Vec<char> = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    if chars.is_empty() {
-        return None;
-    }
-    // Spelled on the sanitized identifier, so every character considered is
-    // one we can actually emit (see `name_spelling::lower_camel_in_place`).
-    match case {
-        IdentifierCase::LowerCamel => crate::name_spelling::lower_camel_in_place(&mut chars),
-        IdentifierCase::Pascal if chars[0].is_ascii_lowercase() => {
-            chars[0] = chars[0].to_ascii_uppercase();
-        }
-        _ => {}
-    }
-    // identifiers can't start with a digit
-    if chars[0].is_ascii_digit() {
-        chars.insert(0, '_');
-    }
-    let name: String = chars.into_iter().collect();
-    // `self` is rejected here (it is not a Lua keyword, so it is not in
-    // RESERVED_KEYWORDS): a local accidentally named `self` (e.g. an
-    // index/field hint on `t.self`, or a global named `self`) would trip
-    // recover_methods' `block_mentions_self_name` guard and the formatter's
-    // colon-method detection, silently suppressing legitimate `T:method()`
-    // recovery (§2.8). `self` is only ever produced deliberately by
-    // recover_methods, never by name inference.
-    if name == "_" || name == "self" || RESERVED_KEYWORDS.contains(&name.as_str()) {
-        return None;
-    }
-    Some(name)
 }
 
 /// A name derived from evidence (a field key, a child, a callee's noun):
