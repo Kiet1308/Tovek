@@ -1248,7 +1248,11 @@ impl<'code> Builder<'_, 'code> {
             )
             && (block.ops.len() >= 2 || matches!(ir.op(before).form, Form::Advance))
             && self.line(leaving).filter(|&line| line > 0).is_some_and(|line| {
-                self.line(before) == Some(line) && self.line(head) != Some(line)
+                // An `if` on one line has its `else` there as well.
+                let below = ir.op(OpId(leaving.0 + 1)).block;
+                self.line(before) == Some(line)
+                    && (self.line(head) != Some(line)
+                        || self.line(OpId(ir.blocks[below.index()].ops.start)) == Some(line))
             })
     }
 
