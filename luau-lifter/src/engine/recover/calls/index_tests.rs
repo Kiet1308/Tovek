@@ -201,6 +201,33 @@ fn argument_effects_are_bijective_ordered_and_verified_separately_from_the_uses(
 }
 
 #[test]
+fn intermediate_evidence_matches_the_use_of_a_private_working_slot() {
+    let mut facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_intermediate.luaubc"
+    ));
+    let links = RetainedCalls::find(&facts);
+    let lookup = links.choice(1, 0, 0).unwrap();
+    assert_eq!(lookup.evidence, evidence::Evidence::Intermediate);
+    assert_eq!(lookup.args, [Atom::Snapshot(0)]);
+    let math = links.choice(5, 0, 4).unwrap();
+    assert_eq!(math.evidence, evidence::Evidence::Intermediate);
+    assert_eq!(math.args, [Atom::Argument(1), Atom::Argument(0)]);
+    for manual in [2, 3, 6, 7] {
+        assert_eq!(links.owner(manual), None);
+    }
+    // The second instruction must read the intermediate, even if the
+    // same sequence of opcodes and the same result slot remain.
+    use crate::instruction::Instruction;
+    for (id, at) in [(1, 2), (5, 1)] {
+        let Instruction::BC { b, .. } = &mut facts.chunk.functions[id].instructions[at] else {
+            panic!()
+        };
+        *b = 0;
+        assert_eq!(RetainedCalls::find(&facts).owner(id), None);
+    }
+}
+
+#[test]
 fn result_transport_maps_every_working_slot_and_the_final_return() {
     use crate::instruction::Instruction;
     let build = || {

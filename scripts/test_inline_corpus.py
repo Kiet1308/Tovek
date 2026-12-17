@@ -2,7 +2,10 @@
 import unittest
 from inline_cases import erased_actuals, manual_expression, manual_store, unused_positions
 
-from check_inline_corpus import argument_shape, audit_claim, check_lock, emitted_arguments, inventory, mark_ambiguous, seal
+from check_inline_corpus import (
+    account_for_calls, argument_shape, audit_claim, check_lock,
+    emitted_arguments, inventory, mark_ambiguous, seal,
+)
 
 
 def stats(count, proto=0):
@@ -110,6 +113,22 @@ class InlineCorpus(unittest.TestCase):
             self.assertEqual(case.family, "unused_arg")
             self.assertEqual(case.source.count("tap(m)"), source.count("tap(m)"))
             self.assertNotEqual(case.source, source)
+
+    def test_each_unrecovered_call_counts_once_even_with_many_witnesses(self):
+        def evidence(index):
+            return {"group": "g", "case": index}
+
+        rows = [dict(evidence(i), inlined=1, claims=int(i == 0), ambiguous=i == 1) for i in range(6)]
+        controls = {"additional_manual_stores": [evidence(2)],
+                    "additional_manual_expressions": [evidence(3)],
+                    "erased_argument_variants": [evidence(2), evidence(4), evidence(4)]}
+        self.assertEqual(account_for_calls(rows, controls),
+                         {"recovered": 1, "no_call_twin": 3, "erased_only": 1, "unexplained": 1})
+        self.assertEqual(rows[2]["ambiguity_evidence"], ["manual_store", "erased_argument"])
+        self.assertEqual(rows[4]["ambiguity_evidence"], ["erased_argument"])
+        rows[1]["claims"] = 1
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            account_for_calls(rows, controls)
 
     def test_lost_recovery_wrong_prototype_and_unreported_call(self):
         row = dict(ambiguous=False, inlined=1)

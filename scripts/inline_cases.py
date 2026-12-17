@@ -248,3 +248,14 @@ def unused_positions(case):
         return
     for ignored in ("nil", "false", "n"):
         yield case.source.replace("helper(n, tap(m))", f"helper(n, {ignored}, tap(m))")
+
+
+def arity_rivals():
+    """Different lexical callees can share a caller when an effect is unused."""
+    start = ("local function short(x) return x+3 end "
+             "local function long(x, ignored) return x+3 end "
+             "local function run(x,y,tap) local result=")
+    end = " return result end return {short=short,long=long,run=run}\n"
+    for debug in range(3):
+        for index, call in enumerate(("short(x,tap(y))", "long(x,tap(y))", "long(x,nil,tap(y))")):
+            yield debug, index, start + call + end

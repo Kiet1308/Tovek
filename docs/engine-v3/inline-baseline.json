@@ -59,10 +59,13 @@
         "call_arg_order",
         "call_kept",
         "capture",
+        "concat",
+        "let",
         "loop",
         "nested_condition",
         "phi",
-        "step_log"
+        "step_log",
+        "unused_arg"
       ]
     },
     "O2g0-multi-manual": {
@@ -85,10 +88,13 @@
         "call_arg_order",
         "call_kept",
         "capture",
+        "concat",
+        "let",
         "loop",
         "nested_condition",
         "phi",
-        "step_log"
+        "step_log",
+        "unused_arg"
       ]
     },
     "O2g1-flat-manual": {
@@ -111,10 +117,13 @@
         "call_arg_order",
         "call_kept",
         "capture",
+        "concat",
+        "let",
         "loop",
         "nested_condition",
         "phi",
-        "step_log"
+        "step_log",
+        "unused_arg"
       ]
     },
     "O2g1-multi-manual": {

@@ -250,6 +250,36 @@ log(f.width("hello"))
 log(f.width(setmetatable({}, {__len=function() log("len") return 42 end})))
 log(pcall(f.width, setmetatable({}, {__len=function() error("length", 0) end})))
 """,
+    "inlined_intermediate": """
+for _, name in {"display", "raw", "separate"} do
+    for fail = 0, 2 do
+        local count = 0
+        local item = setmetatable({}, {__index = function(_, key)
+            count += 1
+            log("read", name, count, key)
+            if fail == 1 then error("index failed", 0) end
+            return setmetatable({}, {__concat = function(_, suffix)
+                log("append", suffix)
+                if fail == 2 then error("concat failed", 0) end
+                return "name" .. suffix
+            end})
+        end})
+        log(pcall(f[name], item))
+        log("reads", count)
+    end
+end
+for _, name in {"compute", "explicit", "direct"} do
+    local item = setmetatable({}, {__mul = function(_, times)
+        log("mul", name, times)
+        return setmetatable({}, {__add = function(_, extra)
+            log("add", extra)
+            return 7
+        end})
+    end})
+    log(name, f[name](4, item))
+    log(name, f[name](9, 6))
+end
+""",
     "inlined_result_transport": """
 for _, name in {"sum", "standalone"} do
     for _, limit in {-3, 0, 1, 3.5, 8} do
@@ -688,6 +718,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_unread_actual": 5,
             "inlined_argument_schedule": 3,
             "inlined_result_transport": 3,
+            "inlined_intermediate": 2,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
             "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
@@ -789,7 +820,7 @@ ALL_PROFILES = {"import_argument_order", "zero_hash_methods", "captured_relation
 
 
 def profiles(name):
-    if name in {"inlined_argument_schedule", "inlined_result_transport"}:
+    if name in {"inlined_argument_schedule", "inlined_result_transport", "inlined_intermediate"}:
         for opt in range(3):
             yield opt, 0, "adaptive"
         return
@@ -864,6 +895,14 @@ def main():
                                     for callee in entry["committed"])
                     if owners != sorted((event["owner"], event["helper"]) for event in events):
                         raise ValueError(f"{name}: wrong callback attribution: {owners}")
+                if name == "inlined_intermediate" and opt == 2:
+                    choices = [(entry["caller"], m["prototype"], m["arguments"])
+                               for entry in report[0]["engine"]["closed_helpers"]
+                               for m in entry.get("matches", []) if m["evidence"] == "retained_intermediate"]
+                    if (choices != [(1, 0, [{"kind": "eager", "ordinal": 0}]),
+                                    (5, 4, [{"kind": "parameter", "slot": 1}, {"kind": "parameter", "slot": 0}])]
+                            or sorted((e["owner"], e["helper"]) for e in events) != [(1, 0), (5, 4)]):
+                        raise ValueError(f"wrong intermediate operands: {choices}")
                 if name == "inlined_result_transport" and opt == 2:
                     choices = [(e["caller"], item["prototype"],
                                 tuple(arg["slot"] for arg in item["arguments"]))

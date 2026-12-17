@@ -21,6 +21,8 @@ pub(super) enum Evidence {
     UnusedEffect,
     ArgumentSchedule,
     ResultCopy,
+    Intermediate,
+    UnreadSchedule,
     Embedded {
         start: usize,
         end: usize,

@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 
 from bytecode_roundtrip import parse_chunk
-from inline_cases import Case, corpus, erased_actuals, manual_expression, manual_store, unused_positions
+from inline_cases import Case, arity_rivals, corpus, erased_actuals, manual_expression, manual_store, unused_positions
 from inline_oracle import PIN, compile_labeled, digest
 from source_fidelity import parse_ast
 
@@ -292,6 +292,68 @@ def check_controls(args, work, cases, index):
                 erased_argument_variants=erased, unused_position_variants=positions)
 
 
+def check_arity_rivals(args, work):
+    """The event log is private. Identical inputs must not pick different helpers."""
+    checks, bytes_seen, outputs = [], {}, {}
+    for debug, index, text in arity_rivals():
+        path = work / "arity" / str(debug) / str(index) / "rivals.luau"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(text.encode())
+        data, events = compile_labeled(args.compiler, args.labeled, path, 2, debug)
+        expected = 0 if index == 0 else 1
+        if [(e["owner"], e["helper"]) for e in events] != [(2, expected)]:
+            raise ValueError("rival calls need distinct compiler witnesses")
+        program = path.with_suffix(".luaubc")
+        program.write_bytes(data)
+        report = path.with_suffix(".json")
+        output = run([args.lifter, program, "--script-name", path.name, "--strict-no-synthetic-control",
+                      "--threads", "1", "--stats-json", report])
+        row, = json.loads(report.read_bytes())["scripts"]
+        claims = [entry["proto"] for entry in row["calls_by_helper"] for _ in range(entry["calls"])]
+        # Only g2 retained enough evidence for the second program.
+        if claims != ([1] if (debug, index) == (2, 1) else []) or row["reconstructed_calls"]["total"] != len(claims):
+            raise ValueError(f"wrong helper selected for arity rivals at g{debug}, case {index}")
+        first = bytes_seen.setdefault(debug, data)
+        if (data != first) != ((debug, index) == (2, 1)):
+            raise ValueError("unexpected arity control bytecode")
+        if outputs.setdefault(data, output) != output:
+            raise ValueError("identical arity controls produced different source")
+        checks.append(dict(debug=debug, variant=index, helper=expected, claims=claims,
+                           input_sha256=digest(data), output_sha256=digest(output)))
+    if len(checks) != 9:
+        raise ValueError("incomplete arity rivals")
+    return checks
+
+
+def account_for_calls(rows, controls):
+    """Attach independent explanations, retaining overlaps on a single input."""
+    by_input = collections.defaultdict(list)
+    for key, reason in (("additional_manual_stores", "manual_store"),
+                        ("additional_manual_expressions", "manual_expression"),
+                        ("erased_argument_variants", "erased_argument")):
+        for slot in {(item["group"], item["case"]) for item in controls[key]}:
+            by_input[slot].append(reason)
+    counts = collections.Counter()
+    for row in rows:
+        if not row["inlined"]:
+            continue
+        evidence = by_input[row["group"], row["case"]]
+        if row["ambiguous"]:
+            evidence.insert(0, "paired_manual")
+        row["ambiguity_evidence"] = evidence
+        if row["claims"]:
+            if evidence:
+                raise ValueError("claimed an ambiguous input")
+            counts["recovered"] += 1
+        elif any("manual" in reason for reason in evidence):
+            counts["no_call_twin"] += 1
+        elif evidence:
+            counts["erased_only"] += 1
+        else:
+            counts["unexplained"] += 1
+    return {key: counts[key] for key in ("recovered", "no_call_twin", "erased_only", "unexplained")}
+
+
 def check(args, work):
     groups, lock = inventory()
     cases = [case for block in groups.values() for case in block]
@@ -321,6 +383,8 @@ def check(args, work):
                                   errors=sum(bool(r["errors"]) for r in subset))
             print(group, results[group], flush=True)
     controls = check_controls(args, work, cases, index)
+    controls["arity_rivals"] = check_arity_rivals(args, work)
+    controls["disposition"] = account_for_calls(rows, controls)
     keys = next(iter(results.values()))
     summary = {key: sum(group[key] for group in results.values()) for key in keys}
     for key in ("arguments", "source_arguments"):

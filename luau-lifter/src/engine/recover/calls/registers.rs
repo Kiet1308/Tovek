@@ -1,9 +1,10 @@
-//! Extra evidence for closed helpers when a name range or private line
-//! did not survive. The compiler reserves the result, evaluates arguments
-//! above it, then writes the result from the expanded body. That gap by
-//! itself is common in ordinary expressions. Look for evaluated arguments
-//! used twice, out of order or conditionally, then require exact register
-//! substitution and a separate replay of all effects and result slots.
+//! Register evidence for closed helpers on a shared source line or in
+//! stripped code. Classify a caller once and check every eligible owner.
+//! The register mapping and the independent event replay must both agree.
+
+mod callbacks;
+mod intermediate;
+mod transport;
 
 use std::cell::OnceCell;
 
@@ -36,72 +37,8 @@ fn result(f: &Function) -> Option<u8> {
     Some(a)
 }
 
-/// A caller computing into a reserved result can finish by moving a
-/// local of the expansion below its working registers. A simple move is
-/// insufficient. Require a loop, a branch replacing a local, or multiple
-/// effectful invocations before the final transport.
-fn copy_out(f: &Function) -> Option<u8> {
-    let [
-        prefix @ ..,
-        Instruction::BC {
-            op_code: LOP_MOVE,
-            a,
-            b,
-            ..
-        },
-        _,
-    ] = &f.instructions[..]
-    else {
-        return None;
-    };
-    if *a != f.num_parameters || *b == *a || result(f)? != *a || prefix.len() < 3 {
-        return None;
-    }
-    let mut calls = 0;
-    let mut writes = 0;
-    let mut branch = false;
-    for &op in prefix {
-        match op {
-            Instruction::BC {
-                op_code: LOP_CALL,
-                c: 1,
-                ..
-            } => calls += 1,
-            Instruction::BC {
-                op_code: LOP_MOVE,
-                a,
-                ..
-            } if a == *b => writes += 1,
-            Instruction::AD {
-                op_code: LOP_FORNLOOP,
-                ..
-            } => return Some(*b),
-            Instruction::AD {
-                op_code:
-                    LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFLE | LOP_JUMPIFNOTLE | LOP_JUMPIFLT
-                    | LOP_JUMPIFNOTLT,
-                ..
-            } => branch = true,
-            _ => {}
-        }
-    }
-    (calls >= 2 || branch && writes >= 2).then_some(*b)
-}
-
 fn scoped(f: &Function) -> bool {
     f.debug_locals.is_empty() && f.functions.is_empty() && summary::closed(f)
-}
-
-fn potential_caller(f: &Function) -> bool {
-    result(f) == Some(f.num_parameters)
-        && matches!(f.instructions.first(), Some(Instruction::BC {
-            op_code: LOP_MOVE, a, b, ..
-        }) if *a == f.num_parameters + 1 && *b < f.num_parameters)
-        && f.instructions.iter().any(|insn| {
-            matches!(insn, Instruction::BC {
-            op_code: LOP_CALL, a, b: 1.., c: 2, ..
-        } if *a == f.num_parameters + 1)
-        })
 }
 
 fn same_domain(facts: &Facts<'_>, a: usize, b: usize) -> bool {
@@ -207,142 +144,30 @@ fn mapped(h: &Function, c: &Function, args: &[Atom], eager: &[Snapshot], reg: u8
     }
 }
 
-fn schedule(h: &Function, c: &Function, args: &[Atom], eager: &[Snapshot]) -> Option<()> {
-    if eager.is_empty()
-        || eager.len() > usize::from(h.num_parameters)
-        || result(h)? != h.num_parameters
-        || result(c)? != c.num_parameters
-    {
-        return None;
-    }
-    let start = c.instructions.len().checked_sub(h.instructions.len())?;
-    if eager.last()?.after.index() != start {
-        return None;
-    }
-    let mut end = 0;
-    for (index, snapshot) in eager.iter().enumerate() {
-        let first = c.num_parameters + 1 + index as u8;
-        let call = snapshot.after.index().checked_sub(1)?;
-        let inputs = c.instructions.get(end..call)?;
-        if snapshot.register != first
-            || inputs.is_empty()
-            || !inputs.iter().enumerate().all(|(i, insn)| {
-                matches!(*insn, Instruction::BC {
-                op_code: LOP_MOVE, a,b, ..
-            } if usize::from(a)==usize::from(first)+i && b<c.num_parameters)
-            })
-            || !matches!(c.instructions[call], Instruction::BC {
-                op_code: LOP_CALL, a,b,c:2, ..
-            } if a==first && usize::from(b)==inputs.len())
-        {
-            return None;
-        }
-        end = snapshot.after.index();
-    }
-    // An ordinary expression can also leave room for its result. Require
-    // the input order or multiplicity to differ from its evaluation, or a
-    // jump capable of skipping a read of a value evaluated unconditionally.
-    let mut next = 0;
-    let mut skip_until = 0;
-    let mut distinct = false;
-    for (pc, &op) in h.instructions.iter().enumerate() {
-        if !body_pair(op, c.instructions[start + pc]) {
-            return None;
-        }
-        same_operands(h, pc, c, start + pc, |reg| {
-            if reg < h.num_parameters
-                && let Atom::Snapshot(index) = args[reg as usize]
-            {
-                distinct |= usize::from(index) != next || pc < skip_until;
-                next += 1;
-            }
-            mapped(h, c, args, eager, reg)
-        })?;
-        if let Instruction::AD {
-            op_code: LOP_JUMPIF | LOP_JUMPIFNOT,
-            d,
-            ..
-        } = op
-        {
-            skip_until = skip_until.max(pc + 1 + usize::try_from(d).ok()?);
-        }
-    }
-    distinct.then_some(())
+#[derive(Clone, Copy)]
+enum Layout {
+    Callback,
+    /// The slot supplying the final MOVE.
+    Transport(u8),
+    /// The prefix length in instruction words, including AUX.
+    Intermediate(usize),
 }
-
-fn result_copy(
-    h: &Function,
-    c: &Function,
-    helper: &Summary,
-    site: &Summary,
-    owner: usize,
-) -> Option<Invocation> {
-    let returned = copy_out(c)?;
-    if h.instructions.len() + 1 != c.instructions.len() || !helper.prefix(site)?.is_empty() {
-        return None;
-    }
-    let args = helper.solve(site, |_| None)?;
-    let slot = |reg: u8| -> Option<u8> {
-        if reg >= h.num_parameters {
-            return c
-                .num_parameters
-                .checked_add(1)?
-                .checked_add(reg - h.num_parameters);
+impl Layout {
+    fn read(f: &Function) -> Option<Self> {
+        if callbacks::potential_caller(f) {
+            Some(Self::Callback)
+        } else if let Some(slot) = transport::copy_out(f) {
+            Some(Self::Transport(slot))
+        } else {
+            intermediate::prefix_words(f).map(Self::Intermediate)
         }
-        let Atom::Argument(actual) = *args.get(reg as usize)? else {
-            return None;
-        };
-        Some(actual)
-    };
-    if slot(result(h)?)? != returned {
-        return None;
     }
-    let end = h.instructions.len() - 1;
-    let mut pc = 0;
-    while pc < end {
-        let a = h.instructions[pc];
-        let b = c.instructions[pc];
-        if opcode(a) != opcode(b) {
-            return None;
-        }
-        match (a, b) {
-            (
-                Instruction::BC {
-                    op_code: LOP_CALL,
-                    b: x,
-                    c: 1,
-                    ..
-                },
-                Instruction::BC { b: y, c: 1, .. },
-            ) if x == y && x > 0 => {}
-            (
-                Instruction::AD {
-                    op_code:
-                        LOP_FORNPREP | LOP_FORNLOOP | LOP_JUMPIFLE | LOP_JUMPIFNOTLE | LOP_JUMPIFLT
-                        | LOP_JUMPIFNOTLT,
-                    d: x,
-                    ..
-                },
-                Instruction::AD { d: y, .. },
-            ) if x == y => {}
-            _ if opcode(a) != LOP_RETURN && body_pair(a, b) => {}
-            _ => return None,
-        }
-        same_operands(h, pc, c, pc, slot)?;
-        pc += 1 + usize::from(opcode(a).has_aux());
-    }
-    (pc == end && helper.certifies(&args, site)).then_some(Invocation {
-        owner,
-        args,
-        eager: 0,
-        evidence: Evidence::ResultCopy,
-    })
 }
-
 fn check_candidate(
     facts: &Facts<'_>,
     site: &Summary,
     caller: usize,
+    layout: Layout,
     owner: usize,
     cached: &OnceCell<Option<Summary>>,
 ) -> Option<Invocation> {
@@ -357,9 +182,15 @@ fn check_candidate(
             .get_or_init(|| Summary::read(ProtoId(owner as u32), h))
             .as_ref()
     };
-    if split == 1 && copy_out(c).is_some() {
-        let helper = summary()?;
-        return result_copy(h, c, helper, site, owner);
+    match layout {
+        Layout::Intermediate(start) if split == start => {
+            return intermediate::retained_value(h, c, summary()?, site, owner, split);
+        }
+        Layout::Transport(register) if split == 1 => {
+            return transport::result_copy(h, c, summary()?, site, owner, register);
+        }
+        Layout::Callback => {}
+        _ => return None,
     }
     if split == 0
         || result(h)? != h.num_parameters
@@ -380,13 +211,34 @@ fn check_candidate(
     }
     let helper = summary()?;
     let eager = helper.prefix(site)?;
-    let args = helper.solve(site, |_| None)?;
-    schedule(h, c, &args, eager)?;
+    let args = helper.solve(site, |_| (eager.len() == 1).then_some(Atom::Snapshot(0)))?;
+    let evidence = callbacks::schedule(h, c, &args, eager)?;
     helper.certifies(&args, site).then_some(Invocation {
         owner,
         args,
         eager: eager.len(),
-        evidence: Evidence::ArgumentSchedule,
+        evidence,
+    })
+}
+
+/// The compiler can evaluate extra arguments for their effects in the
+/// same slots as unread formals. An otherwise matching shorter declaration
+/// need not have a free slot for the effect, so it could fail substitution
+/// and disappear from the usual competition. Reject even a structural
+/// rival before making this presentation choice.
+fn unread_rival(facts: &Facts<'_>, owners: &[usize], selected: &Invocation) -> bool {
+    if selected.evidence != Evidence::UnreadSchedule {
+        return false;
+    }
+    let code = &facts.chunk.functions[selected.owner].instructions;
+    owners.iter().any(|&id| {
+        let other = &facts.chunk.functions[id].instructions;
+        id != selected.owner
+            && other.len() == code.len()
+            && other
+                .iter()
+                .zip(code)
+                .all(|(&a, &b)| opcode(a) == opcode(b))
     })
 }
 
@@ -403,9 +255,12 @@ pub(super) fn collect(facts: &Facts<'_>, result: &mut RetainedCalls) {
     let mut summaries = Vec::new();
     for (i, &id) in children.iter().enumerate().skip(1) {
         let f = &chunk.functions[id];
-        if facts.inlined[id] || !scoped(f) || !potential_caller(f) && copy_out(f).is_none() {
+        if facts.inlined[id] || !scoped(f) {
             continue;
         }
+        let Some(layout) = Layout::read(f) else {
+            continue;
+        };
         summaries.resize_with(children.len(), OnceCell::new);
         let Some(site) = summaries[i]
             .get_or_init(|| Summary::read(ProtoId(id as u32), f))
@@ -416,9 +271,10 @@ pub(super) fn collect(facts: &Facts<'_>, result: &mut RetainedCalls) {
         let mut matches = children[..i]
             .iter()
             .zip(&summaries)
-            .filter_map(|(&owner, cached)| check_candidate(facts, site, id, owner, cached));
+            .filter_map(|(&owner, cached)| check_candidate(facts, site, id, layout, owner, cached));
         if let Some(single) = matches.next()
             && matches.next().is_none()
+            && !unread_rival(facts, &children[..i], &single)
         {
             result.retain(id, single);
         }
