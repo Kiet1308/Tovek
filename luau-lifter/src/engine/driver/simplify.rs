@@ -4,6 +4,39 @@
 use super::Context;
 use ast::name_locals::{NameLocalOptions, name_locals_with_evidence};
 
+/// The call recovery and constant hoisting stages have already run. With
+/// exactly one return, no local or closure, and no operator to rebalance or
+/// normalize, this stage has no candidates. Late library, arity, layout and
+/// spelling passes in finalization still run.
+fn finished_return(body: &ast::Block) -> bool {
+    fn finished(value: &ast::RValue) -> bool {
+        use ast::{BinaryOperation as Op, RValue, Traverse, UnaryOperation};
+        match value {
+            RValue::Local(_) | RValue::Closure(_) | RValue::IfExpression(_) => false,
+            RValue::Literal(_) | RValue::Global(_) | RValue::VarArg(_) => true,
+            RValue::Unary(node) => {
+                matches!(
+                    node.operation,
+                    UnaryOperation::Negate | UnaryOperation::Length
+                ) && finished(&node.value)
+            }
+            RValue::Binary(node) => {
+                matches!(
+                    node.operation,
+                    Op::Add | Op::Sub | Op::Mul | Op::Div | Op::IDiv | Op::Mod | Op::Pow
+                ) && finished(&node.left)
+                    && finished(&node.right)
+            }
+            RValue::Index(_)
+            | RValue::Table(_)
+            | RValue::Call(_)
+            | RValue::MethodCall(_)
+            | RValue::Select(_) => value.visit_rvalues(&mut finished),
+        }
+    }
+    matches!(&body.0[..], [ast::Statement::Return(ret)] if ret.values.iter().all(finished))
+}
+
 pub(super) fn run(
     ctx: &Context<'_, '_>,
     body: &mut ast::Block,
@@ -14,6 +47,17 @@ pub(super) fn run(
     let script_name = ctx.request.script_name;
     let emit_upvalue_analysis = ctx.request.analysis;
     let vector_spelling = ctx.vector_spelling;
+    if !ast::env_flag!("MEDAL_DUMP_AST_STAGES") && finished_return(body) {
+        ast::telemetry::count("finished_module_returns", 1);
+        let names = ast::naming_evidence::Report {
+            enabled: emit_upvalue_analysis && options.emit_binding_provenance,
+            ..Default::default()
+        };
+        return (
+            functions.unwrap_or_else(|| ast::functions::Chunk::of(body)),
+            names,
+        );
+    }
     let legacy_naming = {
         ptime!(S_NAME_LOCALS);
         name_locals_with_evidence(
@@ -171,4 +215,56 @@ pub(super) fn run(
     control.finish();
     ctx.dump("final_control_flow", body);
     (functions, legacy_naming)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finished_return;
+    use ast::{Block, Call, Global, IfExpression, Literal, RValue, RcLocal, Return, Table};
+
+    fn object(value: RValue) -> Block {
+        let callee = Global::from("build");
+        let call: RValue = Call::new(callee.into(), vec![value]).into();
+        let table = Table::new(vec![(Some(Literal::String(b"name".to_vec()).into()), call)]);
+        Block(vec![Return::new(vec![table.into()]).into()])
+    }
+
+    #[test]
+    fn plain_arithmetic_keeps_its_operands_but_condition_and_concat_rewrites_still_run() {
+        use ast::{Binary, BinaryOperation as Op, Unary, UnaryOperation};
+        let binary =
+            |op| Binary::new(Global::from("x").into(), Literal::Number(2.0).into(), op).into();
+        for op in [
+            Op::Add,
+            Op::Sub,
+            Op::Mul,
+            Op::Div,
+            Op::IDiv,
+            Op::Mod,
+            Op::Pow,
+        ] {
+            assert!(finished_return(&object(binary(op))));
+        }
+        for op in [Op::And, Op::Or, Op::LessThan, Op::Equal, Op::Concat] {
+            assert!(!finished_return(&object(binary(op))));
+        }
+        let negated = Unary::new(binary(Op::Mul), UnaryOperation::Not);
+        assert!(!finished_return(&object(negated.into())));
+        let local = Binary::new(RcLocal::default().into(), binary(Op::Pow), Op::Mul);
+        assert!(!finished_return(&object(local.into())));
+    }
+
+    #[test]
+    fn every_operand_must_be_finished_including_nested_arguments_and_keys() {
+        let nil = || Literal::Nil.into();
+        assert!(finished_return(&object(nil())));
+        assert!(!finished_return(&object(RcLocal::default().into())));
+        let condition = IfExpression::new(Global::from("enabled").into(), nil(), nil());
+        assert!(!finished_return(&object(condition.into())));
+        let inner = Table::new(vec![(Some(RcLocal::default().into()), nil())]);
+        assert!(!finished_return(&object(inner.into())));
+        let mut multiple = object(nil());
+        multiple.0.insert(0, ast::Empty {}.into());
+        assert!(!finished_return(&multiple));
+    }
 }
