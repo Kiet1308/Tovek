@@ -19,6 +19,31 @@ from bytecode_dataflow import compare_dataflow
 FIXTURES = Path(__file__).resolve().parents[1] / "luau-lifter/tests/fixtures"
 
 DRIVERS = {
+    "captured_relations": """
+for _, bound in {3, 4, 5, 0/0} do
+    local check = f.compare(bound)
+    local object = setmetatable({}, { __len = function() return 4 end })
+    log(check(object))
+    local test = f.test(bound)
+    log(test({get = function() return object end}))
+    log(test(nil))
+end
+local check, set = f.changing(3)
+local hits = 0
+local item = setmetatable({}, {
+    __unm = function()
+        hits += 1
+        set(5)
+        return 4
+    end,
+})
+log(check(item), hits)
+set(3)
+log(check(-4), hits)
+set(4)
+log(check(-4), hits)
+log(check(0/0), hits)
+""",
     "zero_hash_methods": """
 local record = f(7)
 for key in record do log(key, typeof(record[key])) end
@@ -658,8 +683,11 @@ def check_decisions(data, engine):
                         raise ValueError("closure sites refer to different child prototypes")
 
 
+ALL_PROFILES = {"import_argument_order", "zero_hash_methods", "captured_relations"}
+
+
 def profiles(name):
-    if name in {"import_argument_order", "zero_hash_methods"}:
+    if name in ALL_PROFILES:
         # The stripped version can use the direct engine even when a
         # named input goes through the general CFG path.
         for opt in range(3):
@@ -692,7 +720,7 @@ def main():
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
             for opt, debug, engine in profiles(name):
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
-                pinned = name not in {"import_argument_order", "zero_hash_methods"} or debug == 1
+                pinned = name not in ALL_PROFILES or debug == 1
                 if opt == 2 and pinned and path.with_suffix(".luaubc").read_bytes() != raw:
                     raise ValueError(f"{name}: committed bytecode differs")
                 original = work / (name + ".luaubc")
@@ -747,10 +775,12 @@ def main():
                     compiled = work / "output.luaubc"
                     compiled.write_bytes(run([args.compiler, "--binary", "--fflags=false",
                                               f"-O{target}", "-g1", rebuilt]))
-                    if name == "constructor_positions" and target == opt:
+                    check_relation = (name == "captured_relations" and engine == "adaptive"
+                                      and opt in (1, 2) and debug == 1)
+                    if (name == "constructor_positions" or check_relation) and target == opt:
                         flow = compare_dataflow(parse_chunk(raw, 1), parse_chunk(compiled.read_bytes(), 1))
                         if flow["status"] != "proved":
-                            raise ValueError(f"{name} O{opt}: lost table evaluation order or result arity")
+                            raise ValueError(f"{name} O{opt}: lost the evaluation order certificate")
                     if name in {"store_hash", "zero_hash_methods"} and target == opt:
                         before, after = allocations(raw), allocations(compiled.read_bytes())
                         if not before or before != after:

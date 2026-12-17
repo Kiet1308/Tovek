@@ -1432,59 +1432,47 @@ impl<'a> Lifter<'a> {
                             BlockEdge::new(BranchType::Else),
                         ));
                     }
-                    OpCode::LOP_JUMPIFNOTLE => {
-                        let a = self.variable(a as _);
-                        let aux = self.variable(aux as _);
-                        statements.push(
-                            ast::If::new(
-                                ast::Binary::new(
-                                    a.into(),
-                                    aux.into(),
-                                    ast::BinaryOperation::LessThanOrEqual,
-                                )
-                                .into(),
-                                ast::Block::default(),
-                                ast::Block::default(),
-                            )
-                            .into(),
+                    OpCode::LOP_JUMPIFLE | OpCode::LOP_JUMPIFLT
+                    | OpCode::LOP_JUMPIFNOTLE | OpCode::LOP_JUMPIFNOTLT => {
+                        use ast::BinaryOperation as Relation;
+                        // Luau encodes a > b as b < a, but evaluates a
+                        // first. A late capture load after the right-hand
+                        // producer is still visible here, before SSA
+                        // replaces a read-only upvalue by a local.
+                        let reverse = matches!(
+                            &self.function_list[self.function.id].instructions[block_start..pc],
+                            [.., Instruction::BC { op_code: OpCode::LOP_LENGTH | OpCode::LOP_MINUS, a: value, .. },
+                                Instruction::BC { op_code: OpCode::LOP_GETUPVAL, a: read, .. }]
+                                if *read == a && u32::from(*value) == aux && value != read
                         );
-                        edges.push((
-                            self.block_to_node(block_start + index + 2),
-                            BlockEdge::new(BranchType::Then),
-                        ));
-                        edges.push((
-                            self.block_to_node(
-                                ((block_start + index + 1) as isize + d as isize) as usize,
-                            ),
-                            BlockEdge::new(BranchType::Else),
-                        ));
-                    }
-                    OpCode::LOP_JUMPIFNOTLT => {
-                        let a = self.variable(a as _);
-                        let aux = self.variable(aux as _);
-                        statements.push(
-                            ast::If::new(
-                                ast::Binary::new(
-                                    a.into(),
-                                    aux.into(),
-                                    ast::BinaryOperation::LessThan,
-                                )
-                                .into(),
-                                ast::Block::default(),
-                                ast::Block::default(),
-                            )
-                            .into(),
-                        );
-                        edges.push((
-                            self.block_to_node(block_start + index + 2),
-                            BlockEdge::new(BranchType::Then),
-                        ));
-                        edges.push((
-                            self.block_to_node(
-                                ((block_start + index + 1) as isize + d as isize) as usize,
-                            ),
-                            BlockEdge::new(BranchType::Else),
-                        ));
+                        let mut left = self.variable(a as _);
+                        let mut right = self.variable(aux as _);
+                        if reverse {
+                            std::mem::swap(&mut left, &mut right);
+                        }
+                        let inclusive = matches!(op_code, OpCode::LOP_JUMPIFLE | OpCode::LOP_JUMPIFNOTLE);
+                        let relation = match (reverse, inclusive) {
+                            (false, false) => Relation::LessThan,
+                            (false, true) => Relation::LessThanOrEqual,
+                            (true, false) => Relation::GreaterThan,
+                            (true, true) => Relation::GreaterThanOrEqual,
+                        };
+                        statements.push(ast::If::new(
+                            ast::Binary::new(left.into(), right.into(), relation).into(),
+                            ast::Block::default(),
+                            ast::Block::default(),
+                        ).into());
+                        let taken = ((pc + 1) as isize + d as isize) as usize;
+                        let fallthrough = pc + 2;
+                        // Change edge order, never complement a comparison.
+                        // In particular, NaN is neither < nor >=.
+                        let (yes, no) = if matches!(op_code, OpCode::LOP_JUMPIFNOTLE | OpCode::LOP_JUMPIFNOTLT) {
+                            (fallthrough, taken)
+                        } else {
+                            (taken, fallthrough)
+                        };
+                        edges.push((self.block_to_node(yes), BlockEdge::new(BranchType::Then)));
+                        edges.push((self.block_to_node(no), BlockEdge::new(BranchType::Else)));
                     }
                     OpCode::LOP_JUMPIFEQ => {
                         let a = self.variable(a as _);
@@ -1493,60 +1481,6 @@ impl<'a> Lifter<'a> {
                             ast::If::new(
                                 ast::Binary::new(a.into(), aux.into(), ast::BinaryOperation::Equal)
                                     .into(),
-                                ast::Block::default(),
-                                ast::Block::default(),
-                            )
-                            .into(),
-                        );
-                        edges.push((
-                            self.block_to_node(
-                                ((block_start + index + 1) as isize + d as isize) as usize,
-                            ),
-                            BlockEdge::new(BranchType::Then),
-                        ));
-                        edges.push((
-                            self.block_to_node(block_start + index + 2),
-                            BlockEdge::new(BranchType::Else),
-                        ));
-                    }
-                    OpCode::LOP_JUMPIFLE => {
-                        let a = self.variable(a as _);
-                        let aux = self.variable(aux as _);
-                        statements.push(
-                            ast::If::new(
-                                ast::Binary::new(
-                                    a.into(),
-                                    aux.into(),
-                                    ast::BinaryOperation::LessThanOrEqual,
-                                )
-                                .into(),
-                                ast::Block::default(),
-                                ast::Block::default(),
-                            )
-                            .into(),
-                        );
-                        edges.push((
-                            self.block_to_node(
-                                ((block_start + index + 1) as isize + d as isize) as usize,
-                            ),
-                            BlockEdge::new(BranchType::Then),
-                        ));
-                        edges.push((
-                            self.block_to_node(block_start + index + 2),
-                            BlockEdge::new(BranchType::Else),
-                        ));
-                    }
-                    OpCode::LOP_JUMPIFLT => {
-                        let a = self.variable(a as _);
-                        let aux = self.variable(aux as _);
-                        statements.push(
-                            ast::If::new(
-                                ast::Binary::new(
-                                    a.into(),
-                                    aux.into(),
-                                    ast::BinaryOperation::LessThan,
-                                )
-                                .into(),
                                 ast::Block::default(),
                                 ast::Block::default(),
                             )
