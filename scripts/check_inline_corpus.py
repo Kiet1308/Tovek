@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 
 from bytecode_roundtrip import parse_chunk
-from inline_cases import Case, corpus, erased_actuals, manual_expression, manual_store
+from inline_cases import Case, corpus, erased_actuals, manual_expression, manual_store, unused_positions
 from inline_oracle import PIN, compile_labeled, digest
 from source_fidelity import parse_ast
 
@@ -136,6 +136,33 @@ def calls_in_body(node):
             yield from calls_in_body(child)
 
 
+def argument_shape(node, parameters):
+    """Compare the actuals used in the development programs, by binding.
+
+    These examples use parameters, literal numbers and strings, field reads
+    and independent callback invocations. Refuse unsupported operands, even
+    when both versions would have returned the same placeholder.
+    """
+    kind = node["type"]
+    if kind == "AstExprLocal":
+        slot = parameters.get(node["local"]["location"])
+        if slot is None:
+            raise ValueError("argument reads a different binding")
+        return "parameter", slot
+    if kind == "AstExprConstantNumber":
+        return "number", float(node["value"]).hex()
+    if kind == "AstExprConstantString":
+        return "string", node["value"]
+    if kind == "AstExprIndexName" and node["op"] == ".":
+        return "field", argument_shape(node["expr"], parameters), node["index"]
+    if kind == "AstExprCall" and not node["self"]:
+        return ("callback", argument_shape(node["func"], parameters),
+                tuple(argument_shape(arg, parameters) for arg in node["args"]))
+    if kind == "AstExprGroup":
+        return "group", argument_shape(node["expr"], parameters)
+    raise ValueError(f"unsupported argument shape {kind}")
+
+
 def emitted_arguments(tree, case):
     """Resolve by declaration locations, so shadowing cannot satisfy the oracle."""
     declared = [s for s in tree["body"] if s["type"] == "AstStatLocalFunction"]
@@ -154,6 +181,8 @@ def emitted_arguments(tree, case):
     calls = [node for node in calls_in_body(owner["body"]) if location(node["func"]) == helpers[0]]
     if len(calls) != 1:
         raise ValueError(f"expected one emitted call to the declared helper, found {len(calls)}")
+    if case.order is None:
+        return tuple(argument_shape(arg, arguments) for arg in calls[0]["args"])
     return tuple(arguments.get(location(arg)) for arg in calls[0]["args"])
 
 
@@ -179,7 +208,8 @@ def observe(args, work, drivers, case, row, stats, required):
     before = directory / "original" / target.name
     driver = drivers[case.driver]
     errors = []
-    row.update(claims=stats["reconstructed_calls"]["total"], matched=False, arguments=None)
+    row.update(claims=stats["reconstructed_calls"]["total"], matched=False,
+               arguments=None, source_arguments=None)
     try:
         if audit_claim(case, row, stats, required):
             actual = emitted_arguments(parse_ast(args.ast, source), case)
@@ -187,6 +217,12 @@ def observe(args, work, drivers, case, row, stats, required):
                 row["arguments"] = actual == case.order
                 if not row["arguments"]:
                     raise ValueError(f"parameter order {actual} differs from {case.order}")
+            else:
+                original_tree = parse_ast(args.ast, before.with_suffix(".luau"))
+                expected = emitted_arguments(original_tree, case)
+                row["source_arguments"] = actual == expected
+                if not row["source_arguments"]:
+                    raise ValueError(f"argument expressions {actual} differ from {expected}")
     except (ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as error:
         errors.append(str(error))
     try:
@@ -220,7 +256,7 @@ def decompile(args, work, group, cases):
 
 def check_controls(args, work, cases, index):
     """Compile independently, compare all bytes, and keep each control separate."""
-    def verify(group, case, source, folder, labeled):
+    def verify(group, case, source, folder, labeled, *, equivalent=False):
         target = index[group, case.name]
         path = work / group / folder / (case.name + ".luau")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,13 +265,14 @@ def check_controls(args, work, cases, index):
         original = work / group / "original" / (case.name + ".luaubc")
         if (len(events) != int(labeled)
                 or any(e["owner"] != target["caller"] or e["helper"] != target["helper"] for e in events)
-                or target["inlined"] != 1 or target["claims"] != 0 or raw != original.read_bytes()
+                or target["inlined"] != 1 or (not equivalent and target["claims"] != 0)
+                or raw != original.read_bytes()
                 or path.read_bytes() == original.with_suffix(".luau").read_bytes()):
             raise ValueError(f"{group}/{case.name}: failed control {folder}")
         return dict(group=group, case=case.name, source_sha256=digest(path.read_bytes()),
                     bytecode_sha256=digest(raw))
 
-    stores, expressions, erased = [], [], []
+    stores, expressions, erased, positions = [], [], [], []
     for case in cases:
         for generate, folder, checks in ((manual_store, "alternate", stores),
                                          (manual_expression, "expression", expressions)):
@@ -247,10 +284,12 @@ def check_controls(args, work, cases, index):
                 checks.append(verify(group, case, source, folder, False))
         for i, source in enumerate(erased_actuals(case)):
             erased.append(verify(case.group, case, source, f"unused-{i}", True))
-    if (len(stores), len(expressions), len(erased)) != (37, 6, 40):
+        for i, source in enumerate(unused_positions(case)):
+            positions.append(verify(case.group, case, source, f"extra-{i}", True, equivalent=True))
+    if (len(stores), len(expressions), len(erased), len(positions)) != (37, 6, 40, 12):
         raise ValueError("incomplete compiler counterexamples")
     return dict(additional_manual_stores=stores, additional_manual_expressions=expressions,
-                erased_argument_variants=erased)
+                erased_argument_variants=erased, unused_position_variants=positions)
 
 
 def check(args, work):
@@ -284,8 +323,11 @@ def check(args, work):
     controls = check_controls(args, work, cases, index)
     keys = next(iter(results.values()))
     summary = {key: sum(group[key] for group in results.values()) for key in keys}
-    summary.update(arguments_checked=sum(row["arguments"] is not None for row in rows),
-                   arguments_correct=sum(row["arguments"] is True for row in rows))
+    for key in ("arguments", "source_arguments"):
+        summary[key + "_checked"] = sum(row[key] is not None for row in rows)
+        summary[key + "_correct"] = sum(row[key] is True for row in rows)
+    if not summary["errors"] and summary["arguments_checked"] + summary["source_arguments_checked"] != summary["claims"]:
+        raise ValueError("missing argument audit for a reported call")
     tools = {k: digest(getattr(args, k).read_bytes()) for k in ("compiler", "labeled", "lifter", "vm", "ast")}
     return dict(schema=1, compiler=PIN, lock_sha256=digest(LOCK.read_bytes()), tools=tools,
                 v3_revision=lock["v3_revision"], summary=summary, groups=results, rows=rows,

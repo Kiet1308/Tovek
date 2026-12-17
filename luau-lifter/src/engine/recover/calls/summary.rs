@@ -123,7 +123,7 @@ pub(super) struct Snapshot {
 
 #[derive(Debug)]
 pub(super) struct Summary {
-    parameters: u8,
+    pub(super) parameters: u8,
     results: u8,
     pub(super) tokens: Vec<Token>,
     pub snapshots: Vec<Snapshot>,

@@ -34,7 +34,9 @@ fn solve(
     let Some(prefix) = pattern.prefix(site) else {
         return false;
     };
-    let Some(args) = pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, prefix))
+    let Some(args) = pattern
+        .solve(site, |slot| evidence::erased_argument(h, c, slot, prefix))
+        .or_else(|| evidence::unused_effect(facts, helper, caller, pattern, site, prefix))
     else {
         return false;
     };
@@ -57,6 +59,7 @@ fn nomination_contains_every_witness_even_when_paths_and_results_disappear() {
         include_bytes!("../../../../tests/fixtures/inlined_ordered_reads.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_reductions.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_eager_arguments.luaubc"),
+        include_bytes!("../../../../tests/fixtures/inlined_unread_actual.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_callback_bodies.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_dispatch.luaubc"),
         include_bytes!("../../../../tests/fixtures/inlined_store_readback.luaubc"),
@@ -194,6 +197,51 @@ fn argument_effects_are_bijective_ordered_and_verified_separately_from_the_uses(
             assert!(!other.replays_arguments(&[a, b], 2));
             assert!(!helper.certifies(&[a, b], &other));
         }
+    }
+}
+
+#[test]
+fn only_one_unread_argument_can_hold_the_reserved_callback_effect() {
+    let facts = fixtures(include_bytes!(
+        "../../../../tests/fixtures/inlined_unread_actual.luaubc"
+    ));
+    let summary = |id: ProtoId| Summary::read(id, &facts.chunk.functions[id.index()]).unwrap();
+    let [x, call] = [Atom::Argument(1), Atom::Snapshot(0)];
+    // p6 passes nil to the formal and supplies the callback as a third
+    // actual. It compiles like p1. Both get an equivalent call.
+    for (helper, caller, expected) in [(0, 1, [x, call]), (2, 3, [call, x]), (0, 6, [x, call])] {
+        let (h, c) = (ProtoId(helper), ProtoId(caller));
+        let pattern = summary(h);
+        let mut site = summary(c);
+        assert!(pattern.solve(&site, |_| None).is_none());
+        let solve = |site: &Summary| {
+            evidence::unused_effect(&facts, h, c, &pattern, site, pattern.prefix(site)?)
+        };
+        let actual = solve(&site).unwrap();
+        assert_eq!(actual, expected);
+        assert!(pattern.certifies(&actual, &site));
+        assert!(!pattern.certifies(&[x, x], &site));
+        assert!(!pattern.certifies(&[call, call], &site));
+        site.snapshots[0].register -= 1;
+        assert!(solve(&site).is_none());
+        site.snapshots[0].register += 1;
+        site.snapshots[0].after.0 -= 1;
+        assert!(solve(&site).is_none());
+    }
+    // A prior standalone call, a separate local and hand-written code.
+    let h = ProtoId(0);
+    let pattern = summary(h);
+    for caller in [4, 5, 7] {
+        let id = ProtoId(caller);
+        let site = summary(id);
+        assert!(
+            pattern
+                .prefix(&site)
+                .and_then(|prefix| {
+                    evidence::unused_effect(&facts, h, id, &pattern, &site, prefix)
+                })
+                .is_none()
+        );
     }
 }
 

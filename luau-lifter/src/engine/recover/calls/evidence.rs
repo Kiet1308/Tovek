@@ -3,7 +3,7 @@
 
 use super::{
     Declaration,
-    summary::{Atom, Snapshot},
+    summary::{Atom, Snapshot, Summary},
 };
 use crate::deserializer::function::Function;
 use crate::engine::{facts::Facts, ir::ProtoId};
@@ -16,6 +16,9 @@ pub(super) enum Evidence {
     PrivateLine,
     InnerParameter,
     EagerArguments,
+    /// The callback effect is known. Its position among ignored arguments
+    /// is chosen for presentation and may differ from the original.
+    UnusedEffect,
     Embedded {
         start: usize,
         end: usize,
@@ -83,6 +86,70 @@ pub(super) fn erased_argument(
     });
     let actual = matches.next()?.register;
     matches.next().is_none().then_some(Atom::Argument(actual))
+}
+
+/// A call producing one value can be an argument whose formal is never
+/// read. Luau can emit the same bytes for an extra argument past the last
+/// formal. This is an equivalent placement of the effect, not an inference
+/// of the original arity. Never fill a missing input of a projected return.
+pub(super) fn unused_effect(
+    facts: &Facts<'_>,
+    helper: ProtoId,
+    caller: ProtoId,
+    pattern: &Summary,
+    site: &Summary,
+    prefix: &[Snapshot],
+) -> Option<Vec<Atom>> {
+    use crate::{
+        instruction::Instruction,
+        op_code::OpCode::{LOP_CALL, LOP_RETURN},
+    };
+
+    let [effect] = prefix else { return None };
+    let h = &facts.chunk.functions[helper.index()];
+    let c = &facts.chunk.functions[caller.index()];
+    let result = c.num_parameters;
+    if !h.debug_locals.is_empty()
+        || !c.debug_locals.is_empty()
+        || pattern.parameters != h.num_parameters
+        || pattern.open
+        || site.open
+        || pattern.width() != 1
+        || site.width() != 1
+        || effect.register != result.checked_add(1)?
+        || !matches!(c.instructions.last(), Some(Instruction::BC {
+            op_code: LOP_RETURN, a, b: 2, ..
+        }) if *a == result)
+    {
+        return None;
+    }
+    // The result register was already reserved at the time of the
+    // callback. A standalone invocation discards its result. A preceding
+    // assignment occupies a lower register than the helper's result.
+    let body = effect.after.index();
+    let call = body.checked_sub(1)?;
+    if !matches!(c.instructions.get(call), Some(Instruction::BC {
+        op_code: LOP_CALL, a, c: 2, ..
+    }) if *a == effect.register)
+    {
+        return None;
+    }
+    let lines = facts.source_lines(caller.index());
+    let outer = lines.get(call).copied().flatten()? as usize;
+    let inner = lines.get(body).copied().flatten()?;
+    if outer < c.line_defined
+        || inner == 0
+        || (inner as usize) < h.line_defined
+        || inner as usize >= c.line_defined
+        || !facts.source_lines(helper.index()).contains(&Some(inner))
+    {
+        return None;
+    }
+    // With all results observed, an unbound parameter is absent from all
+    // paths. Only one such slot may consume the callback. A second one
+    // (or any other use of that event) fails the one-to-one replay.
+    let args = pattern.solve(site, |_| Some(Atom::Snapshot(0)))?;
+    site.replays_arguments(&args, 1).then_some(args)
 }
 
 #[derive(Default)]

@@ -62,6 +62,7 @@ impl Choice {
             evidence::Evidence::PrivateLine => ("private_line", None, None),
             evidence::Evidence::InnerParameter => ("inner_parameter", None, None),
             evidence::Evidence::EagerArguments => ("eager_arguments", None, None),
+            evidence::Evidence::UnusedEffect => ("equivalent_unread_argument", None, None),
             evidence::Evidence::Embedded {
                 start,
                 end,
@@ -276,9 +277,23 @@ fn proposals(
                     _ => (site?, None),
                 };
                 let prefix = pattern.prefix(site)?;
-                let args =
-                    pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, prefix))?;
-                let evidence = evidence::witness(facts, callee.proto, caller.proto, &args, prefix)?;
+                let (args, evidence) = if let Some(args) =
+                    pattern.solve(site, |slot| evidence::erased_argument(h, c, slot, prefix))
+                {
+                    let witness =
+                        evidence::witness(facts, callee.proto, caller.proto, &args, prefix)?;
+                    (args, witness)
+                } else {
+                    let args = evidence::unused_effect(
+                        facts,
+                        callee.proto,
+                        caller.proto,
+                        pattern,
+                        site,
+                        prefix,
+                    )?;
+                    (args, evidence::Evidence::UnusedEffect)
+                };
                 if read_after.is_some_and(|tail| {
                     !tail.outside(facts, callee.proto, caller.proto, &args, evidence)
                 }) {
@@ -573,6 +588,7 @@ pub(in crate::engine) fn whole_functions(
                 evidence::Evidence::PrivateLine => "calls_private_line",
                 evidence::Evidence::InnerParameter => "calls_inner_parameter",
                 evidence::Evidence::EagerArguments => "calls_eager_arguments",
+                evidence::Evidence::UnusedEffect => "calls_equivalent_unread_argument",
                 evidence::Evidence::Embedded { .. } => {
                     unreachable!("embedded expression already committed")
                 }

@@ -240,3 +240,11 @@ def erased_actuals(case):
         return
     for arg in ("m", "flag", "obj", "tap", "pair", "nil", "false", "true", "17", "0"):
         yield case.source.replace("helper(n,m)", f"helper({arg},m)")
+
+
+def unused_positions(case):
+    """With no parameter ranges, the effect can follow an unread formal."""
+    if case.family != "unused_arg" or case.side != "written" or case.opt != 2 or case.debug > 1:
+        return
+    for ignored in ("nil", "false", "n"):
+        yield case.source.replace("helper(n, tap(m))", f"helper(n, {ignored}, tap(m))")

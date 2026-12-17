@@ -1,8 +1,8 @@
 """Negative controls for the checked-in inline corpus and its oracle."""
 import unittest
-from inline_cases import erased_actuals, manual_expression, manual_store
+from inline_cases import erased_actuals, manual_expression, manual_store, unused_positions
 
-from check_inline_corpus import audit_claim, check_lock, emitted_arguments, inventory, mark_ambiguous, seal
+from check_inline_corpus import argument_shape, audit_claim, check_lock, emitted_arguments, inventory, mark_ambiguous, seal
 
 
 def stats(count, proto=0):
@@ -76,6 +76,40 @@ class InlineCorpus(unittest.TestCase):
                         self.assertEqual(variant.count("\n"), case.source.count("\n"))
                     erased.extend(variants)
         self.assertEqual((len(expressions), len(erased)), (6, 40))
+
+    def test_argument_audit_compares_reads_effect_order_and_truncation(self):
+        def arg(i):
+            return dict(type="AstExprLocal", local=dict(name="same", location=i))
+
+        def event(i):
+            return dict(type="AstExprCall", func=arg(1), args=[arg(i)], self=False)
+
+        def shape(node):
+            return argument_shape(node, {1: 0, 2: 1, 3: 2})
+
+        self.assertNotEqual(shape(event(2)), shape(event(3)))
+        self.assertNotEqual(shape(event(2)), shape(dict(type="AstExprGroup", expr=event(2))))
+        self.assertNotEqual(shape(dict(type="AstExprIndexName", expr=arg(1), op=".", index="x")),
+                            shape(dict(type="AstExprIndexName", expr=arg(1), op=".", index="y")))
+        self.assertNotEqual(shape(dict(type="AstExprConstantNumber", value=1)),
+                            shape(dict(type="AstExprConstantString", value="1")))
+        self.assertNotEqual(shape(dict(type="AstExprConstantNumber", value=0.0)),
+                            shape(dict(type="AstExprConstantNumber", value=-0.0)))
+        with self.assertRaisesRegex(ValueError, "different binding"):
+            shape(event(99))
+        for bad in (dict(type="AstExprGlobal"), dict(event(2), self=True)):
+            with self.assertRaisesRegex(ValueError, "unsupported"):
+                shape(bad)
+
+    def test_extra_actuals_only_change_the_unread_position_control(self):
+        pairs = [(c, source) for cases in self.groups.values() for c in cases
+                 for source in unused_positions(c)]
+        self.assertEqual(len(pairs), 12)
+        for case, source in pairs:
+            self.assertEqual(case.expected, 1)
+            self.assertEqual(case.family, "unused_arg")
+            self.assertEqual(case.source.count("tap(m)"), source.count("tap(m)"))
+            self.assertNotEqual(case.source, source)
 
     def test_lost_recovery_wrong_prototype_and_unreported_call(self):
         row = dict(ambiguous=False, inlined=1)

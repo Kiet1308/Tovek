@@ -250,6 +250,23 @@ log(f.width("hello"))
 log(f.width(setmetatable({}, {__len=function() log("len") return 42 end})))
 log(pcall(f.width, setmetatable({}, {__len=function() error("length", 0) end})))
 """,
+    "inlined_unread_actual": """
+for _, name in {"trailing", "leading", "separate", "assigned", "excess", "manual"} do
+    for mode = 1, 4 do
+        local count = 0
+        local function tap(value)
+            count += 1
+            log(name, "tap", count, value)
+            if mode == 1 then return end
+            if mode == 2 then return false, nil, 5 end
+            if mode == 3 then error("failed", 0) end
+            return value
+        end
+        log(pcall(f[name], tap, 15, 3))
+        log("completed", count)
+    end
+end
+""",
     "inlined_eager_arguments": """
 for _, name in {"run", "manual", "opposite", "twice", "skipped", "separate", "chained"} do
     for _, fail in {0, 1, 2} do
@@ -622,6 +639,7 @@ log(seen, f.lower(13))
 # Minimum labeled calls in the pinned O2 profile, including the negative
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
+            "inlined_unread_actual": 5,
             "inlined_capture_before_return": 1,
             "inlined_callback_bodies": 7, "inlined_dispatch": 5, "inlined_store_readback": 7,
             "inlined_scalar_slices": 4, "inlined_returned_closure": 2,
@@ -794,6 +812,15 @@ def main():
                                     for callee in entry["committed"])
                     if owners != sorted((event["owner"], event["helper"]) for event in events):
                         raise ValueError(f"{name}: wrong callback attribution: {owners}")
+                if name == "inlined_unread_actual" and opt == 2:
+                    decisions = report[0]["engine"]["closed_helpers"]
+                    accepted = [(entry["caller"], match["prototype"], match["arguments"])
+                                for entry in decisions for match in entry.get("matches", [])
+                                if match["evidence"] == "equivalent_unread_argument"]
+                    operand = {"kind": "parameter", "slot": 1}
+                    tap = {"kind": "eager", "ordinal": 0}
+                    if accepted != [(1, 0, [operand, tap]), (3, 2, [tap, operand]), (6, 0, [operand, tap])]:
+                        raise ValueError(f"wrong unused argument effects: {accepted}")
                 if name == "inlined_store_readback" and opt == 2:
                     accepted = [(e["caller"], h) for e in report[0]["engine"]["closed_helpers"] for h in e["committed"]]
                     if sorted(accepted) != [(1, 0), (3, 2), (5, 4), (7, 6), (9, 8)]:
