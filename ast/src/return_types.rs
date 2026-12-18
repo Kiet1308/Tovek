@@ -1,13 +1,99 @@
 //! Final-AST return annotations. Unknown calls, cells, metatables and result
 //! packs stay unannotated; naming and bytecode parameter hints are not proofs.
-use crate::{BinaryOperation, Block, Literal, RValue, Statement, UnaryOperation};
+//! A library function that gives one value of one type, or errors, is, in a
+//! chunk that cannot have put another in its place.
+use crate::{BinaryOperation, Block, LValue, Literal, RValue, Select, Statement, UnaryOperation};
+use rustc_hash::FxHashSet;
 
-const NIL: u8 = 1;
-const BOOLEAN: u8 = 2;
-const NUMBER: u8 = 4;
-const STRING: u8 = 8;
+const NIL: u16 = 1;
+const BOOLEAN: u16 = 2;
+const NUMBER: u16 = 4;
+const STRING: u16 = 8;
+const VECTOR: u16 = 16;
+const VECTOR3: u16 = 32;
+const VECTOR2: u16 = 64;
+const COLOR3: u16 = 128;
+const UDIM2: u16 = 256;
+const UDIM: u16 = 512;
+const CFRAME: u16 = 1024;
 
-fn value_type(value: &RValue) -> Option<u8> {
+const NAMES: [(u16, &str); 11] = [(NIL, "nil"), (BOOLEAN, "boolean"), (NUMBER, "number"), (STRING, "string"),
+    (VECTOR, "vector"), (VECTOR3, "Vector3"), (VECTOR2, "Vector2"), (COLOR3, "Color3"), (UDIM2, "UDim2"),
+    (UDIM, "UDim"), (CFRAME, "CFrame")];
+
+/// What a library function gives: one value of one type, or it errors.
+fn library_type(table: Option<&[u8]>, name: &[u8], arguments: &[RValue]) -> Option<u16> {
+    Some(match (table, name) {
+        (Some(b"math"), b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"cos" | b"cosh" | b"deg"
+            | b"exp" | b"floor" | b"fmod" | b"log" | b"log10" | b"max" | b"min" | b"pow" | b"rad" | b"random"
+            | b"sin" | b"sinh" | b"sqrt" | b"tan" | b"tanh" | b"clamp" | b"sign" | b"round" | b"noise" | b"lerp" | b"map")
+        | (Some(b"string"), b"len") | (Some(b"os"), b"clock") | (None, b"tick") => NUMBER,
+        (Some(b"string"), b"format" | b"sub" | b"rep" | b"lower" | b"upper" | b"reverse" | b"char")
+        | (None, b"tostring" | b"type" | b"typeof") => STRING,
+        (None, b"select") if matches!(arguments.first(), Some(RValue::Literal(Literal::String(text))) if text == b"#") => NUMBER,
+        (Some(b"vector"), b"create") => VECTOR,
+        (Some(b"Vector3"), b"new") => VECTOR3,
+        (Some(b"Vector2"), b"new") => VECTOR2,
+        (Some(b"Color3"), b"new" | b"fromRGB" | b"fromHSV" | b"fromHex") => COLOR3,
+        (Some(b"UDim2"), b"new" | b"fromScale" | b"fromOffset") => UDIM2,
+        (Some(b"UDim"), b"new") => UDIM,
+        (Some(b"CFrame"), b"new" | b"lookAt" | b"Angles" | b"fromEulerAnglesXYZ" | b"fromEulerAnglesYXZ"
+            | b"fromOrientation" | b"fromAxisAngle" | b"fromMatrix") => CFRAME,
+        _ => return None,
+    })
+}
+
+/// The globals a chunk may have put another value in: those it assigns, or
+/// all of them where it reaches its environment (`getfenv`, `setfenv`).
+#[derive(Default)]
+struct Libraries {
+    written: FxHashSet<Vec<u8>>,
+    environment: bool,
+}
+
+impl Libraries {
+    fn of(chunk: &Block) -> Self {
+        let mut libraries = Self::default();
+        crate::functions::each_ref(chunk, |body| {
+            body.any_statement(&mut |statement| {
+                if let Statement::Assign(assign) = statement {
+                    for left in &assign.left {
+                        if let LValue::Global(global) = left {
+                            libraries.written.insert(global.0.clone());
+                        }
+                    }
+                }
+                crate::functions::values(statement, &mut |value| {
+                    if let RValue::Global(global) = value && matches!(global.0.as_slice(), b"getfenv" | b"setfenv") {
+                        libraries.environment = true;
+                    }
+                });
+                false
+            });
+        });
+        libraries
+    }
+
+    fn trusted(&self, global: &[u8]) -> bool {
+        !self.environment && !self.written.contains(global)
+    }
+}
+
+fn call_type(call: &crate::Call, libraries: &Libraries) -> Option<u16> {
+    match call.value.as_ref() {
+        RValue::Global(global) if libraries.trusted(&global.0) => library_type(None, &global.0, &call.arguments),
+        RValue::Index(index) => match (index.left.as_ref(), index.right.as_ref()) {
+            (RValue::Global(table), RValue::Literal(Literal::String(name))) if libraries.trusted(&table.0) =>
+                library_type(Some(&table.0), name, &call.arguments),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `libraries`: which library calls prove their result, none if `None`.
+fn value_type(value: &RValue, libraries: Option<&Libraries>) -> Option<u16> {
+    let value_type = |value: &RValue| value_type(value, libraries);
     if crate::is_boolean(value) { return Some(BOOLEAN); }
     match value {
         RValue::Literal(Literal::Nil) => Some(NIL),
@@ -32,6 +118,10 @@ fn value_type(value: &RValue) -> Option<u8> {
             }
         }
         RValue::IfExpression(select) => Some(value_type(&select.then_value)? | value_type(&select.else_value)?),
+        RValue::Call(call) | RValue::Select(Select::Call(call)) => call_type(call, libraries?),
+        // `text:sub(1, 2)` of a proven string.
+        RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) if value_type(&call.value) == Some(STRING) =>
+            library_type(Some(b"string"), call.method.as_bytes(), &call.arguments),
         _ => None,
     }
 }
@@ -41,11 +131,11 @@ pub(crate) fn is_proven_non_nil(value: &RValue) -> bool {
     match value {
         RValue::Literal(literal) => !matches!(literal, Literal::Nil),
         RValue::Table(_) | RValue::Closure(_) => true,
-        _ => value_type(value).is_some_and(|ty| ty & NIL == 0),
+        _ => value_type(value, None).is_some_and(|ty| ty & NIL == 0),
     }
 }
 
-fn merge(pack: &mut Option<Vec<u8>>, next: Vec<u8>) -> Option<()> {
+fn merge(pack: &mut Option<Vec<u16>>, next: Vec<u16>) -> Option<()> {
     if let Some(previous) = pack {
         if previous.len() != next.len() { return None; }
         for (previous, next) in previous.iter_mut().zip(next) { *previous |= next; }
@@ -57,23 +147,23 @@ fn merge(pack: &mut Option<Vec<u8>>, next: Vec<u8>) -> Option<()> {
 
 /// Whether the end is reachable. Loops may execute zero times or break;
 /// return packs inside them still contribute without proving termination.
-fn returns(block: &Block, pack: &mut Option<Vec<u8>>) -> Option<bool> {
+fn returns(block: &Block, pack: &mut Option<Vec<u16>>, libraries: &Libraries) -> Option<bool> {
     for statement in &block.0 {
         match statement {
             Statement::Return(ret) => {
-                merge(pack, ret.values.iter().map(value_type).collect::<Option<_>>()?)?;
+                merge(pack, ret.values.iter().map(|value| value_type(value, Some(libraries))).collect::<Option<_>>()?)?;
                 return Some(false);
             }
             Statement::Break(_) | Statement::Continue(_) => return Some(false),
             Statement::If(branch) => {
-                let yes = returns(&branch.then_block.lock(), pack)?;
-                let no = returns(&branch.else_block.lock(), pack)?;
+                let yes = returns(&branch.then_block.lock(), pack, libraries)?;
+                let no = returns(&branch.else_block.lock(), pack, libraries)?;
                 if !yes && !no { return Some(false); }
             }
-            Statement::While(node) => { returns(&node.block.lock(), pack)?; }
-            Statement::Repeat(node) => { returns(&node.block.lock(), pack)?; }
-            Statement::NumericFor(node) => { returns(&node.block.lock(), pack)?; }
-            Statement::GenericFor(node) => { returns(&node.block.lock(), pack)?; }
+            Statement::While(node) => { returns(&node.block.lock(), pack, libraries)?; }
+            Statement::Repeat(node) => { returns(&node.block.lock(), pack, libraries)?; }
+            Statement::NumericFor(node) => { returns(&node.block.lock(), pack, libraries)?; }
+            Statement::GenericFor(node) => { returns(&node.block.lock(), pack, libraries)?; }
             Statement::Goto(_) | Statement::Label(_) | Statement::NumForInit(_)
             | Statement::NumForNext(_) | Statement::GenericForInit(_) | Statement::GenericForNext(_) => return None,
             _ => {}
@@ -82,20 +172,20 @@ fn returns(block: &Block, pack: &mut Option<Vec<u8>>) -> Option<bool> {
     Some(true)
 }
 
-fn annotation(block: &Block) -> Option<String> {
+fn annotation(block: &Block, libraries: &Libraries) -> Option<String> {
     let mut pack = None;
-    if returns(block, &mut pack)? { merge(&mut pack, Vec::new())?; }
+    if returns(block, &mut pack, libraries)? { merge(&mut pack, Vec::new())?; }
     // `: ()` on every function returning nothing is noise source never writes.
     let types: Vec<_> = pack.filter(|pack| !pack.is_empty())?.into_iter().map(|ty| {
-        [(NIL, "nil"), (BOOLEAN, "boolean"), (NUMBER, "number"), (STRING, "string")]
-            .into_iter().filter_map(|(bit, name)| (ty & bit != 0).then_some(name))
+        NAMES.into_iter().filter_map(|(bit, name)| (ty & bit != 0).then_some(name))
             .collect::<Vec<_>>().join(" | ")
     }).collect();
     Some(if types.len() == 1 { types[0].clone() } else { format!("({})", types.join(", ")) })
 }
 
 pub fn annotate(block: &Block) {
-    crate::functions::each_function(block, |function| function.return_annotation = annotation(&function.body));
+    let libraries = Libraries::of(block);
+    crate::functions::each_function(block, |function| function.return_annotation = annotation(&function.body, &libraries));
 }
 
 #[cfg(test)]
@@ -103,6 +193,8 @@ mod tests {
     use super::*;
     use crate::{Binary, Call, Global, If, Return};
     fn returned(values: Vec<RValue>) -> Block { Block(vec![Return::new(values).into()]) }
+    /// In a chunk that replaces no library.
+    fn annotation(block: &Block) -> Option<String> { super::annotation(block, &Libraries::default()) }
     fn number() -> RValue { Literal::Number(1.0).into() }
     fn flag() -> RValue { Global::from("flag").into() }
 
@@ -124,6 +216,27 @@ mod tests {
         assert_eq!(annotation(&returned(vec![binary(BinaryOperation::Equal)])).as_deref(), Some("boolean"));
         assert!(annotation(&returned(vec![binary(BinaryOperation::Add)])).is_none());
         assert!(annotation(&returned(vec![Call::new(Global::from("tonumber").into(), vec![number()]).into()])).is_none());
+    }
+
+    #[test]
+    fn library_functions_of_one_result_type_prove_it() {
+        let call = |table: &str, name: &str| -> RValue {
+            let callee = RValue::Index(crate::Index::new(Global::from(table).into(), Literal::String(name.as_bytes().to_vec()).into()));
+            Call::new(callee, vec![number()]).into()
+        };
+        assert_eq!(annotation(&returned(vec![call("math", "floor")])).as_deref(), Some("number"));
+        assert_eq!(annotation(&returned(vec![call("Vector3", "new"), call("Color3", "fromRGB")])).as_deref(),
+            Some("(Vector3, Color3)"));
+        let sum = Binary::new(call("math", "sqrt"), number(), BinaryOperation::Add).into();
+        assert_eq!(annotation(&returned(vec![sum])).as_deref(), Some("number"));
+        // Two results, or a table that is no library.
+        assert!(annotation(&returned(vec![call("math", "modf")])).is_none());
+        assert!(annotation(&returned(vec![call("utils", "floor")])).is_none());
+        // `math = {floor = ...}` somewhere in the chunk, or its environment reached.
+        let hooked = Libraries { written: [b"math".to_vec()].into_iter().collect(), environment: false };
+        assert!(super::annotation(&returned(vec![call("math", "floor")]), &hooked).is_none());
+        let reached = Libraries { environment: true, ..Libraries::default() };
+        assert!(super::annotation(&returned(vec![call("Vector3", "new")]), &reached).is_none());
     }
 
     #[test]
