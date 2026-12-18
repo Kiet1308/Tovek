@@ -56,6 +56,7 @@ from pathlib import Path
 import random
 import re
 import shlex
+import threading
 import statistics
 import subprocess
 import sys
@@ -519,7 +520,6 @@ class Service:
     a busy answer (429, 5xx) is tried again after the wait it asks for."""
 
     def __init__(self, kind, url, rpm):
-        import threading
         self.kind, self.url, self.interval = kind, url, 60 / rpm
         self.lock, self.next = threading.Lock(), 0.0
 
@@ -603,7 +603,10 @@ def score(args):
             if target.exists():
                 return target if target.stat().st_size else None
             raw = compile_raw(compiler, folder / (sha + ".luau"), level, 1, vector=vector)
-            target.write_bytes(raw or b"")
+            # Two cases can share an input: the file appears whole or not at all.
+            temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            temporary.write_bytes(raw or b"")
+            os.replace(temporary, target)
             return target if raw else None
 
         def run_case(case):
