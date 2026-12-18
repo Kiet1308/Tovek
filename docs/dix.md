@@ -53,7 +53,7 @@ python scripts/dix.py prepare --out RUN --bench $L/luau/bench --vendor $L/vendor
 python scripts/dix.py collect --out RUN --tool "Tovek V3 Beta=path/luau-lifter.exe {input}"
 python scripts/dix.py collect --out RUN --tool "luacid=http-raw https://api.luacid.dev/decompile" --rpm 55
 python scripts/dix.py collect --out RUN --tool "lua.expert v2=http-json https://api.lua.expert/v1/decompile" --rpm 55
-# 3. Chấm và in bảng (board.html nằm trong RUN).
+# 3. Chấm và in bảng (board.html và dix-scores.csv cho trang bảng xếp hạng nằm trong RUN).
 python scripts/dix.py score --out RUN
 python scripts/dix.py board --out RUN
 ```

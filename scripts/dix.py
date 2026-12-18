@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import csv
 import hashlib
 import html
 import json
@@ -739,6 +740,22 @@ def board(args):
     target = args.html or (args.out / "board.html")
     target.write_text(render(scores, rows), encoding="utf-8", newline="\n")
     print(f"board: {target}")
+    table = target.with_name("dix-scores.csv")
+    with table.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(["decompiler", "family", "kind", "index", "holdout", "correct", "robust", "readable",
+                         *(e["key"] for e in scores["evals"]), *(f"pass_{k}" for k in STRICT),
+                         "inline_precision", "inline_recall", "median_ms"])
+        tenth = lambda x: f"{x:.1f}"
+        for row in rows:
+            writer.writerow([row["label"], "Tovek" if row["label"].startswith("Tovek") else "Khác", row["kind"].upper(),
+                             tenth(row["index"]), tenth(row["holdout"]),
+                             *(tenth(row["pillars"][k]) for k in ("correct", "robust", "readable")),
+                             *(tenth(row["evals"][e["key"]]) for e in scores["evals"]),
+                             *(f"{row['pass_rates'][k]:.2f}" for k in STRICT),
+                             tenth(100 * row["inline"]["precision"]), tenth(100 * row["inline"]["recall"]),
+                             tenth(row["speed"]["median_ms"] or 0)])
+    print(f"table: {table}")
 
 
 def render(scores, rows):
