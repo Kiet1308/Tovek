@@ -135,6 +135,17 @@ pub(crate) fn is_proven_non_nil(value: &RValue) -> bool {
     }
 }
 
+/// [`is_proven_non_nil`], taking library and Roblox constructor calls to be
+/// what their names say. For spelling only: a wrong guess, under a replaced
+/// global that returns nil, costs no more than `pairs` order.
+pub(crate) fn is_non_nil_by_name(value: &RValue) -> bool {
+    is_proven_non_nil(value)
+        || matches!(value, RValue::Local(local) if local.0.lock().4.constant)
+        || matches!(value, RValue::Call(call) | RValue::Select(Select::Call(call))
+            if matches!(call.value.as_ref(), RValue::Local(local) if local.0.lock().4.vector_constructor))
+        || value_type(value, Some(&Libraries::default())).is_some_and(|ty| ty & NIL == 0)
+}
+
 fn merge(pack: &mut Option<Vec<u16>>, next: Vec<u16>) -> Option<()> {
     if let Some(previous) = pack {
         if previous.len() != next.len() { return None; }

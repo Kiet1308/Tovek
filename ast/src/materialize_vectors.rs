@@ -85,7 +85,9 @@ pub fn materialize_vectors(
         return Err("no local/register or upvalue headroom for the vector constructor binding");
     }
     let constructor = existing.clone().or_else(|| inventory.filter(|_| has_headroom).map(|mut inventory| {
-        crate::rehoist_constants::unique_local("createVector", &mut inventory.reserved)
+        let local = crate::rehoist_constants::unique_local("createVector", &mut inventory.reserved);
+        local.0.lock().4.vector_constructor = true;
+        local
     }));
     let mut context = Context {
         constructor,

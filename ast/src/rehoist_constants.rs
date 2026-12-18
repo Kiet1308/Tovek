@@ -285,6 +285,7 @@ fn rehoist_one_scope(
     let mut declarations = Vec::with_capacity(selected.len());
     for candidate in selected {
         let local = unique_local(candidate.base_name(), &mut used_names);
+        local.0.lock().4.constant = true;
         declarations.push(Statement::Assign(Assign {
             node_origin: Default::default(),
             left: vec![LValue::Local(local.clone())],

@@ -69,6 +69,12 @@ pub struct BindingRoles {
     pub declared: bool,
     /// Holds a constant loaded before the branches that keep it.
     pub initial: bool,
+    /// Names a literal that is not nil, its only value (a repeated literal
+    /// given a name).
+    pub constant: bool,
+    /// Tovek's own `local createVector = vector.create`: a call of it makes
+    /// a vector, never nil.
+    pub vector_constructor: bool,
     /// Gets a boolean loaded by the comparison that may keep it, as the
     /// operand of an `and` or `or`; in a copy of an inlined function where
     /// `copied`, which keeps its form until calls are rebuilt.

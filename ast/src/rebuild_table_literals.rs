@@ -967,8 +967,14 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
             };
             match value {
                 RValue::Literal(_) | RValue::Local(_) => true,
+                // `Vector2.new(0, 24)` is data as much as `tick()` is.
                 RValue::Call(call) | RValue::Select(crate::Select::Call(call)) => {
-                    call.rebuilt.is_none() && matches!(call.value.as_ref(), RValue::Global(_))
+                    call.rebuilt.is_none() && match call.value.as_ref() {
+                        RValue::Global(_) => true,
+                        RValue::Index(index) => matches!(index.left.as_ref(), RValue::Global(_))
+                            && matches!(index.right.as_ref(), RValue::Literal(crate::Literal::String(_))),
+                        _ => false,
+                    }
                 }
                 _ => false,
             }
@@ -1578,6 +1584,7 @@ fn sink_private_constructor_regions(
                         // wrote; a template waits for its values.
                         && (!proof.looped || matches!(table.2, crate::TableShape::Template { .. }))
                         && can_fold_table_field_assignment(key, value, &object)
+                        && !built_across(value, &block.0[index + 1..next])
                         && !keeps_stores(table, &object, &block.0[next..], &block.0, &mut mentions)
                         && absorbs_store(table, key, value)),
                 Statement::SetList(list) => can_append_set_list(table, list, &object),
@@ -1603,6 +1610,20 @@ fn sink_private_constructor_regions(
         }
     }
     changed
+}
+
+/// A local the crossed statements declare and then still fill, such as a table
+/// whose stores stay statements: folding it into the constructor would only
+/// hoist each such local above one long constructor.
+fn built_across(value: &RValue, crossed: &[Statement]) -> bool {
+    let RValue::Local(local) = value else { return false };
+    crossed.iter().filter(|statement| {
+        let mut seen = false;
+        let mut mention = |read: &RcLocal| { seen |= read == local; true };
+        statement.visit_local_reads(&mut mention);
+        statement.visit_local_writes(&mut mention);
+        seen
+    }).nth(1).is_some()
 }
 
 struct ConstructorMotion {

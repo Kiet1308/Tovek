@@ -44,7 +44,7 @@ impl Table {
         if self.0.iter().enumerate().any(|(i, (key, _))| self.0[..i].iter().any(|(old, _)| old == key)) {
             return 1;
         }
-        self.0[..self.0.len()-1].iter().position(|(_, value)| !crate::return_types::is_proven_non_nil(value))
+        self.0[..self.0.len()-1].iter().position(|(_, value)| !crate::return_types::is_non_nil_by_name(value))
             .map_or(0, |index| 1 << index)
     }
 
