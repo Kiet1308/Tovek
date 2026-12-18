@@ -395,6 +395,25 @@ const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PAT
 [--assume-standard-libraries | --preserve-builtin-arity] [--engine general|adaptive] \
 [--call-frames conservative|preserve|relaxed] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
 
+/// The script's name where the file is named as one (`PlayerData.luac`,
+/// `Inventory/init.luac`), as executors dump scripts: the module then reads
+/// `local PlayerData = {}`, as the folder mode prints it. A lower-case or
+/// hash-like stem (`out.bin`, `a3f9c2.luac`) is only a file name.
+fn script_name_of(file: &str) -> Option<String> {
+    let named = |name: &str| {
+        name.starts_with(|first: char| first.is_ascii_uppercase())
+            && name.contains(|letter: char| letter.is_ascii_lowercase())
+            && !name.chars().all(|digit| digit.is_ascii_hexdigit())
+    };
+    let path = std::path::Path::new(file);
+    let stem = path.file_stem()?.to_str()?;
+    if named(stem) {
+        return Some(stem.to_string());
+    }
+    let folder = path.parent()?.file_name()?.to_str()?;
+    (stem.split('.').next()?.eq_ignore_ascii_case("init") && named(folder)).then(|| format!("{folder}/{stem}"))
+}
+
 /// Report a bad invocation and exit 2. The process-wide quiet panic hook
 /// swallows panic messages, so an `expect` here exited 101 with nothing said.
 fn usage_error(message: &str) -> ! {
@@ -493,6 +512,7 @@ fn run_single_file() {
     if let Some(path) = stats_json {
         luau_lifter::stats::enable(path, file_name.clone());
     }
+    let script_name = script_name.or_else(|| script_name_of(&file_name));
     let bytecode = std::fs::read(&file_name).unwrap_or_else(|error| {
         eprintln!("error: cannot read {file_name}: {error}");
         std::process::exit(2);
