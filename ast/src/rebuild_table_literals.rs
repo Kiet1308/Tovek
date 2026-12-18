@@ -1614,13 +1614,22 @@ fn sink_private_constructor_regions(
     changed
 }
 
-/// A table the crossed statements still fill by stores they keep: folding it
+/// A local the crossed statements still use after making it, such as a table
+/// filled by stores they keep or an object they call methods of: folding it
 /// into the constructor would only hoist each such local above one long
-/// constructor. A local the crossed statements compute (`if` arms) is not one.
+/// constructor. A local they only compute (`if` arms assigning it) is not one.
 fn built_across(value: &RValue, crossed: &[Statement]) -> bool {
     let RValue::Local(local) = value else { return false };
-    crossed.iter().any(|statement| statement.as_assign()
-        .is_some_and(|assign| field_assignment_parts(assign, local).is_some()))
+    let Some(made) = crossed.iter().position(|statement| {
+        let mut writes = false;
+        crate::LocalRw::visit_local_writes(statement, &mut |written: &RcLocal| { writes |= written == local; true });
+        writes
+    }) else { return false };
+    crossed[made + 1..].iter().any(|statement| {
+        let mut reads = false;
+        crate::LocalRw::visit_local_reads(statement, &mut |read: &RcLocal| { reads |= read == local; true });
+        reads
+    })
 }
 
 struct ConstructorMotion {

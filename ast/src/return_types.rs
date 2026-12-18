@@ -161,16 +161,45 @@ pub(crate) fn is_proven_non_nil(value: &RValue) -> bool {
 /// what their names say. For spelling only: a wrong guess, under a replaced
 /// global that returns nil, costs no more than `pairs` order.
 pub(crate) fn is_non_nil_by_name(value: &RValue) -> bool {
+    /// Library and Roblox functions that give a value or raise, of a type no
+    /// annotation names (a table, an Instance typed by its class, ...).
+    fn gives_a_value(table: Option<&[u8]>, name: &[u8]) -> bool {
+        matches!((table, name),
+            (None, b"setmetatable")
+            | (Some(b"table"), b"freeze" | b"clone" | b"create" | b"pack")
+            | (Some(b"string"), b"split")
+            | (Some(b"os"), b"time" | b"date")
+            | (Some(b"buffer"), b"create")
+            | (Some(b"DateTime"), b"now" | b"fromUnixTimestamp" | b"fromUnixTimestampMillis"
+                | b"fromUniversalTime" | b"fromLocalTime")
+            | (Some(b"Instance"), b"new" | b"fromExisting")
+            | (Some(b"Random" | b"Region3" | b"Region3int16" | b"Vector3int16" | b"Vector2int16" | b"Axes" | b"Faces"
+                | b"PhysicalProperties" | b"OverlapParams" | b"RaycastParams" | b"Font"), b"new")
+            | (Some(b"Font"), b"fromEnum" | b"fromName" | b"fromId"))
+    }
+    let global = |value: &RValue, name: &[u8]| matches!(value, RValue::Global(global) if global.0 == name);
+    let text = |value: &RValue| match value { RValue::Literal(Literal::String(text)) => Some(text.clone()), _ => None };
     is_proven_non_nil(value)
         || matches!(value, RValue::Local(local) if local.0.lock().4.constant)
-        || matches!(value, RValue::Call(call) | RValue::Select(Select::Call(call))
-            if matches!(call.value.as_ref(), RValue::Local(local) if local.0.lock().4.vector_constructor))
         || value_type(value, Some(&Libraries::default())).is_some_and(|ty| ty & NIL == 0)
-        // An Instance, typed by its class: never nil, but `Instance` is no annotation.
-        || matches!(value, RValue::Call(call) | RValue::Select(Select::Call(call))
-            if matches!(call.value.as_ref(), RValue::Index(index)
-                if matches!(index.left.as_ref(), RValue::Global(global) if global.0 == b"Instance")
-                    && matches!(index.right.as_ref(), RValue::Literal(Literal::String(name)) if name == b"new")))
+        || match value {
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => match call.value.as_ref() {
+                RValue::Local(local) => local.0.lock().4.vector_constructor,
+                RValue::Global(name) => gives_a_value(None, &name.0),
+                RValue::Index(index) => match (index.left.as_ref(), text(&index.right)) {
+                    (RValue::Global(table), Some(name)) => gives_a_value(Some(&table.0), &name),
+                    _ => false,
+                },
+                _ => false,
+            },
+            // `game:GetService("Players")` raises for a name that is no service.
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) =>
+                global(&call.value, b"game") && call.method == "GetService",
+            // `Enum.Material.Plastic` raises for an item that is not there.
+            RValue::Index(index) => text(&index.right).is_some() && matches!(index.left.as_ref(),
+                RValue::Index(inner) if global(&inner.left, b"Enum") && text(&inner.right).is_some()),
+            _ => false,
+        }
 }
 
 fn merge(pack: &mut Option<Vec<u32>>, next: Vec<u32>) -> Option<()> {
@@ -289,6 +318,10 @@ mod tests {
         assert!(is_non_nil_by_name(&call("Instance", "new")));
         assert!(annotation(&returned(vec![call("Instance", "new")])).is_none());
         assert!(!is_non_nil_by_name(&call("utils", "new")));
+        assert!(is_non_nil_by_name(&call("table", "freeze")));
+        assert!(is_non_nil_by_name(&call("DateTime", "fromUniversalTime")));
+        // It gives nil for a string it cannot read.
+        assert!(!is_non_nil_by_name(&call("DateTime", "fromIsoDate")));
         assert!(!is_proven_non_nil(&call("Vector2", "new")));
     }
 
