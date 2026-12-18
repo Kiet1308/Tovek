@@ -574,9 +574,13 @@ fn pristine_libraries(globals: &ast::ChunkGlobals) -> ast::library_constants::Li
 /// (before any parallel region) both suppresses that noise and avoids the data
 /// race that per-call `set_hook`/`take_hook` would otherwise create across the
 /// rayon threads of the `decompile-folder` driver.
+/// `MEDAL_TRACE_PANIC=1` prints where each caught panic happened.
 pub fn install_quiet_panic_hook() {
     static QUIET_HOOK: Once = Once::new();
-    QUIET_HOOK.call_once(|| std::panic::set_hook(Box::new(|_| {})));
+    QUIET_HOOK.call_once(|| {
+        let trace = ast::env_flag!("MEDAL_TRACE_PANIC");
+        std::panic::set_hook(Box::new(move |info| if trace { eprintln!("PANIC {info}") }))
+    });
 }
 
 /// The stack of every thread that decompiles (reserved address space; pages

@@ -560,7 +560,7 @@ fn build_plan(
     for (i, op) in ir.ops.iter().enumerate() {
         let id = OpId(i as u32);
         let code = opcode(ir.instruction(id));
-        let forwarded = code == LOP_MOVE && !kept(&webs, id, ValueId(op.writes.start));
+        let forwarded = code == LOP_MOVE && op.writes.len() == 1 && !kept(&webs, id, ValueId(op.writes.start));
         for (operand, value) in ir.reads[op.reads.indices()].iter().enumerate() {
             let source = origin[value.index()];
             inputs.push(source);
@@ -768,7 +768,7 @@ fn build_plan(
                 }
                 Action::Bind
             }
-            LOP_MOVE if kept(&webs, id, ValueId(op.writes.start)) => {
+            LOP_MOVE if op.writes.len() == 1 && kept(&webs, id, ValueId(op.writes.start)) => {
                 plan.store(ValueId(op.writes.start), id);
                 Action::Bind
             }

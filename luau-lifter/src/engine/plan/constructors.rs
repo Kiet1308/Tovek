@@ -70,10 +70,12 @@ impl Builds {
         // The table around a nested constructor comes first.
         for i in 0..ir.ops.len() {
             let id = OpId(i as u32);
+            // Code after a `break` or a `return` makes no value.
             if matches!(
                 opcode(ir.instruction(id)),
                 LOP_NEWTABLE | LOP_DUPTABLE
-            ) && let Some(build) = found.build(ir, reads, id, copied)
+            ) && !ir.unreachable(ir.op(id).block)
+                && let Some(build) = found.build(ir, reads, id, copied)
             {
                 found.0.push(build);
             }

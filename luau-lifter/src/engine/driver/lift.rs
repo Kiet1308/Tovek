@@ -68,16 +68,25 @@ impl<'code> Body<'_, 'code, '_, '_> {
         } = self;
         let (chunk, facts, options) = (&ctx.facts.chunk, ctx.facts, ctx.options);
         let region = if ctx.request.settings.engine == Engine::Adaptive {
-            route::lower(
-                ctx,
-                workspace,
-                id,
-                lines,
-                name.as_deref(),
-                position * ID_STRIDE,
-                self.globals,
-                self.typed_locals,
-            )
+            // The core may refuse a function and the general CFG takes it; a
+            // panic in the core is such a refusal, never the end of the file.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                route::lower(
+                    ctx,
+                    workspace,
+                    id,
+                    lines,
+                    name.as_deref(),
+                    position * ID_STRIDE,
+                    self.globals,
+                    self.typed_locals,
+                )
+            }))
+            .unwrap_or_else(|_| {
+                ast::telemetry::count("core_panics", 1);
+                *workspace = route::Workspace::default();
+                Err(Pc(0).issue(Refusal::Unsupported("panic")))
+            })
         } else {
             Err(Pc(0).issue(Refusal::Unsupported("general_requested")))
         };

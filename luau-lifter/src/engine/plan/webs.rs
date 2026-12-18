@@ -326,7 +326,7 @@ impl Webs {
         let mut rounds: Option<Vec<std::ops::Range<usize>>> = None;
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
-            if opcode(ir.instruction(id)) != LOP_MOVE || !copied(op) {
+            if opcode(ir.instruction(id)) != LOP_MOVE || !copied(op) || ir.unreachable(op.block) {
                 continue;
             }
             let value = ValueId(op.writes.start);
@@ -360,7 +360,7 @@ impl Webs {
             // A copy of what the variable held before reads it as well.
             let mut copies = Vec::new();
             for (j, other) in ir.ops.iter().enumerate() {
-                if j == i {
+                if j == i || ir.unreachable(other.block) {
                     continue;
                 }
                 if opcode(ir.instruction(OpId(j as u32))) == LOP_MOVE {
@@ -655,7 +655,7 @@ impl Webs {
         let mut found = Vec::new();
         for i in (0..ir.ops.len()).rev() {
             let id = OpId(i as u32);
-            if opcode(ir.instruction(id)) != LOP_MOVE {
+            if opcode(ir.instruction(id)) != LOP_MOVE || ir.unreachable(ir.op(id).block) {
                 continue;
             }
             let value = ValueId(ir.op(id).writes.start);
