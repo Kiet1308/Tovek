@@ -49,6 +49,8 @@ pub(super) fn recover(
             script_name.unwrap_or("?")
         );
     }
+    // The `if`s the source left empty, which no cleanup below drops.
+    let source_empty = ast::cleanup_final::empty_ifs(body);
     // Whether cross-jumping the tree as it stands changes nothing.
     let mut settled;
     {
@@ -105,6 +107,12 @@ pub(super) fn recover(
             break;
         }
         settled = false;
+        ast::functions::refresh(body);
+    }
+    // Tails moved out of both arms can leave an `if` with nothing in it.
+    let mut emptied = false;
+    ast::functions::each(body, |body, _| emptied |= ast::cleanup_final::remove_empty_ifs(body, &source_empty));
+    if emptied {
         ast::functions::refresh(body);
     }
     // Give enclosing statement calls first choice of their original

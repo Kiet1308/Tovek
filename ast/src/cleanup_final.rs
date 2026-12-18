@@ -17,11 +17,80 @@ use crate::{
 const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
+    let source_empty = empty_ifs(block);
     simplify_constants_in_tree(block);
     crate::functions::each(block, |body, _| rewrite_tail_loop_returns(body));
     crate::functions::marked(block, holds_dead_discard).each_inner_first(block, |body, upvalues|
         remove_dead_discards_with_worklist(body, &upvalue_locals(upvalues)));
+    // A store the steps above dropped can empty an `if`, whose test then reads
+    // a local no more: the store before it may be dead in turn.
+    let mut emptied = false;
+    crate::functions::each(block, |body, _| emptied |= remove_empty_ifs(body, &source_empty));
+    if emptied {
+        crate::functions::marked(block, holds_dead_discard).each_inner_first(block, |body, upvalues|
+            remove_dead_discards_with_worklist(body, &upvalue_locals(upvalues)));
+    }
     recover_named_module_return(block, script_name);
+}
+
+/// The `if`s with nothing in either arm, by their `then` block, in `block`
+/// and the functions below it: the source's own, which [`remove_empty_ifs`]
+/// keeps (`elseif weather == "Foggy" then end`).
+pub fn empty_ifs(block: &mut Block) -> FxHashSet<usize> {
+    fn collect(block: &Block, found: &mut FxHashSet<usize>) {
+        for statement in &block.0 {
+            if let Statement::If(branch) = statement
+                && branch.then_block.lock().0.is_empty() && branch.else_block.lock().0.is_empty()
+            {
+                found.insert(triomphe::Arc::as_ptr(&branch.then_block).addr());
+            }
+            crate::functions::child_blocks(statement, &mut |child| collect(child, found));
+        }
+    }
+    let mut found = FxHashSet::default();
+    crate::functions::each(block, |body, _| collect(body, &mut found));
+    found
+}
+
+/// Drop `if c then end` whose arms are both empty, left where identical tails
+/// moved out of the arms (`if v then return x end return x`) or dead stores
+/// went, when testing `c` can do nothing: it reads locals and constants, or
+/// compares one with a constant that is no table (no `__eq`). One `source`
+/// had empty already stays. Nested blocks first, so an emptied `elseif` goes
+/// too. Whether anything changed.
+pub fn remove_empty_ifs(block: &mut Block, source: &FxHashSet<usize>) -> bool {
+    fn inert(value: &RValue) -> bool {
+        use crate::{BinaryOperation, Literal};
+        match value {
+            RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::Equal | BinaryOperation::NotEqual) => {
+                let primitive = |value: &RValue| matches!(value, RValue::Literal(
+                    Literal::Nil | Literal::Boolean(_) | Literal::Number(_) | Literal::String(_)));
+                (primitive(&binary.left) || primitive(&binary.right)) && inert(&binary.left) && inert(&binary.right)
+            }
+            RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) =>
+                inert(&binary.left) && inert(&binary.right),
+            RValue::Unary(unary) if unary.operation == crate::UnaryOperation::Not => inert(&unary.value),
+            RValue::Local(_) | RValue::Literal(_) => true,
+            _ => false,
+        }
+    }
+    let mut changed = false;
+    block.0.retain_mut(|statement| {
+        let Statement::If(branch) = statement else { return true };
+        changed |= remove_empty_ifs(&mut branch.then_block.lock(), source);
+        changed |= remove_empty_ifs(&mut branch.else_block.lock(), source);
+        let empty = branch.then_block.lock().0.is_empty() && branch.else_block.lock().0.is_empty();
+        let removed = empty && inert(&branch.condition)
+            && !source.contains(&triomphe::Arc::as_ptr(&branch.then_block).addr());
+        changed |= removed;
+        !removed
+    });
+    for statement in &mut block.0 {
+        if !matches!(statement, Statement::If(_)) {
+            crate::functions::child_blocks(statement, &mut |child| changed |= remove_empty_ifs(child, source));
+        }
+    }
+    changed
 }
 
 // ---------------------------------------------------------------------------
@@ -168,6 +237,15 @@ fn simplify_constant_block(
                     simplify_constant_block(&mut node.else_block.lock(), captured, &mut else_state);
             }
             *state = intersect_states(&then_state, &else_state);
+            // A variable an arm assigns is one the source keeps for a later
+            // test (`local verbose = false; if dev() then verbose = ... end`):
+            // folding that test would drop code the bytecode has.
+            if let Statement::If(node) = &block.0[index] {
+                let mut written = FxHashSet::default();
+                collect_block_writes(&node.then_block.lock(), &mut written);
+                collect_block_writes(&node.else_block.lock(), &mut written);
+                state.retain(|local, _| !written.contains(local));
+            }
             index += 1;
             continue;
         }
@@ -921,6 +999,40 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.to_string())))
+    }
+
+    /// An `if` with nothing in either arm goes when its test can do nothing,
+    /// and stays when the test may call a metamethod or a function.
+    #[test]
+    fn empty_ifs_go_only_where_the_test_is_inert() {
+        let value = local("value");
+        let empty = |condition: RValue| -> crate::Statement { If::new(condition, Block::default(), Block::default()).into() };
+        let equal = |left: RValue, right: RValue| RValue::Binary(Binary::new(left, right, BinaryOperation::Equal));
+        let inert = [
+            RValue::Local(value.clone()),
+            equal(Literal::Boolean(false).into(), Literal::Nil.into()),
+            equal(value.clone().into(), Literal::String(b"Glitched".to_vec()).into()),
+        ];
+        for condition in inert {
+            let mut block = Block(vec![empty(condition)]);
+            assert!(super::remove_empty_ifs(&mut block, &Default::default()));
+            assert!(block.0.is_empty(), "{block}");
+            // One the source wrote empty stays.
+            let mut block = Block(vec![empty(RValue::Local(value.clone()))]);
+            let source = super::empty_ifs(&mut block);
+            assert!(!super::remove_empty_ifs(&mut block, &source));
+        }
+        let other = local("other");
+        let active = [
+            RValue::Call(Call::new(global("check"), vec![])),
+            equal(value.clone().into(), other.into()),
+            RValue::Index(Index::new(value.into(), Literal::String(b"Enabled".to_vec()).into())),
+        ];
+        for condition in active {
+            let mut block = Block(vec![empty(condition)]);
+            assert!(!super::remove_empty_ifs(&mut block, &Default::default()));
+            assert_eq!(block.0.len(), 1);
+        }
     }
 
     fn global(name: &str) -> RValue {
