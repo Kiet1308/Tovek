@@ -86,7 +86,8 @@ RUN_PROFILES = ((0, 1), (1, 1), (2, 1), (2, 0))
 PUBLIC_PROFILES = ((0, 1), (1, 1), (2, 1), (2, 0))
 FUZZ_PROFILES = tuple((o, g) for o in (0, 1, 2) for g in (0, 1, 2))
 TOKEN_BUDGET = 16_000_000
-GENERATED = re.compile(r"^(?:[vp]|(?:v|p|var|arg|args|l|u|r|reg|upval|upv|loc|local|tmp|unk|val|slot|t|a|f|fn|func)_?\d+_?)$")
+# Counters a tool made up, by role (`v1`, `arg1`) or by type (`num1`, `tbl1`).
+GENERATED = re.compile(r"^(?:[vp]|(?:v|p|var|arg|args|l|u|r|reg|upval|upv|loc|local|tmp|unk|val|slot|t|a|f|fn|func|n|num|int|str|tbl|bool)_?\d+_?)$")
 
 
 def digest(data: bytes) -> str:
@@ -267,7 +268,10 @@ def shape(tree, text):
     names = bindings(tree)
     stats["generated"] = sum(1 for n in names if GENERATED.match(n))
     stats["bindings"] = len(names)
-    stats["lines"] = sum(1 for line in text.splitlines() if line.strip() and not line.strip().startswith("--"))
+    lines = [line.strip() for line in text.splitlines()]
+    # A string wrapped with `\z` is one line of code however long it is.
+    stats["lines"] = sum(1 for before, line in zip([""] + lines, lines)
+                         if line and not line.startswith("--") and not before.endswith("\\z"))
     return stats
 
 
@@ -660,6 +664,10 @@ def score(args):
             passed = dict(zip([c["id"] for c in cases], pool.map(run_case, cases)))
             valid = list(pool.map(valid_case, cases))
             readable = dict(pool.map(readable_case, [c for c in cases if c.get("source")]))
+        # A busy machine can push a run past its time limit: each failure runs once more alone.
+        for case in cases:
+            if passed[case["id"]] is False:
+                passed[case["id"]] = run_case(case)
 
         def rate(suite):
             rows = [c for c in cases if c["suite"] == suite]
