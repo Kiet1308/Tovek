@@ -5,24 +5,36 @@
 use crate::{BinaryOperation, Block, LValue, Literal, RValue, Select, Statement, UnaryOperation};
 use rustc_hash::FxHashSet;
 
-const NIL: u16 = 1;
-const BOOLEAN: u16 = 2;
-const NUMBER: u16 = 4;
-const STRING: u16 = 8;
-const VECTOR: u16 = 16;
-const VECTOR3: u16 = 32;
-const VECTOR2: u16 = 64;
-const COLOR3: u16 = 128;
-const UDIM2: u16 = 256;
-const UDIM: u16 = 512;
-const CFRAME: u16 = 1024;
+const NIL: u32 = 1;
+const BOOLEAN: u32 = 2;
+const NUMBER: u32 = 4;
+const STRING: u32 = 8;
+const VECTOR: u32 = 16;
+const VECTOR3: u32 = 32;
+const VECTOR2: u32 = 64;
+const COLOR3: u32 = 128;
+const UDIM2: u32 = 256;
+const UDIM: u32 = 512;
+const CFRAME: u32 = 1024;
+const COLOR_SEQUENCE: u32 = 1 << 11;
+const COLOR_SEQUENCE_KEYPOINT: u32 = 1 << 12;
+const NUMBER_SEQUENCE: u32 = 1 << 13;
+const NUMBER_SEQUENCE_KEYPOINT: u32 = 1 << 14;
+const NUMBER_RANGE: u32 = 1 << 15;
+const TWEEN_INFO: u32 = 1 << 16;
+const BRICK_COLOR: u32 = 1 << 17;
+const RECT: u32 = 1 << 18;
+const RAY: u32 = 1 << 19;
 
-const NAMES: [(u16, &str); 11] = [(NIL, "nil"), (BOOLEAN, "boolean"), (NUMBER, "number"), (STRING, "string"),
+const NAMES: [(u32, &str); 20] = [(NIL, "nil"), (BOOLEAN, "boolean"), (NUMBER, "number"), (STRING, "string"),
     (VECTOR, "vector"), (VECTOR3, "Vector3"), (VECTOR2, "Vector2"), (COLOR3, "Color3"), (UDIM2, "UDim2"),
-    (UDIM, "UDim"), (CFRAME, "CFrame")];
+    (UDIM, "UDim"), (CFRAME, "CFrame"), (COLOR_SEQUENCE, "ColorSequence"),
+    (COLOR_SEQUENCE_KEYPOINT, "ColorSequenceKeypoint"), (NUMBER_SEQUENCE, "NumberSequence"),
+    (NUMBER_SEQUENCE_KEYPOINT, "NumberSequenceKeypoint"), (NUMBER_RANGE, "NumberRange"),
+    (TWEEN_INFO, "TweenInfo"), (BRICK_COLOR, "BrickColor"), (RECT, "Rect"), (RAY, "Ray")];
 
 /// What a library function gives: one value of one type, or it errors.
-fn library_type(table: Option<&[u8]>, name: &[u8], arguments: &[RValue]) -> Option<u16> {
+fn library_type(table: Option<&[u8]>, name: &[u8], arguments: &[RValue]) -> Option<u32> {
     Some(match (table, name) {
         (Some(b"math"), b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"cos" | b"cosh" | b"deg"
             | b"exp" | b"floor" | b"fmod" | b"log" | b"log10" | b"max" | b"min" | b"pow" | b"rad" | b"random"
@@ -39,6 +51,16 @@ fn library_type(table: Option<&[u8]>, name: &[u8], arguments: &[RValue]) -> Opti
         (Some(b"UDim"), b"new") => UDIM,
         (Some(b"CFrame"), b"new" | b"lookAt" | b"Angles" | b"fromEulerAnglesXYZ" | b"fromEulerAnglesYXZ"
             | b"fromOrientation" | b"fromAxisAngle" | b"fromMatrix") => CFRAME,
+        (Some(b"ColorSequence"), b"new") => COLOR_SEQUENCE,
+        (Some(b"ColorSequenceKeypoint"), b"new") => COLOR_SEQUENCE_KEYPOINT,
+        (Some(b"NumberSequence"), b"new") => NUMBER_SEQUENCE,
+        (Some(b"NumberSequenceKeypoint"), b"new") => NUMBER_SEQUENCE_KEYPOINT,
+        (Some(b"NumberRange"), b"new") => NUMBER_RANGE,
+        (Some(b"TweenInfo"), b"new") => TWEEN_INFO,
+        (Some(b"BrickColor"), b"new" | b"random" | b"White" | b"Black" | b"Red" | b"Green" | b"Blue"
+            | b"Gray" | b"DarkGray" | b"Yellow") => BRICK_COLOR,
+        (Some(b"Rect"), b"new") => RECT,
+        (Some(b"Ray"), b"new") => RAY,
         _ => return None,
     })
 }
@@ -79,7 +101,7 @@ impl Libraries {
     }
 }
 
-fn call_type(call: &crate::Call, libraries: &Libraries) -> Option<u16> {
+fn call_type(call: &crate::Call, libraries: &Libraries) -> Option<u32> {
     match call.value.as_ref() {
         RValue::Global(global) if libraries.trusted(&global.0) => library_type(None, &global.0, &call.arguments),
         RValue::Index(index) => match (index.left.as_ref(), index.right.as_ref()) {
@@ -92,7 +114,7 @@ fn call_type(call: &crate::Call, libraries: &Libraries) -> Option<u16> {
 }
 
 /// `libraries`: which library calls prove their result, none if `None`.
-fn value_type(value: &RValue, libraries: Option<&Libraries>) -> Option<u16> {
+fn value_type(value: &RValue, libraries: Option<&Libraries>) -> Option<u32> {
     let value_type = |value: &RValue| value_type(value, libraries);
     if crate::is_boolean(value) { return Some(BOOLEAN); }
     match value {
@@ -144,9 +166,14 @@ pub(crate) fn is_non_nil_by_name(value: &RValue) -> bool {
         || matches!(value, RValue::Call(call) | RValue::Select(Select::Call(call))
             if matches!(call.value.as_ref(), RValue::Local(local) if local.0.lock().4.vector_constructor))
         || value_type(value, Some(&Libraries::default())).is_some_and(|ty| ty & NIL == 0)
+        // An Instance, typed by its class: never nil, but `Instance` is no annotation.
+        || matches!(value, RValue::Call(call) | RValue::Select(Select::Call(call))
+            if matches!(call.value.as_ref(), RValue::Index(index)
+                if matches!(index.left.as_ref(), RValue::Global(global) if global.0 == b"Instance")
+                    && matches!(index.right.as_ref(), RValue::Literal(Literal::String(name)) if name == b"new")))
 }
 
-fn merge(pack: &mut Option<Vec<u16>>, next: Vec<u16>) -> Option<()> {
+fn merge(pack: &mut Option<Vec<u32>>, next: Vec<u32>) -> Option<()> {
     if let Some(previous) = pack {
         if previous.len() != next.len() { return None; }
         for (previous, next) in previous.iter_mut().zip(next) { *previous |= next; }
@@ -158,7 +185,7 @@ fn merge(pack: &mut Option<Vec<u16>>, next: Vec<u16>) -> Option<()> {
 
 /// Whether the end is reachable. Loops may execute zero times or break;
 /// return packs inside them still contribute without proving termination.
-fn returns(block: &Block, pack: &mut Option<Vec<u16>>, libraries: &Libraries) -> Option<bool> {
+fn returns(block: &Block, pack: &mut Option<Vec<u32>>, libraries: &Libraries) -> Option<bool> {
     for statement in &block.0 {
         match statement {
             Statement::Return(ret) => {
@@ -248,6 +275,21 @@ mod tests {
         assert!(super::annotation(&returned(vec![call("math", "floor")]), &hooked).is_none());
         let reached = Libraries { environment: true, ..Libraries::default() };
         assert!(super::annotation(&returned(vec![call("Vector3", "new")]), &reached).is_none());
+    }
+
+    #[test]
+    fn roblox_constructors_are_never_nil_by_name() {
+        let call = |table: &str, name: &str| -> RValue {
+            let callee = RValue::Index(crate::Index::new(Global::from(table).into(), Literal::String(name.as_bytes().to_vec()).into()));
+            Call::new(callee, vec![number()]).into()
+        };
+        assert_eq!(annotation(&returned(vec![call("ColorSequence", "new")])).as_deref(), Some("ColorSequence"));
+        assert!(is_non_nil_by_name(&call("NumberRange", "new")));
+        // Never nil, but typed by its class: no `Instance` annotation.
+        assert!(is_non_nil_by_name(&call("Instance", "new")));
+        assert!(annotation(&returned(vec![call("Instance", "new")])).is_none());
+        assert!(!is_non_nil_by_name(&call("utils", "new")));
+        assert!(!is_proven_non_nil(&call("Vector2", "new")));
     }
 
     #[test]

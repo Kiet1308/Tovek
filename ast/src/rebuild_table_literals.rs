@@ -966,6 +966,8 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
                 return false;
             };
             match value {
+                // Folded, a nil store reads `["key"] = nil`.
+                RValue::Literal(crate::Literal::Nil) => false,
                 RValue::Literal(_) | RValue::Local(_) => true,
                 // `Vector2.new(0, 24)` is data as much as `tick()` is.
                 RValue::Call(call) | RValue::Select(crate::Select::Call(call)) => {
