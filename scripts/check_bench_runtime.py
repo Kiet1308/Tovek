@@ -133,8 +133,8 @@ def run(command, timeout=60):
     return subprocess.run(command, capture_output=True, timeout=timeout)
 
 
-def compile_chunk(compiler, source, output, level):
-    result = run([compiler, "--binary", "--fflags=false", f"-O{level}", "-g1", source])
+def compile_chunk(compiler, source, output, level, debug=1):
+    result = run([compiler, "--binary", "--fflags=false", f"-O{level}", f"-g{debug}", source])
     if result.returncode or not result.stdout or result.stdout[0] == 0:
         return (result.stderr or result.stdout).decode(errors="replace")[:300]
     output.write_bytes(result.stdout)
@@ -204,6 +204,8 @@ def main():
     parser.add_argument("--keep", type=Path, help="retain the inputs, outputs and chunks here")
     parser.add_argument("--only", default="", help="select programs by path substring")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--debug", type=int, default=1, choices=(0, 1, 2),
+                        help="debug level of the decompiled programs (the recompiled output keeps 1)")
     args = parser.parse_args()
     files = [p for p in sorted(args.bench.rglob("*")) if p.suffix in (".lua", ".luau")
              and p.name != "bench_support.lua" and args.only in p.as_posix()]
@@ -237,7 +239,7 @@ def main():
                 name = label(path)
                 # Some programs intentionally need flags or syntax the pinned compiler rejects.
                 chunk = chunks / (name + ".luaubc")
-                if not compile_chunk(args.compiler, path, chunk, level):
+                if not compile_chunk(args.compiler, path, chunk, level, args.debug):
                     chunk.with_suffix(".lua").write_bytes(base64.b64encode(chunk.read_bytes()))
                     jobs.append(name)
             decompiled = run([args.lifter, "decompile-folder", chunks, output, "--key", "1"], timeout=600)
