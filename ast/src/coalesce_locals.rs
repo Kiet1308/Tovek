@@ -1450,7 +1450,17 @@ pub fn scope_declarations_over_limit(block: &mut Block) {
 fn scope_function(body: &mut Block, parameters: usize) {
     // The function's own block first; nested blocks only if that is not enough.
     if own_locals_exceed_limit(&body.0, parameters) {
-        scope_runs(body, None);
+        // Every run no longer than the least length that is enough: short
+        // `do` blocks around short-lived locals read as the source's own,
+        // one around most of a function does not.
+        for longest in [4, 8, 16, 32, 64, usize::MAX] {
+            let mut scoped = body.clone();
+            scope_runs(&mut scoped, None, longest);
+            if longest == usize::MAX || !own_locals_exceed_limit(&scoped.0, parameters) {
+                *body = scoped;
+                break;
+            }
+        }
         if own_locals_exceed_limit(&body.0, parameters) {
             scope_nested_runs(body);
             if own_locals_exceed_limit(&body.0, parameters) {
@@ -1534,20 +1544,20 @@ fn scope_nested_runs(block: &mut Block) {
     for statement in &mut block.0 {
         if let Statement::Repeat(node) = statement {
             let mut body = node.block.lock();
-            scope_runs(&mut body, Some(&node.condition));
+            scope_runs(&mut body, Some(&node.condition), usize::MAX);
             scope_nested_runs(&mut body);
         } else {
             for_each_nested_block(statement, &mut |block| {
-                scope_runs(block, None);
+                scope_runs(block, None, usize::MAX);
                 scope_nested_runs(block);
             });
         }
     }
 }
 
-/// Wraps the runs of `block` in scopes. `trailing` reads after the block's
-/// last statement (a `repeat` condition).
-fn scope_runs(block: &mut Block, trailing: Option<&RValue>) {
+/// Wraps the runs of `block` no longer than `longest` statements in scopes.
+/// `trailing` reads after the block's last statement (a `repeat` condition).
+fn scope_runs(block: &mut Block, trailing: Option<&RValue>, longest: usize) {
     let count = block.0.len();
     let mut last_use = FxHashMap::<RcLocal, usize>::default();
     for (index, statement) in block.0.iter().enumerate() {
@@ -1576,7 +1586,7 @@ fn scope_runs(block: &mut Block, trailing: Option<&RValue>) {
             next += 1;
             end = end.max(declared_until(&block.0[next]).unwrap_or(next));
         }
-        if end + 1 < count && !block.0[start..=end].iter().any(jumps) {
+        if end + 1 < count && end - start < longest && !block.0[start..=end].iter().any(jumps) {
             runs.push(start..end + 1);
             index = end + 1;
         } else {
@@ -2996,7 +3006,7 @@ mod tests {
         a2.prefix = true;
         let mut body = Block::from(vec![a1.into(), a2.into()]);
         let cond = RValue::Local(x.clone());
-        scope_runs(&mut body, Some(&cond));
+        scope_runs(&mut body, Some(&cond), usize::MAX);
         assert_eq!(body.0.len(), 2);
     }
 

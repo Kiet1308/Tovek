@@ -261,8 +261,10 @@ fn flattened_do_blocks_come_back_over_the_local_limit() {
     assert_eq!(source.matches("\ndo\n").count(), 210, "{source}");
     // Check each declaration, capture and store in its own scope. The
     // numbering of generated locals can change when slots are reused.
-    let first = source.lines().next().unwrap();
+    let mut header = source.lines();
+    let first = header.next().unwrap();
     let base = first.strip_prefix("local ").unwrap().strip_suffix(" = tonumber(\"3\")").unwrap();
+    let table = header.next().unwrap().strip_prefix("local ").unwrap().strip_suffix(" = {}").unwrap();
     for (i, scope) in source.split("\ndo\n").skip(1).enumerate() {
         let mut lines = scope.lines();
         let declaration = lines.next().unwrap().strip_prefix("\tlocal ").unwrap();
@@ -272,7 +274,7 @@ fn flattened_do_blocks_come_back_over_the_local_limit() {
         assert_eq!(lines.next().unwrap(), format!("\tlocal function c{i}(p)"));
         assert_eq!(lines.next().unwrap(), format!("\t\treturn p + {name} * {}", i % 7));
         assert_eq!(lines.next(), Some("\tend"));
-        assert_eq!(lines.next().unwrap(), format!("\tv[{i}] = c{i}"));
+        assert_eq!(lines.next().unwrap(), format!("\t{table}[{i}] = c{i}"));
         assert_eq!(lines.next(), Some("end"));
     }
 }

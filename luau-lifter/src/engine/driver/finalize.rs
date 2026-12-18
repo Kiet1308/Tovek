@@ -275,10 +275,16 @@ pub(super) fn prepare(
     // Source `do` blocks the output flattened go back where a function
     // has more locals at once than Luau allows, before the final names
     // see their scopes.
+    // A `do` block keeps every local its own, named for what it holds;
+    // sharing storage puts unrelated values in one variable no name fits,
+    // so it comes second.
     if ast::coalesce_locals::declared_locals_exceed_limit(body) {
-        ast::coalesce_locals::recoalesce_over_limit_functions(body, sharing);
+        ast::coalesce_locals::scope_declarations_over_limit(body);
         if ast::coalesce_locals::declared_locals_exceed_limit(body) {
-            ast::coalesce_locals::scope_declarations_over_limit(body);
+            ast::coalesce_locals::recoalesce_over_limit_functions(body, sharing);
+            if ast::coalesce_locals::declared_locals_exceed_limit(body) {
+                ast::coalesce_locals::scope_declarations_over_limit(body);
+            }
         }
     }
     ast::eliminate_nil::inline_unwritten_nils(body);
