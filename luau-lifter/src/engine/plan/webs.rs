@@ -4,7 +4,7 @@
 //! of that register before it changes needs a local of its own.
 
 use super::{DecisionKind, Site, flow::Flow, storage::Storage};
-use crate::{engine::ir::*, op_code::OpCode::*};
+use crate::{engine::ir::*, instruction::Instruction, op_code::OpCode::*};
 
 #[derive(Default)]
 pub(super) struct Webs {
@@ -518,7 +518,43 @@ impl Webs {
                                 .filter(|&old| {
                                     self.variable(ir, flow, old, parameters) || self.named(ir, flow, old)
                                 })
+                                // Roblox's compiler gives the register of a
+                                // dead local to the next one: only a value
+                                // of the same making is the old local again.
+                                .filter(|&old| {
+                                    let made = Self::producer(ir, value);
+                                    made.is_some() && made == Self::producer(ir, old)
+                                        || Self::computed_from(ir, ir.operands(id)[0], reg, source.reg, &mut 64)
+                                })
                         })
+                    } else if self.placed.contains(&id)
+                        && let Definition::Result(call) = source.definition
+                    {
+                        // `a, b = step(a, b)`: each result goes down to the
+                        // local it was computed from, where all of them do. A
+                        // result some other call left there by a copy is that
+                        // call's still.
+                        let held = |reg: Reg| {
+                            versions.get(usize::from(reg.0)).and_then(|versions| {
+                                versions
+                                    .iter()
+                                    .rev()
+                                    .find(|&&(_, outer)| flow.encloses(outer, range))
+                                    .map(|&(old, _)| old)
+                                    .filter(|&old| {
+                                        self.variable(ir, flow, old, parameters) || self.named(ir, flow, old)
+                                    })
+                                    .filter(|&old| !matches!(ir.value(old).definition, Definition::Result(made)
+                                        if opcode(ir.instruction(made)) == LOP_MOVE
+                                            && (copied(ir.op(made)) || self.placed.contains(&made))))
+                            })
+                        };
+                        let all = Self::updates_all(ir, call)
+                            && (0..ir.op(call).writes.len()).all(|k| {
+                                let copy = &ir.ops[call.index() + 1 + k];
+                                held(ir.values[copy.writes.start as usize].reg).is_some()
+                            });
+                        if all { held(reg) } else { None }
                     } else {
                         None
                     }
@@ -561,6 +597,77 @@ impl Webs {
                     note(&mut versions, value, range);
                 }
             }
+        }
+    }
+
+    /// Whether `value` is computed from what register `reg` holds: `state =
+    /// step(state, 13)` stores the local of `reg` again. The walk goes
+    /// through the operands a call sets up at `frame` and above, not into
+    /// other locals; `budget` bounds it.
+    fn computed_from(ir: &FunctionIr<'_>, value: ValueId, reg: Reg, frame: Reg, budget: &mut u32) -> bool {
+        let Definition::Result(made) = ir.value(value).definition else {
+            return false;
+        };
+        ir.operands(made).iter().any(|&read| {
+            let held = ir.value(read).reg;
+            if held == reg {
+                return true;
+            }
+            if held < frame || *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            Self::computed_from(ir, read, reg, frame, budget)
+        })
+    }
+
+    /// Whether each result of `call` is moved down to a register the call
+    /// was computed from: `a, b = step(a, b)`. One result alone going back
+    /// (`a, c = step(a, b)`) is a declaration of new locals.
+    fn updates_all(ir: &FunctionIr<'_>, call: OpId) -> bool {
+        let op = ir.op(call);
+        let frame = ir.values[op.writes.start as usize].reg;
+        (0..op.writes.len()).all(|k| {
+            let copy = OpId((call.index() + 1 + k) as u32);
+            ir.ops.get(copy.index()).is_some_and(|next| {
+                opcode(ir.instruction(copy)) == LOP_MOVE
+                    && Self::computed_from(ir, ir.operands(copy)[0], ir.values[next.writes.start as usize].reg, frame, &mut 64)
+            })
+        })
+    }
+
+    /// What made a value a call gives: the function it names, by import,
+    /// method, field or upvalue. `line = read()` twice is one local stored
+    /// twice; `GetService(...)` then `setmetatable(...)` in one register are
+    /// two locals, the second in the register the first no longer needs.
+    fn producer(ir: &FunctionIr<'_>, value: ValueId) -> Option<(u8, u32)> {
+        let Definition::Result(mut made) = ir.value(value).definition else {
+            return None;
+        };
+        // A result moved to its place is that of its call.
+        if opcode(ir.instruction(made)) == LOP_MOVE {
+            let Definition::Result(call) = ir.value(ir.operands(made)[0]).definition else {
+                return None;
+            };
+            made = call;
+        }
+        match ir.instruction(made) {
+            Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, aux, .. } => Some((1, aux & 0xffff)),
+            Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, .. } => {
+                let Definition::Result(callee) = ir.value(*ir.operands(made).first()?).definition else {
+                    return None;
+                };
+                match ir.instruction(callee) {
+                    Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => Some((0, aux)),
+                    Instruction::BC { op_code: LOP_GETTABLEKS, aux, .. } => Some((2, aux)),
+                    Instruction::BC { op_code: LOP_GETUPVAL, b, .. } => Some((3, u32::from(b))),
+                    Instruction::BC { op_code: LOP_GETGLOBAL, aux, .. } => Some((5, aux)),
+                    // A local function, copied to the top of the frame.
+                    Instruction::BC { op_code: LOP_MOVE, .. } => Some((4, ir.operands(callee)[0].0)),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
