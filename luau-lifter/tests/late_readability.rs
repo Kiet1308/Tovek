@@ -456,9 +456,9 @@ fn a_helper_capturing_its_loop_variable_is_called_in_that_iteration() {
 #[test]
 fn a_caller_declaration_inside_a_copy_leaves_it_whole() {
     let source = decompile(INTERLEAVED_DECLARATION);
-    assert!(source.contains("= math.max(hashInt(value, 3) % 10000 / 10000 - 0.5, 0, hashInt(value, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
+    assert!(source.contains("= math.max(hashInt(text, 3) % 10000 / 10000 - 0.5, 0, hashInt(text, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
-    assert!(source.contains("local v3 = hashInt(value, 41) % 10000 / 10000 * 0.22 + 1 -- inferred equivalent call
+    assert!(source.contains("local v3 = hashInt(text, 41) % 10000 / 10000 * 0.22 + 1 -- inferred equivalent call
 "), "{source}");
 }
 
@@ -567,9 +567,9 @@ fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
     let source = decompile(GUARDED_TAIL_AND_TABLES);
     // The first argument is a generic API object. No player is implied by
     // the word Invoke in an ordinary helper name.
-    assert!(source.contains("local function invokeAction(p, p2, p3, p4)"), "{source}");
+    assert!(source.contains("local function invokeAction(p, p2, p3, formatted)"), "{source}");
     assert!(source.contains("p.invoke(p2, p3)"), "{source}");
-    for call in ["\tsetStatusWithSummary(p, p4, v2) -- inferred equivalent call\n",
+    for call in ["\tsetStatusWithSummary(p, formatted, v2) -- inferred equivalent call\n",
         "\t\tinvokeAction(v2, \"fetch\", {}, \"Fetched\") -- inferred equivalent call\n",
         "invokeAction(v2, \"set\", { minutes = minutes }, string.format(",
         "print(invokeAction(v2, \"fail\", {}, \"Failed\")) -- inferred equivalent call\n"]
@@ -581,14 +581,14 @@ fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
 #[test]
 fn a_tuple_copy_keeping_its_guard_turned_over_is_a_call() {
     let source = decompile(TUPLE_FLIPPED_GUARD);
-    assert_eq!(source.matches("local v, err = parse(value) -- inferred equivalent call\n").count(), 2, "{source}");
+    assert_eq!(source.matches("local v, err = parse(text) -- inferred equivalent call\n").count(), 2, "{source}");
 }
 
 #[test]
 fn a_text_argument_folded_into_the_helper_s_text_is_a_call() {
     let source = decompile(FOLDED_TEXT_ARGUMENT);
-    for call in ["local reward, v = parseReward(\"Gold\", value) -- inferred equivalent call\n",
-        "local reward2, v2 = parseReward(\"Gem\", value2) -- inferred equivalent call\n"]
+    for call in ["local reward, v = parseReward(\"Gold\", text) -- inferred equivalent call\n",
+        "local reward2, v2 = parseReward(\"Gem\", text2) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -694,7 +694,7 @@ fn a_copy_spreading_the_varargs_forwards_them() {
 #[test]
 fn copies_whose_power_folded_solve_it_back() {
     let source = decompile(POW_SPECIALIZATION);
-    assert!(source.contains("-- 4 equivalent calls inferred from this helper\n\tlocal v = math.pow(10, p)\n"), "{source}");
+    assert!(source.contains("-- 4 equivalent calls inferred from this helper\n\tlocal v = math.pow(10, exponent)\n"), "{source}");
     for line in [
         "return round(p2, 2) -- inferred equivalent call\n",
         "p2 = round(p2 / 100, 4) -- inferred equivalent call\n",
@@ -732,7 +732,7 @@ fn an_inert_declaration_between_temps_and_copy_moves_with_the_call() {
 #[test]
 fn a_written_literal_call_keeps_the_copy_its_builtins_folded() {
     let source = decompile(WRITTEN_LITERAL_KEEPS_FOLDED_COPY);
-    assert!(source.contains("local function round(value, p)\n\tlocal v = (math.pow)(10, p)\n"), "{source}");
+    assert!(source.contains("local function round(value, exponent)\n\tlocal v = (math.pow)(10, exponent)\n"), "{source}");
     assert!(source.contains("print((math.round)(\"1.23456\" * 100) / 100, round(v, 3))"), "{source}");
 }
 

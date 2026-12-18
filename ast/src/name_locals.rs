@@ -258,6 +258,13 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
             None => Some("module".to_string()),
         };
     }
+    // A loader names what it loads: `load("Maid")`, `import("package:Promise")`.
+    if let [RValue::Literal(Literal::String(path))] = arguments
+        && loader(callee)
+        && let Some(name) = std::str::from_utf8(path).ok().and_then(loaded_name)
+    {
+        return Some(name);
+    }
     // A curried class factory (`scope:New("Frame") { ... }`) is still the class.
     if let RValue::MethodCall(inner) = callee
         && inner.method == "New"
@@ -301,6 +308,8 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
             (Some("table"), "find") => return Some("index".to_string()),
             (Some("debug"), "traceback") => return Some("traceback".to_string()),
             (Some("vector"), "create") => return Some("vector".to_string()),
+            (Some("string"), "format") => return Some("formatted".to_string()),
+            (Some("string"), "split") => return Some("parts".to_string()),
             (Some("buffer"), "create") => return Some("buf".to_string()),
             // Fusion scoping helpers always yield a scope.
             (_, "scoped" | "innerScope" | "deriveScope") => return Some("scope".to_string()),
@@ -374,6 +383,29 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether a callee is named as what loads a module by its name.
+fn loader(callee: &RValue) -> bool {
+    const LOADERS: &[&str] = &[
+        "load", "Load", "import", "Import", "include", "loadModule", "LoadModule", "getModule", "GetModule",
+        "requireModule", "loadLibrary", "LoadLibrary", "getController", "GetController", "getService",
+    ];
+    match callee {
+        RValue::Global(global) => std::str::from_utf8(&global.0).is_ok_and(|name| LOADERS.contains(&name)),
+        RValue::Index(index) => index_key(index).is_some_and(|name| LOADERS.contains(&name)),
+        RValue::Local(local) => local.0 .0.lock().0.as_deref().is_some_and(|name| LOADERS.contains(&name)),
+        _ => false,
+    }
+}
+
+/// The last part of what a loader was asked for, spelled as it is:
+/// `"package:Promise"` -> `Promise`, `"Shared/Util"` -> `Util`.
+fn loaded_name(path: &str) -> Option<String> {
+    let name = path.rsplit([':', '/', '.', '\\']).next()?;
+    (name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| sanitize_preserve(name))?
 }
 
 fn instance_constructor_hint(rvalue: &RValue) -> Option<String> {
@@ -618,10 +650,47 @@ fn method_call_hint(method_call: &MethodCall) -> Option<String> {
         "Raycast" => return Some("raycastResult".to_string()),
         _ => {}
     }
+    // A class test says what its subject is: `part:IsA("BasePart")` -> `isBasePart`.
+    if method == "IsA"
+        && let Some(class) = method_call.arguments.first().and_then(string_literal)
+        && let Some(class) = sanitize_pascal(class)
+    {
+        return Some(format!("is{class}"));
+    }
+    // A cleanup container gives back what it was given
+    // (`trove:Add(Instance.new("Part"))` -> `part`).
+    if matches!(method, "Add" | "add" | "give" | "Give")
+        && let Some(given) = method_call.arguments.first()
+    {
+        return rvalue_hint(given);
+    }
+    // `player.CharacterAdded:Wait()` yields what was added.
+    if method == "Wait"
+        && method_call.arguments.is_empty()
+        && let RValue::Index(signal) = &*method_call.value
+        && let Some(added) = index_key(signal).and_then(|key| key.strip_suffix("Added"))
+        && !added.is_empty()
+    {
+        return sanitize(added);
+    }
+    if matches!(method, "format" | "Format") {
+        return Some("formatted".to_string());
+    }
+    if matches!(method, "split" | "Split") {
+        return Some("parts".to_string());
+    }
     // A keyed getter reads the value stored under its key
     // (`cache:Get("Coins")` -> `coins`).
     if matches!(method, "Get" | "get")
         && let Some(name) = single_string_key(&method_call.arguments).and_then(key_name)
+    {
+        return Some(name);
+    }
+    // A lookup by one literal name gives what bears it
+    // (`replion:WaitReplion("Data")` -> `data`, `store:GetAsync("Coins")` -> `coins`).
+    if ["Get", "Wait", "Find", "Load", "Fetch", "Require"].iter().any(|verb| method.starts_with(verb))
+        && let [RValue::Literal(Literal::String(key))] = method_call.arguments.as_slice()
+        && let Some(name) = std::str::from_utf8(key).ok().and_then(key_name)
     {
         return Some(name);
     }
@@ -738,7 +807,58 @@ fn binary_value_hint(binary: &Binary) -> Option<String> {
     match binary.operation {
         BinaryOperation::Or => rvalue_hint(&binary.left),
         BinaryOperation::And => rvalue_hint(&binary.right),
+        // The difference of two positions is the offset between them.
+        BinaryOperation::Sub => {
+            let position = |value: &RValue| rvalue_hint(value).is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                name == "pos" || name.ends_with("position")
+            });
+            (position(&binary.left) && position(&binary.right)).then(|| "offset".to_string())
+        }
+        // A CFrame times a vector is a point, times anything else a CFrame.
+        BinaryOperation::Mul if is_cframe(&binary.left) => Some(
+            if matches!(&*binary.right, RValue::Call(call) | RValue::Select(Select::Call(call))
+                if matches!(&*call.value, RValue::Index(index) if global_name(&index.left) == Some("Vector3")))
+            { "position" } else { "cframe" }.to_string()),
+        // `direction == Enum.FillDirection.Horizontal` -> `isHorizontal`,
+        // `state == "Dead"` -> `isDead`: the test says which one it is. An
+        // item too short to say much takes its kind along
+        // (`Enum.KeyCode.A` -> `isKeyCodeA`).
+        BinaryOperation::Equal => {
+            let (kind, item) = match &*binary.right {
+                RValue::Index(item) => match &*item.left {
+                    RValue::Index(kind) if global_name(&kind.left) == Some("Enum") => (index_key(kind), index_key(item)?),
+                    _ => return None,
+                },
+                RValue::Literal(Literal::String(text)) if !matches!(&*binary.left, RValue::Literal(_)) =>
+                    (None, std::str::from_utf8(text).ok().filter(|text| text.len() >= 3)?),
+                _ => return None,
+            };
+            if !item.starts_with(|c: char| c.is_ascii_alphabetic())
+                || !item.chars().all(|c| c.is_ascii_alphanumeric())
+                || item.len() > 24
+            {
+                return None;
+            }
+            let item = sanitize_pascal(item)?;
+            Some(match kind.filter(|_| item.len() < 3).and_then(sanitize_pascal) {
+                Some(kind) => format!("is{kind}{item}"),
+                None => format!("is{item}"),
+            })
+        }
         _ => None,
+    }
+}
+
+/// Whether a value reads as a CFrame: a `.CFrame` field, a `CFrame`
+/// constructor or `:GetPivot()`.
+fn is_cframe(value: &RValue) -> bool {
+    match value {
+        RValue::Index(index) => index_key(index) == Some("CFrame"),
+        RValue::Call(call) | RValue::Select(Select::Call(call)) =>
+            matches!(&*call.value, RValue::Index(index) if global_name(&index.left) == Some("CFrame")),
+        RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => call.method == "GetPivot",
+        _ => false,
     }
 }
 
@@ -920,8 +1040,9 @@ fn alias_callee(value: &RValue) -> Option<RValue> {
             let key = index_key(index)?;
             let namespace = match &*index.left {
                 RValue::Global(namespace) => namespace.0.clone(),
-                RValue::Local(_) => Vec::new(),
-                _ => return None,
+                // A member of a local, or of what a call gives
+                // (`require(path).load`): known by its name alone.
+                _ => Vec::new(),
             };
             let key = RValue::Literal(Literal::String(key.as_bytes().to_vec()));
             Some(RValue::Index(Index::new(RValue::Global(Global::new(namespace)), key)))
@@ -2665,10 +2786,11 @@ fn note_call_usage(
             // Naming metadata only; syntactic globals do not prove runtime
             // API identity, purity, totality, or author-written annotations.
             (b"buffer", member) => crate::naming_api::buffer_arguments(member),
-            _ => &[],
+            _ => std::str::from_utf8(namespace).map_or(&[][..], |library|
+                crate::naming_api::library_arguments(library, member, call.arguments.len())),
         };
         for (argument, slot) in call.arguments.iter().zip(slots) {
-            if let RValue::Local(local) = argument {
+            if let RValue::Local(local) = argument && !slot.is_empty() {
                 note_api_slot(local, slot, usage);
             }
         }
@@ -2877,6 +2999,20 @@ fn note_method_usage(method_call: &MethodCall, usage: &mut FxHashMap<usize, Loca
     note_method_arg_usage(method_call, usage);
 }
 
+/// The parameters a signal passes the function connected to it by
+/// `method_call`, where the signal is one Roblox documents.
+fn event_signature(method_call: &MethodCall) -> Option<&'static [Option<&'static str>]> {
+    if !matches!(method_call.method.as_str(), "Connect" | "Once" | "ConnectParallel" | "connect") {
+        return None;
+    }
+    match &*method_call.value {
+        RValue::Index(index) => crate::naming_api::roblox_event_parameters(index_key(index)?),
+        RValue::MethodCall(signal) | RValue::Select(Select::MethodCall(signal)) =>
+            crate::naming_api::roblox_signal_parameters(&signal.method),
+        _ => None,
+    }
+}
+
 /// Name a bare-local ARGUMENT from the API slot it fills. The argument is a
 /// *different* local from the receiver, so this never collides with the
 /// receiver's instance hint. Only bare `RValue::Local` args qualify (a `p.Field`
@@ -2940,8 +3076,9 @@ fn note_method_arg_usage(method_call: &MethodCall, usage: &mut FxHashMap<usize, 
         "BulkMoveTo" => &["parts", "cframes"],
         _ => &[],
     };
+    let slots = if slots.is_empty() { crate::naming_api::roblox_method_arguments(method, args.len()) } else { slots };
     for (argument, slot) in args.iter().zip(slots) {
-        if let RValue::Local(arg) = argument {
+        if let RValue::Local(arg) = argument && !slot.is_empty() {
             note_api_slot(arg, slot, usage);
         }
     }
@@ -3660,8 +3797,6 @@ struct NamingPreparation {
     /// The statements creating closures, by address, which stay in place
     /// while locals are named: few do, and nothing else is asked of the rest.
     creating: Option<FxHashSet<usize>>,
-    /// Whether some call was rebuilt from inlined code.
-    rebuilt: Option<bool>,
     /// Where each function is created in one place, as this walk meets it.
     methods: Option<Methods>,
     created: bool,
@@ -3673,7 +3808,7 @@ impl NamingPreparation {
 
     fn for_naming(block: &Block, collect_evidence: bool) -> Self {
         let mut result = Self { identities: collect_evidence.then(FxHashMap::default), creating: Some(FxHashSet::default()),
-            rebuilt: Some(false), methods: crate::functions::unshared(block).then(Methods::default), ..Self::default() };
+            methods: crate::functions::unshared(block).then(Methods::default), ..Self::default() };
         result.block(block, PreparationDomains { usage: true, reads: true, definitions: true });
         result.definitions.retain(|binder, _| !result.invalid_definitions.contains(binder));
         result.invalid_definitions = FxHashSet::default();
@@ -3687,7 +3822,6 @@ impl NamingPreparation {
     }
 
     fn call(&mut self, call: &Call) {
-        if call.rebuilt.is_some() { self.rebuilt = Some(true); }
         if global_name(&call.value) == Some("setmetatable")
             && let Some(RValue::Local(meta)) = call.arguments.get(1) {
             self.class_signal_locals.insert(local_ptr(meta));
@@ -4013,6 +4147,11 @@ impl Namer {
         }
         if let Some(evidence) = &mut self.evidence {
             evidence.record(ptr, &name, score, self.evidence_rule, std::panic::Location::caller());
+        }
+        // `MEDAL_TRACE_NAMES=1`: every name proposed, its score and the rule
+        // (source line) that proposed it; the highest score wins.
+        if crate::env_flag!("MEDAL_TRACE_NAMES") {
+            eprintln!("NAME {name} score={score} local={ptr:x} rule={} at {}", self.evidence_rule, std::panic::Location::caller());
         }
         let replace = match self.hints.get(&ptr) {
             Some(existing) => (crate::NameTier::from_priority(score), score)
@@ -4429,7 +4568,6 @@ impl Namer {
         };
 
         match method_call.method.as_str() {
-            "GetDescendants" => self.set_hint_str(local, "folder", 55),
             "IsA" => {
                 if let Some(class_name) = method_call.arguments.first().and_then(string_literal) {
                     self.set_isa_hint(local, class_name);
@@ -5008,9 +5146,6 @@ impl Namer {
         // Numeric identities only: no `RcLocal` clone may outlive this pass.
         let mut arguments = FxHashMap::<usize, Option<(u64, Hint)>>::default();
         visit_local_function_calls(block, definitions, &mut |call, _, parameters, _| {
-            if call.rebuilt.is_none() {
-                return;
-            }
             for (argument, parameter) in call.arguments.iter().zip(parameters) {
                 let RValue::Local(local) = argument else { continue };
                 let ptr = local_ptr(local);
@@ -5438,19 +5573,7 @@ impl Namer {
     /// documented API conventions (near-deterministic), but still scored low so an
     /// existing stronger hint (e.g. an `:IsA` class word) wins.
     fn event_callback_hint(&mut self, method_call: &MethodCall) {
-        if !matches!(
-            method_call.method.as_str(),
-            "Connect" | "Once" | "ConnectParallel"
-        ) {
-            return;
-        }
-        let RValue::Index(index) = &*method_call.value else {
-            return;
-        };
-        let Some(event) = index_key(index) else {
-            return;
-        };
-        let Some(signature) = crate::naming_api::roblox_event_parameters(event) else {
+        let Some(signature) = event_signature(method_call) else {
             return;
         };
         let Some(RValue::Closure(closure)) = method_call.arguments.first() else {
@@ -5466,6 +5589,43 @@ impl Namer {
                 // which describes where the value is stored, not what it is.
                 self.set_hint_str(param, name, 50);
             }
+        }
+    }
+
+    /// [`Self::event_callback_hint`] for a function connected by its name
+    /// (`UserInputService.InputBegan:Connect(onInput)`).
+    fn event_reference_hints(&mut self, block: &Block, definitions: &FunctionDefinitions) {
+        if definitions.is_empty() {
+            return;
+        }
+        let mut named = Vec::new();
+        let mut connect = |call: &MethodCall| {
+            if let Some(signature) = event_signature(call)
+                && let Some(RValue::Local(binder)) = call.arguments.first()
+                && let Some(parameters) = definitions.get(&local_ptr(binder))
+            {
+                named.extend(parameters.iter().zip(signature).filter_map(|(parameter, name)| Some((*parameter, (*name)?))));
+            }
+        };
+        crate::functions::each_ref(block, |body| {
+            body.any_statement(&mut |statement| {
+                if let Statement::MethodCall(call) = statement {
+                    connect(call);
+                }
+                crate::functions::values(statement, &mut |value| {
+                    if let RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) = value {
+                        connect(call);
+                    }
+                });
+                false
+            });
+        });
+        named.sort_unstable_by_key(|(parameter, _)| parameter.stable_id);
+        for (parameter, name) in named {
+            if let Some(evidence) = &mut self.evidence {
+                evidence.register(parameter.ptr, parameter.stable_id);
+            }
+            self.set_hint_ptr_with_role(parameter.ptr, name.to_string(), 50, NameRole::Noun);
         }
     }
 
@@ -6629,7 +6789,7 @@ fn name_locals_impl<const REFERENCE: bool>(
     #[cfg(not(test))]
     let preparation = NamingPreparation::for_naming(block, collect_evidence);
     let NamingPreparation { create_element_aliases, collapse_candidates, class_signal_locals,
-        field_aliases, mut callee_aliases, counts, identities, definitions, creating, rebuilt, methods, .. } = preparation;
+        field_aliases, mut callee_aliases, counts, identities, definitions, creating, methods, .. } = preparation;
     // An alias written again may call anything.
     callee_aliases.retain(|ptr, _| counts.get(ptr).is_some_and(|usage| usage.writes == 1));
     let mut usage = FxHashMap::with_capacity_and_hasher(counts.len(), Default::default());
@@ -6698,10 +6858,9 @@ fn name_locals_impl<const REFERENCE: bool>(
     // A parameter named after the helper it is passed to can in turn name the
     // parameters it is passed to (`_writeFrame(instance, ...)`).
     namer.evidence_rule = "parameter_of_argument";
-    // Only the calls rebuilt name their arguments so.
-    if rebuilt != Some(false) {
-        namer.argument_hints_from_parameters(block, &definitions);
-    }
+    namer.argument_hints_from_parameters(block, &definitions);
+    namer.evidence_rule = "event_signature";
+    namer.event_reference_hints(block, &definitions);
     namer.evidence_rule = "resolved_call_consensus";
     #[cfg(test)]
     if REFERENCE { reference::interprocedural_param_hints(&mut namer, block); }
@@ -7467,7 +7626,8 @@ mod tests {
         assert_eq!(name_of(&workspace), "Workspace");
         assert_eq!(name_of(&module), "Collision");
         assert_eq!(name_of(&folders), "TargetFolders");
-        assert_eq!(name_of(&folder_param), "folder");
+        // Whatever has descendants: a folder, a model, a character, a GUI.
+        assert_eq!(name_of(&folder_param), "instance");
         assert_eq!(name_of(&descendant), "part");
     }
 
@@ -10264,9 +10424,10 @@ mod tests {
     }
 
     #[test]
-    fn a_parameter_passed_to_a_rebuilt_call_takes_the_helper_parameter_name() {
+    fn a_parameter_passed_to_a_helper_takes_the_helper_parameter_name() {
         // `local function texProp(decal) return decal:IsA("Decal") end`
-        // `local function run(p) texProp(p) end`, where `texProp(p)` was rebuilt.
+        // `local function run(p) texProp(p) end`: what `run` passes straight on
+        // is what `texProp` takes, whether the call was rebuilt or written.
         for rebuilt in [true, false] {
             let helper_parameter = RcLocal::default();
             let mut helper = Function::default();
@@ -10288,7 +10449,7 @@ mod tests {
 
             name_locals(&mut block, true);
 
-            assert_eq!(name_of(&parameter), if rebuilt { "decal" } else { "p" });
+            assert_eq!(name_of(&parameter), "decal");
         }
     }
 
@@ -12642,7 +12803,7 @@ mod tests {
             (Some("buffer"), "copy", &["target", "targetOffset", "source", "sourceOffset", "count"][..]),
             (Some("math"), "clamp", &["value", "min", "max"][..]),
             (Some("task"), "delay", &["duration", "callback"][..]),
-            (Some("string"), "sub", &["value"][..]),
+            (Some("string"), "sub", &["text"][..]),
             (None, "unpack", &["list"][..]),
             (None, "require", &["moduleScript"][..]),
             (None, "error", &["message"][..]),

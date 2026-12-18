@@ -49,8 +49,149 @@ pub fn roblox_event_parameters(event: &str) -> Option<&'static [Option<&'static 
         "Triggered" => &[Some("player")],
         "PromptTriggered" => &[Some("prompt"), Some("player")],
         "Touched" | "TouchEnded" => &[Some("otherPart")],
+        // A remote's first argument on the server is who fired it.
+        "OnServerEvent" => &[Some("player")],
+        "Seated" => &[Some("active"), Some("seatPart")],
+        "Jumping" | "FreeFalling" | "GettingUp" | "Ragdoll" | "PlatformStanding" | "FallingDown" => &[Some("active")],
+        "Running" | "Climbing" | "Swimming" => &[Some("speed")],
+        "StateChanged" => &[Some("oldState"), Some("newState")],
+        "HealthChanged" => &[Some("health")],
+        "MoveToFinished" => &[Some("reached")],
+        "AnimationPlayed" => &[Some("animationTrack")],
+        "KeyframeReached" => &[Some("keyframeName")],
+        "GamepadConnected" | "GamepadDisconnected" => &[Some("gamepad")],
+        "LastInputTypeChanged" => &[Some("lastInputType")],
+        "FocusLost" => &[Some("enterPressed"), Some("inputObject")],
+        "TouchPinch" => &[Some("touchPositions"), Some("scale"), Some("velocity"), Some("state"), Some("gameProcessed")],
+        "TouchPan" => &[Some("touchPositions"), Some("totalTranslation"), Some("velocity"), Some("state"), Some("gameProcessed")],
+        "TouchTap" => &[Some("touchPositions"), Some("gameProcessed")],
+        "MessageOut" => &[Some("message"), Some("messageType")],
+        "AttributeChanged" => &[Some("attribute")],
+        "Chatted" => &[Some("message"), Some("recipient")],
+        "MouseEnter" | "MouseLeave" | "MouseMoved" | "MouseButton1Down" | "MouseButton1Up" | "MouseButton2Down"
+        | "MouseButton2Up" | "MouseWheelForward" | "MouseWheelBackward" => &[Some("x"), Some("y")],
+        "Activated" => &[Some("inputObject"), Some("clickCount")],
+        "TextBoxFocused" | "TextBoxFocusReleased" => &[Some("textBox")],
+        "PromptPurchaseFinished" => &[Some("player"), Some("assetId"), Some("isPurchased")],
+        "PromptGamePassPurchaseFinished" => &[Some("player"), Some("gamePassId"), Some("wasPurchased")],
+        "PromptProductPurchaseFinished" => &[Some("userId"), Some("productId"), Some("isPurchased")],
+        "Equipped" => &[Some("mouse")],
+        "PlayerMembershipChanged" => &[Some("player")],
         _ => return None,
     })
+}
+
+/// [`roblox_event_parameters`] for a signal a method call gives
+/// (`CollectionService:GetInstanceAddedSignal(tag):Connect(...)`).
+pub fn roblox_signal_parameters(method: &str) -> Option<&'static [Option<&'static str>]> {
+    Some(match method {
+        "GetInstanceAddedSignal" | "GetInstanceRemovedSignal" => &[Some("instance")],
+        _ => return None,
+    })
+}
+
+/// The documented role of each argument of a Roblox method, by its name and
+/// how many arguments the call passes; `""` where an argument has none worth
+/// a name. Methods whose name other classes use for something else are left
+/// out, or told apart by their arity.
+pub fn roblox_method_arguments(method: &str, count: usize) -> &'static [&'static str] {
+    match (method, count) {
+        ("Lerp" | "lerp", 2) => &["", "alpha"],
+        ("TakeDamage", 1) => &["amount"],
+        ("Kick", 1) => &["message"],
+        ("AdjustSpeed", 1) => &["speed"],
+        ("AdjustWeight", _) => &["weight", "fadeTime"],
+        ("WaitForChild", 2) => &["", "timeout"],
+        ("FindFirstChild", 2) => &["", "recursive"],
+        ("SetAttribute", 2) => &["attributeName", ""],
+        ("AddItem", 2) => &["", "lifetime"],
+        ("ApplyImpulse" | "ApplyAngularImpulse", 1) => &["impulse"],
+        ("GetPlayerByUserId" | "GetNameFromUserIdAsync" | "GetHumanoidDescriptionFromUserId", 1) => &["userId"],
+        ("GetUserThumbnailAsync", 3) => &["userId", "thumbnailType", "thumbnailSize"],
+        ("UserOwnsGamePassAsync", 2) => &["userId", "gamePassId"],
+        ("PromptGamePassPurchase", 2) => &["player", "gamePassId"],
+        ("PromptProductPurchase", _) => &["player", "productId"],
+        ("PlayerOwnsAsset", 2) => &["player", "assetId"],
+        ("GetProductInfo", _) => &["assetId", "infoType"],
+        ("GetRankInGroup" | "GetRoleInGroup" | "IsInGroup", 1) => &["groupId"],
+        ("SetCore", 2) => &["coreName", ""],
+        ("SetCoreGuiEnabled", 2) => &["coreGuiType", "enabled"],
+        ("BindToRenderStep", 3) => &["name", "priority", "callback"],
+        ("UnbindFromRenderStep", 1) => &["name"],
+        ("BindAction", _) => &["actionName", "callback", "createTouchButton"],
+        ("UnbindAction", 1) => &["actionName"],
+        ("SetNetworkOwner", 1) => &["player"],
+        ("GetPartBoundsInBox", _) => &["cframe", "size", "overlapParams"],
+        ("GetPartBoundsInRadius", _) => &["position", "radius", "overlapParams"],
+        ("GetPartsInPart", _) => &["part", "overlapParams"],
+        ("Blockcast", _) => &["cframe", "size", "direction", "raycastParams"],
+        ("Spherecast", _) => &["position", "radius", "direction", "raycastParams"],
+        ("WorldToViewportPoint" | "WorldToScreenPoint", 1) => &["worldPoint"],
+        ("ViewportPointToRay" | "ScreenPointToRay", _) => &["x", "y", "depth"],
+        ("GetDataStore" | "GetOrderedDataStore", _) => &["name", "scope"],
+        ("SetAsync", _) => &["key", "value"],
+        ("UpdateAsync", 2) => &["key", "transform"],
+        ("RemoveAsync" | "GetAsync", 1) => &["key"],
+        ("IncrementAsync", _) => &["key", "delta"],
+        ("JSONEncode", 1) => &["value"],
+        ("Emit", 1) => &["count"],
+        ("ChangeState", 1) => &["state"],
+        ("SetStateEnabled", 2) => &["state", "enabled"],
+        ("EquipTool", 1) => &["tool"],
+        ("AddAccessory", 1) => &["accessory"],
+        ("ApplyDescription", 1) => &["description"],
+        ("GetTextSize", 4) => &["text", "fontSize", "font", "frameSize"],
+        ("FilterStringAsync", _) => &["text", "userId"],
+        ("PreloadAsync", _) => &["contentIds", "callback"],
+        ("FindPartOnRayWithIgnoreList", _) => &["ray", "ignoreList"],
+        ("FindPartOnRay", _) => &["ray", "ignoreDescendantsInstance"],
+        ("CreatePath", 1) => &["agentParameters"],
+        ("Teleport", _) => &["placeId", "player"],
+        ("TeleportAsync", _) => &["placeId", "players", "teleportOptions"],
+        _ => &[],
+    }
+}
+
+/// [`roblox_method_arguments`] for the functions of a library or a Roblox
+/// type (`math.random(min, max)`, `Color3.fromRGB(red, green, blue)`).
+pub fn library_arguments(library: &str, member: &str, count: usize) -> &'static [&'static str] {
+    match (library, member, count) {
+        ("math", "random", 2) => &["min", "max"],
+        ("math", "rad", 1) => &["degrees"],
+        ("math", "deg", 1) => &["radians"],
+        ("math", "sin" | "cos" | "tan", 1) => &["angle"],
+        ("math", "atan2", 2) => &["y", "x"],
+        ("math", "pow", 2) => &["base", "exponent"],
+        ("string", "rep", 2) => &["text", "count"],
+        ("string", "split", _) => &["text", "separator"],
+        ("string", "find" | "match" | "gmatch", _) => &["text", "pattern"],
+        ("string", "gsub", _) => &["text", "pattern", "replacement"],
+        ("string", "len" | "lower" | "upper" | "sub" | "byte" | "reverse", _) => &["text"],
+        ("table", "remove", 2) => &["list", "index"],
+        ("table", "concat", 2) => &["list", "separator"],
+        ("table", "sort", 2) => &["list", "comparator"],
+        ("table", "create", _) => &["count"],
+        ("coroutine", "resume" | "close" | "status", _) | ("task", "cancel", _) => &["thread"],
+        ("os", "date", 2) => &["format", "time"],
+        ("Vector3", "new", 3) | ("CFrame", "new", 3) => &["x", "y", "z"],
+        ("Vector2", "new", 2) => &["x", "y"],
+        ("UDim2", "new", 4) => &["xScale", "xOffset", "yScale", "yOffset"],
+        ("UDim2", "fromScale", 2) => &["xScale", "yScale"],
+        ("UDim2", "fromOffset", 2) => &["xOffset", "yOffset"],
+        ("UDim", "new", 2) => &["scale", "offset"],
+        ("Color3", "fromRGB", 3) => &["red", "green", "blue"],
+        ("Color3", "new", 3) => &["r", "g", "b"],
+        ("Color3", "fromHSV", 3) => &["hue", "saturation", "value"],
+        ("CFrame", "Angles" | "fromEulerAnglesXYZ" | "fromOrientation", 3) => &["rx", "ry", "rz"],
+        ("CFrame", "lookAt", _) => &["at", "lookAt"],
+        ("TweenInfo", "new", _) => &["duration", "easingStyle", "easingDirection", "repeatCount", "reverses", "delayTime"],
+        ("NumberRange", "new", 2) => &["min", "max"],
+        ("Ray", "new", 2) => &["origin", "direction"],
+        ("Random", "new", 1) => &["seed"],
+        ("NumberSequenceKeypoint", "new", _) => &["time", "value", "envelope"],
+        ("ColorSequenceKeypoint", "new", 2) => &["time", "color"],
+        _ => &[],
+    }
 }
 
 #[cfg(test)]
@@ -68,5 +209,12 @@ mod tests {
         assert!(roblox_event_parameters("OnClientEvent").is_none());
         assert!(roblox_event_parameters("Changed").is_none());
         assert!(roblox_event_parameters("characterAdded").is_none());
+        assert_eq!(roblox_event_parameters("OnServerEvent"), Some([Some("player")].as_slice()));
+        assert_eq!(roblox_signal_parameters("GetInstanceAddedSignal"), Some([Some("instance")].as_slice()));
+        assert_eq!(roblox_method_arguments("Lerp", 2), ["", "alpha"]);
+        // A two-argument `Play` is no documented one: Sound and Tween take none.
+        assert!(roblox_method_arguments("Play", 2).is_empty());
+        assert_eq!(library_arguments("Color3", "fromRGB", 3), ["red", "green", "blue"]);
+        assert!(library_arguments("math", "random", 1).is_empty());
     }
 }

@@ -589,6 +589,11 @@ impl Graph {
         let Some(node) = self.nodes.get_mut(&id) else {
             return false;
         };
+        // `MEDAL_TRACE_NAMES=1`: the final names proposed here, with their
+        // priority and reason.
+        if crate::env_flag!("MEDAL_TRACE_NAMES") {
+            eprintln!("NAME {} priority={} binding={id} reason={}", candidate.name, candidate.priority, candidate.reason);
+        }
         if let Some(existing) = node.candidates.iter_mut().find(|c| {
             c.name == candidate.name
                 && c.reason == candidate.reason

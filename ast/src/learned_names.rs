@@ -15,6 +15,21 @@ pub(crate) const WEAK: [&str; 13] = ["callback", "data", "flag", "instance", "it
 
 const TABLE: &str = include_str!("learned_names.tsv");
 
+/// Names that claim little: wrong, they still mislead no one.
+const NEUTRAL: [&str; 24] = ["count", "data", "dt", "err", "i", "id", "index", "item", "key", "kind", "len", "length",
+    "n", "name", "result", "size", "state", "success", "text", "value", "x", "y", "z", "path"];
+
+/// Uses that show what a local has, not what it is for: a field read (`r`)
+/// or written (`w`), a method called on it (`m`). Many kinds of value have a
+/// `Position`, so one such use names the local only where enough sources
+/// agree (`input` for it, 33%, is wrong more often than right, and a wrong
+/// name sends the reader the wrong way where `p` only says nothing). Two
+/// uses giving one name add up: `Position` and `KeyCode` are an input.
+const SHAPES: [&str; 3] = ["r", "w", "m"];
+
+/// The percentage the uses of a local's shape must reach together.
+const AGREED: u16 = 40;
+
 /// By the hash of a table line's use: the name and its percentage.
 fn table() -> &'static FxHashMap<u64, (&'static str, u8)> {
     static TABLE_BY_USE: OnceLock<FxHashMap<u64, (&'static str, u8)>> = OnceLock::new();
@@ -159,8 +174,13 @@ pub(crate) fn names(block: &Block, wanted: FxHashMap<u64, char>) -> FxHashMap<u6
     if wanted.is_empty() {
         return FxHashMap::default();
     }
-    let mut names = Names { table: table(), wanted, found: FxHashMap::default(), seen: FxHashSet::default() };
+    let mut names = Names { table: table(), wanted, found: FxHashMap::default(), shapes: FxHashMap::default(), shaped: FxHashSet::default(), seen: FxHashSet::default() };
     names.block(block);
+    if crate::env_flag!("MEDAL_TRACE_NAMES") {
+        for (id, (percentage, name)) in &names.found {
+            eprintln!("NAME {name} learned={percentage}% binding={id}");
+        }
+    }
     names.found.into_iter().map(|(id, (_, name))| (id, name)).collect()
 }
 
@@ -170,6 +190,10 @@ struct Names {
     /// upper case where a weak name stands.
     wanted: FxHashMap<u64, char>,
     found: FxHashMap<u64, (u8, &'static str)>,
+    /// Per local and name, the percentages of the shape uses giving it, and
+    /// the uses counted.
+    shapes: FxHashMap<(u64, &'static str), u16>,
+    shaped: FxHashSet<(u64, u64)>,
     seen: FxHashSet<usize>,
 }
 
@@ -181,12 +205,18 @@ impl Names {
         for piece in pieces {
             hash = piece.hash(step(hash, b' '));
         }
-        if let Some(&(name, percentage)) = self.table.get(&hash) {
-            let best = self.found.entry(id).or_insert((percentage, name));
-            // Equal evidence: whichever comes first in the alphabet.
-            if (percentage, std::cmp::Reverse(name)) > (best.0, std::cmp::Reverse(best.1)) {
-                *best = (percentage, name);
-            }
+        let Some(&(name, mut percentage)) = self.table.get(&hash) else { return };
+        if SHAPES.contains(&kind) && !NEUTRAL.contains(&name) {
+            if !self.shaped.insert((id, hash)) { return; }
+            let together = self.shapes.entry((id, name)).or_default();
+            *together += u16::from(percentage);
+            if *together < AGREED { return; }
+            percentage = (*together).min(100) as u8;
+        }
+        let best = self.found.entry(id).or_insert((percentage, name));
+        // Equal evidence: whichever comes first in the alphabet.
+        if (percentage, std::cmp::Reverse(name)) > (best.0, std::cmp::Reverse(best.1)) {
+            *best = (percentage, name);
         }
     }
 
@@ -436,6 +466,28 @@ mod tests {
                 assert_eq!(found.get(&first).copied(), expected, "{name}/{arity}");
             }
         }
+    }
+
+    #[test]
+    fn one_field_names_a_local_only_where_sources_agree_and_two_fields_add_up() {
+        let read = |local: &RcLocal, field: &str| -> crate::Statement {
+            crate::Call::new(
+                RValue::Global(crate::Global::new(b"print".to_vec())),
+                vec![crate::Index::new(local.clone().into(), RValue::Literal(Literal::String(field.as_bytes().to_vec()))).into()],
+            )
+            .into()
+        };
+        let named = |fields: &[&str]| {
+            let local = RcLocal::new(Local::new(None));
+            let block = Block(fields.iter().map(|field| read(&local, field)).collect());
+            names(&block, [(local.stable_id(), 'p')].into_iter().collect()).get(&local.stable_id()).copied()
+        };
+        // `Position` is on parts, attachments, inputs: 33% say `input`.
+        assert_eq!(named(&["Position"]), None);
+        assert_eq!(named(&["Position", "Position"]), None);
+        assert_eq!(named(&["Position", "KeyCode"]), Some("input"));
+        // A name claiming nothing stands at any percentage.
+        assert_eq!(named(&["Max"]), Some("value"));
     }
 
     #[test]
