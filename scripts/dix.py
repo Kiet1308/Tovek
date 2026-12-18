@@ -87,8 +87,10 @@ RUN_PROFILES = ((0, 1), (1, 1), (2, 1), (2, 0))
 PUBLIC_PROFILES = ((0, 1), (1, 1), (2, 1), (2, 0))
 FUZZ_PROFILES = tuple((o, g) for o in (0, 1, 2) for g in (0, 1, 2))
 TOKEN_BUDGET = 16_000_000
-# Counters a tool made up, by role (`v1`, `arg1`) or by type (`num1`, `tbl1`).
-GENERATED = re.compile(r"^(?:[vp]|(?:v|p|var|arg|args|l|u|r|reg|upval|upv|loc|local|tmp|unk|val|slot|t|a|f|fn|func|n|num|int|str|tbl|bool)_?\d+_?)$")
+# Counters a tool made up, by role (`v1`, `arg1`, `Argument1`) or by type
+# (`num1`, `tbl1`, `Table1`).
+GENERATED = re.compile(r"^(?:[vp]|(?:v|p|var|arg|args|l|u|r|reg|upval|upv|loc|local|tmp|unk|val|slot|t|a|f|fn|func|n|num|int|str|tbl|bool)_?\d+_?"
+                       r"|(?:Value|Argument|Table|Index|Boolean|Number|Key|Condition|String|Function)\d+)$")
 
 
 def digest(data: bytes) -> str:
@@ -611,7 +613,13 @@ def score(args):
             # Two cases can share an input: the file appears whole or not at all.
             temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
             temporary.write_bytes(raw or b"")
-            os.replace(temporary, target)
+            try:
+                os.replace(temporary, target)
+            except PermissionError:
+                # Windows: the other case wrote the same bytes and has them open.
+                if not target.exists():
+                    raise
+                temporary.unlink()
             return target if raw else None
 
         def run_case(case):

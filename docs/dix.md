@@ -17,7 +17,7 @@ Mã nằm ở `scripts/dix.py`. Bộ fuzz mới nằm ở `scripts/emi_fuzz.py`.
 | DIX-EMI | Đúng | Như trên, biến thể EMI của chương trình thật (`emi_fuzz.py`) | 2 biến thể mỗi chương trình, `-O2` có và không có debug |
 | DIX-Valid | Bền | Có đầu ra, không treo, không crash, và đầu ra biên dịch lại được | Mọi đầu vào (2.111 tệp bytecode) |
 | DIX-Struct | Đẹp | Cấu trúc giống mã gốc (`source_fidelity.py`, đã chuẩn hoá phong cách) | 171 module mã nguồn mở + 210 chương trình, `-O2 -g1` |
-| DIX-Read | Đẹp | Dễ đọc so với mã gốc: tên tự sinh (đánh số theo vai trò như `v1`, `arg1` hay theo kiểu như `num1`, `tbl1`), độ dài (chuỗi ngắt bằng `\z` tính một dòng), độ lồng, các mẫu xấu (vòng lặp chạy một lần, nhánh rỗng, `== true`, `not not`, `do` thừa) | như trên |
+| DIX-Read | Đẹp | Dễ đọc so với mã gốc: tên tự sinh (đánh số theo vai trò như `v1`, `arg1`, `Argument1` hay theo kiểu như `num1`, `tbl1`, `Table1`), độ dài (chuỗi ngắt bằng `\z` tính một dòng), độ lồng, các mẫu xấu (vòng lặp chạy một lần, nhánh rỗng, `== true`, `not not`, `do` thừa) | như trên |
 | DIX-Inline | Đẹp | Lời gọi mà Luau `-O2` đã inline, đầu ra gọi lại được: F1 giữa số lời gọi trong đầu ra và trong mã gốc, theo từng cặp (hàm gọi, hàm bị inline) lấy từ nhãn của trình biên dịch | các cặp có inline trong bộ trên |
 | DIX-Names | Đẹp | Tên biến cục bộ của mã gốc mà đầu ra cũng khai báo (`-g1` không chứa tên biến) | như trên |
 
