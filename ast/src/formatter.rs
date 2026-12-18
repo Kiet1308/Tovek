@@ -3635,7 +3635,10 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             // `function name()` needs a name path; a global no identifier
             // spells prints as `getfenv(1)["name"]`, which is none.
             let spellable = |global: &crate::Global| Self::is_valid_name(&global.0);
-            if assign.prefix || left.as_global().is_some_and(spellable) || {
+            // A named closure stored into a local declared above was a
+            // `function name()` of that local (Luau names no `x = function`).
+            let named_local = matches!(left, LValue::Local(_)) && closure.function.lock().name.is_some();
+            if assign.prefix || named_local || left.as_global().is_some_and(spellable) || {
                 if let LValue::Index(index) = left {
                     let mut index = index;
                     let mut valid = true;

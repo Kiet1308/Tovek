@@ -260,8 +260,10 @@ fn entry_lines(table: &crate::Table) -> Option<(Entries, u32)> {
             }
             if run.1 { end } else { end + 1 }
         });
+        // Below an entry that is now a local, the lines up to this one held
+        // the code that computes it, moved above the constructor: no blank.
         let start = if line <= end { Start::SameLine }
-            else if index > 0 && line > end + 1 { Start::AfterBlank }
+            else if index > 0 && line > end + 1 && !matches!(table.0[index - 1].1, RValue::Local(_)) { Start::AfterBlank }
             else { Start::Line };
         end = end_of(item, line, next).max(end);
         start
