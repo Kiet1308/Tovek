@@ -740,6 +740,11 @@ impl Writer<'_, '_> {
                     // jumps past what follows: that goes into the loop as well.
                     let mut arm = ast::Block::default();
                     self.block(end, &mut arm)?;
+                    // The function's last `return` goes without saying at its
+                    // end, not inside the loop.
+                    if !matches!(arm.0.last(), Some(Statement::Return(_))) {
+                        arm.0.push(ast::Return::new(Vec::new()).into());
+                    }
                     end += 1;
                     let mut last = ast::If::new(condition, arm, ast::Block::default()).into();
                     self.locate(id, &mut last);

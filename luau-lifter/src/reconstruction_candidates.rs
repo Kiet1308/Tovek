@@ -83,6 +83,20 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
         owner[start as usize..=end as usize].fill(p as u32);
     }
     let mut aliases = FxHashMap::default();
+    // Only a function some code creates can have been inlined: never the
+    // main chunk, whose span a function written over the whole file shares.
+    let mut created = vec![false; functions.len()];
+    for function in functions {
+        let constants = function.constants.iter().filter_map(|constant| match constant {
+            Constant::Closure(child) => Some(*child),
+            _ => None,
+        });
+        for child in function.functions.iter().copied().chain(constants) {
+            if let Some(created) = created.get_mut(child) {
+                *created = true;
+            }
+        }
+    }
     for (caller, lines) in lines.iter().enumerate() {
         let mut reversed = None;
         let instructions = &functions[caller].instructions;
@@ -110,7 +124,7 @@ pub(crate) fn inlined_prototypes(functions: &[Function], lines: &[Vec<Option<u32
         for (pc, line) in lines.iter().enumerate() {
             let Some(line) = *line else { continue };
             let Some(&helper) = owner.get(line as usize) else { continue };
-            if helper == u32::MAX || helper as usize == caller || inlined[helper as usize] {
+            if helper == u32::MAX || helper as usize == caller || inlined[helper as usize] || !created[helper as usize] {
                 continue;
             }
             let helper = helper as usize;
@@ -1593,7 +1607,7 @@ mod tests {
         let caller = || prototype(5, &[LOP_GETIMPORT, LOP_GETIMPORT, LOP_ADDK, LOP_RETURN]);
         // p2, the chunk, creates p0 on line 1, in one run with an import of
         // its own (`task.spawn(function(x) ... end)`).
-        let chunk = || prototype(1, &[LOP_GETIMPORT, LOP_NEWCLOSURE, LOP_CALL, LOP_RETURN]);
+        let chunk = || Function { functions: vec![0], ..prototype(1, &[LOP_GETIMPORT, LOP_NEWCLOSURE, LOP_CALL, LOP_RETURN]) };
         let lines = vec![
             vec![Some(1), Some(2), Some(3)],
             vec![Some(6), Some(2), Some(3), Some(7)],
