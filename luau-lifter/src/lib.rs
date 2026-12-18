@@ -1556,6 +1556,84 @@ thread_local! {
 }
 
 
+
+/// Two loops that share a header (`repeat while true do ... end until c` at
+/// -O0, where both bodies start at one instruction) leave the structurer one
+/// header for two loops. The outer one gets an empty header of its own, before
+/// the shared one: the edges that enter and its back edges reach that instead.
+fn split_shared_loop_headers(function: &mut Function) {
+    use cfg::block::{BlockEdge, BranchType};
+    use petgraph::stable_graph::NodeIndex;
+    for _ in 0..8 {
+        let Some(entry) = *function.entry() else { return };
+        let dominators = cfg::dominators::Dominators::new(function.graph(), entry);
+        let dominates = |above: NodeIndex, mut node: NodeIndex| loop {
+            if node == above {
+                break true;
+            }
+            match dominators.immediate_dominator(node) {
+                Some(parent) if parent != node => node = parent,
+                _ => break false,
+            }
+        };
+        // The nodes of the loop that `latch` closes on `header`.
+        let natural = |header: NodeIndex, latch: NodeIndex| {
+            let mut nodes = FxHashSet::from_iter([header]);
+            let mut stack = vec![latch];
+            while let Some(node) = stack.pop() {
+                if nodes.insert(node) {
+                    stack.extend(function.predecessor_blocks(node));
+                }
+            }
+            nodes
+        };
+        let split = function.graph().node_indices().find_map(|header| {
+            let mut latches = function.predecessor_blocks(header).filter(|&latch| dominates(header, latch)).collect::<Vec<_>>();
+            latches.sort_unstable();
+            latches.dedup();
+            if latches.len() < 2 {
+                return None;
+            }
+            let loops = latches.iter().map(|&latch| natural(header, latch)).collect::<Vec<_>>();
+            let mut distinct: Vec<&FxHashSet<NodeIndex>> = Vec::new();
+            for nodes in &loops {
+                if !distinct.contains(&nodes) {
+                    distinct.push(nodes);
+                }
+            }
+            if distinct.len() < 2 {
+                return None;
+            }
+            // The inner loop leaves only into the others: its `break` and its
+            // failed condition reach the outer loop's `until`.
+            let leaves_into_others = |nodes: &FxHashSet<NodeIndex>| nodes.iter().all(|&node| {
+                function.successor_blocks(node).all(|target| {
+                    target == header || nodes.contains(&target)
+                        || distinct.iter().any(|other| *other != nodes && other.contains(&target))
+                })
+            });
+            let mut inner = distinct.iter().copied().filter(|nodes| leaves_into_others(nodes));
+            let (Some(inner), None) = (inner.next(), inner.next()) else { return None };
+            let inner_latches = latches.iter().zip(&loops).filter(|(_, nodes)| *nodes == inner).map(|(&latch, _)| latch);
+            Some((header, inner_latches.collect::<Vec<_>>()))
+        });
+        let Some((header, inner_latches)) = split else { return };
+        let outer = function.new_block();
+        let mut entering = function.predecessor_blocks(header).filter(|node| !inner_latches.contains(node)).collect::<Vec<_>>();
+        entering.sort_unstable();
+        entering.dedup();
+        for node in entering {
+            let edges = function.remove_edges(node).into_iter()
+                .map(|(target, edge)| (if target == header { outer } else { target }, edge))
+                .collect();
+            function.set_edges(node, edges);
+        }
+        function.set_edges(outer, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        if entry == header {
+            function.set_entry(outer);
+        }
+    }
+}
 fn decompile_function(
     ast_function: Arc<Mutex<ast::Function>>,
     mut function: Function,
@@ -1580,6 +1658,7 @@ fn decompile_function(
     if function.may_hold_closures && let Some(written_slots) = written_slots {
         function.reassigned_captures = reassigned_captures(&function, written_slots);
     }
+    split_shared_loop_headers(&mut function);
     let (_, local_to_group, upvalue_in_groups, upvalue_passed_groups) = {
         ptime!(F_SSA_CONSTRUCT);
         cfg::ssa::construct(&mut function, &upvalues_in)

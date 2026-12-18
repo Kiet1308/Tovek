@@ -3190,7 +3190,9 @@ fn loop_continuation(
         .filter(|&node| {
             node == normal_exit
                 || (!is_return_block(function, node)
-                    && !(node != header && dominators.dominates(node, header)))
+                    && !(node != header
+                        && dominators.dominates(node, header)
+                        && continues_directly(function, dominators, node, header)))
         })
         .collect_vec();
     if let Some(join) = (continuing.len() != targets.len())
@@ -3271,6 +3273,21 @@ fn loop_continuation(
         }
     }
     None
+}
+
+/// Whether a jump from the loop at `header` to `outer`, which dominates it,
+/// can be the `continue` of the loop at `outer`: no loop lies between them,
+/// out of which that `continue` could not jump (`for ... while ... repeat
+/// ... until c; break`, where Luau sends the `repeat`'s exit straight to the
+/// `for`).
+fn continues_directly(function: &Function, dominators: &DominanceIndex, outer: NodeIndex, header: NodeIndex) -> bool {
+    !function.graph().node_indices().any(|between| {
+        between != outer
+            && between != header
+            && dominators.dominates(outer, between)
+            && dominators.dominates(between, header)
+            && function.predecessor_blocks(between).any(|latch| dominators.dominates(between, latch))
+    })
 }
 
 fn loop_exit_join(
