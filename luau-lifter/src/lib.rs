@@ -228,7 +228,10 @@ fn code_names_environment_function(chunk: &deserializer::chunk::Chunk) -> bool {
 
 /// The import path a FASTCALL at `pc` calls when it falls back: the
 /// GETIMPORT that loads the function its CALL (`skip` past it) calls.
-fn fallback_import(instructions: &[instruction::Instruction], pc: usize, skip: usize) -> Option<u32> {
+/// The import word the fallback call of a builtin loads, and the constants of
+/// the fields it then reads off it: a function with over 1023 constants cannot
+/// name `math.lerp` in one import, so it imports `math` and reads `lerp`.
+fn fallback_import(instructions: &[instruction::Instruction], pc: usize, skip: usize) -> Option<(u32, Vec<u32>)> {
     use crate::{instruction::Instruction, op_code::OpCode};
     let call = pc + 1 + skip;
     let Some(&Instruction::BC { op_code: OpCode::LOP_CALL | OpCode::LOP_CALLFB, a: base, .. }) = instructions.get(call)
@@ -242,7 +245,13 @@ fn fallback_import(instructions: &[instruction::Instruction], pc: usize, skip: u
         if let &Instruction::AD { op_code: OpCode::LOP_GETIMPORT, a, aux, .. } = instruction
             && a == base
         {
-            import = Some(aux);
+            import = Some((aux, Vec::new()));
+        } else if let &Instruction::BC { op_code: OpCode::LOP_GETTABLEKS, a, b, aux, .. } = instruction
+            && a == base
+            && b == base
+            && let Some((_, fields)) = &mut import
+        {
+            fields.push(aux);
         }
         let (Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. }) =
             *instruction;
@@ -921,9 +930,12 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
                     };
                     // A builtin named by compile options (the vector constructor)
                     // still needs a name source spells.
-                    if let Some((names, count)) = fallback_import(&function.instructions, pc, usize::from(c))
-                        .and_then(|aux| import_names(aux, &string))
-                        && let names = &names[..count]
+                    if let Some((import, fields)) = fallback_import(&function.instructions, pc, usize::from(c))
+                        && let Some((names, count)) = import_names(import, &string)
+                        && let Some(names) = names[..count].iter().copied().map(Some)
+                            .chain(fields.iter().map(|&field| string(field)))
+                            .collect::<Option<Vec<_>>>()
+                        && let names = names.as_slice()
                         && !paths.map_or_else(
                             || names.iter().all(|name| std::str::from_utf8(name).is_ok_and(ast::valid_source_name)),
                             |paths| paths.iter().any(|path| names_path(names, path)),

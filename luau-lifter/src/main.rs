@@ -511,9 +511,14 @@ fn run_single_file() {
     if !encoded
         && let Err(error) = &result
         && error.starts_with("deserialize:")
-        && let Ok(source) = decompile(203)
     {
-        result = Ok(source);
+        match decompile(203) {
+            Ok(source) => result = Ok(source),
+            // Read with the Roblox key, the file failed later on: that is the
+            // error to see, not the plain key's misreading of an opcode.
+            Err(later) if !later.starts_with("deserialize:") => result = Err(later),
+            Err(_) => {}
+        }
     }
     match result {
         Ok(source) => {
