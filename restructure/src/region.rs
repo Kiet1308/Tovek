@@ -264,6 +264,10 @@ struct Analysis {
     /// Where closures capturing each local are made, inside structured
     /// statements and other closures too.
     captured_by: OnceCell<FxHashMap<RcLocal, Vec<ProofSite>>>,
+    /// What the closures made in each block capture, their bodies' captures
+    /// included. Loop proofs ask again on every speculative traversal; the
+    /// blocks do not change while this analysis lives.
+    block_captures: std::cell::RefCell<FxHashMap<NodeIndex, std::rc::Rc<FxHashSet<RcLocal>>>>,
     dominators: DominanceIndex,
 }
 
@@ -1527,6 +1531,7 @@ impl Analysis {
             proof_census: OnceCell::new(),
             loop_census: OnceCell::new(),
             captured_by: OnceCell::new(),
+            block_captures: Default::default(),
             dominators,
         })
     }
@@ -1577,6 +1582,18 @@ impl Analysis {
         });
         locals.iter().filter_map(|local| captured_by.get(local)).flatten()
             .any(|&site| (edges || matches!(site, ProofSite::Statement(..))) && scope(site.node()))
+    }
+
+    /// [`collect_block_captures_with_seen`] of `block`, the block of `node`.
+    fn block_captures(&self, node: NodeIndex, block: &Block) -> std::rc::Rc<FxHashSet<RcLocal>> {
+        if let Some(captures) = self.block_captures.borrow().get(&node) {
+            return captures.clone();
+        }
+        let mut captures = FxHashSet::default();
+        collect_block_captures_with_seen(block, &mut captures, &mut FxHashSet::default());
+        let captures = std::rc::Rc::new(captures);
+        self.block_captures.borrow_mut().insert(node, captures.clone());
+        captures
     }
 
     fn proof_nodes(&self, function: &Function, locals: impl IntoIterator<Item = u64>, access: u8) -> Vec<NodeIndex> {
@@ -5228,9 +5245,10 @@ impl<'a> Builder<'a> {
                         && block.iter().skip(init_index + 1).any(|statement| {
                             statement.any_local_write(&mut |local| info.res_locals.contains(local))
                         });
-                    let mut captures = FxHashSet::default();
-                    collect_block_captures_with_seen(block, &mut captures, &mut FxHashSet::default());
-                    writes_result || info.res_locals.iter().any(|result| captures.contains(result))
+                    writes_result || {
+                        let captures = self.analysis.block_captures(*node, block);
+                        info.res_locals.iter().any(|result| captures.contains(result))
+                    }
                 }) || (node != &info.init
                     && self.function.edges(*node).any(|edge| {
                         edge.weight().arguments.iter().any(|(_, value)| {
