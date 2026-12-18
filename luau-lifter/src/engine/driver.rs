@@ -150,6 +150,9 @@ impl<'a, 'input> Context<'a, 'input> {
                 .defined_on
                 .fill(u32::MAX);
         }
+        if request.encode_key == 203 && !globals.reused_registers {
+            std::sync::Arc::make_mut(&mut globals).reused_registers = true;
+        }
         let vector_spelling = vector_spelling(&globals, request.encode_key == 203);
         Self {
             request,

@@ -211,6 +211,8 @@ fn chunk_globals(chunk: &deserializer::chunk::Chunk) -> ast::ChunkGlobals {
         dynamic_environment: chunk.string_table.iter().any(|string| *string == b"getfenv" || *string == b"setfenv"),
         written,
         unspellable,
+        // The driver knows the opcode encoding.
+        reused_registers: false,
     }
 }
 

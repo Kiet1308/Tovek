@@ -70,6 +70,7 @@ impl Webs {
         storage: &Storage,
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
+        reused: bool,
     ) -> Self {
         let mut webs = Self::default();
         let n = ir.values.len();
@@ -135,7 +136,7 @@ impl Webs {
         webs.declared(ir, flow, parameters, copied, &inner);
         webs.captured(ir, flow, &inner);
         webs.results(ir, flow, copied, &inner);
-        webs.updates(ir, flow, parameters, copied, &inner);
+        webs.updates(ir, flow, parameters, copied, &inner, reused);
         // A result goes down to its variable in steps, the last one first.
         for _ in 0..2 {
             let placed = webs.placed.len();
@@ -450,6 +451,7 @@ impl Webs {
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
         inner: &dyn Fn(ValueId) -> bool,
+        reused: bool,
     ) {
         let n = ir.values.len();
         // `x = a or x` tests and stores in the register of `x`.
@@ -521,7 +523,7 @@ impl Webs {
                                 // Roblox's compiler gives the register of a
                                 // dead local to the next one: only a value
                                 // of the same making is the old local again.
-                                .filter(|&old| {
+                                .filter(|&old| !reused || {
                                     let made = Self::producer(ir, value);
                                     made.is_some() && made == Self::producer(ir, old)
                                         || Self::computed_from(ir, ir.operands(id)[0], reg, source.reg, &mut 64)
@@ -637,10 +639,12 @@ impl Webs {
     }
 
     /// What made a value a call gives: the function it names, by import,
-    /// method, field or upvalue. `line = read()` twice is one local stored
-    /// twice; `GetService(...)` then `setmetatable(...)` in one register are
-    /// two locals, the second in the register the first no longer needs.
-    fn producer(ir: &FunctionIr<'_>, value: ValueId) -> Option<(u8, u32)> {
+    /// method, field or upvalue, and its first argument where that is a
+    /// constant. `line = read()` twice is one local stored twice;
+    /// `GetService(...)` then `setmetatable(...)` in one register are two
+    /// locals, the second in the register the first no longer needs, and so
+    /// are `FindFirstChild("SetPointer")` and `FindFirstChild("SetLook")`.
+    fn producer(ir: &FunctionIr<'_>, value: ValueId) -> Option<(u8, u32, Option<u32>)> {
         let Definition::Result(mut made) = ir.value(value).definition else {
             return None;
         };
@@ -651,24 +655,34 @@ impl Webs {
             };
             made = call;
         }
-        match ir.instruction(made) {
-            Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, aux, .. } => Some((1, aux & 0xffff)),
+        let (kind, named) = match ir.instruction(made) {
+            Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, aux, .. } => (1, aux & 0xffff),
             Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, .. } => {
                 let Definition::Result(callee) = ir.value(*ir.operands(made).first()?).definition else {
                     return None;
                 };
                 match ir.instruction(callee) {
-                    Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => Some((0, aux)),
-                    Instruction::BC { op_code: LOP_GETTABLEKS, aux, .. } => Some((2, aux)),
-                    Instruction::BC { op_code: LOP_GETUPVAL, b, .. } => Some((3, u32::from(b))),
-                    Instruction::BC { op_code: LOP_GETGLOBAL, aux, .. } => Some((5, aux)),
+                    Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => (0, aux),
+                    Instruction::BC { op_code: LOP_GETTABLEKS, aux, .. } => (2, aux),
+                    Instruction::BC { op_code: LOP_GETUPVAL, b, .. } => (3, u32::from(b)),
+                    Instruction::BC { op_code: LOP_GETGLOBAL, aux, .. } => (5, aux),
                     // A local function, copied to the top of the frame.
-                    Instruction::BC { op_code: LOP_MOVE, .. } => Some((4, ir.operands(callee)[0].0)),
-                    _ => None,
+                    Instruction::BC { op_code: LOP_MOVE, .. } => (4, ir.operands(callee)[0].0),
+                    _ => return None,
                 }
             }
+            _ => return None,
+        };
+        // The receiver or the callee comes first, then the arguments.
+        let constant = ir.operands(made).get(1).and_then(|&first| match ir.value(first).definition {
+            Definition::Result(load) => match ir.instruction(load) {
+                Instruction::AD { op_code: LOP_LOADK, d, .. } => Some(d as u32),
+                Instruction::BC { op_code: LOP_LOADKX, aux, .. } => Some(aux),
+                _ => None,
+            },
             _ => None,
-        }
+        });
+        Some((kind, named, constant))
     }
 
     /// Whether a MOVE into an argument is all that reads a value. An operand

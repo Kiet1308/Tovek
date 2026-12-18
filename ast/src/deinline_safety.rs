@@ -1174,6 +1174,10 @@ pub struct ChunkGlobals {
     pub line_owners: Vec<u32>,
     /// The line each prototype is defined on.
     pub defined_on: Vec<u32>,
+    /// Roblox's compiler made the bytecode (its opcode encoding tells): it
+    /// gives the register of a dead local to the next local, which the
+    /// stock compiler never does.
+    pub reused_registers: bool,
 }
 
 impl ChunkGlobals {
