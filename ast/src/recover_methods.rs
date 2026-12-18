@@ -142,6 +142,14 @@ struct ScriptScan {
     /// i.e. a plain `Call` whose callee is `Index{ .., String(method) }`) — used
     /// to suppress signal `d`.
     static_dot_call_methods: FxHashSet<Vec<u8>>,
+    /// `Prefix.method(value, ..)` called on something that is no receiver in
+    /// the making: not a parameter (a method passing its `self` on), not an
+    /// object `setmetatable` made, not `Prefix` itself. A function called so
+    /// is a utility of the table, whatever it stores into its first
+    /// parameter (`Module.apply(humanoid, 100)`).
+    called_on_others: Vec<(RValue, Vec<u8>)>,
+    /// Every parameter and every local `setmetatable` gave its value.
+    receivers: FxHashSet<usize>,
     /// The method definitions, each before those in its own body.
     definitions: Vec<Definition>,
     /// Prefixes used as a metatable: `P.__index = P`, `setmetatable(_, P)`.
@@ -160,6 +168,21 @@ struct Definition {
 /// definitions, then convert each genuine definition in place.
 pub fn recover_methods(block: &mut Block) {
     let mut scan = ScriptScan::default();
+    crate::functions::each_function(block, |function| scan.receivers.extend(function.parameters.iter().map(local_ptr)));
+    crate::functions::each_ref(block, |body| {
+        body.any_statement(&mut |statement| {
+            if let Statement::Assign(assign) = statement {
+                for (left, right) in assign.left.iter().zip(&assign.right) {
+                    if let (LValue::Local(local), RValue::Call(call) | RValue::Select(Select::Call(call))) = (left, right)
+                        && set_metatable(call).is_some()
+                    {
+                        scan.receivers.insert(local_ptr(local));
+                    }
+                }
+            }
+            false
+        });
+    });
     scan_block(block, true, &mut scan);
     for definition in &scan.definitions {
         try_convert_method(definition, |function, p0| is_receiver(definition, function, p0, &scan));
@@ -286,10 +309,17 @@ fn note_static_dot_call(call: &crate::Call, called: bool, scan: &mut ScriptScan)
     if called
         && let RValue::Index(index) = call.value.as_ref()
         && let RValue::Literal(Literal::String(method)) = index.right.as_ref()
-        && !scan.static_dot_call_methods.contains(method.as_slice())
         && is_valid_name(method)
     {
         scan.static_dot_call_methods.insert(method.clone());
+        let other = match call.arguments.first() {
+            Some(RValue::Local(local)) => !scan.receivers.contains(&local_ptr(local)) && *index.left != RValue::Local(local.clone()),
+            Some(first) => *first != *index.left,
+            None => false,
+        };
+        if other && !scan.called_on_others.iter().any(|(prefix, name)| name == method && *prefix == *index.left) {
+            scan.called_on_others.push(((*index.left).clone(), method.clone()));
+        }
     }
 }
 
@@ -526,7 +556,11 @@ fn is_receiver(Definition { owner, method, .. }: &Definition, function: &crate::
     }
     let mut signals = ReceiverSignals::default();
     gather_receiver_signals(&function.body, owner, local_ptr(p0), scan, &mut signals);
-    signals.sibling_a || matches!(owner, Owner::Prefix(_)) && (signals.assign_lhs_index || signals.underscore_field)
+    // What it stores into its first parameter says nothing once a call shows
+    // that parameter to be something else's.
+    let utility = matches!(owner, Owner::Prefix(prefix)
+        if scan.called_on_others.iter().any(|(called, name)| name == method.as_bytes() && called == prefix));
+    signals.sibling_a || matches!(owner, Owner::Prefix(_)) && !utility && (signals.assign_lhs_index || signals.underscore_field)
 }
 
 #[derive(Default)]
