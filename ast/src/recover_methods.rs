@@ -422,25 +422,37 @@ fn note_fields(block: &Block, object: &dyn Fn(&RcLocal) -> bool, fields: &mut Fx
 
 /// The locals given a metatable, and the fields they are made with.
 fn note_objects(block: &Block, objects: &mut FxHashSet<RcLocal>, fields: &mut FxHashSet<Vec<u8>>) {
-    fn note(value: &RValue, objects: &mut FxHashSet<RcLocal>, fields: &mut FxHashSet<Vec<u8>>) {
-        match value {
-            RValue::Local(local) => { objects.insert(local.clone()); }
-            RValue::Table(table) => fields.extend(table.0.iter().filter_map(|(key, _)| match key {
-                Some(RValue::Literal(Literal::String(key))) => Some(key.clone()),
-                _ => None,
-            })),
-            _ => {}
-        }
+    fn keys(table: &crate::Table) -> impl Iterator<Item = Vec<u8>> + '_ {
+        table.0.iter().filter_map(|(key, _)| match key {
+            Some(RValue::Literal(Literal::String(key))) => Some(key.clone()),
+            _ => None,
+        })
     }
+    // `local object = {field = ...}`, given its metatable later.
+    let mut made_with = FxHashMap::<RcLocal, Vec<Vec<u8>>>::default();
+    let note = |value: &RValue, objects: &mut FxHashSet<RcLocal>, fields: &mut FxHashSet<Vec<u8>>,
+                    made_with: &FxHashMap<RcLocal, Vec<Vec<u8>>>| match value {
+        RValue::Local(local) => {
+            objects.insert(local.clone());
+            fields.extend(made_with.get(local).into_iter().flatten().cloned());
+        }
+        RValue::Table(table) => fields.extend(keys(table)),
+        _ => {}
+    };
     any_statement(block, &mut |statement| {
+        if let Statement::Assign(assign) = statement
+            && let ([LValue::Local(local)], [RValue::Table(table)]) = (assign.left.as_slice(), assign.right.as_slice())
+        {
+            made_with.insert(local.clone(), keys(table).collect());
+        }
         let mut made = false;
         if let Statement::Call(call) = statement && let Some((object, _)) = set_metatable(call) {
-            note(object, objects, fields);
+            note(object, objects, fields, &made_with);
         }
         crate::functions::values(statement, &mut |value| {
             if let RValue::Call(call) | RValue::Select(Select::Call(call)) = value && let Some((object, _)) = set_metatable(call) {
                 made = true;
-                note(object, objects, fields);
+                note(object, objects, fields, &made_with);
             }
         });
         if made && let Statement::Assign(assign) = statement && let [LValue::Local(local)] = assign.left.as_slice() {

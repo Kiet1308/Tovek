@@ -325,12 +325,15 @@ fn find_action(stmts: &[Statement], tail: Option<Tail>, mode: FactorMode<'_>) ->
         if common > 0 && !written && should_factor_tail(&then_block.0[then_block.len() - common..], mode) {
             let then_prefix = &then_block.0[..then_block.0.len() - common];
             let else_prefix = &else_block.0[..else_block.0.len() - common];
-            // A local declared before the shared tail is branch-scoped.  Moving
-            // uses of it outside the branch would produce invalid Lua.  The
-            // common compiler-generated continuations use hoisted locals, so this
-            // conservative gate costs little recall while making scope safety
-            // structural rather than heuristic.
-            if !has_local_declaration(then_prefix) && !has_local_declaration(else_prefix) {
+            // A local declared before the shared tail is branch-scoped: moving a
+            // use of it outside the branch would produce invalid Lua. The common
+            // compiler-generated continuations use hoisted locals, so the gate
+            // stays, but for `return a, b` of locals declared before the `if`,
+            // which the compiler copies into every arm of the source's
+            // `if ... a = ... else a = ... end return a, b`.
+            let tail = &then_block.0[then_block.len() - common..];
+            let scoped = has_local_declaration(then_prefix) || has_local_declaration(else_prefix);
+            if !scoped || returns_locals(tail) && !mentions_declared(tail, [then_prefix, else_prefix]) {
                 return Some(Action::MergeArms { at, count: common });
             }
         }
@@ -663,6 +666,27 @@ fn sequence_terminates(stmts: &[Statement]) -> bool {
         }
         _ => false,
     }
+}
+
+/// `return a, b`: one return of locals only.
+fn returns_locals(tail: &[Statement]) -> bool {
+    matches!(tail, [Statement::Return(node)] if !node.values.is_empty()
+        && node.values.iter().all(|value| matches!(value, RValue::Local(_))))
+}
+
+/// Whether `tail` reads or writes a local some statement of `prefixes` declares.
+fn mentions_declared(tail: &[Statement], prefixes: [&[Statement]; 2]) -> bool {
+    let mut declared = FxHashSet::default();
+    for prefix in prefixes {
+        crate::deinline::collect_declared_locals(prefix, &mut declared);
+    }
+    if declared.is_empty() {
+        return false;
+    }
+    let mut mentioned = FxHashSet::default();
+    crate::deinline::collect_reads(tail, &mut mentioned);
+    crate::deinline::collect_written(tail, &mut mentioned);
+    mentioned.iter().any(|local| declared.contains(local))
 }
 
 fn has_local_declaration(stmts: &[Statement]) -> bool {
