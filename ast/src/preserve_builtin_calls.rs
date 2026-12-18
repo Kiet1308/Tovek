@@ -14,7 +14,7 @@ use crate::{deinline_safety::CaptureSafety, Block, Call, LValue, Literal, RValue
 /// constructor calls stay foldable on purpose).
 pub fn preserve_builtin_calls(block: &mut Block, census: &Census) -> usize {
     if !census.groups { return 0; }
-    let state = |safety| State { safety, aliases: FxHashMap::default(), constants: FxHashSet::default(),
+    let state = |safety| State { safety, aliases: FxHashMap::default(), constants: FxHashSet::default(), spread: FxHashSet::default(),
         parameters: FxHashMap::default(), visited: FxHashSet::default(), changed: 0,
         input_fastcalls: census.input_fastcalls, census };
     // Writes only ever take an alias or a constant away: where no call would
@@ -118,7 +118,7 @@ impl Census {
     fn judge(&mut self, call: &Call) {
         if call.group_callee || matches!(call.builtin_fastcall, Some((54, _))) { return; }
         let alias = matches!(&*call.value, RValue::Local(local) if self.aliases.contains(&local.stable_id()));
-        let gains = gains_fastcall(call, self.input_fastcalls || alias);
+        let gains = gains_fastcall(call, self.input_fastcalls || alias, false);
         let mut dependencies = Vec::new();
         if !gains && (call.arguments.is_empty()
             || !call.arguments.iter().all(|argument| self.constant(argument, &mut dependencies))) { return; }
@@ -274,11 +274,12 @@ impl Census {
     }
 }
 
-/// The plain call would become a FASTCALL its input was not.
-fn gains_fastcall(call: &Call, input_fastcalls: bool) -> bool {
-    // Luau fast-calls `select` only as `select(n, ...)`.
+/// The plain call would become a FASTCALL its input was not. `spread`: every
+/// result of the call is taken.
+fn gains_fastcall(call: &Call, input_fastcalls: bool, spread: bool) -> bool {
+    // Luau fast-calls `select` only as `select(n, ...)`, and for one result.
     let fast_select = !matches!(&*call.value, RValue::Global(global) if global.0 == b"select")
-        || matches!(call.arguments.as_slice(), [_, RValue::VarArg(_) | RValue::Select(Select::VarArg(_))]);
+        || !spread && matches!(call.arguments.as_slice(), [_, RValue::VarArg(_) | RValue::Select(Select::VarArg(_))]);
     // Even a chunk with no FASTCALL can be recompiled above O0. A
     // newly recognized builtin fetches its fallback after the arguments.
     // Preserve the ordinary lookup if an argument can invoke user code.
@@ -407,6 +408,8 @@ struct State<'a> {
     /// (`math.pow(10, p)` matched as `100`), which recompiling folds alike.
     parameters: FxHashMap<u64, bool>,
     visited: FxHashSet<usize>,
+    /// Calls whose every result is taken, by address.
+    spread: FxHashSet<usize>,
     changed: usize,
     input_fastcalls: bool,
     census: &'a Census,
@@ -456,6 +459,7 @@ impl State<'_> {
     }
 
     fn call(&mut self, call: &mut Call) {
+        self.spreads(&call.arguments);
         // The configured vector constructor keeps its own spelling policy.
         if call.group_callee || matches!(call.builtin_fastcall, Some((54, _))) { return; }
         let foldable = match self.builtin(&call.value) {
@@ -468,7 +472,7 @@ impl State<'_> {
         // The compiler follows immutable builtin aliases at O2. It may
         // request one result even when the original call had open arity.
         let alias = matches!(&*call.value, RValue::Local(local) if self.aliases.contains_key(&local.stable_id()));
-        let gains_fastcall = gains_fastcall(call, self.input_fastcalls || alias);
+        let gains_fastcall = gains_fastcall(call, self.input_fastcalls || alias, self.spread.contains(&std::ptr::from_ref(call).addr()));
         let weakest = if crate::deinline::fold::specialization_folds(call) { Source::Parameter } else { Source::Inferred };
         let folds = foldable && !call.arguments.is_empty()
             && call.arguments.iter().all(|argument| self.constant(argument).is_some_and(|source| source <= weakest));
@@ -478,7 +482,19 @@ impl State<'_> {
         }
     }
 
+    /// The call a list ends with takes all values.
+    fn spreads(&mut self, values: &[RValue]) {
+        if let Some(RValue::Call(call)) = values.last() {
+            self.spread.insert(std::ptr::from_ref(call).addr());
+        }
+    }
+
     fn value(&mut self, value: &mut RValue) {
+        match value {
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => self.spreads(&call.arguments),
+            RValue::Table(table) => if let Some((None, last)) = table.0.last() { self.spreads(std::slice::from_ref(last)) },
+            _ => {}
+        }
         if let RValue::Closure(closure) = value {
             let identity = (&*closure.function.0 as *const _) as usize;
             if self.visited.insert(identity) {
@@ -533,6 +549,13 @@ impl State<'_> {
             {
                 call.group_callee = self.safety.is_some();
                 self.changed += 1;
+            }
+            match &*statement {
+                Statement::Return(ret) => self.spreads(&ret.values),
+                Statement::MethodCall(call) => self.spreads(&call.arguments),
+                Statement::Assign(assign) if assign.left.len() > assign.right.len() => self.spreads(&assign.right),
+                Statement::GenericFor(node) => self.spreads(&node.right),
+                _ => {}
             }
             if let Statement::Call(call) = statement { self.call(call); }
             statement.visit_lvalues_mut(&mut |left| {
@@ -608,6 +631,20 @@ mod tests {
             assert!(output.contains(expected), "{expected} in {output}");
         }
         assert_eq!(preserve(&mut body, true), 0);
+    }
+
+    #[test]
+    fn select_taking_every_value_is_no_fast_call() {
+        let select = || Call::new(Global::from("select").into(), vec![number(1.0), RValue::VarArg(crate::VarArg)]);
+        let list = local("list");
+        let mut body = Block(vec![
+            Call::new(local("insert").into(), vec![list.clone().into(), select().into()]).into(),
+            declaration(&list, select().into()),
+            Return::new(vec![select().into()]).into(),
+        ]);
+        assert_eq!(preserve(&mut body, true), 1);
+        let output = body.to_string();
+        assert!(output.starts_with("insert(list, select(1, ...))\nlocal list = (select)(1, ...)\nreturn select(1, ...)"), "{output}");
     }
 
     #[test]
