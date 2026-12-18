@@ -86,3 +86,56 @@ impl Writer<'_, '_> {
         Ok(GenericFor::new_with_origin(locals, values, body, origin).into())
     }
 }
+
+/// Whether `until` reads a local its `repeat` body declares after a `continue`
+/// of that loop: Luau refuses it, as the `continue` skips the declaration.
+pub(super) fn until_reads_skipped_local(body: &ast::Block, condition: &RValue) -> bool {
+    use ast::LocalRw;
+    fn continues(statement: &Statement) -> bool {
+        match statement {
+            Statement::Continue(_) => true,
+            Statement::If(node) => {
+                node.then_block.lock().0.iter().any(continues) || node.else_block.lock().0.iter().any(continues)
+            }
+            // A nested loop's `continue` is its own.
+            _ => false,
+        }
+    }
+    let read = condition.values_read();
+    let mut skipped = false;
+    for statement in &body.0 {
+        if skipped
+            && let Statement::Assign(assign) = statement
+            && assign.prefix
+            && assign.left.iter().any(|left| left.as_local().is_some_and(|local| read.contains(&local)))
+        {
+            return true;
+        }
+        skipped |= continues(statement);
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::until_reads_skipped_local;
+    use ast::{Assign, Block, Call, Continue, Global, If, LValue, RValue, RcLocal, Statement};
+
+    fn declare(local: &RcLocal) -> Statement {
+        let mut assign = Assign::new(vec![LValue::Local(local.clone())], vec![RValue::Global(Global::from("x"))]);
+        assign.prefix = true;
+        assign.into()
+    }
+
+    #[test]
+    fn until_cannot_read_a_local_declared_past_a_continue() {
+        let v = RcLocal::default();
+        let guard: Statement = If::new(RValue::Global(Global::from("c")), Block(vec![Continue {}.into()]), Block::default()).into();
+        let condition: RValue = Call::new(RValue::Global(Global::from("check")), vec![v.clone().into()]).into();
+        assert!(until_reads_skipped_local(&Block(vec![guard.clone(), declare(&v)]), &condition));
+        // Declared before the `continue`, or not read by `until`: fine.
+        assert!(!until_reads_skipped_local(&Block(vec![declare(&v), guard.clone()]), &condition));
+        let other: RValue = RValue::Global(Global::from("done"));
+        assert!(!until_reads_skipped_local(&Block(vec![guard, declare(&v)]), &other));
+    }
+}

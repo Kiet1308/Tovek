@@ -751,6 +751,8 @@ impl Writer<'_, '_> {
                     inner.0.push(last);
                     let id = OpId(self.ir.blocks[around.head.index()].ops.start);
                     (id, ast::While::new(ast::Literal::Boolean(true).into(), inner).into())
+                } else if loops::until_reads_skipped_local(&inner, &condition) {
+                    return Err(Pc(0).issue(Refusal::Unsupported("until_after_continue")));
                 } else {
                     (id, ast::Repeat::new(condition, inner).into())
                 }

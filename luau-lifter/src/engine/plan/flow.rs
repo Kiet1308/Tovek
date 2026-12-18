@@ -1118,11 +1118,16 @@ impl<'code> Builder<'_, 'code> {
                 return unsupported("conditional_back_edge");
             }
             if let Some(around) = around {
-                // `repeat ... until` tests right above its back edge.
+                // `repeat ... until` tests right above its back edge. Where
+                // the body jumps to that back edge too, it goes round again
+                // without the test, which no `continue` of a `repeat` does:
+                // that runs the test. The test's own branches may.
                 if let Some(index) = around.index
                     && around.body == range
                     && arm + 1 == end
                     && ir.blocks[arm].ops.len() == 1
+                    && ir.blocks[arm].incoming.iter()
+                        .all(|edge| (at..=last).contains(&ir.edges[edge.index()].source.index()))
                     && reaches(skip, around.exit)
                 {
                     let until = self.not(test);
