@@ -639,12 +639,14 @@ impl Webs {
     }
 
     /// What made a value a call gives: the function it names, by import,
-    /// method, field or upvalue, and its first argument where that is a
-    /// constant. `line = read()` twice is one local stored twice;
+    /// method, field, global or upvalue, and every constant the expression
+    /// of the call holds. `line = read()` twice is one local stored twice;
     /// `GetService(...)` then `setmetatable(...)` in one register are two
     /// locals, the second in the register the first no longer needs, and so
-    /// are `FindFirstChild("SetPointer")` and `FindFirstChild("SetLook")`.
-    fn producer(ir: &FunctionIr<'_>, value: ValueId) -> Option<(u8, u32, Option<u32>)> {
+    /// are `FindFirstChild("SetPointer")` and `FindFirstChild("SetLook")`, or
+    /// `require(a.Flags)` and `require(a.Sift)`. Locals among the operands do
+    /// not tell two makings apart: no name comes from them.
+    fn producer(ir: &FunctionIr<'_>, value: ValueId) -> Option<u64> {
         let Definition::Result(mut made) = ir.value(value).definition else {
             return None;
         };
@@ -655,34 +657,47 @@ impl Webs {
             };
             made = call;
         }
-        let (kind, named) = match ir.instruction(made) {
-            Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, aux, .. } => (1, aux & 0xffff),
-            Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, .. } => {
-                let Definition::Result(callee) = ir.value(*ir.operands(made).first()?).definition else {
-                    return None;
-                };
-                match ir.instruction(callee) {
-                    Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => (0, aux),
-                    Instruction::BC { op_code: LOP_GETTABLEKS, aux, .. } => (2, aux),
-                    Instruction::BC { op_code: LOP_GETUPVAL, b, .. } => (3, u32::from(b)),
-                    Instruction::BC { op_code: LOP_GETGLOBAL, aux, .. } => (5, aux),
-                    // A local function, copied to the top of the frame.
-                    Instruction::BC { op_code: LOP_MOVE, .. } => (4, ir.operands(callee)[0].0),
-                    _ => return None,
+        if !matches!(opcode(ir.instruction(made)), LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA) {
+            return None;
+        }
+        // The call sets up its callee and arguments from its own register up.
+        let frame = ir.values[ir.op(made).writes.start as usize].reg;
+        let mut hash = 0xcbf29ce484222325;
+        Self::mix(ir, made, frame, &mut hash, &mut 48);
+        Some(hash)
+    }
+
+    /// Mixes into `hash` the operation `made` and those that fill its
+    /// operands at `frame` and above: each one's opcode and constants.
+    fn mix(ir: &FunctionIr<'_>, made: OpId, frame: Reg, hash: &mut u64, budget: &mut u32) {
+        let mut add = |word: u64| *hash = (*hash ^ word).wrapping_mul(0x100000001b3);
+        match ir.instruction(made) {
+            Instruction::AD { op_code, d, aux, .. } => {
+                add(op_code as u64);
+                // The constant an import or a load names; a jump has none here.
+                add(d as u16 as u64);
+                add(u64::from(aux));
+            }
+            Instruction::BC { op_code, b, aux, .. } => {
+                add(op_code as u64);
+                add(u64::from(aux));
+                if matches!(op_code, LOP_LOADB | LOP_GETUPVAL) {
+                    add(u64::from(b));
                 }
             }
-            _ => return None,
-        };
-        // The receiver or the callee comes first, then the arguments.
-        let constant = ir.operands(made).get(1).and_then(|&first| match ir.value(first).definition {
-            Definition::Result(load) => match ir.instruction(load) {
-                Instruction::AD { op_code: LOP_LOADK, d, .. } => Some(d as u32),
-                Instruction::BC { op_code: LOP_LOADKX, aux, .. } => Some(aux),
-                _ => None,
-            },
-            _ => None,
-        });
-        Some((kind, named, constant))
+            Instruction::E { op_code, .. } => add(op_code as u64),
+        }
+        for &read in ir.operands(made) {
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            match ir.value(read).definition {
+                Definition::Result(inner) if ir.value(read).reg >= frame => Self::mix(ir, inner, frame, hash, budget),
+                // A local: which one says nothing about what is made.
+                _ => *hash = (*hash ^ 0x9e37).wrapping_mul(0x100000001b3),
+            }
+        }
     }
 
     /// Whether a MOVE into an argument is all that reads a value. An operand
