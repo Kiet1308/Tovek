@@ -31,8 +31,9 @@ fn constant(statement: &Statement) -> Option<(&RcLocal, &Literal)> {
 }
 
 /// Whether the statements after `local`'s declaration use it only as a copy
-/// the closures in the first of them capture.
-fn captured_only(after: &[Statement], local: &RcLocal) -> bool {
+/// the closures in the first of them capture. `last`: the last of them that
+/// mentions it at all, if any.
+fn captured_only(after: &[Statement], local: &RcLocal, last: Option<usize>) -> bool {
     let Some(at) = after.iter().position(|statement| constant(statement).is_none()) else { return false };
     let holder = &after[at];
     let (mut captured, mut other) = (false, false);
@@ -46,17 +47,40 @@ fn captured_only(after: &[Statement], local: &RcLocal) -> bool {
         },
         _ => {}
     });
+    // Nothing past the holder mentions it: no need to look there.
+    let reach = if last.is_none_or(|last| last <= at) { &after[..=at] } else { after };
     captured && !other
         && nested_blocks(holder).next().is_none()
-        && !super::local_queries::reads(&after[at + 1..], local)
-        && after.iter().all(|statement| crate::LocalRw::visit_local_writes(statement, &mut |written| written != local))
+        && (reach.len() == at + 1 || !super::local_queries::reads(&after[at + 1..], local))
+        && reach.iter().all(|statement| crate::LocalRw::visit_local_writes(statement, &mut |written| written != local))
+}
+
+/// The index of the last statement of `statements` that mentions each local,
+/// in its nested blocks and captures too: one walk, where asking after each
+/// declaration walked the rest of the block each time.
+fn last_mentions(statements: &[Statement]) -> FxHashMap<RcLocal, usize> {
+    fn record(statement: &Statement, at: usize, last: &mut FxHashMap<RcLocal, usize>) {
+        let mut note = |local: &RcLocal| { last.insert(local.clone(), at); true };
+        crate::LocalRw::visit_local_reads(statement, &mut note);
+        crate::LocalRw::visit_local_writes(statement, &mut note);
+        functions::child_blocks(statement, &mut |child| for nested in &child.0 { record(nested, at, last) });
+    }
+    let mut last = FxHashMap::default();
+    for (at, statement) in statements.iter().enumerate() {
+        record(statement, at, &mut last);
+    }
+    last
 }
 
 /// Take the declarations out of `body` and the functions below it.
 pub(super) fn take(body: &mut Block) -> Kept {
     fn find(block: &Block, kept: &mut Kept) {
+        let mut last = None;
         for (index, statement) in block.0.iter().enumerate() {
-            if let Some((local, literal)) = constant(statement) && captured_only(&block.0[index + 1..], local) {
+            if let Some((local, literal)) = constant(statement)
+                && captured_only(&block.0[index + 1..], local,
+                    last.get_or_insert_with(|| last_mentions(&block.0)).get(local).and_then(|&at: &usize| at.checked_sub(index + 1)))
+            {
                 kept.insert(local.clone(), literal.clone());
             }
             functions::child_blocks(statement, &mut |child| find(child, kept));
