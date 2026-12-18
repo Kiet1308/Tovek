@@ -173,6 +173,23 @@ impl Round<'_, '_> {
             return None;
         }
         let slot = |index: usize| (base + index) as u8;
+        // An argument moved to its slot is no longer where code after its own
+        // reads it before the call (`f(b, (a.p - b.p))`, the third made from
+        // the second): leave the copy as it is rather than read what was there.
+        let instructions = &self.chunk.functions[caller].instructions;
+        for place in places.iter().filter(|place| slot(place.index + 1) != place.register) {
+            let mut pc = place.code.end;
+            while pc < copy.start {
+                let mut reads = false;
+                temporaries::accesses(instructions, pc, None, &mut |access, register| {
+                    reads |= access == Access::Read && register == place.register;
+                });
+                if reads {
+                    return None;
+                }
+                pc += length(instructions, pc);
+            }
+        }
 
         let function = if binder.home == caller {
             if binder.at >= entry
