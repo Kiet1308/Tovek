@@ -128,6 +128,11 @@ pub(super) fn compare(f: &Function, ir: &FunctionIr<'_>) {
                 assert_eq!(ir.by_pc[pc], id, "lost AUX, CAPTURE or fused word");
             }
             next_pc = op.end.index();
+            // Code no edge reaches makes no values: the IR gives it none.
+            if ir.unreachable(op.block) {
+                assert_eq!((ir.operands(id).len(), op.writes.len()), (0, 0));
+                continue;
+            }
             let mut reads = ir.operands(id).iter().copied();
             let mut writes = op.writes.indices();
             let mut read = |reg: u8, state: &State| {
