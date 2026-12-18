@@ -194,6 +194,42 @@ pub fn library_arguments(library: &str, member: &str, count: usize) -> &'static 
     }
 }
 
+/// What a method returning several values returns, as Roblox documents
+/// them; the string methods by their library's names (`text:find(..)`).
+pub fn roblox_method_results(method: &str) -> &'static [&'static str] {
+    match method {
+        "ToOrientation" | "ToEulerAnglesYXZ" | "ToEulerAnglesXYZ" | "ToEulerAngles" => &["rx", "ry", "rz"],
+        "ToHSV" => &["hue", "saturation", "value"],
+        "ToAxisAngle" => &["axis", "angle"],
+        "GetComponents" | "components" => &["x", "y", "z", "r00", "r01", "r02", "r10", "r11", "r12", "r20", "r21", "r22"],
+        "GetBoundingBox" => &["cframe", "size"],
+        "WorldToViewportPoint" => &["viewportPoint", "onScreen"],
+        "WorldToScreenPoint" => &["screenPoint", "onScreen"],
+        "FindPartOnRay" | "FindPartOnRayWithIgnoreList" | "FindPartOnRayWithWhitelist" => &["part", "position", "normal", "material"],
+        "GetGuiInset" => &["topLeftInset", "bottomRightInset"],
+        "GetUserThumbnailAsync" => &["thumbnail", "isReady"],
+        "find" => &["start", "finish"],
+        "gsub" => &["replaced", "count"],
+        _ => &[],
+    }
+}
+
+/// What a library function returning several values returns.
+pub fn library_results(library: Option<&str>, member: &str) -> &'static [&'static str] {
+    match (library, member) {
+        (Some("string"), "find") => &["start", "finish"],
+        (Some("string"), "gsub") => &["replaced", "count"],
+        (Some("math"), "modf") => &["whole", "fraction"],
+        (Some("math"), "frexp") => &["mantissa", "exponent"],
+        (Some("coroutine"), "resume") => &["success", "result"],
+        (Some("Color3"), "toHSV") => &["hue", "saturation", "value"],
+        (None, "next") => &["key", "value"],
+        // The old `wait` gives the time waited, then the time it is.
+        (None, "wait") => &["elapsed", "now"],
+        _ => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +252,14 @@ mod tests {
         assert!(roblox_method_arguments("Play", 2).is_empty());
         assert_eq!(library_arguments("Color3", "fromRGB", 3), ["red", "green", "blue"]);
         assert!(library_arguments("math", "random", 1).is_empty());
+    }
+
+    #[test]
+    fn several_results_take_the_names_the_api_gives_them() {
+        assert_eq!(roblox_method_results("ToHSV"), ["hue", "saturation", "value"]);
+        assert_eq!(roblox_method_results("GetBoundingBox"), ["cframe", "size"]);
+        assert_eq!(roblox_method_results("GetChildren"), [] as [&str; 0]);
+        assert_eq!(library_results(Some("string"), "find"), ["start", "finish"]);
+        assert_eq!(library_results(None, "find"), [] as [&str; 0]);
     }
 }

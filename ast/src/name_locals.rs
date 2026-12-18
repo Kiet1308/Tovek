@@ -2215,6 +2215,27 @@ struct LocalUsage {
     boolean_writes: u32,
     boolean_invalid_write: bool,
     boolean_guarded: bool,
+    /// Writes of `true`: all of them, those a `break` follows in a loop (a
+    /// search found what it looked for), and those the handlers of one event
+    /// make (`Stopped`: it has stopped).
+    true_writes: u32,
+    found_writes: u32,
+    event_writes: u32,
+    event_name: Agreed,
+    /// The other locals written into it, those of them a `break` follows in
+    /// a loop, and whether anything but a local or a literal is written.
+    copied_from: FxHashSet<usize>,
+    found_from: FxHashSet<usize>,
+    copy_invalid_write: bool,
+    /// The locals it is tested equal or unequal to (`if speed ~= last`).
+    compared_with: FxHashSet<usize>,
+    /// `local = local .. piece` updates, and whether anything but a string
+    /// is written otherwise.
+    concat_updates: u32,
+    concat_invalid_write: bool,
+    /// What a running sum adds: these locals, or something else too.
+    added: FxHashSet<usize>,
+    added_other: bool,
     /// Used as the saved side of `os.clock() - local` / `tick() - local`.
     elapsed_clock_base: Option<Clock>,
     clock: Option<Clock>,
@@ -2231,6 +2252,8 @@ struct LocalUsage {
     object_name_conflict: bool,
     /// Returned from its enclosing block/function.
     returned: bool,
+    /// What the functions whose every `return` gives it are named to return.
+    returned_as: Agreed,
     /// Stored as the value of a callback-shaped table field (`onClose = local`).
     callback_field_name: Option<String>,
     callback_name_conflict: bool,
@@ -2575,8 +2598,22 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
                 Some(previous) if previous != &name => entry.assignment_name_conflict = true,
                 _ => {}
             },
+            // `local visible = false` before `visible = shadow.Visible`: a
+            // literal is where the local starts, it names nothing else.
+            None if matches!(value, RValue::Literal(Literal::Boolean(_) | Literal::Number(_) | Literal::String(_))) => {}
             None => entry.assignment_name_conflict = true,
         }
+    }
+    match value {
+        RValue::Literal(_) => {}
+        RValue::Local(source) if source != local => { entry.copied_from.insert(local_ptr(source)); }
+        _ => entry.copy_invalid_write = true,
+    }
+    match value {
+        RValue::Binary(binary) if binary.operation == BinaryOperation::Concat
+            && matches!(&*binary.left, RValue::Local(source) if source == local) => entry.concat_updates += 1,
+        RValue::Literal(Literal::String(_)) => {}
+        _ => entry.concat_invalid_write = true,
     }
     if is_counter_update(local, value) {
         entry.counter_updates += 1;
@@ -2615,8 +2652,14 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
         entry.closure_assignment = true;
     }
     if is_accumulator_update(local, value) {
-        if matches!(value, RValue::Binary(b) if b.operation == BinaryOperation::Add) {
+        if let RValue::Binary(binary) = value && binary.operation == BinaryOperation::Add {
             entry.accumulator_updates += 1;
+            match (&*binary.left, &*binary.right) {
+                (RValue::Local(left), RValue::Local(right)) => {
+                    entry.added.insert(local_ptr(if left == local { right } else { left }));
+                }
+                _ => entry.added_other = true,
+            }
         }
     } else if let RValue::Local(seed) = value
         && entry.assignment_sources == 1
@@ -2633,7 +2676,10 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
     }
 
     match value {
-        RValue::Literal(Literal::Boolean(_)) => entry.boolean_writes += 1,
+        RValue::Literal(Literal::Boolean(truth)) => {
+            entry.boolean_writes += 1;
+            entry.true_writes += u32::from(*truth);
+        }
         // A nil declaration is an uninitialized boolean cell, not evidence of a
         // second semantic type. Every concrete write still has to be boolean.
         RValue::Literal(Literal::Nil) => {}
@@ -2644,8 +2690,60 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
     if let Some(clock) = Clock::sample(value) {
         entry.clock_invalid_write |= entry.clock.is_some_and(|previous| previous != clock);
         entry.clock = Some(clock);
-    } else if !matches!(value, RValue::Literal(Literal::Nil | Literal::Number(_))) {
+    } else if !matches!(value, RValue::Literal(Literal::Nil | Literal::Number(_) | Literal::Boolean(false))) {
         entry.clock_invalid_write = true;
+    }
+}
+
+/// The locals a condition tests as they stand: `flag`, `not flag`, and
+/// either side of `and`/`or`.
+fn note_guards(condition: &RValue, usage: &mut FxHashMap<usize, LocalUsage>) {
+    match condition {
+        RValue::Local(local) => usage.entry(local_ptr(local)).or_default().boolean_guarded = true,
+        RValue::Unary(unary) if unary.operation == UnaryOperation::Not => note_guards(&unary.value, usage),
+        RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) => {
+            note_guards(&binary.left, usage);
+            note_guards(&binary.right, usage);
+        }
+        _ => {}
+    }
+}
+
+/// `found = true` or `match = item` with a `break` after it: what the loop
+/// was searching for.
+fn note_search_results(block: &Block, usage: &mut FxHashMap<usize, LocalUsage>) {
+    for pair in block.0.windows(2) {
+        if let [Statement::Assign(assign), Statement::Break(_)] = pair
+            && !assign.prefix
+            && let ([LValue::Local(local)], [value]) = (assign.left.as_slice(), assign.right.as_slice())
+        {
+            let entry = usage.entry(local_ptr(local)).or_default();
+            match value {
+                RValue::Literal(Literal::Boolean(true)) => entry.found_writes += 1,
+                RValue::Local(found) => { entry.found_from.insert(local_ptr(found)); }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `sound.Stopped:Once(function() stopped = true end)`: the flag its handler
+/// sets says the event has happened.
+fn note_event_flags(method_call: &MethodCall, usage: &mut FxHashMap<usize, LocalUsage>) {
+    if !matches!(method_call.method.as_str(), "Connect" | "Once" | "ConnectParallel" | "connect") {
+        return;
+    }
+    let (RValue::Index(signal), Some(RValue::Closure(handler))) = (&*method_call.value, method_call.arguments.first()) else { return; };
+    let Some(event) = index_key(signal) else { return; };
+    for statement in &handler.function.lock().body.0 {
+        if let Statement::Assign(assign) = statement
+            && !assign.prefix
+            && let ([LValue::Local(local)], [RValue::Literal(Literal::Boolean(true))]) = (assign.left.as_slice(), assign.right.as_slice())
+        {
+            let entry = usage.entry(local_ptr(local)).or_default();
+            entry.event_writes += 1;
+            entry.event_name.note(Some(event.to_string()));
+        }
     }
 }
 
@@ -2656,6 +2754,8 @@ fn note_unknown_local_write(local: &RcLocal, usage: &mut FxHashMap<usize, LocalU
     entry.boolean_invalid_write = true;
     entry.clock_invalid_write = true;
     entry.extremum_invalid_write = true;
+    entry.copy_invalid_write = true;
+    entry.concat_invalid_write = true;
     entry.unknown_value_write = true;
 }
 
@@ -2963,6 +3063,7 @@ const CHILD_LOOKUP_METHODS: &[&str] = &["FindFirstChild", "WaitForChild"];
 /// argument-side (a bare-local argument is named after the API slot it fills).
 fn note_method_usage(method_call: &MethodCall, usage: &mut FxHashMap<usize, LocalUsage>) {
     let method = method_call.method.as_str();
+    note_event_flags(method_call, usage);
     if let RValue::Local(local) = &*method_call.value {
         if INSTANCE_METHODS.contains(&method) {
             usage
@@ -3377,6 +3478,8 @@ fn gather_usage(
         field_aliases,
         callee_aliases,
         counters: Vec::new(),
+        returns: None,
+        returned: None,
     };
     gather_usage_in(block, in_loop, &mut context, usage);
 }
@@ -3390,6 +3493,16 @@ struct UsageContext<'a> {
     /// What the single-write `local floor = math.floor` aliases call.
     callee_aliases: &'a FxHashMap<usize, RValue>,
     counters: Vec<usize>,
+    /// What the function being read is named to return (`rank` of `getRank`).
+    returns: Option<String>,
+    /// What its `return`s give: nothing yet, one local each time, or more.
+    returned: Option<Option<usize>>,
+}
+
+/// What a function named for what it gets returns: `rank` of `getRank`,
+/// `sortedTiers` of `Module:GetSortedTiers`.
+fn returned_noun(function: &str) -> Option<String> {
+    helper_result_noun(function.rsplit(['.', ':']).next()?)
 }
 
 /// A string-dispatch arm can name a local helper only when the entire arm
@@ -3440,6 +3553,9 @@ fn gather_usage_in(
     usage: &mut FxHashMap<usize, LocalUsage>,
 ) {
     let aliases = context.aliases;
+    if in_loop {
+        note_search_results(block, usage);
+    }
     for statement in &mut block.0 {
         // Complete this statement's facts before processing the collected child
         // functions, exactly as before, but discover them in the same traversal.
@@ -3537,6 +3653,12 @@ fn gather_usage_in(
                     note_type_guard(binary, usage);
                     note_or_default(binary, usage);
                     note_elapsed_clock_base(binary, usage);
+                    if matches!(binary.operation, BinaryOperation::Equal | BinaryOperation::NotEqual)
+                        && let (RValue::Local(left), RValue::Local(right)) = (&*binary.left, &*binary.right)
+                    {
+                        usage.entry(local_ptr(left)).or_default().compared_with.insert(local_ptr(right));
+                        usage.entry(local_ptr(right)).or_default().compared_with.insert(local_ptr(left));
+                    }
                 }
                 _ => {}
             }
@@ -3590,6 +3712,9 @@ fn gather_usage_in(
                 }
             }
             Statement::Return(ret) => {
+                if ret.values.len() != 1 {
+                    context.returned = Some(None);
+                }
                 for value in &ret.values {
                     // `return self:constructor(...) or self` returns it too.
                     let value = match value {
@@ -3600,6 +3725,19 @@ fn gather_usage_in(
                     if let RValue::Local(local) = value {
                         usage.entry(local_ptr(local)).or_default().returned = true;
                     }
+                    // `return cached or 0`: what is returned, with a default.
+                    let value = match value {
+                        RValue::Binary(Binary { left, operation: BinaryOperation::Or, .. }) => &**left,
+                        value => value,
+                    };
+                    let local = match (value, ret.values.len()) {
+                        (RValue::Local(local), 1) => Some(local_ptr(local)),
+                        _ => None,
+                    };
+                    context.returned = Some(match context.returned {
+                        None => local,
+                        Some(seen) => seen.filter(|seen| Some(*seen) == local),
+                    });
                 }
             }
             Statement::GenericFor(generic_for) => {
@@ -3611,20 +3749,10 @@ fn gather_usage_in(
             }
             Statement::If(node) => {
                 note_dispatch(node, usage);
-                if let RValue::Local(local) = &node.condition {
-                    usage.entry(local_ptr(local)).or_default().boolean_guarded = true;
-                }
+                note_guards(&node.condition, usage);
             }
-            Statement::While(node) => {
-                if let RValue::Local(local) = &node.condition {
-                    usage.entry(local_ptr(local)).or_default().boolean_guarded = true;
-                }
-            }
-            Statement::Repeat(node) => {
-                if let RValue::Local(local) = &node.condition {
-                    usage.entry(local_ptr(local)).or_default().boolean_guarded = true;
-                }
-            }
+            Statement::While(node) => note_guards(&node.condition, usage),
+            Statement::Repeat(node) => note_guards(&node.condition, usage),
             _ => {}
         }
 
@@ -3634,7 +3762,14 @@ fn gather_usage_in(
             for parameter in &function.parameters {
                 usage.entry(local_ptr(parameter)).or_default().incoming_parameter = true;
             }
+            let returns = std::mem::replace(&mut context.returns, function.name.as_deref().and_then(returned_noun));
+            let returned = context.returned.take();
             gather_usage_in(&mut function.body, false, context, usage);
+            if let (Some(noun), Some(Some(local))) = (&context.returns, context.returned) {
+                usage.entry(local).or_default().returned_as.note(Some(noun.clone()));
+            }
+            context.returns = returns;
+            context.returned = returned;
         }
         match &*statement {
             Statement::If(r#if) => {
@@ -3990,6 +4125,14 @@ fn rewind_scope_suffixes(cursors: &mut FxHashMap<String, usize>, released: &str)
 }
 
 struct Namer {
+    /// The names the bytecode gives the local functions declared in each
+    /// function or below it, by the function's address (0: the script).
+    /// Such a name is a fact: a local named by a guess leaves it alone.
+    function_names: FxHashMap<usize, Vec<String>>,
+    /// The functions being read, the script first.
+    function_stack: Vec<usize>,
+    /// The locals holding a function the bytecode names.
+    named_functions: FxHashSet<usize>,
     /// [`NamingPreparation::creating`].
     creating: Option<FxHashSet<usize>>,
     rename: bool,
@@ -4300,6 +4443,7 @@ impl Namer {
     /// `valueLocal` even when its declaration appears later in traversal order.
     fn usage_based_hints(&mut self) {
         let mut candidates = Vec::new();
+        let mut copies = Vec::new();
         let ambiguous_instances: Vec<usize> = self
             .instance_assignment_hints
             .keys()
@@ -4403,7 +4547,39 @@ impl Namer {
                 }
                 // `Vector3.zero` names only a type; summing into it names the role.
                 let score = if usage.zero_vector_start { 61 } else { 40 };
-                candidates.push((ptr, "total".to_string(), score, "accumulator_updates"));
+                // What only ever adds a frame's `dt` is the time gone by.
+                let frames = !usage.added_other && !usage.added.is_empty() && usage.added.iter().all(|added|
+                    self.hints.get(added).is_some_and(|hint| matches!(hint.name.as_str(), "dt" | "deltaTime")));
+                candidates.push((ptr, if frames { "elapsed" } else { "total" }.to_string(), score, "accumulator_updates"));
+            }
+            // `text = text .. piece` from a string start: the text built.
+            if usage.concat_updates > 0 && !usage.concat_invalid_write && !usage.incoming_parameter {
+                candidates.push((ptr, "text".to_string(), 30, "concat_updates"));
+            }
+            if usage.true_writes > 0 && !usage.boolean_invalid_write && !usage.incoming_parameter {
+                // `found = true` then `break`: the loop searched, and found.
+                if usage.found_writes == usage.true_writes {
+                    candidates.push((ptr, "found".to_string(), 45, "search_flag"));
+                } else if usage.event_writes == usage.true_writes
+                    && let Some(event) = usage.event_name.name()
+                    && event.ends_with("ed")
+                    && let Some(name) = sanitize_preserve(&lower_first(event))
+                {
+                    // Set only by the handlers of `Stopped`: it has stopped.
+                    candidates.push((ptr, name, 45, "event_flag"));
+                }
+            }
+            // `getRank` returns it: it is the rank.
+            if let Some(name) = usage.returned_as.name() && !usage.incoming_parameter {
+                candidates.push((ptr, name.to_string(), 36, "getter_result"));
+            }
+            // Written from one other local, and from literals: a copy of it
+            // kept for later, named below once that local has its name.
+            if usage.copied_from.len() == 1 && !usage.copy_invalid_write && !usage.incoming_parameter
+                && let Some(&source) = usage.copied_from.iter().next()
+                && (usage.found_from.contains(&source) || usage.compared_with.contains(&source))
+            {
+                copies.push((ptr, source, usage.found_from.contains(&source)));
             }
             // `local seen = {}` stored only `seen[child] = true`: a set.
             if usage.true_fills > 0
@@ -4447,11 +4623,51 @@ impl Namer {
             if usage.boolean_writes > 0 && usage.boolean_guarded && !usage.boolean_invalid_write {
                 candidates.push((ptr, "flag".to_string(), 38, "boolean_guard"));
             }
-            if usage.clock.is_some() && usage.elapsed_clock_base == usage.clock && !usage.clock_invalid_write {
-                candidates.push((ptr, "lastTime".to_string(), 61, "clock_delta"));
+            if usage.clock.is_some() && !usage.clock_invalid_write && !usage.incoming_parameter {
+                // Read once and subtracted, it is when something started. Read
+                // again, it is when something last happened: a clock stored
+                // over `0` is kept for later, whether or not this code is
+                // where it is subtracted.
+                let once = self.counts.get(&ptr).is_some_and(|count| count.writes == 1);
+                if !once {
+                    candidates.push((ptr, "lastTime".to_string(), 61, "clock_delta"));
+                } else if usage.elapsed_clock_base == usage.clock {
+                    candidates.push((ptr, "startTime".to_string(), 61, "clock_delta"));
+                }
             }
         }
         for (ptr, name, score, reason) in candidates {
+            self.evidence_rule = reason;
+            self.set_hint_ptr(ptr, name, score);
+        }
+        // Every copy is named from what its source is called now, so a copy
+        // of a copy reads the same whichever is met first.
+        let copies: Vec<_> = copies.into_iter().map(|(ptr, source, found)| {
+            let noun = self.hints.get(&source)
+                .filter(|hint| hint.role == NameRole::Noun && !is_default_name(&hint.name)
+                    && !matches!(hint.name.as_str(), "_" | "fn" | "i" | "j" | "k" | "n"))
+                .map(|hint| {
+                    // `if newSpeed ~= last then last = newSpeed`: the last
+                    // speed; the last `now` is a time.
+                    let name = hint.name.as_str();
+                    let noun = ["new", "last", "current"].into_iter()
+                        .find_map(|prefix| name.strip_prefix(prefix).filter(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase())))
+                        .unwrap_or(name);
+                    if noun == "now" { "Time".to_string() } else { capitalize_first(noun) }
+                });
+            if found {
+                // `match = item` then `break`: what the search found. Below
+                // what its function is named to return (`quest` of `findQuest`).
+                (ptr, format!("found{}", noun.unwrap_or_default()), 38, "search_result")
+            } else {
+                // `if speed ~= last then last = speed`: the speed there was.
+                // Declared as the copy, it is what the other local held
+                // before it changed.
+                let kept = if self.counts.get(&ptr).is_some_and(|count| count.writes == 1) { "previous" } else { "last" };
+                (ptr, format!("{kept}{}", noun.as_deref().unwrap_or("Value")), 45, "last_value")
+            }
+        }).collect();
+        for (ptr, name, score, reason) in copies {
             self.evidence_rule = reason;
             self.set_hint_ptr(ptr, name, score);
         }
@@ -4488,6 +4704,26 @@ impl Namer {
                 && self.counts.get(&local_ptr(local)).is_some_and(|usage| usage.writes == 1)
             {
                 self.set_hint_str(local, "resumeValue", 35);
+            }
+        }
+    }
+
+    /// `local hue, saturation, value = color:ToHSV()`: several results of a
+    /// call the API documents take the names it gives them.
+    fn apply_api_tuple_hints(&mut self, assign: &crate::Assign) {
+        let Some(start) = assign.right.len().checked_sub(1) else { return; };
+        if assign.left.len() < start + 2 { return; }
+        let names = match &assign.right[start] {
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => match static_callee_of(&call.value) {
+                Some((library, member)) => crate::naming_api::library_results(library, member),
+                None => return,
+            },
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => crate::naming_api::roblox_method_results(&call.method),
+            _ => return,
+        };
+        for (target, name) in assign.left[start..].iter().zip(names) {
+            if let Some(local) = target.as_local() {
+                self.set_hint_str(local, name, 65);
             }
         }
     }
@@ -5696,7 +5932,20 @@ impl Namer {
     /// The ordered set is also the lexical reservation stack. Each scope
     /// remembers its starting length, so it need not copy its names again.
     fn unique(&mut self, base: &str, policy: ReusePolicy) -> String {
-        let name = if !self.name_is_taken(base, policy) {
+        self.unique_beside(base, policy, false)
+    }
+
+    /// Whether the function being named, or one below it, declares a local
+    /// function the bytecode names `name`.
+    fn names_a_function(&self, name: &str) -> bool {
+        self.function_stack.last().and_then(|function| self.function_names.get(function))
+            .is_some_and(|names| names.iter().any(|function| function == name))
+    }
+
+    /// [`Self::unique`], counting from `base2` where `kept` leaves `base`
+    /// itself to the function declared under it.
+    fn unique_beside(&mut self, base: &str, policy: ReusePolicy, kept: bool) -> String {
+        let name = if !kept && !self.name_is_taken(base, policy) {
             base.to_string()
         } else {
             let file = self.dont_reuse_var && policy == ReusePolicy::FileUnique;
@@ -5878,7 +6127,10 @@ impl Namer {
         {
             base = free.to_string();
         }
-        let spelled = self.unique(&base, policy);
+        // `local clone = stand:Clone()` before `local function clone()`: the
+        // function has its name from the bytecode, the local from a guess.
+        let kept = !self.named_functions.contains(&ptr) && self.names_a_function(&base);
+        let spelled = self.unique_beside(&base, policy, kept);
         lock.set_counted_name(spelled, &base);
         // `light2` for `self._light` beside a visible `light`: the final
         // namer tries the field's own spelling `_light` before the counter.
@@ -5951,6 +6203,7 @@ impl Namer {
                 self.fusion_callback_hint(method_call);
             }
             for function in functions {
+                let address = Arc::as_ptr(&function.0).addr();
                 let mut function = function.lock();
                 // Parameter heuristics need the whole function: a component (one
                 // that renders an element) whose parameter is read as a record is
@@ -6000,7 +6253,9 @@ impl Namer {
                     self.set_hint(&returned, noun, 40);
                 }
                 self.receiver_like_depth += usize::from(receiver_like);
+                self.function_stack.push(address);
                 self.collect(&mut function.body, false);
+                self.function_stack.pop();
                 self.receiver_like_depth -= usize::from(receiver_like);
             }
 
@@ -6024,6 +6279,7 @@ impl Namer {
                             self.apply_use_state_tuple_hints(assign, call, right_index);
                         }
                     }
+                    self.apply_api_tuple_hints(assign);
 
                     for (lvalue, rvalue) in assign.left.iter().zip(&assign.right) {
                         if let (LValue::Index(_), RValue::Closure(closure)) = (lvalue, rvalue) {
@@ -6038,7 +6294,13 @@ impl Namer {
                             let conflict = self.usage.get(&ptr).is_some_and(|u| u.incoming_parameter
                                 || u.unknown_value_write || (u.assignment_sources > 1 && u.assignment_name_conflict));
                             self.children_or_result_hint(local);
-                            if matches!(rvalue, RValue::Closure(_)) {
+                            if let RValue::Closure(closure) = rvalue {
+                                if let Some(name) = closure.function.lock().name.as_deref().and_then(sanitize_preserve) {
+                                    for function in &self.function_stack {
+                                        self.function_names.entry(*function).or_default().push(name.clone());
+                                    }
+                                    self.named_functions.insert(local_ptr(local));
+                                }
                                 self.closure_locals.insert(local_ptr(local));
                                 // A closure stored under an `onClose`/`setX` field
                                 // takes that field's name.
@@ -6307,7 +6569,8 @@ impl Namer {
             && let [RValue::Local(local)] = ret.values.as_slice()
             && self.module_table_locals.contains(&local_ptr(local))
         {
-            match self.module_hint.clone() {
+            // A function the script itself names `Ink` keeps that name.
+            match self.module_hint.clone().filter(|name| !self.names_a_function(name)) {
                 Some(module_hint) => self.set_hint(local, module_hint, 100),
                 None => self.set_hint_str(local, "Module", 10),
             }
@@ -6353,6 +6616,7 @@ impl Namer {
             // scoped to the closure body only, so name them and apply the body in
             // a fresh scope, then release it for sibling closures to reuse.
             for function in created_functions(statement, self.creating.as_ref()) {
+                self.function_stack.push(Arc::as_ptr(&function.0).addr());
                 let mut function = function.lock();
                 let param_scope = self.reserved.len();
                 for (index, param) in function.parameters.iter().enumerate() {
@@ -6383,6 +6647,7 @@ impl Namer {
                 }
                 self.apply(&mut function.body, false);
                 self.release(param_scope);
+                self.function_stack.pop();
             }
 
             // Nested blocks. A `for`'s loop variables are scoped to its body, so
@@ -6852,6 +7117,9 @@ fn name_locals_impl<const REFERENCE: bool>(
         class_signal_locals,
         root_spellings: FxHashMap::default(),
         creating,
+        function_names: FxHashMap::default(),
+        function_stack: vec![0],
+        named_functions: FxHashSet::default(),
     };
     namer.collect(block, true);
     namer.usage_based_hints();
@@ -11652,7 +11920,8 @@ mod tests {
             )),
         ]);
         name_locals(&mut block, true);
-        assert_eq!(name_of(&saved), "lastTime");
+        // Never read again: when it started.
+        assert_eq!(name_of(&saved), "startTime");
     }
 
     #[test]
@@ -11676,7 +11945,7 @@ mod tests {
             ]);
             name_locals(&mut block, true);
             assert_eq!(name_of(&elapsed) == "elapsed", named, "{saved_clock} {delta_clock}");
-            assert_eq!(name_of(&saved) == "lastTime", named, "{saved_clock} {delta_clock}");
+            assert_eq!(name_of(&saved) == "startTime", named, "{saved_clock} {delta_clock}");
         }
     }
 
