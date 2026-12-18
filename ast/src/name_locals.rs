@@ -94,8 +94,10 @@ pub(crate) fn param_name_from_field_key(key: &str) -> Option<String> {
     // digit chains into a misleading doubly-numeric `backgroundColor33` once the
     // collision disambiguator appends its own counter. Only strip when a
     // multi-char stem survives, so an all-digit key keeps its sanitized form.
-    let trimmed = sanitized.trim_end_matches(|c: char| c.is_ascii_digit());
-    let name = if trimmed.len() >= 2 {
+    // `icon_0` -> `icon`, not `icon_`.
+    let trimmed = sanitized.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    // `End1` would trim to the keyword `end`: keep its digit then.
+    let name = if trimmed.len() >= 2 && !crate::local::reserved_identifier(trimmed) {
         trimmed.to_string()
     } else {
         sanitized
@@ -4005,6 +4007,10 @@ impl Namer {
 
     #[track_caller]
     fn set_hint_ptr_with_role(&mut self, ptr: usize, name: String, score: u8, role: NameRole) {
+        // A keyword spelled from a field or a type (`End1` -> `end`) names nothing.
+        if crate::local::reserved_identifier(&name) {
+            return;
+        }
         if let Some(evidence) = &mut self.evidence {
             evidence.record(ptr, &name, score, self.evidence_rule, std::panic::Location::caller());
         }
@@ -11064,6 +11070,18 @@ mod tests {
         let mut block = Block(vec![declare(&t, RValue::Table(Table::default())), colon]);
         name_locals(&mut block, true);
         assert_ne!(name_of(&t), "class");
+    }
+
+    /// A field key whose stem is a keyword keeps its digit (`End1` -> `end1`,
+    /// never `end`), and no hint may spell a keyword (Blox Fruits `Chain`).
+    #[test]
+    fn field_keys_never_name_a_keyword() {
+        use super::param_name_from_field_key;
+        assert_eq!(param_name_from_field_key("End1").as_deref(), Some("end1"));
+        assert_eq!(param_name_from_field_key("Then2").as_deref(), Some("then2"));
+        assert_eq!(param_name_from_field_key("Part0").as_deref(), Some("part"));
+        assert_eq!(param_name_from_field_key("icon_0").as_deref(), Some("icon"));
+        assert!(param_name_from_field_key("end").is_none());
     }
 
     /// A verb-strip whose remainder leads with a preposition/conjunction is refused
