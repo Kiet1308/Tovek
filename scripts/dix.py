@@ -707,7 +707,9 @@ def score(args):
             got += found
             want += pair["source_calls"]
         precision, recall = (hit / got if got else 0), (hit / want if want else 0)
-        evals["inline"] = 100 * (2 * precision * recall / (precision + recall)) if precision + recall else 0.0
+        # A test set with no labelled inline pairs (another compiler) cannot judge inlining.
+        evals["inline"] = None if not plan["inline_pairs"] else \
+            100 * (2 * precision * recall / (precision + recall)) if precision + recall else 0.0
         present = [v for v in evals.values() if v is not None]
         seconds = [r["seconds"] for r in receipts.values() if r["status"] == "output"]
         statuses = collections.Counter(r["status"] for r in receipts.values())
@@ -754,7 +756,7 @@ def board(args):
         writer.writerow(["decompiler", "family", "kind", "index", "holdout", "correct", "robust", "readable",
                          *(e["key"] for e in scores["evals"]), *(f"pass_{k}" for k in STRICT),
                          "inline_precision", "inline_recall", "median_ms"])
-        tenth = lambda x: f"{x:.1f}"
+        tenth = lambda x: "" if x is None else f"{x:.1f}"
         for row in rows:
             writer.writerow([row["label"], "Tovek" if row["label"].startswith("Tovek") else "Khác", row["kind"].upper(),
                              tenth(row["index"]), tenth(row["holdout"]),
