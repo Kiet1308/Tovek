@@ -2237,24 +2237,28 @@ mod tests {
     #[test]
     fn observed_data_record_keeps_its_hash_reservation() {
         let t = local("t");
-        let empty = Table(
-            Vec::new(),
-            Default::default(),
-            crate::TableShape::NewTable { hash: 4, array: 0 },
-        );
-        let mut block = Block(vec![
-            declare(&t, empty.into()),
-            assign_field(&t, string("first"), nil()),
-            assign_field(&t, string("second"), number(2.0)),
-            assign_field(&t, string("third"), number(3.0)),
-            print(local_value(&t)),
-        ]);
-        rebuild_table_literals(&mut block);
+        let record = |hash, values: Vec<RValue>| {
+            let empty = Table(Vec::new(), Default::default(), crate::TableShape::NewTable { hash, array: 0 });
+            let mut block = Block(vec![declare(&t, empty.into())]);
+            for (index, value) in values.into_iter().enumerate() {
+                block.0.push(assign_field(&t, string(&format!("k{index}")), value));
+            }
+            block.0.push(print(local_value(&t)));
+            rebuild_table_literals(&mut block);
+            block
+        };
+        // Folded, a leading nil store would read `["k0"] = nil`: the stores stay.
+        let block = record(4, vec![nil(), number(2.0), number(3.0)]);
+        assert_eq!(block.0.len(), 5, "{block}");
+        // Past a run of data that accounts for the allocation, the nil folds
+        // too, its key bracketed to keep the hash layout.
+        let values = vec![number(1.0), number(2.0), number(3.0), number(4.0), number(5.0), nil(), number(7.0)];
+        let block = record(8, values);
         assert_eq!(block.0.len(), 2, "{block}");
         let table = block.0[0].as_assign().unwrap().right[0].as_table().unwrap();
-        assert_eq!(table.0.len(), 3);
-        assert_eq!(table.0[0], (Some(string("first")), nil()));
-        assert!(table.to_string().contains("[\"first\"]"));
+        assert_eq!(table.0.len(), 7);
+        assert_eq!(table.0[5], (Some(string("k5")), nil()));
+        assert!(table.to_string().contains("[\"k5\"]"), "{table}");
     }
 
     /// `local t = {}; t.a = 1` keeps its store where the store alone sizes
