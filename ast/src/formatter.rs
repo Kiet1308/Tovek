@@ -18,7 +18,7 @@ mod data;
 mod layout;
 mod preparation;
 use layout::Arguments;
-use crate::statement_plan::{Statements, Form, Definition, compound_assignment_operator, declares_nil, should_wrap_left_rvalue};
+use crate::statement_plan::{Statements, Form, Definition, compound_assignment_operator, declares_nil, should_wrap_left_rvalue, statement_may_continue};
 pub(crate) use crate::statement_plan::prints_as_compound;
 #[cfg(test)]
 use crate::statement_plan::local_shift;
@@ -1693,7 +1693,14 @@ end");
             .into(),
         ]);
 
-        assert_eq!(block.to_string(), "for value in make(), nil do\nend");
+        assert_eq!(block.to_string(), "for value in (make()) do\nend");
+        // A method of Roblox's that lists things gives one table.
+        for (method, shown) in [("GetTagged", "game:GetTagged()"), ("Pack", "(game:Pack())")] {
+            let call = crate::MethodCall::new(global("game"), method.into(), vec![]);
+            let nil = || RValue::Literal(Literal::Nil);
+            let block = Block(vec![GenericFor::new(vec![local("value")], vec![call.into(), nil(), nil()], Block::default()).into()]);
+            assert_eq!(block.to_string(), format!("for value in {shown} do\nend"));
+        }
     }
 
     #[test]
@@ -1941,6 +1948,12 @@ thread_local! {
 }
 
 const PREFERRED_LINE_WIDTH: usize = 120;
+
+/// Roblox's methods that list things give one table, however they are called.
+fn gives_one_list(value: &RValue) -> bool {
+    let (RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call))) = value else { return false };
+    ["GetChildren", "GetDescendants", "GetPlayers", "GetTagged", "QueryDescendants"].contains(&call.method.as_str())
+}
 /// Entries of a table that one line may hold, as the source has them.
 const MAX_ROW: usize = 40;
 
@@ -2258,7 +2271,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             let outer_next = std::mem::replace(&mut self.next_line, item.next_line);
             self.format_statement(joined.as_ref().unwrap_or(item.last), header)?;
             self.next_line = outer_next;
-            if item.separator {
+            // `local t = ({})` ends in `)` where `local t = {}` does not.
+            let grouped = |plan: &OutputPlan| matches!(item.last, Statement::Assign(assign) if plan.group_initializer(assign));
+            if item.before_parenthesis && (statement_may_continue(item.last) || grouped(&self.output_plan)) {
                 write!(self.output, ";")?;
             }
             self.end_site(outer)?;
@@ -3921,22 +3936,21 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         }
         write!(self.output, " in ")?;
         // The VM fills a missing state or control with nil: `next, t, nil` is
-        // `next, t`, unless the value before the nils gives all its results
-        // there (`(f()), nil, nil`).
+        // `next, t`. A call before the nils gives one value: `(f())`.
         let right = &generic_for.right;
         let values = right.iter().rposition(|value| !matches!(value, RValue::Literal(Literal::Nil))).map_or(1, |last| last + 1);
-        let shown = if matches!(right.get(values - 1), Some(RValue::Call(_) | RValue::MethodCall(_)
-            | RValue::VarArg(_) | RValue::Select(_)))
-        {
-            right.len()
-        } else {
-            values.min(right.len())
-        };
+        let shown = values.min(right.len());
         for (i, rvalue) in generic_for.right[..shown].iter().enumerate() {
             if i != 0 {
                 write!(self.output, ", ")?;
             }
-            if i + 1 == shown {
+            if i + 1 == shown && shown < right.len() && matches!(rvalue, RValue::Call(_) | RValue::MethodCall(_)
+                | RValue::VarArg(_) | RValue::Select(_)) && !gives_one_list(rvalue)
+            {
+                write!(self.output, "(")?;
+                self.format_rvalue(rvalue)?;
+                write!(self.output, ")")?;
+            } else if i + 1 == shown && shown == right.len() {
                 self.format_filling_tail(rvalue)?;
             } else {
                 self.format_rvalue(rvalue)?;

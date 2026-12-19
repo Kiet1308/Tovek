@@ -301,7 +301,7 @@ fn verified_for_protocols_preserve_explicit_single_results_and_zero_trip_values(
             "{report:?}"
         );
     }
-    assert_eq!(source.matches(", nil, nil do").count(), 1, "{source}");
+    assert_eq!(source.matches(" in (callback()) do").count(), 1, "{source}");
     assert!(source.contains(" in callback() do"), "{source}");
     assert!(source.contains(" in next, "), "{source}");
     assert!(source.contains(" in ipairs("), "{source}");

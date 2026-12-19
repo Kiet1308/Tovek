@@ -32,7 +32,8 @@ pub(crate) struct Item<'a> {
     pub breaks: u8,
     pub next_line: Option<u32>,
     pub header: bool,
-    pub separator: bool,
+    /// The next statement starts with `(`.
+    pub before_parenthesis: bool,
 }
 
 pub(crate) struct Statements<'a> {
@@ -89,7 +90,7 @@ impl<'a> Iterator for Statements<'a> {
                 breaks: 0,
                 next_line: None,
                 header: false,
-                separator: false,
+                before_parenthesis: false,
             });
         }
         let breaks = if start == 0 {
@@ -115,18 +116,17 @@ impl<'a> Iterator for Statements<'a> {
         } else {
             self.outer_line.and_then(|line| line.checked_sub(1))
         };
-        let separator = !matches!(last, Statement::Comment(_))
+        let before_parenthesis = !matches!(last, Statement::Comment(_))
             && body
                 .get(next)
-                .is_some_and(statement_starts_with_parenthesis)
-            && statement_may_continue(last);
+                .is_some_and(statement_starts_with_parenthesis);
         Some(Item {
             last,
             form,
             breaks,
             next_line,
             header: has_header_line(last),
-            separator,
+            before_parenthesis,
         })
     }
 }
@@ -452,7 +452,7 @@ pub(crate) fn declares_nil(assign: &Assign) -> bool {
 /// would continue as a call: a name (`continue` too, which Luau may read
 /// as one), `)` or `]`; not a keyword, a number, a string, `}`. Read off
 /// the tree, never by printing it: a block ends in `end` however deep.
-fn statement_may_continue(statement: &Statement) -> bool {
+pub(crate) fn statement_may_continue(statement: &Statement) -> bool {
     match statement {
         Statement::If(_)
         | Statement::While(_)

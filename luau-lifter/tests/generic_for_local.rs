@@ -22,10 +22,10 @@ fn decompile() -> String {
 fn iterated_local_drops_protocol_nils() {
     let source = decompile();
     assert!(source.contains(" in clone do"), "{source}");
-    // An explicitly truncated call keeps its padding: dropping it would let a
-    // multi-value return drive the iterator protocol.
-    assert!(source.contains("callback(), nil, nil do"), "{source}");
-    assert_eq!(source.matches(", nil, nil").count(), 1, "{source}");
+    // An explicitly truncated call stays so: its other results would drive the
+    // iterator protocol.
+    assert!(source.contains(" in (callback()) do"), "{source}");
+    assert!(!source.contains(", nil"), "{source}");
 }
 
 #[test]
