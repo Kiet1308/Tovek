@@ -250,7 +250,29 @@ impl Writer<'_, '_> {
         };
         let then = arm(self, b)?;
         let other = arm(self, c)?;
-        Ok(ast::If::new(condition, then, other).into())
+        // `x = if c then x else e` stores on one side only: the other keeps
+        // what the variable holds, and `x = x` is no statement.
+        let keeps = |block: &ast::Block| {
+            matches!(&block.0[..], [Statement::Assign(assign)]
+                if matches!((&assign.left[..], &assign.right[..]), ([ast::LValue::Local(left)], [RValue::Local(right)]) if left == right))
+        };
+        // Tested for itself, it is `x = x or e`, or `x = x and e`.
+        let chained = |block: &mut ast::Block, operation: Binary| {
+            let [Statement::Assign(assign)] = &mut block.0[..] else { return None };
+            let [value] = &mut assign.right[..] else { return None };
+            let stored = std::mem::replace(value, RValue::Literal(ast::Literal::Nil));
+            *value = ast::Binary::new(local.clone().into(), stored, operation).into();
+            block.0.pop()
+        };
+        let tested = matches!(&condition, RValue::Local(tested) if tested == local);
+        let (mut then, mut other) = (then, other);
+        Ok(match (keeps(&then), keeps(&other)) {
+            (true, false) if tested && let Some(statement) = chained(&mut other, Binary::Or) => statement,
+            (false, true) if tested && let Some(statement) = chained(&mut then, Binary::And) => statement,
+            (true, false) => ast::If::new(negated(condition), other, ast::Block::default()).into(),
+            (false, true) => ast::If::new(condition, then, ast::Block::default()).into(),
+            _ => ast::If::new(condition, then, other).into(),
+        })
     }
 
     /// The operation that computes a leaf, or the first test of a group.
