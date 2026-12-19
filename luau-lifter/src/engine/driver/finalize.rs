@@ -337,6 +337,11 @@ pub(super) fn prepare(
     if chunk.functions[chunk.main].flags & deserializer::function::LPF_NATIVE_MODULE != 0 {
         body.0.insert(0, ast::Comment::hot("native").into());
     }
+    if ast::env_flag!("MEDAL_CHECK_NAMES") {
+        for misread in ast::name_scopes::misread_names(body) {
+            eprintln!("NAMES {misread}");
+        }
+    }
     // No expression/condition mutation is permitted after this point.
     {
         let _span = ast::telemetry::Span::new("S_RETURN_TYPES");

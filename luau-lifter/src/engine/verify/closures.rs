@@ -6,16 +6,24 @@ use super::super::{
     ir::*,
     plan::{Action, RegionPlan},
 };
-use super::variables::Variables;
+use super::{control::Scopes, variables::Variables};
 use crate::{instruction::Instruction, op_code::OpCode::*};
 
 pub(super) fn check(
     ir: &FunctionIr<'_>,
     plan: &RegionPlan,
     variables: &Variables,
+    scopes: &Scopes,
     id: OpId,
 ) -> Result<(), Issue> {
     let op = ir.op(id);
+    let in_scope = |binding: BindingId| {
+        if scopes.declares(ir, plan, plan.sites[binding.index()], id) {
+            Ok(())
+        } else {
+            Err(op.pc.issue(Refusal::Unsafe("binding_scope")))
+        }
+    };
     let bad = || op.pc.issue(Refusal::Unsafe("capture_protocol"));
     let site = ir
         .closures
@@ -60,6 +68,7 @@ pub(super) fn check(
                 if ir.reads[read] != value || ir.value(value).reg != Reg(b) {
                     return Err(bad());
                 }
+                in_scope(binding)?;
                 if !variables.settled(ir, plan, binding, id) {
                     return Err(op.pc.issue(Refusal::Unsupported("captured_variable")));
                 }
@@ -67,13 +76,14 @@ pub(super) fn check(
             (Capture::Reference(cell), 1) if !site.shared_constant => {
                 let read = reads.next().ok_or_else(bad)?;
                 let source = ir.reads[read];
+                let binding = plan.bindings[source.index()].ok_or_else(bad)?;
                 if plan.inputs[read] != source
-                    || plan.bindings[source.index()].is_none()
                     || ir.value(source).reg != Reg(b)
                     || !matches!(ir.cells.get(cell.index()), Some(Cell::Local { reg, .. }) if *reg == Reg(b))
                 {
                     return Err(bad());
                 }
+                in_scope(binding)?;
             }
             _ => return Err(bad()),
         }

@@ -1,0 +1,40 @@
+//! Every name a script prints means the variable it stands for.
+
+use std::process::Command;
+
+#[test]
+fn every_fixture_prints_names_in_their_scope() {
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(fixtures).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "luaubc") {
+            continue;
+        }
+        let run = Command::new(env!("CARGO_BIN_EXE_luau-lifter"))
+            .arg(&path)
+            .env("MEDAL_CHECK_NAMES", "1")
+            .output()
+            .unwrap();
+        let misread: Vec<_> = String::from_utf8_lossy(&run.stderr).lines()
+            .filter(|line| line.starts_with("NAMES")).map(str::to_owned).collect();
+        assert!(misread.is_empty(), "{}: {misread:?}", path.display());
+        checked += usize::from(run.status.success());
+    }
+    assert!(checked > 100, "{checked}");
+}
+
+/// `luau-compile --binary -O2 -g1 variable_of_the_staying_branch.luau`
+#[test]
+fn a_variable_stored_where_the_function_goes_on_is_declared_above() {
+    let source = luau_lifter::try_decompile_bytecode_with_options(
+        include_bytes!("fixtures/variable_of_the_staying_branch.luaubc"), 1, None, Default::default())
+        .expect("fixture decompiles");
+    for lines in [
+        "\tlocal connection\n",
+        "\t\tconnection = object:Once(callback)\n",
+        "\t\tif connection then\n\t\t\tconnection:Disconnect()\n\t\t\tconnection = nil\n",
+    ] {
+        assert!(source.contains(lines), "{lines}\n{source}");
+    }
+}

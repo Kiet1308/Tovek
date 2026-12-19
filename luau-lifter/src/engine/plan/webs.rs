@@ -146,6 +146,7 @@ impl Webs {
             }
         }
         webs.placed.sort_unstable();
+        webs.outlive(ir, flow, &inner);
         if webs.parent.is_empty() && webs.shared.is_empty() {
             return webs;
         }
@@ -234,6 +235,33 @@ impl Webs {
                 {
                     open.retain(|&(held, ..)| held != reg);
                     open.push((reg, range, None));
+                }
+            }
+        }
+    }
+
+    /// A value a closure made outside the branch that makes it shares, the
+    /// other branch leaving the function: `local x if c then x = f() else
+    /// return end g(function() x() end)`. Stored once, it still needs a
+    /// declaration above.
+    fn outlive(&mut self, ir: &FunctionIr<'_>, flow: &Flow, inner: &dyn Fn(ValueId) -> bool) {
+        if ir.blocks.len() == 1 {
+            return;
+        }
+        for op in ir.closures.iter().map(|site| ir.op(site.op)) {
+            for &value in &ir.reads[op.reads.indices()] {
+                let Definition::Result(made) = ir.value(value).definition else {
+                    continue;
+                };
+                let (made, read) = (ir.op(made).block, op.block);
+                if made != read
+                    && !flow.encloses(flow.lexical[made.index()], flow.lexical[read.index()])
+                    && !inner(value)
+                    && self.root(value).is_none()
+                {
+                    self.join(ir.values.len(), value, value);
+                    let root = self.find_root(value);
+                    self.size[root as usize] += 1;
                 }
             }
         }

@@ -195,7 +195,7 @@ fn replay<'ir, 'code>(
                 Some(Action::Statement)
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
-                closures::check(ir, &plan, &replay.variables, id)?;
+                closures::check(ir, &plan, &replay.variables, &replay.scopes, id)?;
                 Some(step.action)
             }
             _ if let Form::Boolean(comparison) = op.form => {

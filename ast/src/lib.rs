@@ -102,6 +102,7 @@ pub mod library_constants;
 pub mod link_upvalues;
 pub mod literal_sharing;
 mod r#return;
+pub mod name_scopes;
 mod select_value;
 pub mod set_list;
 mod side_effects;
