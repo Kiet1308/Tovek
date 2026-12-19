@@ -1159,9 +1159,11 @@ fn try_rewrite(
                         return;
                     }
                 }
-                let call = Call::new(RValue::Local(t.f_local.clone()), args).reconstructed(
+                let mut call = Call::new(RValue::Local(t.f_local.clone()), args).reconstructed(
                     if t.arithmetic.is_some() { crate::call_origins::Kind::ArithmeticDeinline }
                     else { crate::call_origins::Kind::ExpressionDeinline });
+                // A target returns one value: the last item of a list stays one.
+                call.one_result = true;
                 let call = if negated {
                     RValue::Unary(crate::Unary::new(RValue::Call(call), crate::UnaryOperation::Not))
                 } else {

@@ -799,7 +799,7 @@ impl OpenListSnapshots {
             let mut positional = original.0.iter().filter(|(key, _)| key.is_none()).count();
             let mut keyed = original.0.len() - positional;
             if original.0.len() > 32 || keyed > hash as usize
-                || original.0.last().is_some_and(|(key, value)| key.is_none() && expands(value))
+                || ends_open(original)
                 || original.0.iter().any(|(key, value)| key.as_ref().is_some_and(|key| !self.can_snapshot_key(key, value, function)))
             {
                 index += 1; continue;

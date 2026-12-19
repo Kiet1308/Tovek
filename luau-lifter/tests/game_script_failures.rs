@@ -106,3 +106,12 @@ fn a_captured_variable_in_a_loop_register_is_its_own() {
     let source = decompile(include_bytes!("fixtures/captured_after_loop.luaubc"));
     assert!(source.contains("\tfor i = 1, 10 do\n\t\temit(i)\n\tend\n\tlocal v = 0.5\n"), "{source}");
 }
+
+/// "an open SETLIST without a proved native constructor" (fuzzing): the last of
+/// the items before the call in between is itself a rebuilt call, of one value.
+#[test]
+fn a_call_between_the_items_of_an_open_list() {
+    let source = decompile(include_bytes!("fixtures/open_list_after_call.luaubc"));
+    assert!(!source.contains("table.pack"), "{source}");
+    assert!(source.contains("rest(\"c\")"), "{source}");
+}

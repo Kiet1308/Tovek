@@ -7556,6 +7556,7 @@ fn absorb_arguments(
     let result_taken = result.as_ref().is_some_and(|result| taken.iter().any(|(_, local, _)| local == result));
     let taken_at: Vec<usize> = taken.iter().map(|(at, ..)| *at).collect();
     let found_args = hit.args.clone();
+    let moved = !taken_at.is_empty() || spread.is_some();
     for (at, _, init) in taken {
         hit.args[at] = crate::untruncated(init);
     }
@@ -7568,7 +7569,7 @@ fn absorb_arguments(
     // A call taken in last gives all its values (`h("", bump(), nil)`).
     fill_left_out(&mut hit.args, hit.read_arity);
     // The host holds the call already: its arguments too.
-    if !taken_at.is_empty()
+    if moved
         && !into_host
         && let Some(host) = &mut hit.host
     {
