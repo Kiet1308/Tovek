@@ -45,10 +45,13 @@ jobs:
           git clone https://github.com/luau-lang/luau.git "$RUNNER_TEMP/luau"
           git -C "$RUNNER_TEMP/luau" checkout --quiet "$LUAU_COMMIT"
           cmake -S "$RUNNER_TEMP/luau" -B "$RUNNER_TEMP/luau-build" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI --parallel 4
+          cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI Luau.Ast.CLI --parallel 4
           cmake -S scripts/benchmark_vm -B "$RUNNER_TEMP/benchmark-vm" \
             -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
           cmake --build "$RUNNER_TEMP/benchmark-vm" --target benchmark-vm --parallel 4
+          cmake -S scripts/mock_world -B "$RUNNER_TEMP/mock-world" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
+          cmake --build "$RUNNER_TEMP/mock-world" --target mock-world --parallel 4
 
       - name: Fuzz a new seed range
         env:
@@ -62,6 +65,21 @@ jobs:
             --mutate --reduce \
             --work "$RUNNER_TEMP/fuzz" --report "$RUNNER_TEMP/fuzz.json"
 
+      - name: Fuzz in the mock Roblox
+        if: ${{ !cancelled() }}
+        env:
+          SEEDS: ${{ github.event.inputs.seeds || '5000' }}
+        run: |
+          python3 scripts/mock_fuzz.py \
+            --tool "target/release/luau-lifter {input}" \
+            --tool "target/release/luau-lifter {input} --engine general" \
+            --mock "$RUNNER_TEMP/mock-world/mock-world" \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
+            --source luau-lifter/tests/fixtures \
+            --seed-start "$(( 1000000 + ${{ github.run_number }} * SEEDS ))" --seeds "$SEEDS" \
+            --work "$RUNNER_TEMP/mock-fuzz" --report "$RUNNER_TEMP/mock-fuzz.json"
+
       - name: Upload failures and reduced programs
         if: failure()
         uses: actions/upload-artifact@v6
@@ -70,3 +88,5 @@ jobs:
           path: |
             ${{ runner.temp }}/fuzz.json
             ${{ runner.temp }}/fuzz/seed*/**
+            ${{ runner.temp }}/mock-fuzz.json
+            ${{ runner.temp }}/mock-fuzz/failures/**

@@ -653,6 +653,33 @@ gọn của ca lỗi.
 python scripts/fuzz_roundtrip.py --compiler /path/to/luau-compile --vm /path/to/benchmark-vm --lifter target/release/luau-lifter --seeds 500 --mutate --reduce --work out/fuzz --report out/fuzz.json
 ```
 
+### Fuzz trong Roblox giả
+
+`scripts/mock_world` chạy bytecode gốc và source đã decompile trong cùng một thế giới
+giả: mọi global, member và kết quả mà script không tự tạo là một vật giả mang tên
+đường đi tới nó (`game:GetService()@1.LocalPlayer@5`). Hai bên phải khớp từng sự kiện
+theo thứ tự: lời gọi ra ngoài, phép ghi, lỗi, giá trị trả về. Nhờ vậy chương trình
+không cần tự in kết quả, và một lời gọi bị bỏ, gọi nhầm hàm hay đổi thứ tự đều lộ ra.
+Hàm mà script đưa ra ngoài (`:Connect(...)`, `task.spawn`, bảng trả về) được gọi lại
+với đối số giả; hạt giống của thế giới giả đổi một số giá trị thành chuỗi, số hay `nil`
+để đi vào nhiều nhánh.
+
+`scripts/mock_fuzz.py` biến đổi mã Luau bất kỳ rồi so từng biến thể với chính bytecode
+của nó, nên phép biến đổi không cần giữ nguyên hành vi. Các phép biến đổi lấy từ những
+dạng đã từng gây lỗi: dồn câu lệnh vào một dòng, tách biểu thức ra biến tạm, vế phải của
+`and`/`or` tính trước, hàm phụ dùng chung giữa các hàm xử lý sự kiện, `...` chuyển tiếp,
+vòng thông dịch với biến sống qua các lượt, bảng có metatable. Ca lỗi được rút gọn bằng
+cách bỏ dần câu lệnh và giữ trong `--work`.
+
+```sh
+cmake -S scripts/mock_world -B out/mock-world -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
+cmake --build out/mock-world --target mock-world --parallel 4
+python scripts/mock_fuzz.py --tool "target/release/luau-lifter {input}" --tool "target/release/luau-lifter {input} --engine general" --mock out/mock-world/mock-world --compiler /path/to/luau-compile --ast /path/to/luau-ast --source luau-lifter/tests/fixtures --seeds 2000 --work out/mock-fuzz --report out/mock-fuzz.json
+```
+
+`--tool` đưa nhiều lần thì mỗi ca rút một cấu hình. `--bytecode DIR --key 203` so thẳng
+các file bytecode Roblox có sẵn thay vì biến đổi source.
+
 Manifest phân tích batch dùng `corpus_hash_algorithm: ordered-content-sha256-v2`:
 băm đường dẫn theo thứ tự cùng SHA-256 của chính dữ liệu mỗi worker đã đọc.
 Giá trị này khác thuật toán corpus cũ; chỉ so sánh hash khi cùng tên thuật toán.
