@@ -51,8 +51,7 @@ pub(super) fn check_control(
             });
         }
         return Err(DecompileFailure {
-            message: "control-flow structuring failed: residual goto/label would be invalid Luau"
-                .to_string(),
+            message: super::RESIDUAL_CONTROL.to_string(),
             diagnostics: function_diagnostics,
         });
     }

@@ -92,6 +92,12 @@ pub struct Function {
     pub moved_versions: Vec<Vec<(usize, Option<RcLocal>)>>,
     /// Per node index, how many temporaries the lifter moved into their reader.
     pub moved_temporaries: Vec<usize>,
+    /// Empty blocks that head a loop: without one, its loop and the one inside
+    /// it would share a header again.
+    pub loop_headers: FxHashSet<NodeIndex>,
+    /// The variables of a `for` join none from outside its body. Such a one
+    /// often has a prettier spelling, and some loops have no other.
+    pub loops_apart: bool,
     /// Luau inlined it elsewhere: its body keeps the shape of its copies,
     /// whose arguments and results have registers of their own.
     pub inlined_elsewhere: bool,
@@ -132,6 +138,8 @@ impl Function {
             minted_ids: 0,
             globals: Default::default(),
             may_hold_closures: true,
+            loop_headers: FxHashSet::default(),
+            loops_apart: false,
             orphans: Vec::new(),
             single_block: false,
             straight: None,
@@ -187,6 +195,8 @@ impl Function {
             usages: None,
             settled: None,
             moved_versions: self.moved_versions.clone(),
+            loop_headers: self.loop_headers.clone(),
+            loops_apart: self.loops_apart,
             inlined_elsewhere: self.inlined_elsewhere,
             keep_imports: self.keep_imports,
             reassigned_captures: self.reassigned_captures.clone(),

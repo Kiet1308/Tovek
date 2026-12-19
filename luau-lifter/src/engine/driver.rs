@@ -62,6 +62,7 @@ pub(super) fn run<'a>(
     };
     let mut sharing = Default::default();
     let mut calls = Default::default();
+    let mut loops_apart = false;
     let mut stats_report = EngineReport::default();
     let mut remaining = limits.attempts;
     // Functions that failed with calls put back in them.
@@ -75,7 +76,7 @@ pub(super) fn run<'a>(
         if let Some(report) = report.as_deref_mut() {
             report.attempts += 1;
         }
-        let ctx = Context::new(request, &facts, options, sharing);
+        let ctx = Context::new(request, &facts, options, sharing, loops_apart);
         match attempt(
             &ctx,
             &mut raw,
@@ -86,6 +87,7 @@ pub(super) fn run<'a>(
             Ok(artifact) => return Ok(artifact),
             Err(Stop::Sharing(next)) => sharing = next,
             Err(Stop::Compact) => options.compact_style = true,
+            Err(Stop::Failure(failure)) if !loops_apart && failure.message == RESIDUAL_CONTROL => loops_apart = true,
             // A call may not fit where the code it stands for does: once more
             // with that code as it is, in the functions that failed if they
             // are known, and else in all.
@@ -118,6 +120,9 @@ pub(super) fn run<'a>(
     }
 }
 
+/// What is said where some control flow has no source form.
+const RESIDUAL_CONTROL: &str = "control-flow structuring failed: residual goto/label would be invalid Luau";
+
 #[derive(Debug)]
 enum Stop {
     Failure(DecompileFailure),
@@ -137,6 +142,8 @@ struct Context<'a, 'input> {
     facts: &'a Facts<'input>,
     options: DecompileOptions,
     sharing: Sharing,
+    /// See [`cfg::function::Function::loops_apart`].
+    loops_apart: bool,
     globals: std::sync::Arc<ast::ChunkGlobals>,
     vector_spelling: ast::materialize_vectors::VectorSpelling,
 }
@@ -157,6 +164,7 @@ impl<'a, 'input> Context<'a, 'input> {
         facts: &'a Facts<'input>,
         options: DecompileOptions,
         sharing: Sharing,
+        loops_apart: bool,
     ) -> Self {
         let mut globals = facts.globals.clone();
         if sharing > ast::coalesce_locals::Sharing::Deferred {
@@ -173,6 +181,7 @@ impl<'a, 'input> Context<'a, 'input> {
             facts,
             options,
             sharing,
+            loops_apart,
             globals,
             vector_spelling,
         }

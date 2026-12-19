@@ -1630,8 +1630,8 @@ fn split_shared_loop_headers(function: &mut Function) {
                         || distinct.iter().any(|other| *other != nodes && other.contains(&target))
                 })
             });
-            let mut inner = distinct.iter().copied().filter(|nodes| leaves_into_others(nodes));
-            let (Some(inner), None) = (inner.next(), inner.next()) else { return None };
+            // Of several the innermost: its back edge stands first in the code.
+            let inner = distinct.iter().copied().find(|nodes| leaves_into_others(nodes))?;
             let inner_latches = latches.iter().zip(&loops).filter(|(_, nodes)| *nodes == inner).map(|(&latch, _)| latch);
             Some((header, inner_latches.collect::<Vec<_>>()))
         });
@@ -1647,6 +1647,7 @@ fn split_shared_loop_headers(function: &mut Function) {
             function.set_edges(node, edges);
         }
         function.set_edges(outer, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        function.loop_headers.insert(outer);
         if entry == header {
             function.set_entry(outer);
         }

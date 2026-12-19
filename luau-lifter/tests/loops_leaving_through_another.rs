@@ -27,8 +27,37 @@ fn a_repeat_and_a_while_on_one_instruction() {
     assert!(source.contains("until not D"), "{source}");
 }
 
+/// The same loops over globals alone: no local passes through the header of the
+/// `repeat`, which stays a block of its own all the same.
+#[test]
+fn a_repeat_and_a_while_that_change_no_local() {
+    let source = decompile(include_bytes!("fixtures/repeat_around_while_globals_O0.luaubc"));
+    assert!(source.contains("repeat\n\twhile true do"), "{source}");
+}
+
 /// The fuzzer's own mutant of the ppm arithmetic coder, at -O0 -g2.
 #[test]
 fn the_ppm_mutant_decompiles() {
     decompile(include_bytes!("fixtures/one_pass_around_while_O0g2.luaubc"));
+}
+
+/// The variable of a `for` joined one outside its body: no `for` declares that.
+/// Compiled with `luau-compile --binary -O2`, at -g0 and -g1.
+#[test]
+fn a_loop_variable_that_goes_out() {
+    for bytecode in [&include_bytes!("fixtures/loop_variable_taken_out_g0.luaubc")[..], include_bytes!("fixtures/loop_variable_taken_out_g1.luaubc")] {
+        let source = decompile(bytecode);
+        assert!(source.contains("print(\"each\", "), "{source}");
+        assert!(!source.contains("controlFlowState"), "{source}");
+    }
+}
+
+/// Three loops that start at one instruction. Compiled with
+/// `luau-compile --binary -O0 -g0`.
+#[test]
+fn two_repeats_and_a_while_on_one_instruction() {
+    let source = decompile(include_bytes!("fixtures/three_loops_on_one_instruction_O0.luaubc"));
+    for end in ["until not E", "until not D"] {
+        assert!(source.contains(end), "{source}");
+    }
 }

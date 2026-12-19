@@ -1340,11 +1340,12 @@ impl<'a> Destructor<'a> {
             for (stat_index, mut assigns) in replace_map.into_iter().rev() {
                 // A constant in a register below was loaded before.
                 let mut loaded = Vec::new();
-                assigns.retain(|assign| {
-                    let place = self.loaded_at(node, stat_index, assign, &numbers);
-                    if let Some(place) = place { loaded.push((place, assign.clone())); }
-                    place.is_none()
-                });
+                for index in (0..assigns.len()).rev() {
+                    if let Some(place) = self.loaded_at(node, stat_index, &assigns[..index], &assigns[index], &numbers) {
+                        loaded.push((place, assigns.remove(index)));
+                    }
+                }
+                loaded.reverse();
                 let block = self.function.block_mut(node).unwrap();
                 block.splice(
                     stat_index..stat_index + 1,
@@ -1359,9 +1360,11 @@ impl<'a> Destructor<'a> {
 
     /// Where the constant `assign` stores before the statement at `index` was
     /// loaded: above what went into registers above its own, which it is no
-    /// operand of.
-    fn loaded_at(&self, node: NodeIndex, index: usize, assign: &ast::Assign, numbers: &FxHashMap<u64, u8>) -> Option<usize> {
+    /// operand of. One of the copies `before` it may still move the value the
+    /// constant replaces (`b = c; c = 3`).
+    fn loaded_at(&self, node: NodeIndex, index: usize, before: &[ast::Assign], assign: &ast::Assign, numbers: &FxHashMap<u64, u8>) -> Option<usize> {
         let ([ast::LValue::Local(target)], [ast::RValue::Literal(_)]) = (&assign.left[..], &assign.right[..]) else { return None };
+        if before.iter().any(|copy| copy.values_read().contains(&target)) { return None; }
         let number = numbers.get(&target.stable_id())?;
         let block = self.function.block(node).unwrap();
         let above = block[..index].iter().rev().take_while(|statement| matches!(statement, ast::Statement::Assign(before)
@@ -1802,6 +1805,42 @@ impl<'a> Destructor<'a> {
         })
     }
 
+    /// The places in `blocks` of the body of the `for` that gives `local`.
+    fn body_of_result(&self, local: Id) -> Option<std::ops::Range<u32>> {
+        let definition = self.locals[local].definition;
+        if definition == Point::NOWHERE || self.terminal_block.is_some() {
+            return None;
+        }
+        let node = self.blocks[definition.order() as usize];
+        if !self.is_for_next(node)
+            || !self.function.block(node).unwrap().last().unwrap().values_written().contains(&self.locals.name(local))
+        {
+            return None;
+        }
+        let body = self.function.edges(node).find(|edge| edge.weight().branch_type == BranchType::Then)?.target();
+        let first = self.order[body.index()];
+        (self.function.predecessor_blocks(body).count() == 1).then(|| first..self.subtree_end[first as usize])
+    }
+
+    /// `frames, frame = frame, frames` in `for _, frame in frames`, or `value =
+    /// child` on the way out: `for` declares its variables anew, so one is no
+    /// variable that a value from outside the body goes into.
+    fn takes_loop_result_out(&self, left: Id, right: Id) -> bool {
+        self.group(left) != self.group(right)
+            && [(left, right), (right, left)].into_iter().any(|(result, other)| {
+                self.body_of_result(result).is_some_and(|body| {
+                    let outside = |local: Id| {
+                        let definition = self.locals[local].definition;
+                        definition != Point::NOWHERE && !body.contains(&definition.order())
+                    };
+                    match self.locals[other].class {
+                        NONE => outside(other),
+                        class => self.class(class).locals().any(outside),
+                    }
+                })
+            })
+    }
+
     fn is_for_next(&self, node: NodeIndex) -> bool {
         self.function
             .block(node)
@@ -1832,6 +1871,7 @@ impl<'a> Destructor<'a> {
             return false;
         }
         !self.would_make_loop_result_a_cell(left, right)
+            && !(self.function.loops_apart && self.takes_loop_result_out(left, right))
             && (self.try_coalesce_copy_by_value(left, right) || self.try_coalesce_copy_by_sharing(left, right))
     }
 
@@ -3560,5 +3600,50 @@ fn update_operand(value: &ast::RValue) -> Option<&RcLocal> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod copies_beside_constants {
+    use super::*;
+    use ast::{Assign, Index, Literal, RValue, Return, Statement};
+
+    /// `a = a[b]; b = c; c = 3`: the constant goes into a register below that
+    /// of `a`, but the copy before it still reads what it replaces.
+    #[test]
+    fn a_constant_stays_behind_the_copy_of_the_value_it_replaces() {
+        let locals = (0..5).map(|_| RcLocal::default()).collect::<Vec<_>>();
+        let [a, b, c, next, test] = &locals[..] else { unreachable!() };
+        let mut groups = [(a, 0), (b, 1), (c, 2), (next, 0)]
+            .map(|(local, group)| (local.clone(), group)).into_iter().collect::<RegisterGroups>();
+        groups.numbers = vec![6, 1, 2];
+        let mut function = Function::new(0);
+        function.parameters = vec![test.clone()];
+        let [entry, head, body, exit] = [(); 4].map(|()| function.new_block());
+        function.set_entry(entry);
+        let read = |local: &RcLocal| RValue::Local(local.clone());
+        let branch = ast::If::new(read(test), Default::default(), Default::default());
+        function.block_mut(head).unwrap().push(branch.into());
+        function.block_mut(body).unwrap()
+            .push(Assign::new(vec![next.clone().into()], vec![Index::new(read(a), read(b)).into()]).into());
+        function.block_mut(exit).unwrap().push(Return::new(vec![read(a), read(b), read(c)]).into());
+        let edge = |arguments| BlockEdge { branch_type: BranchType::Unconditional, arguments };
+        let given = [a, b, c].map(|local| (local.clone(), Literal::Nil.into())).to_vec();
+        function.set_edges(entry, vec![(head, edge(given))]);
+        function.set_edges(head, vec![(body, BlockEdge::new(BranchType::Then)), (exit, BlockEdge::new(BranchType::Else))]);
+        let three = RValue::Literal(Literal::Number(3.0));
+        let given = vec![(a.clone(), read(next)), (b.clone(), read(c)), (c.clone(), three.clone())];
+        function.set_edges(body, vec![(head, edge(given))]);
+
+        Destructor::new(&mut function, IndexMap::default(), FxHashSet::default()).with_register_groups(&groups).destruct();
+
+        let block = function.block(body).unwrap();
+        let assigns = block.iter().map(|statement| match statement {
+            Statement::Assign(assign) => (assign.left[0].as_local().unwrap(), &assign.right[0]),
+            other => panic!("{other}"),
+        }).collect::<Vec<_>>();
+        let constant = assigns.iter().position(|(_, value)| **value == three).unwrap();
+        let copy = assigns.iter().position(|(_, value)| value.as_local() == Some(assigns[constant].0)).unwrap();
+        assert!(copy < constant, "{block}");
     }
 }

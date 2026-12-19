@@ -355,7 +355,7 @@ pub fn structure_jumps(function: &mut Function, dominators: &mut Option<Dominato
             let shared_transfer = block.is_empty() && !jump.weight().arguments.is_empty()
                 && function.predecessor_blocks(node).nth(1).is_some()
                 && joins_loop_exits(function, known(function, dominators), node);
-            if block.is_empty() && !shared_transfer {
+            if block.is_empty() && !shared_transfer && !function.loop_headers.contains(&node) {
                 let mut remove = true;
                 predecessors.clear();
                 predecessors.extend(function.predecessor_blocks(node));

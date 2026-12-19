@@ -93,6 +93,7 @@ pub(super) fn lower(
     let self_updates = &facts.self_updates;
     let options = ctx.options;
     let sharing = ctx.sharing;
+    let loops_apart = ctx.loops_apart;
     let emit_upvalue_analysis = ctx.request.analysis;
     let main = Arc::clone(&lifted.first().unwrap().0);
     // Lifting (above) minted ids below the stride. Each function has a
@@ -118,7 +119,7 @@ pub(super) fn lower(
     // deterministic regardless of completion order, then build the map.
     let decompile_one = |(func_idx, (ast_function, function, upvalues_in)): (usize, Unit)| {
         use std::panic;
-        let function = match function {
+        let mut function = match function {
             Work::General(function) => function,
             Work::Checked(trace) => return (ByAddress(ast_function), upvalues_in, None, trace),
         };
@@ -133,6 +134,7 @@ pub(super) fn lower(
         // script. Do not introduce id minting above this line or move the
         // serial tail into a rayon region without an equivalent re-base.
         ast::set_local_id_base((func_idx as u64 + 1) * ID_STRIDE);
+        function.loops_apart = loops_apart;
         let function_id = function.id;
         let twin = !function.inlined_elsewhere
             && inlined_prototypes
