@@ -1492,12 +1492,13 @@ pub fn inline_with_readonly_captures(
                             // when its only call sites were inlined away by the Luau -O2
                             // compiler (leaving the binding unused). We recover it as a
                             // marked `local function` definition + reconstructed calls
-                            // instead of deleting it. Anonymous dead closures are still
-                            // removed as before.
-                            let keep_named_closure = matches!(
-                                rvalue,
-                                ast::RValue::Closure(c) if c.function.lock().name.is_some()
-                            );
+                            // instead of deleting it. One whose code Luau put nowhere is
+                            // a function the source never uses: Roblox's compiler gives
+                            // its register to the next local at once.
+                            let keep_closure = matches!(rvalue, ast::RValue::Closure(c) if {
+                                let function = c.function.lock();
+                                function.name.is_some() || !function.inlined_by_compiler
+                            });
                             // An unused binding whose RHS can RAISE must NOT be deleted:
                             // evaluating e.g. `a < b` (type error), `t.x` (index nil) or
                             // `#x` is observable, even though `has_side_effects` reports it
@@ -1517,7 +1518,7 @@ pub fn inline_with_readonly_captures(
                             // Only the empty `{}` stays disposable.
                             let keep_const_table =
                                 matches!(rvalue, ast::RValue::Table(t) if !t.0.is_empty());
-                            if !keep_named_closure && !keep_can_raise && !keep_const_table {
+                            if !keep_closure && !keep_can_raise && !keep_const_table {
                                 // An anonymous function literal Luau inlined everywhere
                                 // (a callback a copy called in place, `activate(key,
                                 // function() ... end)`): kept aside for the de-inliner,
