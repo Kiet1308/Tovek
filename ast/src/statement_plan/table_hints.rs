@@ -3,13 +3,34 @@
 //! hint can change iteration order. Preserve explicitly recorded empty
 //! allocations by grouping the initializer when bracket spelling alone
 //! cannot keep the predictor from adding slots.
+//!
+//! One predicted field changes nothing: the first key stored into a table
+//! of no slots makes it one slot, the table a single predicted field starts
+//! as. From two fields on the tables differ (in the VM, 1 of 1,000 random
+//! store sequences walked differently with two fields, 445 with three, none
+//! with one), so only then is the initializer grouped.
 use crate::{Assign, LValue, Literal, RValue, Select, Statement, TableShape, formatter::Formatter};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Default)]
 pub(crate) struct TableHints {
-    empty: FxHashMap<u64, bool>,
+    empty: FxHashMap<u64, Predicted>,
     small_loops: FxHashSet<u64>,
+}
+
+/// What the compiler would size a plain `{}` from.
+#[derive(Default)]
+struct Predicted {
+    /// The fields stored with a dot, each once.
+    fields: Vec<Vec<u8>>,
+    /// A store at `[1]`, or at the counter of a short loop from one.
+    indexed: bool,
+}
+
+impl Predicted {
+    fn grouped(&self) -> bool {
+        self.indexed || self.fields.len() > 1
+    }
 }
 
 fn empty(value: &RValue) -> bool {
@@ -57,33 +78,34 @@ impl TableHints {
             let RValue::Local(local) = &*index.left else {
                 continue;
             };
-            let Some(group) = self.empty.get_mut(&local.stable_id()) else {
+            let Some(predicted) = self.empty.get_mut(&local.stable_id()) else {
                 continue;
             };
-            if *group {
-                continue;
-            }
-            *group = match &*index.right {
+            match &*index.right {
                 RValue::Literal(Literal::String(name)) => {
-                    Formatter::<String>::is_valid_name(name)
+                    if Formatter::<String>::is_valid_name(name)
                         && (matches!(&a.right[..], [RValue::Closure(_)])
                             || !local.0.lock().4.bracket_stores)
+                        && !predicted.fields.contains(name)
+                    {
+                        predicted.fields.push(name.clone());
+                    }
                 }
-                RValue::Literal(Literal::Number(1.0)) => true,
-                RValue::Local(counter) => self.small_loops.contains(&counter.stable_id()),
-                _ => false,
-            };
+                RValue::Literal(Literal::Number(1.0)) => predicted.indexed = true,
+                RValue::Local(counter) => predicted.indexed |= self.small_loops.contains(&counter.stable_id()),
+                _ => {}
+            }
         }
     }
 
     pub(crate) fn needed(&self) -> bool {
-        self.empty.values().any(|v| *v)
+        self.empty.values().any(Predicted::grouped)
     }
 
     pub(crate) fn grouped(&self, a: &Assign) -> bool {
         a.prefix
             && matches!((&a.left[..],&a.right[..]),([LValue::Local(local)],[value])
-            if empty(value) && self.empty.get(&local.stable_id())==Some(&true))
+            if empty(value) && self.empty.get(&local.stable_id()).is_some_and(Predicted::grouped))
     }
 }
 
@@ -133,7 +155,7 @@ mod tests {
             node_origin: Default::default(),
             upvalues: vec![Upvalue::Ref(outer.clone())],
             function: ByAddress(Arc::new(Mutex::new(Function {
-                body: Block(vec![write(&outer, field("member"))]),
+                body: Block(vec![write(&outer, field("member")), write(&outer, field("other"))]),
                 ..Default::default()
             }))),
         };
@@ -183,6 +205,14 @@ mod tests {
                 facts.observe(&decl.clone().into());
                 assert!(!facts.grouped(&decl));
                 facts.observe(&write(&table, key.clone()));
+                // One field, stored however often, sizes the table as its
+                // first store would anyway.
+                let named = matches!(&key, RValue::Literal(Literal::String(_)));
+                if named {
+                    facts.observe(&write(&table, key.clone()));
+                    assert!(!facts.grouped(&decl), "{shape:?}, {key:?}, wrap {wrap}");
+                    facts.observe(&write(&table, field("second")));
+                }
                 assert_eq!(
                     facts.grouped(&decl),
                     grouped,
