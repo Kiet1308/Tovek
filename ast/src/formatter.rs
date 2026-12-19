@@ -2497,7 +2497,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                     write!(self.output, "(")?;
                 }
                 // On a line of its own, a chain too long for it hangs.
-                if should_format && matches!(value, RValue::Binary(_)) {
+                if should_format && matches!(value, RValue::Binary(_) | RValue::IfExpression(_)) {
                     self.format_hanging_value(value)?;
                 } else {
                     self.format_rvalue(value)?;
