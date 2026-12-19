@@ -38,6 +38,7 @@ pub(super) fn run<'a>(
     let profile_context = profile::context(request.script_name, request.bytecode);
     let _profile_context = ast::telemetry::enter(profile_context.clone());
     let _profile_file = ast::telemetry::Span::new("DECOMPILE");
+    let watched = request.settings.frames == super::CallFrames::Relaxed;
     ast::telemetry::count("input_bytes", request.bytecode.len() as u64);
     let (mut facts, mut raw) = {
         let _span = ast::telemetry::Span::new("DESER_LIFT");
@@ -54,8 +55,7 @@ pub(super) fn run<'a>(
                 });
             }
             Input::Program(input) => {
-                let watched = request.settings.frames == super::CallFrames::Relaxed;
-                let calls = (!options.no_deinline).then_some(watched);
+                let calls = (!options.no_deinline).then_some((watched, &[][..]));
                 Facts::build(input, request.analysis, calls)?
             },
         }
@@ -64,6 +64,8 @@ pub(super) fn run<'a>(
     let mut calls = Default::default();
     let mut stats_report = EngineReport::default();
     let mut remaining = limits.attempts;
+    // Functions that failed with calls put back in them.
+    let mut kept = Vec::new();
     let mut report = report.or_else(|| stats::enabled().then_some(&mut stats_report));
     loop {
         remaining = remaining
@@ -85,7 +87,8 @@ pub(super) fn run<'a>(
             Err(Stop::Sharing(next)) => sharing = next,
             Err(Stop::Compact) => options.compact_style = true,
             // A call may not fit where the code it stands for does: once more
-            // with that code as it is.
+            // with that code as it is, in the functions that failed if they
+            // are known, and else in all.
             Err(stop @ (Stop::List(_) | Stop::Failure(_))) if facts.restored.any() => {
                 if ast::env_flag!("MEDAL_TRACE_RESTORE") {
                     eprintln!("RESTORE given up: {stop:?}");
@@ -95,7 +98,18 @@ pub(super) fn run<'a>(
                 else {
                     unreachable!("the same bytecode was read before");
                 };
-                (facts, _) = Facts::build(input, false, None)?;
+                let failed = match &stop {
+                    Stop::Failure(failure) => failure.diagnostics.iter()
+                        .filter_map(|diagnostic| diagnostic.function.strip_prefix('p')?.parse().ok())
+                        .filter(|&function: &usize| facts.restored.calls.get(function).is_some_and(|calls| !calls.is_empty()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let calls = (!failed.is_empty() && kept.is_empty()).then(|| {
+                    kept = failed;
+                    (watched, &kept[..])
+                });
+                (facts, _) = Facts::build(input, false, calls)?;
                 sharing = Default::default();
             }
             Err(Stop::List(next)) => calls = next,

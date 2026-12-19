@@ -4,7 +4,7 @@
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, marker::PhantomData, rc::Rc};
 use serde::Serialize;
 
-pub const PC_LIMIT: usize = 200_000;
+pub const PC_LIMIT: usize = 1_000_000;
 pub const REGION_LIMIT: usize = 8192;
 const OWNERS_PER_LINE: usize = 16;
 

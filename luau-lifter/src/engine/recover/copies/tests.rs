@@ -8,6 +8,8 @@ use crate::{
 };
 
 const CALLS: &[u8] = include_bytes!("../../../../tests/fixtures/restored_calls.luaubc");
+/// `luau-compile --binary -O2 -g1 restored_beside_pcall.luau`
+const BESIDE: &[u8] = include_bytes!("../../../../tests/fixtures/restored_beside_pcall.luaubc");
 
 fn chunk(bytecode: &[u8]) -> Option<Chunk<'_>> {
     match deserializer::deserialize(bytecode, 1) {
@@ -17,8 +19,16 @@ fn chunk(bytecode: &[u8]) -> Option<Chunk<'_>> {
 }
 
 fn restored(chunk: &mut Chunk<'_>) -> Restored {
+    restored_but_for(chunk, &[])
+}
+
+fn restored_but_for(chunk: &mut Chunk<'_>, kept: &[usize]) -> Restored {
     let mut lines: Vec<_> = chunk.functions.iter().map(decode_source_lines).collect();
-    restore(chunk, &mut lines, false)
+    restore(chunk, &mut lines, false, kept)
+}
+
+fn function_with(chunk: &Chunk<'_>, op: OpCode) -> usize {
+    chunk.functions.iter().position(|f| f.instructions.iter().any(|&code| opcode(code) == op)).unwrap()
 }
 
 /// The instructions of the input that calls replaced.
@@ -109,6 +119,62 @@ fn rewritten_bytecode_is_valid() {
         }
     }
     assert!(calls > 50, "{calls}");
+}
+
+#[test]
+fn protected_calls_and_vector_constants_stand_beside_restored_calls() {
+    let mut chunk = chunk(BESIDE).unwrap();
+    let guarded = function_with(&chunk, LOP_FASTPCALL);
+    // `fallback or vector.create(0, 1, 0)`
+    let offset = chunk.functions.iter().position(|f| f.instructions.iter().any(|&code| {
+        matches!(code, Instruction::BC { op_code: LOP_ORK, c, .. } if matches!(f.constants[usize::from(c)], Constant::Vector(..)))
+    })).unwrap();
+    let found = restored(&mut chunk);
+    assert_eq!((found.calls[guarded].len(), found.calls[offset].len()), (2, 1));
+}
+
+/// The caller ends its own variable after the copy, for each of its closures
+/// to have one.
+#[test]
+fn a_copy_takes_no_variable_of_its_caller_along() {
+    let ends = |chunk: &Chunk<'_>| -> Vec<usize> {
+        chunk.functions.iter()
+            .map(|f| f.instructions.iter().filter(|&&code| opcode(code) == LOP_CLOSEUPVALS).count())
+            .collect()
+    };
+    let mut chunk = chunk(BESIDE).unwrap();
+    let counters = function_with(&chunk, LOP_CLOSEUPVALS);
+    let before = ends(&chunk);
+    assert_eq!(restored(&mut chunk).calls[counters].len(), 1);
+    assert_eq!(ends(&chunk), before);
+}
+
+/// Only how far a function's jumps reach limits its size.
+#[test]
+fn a_long_function_gets_its_calls_back() {
+    let mut short = chunk(CALLS).unwrap();
+    let calls: Vec<usize> = restored(&mut short).calls.iter().map(Vec::len).collect();
+    let caller = (0..calls.len()).max_by_key(|&function| calls[function]).unwrap();
+    let mut long = chunk(CALLS).unwrap();
+    let mut lines: Vec<_> = long.functions.iter().map(decode_source_lines).collect();
+    let nothing = Instruction::BC { op_code: LOP_NOP, a: 0, b: 0, c: 0, aux: 0 };
+    let length = long.functions[caller].instructions.len() + 40_000;
+    long.functions[caller].instructions.resize(length, nothing);
+    let last = *lines[caller].last().unwrap();
+    lines[caller].resize(length, last);
+    let found = restore(&mut long, &mut lines, false, &[]);
+    assert!(calls[caller] > 1);
+    assert_eq!(found.calls[caller].len(), calls[caller]);
+}
+
+#[test]
+fn a_function_that_failed_keeps_its_copies_alone() {
+    let mut chunk = chunk(BESIDE).unwrap();
+    let guarded = function_with(&chunk, LOP_FASTPCALL);
+    let before = chunk.functions[guarded].instructions.len();
+    let found = restored_but_for(&mut chunk, &[guarded]);
+    assert!(found.calls[guarded].is_empty() && found.any());
+    assert_eq!(chunk.functions[guarded].instructions.len(), before);
 }
 
 #[test]

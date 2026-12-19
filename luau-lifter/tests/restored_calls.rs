@@ -107,3 +107,17 @@ fn every_call_and_every_helper_says_what_was_inlined() {
         }
     }
 }
+
+/// `luau-compile --binary -O2 -g1 restored_beside_pcall.luau`
+const BESIDE: &[u8] = include_bytes!("fixtures/restored_beside_pcall.luaubc");
+
+#[test]
+fn a_function_handed_to_a_call_is_no_local_to_call() {
+    let source = luau_lifter::try_decompile_bytecode_with_options(BESIDE, 1, None, Default::default())
+        .expect("fixture decompiles");
+    // Both functions do what `update` does. Neither has a name to call it by.
+    for handed in ["\tdata.changed:connect(function()\n\t\tupdate()", "\t\t\tdata.other.changed:connect(function()\n\t\t\t\tupdate()"] {
+        assert!(source.contains(handed), "{source}");
+    }
+    assert!(source.contains("local function update() -- 3 equivalent calls inferred from this helper"), "{source}");
+}

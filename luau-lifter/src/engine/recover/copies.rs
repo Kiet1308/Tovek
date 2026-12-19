@@ -36,8 +36,6 @@ use words::{Const, Word};
 const ROUNDS: usize = 8;
 const MAX_REGISTERS: usize = 250;
 const MAX_UPVALUES: usize = 200;
-/// Jumps hold sixteen bits.
-const MAX_WORDS: usize = 30_000;
 const MAX_HELPER_WORDS: usize = 4096;
 
 /// What became of the functions that calls were put back in.
@@ -108,11 +106,13 @@ struct Variable {
 }
 
 /// `watched`: whether code that reads the call stack may see the frames of these
-/// calls. A function that reads it itself is never called.
+/// calls. A function that reads it itself is never called. `kept`: functions
+/// whose copies stay as they are.
 pub(in crate::engine) fn restore(
     chunk: &mut Chunk<'_>,
     lines: &mut [Vec<Option<u32>>],
     watched: bool,
+    kept: &[usize],
 ) -> Restored {
     let count = chunk.functions.len();
     let mut restored = Restored {
@@ -144,7 +144,7 @@ pub(in crate::engine) fn restore(
         std::mem::swap(&mut round.flags, &mut flags);
         round.shapes = shapes;
         round.writes = RefCell::new(writes);
-        for caller in 0..count {
+        for caller in (0..count).filter(|caller| !kept.contains(caller)) {
             round.caller(caller);
         }
         let Round {
@@ -239,6 +239,8 @@ struct Round<'a, 'code> {
     placed: Vec<Vec<Placed>>,
     constants: Vec<Vec<Constant>>,
     upvalues: Vec<usize>,
+    /// How many words each function may still grow by ([`Self::room`]).
+    room: Vec<Option<usize>>,
     /// Code of a caller with the line of the copy before it.
     relabelled: Vec<Vec<(std::ops::Range<usize>, Option<u32>)>>,
     /// (function, home, register) -> the slot a new capture gets.
@@ -337,20 +339,25 @@ fn operations(code: &[Instruction]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// (register, instruction) of each write, and (instruction, first register) of
-/// each end of a scope, both in order.
+/// What ends the life of the locals of a function, each in order.
 struct Writes {
+    /// (register, instruction) of each write.
     of: Vec<(u8, usize)>,
+    /// (instruction, first register) of each end of a scope, and of each call:
+    /// what stands above the function it calls is gone afterwards.
     closes: Vec<(usize, u8)>,
+    /// (where it leads, the jump).
+    jumps: Vec<(usize, usize)>,
 }
 
 impl Writes {
     fn of(code: &[Instruction]) -> Self {
-        let (mut of, mut closes) = (Vec::new(), Vec::new());
+        let (mut of, mut closes, mut jumps) = (Vec::new(), Vec::new(), Vec::new());
         for pc in operations(code) {
-            if let Instruction::BC { op_code: LOP_CLOSEUPVALS, a, .. } = code[pc] {
+            if let Instruction::BC { op_code: LOP_CLOSEUPVALS | LOP_CALL | LOP_CALLFB, a, .. } = code[pc] {
                 closes.push((pc, a));
             }
+            jumps.extend(jump_target(code, pc).map(|target| (target, pc)));
             temporaries::accesses(code, pc, None, &mut |access, register| {
                 if access == Access::Write {
                     of.push((register, pc));
@@ -358,7 +365,8 @@ impl Writes {
             });
         }
         of.sort_unstable();
-        Self { of, closes }
+        jumps.sort_unstable();
+        Self { of, closes, jumps }
     }
 }
 
@@ -464,6 +472,7 @@ impl<'a, 'code> Round<'a, 'code> {
             placed: (0..count).map(|_| Vec::new()).collect(),
             constants: (0..count).map(|_| Vec::new()).collect(),
             upvalues: vec![0; count],
+            room: vec![None; count],
             relabelled: vec![Vec::new(); count],
             added: FxHashMap::default(),
         };
@@ -531,7 +540,6 @@ impl<'a, 'code> Round<'a, 'code> {
             return;
         }
         let mut live = None;
-        let mut grown = code.len();
         let mut pc = 0;
         // Code after a copy keeps the last line of the copy until the compiler
         // sets another: where a copy ends is for the comparison to tell.
@@ -554,7 +562,7 @@ impl<'a, 'code> Round<'a, 'code> {
                 stop = stop.min(code.len());
             }
             let mut begins = true;
-            if grown <= MAX_WORDS && self.eligible(helper) {
+            if self.eligible(helper) {
                 // The function that accounts for the most code, and of several the
                 // outermost, which comes last, is the one called.
                 let mut found = Vec::new();
@@ -585,7 +593,6 @@ impl<'a, 'code> Round<'a, 'code> {
                     found.iter().find_map(|copy| self.call(caller, copy, own, scopes))
                 });
                 if let Some(call) = call {
-                    grown += call.grown;
                     pc = call.end;
                     after = Some((helper, call.line));
                     continue;
@@ -952,6 +959,17 @@ impl<'a, 'code> Round<'a, 'code> {
         }
     }
 
+    /// Whether a register still has the function made in it at a later
+    /// instruction, and no way there goes around its making.
+    fn bound(&self, binder: Variable, to: usize) -> bool {
+        self.kept(binder, to) && {
+            let cache = self.writes.borrow();
+            let jumps = &cache[&binder.home].jumps;
+            let first = jumps.partition_point(|&(target, _)| target <= binder.at);
+            jumps[first..].iter().take_while(|&&(target, _)| target <= to).all(|&(_, jump)| jump > binder.at)
+        }
+    }
+
     fn held(&self, caller: usize, helper: usize, slot: u8, start: usize) -> Held {
         let Some(variable) = self.variable(helper, slot) else {
             return Held::Unknown;
@@ -976,6 +994,19 @@ impl<'a, 'code> Round<'a, 'code> {
         })
     }
 
+    /// How many words a function may still grow by: its longest jump has to
+    /// keep within sixteen bits.
+    fn room(&mut self, function: usize) -> &mut usize {
+        self.room[function].get_or_insert_with(|| {
+            let code = &self.chunk.functions[function].instructions;
+            let longest = operations(code)
+                .filter(|&pc| matches!(code[pc], Instruction::AD { .. }))
+                .filter_map(|pc| Some(jump_target(code, pc)?.abs_diff(pc)))
+                .max();
+            (i16::MAX as usize).saturating_sub(longest.unwrap_or(0) + 1)
+        })
+    }
+
     /// A capture of a local for `function`, which the functions around it pass
     /// on where they are not its home.
     fn capture(&mut self, function: usize, variable: Variable) -> Option<u8> {
@@ -991,7 +1022,7 @@ impl<'a, 'code> Round<'a, 'code> {
             // A temporary gives its register to the next function made.
             if site.pc <= variable.at
                 || site.register == variable.register
-                || !self.kept(variable, site.pc)
+                || !self.bound(variable, site.pc)
             {
                 return None;
             }
@@ -1001,11 +1032,11 @@ impl<'a, 'code> Round<'a, 'code> {
         };
         let slot = usize::from(self.chunk.functions[function].num_upvalues)
             + self.upvalues[function];
-        if slot >= MAX_UPVALUES || self.chunk.functions[site.parent].instructions.len() > MAX_WORDS
-        {
+        if slot >= MAX_UPVALUES || *self.room(site.parent) == 0 {
             return None;
         }
         self.upvalues[function] += 1;
+        *self.room(site.parent) -= 1;
         let at = site.pc + 1 + site.captures;
         self.edits[site.parent].push(Edit {
             start: at,

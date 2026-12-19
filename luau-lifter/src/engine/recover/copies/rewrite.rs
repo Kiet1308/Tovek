@@ -122,7 +122,7 @@ pub(super) fn apply(
         {
             let here = placed[pc];
             let offset = moved[target] as i64 - here as i64 - 1;
-            // The size limits on both keep every offset within its field.
+            // What each function may grow by keeps every offset in its field.
             match &mut code[here] {
                 Instruction::BC { c, .. } => *c = u8::try_from(offset).unwrap(),
                 Instruction::AD { d, .. } => *d = i16::try_from(offset).unwrap(),
@@ -198,7 +198,7 @@ fn registers(instruction: &mut Instruction, mut visit: impl FnMut(&mut u8)) {
     };
     match instruction {
         Instruction::BC { op_code, a, b, c, aux } => match op_code {
-            LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL => {}
+            LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL | LOP_FASTPCALL => {}
             LOP_CAPTURE if *a == 2 => {}
             LOP_FASTCALL1 | LOP_FASTCALL2K | LOP_CAPTURE => visit(b),
             LOP_FASTCALL2 => {

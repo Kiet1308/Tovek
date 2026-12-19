@@ -189,7 +189,12 @@ pub(super) fn read(chunk: &Chunk<'_>, function: usize, pc: usize) -> Option<(Wor
                         LOP_ANDK => LOP_AND,
                         _ => LOP_OR,
                     };
-                    Word::Act(Act { code: code as u8, ..act([register(b), known(scalar(usize::from(c)))?, None], 1) })
+                    let act = Act { code: code as u8, ..act([register(b), None, None], 1) };
+                    Word::Act(match scalar(usize::from(c)) {
+                        Some(value) => Act { reads: [register(b), Some(Operand::Constant(value)), None], ..act },
+                        // `offset or Vector3.zero`.
+                        None => Act { object: Some(usize::from(c)), ..act },
+                    })
                 }
                 LOP_SUBRK | LOP_DIVRK => {
                     let code = if op_code == LOP_SUBRK { LOP_SUB } else { LOP_DIV };
@@ -206,18 +211,21 @@ pub(super) fn read(chunk: &Chunk<'_>, function: usize, pc: usize) -> Option<(Wor
                 }),
                 // Which path a builtin takes, with the arguments of its call.
                 LOP_FASTCALL => Word::Act(Act { detail: u128::from(a), writes: (0, 0), ..plain }.named(op_code as u8)),
+                LOP_FASTPCALL => Word::Act(Act { detail: u128::from(a) | u128::from(b) << 8, ..plain }.named(op_code as u8)),
                 LOP_FASTCALL1 => {
                     Word::Act(Act { detail: u128::from(a), reads: [register(b), None, None], call: Some(pc + 1 + usize::from(c)), ..plain }.named(LOP_FASTCALL1 as u8))
                 }
                 LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
-                    let second = if op_code == LOP_FASTCALL2K {
-                        known(scalar(aux as usize))?
+                    let constant = op_code == LOP_FASTCALL2K;
+                    let second = if constant {
+                        scalar(aux as usize).map(Operand::Constant)
                     } else {
                         register((aux & 0xff) as u8)
                     };
+                    let object = (constant && second.is_none()).then_some(aux as usize);
                     let third = (op_code == LOP_FASTCALL3).then_some(Operand::Register((aux >> 8 & 0xff) as u8));
                     let code = if op_code == LOP_FASTCALL3 { LOP_FASTCALL3 } else { LOP_FASTCALL2 };
-                    Word::Act(Act { detail: u128::from(a), reads: [register(b), second, third], call: Some(pc + 1 + usize::from(c)), ..plain }.named(code as u8))
+                    Word::Act(Act { detail: u128::from(a), reads: [register(b), second, third], object, call: Some(pc + 1 + usize::from(c)), ..plain }.named(code as u8))
                 }
                 _ => return None,
             }

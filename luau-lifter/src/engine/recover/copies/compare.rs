@@ -677,6 +677,7 @@ impl<'code> Copy<'_, 'code> {
             *run.work = run.work.checked_sub(1).ok_or(Fault::Differs)?;
             let (word, next) = self.caller(*pc)?;
             let written = match word {
+                Word::Nothing if self.parts(*pc) => break,
                 Word::Nothing | Word::Jump => {
                     if let Some(from) = self.closes(self.caller, *pc) {
                         state.closing.retain(|&register| register < from);
@@ -711,6 +712,12 @@ impl<'code> Copy<'_, 'code> {
             Instruction::BC { op_code: LOP_CLOSEUPVALS, a, .. } => Some(a),
             _ => None,
         }
+    }
+
+    /// Whether the caller ends variables of its own here, shared before the
+    /// copy starts: a copy ends only those it made.
+    fn parts(&self, pc: usize) -> bool {
+        self.closes(self.caller, pc).is_some_and(|from| self.captured.iter().any(|register| register >= from))
     }
 
     /// The next operation of the caller, as [`Copy::seen`] finds it, without
@@ -1350,6 +1357,7 @@ impl<'code> Copy<'_, 'code> {
             let (word, next) = self.caller(pc)?;
             // Which returned value this puts in its place.
             let place = match word {
+                Word::Nothing if self.parts(pc) => break,
                 Word::Nothing => None,
                 Word::Jump => {
                     run.visited[pc - self.start] = true;

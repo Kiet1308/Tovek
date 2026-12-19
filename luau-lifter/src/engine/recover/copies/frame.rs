@@ -70,8 +70,6 @@ pub(super) struct Placed {
 pub(super) struct Call {
     pub end: usize,
     pub line: Option<u32>,
-    /// How many words it adds at most.
-    pub grown: usize,
 }
 
 const MAX_ARGUMENT_WORDS: usize = 512;
@@ -193,10 +191,18 @@ impl Round<'_, '_> {
             }
         }
 
+        // The load of the function stands apart from what replaces the copy,
+        // which takes at most as many words as it has arguments and results,
+        // and three.
+        let grown = 1 + (count + results.len() + 3).saturating_sub(copy.len());
+        if *self.room(caller) < grown {
+            return None;
+        }
+
         let function = if binder.home == caller {
             if binder.at >= entry
                 || written.contains(binder.register)
-                || !self.kept(binder, copy.start)
+                || !self.bound(binder, copy.start)
             {
                 return None;
             }
@@ -252,7 +258,6 @@ impl Round<'_, '_> {
                 _ => self.lines[caller][copy.start - 1],
             }
         };
-        let grown = code.len() + 2;
         let order = self.edits[caller].len();
         if ast::env_flag!("MEDAL_TRACE_RESTORE") {
             eprintln!("RESTORE p{caller} frame at {base} entry {entry} copy {}..{} arguments {:?} code {code:?}", copy.start, copy.end, found.arguments);
@@ -305,11 +310,8 @@ impl Round<'_, '_> {
             results: results.iter().map(|&(register, _)| register).collect(),
             line,
         });
-        Some(Call {
-            end,
-            line,
-            grown,
-        })
+        *self.room(caller) -= grown;
+        Some(Call { end, line })
     }
 
     /// A mark for an argument that may as well be `false` as left out, if the
@@ -501,7 +503,7 @@ impl Round<'_, '_> {
         if let Some(step) = steps.next()
             && matches!(
                 opcode(code[step.pc]),
-                LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3
+                LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL
             )
         {
             pc = step.pc;

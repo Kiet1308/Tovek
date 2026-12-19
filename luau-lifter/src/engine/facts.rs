@@ -38,7 +38,7 @@ impl<'a> Facts<'a> {
     pub fn build(
         input: VerifiedChunk<'a>,
         analysis: bool,
-        calls: Option<bool>,
+        calls: Option<(bool, &[usize])>,
     ) -> Result<(Self, Option<RawUpvalueAnalysis>), DecompileFailure> {
         let mut chunk = input.into_chunk();
         if ast::env_flag!("MEDAL_DUMP_TYPES") {
@@ -61,7 +61,7 @@ impl<'a> Facts<'a> {
                 .collect::<Vec<_>>()
         });
         let mut restored = match &mut lines {
-            Some(lines) if let Some(watched) = calls => copies::restore(&mut chunk, lines, watched),
+            Some(lines) if let Some((watched, kept)) = calls => copies::restore(&mut chunk, lines, watched, kept),
             _ => copies::Restored::default(),
         };
         let lines = lines.map(Rc::new);
