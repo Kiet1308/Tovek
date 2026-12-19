@@ -9844,8 +9844,18 @@ impl<'a> Builder<'a> {
             // the nested node is a pure conditional terminator and all four
             // edges carry no phi transfers; edge-sensitive variants remain
             // on the certified fallback path.
-            if let Some((inner, common_target, alternate_target, inner_then_is_common)) =
-                self.shared_tail_shape(source, then_target, else_target, ctx)
+            // Both arms are walked to the header, so a nested conditional that
+            // meets its caller's stop on the way must leave that node to it.
+            if let Some((inner, common_target, alternate_target, inner_then_is_common)) = self
+                .shared_tail_shape(source, then_target, else_target, ctx)
+                .filter(|&(_, common, alternate, _)| {
+                    stop.is_none_or(|stop| {
+                        stop == ctx.info.header
+                            || !ctx.info.nodes.contains(&stop)
+                            || !(self.reaches_in_iteration(common, stop, ctx.info)
+                                || self.reaches_in_iteration(alternate, stop, ctx.info))
+                    })
+                })
             {
                 let st_rw = self.rewrite.clone();
                 let st_vis = self.visited.checkpoint();
