@@ -348,9 +348,22 @@ impl Walk<'_, '_> {
             && step.fastcall.is_some_and(|marker| fastcall::known(ir.instruction(marker)));
         let split = reads.start + usize::from(late || step.reversed_relation);
         let copied = |index: usize| ir.copies_operand(id, index - op.reads.start as usize);
+        // `AND` and `OR` take a value the source had in a local: written in
+        // its place, it would run only where the left side asks for it.
+        let lazy = matches!(opcode(ir.instruction(id)), LOP_AND | LOP_OR).then_some(reads.start + 1);
         for index in split..reads.end {
+            let ran = self.ran.len();
             if let Some(found) = self.operand(plan, id, plan.inputs[index], ir.reads[index], copied(index)) {
                 return Some(found);
+            }
+            if lazy == Some(index)
+                && plan.bindings[plan.inputs[index].index()].is_none()
+                && self.ran[ran..].iter().any(|&at| at % 2 == 1 && ir.op(OpId(at / 2)).effect.acts())
+            {
+                return match ir.value(plan.inputs[index]).definition {
+                    Definition::Result(source) => Some(source),
+                    _ => plan.decision(plan.inputs[index]).map(|decision| decision.head),
+                };
             }
         }
         if let Some(tail) = step.tail

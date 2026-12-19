@@ -13,6 +13,7 @@ pub(super) fn check(
     ir: &FunctionIr<'_>,
     plan: &RegionPlan,
     variables: &Variables,
+    shared: &[bool],
     scopes: &Scopes,
     id: OpId,
 ) -> Result<(), Issue> {
@@ -69,7 +70,10 @@ pub(super) fn check(
                     return Err(bad());
                 }
                 in_scope(binding)?;
-                if !variables.settled(ir, plan, binding, id, value.0 == writes.start) {
+                // Another function stores into a shared one when it likes.
+                if shared.get(binding.index()) == Some(&true)
+                    || !variables.settled(ir, plan, binding, id, value.0 == writes.start)
+                {
                     return Err(op.pc.issue(Refusal::Unsupported("captured_variable")));
                 }
             }

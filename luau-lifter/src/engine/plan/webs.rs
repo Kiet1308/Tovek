@@ -817,15 +817,14 @@ impl Webs {
             }
         }
         // A closure reads what it copied whenever it runs.
-        let mut held: Vec<ValueId> = Vec::new();
+        let mut held = vec![false; if ir.closures.is_empty() { 0 } else { ir.values.len() }];
         for site in &ir.closures {
-            let captures = ir.captures[site.captures.indices()].iter();
-            held.extend(captures.filter_map(|capture| match capture {
-                Capture::Value(value) => Some(*value),
-                _ => None,
-            }));
+            for capture in &ir.captures[site.captures.indices()] {
+                if let Capture::Value(value) = capture {
+                    held[value.index()] = true;
+                }
+            }
         }
-        held.sort_unstable();
         let mut found = Vec::new();
         for i in (0..ir.ops.len()).rev() {
             let id = OpId(i as u32);
@@ -838,6 +837,13 @@ impl Webs {
             }
             let source = ir.operands(id)[0];
             let end = last[value.index()];
+            let keeps = held.get(value.index()) == Some(&true);
+            // `local old = f` and then `f = function() old() end` in another
+            // function: whatever runs by then, the two are not one.
+            if keeps && self.is_shared(source) {
+                found.push(id);
+                continue;
+            }
             // So does one after a call that may store into it.
             if !self.shared.is_empty()
                 && self.is_shared(source)
@@ -858,7 +864,7 @@ impl Webs {
             }
             if let Some(root) = self.root(source)
                 && (self.stored_in(root, id, end)
-                    || held.binary_search(&value).is_ok() && self.stored_in(root, id, OpId(u32::MAX))
+                    || keeps && self.stored_in(root, id, OpId(u32::MAX))
                     || flow.loops.iter().any(|around| {
                         let first = OpId(ir.blocks[around.head.index()].ops.start);
                         let after = OpId(ir.blocks[around.latch.index()].ops.end);
@@ -870,6 +876,9 @@ impl Webs {
                 continue;
             }
             last[source.index()] = last[source.index()].max(end);
+            if keeps {
+                held[source.index()] = true;
+            }
         }
         found.reverse();
         self.snapshots = found;

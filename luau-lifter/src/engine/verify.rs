@@ -112,6 +112,7 @@ fn replay<'ir, 'code>(
         plan: &plan,
         seen: &mut scratch.seen,
         last: 0,
+        acted: 0,
         shared,
         evaluation,
         scopes,
@@ -195,7 +196,7 @@ fn replay<'ir, 'code>(
                 Some(Action::Statement)
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
-                closures::check(ir, &plan, &replay.variables, &replay.scopes, id)?;
+                closures::check(ir, &plan, &replay.variables, &replay.shared, &replay.scopes, id)?;
                 Some(step.action)
             }
             _ if let Form::Boolean(comparison) = op.form => {
@@ -381,6 +382,8 @@ struct Replay<'a, 'code> {
     /// Twice the last ordered operation and one, or twice the one that read a
     /// variable a closure shares.
     last: u32,
+    /// How many operations visited so far a script could miss.
+    acted: u32,
     shared: Vec<bool>,
     evaluation: Evaluation<'a>,
     scopes: control::Scopes,
@@ -578,10 +581,16 @@ impl Replay<'_, '_> {
         } else {
             Vec::new()
         };
+        // The VM has both operands of `AND` and `OR` before it looks at one.
+        let eager = matches!(opcode(self.ir.instruction(id)), LOP_AND | LOP_OR);
         for index in split..reads.end {
             if !skip.contains(&index) {
                 let input = plan.inputs[index];
+                let acted = self.acted;
                 self.read(input, self.ir.reads[index], id, key == Some(input), depth)?;
+                if eager && index == reads.start + 1 && self.acted != acted {
+                    return Err(op.pc.issue(Refusal::Unsafe("lazy_operand")));
+                }
             }
         }
         if let Some(tail) = step.tail {
@@ -600,6 +609,7 @@ impl Replay<'_, '_> {
                 self.share(binding, 2 * taken.0, op.pc)?;
             }
         }
+        self.acted += u32::from(op.effect.acts());
         if self.evaluation.ordered(op.effect) {
             let at = 2 * id.0 + 1;
             if at <= self.last {

@@ -40,11 +40,13 @@ fn tested(value: RValue) -> RValue {
     }
 }
 
-/// Whether the operand a chain ends in gives a boolean when it decides.
-fn last_is_boolean(value: &RValue) -> bool {
+/// Whether a value that counts as `truth` is that boolean itself. `a and b == c`
+/// is `true` when it holds, but gives whatever `a` is when that fails.
+fn gives_boolean(value: &RValue, truth: bool) -> bool {
     match value {
         RValue::Binary(binary) if matches!(binary.operation, Binary::And | Binary::Or) => {
-            last_is_boolean(&binary.right)
+            gives_boolean(&binary.right, truth)
+                && ((binary.operation == Binary::And) == truth || gives_boolean(&binary.left, truth))
         }
         value => ast::is_boolean(value),
     }
@@ -131,9 +133,9 @@ impl Writer<'_, '_> {
         for (index, &operand) in operands.iter().enumerate() {
             let value = ast::untruncated(self.tree(operand)?);
             // The boolean of the last comparison, loaded on its own.
-            let implied = ast::Literal::Boolean(operation == Binary::And);
-            if group.last().is_some_and(last_is_boolean)
-                && matches!(&value, RValue::Literal(literal) if *literal == implied)
+            let implied = operation == Binary::And;
+            if group.last().is_some_and(|last| gives_boolean(last, implied))
+                && matches!(&value, RValue::Literal(literal) if *literal == ast::Literal::Boolean(implied))
             {
                 continue;
             }

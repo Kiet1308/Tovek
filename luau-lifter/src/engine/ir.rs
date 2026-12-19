@@ -170,6 +170,13 @@ pub(super) enum Effect {
     FastPath,
 }
 
+impl Effect {
+    /// Whether a script can tell that the operation was left out.
+    pub fn acts(self) -> bool {
+        !matches!(self, Effect::Pure | Effect::Allocate | Effect::ReadCell(_))
+    }
+}
+
 /// Facts about the surrounding program. A proven VAL capture makes the
 /// reference stable, never a field, method or lookup through that reference.
 #[derive(Clone, Copy, Default)]
