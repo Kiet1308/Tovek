@@ -1907,6 +1907,14 @@ impl Analysis {
                 ProofSite::Statement(node, index) => {
                     if node == init && marker.is_some_and(|marker| index >= marker) { continue; }
                     let known = self.statement_ref_captures.borrow().get(&(node, index)).cloned();
+                    if let Some(known) = &known && ast::env_flag!("MEDAL_CHECK_CAPTURES") {
+                        let mut fresh = FxHashSet::default();
+                        collect_statement_ref_captures_with_seen(&function.block(node).unwrap()[index],
+                            &mut fresh, &mut FxHashSet::default());
+                        if fresh != **known {
+                            eprintln!("CAPTURE ANSWER DIFFERS at a kept statement: kept {} fresh {}", known.len(), fresh.len());
+                        }
+                    }
                     let captures = known.unwrap_or_else(|| {
                         let mut captures = FxHashSet::default();
                         collect_statement_ref_captures_with_seen(&function.block(node).unwrap()[index],
@@ -5305,7 +5313,17 @@ impl<'a> Builder<'a> {
                         });
                     writes_result || {
                         let captures = self.analysis.block_captures(*node, block);
-                        info.res_locals.iter().any(|result| captures.contains(result))
+                        let kept = info.res_locals.iter().any(|result| captures.contains(result));
+                        // MEDAL_CHECK_CAPTURES: the answer from a block read
+                        // again, bodies published since included, is the same.
+                        if ast::env_flag!("MEDAL_CHECK_CAPTURES") {
+                            let mut fresh = FxHashSet::default();
+                            collect_block_captures_with_seen(block, &mut fresh, &mut FxHashSet::default());
+                            if info.res_locals.iter().any(|result| fresh.contains(result)) != kept {
+                                eprintln!("CAPTURE ANSWER DIFFERS at a kept block: kept {kept}");
+                            }
+                        }
+                        kept
                     }
                 }) || (node != &info.init
                     && self.function.edges(*node).any(|edge| {
