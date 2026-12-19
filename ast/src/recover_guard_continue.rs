@@ -96,7 +96,13 @@ fn descend_into(statement: &mut Statement) {
         Statement::If(r#if) => {
             process_block(&mut r#if.then_block.lock(), false);
             process_block(&mut r#if.else_block.lock(), false);
-            if crate::source_lines::else_stands_first(r#if) {
+            // The order of the source, unless it puts a `not` in front.
+            let turns = match &r#if.condition {
+                RValue::Unary(unary) => unary.operation == UnaryOperation::Not,
+                RValue::Binary(binary) => matches!(binary.operation, BinaryOperation::Equal | BinaryOperation::NotEqual),
+                _ => false,
+            } || !crate::flatten_guards::positive_stands_first(&r#if.then_block, &r#if.else_block);
+            if turns && crate::source_lines::else_stands_first(r#if) {
                 std::mem::swap(&mut r#if.then_block, &mut r#if.else_block);
                 r#if.condition = negate(std::mem::replace(&mut r#if.condition, crate::Literal::Nil.into()));
             }
@@ -274,7 +280,8 @@ fn guard_disjunct_count(statement: &Statement) -> Option<usize> {
     let Statement::If(r#if) = statement else {
         return None;
     };
-    if !r#if.else_block.lock().0.is_empty() || !is_bare_terminator(&r#if.then_block.lock().0) {
+    let one_sided = r#if.else_block.lock().0.is_empty();
+    if !one_sided || !is_bare_terminator(&r#if.then_block.lock().0) {
         return None;
     }
     Some(or_disjunct_count(&r#if.condition))

@@ -361,6 +361,21 @@ fn normalize_in_statement(
     // children are normalized before their parent, so cascades resolve in one
     // pass.
     normalize_expression_roots(statement, assume_no_nan, facts);
+    if let Statement::If(branch) = statement { positive_first(branch); }
+}
+
+/// `if not c then a else b end` is `if c then b else a end`, unless `b` goes
+/// on as an `elseif` or is long ([`crate::flatten_guards::positive_stands_first`]).
+fn positive_first(branch: &mut crate::If) {
+    if matches!(&branch.condition, RValue::Unary(unary) if unary.operation == UnaryOperation::Not)
+        && !branch.then_block.lock().is_empty()
+        && !matches!(branch.else_block.lock().0.as_slice(), [] | [Statement::If(_)])
+        && crate::flatten_guards::positive_stands_first(&branch.else_block, &branch.then_block)
+    {
+        let RValue::Unary(negated) = std::mem::replace(&mut branch.condition, Literal::Nil.into()) else { unreachable!() };
+        branch.condition = *negated.value;
+        std::mem::swap(&mut branch.then_block, &mut branch.else_block);
+    }
 }
 
 /// Part C alone, for one expression.
@@ -914,6 +929,30 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.to_string())))
+    }
+
+    #[test]
+    fn the_positive_branch_stands_first() {
+        let flag = local("flag");
+        let call = |name: &str| -> Statement { Call::new(global(name), vec![]).into() };
+        let normalized = |then: Vec<Statement>, other: Vec<Statement>| {
+            let mut block = Block(vec![crate::If::new(not(lv(&flag)), Block(then), Block(other)).into()]);
+            super::normalize_for_statement_output(&mut block, false);
+            block.to_string()
+        };
+        let both = "if flag then\n\tb()\nelse\n\ta()\nend";
+        assert_eq!(normalized(vec![call("a")], vec![call("b")]), both);
+        // One block may be both arms.
+        let mut shared = crate::If::new(not(lv(&flag)), Block(vec![call("a")]), Block::default());
+        shared.else_block = shared.then_block.clone();
+        let mut shared = Block(vec![shared.into()]);
+        super::normalize_for_statement_output(&mut shared, false);
+        assert_eq!(shared.to_string(), "if flag then\n\ta()\nelse\n\ta()\nend");
+        // Nothing to turn, an `elseif`, and lines that would push `else` away.
+        assert!(normalized(vec![call("a")], vec![]).starts_with("if not flag then"));
+        let chain = crate::If::new(global("other"), Block(vec![call("b")]), Block(vec![call("c")])).into();
+        assert!(normalized(vec![call("a")], vec![chain]).starts_with("if not flag then"));
+        assert!(normalized(vec![call("a")], vec![call("b"); 12]).starts_with("if not flag then"));
     }
 
     #[test]

@@ -24,6 +24,8 @@ mod return_chain;
 
 /// Longest one-line if-expression (condition and arms) this style writes.
 const MAX_WIDTH: usize = 90;
+/// Longest declaration a select the source wrote in statements becomes.
+const ONE_LINE: usize = 100;
 /// Longest `if ... elseif ...` chain folded into one expression.
 const MAX_ARMS: usize = 4;
 
@@ -163,10 +165,12 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             }
         }
         // Luau loads the nil of a `local x`; where none is loaded, the source
-        // had an `if` expression.
+        // had an `if` expression. One of two arms that fits a line says in one
+        // what the statement says in six.
         let loads_nil = declared.as_ref().is_some_and(|local| local.0.lock().4.declared_nil
             || !block.0[index - 1].as_assign().unwrap().right.is_empty());
-        if !compact && loads_nil { index += 1; continue; }
+        let one_line = !compact && loads_nil;
+        if one_line && !two_arms(&block.0[index]) { index += 1; continue; }
         let target = declared.clone().or_else(|| first_assigned_local(&block.0[index]));
         let Some(target) = target else {
             index += 1;
@@ -184,7 +188,7 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             block.0.drain(index..=index + 1);
             continue;
         }
-        if !compact && !readable_select(&value, declared.is_some())
+        if !compact && !one_line && !readable_select(&value, declared.is_some())
             && !(declared.is_some() && guarded_callback(&block[index], &value)) {
             index += 1;
             continue;
@@ -192,6 +196,7 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
         let mut assign = crate::Assign::new(vec![LValue::Local(target)], vec![value]);
         assign.prefix = declared.is_some();
         if if compact { !fits_one_line(&assign.right[0]) }
+            else if one_line { !width(&assign.clone().into(), depth).is_some_and(|width| width <= ONE_LINE) }
             else if declared.is_some() { !lays_out(&assign.clone().into(), depth) }
             else { !readable_width(&assign.clone().into(), depth) }
         {
@@ -202,6 +207,7 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             let declaration = block.0[index - 1].as_assign_mut().unwrap();
             declaration.right = assign.right;
             block.0.remove(index);
+            if one_line && returned_at_once(block, index - 1) { break; }
             let stored = stored_at_once(block, index - 1, safety);
             index -= if stored == 0 { taken_where_read(block, index - 1, depth) } else { stored };
         } else {
@@ -267,6 +273,21 @@ fn direct_field_store(
     replacement.right[0] = value.clone();
     let replacement: Statement = replacement.into();
     lays_out(&replacement, depth).then_some(replacement)
+}
+
+/// `local v = if ...` and `return v`, where `v` says nothing: the value is
+/// what returns.
+fn returned_at_once(block: &mut Block, at: usize) -> bool {
+    let [Statement::Assign(declaration), Statement::Return(ret)] = &mut block.0[at..] else { return false };
+    let Some(local) = declaration.left[0].as_local() else { return false };
+    if !crate::inline_temps::is_numbered(&local.0.lock())
+        || !matches!(&ret.values[..], [RValue::Local(read)] if read == local)
+    {
+        return false;
+    }
+    ret.values = std::mem::take(&mut declaration.right);
+    block.0.remove(at);
+    true
 }
 
 /// `local k = #t + 1; local v = if ...; t[k] = v` on the line of the store is
@@ -541,9 +562,20 @@ fn lays_out(statement: &Statement, depth: usize) -> bool {
 }
 
 fn readable_width(statement: &Statement, depth: usize) -> bool {
+    width(statement, depth).is_some_and(|width| width <= 72)
+}
+
+/// The columns a statement of one line takes.
+fn width(statement: &Statement, depth: usize) -> Option<usize> {
     // A block preview also emits the mandatory inferred-call site comment.
     let text = Block(vec![statement.clone()]).to_string();
-    !text.contains('\n') && text.chars().count() + depth * 4 <= 72
+    (!text.contains('\n')).then(|| text.chars().count() + depth * 4)
+}
+
+/// Whether an `if` has an `else`, and no `elseif`.
+fn two_arms(statement: &Statement) -> bool {
+    matches!(statement, Statement::If(branch) if matches!(branch.else_block.lock().0.as_slice(),
+        [only] if !matches!(only, Statement::If(_))))
 }
 
 fn contains_closure(value: &RValue) -> bool {
@@ -727,7 +759,30 @@ mod tests {
             let mut block = Block(vec![declare(&dest), choice.into()]);
             super::readable_conditionals(&mut block);
             assert_eq!(block.to_string().contains("local id = if transform then transform(item) else item"),
-                case == "same", "{case}: {block}");
+                matches!(case, "same" | "nil_decl"), "{case}: {block}");
+        }
+    }
+
+    #[test]
+    fn a_declared_select_of_one_line_is_one_value() {
+        for (name, after) in [
+            ("v2", "return if flag then first() else \"b\""),
+            ("size", "local size = if flag then first() else \"b\"\nreturn size"),
+        ] {
+            let dest = local(name);
+            dest.0.lock().4.declared_nil = true;
+            let select = |other: crate::Statement| If::new(Global::from("flag").into(),
+                Block(vec![assign(&dest, Call::new(Global::from("first").into(), vec![]).into())]), Block(vec![other])).into();
+            let returned = || crate::Return::new(vec![value(&dest)]).into();
+            let mut block = Block(vec![declare(&dest), select(assign(&dest, string("b"))), returned()]);
+            super::readable_conditionals(&mut block);
+            assert_eq!(block.to_string(), after);
+            // An `elseif`, and a value too long for the line, stay statements.
+            for other in [select(assign(&dest, string("b"))), assign(&dest, string(&"b".repeat(90)))] {
+                let mut block = Block(vec![declare(&dest), select(other), returned()]);
+                super::readable_conditionals(&mut block);
+                assert_eq!(block.0.len(), 3, "{block}");
+            }
         }
     }
 

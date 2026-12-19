@@ -33,7 +33,7 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\tif p == nil then\n\t\tv = p2 == nil\n\tend\n",
         "\tlocal v = p ~= nil and Module.find(p)\n\tif v then\n\t\tModule.use(p2)\n\tend\n",
         "\treturn if p.major ~= p2.major\n\t\tthen p.major <= p2.major\n\t\telseif p.minor ~= p2.minor then p.minor <= p2.minor\n\t\telse Module.compare(p, p2)\nend\n",
-        "\t\tv = Module.compare(p.major)\n\telse\n\t\tv = Module.compare(p, p2)\n\tend\n\treturn v\n",
+        "\treturn if p.major ~= p2.major then Module.compare(p.major) else Module.compare(p, p2)\n",
         "\t\t\tbreak\n\t\tend\n\t\tif v < finish - start then\n\t\t\tv = finish - start\n\t\tend\n\t\tv2 = finish + 1\n\tend\n\treturn v\n",
         "\treturn p.p and p2 == \"M\" or not p.p and p2 == \"F\"\n",
         "\tlocal v = \"\"\n\tv ..= name.name\n\tif name.lower then\n\t\tv = string.lower(v)\n\tend\n\treturn v\n",

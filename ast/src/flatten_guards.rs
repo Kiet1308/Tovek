@@ -62,6 +62,18 @@ pub(crate) fn block_size(stmts: &[Statement]) -> usize {
         .sum()
 }
 
+/// Whether an `if` had better test that something holds, `then` being what
+/// it does in that case: not where that is long and leaves the few lines of
+/// the other case far below the condition.
+pub(crate) fn positive_stands_first(then: &Arm, otherwise: &Arm) -> bool {
+    const LONG: usize = 8;
+    // One after the other: two arms may be one block.
+    let [then, otherwise] = [then, otherwise].map(|arm| block_size(&arm.lock().0));
+    then <= LONG || then <= 2 * otherwise
+}
+
+type Arm = triomphe::Arc<parking_lot::Mutex<Block>>;
+
 // Logical negation, kept readable:
 //   not (not X)  ->  X
 //   a == b       ->  a ~= b   (and vice-versa; exact in Lua, even for NaN)

@@ -1466,7 +1466,7 @@ pub(crate) fn is_generated_temp(local: &RcLocal) -> bool {
 }
 
 /// `v`, `v2`, ...: no name was found.
-fn is_numbered(local: &crate::Local) -> bool {
+pub(crate) fn is_numbered(local: &crate::Local) -> bool {
     local.0.as_deref().and_then(|name| name.strip_prefix('v')).is_some_and(|rest| rest.bytes().all(|c| c.is_ascii_digit()))
 }
 
