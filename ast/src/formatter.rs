@@ -2431,7 +2431,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     /// `should_format`: one entry per line.
     fn format_table_as(&mut self, table: &Table, entries: Option<crate::source_lines::Entries>, sequential_keys: bool, should_format: bool) -> fmt::Result {
         let (padding, padding_key) = table.hash_padding().map_err(|_| fmt::Error)?;
-        let bracketed = if sequential_keys || padding > 0 { 0 } else { table.bracketed_record_keys(entries.as_ref()) };
+        let bracketed = if sequential_keys || padding > 0 { 0 } else { table.bracketed_record_keys() };
         let should_space = !table.0.is_empty();
         // A row may be longer in the source than reads well.
         let short = |entries: &crate::source_lines::Entries| entries.starts.len() < MAX_ROW

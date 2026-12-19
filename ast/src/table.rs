@@ -23,23 +23,17 @@ impl Table {
 
     /// Plan identifier keys before rendering. Up to 32 identifier fields
     /// compile to DUPTABLE unless one is written with brackets. NEWTABLE
-    /// stores can reuse a nil node on collision, changing iteration order.
-    /// Each set bit requests bracket spelling at that position.
-    pub(crate) fn bracketed_record_keys(&self, entries: Option<&crate::source_lines::Entries>) -> u32 {
+    /// stores can reuse a nil node on collision, changing iteration order,
+    /// so where a value may be nil one key keeps its brackets. Where none
+    /// can, both forms fill a table of one size in one order and `pairs`
+    /// walks them alike: the keys print plain, however the source spelled
+    /// them. Each set bit requests bracket spelling at that position.
+    pub(crate) fn bracketed_record_keys(&self) -> u32 {
         if !matches!(self.2, TableShape::NewTable { .. }) || self.0.is_empty()
             || self.0.len() > 32 || !self.0.iter().all(|(key, _)| {
                 matches!(key, Some(RValue::Literal(Literal::String(name))) if Formatter::<String>::is_valid_name(name))
             }) {
             return 0;
-        }
-        // A separate opening line and literal fields are evidence of a
-        // bracket-key constructor. Reproduce the original allocation.
-        if let Some(open) = self.1.1.first()
-            && entries.and_then(|e| e.lines.first().copied().flatten())
-                .is_some_and(|first| first > open)
-            && self.0.iter().all(|(_, value)| matches!(value, RValue::Literal(_)))
-        {
-            return u32::MAX;
         }
         if self.0.iter().enumerate().any(|(i, (key, _))| self.0[..i].iter().any(|(old, _)| old == key)) {
             return 1;
