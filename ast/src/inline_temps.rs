@@ -90,9 +90,11 @@ impl SingleUses {
         let mut locals = FxHashSet::default();
         let functions = crate::functions::marked(block, |body| {
             let before = locals.len();
+            // Any value may be an operand within a constructor.
+            let operands = rebuild_call_chains && body.any_statement(&mut crate::rebuild_table_literals::waits_for_fields);
             body.any_statement(&mut |statement| {
                 if let Some((local, replacement)) = candidate_decl(statement)
-                    && may_inline(local, replacement, rebuild_call_chains)
+                    && (operands || may_inline(local, replacement, rebuild_call_chains))
                     && usage.get(local).is_some_and(|usage| usage.reads == 1 && usage.writes == 1 && !usage.captured)
                 {
                     locals.insert(local.clone());
@@ -246,7 +248,8 @@ pub fn rebuild_ui_expression_trees(block: &mut Block) -> bool {
     loop {
         #[cfg(test)]
         chain_probe::record_round();
-        let rebuilt = crate::rebuild_table_literals::rebuild_with_captured(block, &facts.captured, &facts.stable_captured);
+        let selected = constructors && crate::rebuild_table_literals::fold_constructor_selects(block, &usage);
+        let rebuilt = crate::rebuild_table_literals::rebuild_with_captured(block, &facts.captured, &facts.stable_captured) | selected;
         if rebuilt {
             usage = collect_usage(block);
         }
@@ -566,6 +569,7 @@ fn inline_current_block_with_usage(block: &mut Block, facts: &MotionFacts, mut u
     let mut removed = vec![false; block.len()];
     let mut changed = false;
     let mut motion = MotionQueries::new(block.len());
+    let regions = facts.rebuild_call_chains.then(|| crate::rebuild_table_literals::ConstructorRegions::of(block));
     while let Some(index) = work.pending.pop_first() {
         let Some((local, replacement)) = candidate_decl(&block[index]) else { continue; };
         let local = local.clone();
@@ -577,7 +581,8 @@ fn inline_current_block_with_usage(block: &mut Block, facts: &MotionFacts, mut u
             if declarations.contains_key(read) && uses.get(read) == Some(&index) { moved.push(read.clone()); }
             true
         });
-        if !inline_at(block, index, use_index, facts, &mut motion, upvalues) {
+        let operand = regions.as_ref().is_some_and(|regions| regions.joins(index, use_index));
+        if !inline_at(block, index, use_index, facts, &mut motion, upvalues, operand) {
             work.set_use(index, Some(use_index));
             continue;
         }
@@ -709,8 +714,10 @@ fn inline_closures_in_statement(statement: &mut Statement, facts: &MotionFacts, 
     })
 }
 
+/// `operand`: a part of one constructor with its use, where no statement and
+/// so no local of the source stands.
 fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFacts, motion: &mut MotionQueries,
-    upvalues: &FxHashSet<u64>) -> bool {
+    upvalues: &FxHashSet<u64>, operand: bool) -> bool {
     let Some((local, replacement)) = candidate_decl(&block[index]) else { return false; };
     #[cfg(test)]
     chain_probe::record_attempt(replacement);
@@ -769,17 +776,18 @@ fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFa
     // What a comparison tested as a value is now: a helper's call.
     let predicate = matches!(&replacement, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_))
         && local.0.lock().4.assigned && !local.has_source_binding();
-    if local.preserve_binding() && !brief && !named_function && !predicate {
+    let source = local.preserve_binding() && (!operand || { let local = local.0.lock(); !local.2.is_empty() || local.4.declared });
+    if source && !brief && !named_function && !predicate {
         crate::telemetry::count("inline_refused_source_binding", 1);
         return false;
     }
-    if !call_callee && !ordered_alias && !ordered_operator && !ordered_table && !import_field_store
+    if !operand && !call_callee && !ordered_alias && !ordered_operator && !ordered_table && !import_field_store
         && ((!generated && !named_table && !named_function) || !is_movable_single_value(&replacement))
     {
         crate::telemetry::count("inline_refused_expression_role", 1);
         return false;
     }
-    if named_table && !is_declarative_table_use(&block.0[use_index], &local) {
+    if !operand && named_table && !is_declarative_table_use(&block.0[use_index], &local) {
         return false;
     }
     if forwards_table_into_prefix(replacement, &block.0[use_index], &local) {
@@ -838,7 +846,7 @@ fn inline_once_full_rescan(block: &mut Block, facts: &MotionFacts) -> bool {
             inlineable_direct_rvalue_read_count(&block[use_index], local) > 0
                 || (facts.rebuild_call_chains && is_single_index_key_use(&block[use_index], local)))
         else { continue; };
-        if inline_at(block, index, use_index, facts, &mut motion, &FxHashSet::default()) { block.0.remove(index); return true; }
+        if inline_at(block, index, use_index, facts, &mut motion, &FxHashSet::default(), false) { block.0.remove(index); return true; }
     }
     false
 }

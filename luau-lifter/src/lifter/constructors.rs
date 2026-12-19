@@ -78,28 +78,35 @@ pub(crate) fn template(
         }
         scalar_literal(&constants[at], strings).map(ast::RValue::from)
     };
+    let mut waiting = 0u32;
     let entries: Vec<_> = match constants.get(index)? {
         BytecodeConstant::TableWithConstants(pairs) => pairs
             .iter()
-            .map(|&(at, value)| {
+            .enumerate()
+            .map(|(slot, &(at, value))| {
                 let value = match usize::try_from(value) {
-                    Err(_) => ast::Literal::Number(0.0),
+                    Err(_) => {
+                        waiting |= 1u32.checked_shl(slot as u32).unwrap_or(0);
+                        ast::Literal::Number(0.0)
+                    }
                     Ok(i) if i >= index => ast::Literal::Nil,
                     Ok(i) => scalar_literal(&constants[i], strings)?,
                 };
                 Some((Some(key(at)?), value.into()))
             })
             .collect::<Option<_>>()?,
-        BytecodeConstant::Table(keys) => keys
-            .iter()
-            .map(|&at| Some((Some(key(at)?), ast::Literal::Number(0.0).into())))
-            .collect::<Option<_>>()?,
+        BytecodeConstant::Table(keys) => {
+            waiting = u32::MAX;
+            keys.iter()
+                .map(|&at| Some((Some(key(at)?), ast::Literal::Number(0.0).into())))
+                .collect::<Option<_>>()?
+        }
         _ => return None,
     };
     let keys = u32::try_from(entries.len()).ok()?;
     Some(ast::Table(
         entries,
         Default::default(),
-        ast::TableShape::Template { keys },
+        ast::TableShape::Template { keys, waiting },
     ))
 }

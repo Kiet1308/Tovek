@@ -2422,7 +2422,7 @@ mod tests {
             }
             let plain = ast::Table(vec![
                 (Some(L::String(b"value".to_vec()).into()), L::Number(0.0).into()),
-            ], Default::default(), ast::TableShape::Template { keys: 1 });
+            ], Default::default(), ast::TableShape::Template { keys: 1, waiting: 0 });
             assert_eq!(loaded[11], &ast::RValue::from(plain.clone()));
             assert_eq!(loaded[12], &ast::RValue::from(ast::Table(vec![
                 (Some(L::String(b"value".to_vec()).into()), L::Number(nan).into()),
@@ -2430,7 +2430,7 @@ mod tests {
                 (Some(L::Boolean(true).into()), L::Nil.into()),
                 (Some(L::Vector(1.0, 2.0, 3.0).into()), L::Nil.into()),
                 (Some(L::Number(-0.0).into()), L::Nil.into()),
-            ], Default::default(), ast::TableShape::Template { keys: 5 })));
+            ], Default::default(), ast::TableShape::Template { keys: 5, waiting: 0 })));
         }
     }
 

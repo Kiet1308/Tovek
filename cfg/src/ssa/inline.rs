@@ -1818,7 +1818,7 @@ mod tests {
         ] {
             let object = RcLocal::default();
             let mut table = Table(vec![(Some(string("enabled")), boolean(false))],
-                Default::default(), ast::TableShape::Template { keys: 1 });
+                Default::default(), ast::TableShape::Template { keys: 1, waiting: 0 });
             table.1.1 = ast::source_lines::SourceLines::at(created);
             let mut update = field_assign(&object, string("enabled"), boolean(true));
             update.as_assign_mut().unwrap().node_origin.1 = ast::source_lines::SourceLines::at(updated);

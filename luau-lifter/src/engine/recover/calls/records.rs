@@ -134,7 +134,7 @@ impl<'a> Template<'a> {
     }
 
     fn matches_keys(&self, table: &Table) -> bool {
-        matches!(table.2, TableShape::Template { keys } if keys as usize == self.fields.len())
+        matches!(table.2, TableShape::Template { keys, .. } if keys as usize == self.fields.len())
             && table.0.len() == self.fields.len()
             && table.0.iter().zip(&self.fields).all(|((k, _), (name, _))|
                 matches!(k, Some(RValue::Literal(Literal::String(s))) if s.as_slice() == *name))
@@ -527,7 +527,7 @@ mod tests {
                 ),
             ]);
             t.1.1 = ast::source_lines::SourceLines::at(line);
-            t.2 = TableShape::Template { keys: 2 };
+            t.2 = TableShape::Template { keys: 2, waiting: 0 };
             t
         };
         let mut wrong = make(0.0);

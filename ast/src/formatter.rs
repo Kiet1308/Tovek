@@ -1758,7 +1758,7 @@ end");
             assert!(!table(value).to_string().contains("[\"second\"] ="));
         }
         let mut template = table(local_value(&local("value")));
-        template.2 = crate::TableShape::Template { keys: 2 };
+        template.2 = crate::TableShape::Template { keys: 2, waiting: 0 };
         assert!(!template.to_string().contains("[\"second\"] ="));
         let mut last_only = table(local_value(&local("value")));
         last_only.0.pop();

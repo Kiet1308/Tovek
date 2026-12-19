@@ -14,7 +14,7 @@ impl Table {
     /// An identifier-only constructor can reproduce this exact template
     /// order. Compare key bytes as different pool slots can have equal text.
     pub fn has_named_template_slots(&self) -> bool {
-        matches!(self.2, TableShape::Template { keys } if (1..=32).contains(&keys) && keys as usize == self.0.len())
+        matches!(self.2, TableShape::Template { keys, .. } if (1..=32).contains(&keys) && keys as usize == self.0.len())
             && self.0.iter().enumerate().all(|(at, (key, _))| {
                 matches!(key, Some(RValue::Literal(Literal::String(name))) if Formatter::<String>::is_valid_name(name))
                     && self.0[..at].iter().all(|(prior, _)| prior != key)
@@ -40,6 +40,19 @@ impl Table {
         }
         self.0[..self.0.len()-1].iter().position(|(_, value)| !crate::return_types::is_non_nil_by_name(value))
             .map_or(0, |index| 1 << index)
+    }
+
+    /// Whether the value at `position` is still to come from a store: the
+    /// constructor computes it ([`TableShape::Template`]).
+    pub(crate) fn waits(&self, position: usize) -> bool {
+        matches!(self.2, TableShape::Template { waiting, .. } if position < 32 && waiting >> position & 1 == 1)
+            && is_template_placeholder(&self.0[position].1)
+    }
+
+    /// Gives the entry at `position` the value a store computed.
+    pub(crate) fn fill(&mut self, position: usize, value: RValue) {
+        if let TableShape::Template { waiting, .. } = &mut self.2 && position < 32 { *waiting &= !(1 << position); }
+        self.0[position].1 = value;
     }
 
     pub fn new(fields: Vec<(Option<RValue>, RValue)>) -> Self { Self(fields, Default::default(), Default::default()) }
@@ -133,13 +146,29 @@ impl Table {
 /// value was stored `nil` can be reused by a later colliding insertion.
 /// A table grown past its hash part rehashes, which moves its keys. Layout
 /// is observable, so unlike source locations it participates in AST equality.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub enum TableShape {
     #[default]
     Unknown,
     NewTable { hash: u32, array: u32 },
-    Template { keys: u32 },
+    /// `waiting`: a bit for each of the first 32 entries whose value the
+    /// template leaves to a store. A copy of a helper may list a constant
+    /// there, so it takes no part in equality.
+    Template { keys: u32, waiting: u32 },
 }
+
+impl PartialEq for TableShape {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Unknown, Self::Unknown) => true,
+            (Self::NewTable { hash: a, array: x }, Self::NewTable { hash: b, array: y }) => a == b && x == y,
+            (Self::Template { keys: a, .. }, Self::Template { keys: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TableShape {}
 
 impl TableShape {
     /// The nodes Luau gives a hash part sized for `keys` keys.
@@ -170,7 +199,7 @@ pub fn table_takes_another_key(table: &Table, key: &RValue) -> bool {
             }
             hash
         }
-        TableShape::Template { keys } => {
+        TableShape::Template { keys, .. } => {
             // A larger template pre-seeds the added key before any nil store.
             if table.0.iter().any(|(_, value)| !crate::return_types::is_proven_non_nil(value)) {
                 return false;
@@ -256,11 +285,11 @@ pub fn compatible_table_layouts(pattern: &Table, site: &Table) -> bool {
     match (pattern.2, site.2) {
         (TableShape::Unknown, TableShape::Unknown) => true,
         (TableShape::NewTable { hash: a, array: x }, TableShape::NewTable { hash: b, array: y }) => a == b && x == y,
-        (TableShape::Template { keys: a }, TableShape::Template { keys: b }) => {
+        (TableShape::Template { keys: a, .. }, TableShape::Template { keys: b, .. }) => {
             TableShape::nodes(a) == TableShape::nodes(b)
         }
-        (TableShape::NewTable { hash, array: 0 }, TableShape::Template { keys })
-        | (TableShape::Template { keys }, TableShape::NewTable { hash, array: 0 }) => {
+        (TableShape::NewTable { hash, array: 0 }, TableShape::Template { keys, .. })
+        | (TableShape::Template { keys, .. }, TableShape::NewTable { hash, array: 0 }) => {
             hash == TableShape::nodes(keys)
                 && site.0.iter().all(|(key, _)| matches!(key, Some(RValue::Literal(Literal::String(_)))))
                 && site.0.iter().take(site.0.len().saturating_sub(1))
@@ -284,7 +313,7 @@ mod tests {
             Literal::Number(1.0).into(), Literal::Number(2.0).into(), Literal::Number(9.0).into(),
             Literal::String(b"a".to_vec()).into(), Literal::Nil.into(), RcLocal::default().into(),
         ];
-        for shape in [TableShape::Unknown, TableShape::Template { keys: 2 }, TableShape::NewTable { hash: 0, array: 2 },
+        for shape in [TableShape::Unknown, TableShape::Template { keys: 2, waiting: 0 }, TableShape::NewTable { hash: 0, array: 2 },
             TableShape::NewTable { hash: 1, array: 0 }, TableShape::NewTable { hash: 3, array: 3 }]
         {
             for items in 0..3 {
@@ -391,8 +420,8 @@ mod tests {
         assert!(!table_takes_another_key(&table(TableShape::NewTable { hash: 0, array: 0 }, vec![]), &Literal::String(b"next".to_vec()).into()));
         assert!(table_takes_another_key(&table(TableShape::NewTable { hash: 2, array: 0 }, vec![number()]), &Literal::String(b"next".to_vec()).into()));
         assert!(!table_takes_another_key(&table(TableShape::NewTable { hash: 2, array: 0 }, vec![number(), number()]), &Literal::String(b"next".to_vec()).into()));
-        assert!(table_takes_another_key(&table(TableShape::Template { keys: 3 }, vec![number(), number(), number()]), &Literal::String(b"next".to_vec()).into()));
-        assert!(!table_takes_another_key(&table(TableShape::Template { keys: 3 }, vec![number(), number(), RcLocal::default().into()]), &Literal::String(b"next".to_vec()).into()));
+        assert!(table_takes_another_key(&table(TableShape::Template { keys: 3, waiting: 0 }, vec![number(), number(), number()]), &Literal::String(b"next".to_vec()).into()));
+        assert!(!table_takes_another_key(&table(TableShape::Template { keys: 3, waiting: 0 }, vec![number(), number(), RcLocal::default().into()]), &Literal::String(b"next".to_vec()).into()));
     }
 
     #[test]
@@ -404,7 +433,7 @@ mod tests {
         t.0[0].1 = number();
         assert!(table_replaces_entry(&t, 0, &number()));
         assert!(!table_replaces_entry(&t, 0, &Literal::Nil.into()));
-        t.2 = TableShape::Template { keys: 2 };
+        t.2 = TableShape::Template { keys: 2, waiting: 0 };
         assert!(table_replaces_entry(&t, 0, &Literal::Nil.into()));
         assert!(!table_moves_entry_to_end(&t, 1));
     }
@@ -413,7 +442,7 @@ mod tests {
     fn equality_and_helper_matching_keep_allocation_semantics() {
         let a = table(TableShape::NewTable { hash: 2, array: 0 }, vec![number(), Literal::Nil.into()]);
         let mut b = a.clone();
-        b.2 = TableShape::Template { keys: 2 };
+        b.2 = TableShape::Template { keys: 2, waiting: 0 };
         assert_ne!(a, b);
         assert!(compatible_table_layouts(&a, &b));
         b.0[0].1 = RcLocal::default().into();

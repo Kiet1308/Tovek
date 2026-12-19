@@ -181,7 +181,9 @@ pub(crate) fn merge_repeated_keys(block: &mut Block) -> bool {
         });
         changed |= match statement {
             Statement::If(branch) => {
-                merge_repeated_keys(&mut branch.then_block.lock()) | merge_repeated_keys(&mut branch.else_block.lock())
+                // One after the other: two arms may be one block.
+                let merged = merge_repeated_keys(&mut branch.then_block.lock());
+                merge_repeated_keys(&mut branch.else_block.lock()) | merged
             }
             Statement::While(node) => merge_repeated_keys(&mut node.block.lock()),
             Statement::Repeat(node) => merge_repeated_keys(&mut node.block.lock()),
@@ -362,6 +364,7 @@ fn rebuild_current_block(block: &mut Block, captured: &rustc_hash::FxHashSet<RcL
     let mut write = 0;
     let mut changed = false;
     let mut mentions = LastMentions::default();
+    let regions = ConstructorRegions::of(&block.0);
     while read < block.0.len() {
         if read != write {
             debug_assert!(matches!(block.0[write], Statement::Empty(_)));
@@ -395,7 +398,9 @@ fn rebuild_current_block(block: &mut Block, captured: &rustc_hash::FxHashSet<RcL
             continue;
         }
         let (prefix, remaining) = block.0.split_at_mut(read);
-        if !private || keeps_stores(prefix[index].as_assign().unwrap().right[0].as_table().unwrap(), &object_local, remaining, remaining, &mut mentions) {
+        if !private || !regions.joins(read - 1, read)
+            && keeps_stores(prefix[index].as_assign().unwrap().right[0].as_table().unwrap(), &object_local, remaining, remaining, &mut mentions)
+        {
             continue;
         }
         let table = prefix[index].as_assign_mut().unwrap().right[0]
@@ -952,7 +957,9 @@ fn lower_array_keys(table: &mut Table) -> Result<usize, &'static str> {
 /// Whether the stores after `local object = table` stay stores: they were
 /// in the source ([`crate::stores_record`]), and Luau sizes the printed `{}`
 /// from them as it did then (an unsized one it did not size from stores).
-fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[Statement], mentions: &mut LastMentions) -> bool {
+/// Not asked of one made within another constructor ([`ConstructorRegions`]).
+fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[Statement],
+    mentions: &mut LastMentions) -> bool {
     let crate::TableShape::NewTable { hash, .. } = table.2 else { return false };
     // At O0, stores after an empty constructor do not reserve hash nodes.
     // Fold a private run of plain data fields when it accounts for the
@@ -993,6 +1000,159 @@ fn keeps_stores(table: &Table, object: &RcLocal, rest: &[Statement], block: &[St
             prediction.block(mentions.until(object, rest, block));
             prediction.fields.len().next_power_of_two() == hash as usize
         })
+}
+
+/// Which statements of a block stand inside a constructor above them, one
+/// that still waits for a field: `outer = { icon = .., label = 0 }`, then
+/// anything, then `outer.label = ..`. Luau makes a table of named fields at
+/// once and stores what it computes in the order of the fields. No statement
+/// can stand in between, so whatever does is part of an expression: a table
+/// made there is a constructor too, its keys spelled `["red_skirt"]` (with
+/// plain names Luau would have copied a template), a local read once is an
+/// operand, and one an `if` stores is one branch or the other of a value.
+pub(crate) struct ConstructorRegions(Vec<usize>);
+
+/// Whether `statement` declares a table some field of which may come later.
+pub(crate) fn waits_for_fields(statement: &Statement) -> bool {
+    matches!(statement, Statement::Assign(assign) if matches!(&assign.right[..], [RValue::Table(table)]
+        if (0..table.0.len().min(32)).any(|entry| table.waits(entry))))
+}
+
+impl ConstructorRegions {
+    pub(crate) fn of(block: &[Statement]) -> Self {
+        if !block.iter().any(waits_for_fields) { return Self(Vec::new()); }
+        let mut waiting: rustc_hash::FxHashMap<RcLocal, (usize, Vec<&Vec<u8>>)> = Default::default();
+        let mut ends = Vec::new();
+        for (index, statement) in block.iter().enumerate() {
+            let Statement::Assign(assign) = statement else { continue };
+            match (&assign.left[..], &assign.right[..]) {
+                ([LValue::Local(local)], [RValue::Table(table)]) if matches!(table.2, crate::TableShape::Template { .. }) => {
+                    let fields: Vec<_> = table.0.iter().enumerate().filter_map(|(entry, (key, _))| match key {
+                        Some(RValue::Literal(crate::Literal::String(key))) if table.waits(entry) => Some(key),
+                        _ => None,
+                    }).collect();
+                    if !fields.is_empty() { waiting.insert(local.clone(), (index, fields)); }
+                }
+                ([LValue::Index(field)], _) if !waiting.is_empty() => {
+                    let (RValue::Local(table), RValue::Literal(crate::Literal::String(key))) = (&*field.left, &*field.right) else { continue };
+                    let Some((start, fields)) = waiting.get_mut(table) else { continue };
+                    let Some(at) = fields.iter().position(|field| *field == key) else { continue };
+                    fields.swap_remove(at);
+                    ends.resize(block.len(), 0);
+                    ends[*start + 1] = index;
+                }
+                _ => {}
+            }
+        }
+        for index in 1..ends.len() {
+            if ends[index - 1] > index { ends[index] = ends[index].max(ends[index - 1]); }
+        }
+        Self(ends)
+    }
+
+    /// Whether `from` and `to` are parts of one constructor above them.
+    pub(crate) fn joins(&self, from: usize, to: usize) -> bool {
+        self.0.get(from).is_some_and(|&end| end >= to)
+    }
+
+    /// Follows statements `from..to` of the block, the first of which moves
+    /// to the end of them.
+    fn sink(&mut self, from: usize, to: usize) {
+        if !self.0.is_empty() { self.0[from..to].rotate_left(1); }
+    }
+
+    fn remove(&mut self, index: usize) {
+        if !self.0.is_empty() { self.0.remove(index); }
+    }
+}
+
+/// `local icon`, `if c then icon = a end`, `card.Icon = icon` inside the
+/// constructor of `card` ([`ConstructorRegions`]) is `Icon = if c then a else
+/// nil` there, and with `local icon = c` and `if icon then` it is `c and a`.
+/// The local becomes the value's, which then folds into its use.
+pub(crate) fn fold_constructor_selects(block: &mut Block, usage: &crate::inline_temps::Usages) -> bool {
+    let mut changed = false;
+    crate::functions::each(block, |body, _| changed |= fold_selects_in(body, usage));
+    changed
+}
+
+fn fold_selects_in(block: &mut Block, usage: &crate::inline_temps::Usages) -> bool {
+    let mut changed = false;
+    let mut folded = Vec::new();
+    let regions = ConstructorRegions::of(&block.0);
+    for index in 0..block.0.len() {
+        crate::functions::child_blocks(&block.0[index], &mut |child| changed |= fold_selects_in(child, usage));
+        if regions.joins(index, index + 2)
+            && let Some(local) = undefined_local(&block.0[index])
+            && usage.get(&local).is_some_and(|usage| usage.reads == 1 && !usage.captured)
+            && let mut stores = 0
+            && let Some(value) = branch_value(&block.0[index + 1], &local, &mut stores, 0)
+            && usage.get(&local).is_some_and(|usage| usage.writes <= stores + 1)
+        {
+            let Statement::Assign(declaration) = &mut block.0[index] else { unreachable!() };
+            declaration.right = vec![value];
+            folded.push(index + 1);
+        } else if regions.joins(index, index + 2)
+            && let Some(value) = guarded_value(&block.0[index], &block.0[index + 1], usage)
+        {
+            let Statement::Assign(declaration) = &mut block.0[index] else { unreachable!() };
+            declaration.right = vec![value];
+            folded.push(index + 1);
+        }
+    }
+    for &index in folded.iter().rev() { block.0.remove(index); }
+    changed | !folded.is_empty()
+}
+
+/// `local v = a` and `if v then v = b end` as `a and b`, and with `if not v`
+/// as `a or b`, where all that reads `v` then is one operand.
+fn guarded_value(declaration: &Statement, guard: &Statement, usage: &crate::inline_temps::Usages) -> Option<RValue> {
+    let (Statement::Assign(declaration), Statement::If(branch)) = (declaration, guard) else { return None };
+    let ([LValue::Local(local)], [value]) = (&declaration.left[..], &declaration.right[..]) else { return None };
+    let operation = match &branch.condition {
+        RValue::Local(tested) if tested == local => crate::BinaryOperation::And,
+        RValue::Unary(unary) if unary.operation == crate::UnaryOperation::Not && unary.value.as_local() == Some(local) => crate::BinaryOperation::Or,
+        _ => return None,
+    };
+    if !declaration.prefix || declaration.parallel || !branch.else_block.lock().0.is_empty()
+        || !usage.get(local).is_some_and(|usage| (usage.reads, usage.writes) == (2, 2) && !usage.captured)
+    {
+        return None;
+    }
+    let arm = branch.then_block.lock();
+    let [Statement::Assign(store)] = &arm.0[..] else { return None };
+    let ([LValue::Local(stored)], [other]) = (&store.left[..], &store.right[..]) else { return None };
+    (stored == local && !store.prefix && !store.parallel && !store.compound && !other.any_local_read(&mut |read| read == local))
+        .then(|| crate::Binary::new(value.clone(), other.clone(), operation).into())
+}
+
+fn undefined_local(statement: &Statement) -> Option<RcLocal> {
+    let Statement::Assign(assign) = statement else { return None };
+    if !assign.prefix || assign.parallel || !matches!(&assign.right[..], [] | [RValue::Literal(crate::Literal::Nil)]) { return None; }
+    let [LValue::Local(local)] = &assign.left[..] else { return None };
+    Some(local.clone())
+}
+
+/// The value an `if` chain gives `local`, each arm of which stores it once
+/// and does nothing else; an arm left out leaves it `nil`.
+fn branch_value(statement: &Statement, local: &RcLocal, stores: &mut usize, depth: usize) -> Option<RValue> {
+    let Statement::If(branch) = statement else { return None };
+    if depth > 8 || branch.condition.any_local_read(&mut |read| read == local) { return None; }
+    let mut arm = |block: &Block| match &block.0[..] {
+        [] => Some(RValue::Literal(crate::Literal::Nil)),
+        [nested @ Statement::If(_)] => branch_value(nested, local, stores, depth + 1),
+        [Statement::Assign(store)] if !store.prefix && !store.parallel => match (&store.left[..], &store.right[..]) {
+            ([LValue::Local(stored)], [value]) if stored == local && !value.any_local_read(&mut |read| read == local) => {
+                *stores += 1;
+                Some(value.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let then_value = arm(&branch.then_block.lock())?;
+    let else_value = arm(&branch.else_block.lock())?;
+    Some(crate::conditional_expressions::select_expression(branch.condition.clone(), then_value, else_value))
 }
 
 /// The region engine can snapshot the import used to wrap the metatable
@@ -1364,7 +1524,7 @@ pub fn fill_constructor(previous: &mut Statement, statement: &mut Statement, nex
         append_set_list(table, list);
         return true;
     }
-    let crate::TableShape::Template { keys } = table.2 else { return false };
+    let crate::TableShape::Template { keys, .. } = table.2 else { return false };
     let Statement::Assign(store) = statement else { return false };
     let Some((key,value)) = field_assignment_parts(store, object) else { return false };
     if !matches!(key, RValue::Literal(crate::Literal::String(_)))
@@ -1397,6 +1557,7 @@ fn sink_total_table_declarations(
     // endpoint once before examining expensive dependency/read predicates.
     let mut declarations_end = 0;
     let mut mentions = LastMentions::default();
+    let mut regions = ConstructorRegions::of(&block.0);
     while index + 2 < block.0.len() {
         let Some(object) = table_constructor_local(&block.0[index]) else {
             index += 1;
@@ -1426,7 +1587,8 @@ fn sink_total_table_declarations(
             .as_table()
             .unwrap();
         if !crate::side_effects::is_total_table(table)
-            || keeps_stores(table, &object, &block.0[declarations_end..], &block.0, &mut mentions)
+            || !regions.joins(index, declarations_end)
+                && keeps_stores(table, &object, &block.0[declarations_end..], &block.0, &mut mentions)
         {
             index += 1;
             continue;
@@ -1464,6 +1626,7 @@ fn sink_total_table_declarations(
         }
 
         block.0[index..field_index].rotate_left(1);
+        regions.sink(index, field_index);
         changed = true;
         index = field_index;
     }
@@ -1558,6 +1721,7 @@ fn sink_private_constructor_regions(
     let mut changed = false;
     let mut index = 0;
     let mut mentions = LastMentions::default();
+    let mut regions = ConstructorRegions::of(&block.0);
     while index + 2 < block.0.len() {
         let Some(object) = constructed_local(&block.0[index]) else { index += 1; continue; };
         let declared = block.0[index].as_assign().unwrap().prefix;
@@ -1587,7 +1751,7 @@ fn sink_private_constructor_regions(
                         && (!proof.looped || matches!(table.2, crate::TableShape::Template { .. }))
                         && can_fold_table_field_assignment(key, value, &object)
                         && !built_across(value, &block.0[index + 1..next])
-                        && !keeps_stores(table, &object, &block.0[next..], &block.0, &mut mentions)
+                        && (regions.joins(index, next) || !keeps_stores(table, &object, &block.0[next..], &block.0, &mut mentions))
                         && absorbs_store(table, key, value)),
                 Statement::SetList(list) => can_append_set_list(table, list, &object),
                 _ => false,
@@ -1600,7 +1764,9 @@ fn sink_private_constructor_regions(
         }
         if let Some(next) = destination {
             block.0[index..next].rotate_left(1);
+            regions.sink(index, next);
             if !declared {
+                regions.remove(next);
                 let Statement::SetList(list) = block.0.remove(next) else { unreachable!() };
                 append_set_list(block.0[next - 1].as_assign_mut().unwrap().right[0].as_table_mut().unwrap(), list);
             }
@@ -1641,6 +1807,20 @@ struct ConstructorMotion {
     looped: bool,
 }
 
+/// A Roblox function that makes a value of its arguments alone.
+fn data_constructor(call: &crate::Call) -> bool {
+    let RValue::Index(member) = &*call.value else { return false };
+    let (RValue::Global(library), RValue::Literal(crate::Literal::String(name))) = (&*member.left, &*member.right) else { return false };
+    call.rebuilt.is_none() && match library.0.as_slice() {
+        b"Vector3" | b"Vector2" | b"UDim" | b"NumberRange" | b"NumberSequence" | b"NumberSequenceKeypoint" | b"ColorSequence"
+        | b"ColorSequenceKeypoint" | b"TweenInfo" | b"Rect" | b"Ray" | b"PhysicalProperties" | b"BrickColor" => name == b"new",
+        b"UDim2" => matches!(name.as_slice(), b"new" | b"fromScale" | b"fromOffset"),
+        b"Color3" => matches!(name.as_slice(), b"new" | b"fromRGB" | b"fromHSV" | b"fromHex"),
+        b"CFrame" => matches!(name.as_slice(), b"new" | b"Angles" | b"fromEulerAnglesXYZ" | b"fromEulerAnglesYXZ" | b"fromOrientation" | b"lookAt"),
+        _ => false,
+    }
+}
+
 impl ConstructorMotion {
     fn tick(&mut self, depth: usize, width: usize) -> bool {
         if depth > 32 || self.remaining == 0 || width >= self.remaining { return false; }
@@ -1661,6 +1841,15 @@ impl ConstructorMotion {
                 && table.0.iter().all(|(key, value)| key.as_ref().is_none_or(|key|
                     self.tick(depth + 1, 0) && crate::is_total_table_key(key))
                     && self.initializer(value, captured, depth + 1)),
+            // `UDim2.fromScale(1, 0)` is data: what it gives depends on
+            // nothing but its arguments.
+            RValue::Select(crate::Select::Call(call)) | RValue::Call(call) if data_constructor(call) =>
+                call.arguments.iter().all(|argument| self.initializer(argument, captured, depth + 1)),
+            // `Enum.Font.Gotham`.
+            RValue::Index(index) => matches!(&*index.right, RValue::Literal(crate::Literal::String(_)))
+                && matches!(&*index.left, RValue::Index(kind)
+                    if matches!((&*kind.left, &*kind.right), (RValue::Global(root), RValue::Literal(crate::Literal::String(_)))
+                        if root.0 == b"Enum")),
             // Keep callback layout, snapshots, dynamic-key errors and open
             // result tails. Type/API naming evidence is never a motion proof.
             _ => false,
@@ -2032,7 +2221,7 @@ fn insert_table_entry(
     listed: &mut crate::ListedKeys,
 ) {
     match placement {
-        Placement::Replace(position) => table.0[position].1 = value,
+        Placement::Replace(position) => table.fill(position, value),
         // The slot keeps its key ([`keeps_listed_key`]).
         Placement::MoveToEnd(position) => {
             let (listed_key, _) = table.0.remove(position);
@@ -2100,7 +2289,7 @@ impl PlaceholderEntries {
         let inert_value = crate::is_inert_entry_value(&value);
         match placement {
             Placement::Replace(position) => {
-                table.0[position].1 = value;
+                table.fill(position, value);
                 if !inert_value { self.non_inert.insert(position); }
                 return;
             }
@@ -2197,7 +2386,7 @@ mod tests {
         let table = Table(vec![
             (Some(string("left")), number(0.0)),
             (Some(string("right")), number(0.0)),
-        ], Default::default(), crate::TableShape::Template { keys: 2 });
+        ], Default::default(), crate::TableShape::Template { keys: 2, waiting: 0 });
         let mut init = declare(&object, table.into());
         let mut slot = 0;
         let mut observe = assign_field(&object, string("left"), Call::new(global("get"), vec![local_value(&object)]).into());
@@ -2294,7 +2483,7 @@ mod tests {
     fn template_placeholder_becomes_nil_only_after_both_paths_fill_it() {
         let object = local("object");
         let table = Table(vec![(Some(string("Selected")), number(0.0)),
-            (Some(string("Other")), number(0.0))], Default::default(), crate::TableShape::Template { keys: 2 });
+            (Some(string("Other")), number(0.0))], Default::default(), crate::TableShape::Template { keys: 2, waiting: 0 });
         let mut block = Block(vec![declare(&object, table.into()),
             If::new(local_value(&local("condition")),
                 Block(vec![assign_field(&object, string("Selected"), number(1.0))]),
@@ -2311,7 +2500,7 @@ mod tests {
     fn template_placeholder_keeps_zero_before_observation_or_possible_rehash() {
         let object = local("object");
         let table = Table(vec![(Some(string("Selected")), number(0.0))],
-            Default::default(), crate::TableShape::Template { keys: 1 });
+            Default::default(), crate::TableShape::Template { keys: 1, waiting: 0 });
         for kind in 0..8 {
             let write = assign_field(&object, string("Selected"), number(1.0));
             let hazard = match kind {
@@ -2338,7 +2527,7 @@ mod tests {
         let object = local("object");
         let temporary = local("temporary");
         let table = Table(vec![(Some(string("Selected")), number(0.0))],
-            Default::default(), crate::TableShape::Template { keys: 1 });
+            Default::default(), crate::TableShape::Template { keys: 1, waiting: 0 });
         let call = || RValue::Call(Call::new(global("collect"), vec![]));
         let write = || assign_field(&object, string("Selected"), number(1.0));
         let hazards = vec![
@@ -2366,7 +2555,7 @@ mod tests {
                     let mut fields = vec![(Some(string("Selected")), number(0.0)),
                         (Some(string(if duplicate { "Selected" } else { "Other" })), value.clone())];
                     if earlier { fields.reverse(); }
-                    let table = Table(fields, Default::default(), crate::TableShape::Template { keys: 2 });
+                    let table = Table(fields, Default::default(), crate::TableShape::Template { keys: 2, waiting: 0 });
                     let mut block = Block(vec![declare(&object, table.into()),
                         assign_field(&object, string("Selected"), number(1.0))]);
                     assert!(!super::nil_unread_placeholders(&mut block, &Default::default()));
@@ -2374,7 +2563,7 @@ mod tests {
             }
         }
         let table = Table(vec![(Some(string("Before")), number(7.0)),
-            (Some(string("Selected")), number(0.0))], Default::default(), crate::TableShape::Template { keys: 2 });
+            (Some(string("Selected")), number(0.0))], Default::default(), crate::TableShape::Template { keys: 2, waiting: 0 });
         let mut block = Block(vec![declare(&object, table.into()),
             assign_field(&object, string("Selected"), number(1.0))]);
         assert!(super::nil_unread_placeholders(&mut block, &Default::default()));
@@ -2390,7 +2579,7 @@ mod tests {
             let table = Table(vec![(Some(string("Earlier")), nil()),
                 (Some(string("Collector")), value),
                 (Some(string("Selected")), number(0.0))], Default::default(),
-                crate::TableShape::Template { keys: 3 });
+                crate::TableShape::Template { keys: 3, waiting: 0 });
             let mut block = Block(vec![declare(&object, table.into()),
                 If::new(local_value(&local("condition")),
                     Block(vec![assign_field(&object, string("Earlier"), number(1.0))]),

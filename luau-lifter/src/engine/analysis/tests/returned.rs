@@ -96,7 +96,7 @@ fn complete_private_tree_preserves_store_order_and_locations() {
     let ast::RValue::Table(table) = &ret.values[0] else {
         panic!()
     };
-    assert!(matches!(table.2, ast::TableShape::Template { keys: 2 }));
+    assert!(matches!(table.2, ast::TableShape::Template { keys: 2, .. }));
     let compact: String = result.body.to_string().split_whitespace().collect();
     assert_eq!(
         compact.replace(",}", "}"),
