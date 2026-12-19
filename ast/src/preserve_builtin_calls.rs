@@ -110,6 +110,10 @@ impl Census {
                 _ => false,
             };
         }
+        // Any call is the last number a builtin takes (`math.abs((a:Dot(b)))`).
+        self.truncates |= matches!(call.arguments.last(), Some(RValue::Select(_)))
+            && call.builtin_fastcall.is_some_and(|(builtin, _)|
+                crate::untruncate_arguments::numeric_arity(builtin) == Some(call.arguments.len()));
         self.list(&call.arguments);
         self.judge(call);
     }

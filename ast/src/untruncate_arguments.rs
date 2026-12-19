@@ -176,7 +176,7 @@ fn one_valued_last(values: &mut [RValue], one: &impl Fn(&Call) -> bool) {
 /// (offset:Dot(axis)))` reads as `math.rad(offset:Dot(axis))`. Not `math.max`
 /// or `math.log`, which take more where there are more, nor `tostring` and
 /// `type`, which tell no value from `nil`.
-fn numeric_arity(builtin: u8) -> Option<usize> {
+pub(crate) fn numeric_arity(builtin: u8) -> Option<usize> {
     Some(match builtin {
         // abs, acos, asin; ceil to floor; log10; rad to tan; bnot; sign, round.
         2..=4 | 7..=12 | 16 | 22..=27 | 30 | 47 | 48 => 1,
