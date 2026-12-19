@@ -438,6 +438,8 @@ pub(crate) fn clone_function_tree(
         source_lines,
         parameter_name_hints,
         is_variadic,
+        // A copy made after lowering: nothing asks whether it may change.
+        lowered: false,
         body,
     };
     clone

@@ -194,6 +194,7 @@ fn synthesize_scope(stmts: &mut Vec<Statement>, safety: &CaptureSafety) -> usize
                 source_lines: Default::default(),
                 parameter_name_hints: Vec::new(),
                 is_variadic: false,
+                lowered: false,
                 body: Block(helper_body),
             }))),
             // Ref is the conservative capture mode: reads observe the value at

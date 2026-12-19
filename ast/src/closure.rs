@@ -78,6 +78,10 @@ pub struct Function {
     /// found nothing better.
     pub parameter_name_hints: Vec<Option<String>>,
     pub is_variadic: bool,
+    /// `body` is the one lowered from the function's bytecode: put there
+    /// once, whole, and left as it is while other functions are lowered. A
+    /// body that is still empty may yet appear; this one will not change.
+    pub lowered: bool,
     pub body: Block,
 }
 

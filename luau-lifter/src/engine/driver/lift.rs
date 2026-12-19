@@ -104,6 +104,7 @@ impl<'code> Body<'_, 'code, '_, '_> {
             target.parameters = output.parameters;
             target.is_variadic = chunk.functions[id].is_vararg;
             target.body = output.body;
+            target.lowered = true;
             target.orphans = output.orphans;
             // Copies of a helper are compared with their constructors whole.
             if !self.presentation && (facts.inlined[id] || facts.contains_copies[id]) {

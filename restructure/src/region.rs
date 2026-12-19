@@ -265,9 +265,14 @@ struct Analysis {
     /// statements and other closures too.
     captured_by: OnceCell<FxHashMap<RcLocal, Vec<ProofSite>>>,
     /// What the closures made in each block capture, their bodies' captures
-    /// included. Loop proofs ask again on every speculative traversal; the
-    /// blocks do not change while this analysis lives.
+    /// included, as first asked ([`Self::block_captures`]). Loop proofs ask
+    /// again on every speculative traversal.
     block_captures: std::cell::RefCell<FxHashMap<NodeIndex, std::rc::Rc<FxHashSet<RcLocal>>>>,
+    /// [`collect_statement_ref_captures_with_seen`] of each [`settled`]
+    /// statement that creates closures, by block and index: every loop
+    /// preparation asks for those before it, and the closures of a large
+    /// function are large.
+    statement_ref_captures: std::cell::RefCell<FxHashMap<(NodeIndex, usize), std::rc::Rc<FxHashSet<RcLocal>>>>,
     dominators: DominanceIndex,
 }
 
@@ -1075,6 +1080,43 @@ fn collect_statement_ref_captures_with_seen(
     }
 }
 
+/// Whether nothing a statement of the outer CFG holds can still be published
+/// (see [`ProofCensus`]): it has no block of its own, and every function it
+/// creates, at any depth, has its lowered body already. A body lowered apart
+/// appears once and whole, so only then may an answer about the statement's
+/// captures be kept between queries.
+fn settled(statement: &Statement) -> bool {
+    fn body(block: &Block, seen: &mut FxHashSet<usize>) -> bool {
+        block.iter().all(|statement| {
+            closures(statement, seen)
+                && match statement {
+                    Statement::If(node) => body(&node.then_block.lock(), seen) && body(&node.else_block.lock(), seen),
+                    Statement::While(node) => body(&node.block.lock(), seen),
+                    Statement::Repeat(node) => body(&node.block.lock(), seen),
+                    Statement::NumericFor(node) => body(&node.block.lock(), seen),
+                    Statement::GenericFor(node) => body(&node.block.lock(), seen),
+                    _ => true,
+                }
+        })
+    }
+    fn closures(statement: &Statement, seen: &mut FxHashSet<usize>) -> bool {
+        let mut settled = true;
+        statement.traverse_rvalues_ref(&mut |value| {
+            if settled
+                && let RValue::Closure(closure) = value
+                && seen.insert(closure.function.0.as_ptr() as usize)
+            {
+                let function = closure.function.lock();
+                settled = function.lowered && body(&function.body, seen);
+            }
+        });
+        settled
+    }
+    !matches!(statement, Statement::If(_) | Statement::While(_) | Statement::Repeat(_)
+        | Statement::NumericFor(_) | Statement::GenericFor(_))
+        && closures(statement, &mut FxHashSet::default())
+}
+
 fn collect_rvalue_ref_captures(value: &RValue, captured: &mut FxHashSet<RcLocal>) {
     let mut seen_closures = FxHashSet::default();
     if let RValue::Closure(closure) = value {
@@ -1532,6 +1574,7 @@ impl Analysis {
             loop_census: OnceCell::new(),
             captured_by: OnceCell::new(),
             block_captures: Default::default(),
+            statement_ref_captures: Default::default(),
             dominators,
         })
     }
@@ -1584,7 +1627,11 @@ impl Analysis {
             .any(|&site| (edges || matches!(site, ProofSite::Statement(..))) && scope(site.node()))
     }
 
-    /// [`collect_block_captures_with_seen`] of `block`, the block of `node`.
+    /// [`collect_block_captures_with_seen`] of `block`, the block of `node`,
+    /// as it was when first asked. A body another worker publishes later is
+    /// not seen: an answer from before it appeared is one the loop proof has
+    /// to be right with anyway, since the body could as well appear after
+    /// the last question.
     fn block_captures(&self, node: NodeIndex, block: &Block) -> std::rc::Rc<FxHashSet<RcLocal>> {
         if let Some(captures) = self.block_captures.borrow().get(&node) {
             return captures.clone();
@@ -1859,8 +1906,19 @@ impl Analysis {
             match site {
                 ProofSite::Statement(node, index) => {
                     if node == init && marker.is_some_and(|marker| index >= marker) { continue; }
-                    collect_statement_ref_captures_with_seen(&function.block(node).unwrap()[index],
-                        &mut captured, &mut FxHashSet::default());
+                    let known = self.statement_ref_captures.borrow().get(&(node, index)).cloned();
+                    let captures = known.unwrap_or_else(|| {
+                        let mut captures = FxHashSet::default();
+                        collect_statement_ref_captures_with_seen(&function.block(node).unwrap()[index],
+                            &mut captures, &mut FxHashSet::default());
+                        let captures = std::rc::Rc::new(captures);
+                        // Kept only once nothing in it can still be published.
+                        if settled(&function.block(node).unwrap()[index]) {
+                            self.statement_ref_captures.borrow_mut().insert((node, index), captures.clone());
+                        }
+                        captures
+                    });
+                    captured.extend(captures.iter().cloned());
                 }
                 ProofSite::Edge(_, edge, index) => {
                     let (_, target) = function.graph().edge_endpoints(edge).unwrap();

@@ -2076,6 +2076,7 @@ fn decompile_function(
     {
         let mut ast_function = ast_function.lock();
         ast_function.body = Arc::try_unwrap(block).unwrap().into_inner();
+        ast_function.lowered = true;
         ast_function.parameters = params;
         ast_function.is_variadic = is_variadic;
     }
