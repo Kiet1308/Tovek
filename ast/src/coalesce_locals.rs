@@ -1520,11 +1520,17 @@ fn for_each_nested_block(statement: &mut Statement, visit: &mut impl FnMut(&mut 
     }
 }
 
-/// Every local `statement` reads or writes, its nested blocks included (a
-/// closure reads what it captures).
-fn for_each_reference(statement: &Statement, visit: &mut impl FnMut(&RcLocal)) {
+/// Every local `statement` reads or writes, its nested blocks and closures
+/// included. A closure names in its body what it captures: a call that a
+/// de-inliner put there may be in no list of its captures yet.
+fn for_each_reference(statement: &Statement, visit: &mut dyn FnMut(&RcLocal)) {
     statement.visit_local_reads(&mut |local| { visit(local); true });
     statement.visit_local_writes(&mut |local| { visit(local); true });
+    statement.traverse_rvalues_ref(&mut |value| {
+        if let RValue::Closure(closure) = value {
+            closure.function.lock().body.0.iter().for_each(|statement| for_each_reference(statement, visit));
+        }
+    });
     let mut block = |block: &Block| block.0.iter().for_each(|statement| for_each_reference(statement, visit));
     match statement {
         Statement::If(node) => {
