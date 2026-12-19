@@ -35,8 +35,10 @@ pub(super) fn recover(
         ast::telemetry::count("closed_helper_calls", changed as u64);
     }
     // `r = c and x or d and y or r` from the jumps Luau compiles it
-    // to, before the de-inliners compare helpers with their copies.
+    // to, before the de-inliners compare helpers with their copies; and
+    // `v or d` however its tests came out.
     ast::conditional_expressions::fold_value_chains(body);
+    ast::normalize_conditions::fold_self_tests(body);
     // Reverse continuation cloning introduced while structuring inlined
     // early returns.  This is the structured cross-jumping half of P1:
     // exact common tails are shared before the statement de-inliner tries

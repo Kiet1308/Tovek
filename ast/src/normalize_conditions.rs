@@ -141,6 +141,88 @@ fn proves_non_nan(value: &RValue, locals: &FxHashSet<RcLocal>) -> bool {
     }
 }
 
+/// One spelling for a local or what stands in for it, whatever the jumps Luau
+/// made of it came out as:
+///
+/// ```text
+/// x == nil or not x             ->  not x
+/// x ~= nil and x or V           ->  x or V
+/// not x and V or x              ->  x or V           (only if V is truthy)
+/// if x then x else V            ->  x or V
+/// if not x then V else x        ->  x or V
+/// ```
+///
+/// Each reads the local first and evaluates `V` only where it is falsy. A
+/// helper `return v ~= nil and v or default` and its copy with a constant
+/// default, which tests the other way round, compare equal only so.
+pub fn fold_self_tests(block: &mut Block) {
+    fn in_block(block: &mut Block) {
+        for statement in &mut block.0 {
+            roots(statement);
+            crate::functions::child_blocks(statement, &mut in_block);
+        }
+    }
+    fn roots(owner: &mut impl Traverse) {
+        owner.visit_lvalues_mut(&mut |value| { roots(value); true });
+        owner.visit_rvalues_mut(&mut |value| { roots(value); fold_self_test(value); true });
+    }
+    crate::functions::each(block, |body, _| in_block(body));
+}
+
+fn negated_local(value: &RValue) -> Option<&RcLocal> {
+    let RValue::Unary(unary) = value else { return None };
+    if unary.operation != UnaryOperation::Not { return None; }
+    unary.value.as_local()
+}
+
+/// The local `x` of `x == nil` or `x ~= nil`, as `operation` is.
+fn compared_with_nil(value: &RValue, operation: BinaryOperation) -> Option<&RcLocal> {
+    let RValue::Binary(test) = value else { return None };
+    if test.operation != operation || !matches!(&*test.right, RValue::Literal(Literal::Nil)) { return None; }
+    test.left.as_local()
+}
+
+fn fold_self_test(value: &mut RValue) {
+    let nothing = || RValue::Literal(Literal::Nil);
+    match value {
+        RValue::IfExpression(select) => {
+            let (local, default) = if let Some(local) = negated_local(&select.condition) {
+                if select.else_value.as_local() != Some(local) { return; }
+                (local.clone(), &mut select.then_value)
+            } else {
+                let Some(local) = select.condition.as_local() else { return };
+                if select.then_value.as_local() != Some(local) { return; }
+                (local.clone(), &mut select.else_value)
+            };
+            let default = std::mem::replace(&mut **default, nothing());
+            *value = Binary::new(local.into(), default, BinaryOperation::Or).into();
+        }
+        RValue::Binary(or) if or.operation == BinaryOperation::Or => {
+            // `x == nil or not x`, either way round.
+            let tested = negated_local(&or.right).is_some_and(|local| compared_with_nil(&or.left, BinaryOperation::Equal) == Some(local));
+            if tested || negated_local(&or.left).is_some_and(|local| compared_with_nil(&or.right, BinaryOperation::Equal) == Some(local)) {
+                *value = std::mem::replace(if tested { &mut *or.right } else { &mut *or.left }, nothing());
+                return;
+            }
+            let RValue::Binary(and) = &mut *or.left else { return };
+            if and.operation != BinaryOperation::And { return; }
+            if let Some(local) = negated_local(&and.left) {
+                // Only a truthy value gets past the second operand.
+                if or.right.as_local() != Some(local) || !is_guaranteed_truthy(&and.right) { return; }
+                let local = local.clone();
+                *or.right = std::mem::replace(&mut *and.right, nothing());
+                *or.left = local.into();
+            } else if let Some(local) = compared_with_nil(&and.left, BinaryOperation::NotEqual)
+                && and.right.as_local() == Some(local)
+            {
+                let local = local.clone();
+                *or.left = local.into();
+            }
+        }
+        _ => {}
+    }
+}
+
 /// See module docs. Walks `block`, every nested block, and every closure body.
 pub fn normalize_conditions(block: &mut Block) {
     normalize_conditions_with_options(block, false);
@@ -153,6 +235,7 @@ pub fn normalize_conditions_with_options(block: &mut Block, assume_no_nan: bool)
 /// Normalize value/boolean semantics without introducing expression-form
 /// conditionals. Existing IfExpression nodes still retain their exact semantics.
 pub fn normalize_for_statement_output(block: &mut Block, assume_no_nan: bool) {
+    fold_self_tests(block);
     normalize_with_style(block, assume_no_nan, false);
 }
 
@@ -831,6 +914,41 @@ mod tests {
 
     fn local(name: &str) -> RcLocal {
         RcLocal::new(Local::new(Some(name.to_string())))
+    }
+
+    #[test]
+    fn a_local_tested_for_itself_is_one_or() {
+        let (x, y) = (local("x"), local("y"));
+        let nil = || RValue::Literal(Literal::Nil);
+        let binary = |left, operation, right| -> RValue { Binary::new(left, right, operation).into() };
+        let not = |value| -> RValue { Unary::new(value, UnaryOperation::Not).into() };
+        let is_nil = |of: &RcLocal| binary(lv(of), BinaryOperation::Equal, nil());
+        let is_some = |of: &RcLocal| binary(lv(of), BinaryOperation::NotEqual, nil());
+        let select = |condition, then: RValue, other: RValue| -> RValue { IfExpression::new(condition, then, other).into() };
+        let folded = |value: RValue| {
+            let mut block = Block(vec![Return::new(vec![value]).into()]);
+            super::fold_self_tests(&mut block);
+            block.to_string()
+        };
+        let default = || Call::new(global("default"), vec![]).into();
+        for (value, expected) in [
+            (binary(is_nil(&x), BinaryOperation::Or, not(lv(&x))), "return not x"),
+            (binary(not(lv(&x)), BinaryOperation::Or, is_nil(&x)), "return not x"),
+            (binary(binary(is_some(&x), BinaryOperation::And, lv(&x)), BinaryOperation::Or, default()), "return x or default()"),
+            (binary(binary(not(lv(&x)), BinaryOperation::And, number(24.0)), BinaryOperation::Or, lv(&x)), "return x or 24"),
+            (binary(binary(binary(is_nil(&x), BinaryOperation::Or, not(lv(&x))), BinaryOperation::And, number(24.0)), BinaryOperation::Or, lv(&x)),
+                "return x or 24"),
+            (select(lv(&x), lv(&x), default()), "return x or default()"),
+            (select(not(lv(&x)), default(), lv(&x)), "return x or default()"),
+            // Another local, or a second operand that may be falsy, says something else.
+            (binary(is_nil(&x), BinaryOperation::Or, not(lv(&y))), "return x == nil or not y"),
+            (binary(binary(not(lv(&x)), BinaryOperation::And, lv(&y)), BinaryOperation::Or, lv(&x)), "return not x and y or x"),
+            (binary(binary(is_some(&x), BinaryOperation::And, lv(&y)), BinaryOperation::Or, number(1.0)), "return x ~= nil and y or 1"),
+            (select(lv(&x), lv(&y), number(1.0)), "return if x then y else 1"),
+            (binary(is_some(&x), BinaryOperation::And, lv(&x)), "return x ~= nil and x"),
+        ] {
+            assert_eq!(folded(value), expected);
+        }
     }
 
     fn lv(local: &RcLocal) -> RValue {
