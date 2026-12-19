@@ -38,13 +38,6 @@ pub(super) fn lower<'a>(
     if !analysis::fits_direct(proto) {
         return Err(Pc(0).issue(Budget("direct_frame")));
     }
-    for (i, &insn) in proto.instructions.iter().enumerate() {
-        let reason = match opcode(insn) {
-            LOP_FASTPCALL => "fastpcall",
-            _ => continue,
-        };
-        return Err(Pc(i as u32).issue(Unsupported(reason)));
-    }
     let _profile = ast::telemetry::Span::new("REGION_PLAN");
     workspace
         .analysis

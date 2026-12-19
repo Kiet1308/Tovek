@@ -15,6 +15,16 @@ enum Argument {
     Packed,
 }
 
+/// Whether a marker is of a builtin the language names, or of the vector
+/// constructor of the host.
+pub(in crate::engine) fn known(marker: Instruction) -> bool {
+    match marker {
+        Instruction::BC { op_code: LOP_FASTPCALL, a, .. } => a < 2,
+        Instruction::BC { a, .. } => a == 54 || crate::builtins::builtin_paths(a).is_some(),
+        _ => false,
+    }
+}
+
 pub(super) fn target(ir: &FunctionIr<'_>, plan: &RegionPlan, marker: OpId) -> Result<OpId, Issue> {
     let (call, load) = resolve(ir, marker, true)?;
     // An import stands at the call. An alias the source made of the builtin
@@ -59,7 +69,7 @@ fn resolve(ir: &FunctionIr<'_>, marker: OpId, named: bool) -> Result<(OpId, OpId
     let invalid = || pc.issue(Refusal::Unsafe("builtin_operands"));
     const EXTRACT: u8 = 59;
     let packed = named && builtin == EXTRACT && op_code == LOP_FASTCALL2K;
-    if builtin != 54 && !packed && crate::builtins::builtin_paths(builtin).is_none() {
+    if !packed && !known(ir.instruction(marker)) {
         return Err(unsupported());
     }
     let call_pc = pc.index() + 1 + usize::from(c);
@@ -84,9 +94,12 @@ fn resolve(ir: &FunctionIr<'_>, marker: OpId, named: bool) -> Result<(OpId, OpId
         LOP_FASTCALL3 => &[Register(b), Register(aux as u8), Register((aux >> 8) as u8)],
         // The generic marker takes the arguments directly from CALL.
         LOP_FASTCALL if call.0 == marker.0 + 2 => &[],
+        // So does that of `pcall`, whose count leaves an open run out.
+        LOP_FASTPCALL if call.0 == marker.0 + 2 && (count == 0 || usize::from(count) == usize::from(b) + 1) => &[],
         _ => return Err(unsupported()),
     };
     const SELECT: u8 = 57;
+    let protected = op_code == LOP_FASTPCALL;
     let spread = named
         && builtin == SELECT
         && op_code == LOP_FASTCALL1
@@ -109,7 +122,7 @@ fn resolve(ir: &FunctionIr<'_>, marker: OpId, named: bool) -> Result<(OpId, OpId
             op_code: LOP_GETUPVAL | LOP_MOVE,
             a,
             ..
-        } => named && a == base,
+        } => named && !protected && a == base,
         _ => false,
     };
     if !loads {

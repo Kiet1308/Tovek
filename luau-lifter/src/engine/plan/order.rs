@@ -3,7 +3,7 @@
 //! comparison with exchanged registers. Their evaluation order can differ.
 
 use super::{Action, Node, NodeId, RegionPlan, Site};
-use crate::engine::ir::*;
+use crate::engine::{ir::*, verify::fastcall};
 use crate::op_code::OpCode::*;
 
 #[derive(Clone, Copy)]
@@ -345,9 +345,7 @@ impl Walk<'_, '_> {
         };
         // See the replay's `late`.
         let late = !reads.is_empty()
-            && step.fastcall.is_some_and(|marker| {
-                matches!(ir.instruction(marker), crate::instruction::Instruction::BC { a, .. } if a == 54 || crate::builtins::builtin_paths(a).is_some())
-            });
+            && step.fastcall.is_some_and(|marker| fastcall::known(ir.instruction(marker)));
         let split = reads.start + usize::from(late || step.reversed_relation);
         let copied = |index: usize| ir.copies_operand(id, index - op.reads.start as usize);
         for index in split..reads.end {

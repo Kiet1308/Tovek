@@ -750,7 +750,7 @@ fn build_plan(
                 Action::Iterator
             }
             LOP_NOP | LOP_PREPVARARGS | LOP_CLOSEUPVALS | LOP_JUMP | LOP_JUMPX => Action::Omit,
-            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
+            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
                 marker = Some(id);
                 Action::Omit
             }

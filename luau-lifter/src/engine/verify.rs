@@ -211,7 +211,7 @@ fn replay<'ir, 'code>(
                 Some(Action::Omit)
             }
             LOP_JUMPBACK => Some(Action::Back),
-            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
+            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
                 dispatch = Some((fastcall::target(ir, &plan, id)?, id));
                 Some(Action::Omit)
             }
@@ -554,9 +554,7 @@ impl Replay<'_, '_> {
         // Only a known standard path, or the vector constructor of the host,
         // may cross an observable argument.
         let late = !reads.is_empty()
-            && step.fastcall.is_some_and(|marker| matches!(
-                self.ir.instruction(marker), Instruction::BC { a, .. } if a == 54 || crate::builtins::builtin_paths(a).is_some()
-            ));
+            && step.fastcall.is_some_and(|marker| fastcall::known(self.ir.instruction(marker)));
         // A greater-than comparison spells the second VM operand first.
         let split = reads.start + usize::from(late || step.reversed_relation);
         let key = (opcode(self.ir.instruction(id)) == LOP_SETTABLE)

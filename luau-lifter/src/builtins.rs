@@ -152,6 +152,10 @@ pub(crate) fn builtin_paths(id: u8) -> Option<&'static [&'static str]> {
         130 => &["integer.bswap"],
         131 => &["buffer.readinteger"],
         132 => &["buffer.writeinteger"],
+        // Newer than the public header: what every call of Roblox's bytecode
+        // with these numbers names.
+        133 => &["table.create"],
+        134 => &["table.clear"],
         _ => return None,
     })
 }

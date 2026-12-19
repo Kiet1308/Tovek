@@ -88,7 +88,7 @@ fn after(code: &[Instruction], pc: Pc) -> Result<usize, Issue> {
             }
         }
         LOP_CAPTURE => return Err(pc.issue(Refusal::Unsafe("unowned_capture"))),
-        LOP_CMPPROTO | LOP_FASTPCALL | LOP_BREAK | LOP_NATIVECALL | LOP__COUNT => {
+        LOP_CMPPROTO | LOP_BREAK | LOP_NATIVECALL | LOP__COUNT => {
             return Err(pc.issue(Refusal::Unsupported("specialized_opcode")));
         }
         _ => {}

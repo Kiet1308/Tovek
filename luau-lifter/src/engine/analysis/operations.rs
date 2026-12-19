@@ -40,7 +40,7 @@ pub(super) fn effect(instruction: Instruction) -> Effect {
             | LOP_SETLIST | LOP_NEWCLASSMEMBER => Store,
             LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA => Call,
             LOP_DUPCLOSURE | LOP_NEWCLOSURE | LOP_DUPTABLE | LOP_NEWTABLE => Allocate,
-            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 => {
+            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
                 FastPath
             }
             LOP_RETURN | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPX | LOP_JUMPIF | LOP_JUMPIFNOT

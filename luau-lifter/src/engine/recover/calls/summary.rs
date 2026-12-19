@@ -368,7 +368,8 @@ impl Builder<'_, '_> {
                 } => continue,
                 Instruction::BC {
                     op_code:
-                        LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3,
+                        LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3
+                        | LOP_FASTPCALL,
                     a,
                     ..
                 } => {

@@ -359,8 +359,11 @@ impl Writer<'_, '_> {
                             unreachable!()
                         };
                         call.callee_after_arguments = true;
-                        call.first_argument_saved = fast != LOP_FASTCALL && b < base;
-                        call.builtin_fastcall = Some((a, c));
+                        // `pcall` has no number among the builtins.
+                        if fast != LOP_FASTPCALL {
+                            call.first_argument_saved = fast != LOP_FASTCALL && b < base;
+                            call.builtin_fastcall = Some((a, c));
+                        }
                     }
                     if self.plan.restored.binary_search(&id).is_ok() {
                         call = call.reconstructed(ast::call_origins::Kind::Inlined);
