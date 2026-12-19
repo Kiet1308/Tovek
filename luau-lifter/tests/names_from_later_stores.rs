@@ -52,3 +52,10 @@ fn a_value_kept_within_bounds_keeps_its_name() {
     // With no name of its own, it is the clamped one.
     assert!(source.contains("\tlocal clamped = math.clamp(p / p2, 0, 1)\n"), "{source}");
 }
+
+#[test]
+fn a_local_always_stored_from_one_list_is_one_of_its_elements() {
+    let source = decompile();
+    assert!(source.contains("\tlocal part = parts[#parts]\n"), "{source}");
+    assert!(source.contains("\t\tpart = parts[#parts]\n"), "{source}");
+}

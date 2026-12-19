@@ -48,4 +48,20 @@ local function progress(elapsed, duration, props, fill)
 	return alpha, partial
 end
 
-return { iconOf, cooldownOf, partOf, progress }
+local function trim(text, other, limit)
+	-- Every write takes an element of one list.
+	local parts = string.split(text, "\n")
+	local others = string.split(other, "\n")
+	local last = parts[#parts]
+	local lastOther = others[#others]
+	while last == lastOther and limit > 0 do
+		limit -= 1
+		table.remove(parts)
+		table.remove(others)
+		last = parts[#parts]
+		lastOther = others[#others]
+	end
+	return last, lastOther
+end
+
+return { iconOf, cooldownOf, partOf, progress, trim }

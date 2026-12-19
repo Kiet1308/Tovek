@@ -2262,6 +2262,10 @@ struct LocalUsage {
     /// The writes of anything but a literal: one of them alone names the
     /// local, where another (a local nothing names, say) could be anything.
     naming_sources: u8,
+    /// The writes that take an element by a computed key, and the lists
+    /// they take it from.
+    element_writes: u8,
+    element_of: FxHashSet<usize>,
     incoming_parameter: bool,
     object_name: Option<String>,
     object_name_conflict: bool,
@@ -2611,6 +2615,13 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
         entry.assignment_sources = entry.assignment_sources.saturating_add(1);
         if !matches!(value, RValue::Literal(_)) {
             entry.naming_sources = entry.naming_sources.saturating_add(1);
+        }
+        if let RValue::Index(index) = value
+            && string_literal(&index.right).is_none()
+            && let RValue::Local(list) = &*index.left
+        {
+            entry.element_writes = entry.element_writes.saturating_add(1);
+            entry.element_of.insert(local_ptr(list));
         }
         match assignment_hint(value, aliases) {
             Some(name) => match &entry.assignment_name {
@@ -4600,6 +4611,17 @@ impl Namer {
                     // Set only by the handlers of `Stopped`: it has stopped.
                     candidates.push((ptr, name, 45, "event_flag"));
                 }
+            }
+            // Every write takes an element of one list (`last = parts[#parts]`,
+            // and again once the list is shorter): it is one of its elements.
+            if usage.element_writes > 1 && usage.element_writes == usage.assignment_sources
+                && !usage.incoming_parameter && !usage.unknown_value_write
+                && let [list] = usage.element_of.iter().collect::<Vec<_>>()[..]
+                && let Some(list) = self.hints.get(list)
+                && !is_default_name(&list.name)
+                && let Some(element) = element_name(&list.name)
+            {
+                candidates.push((ptr, element, 45, "element_of_one_list"));
             }
             // `getRank` returns it: it is the rank.
             if let Some(name) = usage.returned_as.name() && !usage.incoming_parameter {
