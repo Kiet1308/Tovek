@@ -40,4 +40,12 @@ local function partOf(model, fallback)
 	return part, part
 end
 
-return { iconOf, cooldownOf, partOf }
+local function progress(elapsed, duration, props, fill)
+	-- Kept within bounds, a value is still what it was.
+	local alpha = math.clamp(elapsed / duration, 0, 1)
+	local partial = math.clamp(props.ShapePartial or 0, 0, 1)
+	fill.Size = UDim2.fromScale(alpha, partial)
+	return alpha, partial
+end
+
+return { iconOf, cooldownOf, partOf, progress }

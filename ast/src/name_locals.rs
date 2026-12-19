@@ -306,6 +306,9 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
             (Some("coroutine"), "running" | "create" | "wrap")
             | (Some("task"), "spawn" | "defer" | "delay") => return Some("thread".to_string()),
             (Some("table"), "find") => return Some("index".to_string()),
+            // Kept within bounds, a value is still what it was (`shapePartial`
+            // of `math.clamp(props.ShapePartial or 0, 0, 1)`).
+            (Some("math"), "clamp") if argument_count == 3 => return arguments.first().and_then(rvalue_hint),
             (Some("debug"), "traceback") => return Some("traceback".to_string()),
             (Some("vector"), "create") => return Some("vector".to_string()),
             (Some("string"), "format") => return Some("formatted".to_string()),
@@ -5255,6 +5258,13 @@ impl Namer {
 
     fn declaration_fallback_hints(&mut self, local: &RcLocal, rvalue: &RValue) {
         let inlinable_temp = self.is_inlinable_temp(local);
+        // Declared as a value kept within bounds, with no name of its own.
+        if let RValue::Call(call) | RValue::Select(Select::Call(call)) = rvalue
+            && static_callee_of(&call.value) == Some((Some("math"), "clamp"))
+            && call.arguments.len() == 3
+        {
+            self.set_hint_str(local, "clamped", 30);
+        }
         if let Some(name) = self.loaded_module_name(rvalue) {
             self.set_hint(local, name, 70);
         }
@@ -6523,6 +6533,7 @@ impl Namer {
                             // `local cooldown = 2` stored once more from a call
                             // is named as if that call declared it.
                             let names = assign.prefix || !matches!(rvalue, RValue::Literal(_))
+                                && !keeps_assignment_role(local, rvalue)
                                 && self.usage.get(&ptr).is_some_and(|usage| usage.naming_sources == 1);
                             if names && !collapse_candidate && !conflict {
                                 self.declaration_fallback_hints(local, rvalue);
