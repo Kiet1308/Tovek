@@ -200,6 +200,11 @@ pub(in crate::engine) fn restore(
                     &mut restored.calls[function],
                     &mut restored.origins[function],
                 );
+                if ast::env_flag!("MEDAL_TRACE_RESTORE") {
+                    for (pc, instruction) in chunk.functions[function].instructions.iter().enumerate() {
+                        eprintln!("RESTORE p{function} {pc:4} {instruction:?}");
+                    }
+                }
             }
         }
     }

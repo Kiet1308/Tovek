@@ -181,8 +181,10 @@ impl Round<'_, '_> {
             let mut pc = place.code.end;
             while pc < copy.start {
                 let mut reads = false;
+                // A MOVE out of it reads it too: `f(a, g(a))`, where `g(a)`
+                // takes its `a` from where the first argument stood.
                 temporaries::accesses(instructions, pc, None, &mut |access, register| {
-                    reads |= access == Access::Read && register == place.register;
+                    reads |= access != Access::Write && register == place.register;
                 });
                 if reads {
                     return None;
@@ -252,6 +254,12 @@ impl Round<'_, '_> {
         };
         let grown = code.len() + 2;
         let order = self.edits[caller].len();
+        if ast::env_flag!("MEDAL_TRACE_RESTORE") {
+            eprintln!("RESTORE p{caller} frame at {base} entry {entry} copy {}..{} arguments {:?} code {code:?}", copy.start, copy.end, found.arguments);
+            for place in &places {
+                eprintln!("RESTORE p{caller}   place {} register {} code {:?}", place.index, place.register, place.code);
+            }
+        }
         for place in places {
             let by = (base + 1 + place.index) as i16 - i16::from(place.register);
             if by != 0 {
@@ -310,8 +318,9 @@ impl Round<'_, '_> {
         let code = &self.chunk.functions[helper].instructions;
         let tests = operations(code).all(|pc| {
             let mut reads = false;
+            // Handed on by a MOVE, it is more than tested.
             temporaries::accesses(code, pc, None, &mut |access, register| {
-                reads |= access == Access::Read && register == parameter;
+                reads |= access != Access::Write && register == parameter;
             });
             let only = Some(Operand::Register(parameter));
             !reads
