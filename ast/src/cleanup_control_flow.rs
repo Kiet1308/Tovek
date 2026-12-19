@@ -114,12 +114,13 @@ fn cleanup_block(block: &mut Block, else_arm: bool) -> Flow {
                             .chain(branch.else_block.lock().0.iter().filter(|s| trivia(s)).cloned())
                             .collect::<Vec<_>>();
                         body.0.splice(head..head, comments);
-                    } else if body_flow.breaks == 0
+                    } else if body_flow.breaks == 0 && Some(index) == last
                         && let Some(head) = body.0.iter().position(|statement| !trivia(statement))
                         && let Some(ret) = return_guard(&body.0[head])
                     {
-                        // Leaving only by returns, nothing after the loop runs
-                        // but this exit: `while c do ... end; return x`.
+                        // `while c do ... end; return x`: left only by returns,
+                        // the loop is the last to run. What stands after it
+                        // would stand after that return.
                         let Statement::If(branch) = body.0.remove(head) else { unreachable!() };
                         node.condition = crate::flatten_guards::negate(branch.condition);
                         after_loop = Some(ret);
@@ -207,6 +208,21 @@ mod tests {
 
     fn loop_block(statements: Vec<Statement>) -> Block {
         Block(vec![While::new(Literal::Boolean(true).into(), Block(statements)).into()])
+    }
+
+    #[test]
+    fn nothing_follows_the_return_of_a_loop() {
+        let body = || loop_block(vec![
+            If::new(call("done"), Block(vec![Return::default().into()]), Block::default()).into(), effect()]);
+        let mut last = body();
+        cleanup_control_flow(&mut last);
+        assert_eq!(last.to_string(), "while not done() do\n\teffect()\nend\n\nreturn");
+        // Code the source has there, though it never runs.
+        let mut followed = body();
+        followed.0.push(Return::new(vec![Literal::Number(0.0).into()]).into());
+        let before = followed.to_string();
+        cleanup_control_flow(&mut followed);
+        assert_eq!(followed.to_string(), before);
     }
 
     #[test]
