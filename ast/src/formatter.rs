@@ -2496,7 +2496,12 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 if wrap {
                     write!(self.output, "(")?;
                 }
-                self.format_rvalue(value)?;
+                // On a line of its own, a chain too long for it hangs.
+                if should_format && matches!(value, RValue::Binary(_)) {
+                    self.format_hanging_value(value)?;
+                } else {
+                    self.format_rvalue(value)?;
+                }
                 if wrap {
                     write!(self.output, ")")?;
                 }
@@ -2619,17 +2624,43 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
     }
 
     fn format_closure_parameters_from(&mut self, closure: &Closure, skip: usize) -> fmt::Result {
+        // Parameters too many for the line go one to a line. The preview
+        // prints them itself, so it runs before the function is held.
+        let lines = self.layout_budget.is_none()
+            && !self.preview(PREFERRED_LINE_WIDTH.saturating_sub(self.column()), |preview| {
+                preview.format_closure_parameters_from(closure, skip)?;
+                preview.format_closure_parameter_end(closure)
+            }).fits;
         let function = closure.function.lock();
+        let count = function.parameters.len().saturating_sub(skip) + usize::from(function.is_variadic);
+        let lines = lines && count > 1;
+        let separate = |formatter: &mut Self, first: bool| {
+            if lines {
+                if !first { write!(formatter.output, ",")?; }
+                formatter.line_break()?;
+                formatter.indent()
+            } else if first {
+                Ok(())
+            } else {
+                write!(formatter.output, ", ")
+            }
+        };
+        if lines { self.indentation_level += 1; }
         for (index, parameter) in function.parameters.iter().enumerate().skip(skip) {
-            if index != skip { write!(self.output, ", ")?; }
+            separate(self, index == skip)?;
             self.format_local(parameter, "parameter")?;
             if let Some(annotation) = function.parameter_annotations.get(index).and_then(|a| a.as_deref()) {
                 write!(self.output, ": {annotation}")?;
             }
         }
         if function.is_variadic {
-            if function.parameters.len() > skip { write!(self.output, ", ")?; }
+            separate(self, function.parameters.len() <= skip)?;
             write!(self.output, "...")?;
+        }
+        if lines {
+            self.indentation_level -= 1;
+            self.line_break()?;
+            self.indent()?;
         }
         Ok(())
     }
@@ -3098,6 +3129,13 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 // The constructor breaks after its `{`; the call around it does not.
                 let sequential_keys = Self::are_table_keys_sequential(table);
                 self.format_rvalue_with(rvalue, |formatter| formatter.format_table_as(table, crate::source_lines::entries(table), sequential_keys, true))?;
+            } else if multiline && matches!(rvalue, RValue::Binary(_)) {
+                // On a line of its own, a chain too long for it hangs.
+                self.format_hanging_value(rvalue)?;
+                if index + 1 != list.len() {
+                    write!(self.output, ",")?;
+                    self.line_break()?;
+                }
             } else if index + 1 == list.len() {
                 self.format_spread_tail(rvalue)?;
             } else {
@@ -3362,22 +3400,79 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             return interpolated;
         }
 
+        // A chain of calls too long for its line hangs every call after
+        // the first from it: `a:B()` then `:C()`, `:D()` one level deeper.
+        if self.layout_budget.is_none()
+            && let Some((receiver, calls)) = Self::method_chain(method_call)
+            && !self.fits_flat(|preview| preview.format_method_call_as(method_call, false))
+        {
+            self.format_receiver(receiver)?;
+            for (index, call) in calls.iter().rev().enumerate() {
+                if index == 1 {
+                    self.indentation_level += 1;
+                }
+                if index != 0 {
+                    self.line_break()?;
+                    self.indent()?;
+                }
+                let layout = self.argument_layout(&call.arguments, &call.node_origin, |preview, layout| {
+                    preview.format_method_and_arguments(call, layout)
+                });
+                self.format_method_and_arguments(call, layout)?;
+            }
+            self.indentation_level -= 1;
+            return Ok(());
+        }
+
         let layout = self.argument_layout(&method_call.arguments, &method_call.node_origin, |preview, layout| {
             preview.format_method_call_arguments(method_call, layout)
         });
         self.format_method_call_arguments(method_call, layout)
     }
 
-    /// `receiver:method(arguments)`, the arguments laid out as given.
-    fn format_method_call_arguments(&mut self, method_call: &MethodCall, layout: Arguments) -> fmt::Result {
-        let wrap = should_wrap_left_rvalue(&method_call.value);
+    /// The receiver a chain of two or more method calls starts from, and the
+    /// calls from the last one in; none where the source already has one of
+    /// them on a line of its own.
+    fn method_chain(method_call: &MethodCall) -> Option<(&RValue, Vec<&MethodCall>)> {
+        let mut calls = vec![method_call];
+        loop {
+            let call = *calls.last().unwrap();
+            // A `("%*"):format(..)` prints as a string of its own.
+            if crate::source_lines::method_on_next_line(call)
+                || call.method == "format" && matches!(call.value.as_ref(), RValue::Literal(Literal::String(_)))
+            {
+                return None;
+            }
+            // A receiver that prints without parentheses of its own.
+            match call.value.as_ref() {
+                RValue::Select(Select::MethodCall(inner)) => calls.push(inner),
+                receiver => return (calls.len() > 1).then_some((receiver, calls)),
+            }
+        }
+    }
+
+    fn format_receiver(&mut self, receiver: &RValue) -> fmt::Result {
+        let wrap = should_wrap_left_rvalue(receiver);
         if wrap {
             write!(self.output, "(")?;
         }
-        self.format_rvalue(&method_call.value)?;
+        self.format_rvalue(receiver)?;
         if wrap {
             write!(self.output, ")")?;
         }
+        Ok(())
+    }
+
+    /// `:method(arguments)`, the arguments laid out as given.
+    fn format_method_and_arguments(&mut self, method_call: &MethodCall, layout: Arguments) -> fmt::Result {
+        write!(self.output, ":{}(", method_call.method)?;
+        self.format_arg_list(&method_call.arguments, &method_call.node_origin, layout)?;
+        write!(self.output, ")")
+    }
+
+    /// `receiver:method(arguments)`, the arguments laid out as given.
+    fn format_method_call_arguments(&mut self, method_call: &MethodCall, layout: Arguments) -> fmt::Result {
+        self.format_receiver(&method_call.value)?;
 
         let next_line = crate::source_lines::method_on_next_line(method_call);
         if next_line {
@@ -3703,7 +3798,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         {
             self.format_lvalue(&assign.left[0])?;
             write!(self.output, " {} ", op)?;
-            return self.format_rvalue(binary.right.as_ref());
+            return self.format_hanging_value(binary.right.as_ref());
         }
 
         for (i, lvalue) in assign.left.iter().enumerate() {

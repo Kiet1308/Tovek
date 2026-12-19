@@ -42,35 +42,44 @@ pub(super) struct Preview {
     pub(super) multiline: bool,
 }
 
-/// The operands of a left-nested `and`/`or` chain, each with whether it
-/// prints parenthesized.
+/// The operands of a chain of one precedence (`a and b and c`, `a + b - c`,
+/// `a .. b .. c`), each with the operator before it and whether it prints
+/// parenthesized.
 struct Spine<'v> {
-    operation: BinaryOperation,
-    operands: Vec<(&'v RValue, bool)>,
+    operands: Vec<(Option<BinaryOperation>, &'v RValue, bool)>,
 }
 
 impl<'v> Spine<'v> {
-    /// `a or b or c` (left-nested, as conditions are normalized); a
-    /// lower-precedence group stays one parenthesized operand.
-    fn of(value: &'v RValue) -> Option<Self> {
+    /// The operators a long line breaks before.
+    fn chained(operation: BinaryOperation, logical: bool) -> bool {
+        matches!(operation, BinaryOperation::And | BinaryOperation::Or)
+            || !logical && matches!(operation, BinaryOperation::Add | BinaryOperation::Sub | BinaryOperation::Mul
+                | BinaryOperation::Div | BinaryOperation::Mod | BinaryOperation::IDiv | BinaryOperation::Concat)
+    }
+
+    /// The chain in the order it prints; a group of another precedence stays
+    /// one operand. `logical`: only an `and`/`or` chain, as a condition is.
+    fn of(value: &'v RValue, logical: bool) -> Option<Self> {
         let RValue::Binary(top) = value else { return None };
-        if !matches!(top.operation, BinaryOperation::And | BinaryOperation::Or) {
+        if !Self::chained(top.operation, logical) {
             return None;
         }
+        let precedence = top.precedence();
         let mut operands = Vec::new();
-        let mut node = top;
-        loop {
-            operands.push((node.right.as_ref(), node.right_group()));
-            match node.left.as_ref() {
-                RValue::Binary(left) if left.operation == top.operation => node = left,
-                left => {
-                    operands.push((left, node.left_group()));
-                    break;
+        // Without recursion: a chain can be thousands of operands long.
+        let mut pending = vec![(None, value, false)];
+        while let Some((operator, value, parenthesized)) = pending.pop() {
+            match value {
+                RValue::Binary(binary) if !parenthesized
+                    && binary.precedence() == precedence && Self::chained(binary.operation, logical) =>
+                {
+                    pending.push((Some(binary.operation), binary.right.as_ref(), binary.right_group()));
+                    pending.push((operator, binary.left.as_ref(), binary.left_group()));
                 }
+                value => operands.push((operator, value, parenthesized)),
             }
         }
-        operands.reverse();
-        Some(Self { operation: top.operation, operands })
+        Some(Self { operands })
     }
 }
 
@@ -145,7 +154,10 @@ impl<W: fmt::Write> Formatter<'_, W> {
         if crate::source_lines::arguments_on_lines(arguments, origin) {
             return Arguments::Lines;
         }
-        if self.layout_budget.is_some() || arguments.len() < 2 {
+        // One argument stays on the call's line, but for a long chain, which
+        // gets a line of its own to hang from.
+        let chain = matches!(arguments, [RValue::Binary(binary)] if Spine::chained(binary.operation, false));
+        if self.layout_budget.is_some() || arguments.len() < 2 && !chain {
             return Arguments::Flat;
         }
         let room = PREFERRED_LINE_WIDTH.saturating_sub(self.column()).max(MIN_GROUP_WIDTH);
@@ -249,7 +261,15 @@ impl<W: fmt::Write> Formatter<'_, W> {
         condition: &RValue,
         closer: Option<&str>,
     ) -> fmt::Result {
-        let Some(spine) = self.overflowing_spine(condition, keyword, closer.unwrap_or("")) else {
+        // `not (a or b ...)` too long for the line stands on one of its own,
+        // where its group can open.
+        let spine = self.overflowing_spine(condition, keyword, closer.unwrap_or(""), true).or_else(|| {
+            let group = matches!(condition, RValue::Unary(unary) if unary.operation == UnaryOperation::Not
+                && unary.group() && Spine::of(&unary.value, false).is_some());
+            (group && self.overflows(condition, keyword, closer.unwrap_or("")))
+                .then(|| Spine { operands: vec![(None, condition, false)] })
+        });
+        let Some(spine) = spine else {
             write!(self.output, "{keyword} ")?;
             self.format_rvalue(condition)?;
             if let Some(closer) = closer {
@@ -259,11 +279,11 @@ impl<W: fmt::Write> Formatter<'_, W> {
         };
         write!(self.output, "{keyword}")?;
         self.indentation_level += 1;
-        for (index, &(operand, parenthesized)) in spine.operands.iter().enumerate() {
+        for &(operator, operand, parenthesized) in &spine.operands {
             self.line_break()?;
             self.indent()?;
-            if index != 0 {
-                write!(self.output, "{} ", spine.operation)?;
+            if let Some(operator) = operator {
+                write!(self.output, "{operator} ")?;
             }
             self.format_chain_operand(operand, parenthesized)?;
         }
@@ -289,7 +309,7 @@ impl<W: fmt::Write> Formatter<'_, W> {
                 return result;
             }
         }
-        if self.overflowing_spine(value, "", "").is_none() {
+        if self.overflowing_spine(value, "", "", false).is_none() {
             return self.format_rvalue(value);
         }
         self.indentation_level += 1;
@@ -303,15 +323,41 @@ impl<W: fmt::Write> Formatter<'_, W> {
     /// parentheses) and runs past the line, its operands continue on lines of
     /// their own at the same depth, each led by its operator.
     fn format_chain_operand(&mut self, operand: &RValue, parenthesized: bool) -> fmt::Result {
-        let spine = (!parenthesized).then(|| self.overflowing_spine(operand, "", "")).flatten();
+        // A group too long for its line opens, hangs its operands one level
+        // deeper and closes on a line of its own: `(`, or `not (`.
+        let group = match operand {
+            RValue::Unary(unary) if !parenthesized && unary.operation == UnaryOperation::Not && unary.group() =>
+                Some(("not (", unary.value.as_ref())),
+            _ if parenthesized => Some(("(", operand)),
+            _ => None,
+        };
+        if let Some((opener, group)) = group
+            && let Some(spine) = self.overflowing_spine(group, opener, ")", false)
+        {
+            write!(self.output, "{opener}")?;
+            self.indentation_level += 1;
+            for &(operator, operand, parenthesized) in &spine.operands {
+                self.line_break()?;
+                self.indent()?;
+                if let Some(operator) = operator {
+                    write!(self.output, "{operator} ")?;
+                }
+                self.format_chain_operand(operand, parenthesized)?;
+            }
+            self.indentation_level -= 1;
+            self.line_break()?;
+            self.indent()?;
+            return self.output.write_char(')');
+        }
+        let spine = (!parenthesized).then(|| self.overflowing_spine(operand, "", "", false)).flatten();
         let Some(spine) = spine else {
             return self.format_operand(operand, parenthesized);
         };
-        for (index, &(operand, parenthesized)) in spine.operands.iter().enumerate() {
-            if index != 0 {
+        for &(operator, operand, parenthesized) in &spine.operands {
+            if let Some(operator) = operator {
                 self.line_break()?;
                 self.indent()?;
-                write!(self.output, "{} ", spine.operation)?;
+                write!(self.output, "{operator} ")?;
             }
             self.format_chain_operand(operand, parenthesized)?;
         }
@@ -321,10 +367,19 @@ impl<W: fmt::Write> Formatter<'_, W> {
     /// The chain `value` is, when `keyword value closer` (either may be
     /// empty) runs past the line. One already broken by a function or table
     /// keeps its layout.
-    fn overflowing_spine<'v>(&self, value: &'v RValue, keyword: &str, closer: &str) -> Option<Spine<'v>> {
+    fn overflowing_spine<'v>(&self, value: &'v RValue, keyword: &str, closer: &str, logical: bool) -> Option<Spine<'v>> {
         let RValue::Binary(binary) = value else { return None };
-        if !matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) || self.layout_budget.is_some() {
+        if !Spine::chained(binary.operation, logical) {
             return None;
+        }
+        self.overflows(value, keyword, closer).then(|| Spine::of(value, logical)).flatten()
+    }
+
+    /// Whether `keyword value closer` (either may be empty) runs past the
+    /// line; never in a preview.
+    fn overflows(&self, value: &RValue, keyword: &str, closer: &str) -> bool {
+        if self.layout_budget.is_some() {
+            return false;
         }
         let preview = self.preview(PREFERRED_LINE_WIDTH.saturating_sub(self.column()), |preview| {
             if !keyword.is_empty() {
@@ -336,7 +391,7 @@ impl<W: fmt::Write> Formatter<'_, W> {
             }
             Ok(())
         });
-        (!preview.fits && !preview.multiline).then(|| Spine::of(value)).flatten()
+        !preview.fits && !preview.multiline
     }
 
     fn format_operand(&mut self, operand: &RValue, parenthesized: bool) -> fmt::Result {
@@ -508,7 +563,8 @@ mod tests {
     }
 
     /// A long `and`/`or` condition wraps StyLua-style, one operand per line;
-    /// a short one does not; a lower-precedence group stays parenthesized.
+    /// a short one does not; a lower-precedence group stays parenthesized, and
+    /// opens over lines of its own where it is too long for one.
     #[test]
     fn long_conditions_wrap_one_operand_per_line() {
         let state = |name: &str| {
@@ -523,12 +579,72 @@ mod tests {
         );
         let short = If::new(binary(global("a"), BinaryOperation::Or, global("b")), Block::default(), Block::default());
         assert_eq!(Block(vec![short.into()]).to_string(), "if a or b then\nend");
-        // `ready and (long or chain)`: the group is one operand, kept intact.
+        // `ready and (long or chain)`: the group is one operand.
         let grouped = binary(global("ready"), BinaryOperation::And, any);
         let looped = While::new(grouped, Block(vec![Call::new(global("step"), vec![]).into()]));
-        let text = Block(vec![looped.into()]).to_string();
-        assert!(text.starts_with("while\n\tready\n\tand (state == Enum.HumanoidStateType.FallingDown or "), "{text}");
-        assert!(text.ends_with(")\ndo\n\tstep()\nend"), "{text}");
+        assert_eq!(
+            Block(vec![looped.into()]).to_string(),
+            "while\n\tready\n\tand (\n\t\tstate == Enum.HumanoidStateType.FallingDown\n\
+             \t\tor state == Enum.HumanoidStateType.Freefall\n\t\tor state == Enum.HumanoidStateType.Jumping\n\t)\ndo\n\tstep()\nend"
+        );
+        let fits = binary(global("ready"), BinaryOperation::And, binary(global("a"), BinaryOperation::Or, global("b")));
+        assert_eq!(Block(vec![If::new(fits, Block::default(), Block::default()).into()]).to_string(), "if ready and (a or b) then\nend");
+    }
+
+    /// A sum, a product or a concatenation too long for its line hangs like
+    /// an `and`/`or` chain: where it is assigned or returned, in a table, and
+    /// as the one argument of a call. A chain of method calls hangs every call
+    /// after the first.
+    #[test]
+    fn long_arithmetic_and_call_chains_hang() {
+        let long = |name: &str| call(name, vec![string(&"v".repeat(40))]);
+        let wide = "v".repeat(40);
+        let sum = binary(binary(long("first"), BinaryOperation::Add, long("second")), BinaryOperation::Sub, long("third"));
+        assert_eq!(
+            Block(vec![declare("total", sum.clone())]).to_string(),
+            format!("local total = first(\"{wide}\")\n\t+ second(\"{wide}\")\n\t- third(\"{wide}\")")
+        );
+        // A product inside the sum is one operand of it.
+        let product = binary(global("scale"), BinaryOperation::Mul, long("second"));
+        let mixed = binary(binary(long("first"), BinaryOperation::Add, product), BinaryOperation::Add, long("third"));
+        assert_eq!(
+            returned(mixed),
+            format!("return first(\"{wide}\")\n\t+ scale * second(\"{wide}\")\n\t+ third(\"{wide}\")")
+        );
+        // `..` nests to the right, as it parses.
+        let text = binary(long("first"), BinaryOperation::Concat, binary(string(": "), BinaryOperation::Concat,
+            binary(long("second"), BinaryOperation::Concat, long("third"))));
+        assert_eq!(
+            Block(vec![declare("label", text)]).to_string(),
+            format!("local label = first(\"{wide}\")\n\t.. \": \"\n\t.. second(\"{wide}\")\n\t.. third(\"{wide}\")")
+        );
+        assert_eq!(Block(vec![declare("short", binary(global("a"), BinaryOperation::Add, global("b")))]).to_string(), "local short = a + b");
+        // The one argument of a call takes a line of its own to hang from.
+        assert_eq!(
+            returned(call("apply", vec![sum.clone()])),
+            format!("return apply(\n\tfirst(\"{wide}\")\n\t\t+ second(\"{wide}\")\n\t\t- third(\"{wide}\")\n)")
+        );
+        assert_eq!(
+            returned(keyed(&[("Total", sum), ("Count", number(1.0))])),
+            format!("return {{\n\tTotal = first(\"{wide}\")\n\t\t+ second(\"{wide}\")\n\t\t- third(\"{wide}\"),\n\tCount = 1,\n}}")
+        );
+        // A receiver gives one value; the call declared may give several.
+        let one = |value: RValue| match value {
+            RValue::MethodCall(call) => RValue::Select(Select::MethodCall(call)),
+            value => value,
+        };
+        let child = |receiver: RValue, name: &str| -> RValue {
+            MethodCall::new(one(receiver), "WaitForChild".into(), vec![string(name)]).into()
+        };
+        let names = ["ScreenInterface", "LoginBoardFrame", "LoginWindowFrame", "LoginButtonFrame", "TitleLabelText"];
+        let chain = names.iter().fold(global("gui"), |receiver, name| child(receiver, name));
+        assert_eq!(
+            Block(vec![declare("title", chain)]).to_string(),
+            "local title = gui:WaitForChild(\"ScreenInterface\")\n\t:WaitForChild(\"LoginBoardFrame\")\n\
+             \t:WaitForChild(\"LoginWindowFrame\")\n\t:WaitForChild(\"LoginButtonFrame\")\n\t:WaitForChild(\"TitleLabelText\")"
+        );
+        let short = child(child(global("gui"), "A"), "B");
+        assert_eq!(Block(vec![declare("b", short)]).to_string(), "local b = gui:WaitForChild(\"A\"):WaitForChild(\"B\")");
     }
 
     /// An assigned or returned chain hangs; an `and` chain under an `or` that
@@ -548,6 +664,32 @@ mod tests {
         ));
         let text = returned(value);
         assert!(text.starts_with("return enabled\n\tand first("), "{text}");
+    }
+
+    /// A header too long for its line puts one parameter on each line.
+    #[test]
+    fn parameters_too_many_for_the_line_go_one_to_a_line() {
+        let header = |count: usize, variadic: bool| {
+            let function = Function {
+                parameters: (0..count).map(|index| local(&format!("parameterNumber{index}"))).collect(),
+                parameter_annotations: (0..count).map(|index| (index % 2 == 0).then(|| "number".to_string())).collect(),
+                return_annotation: Some("boolean".to_string()),
+                is_variadic: variadic,
+                ..Default::default()
+            };
+            let closure = RValue::Closure(Closure {
+                node_origin: Default::default(),
+                function: ByAddress(Arc::new(Mutex::new(function))),
+                upvalues: Vec::new(),
+            });
+            Block(vec![declare("check", closure)]).to_string()
+        };
+        assert_eq!(header(2, false), "local function check(parameterNumber0: number, parameterNumber1): boolean end");
+        assert_eq!(
+            header(6, true),
+            "local function check(\n\tparameterNumber0: number,\n\tparameterNumber1,\n\tparameterNumber2: number,\n\
+             \tparameterNumber3,\n\tparameterNumber4: number,\n\tparameterNumber5,\n\t...\n): boolean end"
+        );
     }
 
     /// Printing fixes: no truncation parentheses around a backtick string, a
