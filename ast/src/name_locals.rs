@@ -385,12 +385,14 @@ fn call_hint_of(callee: &RValue, arguments: &[RValue]) -> Option<String> {
     None
 }
 
+/// The names of what loads a module by its name.
+const LOADERS: &[&str] = &[
+    "load", "Load", "import", "Import", "include", "loadModule", "LoadModule", "getModule", "GetModule",
+    "requireModule", "loadLibrary", "LoadLibrary", "getController", "GetController", "getService",
+];
+
 /// Whether a callee is named as what loads a module by its name.
 fn loader(callee: &RValue) -> bool {
-    const LOADERS: &[&str] = &[
-        "load", "Load", "import", "Import", "include", "loadModule", "LoadModule", "getModule", "GetModule",
-        "requireModule", "loadLibrary", "LoadLibrary", "getController", "GetController", "getService",
-    ];
     match callee {
         RValue::Global(global) => std::str::from_utf8(&global.0).is_ok_and(|name| LOADERS.contains(&name)),
         RValue::Index(index) => index_key(index).is_some_and(|name| LOADERS.contains(&name)),
@@ -690,7 +692,10 @@ fn method_call_hint(method_call: &MethodCall) -> Option<String> {
     // (`replion:WaitReplion("Data")` -> `data`, `store:GetAsync("Coins")` -> `coins`).
     if ["Get", "Wait", "Find", "Load", "Fetch", "Require"].iter().any(|verb| method.starts_with(verb))
         && let [RValue::Literal(Literal::String(key))] = method_call.arguments.as_slice()
-        && let Some(name) = std::str::from_utf8(key).ok().and_then(key_name)
+        // Looked up by the name `"Data"`, it is the data: a word that says
+        // little of a field says what was asked for here.
+        && let Some(name) = std::str::from_utf8(key).ok()
+            .and_then(|key| key_name(key).or_else(|| (key == "Data" || key == "data").then(|| "data".to_string())))
     {
         return Some(name);
     }
@@ -805,7 +810,11 @@ fn dynamic_child_lookup_rvalue_hint(rvalue: &RValue) -> Option<String> {
 /// descends into a strictly smaller `Box<RValue>` subtree of a finite AST.
 fn binary_value_hint(binary: &Binary) -> Option<String> {
     match binary.operation {
-        BinaryOperation::Or => rvalue_hint(&binary.left),
+        // `attributes["Icon" .. level] or attributes.Icon`: an entry looked
+        // up by a computed key says nothing, what stands in for it does.
+        BinaryOperation::Or => rvalue_hint(&binary.left).or_else(||
+            matches!(&*binary.left, RValue::Index(index) if !matches!(&*index.right, RValue::Literal(_)))
+                .then(|| rvalue_hint(&binary.right)).flatten()),
         BinaryOperation::And => rvalue_hint(&binary.right),
         // The difference of two positions is the offset between them.
         BinaryOperation::Sub => {
@@ -2247,6 +2256,9 @@ struct LocalUsage {
     assignment_name: Option<String>,
     assignment_name_conflict: bool,
     assignment_sources: u8,
+    /// The writes of anything but a literal: one of them alone names the
+    /// local, where another (a local nothing names, say) could be anything.
+    naming_sources: u8,
     incoming_parameter: bool,
     object_name: Option<String>,
     object_name_conflict: bool,
@@ -2546,6 +2558,8 @@ fn keeps_assignment_role(local: &RcLocal, value: &RValue) -> bool {
         RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
             is_self(&call.value) || call.arguments.iter().any(is_self)
         }
+        // `node = node.next`: a step along a chain is still a node.
+        RValue::Index(index) => is_self(&index.left),
         _ => false,
     }
 }
@@ -2592,6 +2606,9 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
     }
     if !matches!(value, RValue::Literal(Literal::Nil)) && !keeps_assignment_role(local, value) {
         entry.assignment_sources = entry.assignment_sources.saturating_add(1);
+        if !matches!(value, RValue::Literal(_)) {
+            entry.naming_sources = entry.naming_sources.saturating_add(1);
+        }
         match assignment_hint(value, aliases) {
             Some(name) => match &entry.assignment_name {
                 None => entry.assignment_name = Some(name),
@@ -2690,7 +2707,8 @@ fn note_local_write(local: &RcLocal, value: &RValue, aliases: &FxHashMap<usize, 
     if let Some(clock) = Clock::sample(value) {
         entry.clock_invalid_write |= entry.clock.is_some_and(|previous| previous != clock);
         entry.clock = Some(clock);
-    } else if !matches!(value, RValue::Literal(Literal::Nil | Literal::Number(_) | Literal::Boolean(false))) {
+    // `last = now` keeps a time another local read off the clock.
+    } else if !matches!(value, RValue::Local(_) | RValue::Literal(Literal::Nil | Literal::Number(_) | Literal::Boolean(false))) {
         entry.clock_invalid_write = true;
     }
 }
@@ -2756,6 +2774,7 @@ fn note_unknown_local_write(local: &RcLocal, usage: &mut FxHashMap<usize, LocalU
     entry.extremum_invalid_write = true;
     entry.copy_invalid_write = true;
     entry.concat_invalid_write = true;
+    entry.naming_sources = entry.naming_sources.saturating_add(2);
     entry.unknown_value_write = true;
 }
 
@@ -2792,8 +2811,18 @@ impl Clock {
     }
 }
 
+/// `clock() - base`, or `now - base` where `now` was read off the clock.
+fn clock_delta(binary: &Binary, usage: &FxHashMap<usize, LocalUsage>) -> Option<(usize, Clock)> {
+    Clock::delta(binary).or_else(|| {
+        if binary.operation != BinaryOperation::Sub { return None; }
+        let (RValue::Local(now), RValue::Local(base)) = (&*binary.left, &*binary.right) else { return None; };
+        let now = usage.get(&local_ptr(now)).filter(|usage| !usage.clock_invalid_write && !usage.incoming_parameter)?;
+        Some((local_ptr(base), now.clock?))
+    })
+}
+
 fn note_elapsed_clock_base(binary: &Binary, usage: &mut FxHashMap<usize, LocalUsage>) {
-    if let Some((base, clock)) = Clock::delta(binary) {
+    if let Some((base, clock)) = clock_delta(binary, usage) {
         let entry = usage.entry(base).or_default();
         entry.clock_invalid_write |= entry.elapsed_clock_base.is_some_and(|other| other != clock);
         entry.elapsed_clock_base = Some(clock);
@@ -4623,7 +4652,10 @@ impl Namer {
             if usage.boolean_writes > 0 && usage.boolean_guarded && !usage.boolean_invalid_write {
                 candidates.push((ptr, "flag".to_string(), 38, "boolean_guard"));
             }
-            if usage.clock.is_some() && !usage.clock_invalid_write && !usage.incoming_parameter {
+            // `last = now` keeps a time only where `now` is one.
+            let times = usage.copied_from.iter().all(|source| self.usage.get(source)
+                .is_some_and(|source| source.clock == usage.clock && !source.clock_invalid_write && !source.incoming_parameter));
+            if usage.clock.is_some() && !usage.clock_invalid_write && !usage.incoming_parameter && times {
                 // Read once and subtracted, it is when something started. Read
                 // again, it is when something last happened: a clock stored
                 // over `0` is kept for later, whether or not this code is
@@ -5163,12 +5195,23 @@ impl Namer {
     /// (`require(script.Parent.loader).load(script)`): a module loader.
     fn loaded_module_name(&self, value: &RValue) -> Option<String> {
         let (RValue::Call(call) | RValue::Select(Select::Call(call))) = value else { return None };
-        let (RValue::Local(loader), [RValue::Literal(Literal::String(_))]) = (&*call.value, call.arguments.as_slice()) else {
+        let (RValue::Local(loader), [path]) = (&*call.value, call.arguments.as_slice()) else {
             return None;
         };
+        // `Require(ReplicatedStorage.Shared.Packs)`, where the script made a
+        // `Require` of its own: what `require` would call the module.
+        if self.hint_name(loader).is_some_and(|name| name.eq_ignore_ascii_case("require") || LOADERS.contains(&name))
+            && let Some(name) = match string_literal(path) {
+                // `load("package:Sift")` asks for `Sift`.
+                Some(text) if text.contains(':') => loaded_name(text),
+                _ => module_name_of(path),
+            }
+        {
+            return Some(name);
+        }
         let usage = self.usage.get(&local_ptr(loader))?;
         (usage.call_results == 1 && usage.assignment_sources == 1)
-            .then(|| string_literal(&call.arguments[0]).and_then(pascal_name).map(str::to_string))?
+            .then(|| string_literal(path).and_then(pascal_name).map(str::to_string))?
     }
 
     /// `maid` of `Maid.new()`, the class a local named here by its own evidence.
@@ -6003,8 +6046,12 @@ impl Namer {
         // A chunk's header imports: `require`, services, children and field
         // aliases.
         let header = match value {
+            // `require`, or the `Require` a script made of its own.
             RValue::Call(call) | RValue::Select(Select::Call(call)) => {
-                global_name(&call.value) == Some("require") && call.arguments.len() == 1
+                call.arguments.len() == 1
+                    && (global_name(&call.value) == Some("require")
+                        || matches!(&*call.value, RValue::Local(loader)
+                            if self.hint_name(loader).is_some_and(|name| name.eq_ignore_ascii_case("require"))))
             }
             RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
                 matches!(call.method.as_str(), "GetService" | "WaitForChild" | "FindFirstChild" | "FindFirstAncestor")
@@ -6291,8 +6338,10 @@ impl Namer {
                             && let Some(rvalue) = assign.right.get(index)
                         {
                             let ptr = local_ptr(local);
+                            // One write that can name it disagrees with no other.
                             let conflict = self.usage.get(&ptr).is_some_and(|u| u.incoming_parameter
-                                || u.unknown_value_write || (u.assignment_sources > 1 && u.assignment_name_conflict));
+                                || u.unknown_value_write
+                                || (u.assignment_sources > 1 && u.assignment_name_conflict && u.naming_sources != 1));
                             self.children_or_result_hint(local);
                             if let RValue::Closure(closure) = rvalue {
                                 if let Some(name) = closure.function.lock().name.as_deref().and_then(sanitize_preserve) {
@@ -6363,12 +6412,14 @@ impl Namer {
                             // common hoisted-init names are preserved.
                             let collapse_candidate = self.is_collapse_candidate(local_ptr(local));
                             if !collapse_candidate {
+                                // Since a time read once, or since one a local
+                                // read off the clock (`now - lastTime`).
                                 if !conflict && let RValue::Binary(binary) = rvalue
-                                    && let Some((base, clock)) = Clock::delta(binary)
+                                    && let Some((base, clock)) = clock_delta(binary, &self.usage)
                                     && self.usage.get(&base).is_some_and(|u| u.clock == Some(clock)
                                         && !u.clock_invalid_write && !u.incoming_parameter)
                                     && self.counts.get(&ptr).is_some_and(|u| u.writes == 1)
-                                    && self.counts.get(&base).is_some_and(|u| u.writes == 1)
+                                    && (self.counts.get(&base).is_some_and(|u| u.writes == 1) || Clock::delta(binary).is_none())
                                 {
                                     self.set_hint_str(local, "elapsed", 61);
                                 }
@@ -6469,7 +6520,11 @@ impl Namer {
                             if let Some(name) = class_name.filter(|_| !collapse_candidate) {
                                 self.set_hint(local, name, 92);
                             }
-                            if assign.prefix && !collapse_candidate && !conflict {
+                            // `local cooldown = 2` stored once more from a call
+                            // is named as if that call declared it.
+                            let names = assign.prefix || !matches!(rvalue, RValue::Literal(_))
+                                && self.usage.get(&ptr).is_some_and(|usage| usage.naming_sources == 1);
+                            if names && !collapse_candidate && !conflict {
                                 self.declaration_fallback_hints(local, rvalue);
                             }
                             if !conflict { self.ref_hint(local, rvalue); }
