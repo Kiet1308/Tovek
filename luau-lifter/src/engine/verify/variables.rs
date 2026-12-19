@@ -389,13 +389,16 @@ impl Variables {
     }
 
     /// Whether a closure that copies the variable at `id` may as well share
-    /// it, as it does compiled again: no store follows while it can run.
+    /// it, as it does compiled again: no store follows while it can run. The
+    /// closure itself is one, unless it is what it copies (`own`): `local
+    /// old = f f = function() return old() end` calls the one before.
     pub fn settled(
         &self,
         ir: &FunctionIr<'_>,
         plan: &RegionPlan,
         binding: BindingId,
         id: OpId,
+        own: bool,
     ) -> bool {
         if self.several.binary_search(&binding).is_err() {
             return true;
@@ -417,7 +420,7 @@ impl Variables {
                 };
                 inside(block) && inside(at) && !declared
             };
-            store <= id
+            (store < id || own && store == id)
                 && !plan
                     .loops
                     .iter()

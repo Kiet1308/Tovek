@@ -816,6 +816,16 @@ impl Webs {
                 *last = (*last).max(end);
             }
         }
+        // A closure reads what it copied whenever it runs.
+        let mut held: Vec<ValueId> = Vec::new();
+        for site in &ir.closures {
+            let captures = ir.captures[site.captures.indices()].iter();
+            held.extend(captures.filter_map(|capture| match capture {
+                Capture::Value(value) => Some(*value),
+                _ => None,
+            }));
+        }
+        held.sort_unstable();
         let mut found = Vec::new();
         for i in (0..ir.ops.len()).rev() {
             let id = OpId(i as u32);
@@ -848,6 +858,7 @@ impl Webs {
             }
             if let Some(root) = self.root(source)
                 && (self.stored_in(root, id, end)
+                    || held.binary_search(&value).is_ok() && self.stored_in(root, id, OpId(u32::MAX))
                     || flow.loops.iter().any(|around| {
                         let first = OpId(ir.blocks[around.head.index()].ops.start);
                         let after = OpId(ir.blocks[around.latch.index()].ops.end);

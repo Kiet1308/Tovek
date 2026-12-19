@@ -69,7 +69,7 @@ pub(super) fn check(
                     return Err(bad());
                 }
                 in_scope(binding)?;
-                if !variables.settled(ir, plan, binding, id) {
+                if !variables.settled(ir, plan, binding, id, value.0 == writes.start) {
                     return Err(op.pc.issue(Refusal::Unsupported("captured_variable")));
                 }
             }
