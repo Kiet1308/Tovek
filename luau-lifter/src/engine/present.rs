@@ -29,9 +29,11 @@ pub(super) fn builtin_contract(
             BuiltinContract::Standard
         }
         // A compiler that inlines takes one value of a builtin that gives one,
-        // with parentheses around the call or without.
+        // with parentheses around the call or without. So does Roblox's,
+        // which compiles what it ships at that level whether or not the
+        // chunk has a call to inline.
         Libraries::Compatibility if !builtins::spreads_one_result(chunk) => {
-            if inlines { BuiltinContract::Standard } else { BuiltinContract::Legacy }
+            if inlines || globals.reused_registers { BuiltinContract::Standard } else { BuiltinContract::Legacy }
         }
         _ => BuiltinContract::Replaceable,
     }

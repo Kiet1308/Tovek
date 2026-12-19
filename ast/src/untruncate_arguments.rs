@@ -129,7 +129,7 @@ fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one
         match statement {
             Statement::Call(call) => {
                 one_valued_last(&mut call.arguments, one);
-                untruncate(call, arity);
+                untruncate(call, arity, contract);
             }
             Statement::MethodCall(call) => one_valued_last(&mut call.arguments, one),
             // A fixed-result FASTCALL can run its fallback when the
@@ -144,7 +144,7 @@ fn block(stmts: &mut [Statement], arity: &impl Fn(&RValue) -> Option<usize>, one
         statement.traverse_rvalues(&mut |value| match value {
             RValue::Call(call) | RValue::Select(Select::Call(call)) => {
                 one_valued_last(&mut call.arguments, one);
-                untruncate(call, arity);
+                untruncate(call, arity, contract);
             }
             RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => one_valued_last(&mut call.arguments, one),
             RValue::Table(table) => {
@@ -170,7 +170,25 @@ fn one_valued_last(values: &mut [RValue], one: &impl Fn(&Call) -> bool) {
     }
 }
 
-fn untruncate(call: &mut crate::Call, arity: &impl Fn(&RValue) -> Option<usize>) {
+/// How many numbers a builtin takes, where it takes exactly that many. At
+/// -O2 Luau gives such a builtin one value of its last argument,
+/// parenthesized or not, and given no value it raises either way: `math.rad(
+/// (offset:Dot(axis)))` reads as `math.rad(offset:Dot(axis))`. Not `math.max`
+/// or `math.log`, which take more where there are more, nor `tostring` and
+/// `type`, which tell no value from `nil`.
+fn numeric_arity(builtin: u8) -> Option<usize> {
+    Some(match builtin {
+        // abs, acos, asin; ceil to floor; log10; rad to tan; bnot; sign, round.
+        2..=4 | 7..=12 | 16 | 22..=27 | 30 | 47 | 48 => 1,
+        // atan2, fmod, ldexp, pow; the shifts and rotations.
+        5 | 13 | 15 | 21 | 28 | 35 | 36 | 38 | 39 => 2,
+        // clamp.
+        46 => 3,
+        _ => return None,
+    })
+}
+
+fn untruncate(call: &mut crate::Call, arity: &impl Fn(&RValue) -> Option<usize>, contract: BuiltinContract) {
     // A call or `...` left last would spread into the parameters the `nil`s fill.
     while call.is_inferred()
         && arity(&call.value).is_some()
@@ -185,8 +203,16 @@ fn untruncate(call: &mut crate::Call, arity: &impl Fn(&RValue) -> Option<usize>)
     // Only parentheses that print are dropped; a format call that prints as
     // a backtick string is the one form adjusted.
     let interpolates = matches!(argument, RValue::MethodCall(format) if crate::formatter::prints_as_interpolation(format));
+    // A builtin the chunk fast-calls with all the numbers it takes, where
+    // the standard libraries stand.
+    let numbers = || {
+        (contract == BuiltinContract::Standard && !call.group_callee)
+            .then(|| call.builtin_fastcall.and_then(|(builtin, _)| numeric_arity(builtin)))
+            .flatten()
+            .filter(|&taken| taken == call.arguments.len())
+    };
     if !(interpolates || crate::formatter::needs_truncation_parens(argument))
-        || !arity(&call.value).is_some_and(|parameters| last + 1 >= parameters)
+        || !arity(&call.value).or_else(numbers).is_some_and(|parameters| last + 1 >= parameters)
     {
         return;
     }
