@@ -12,6 +12,12 @@ newly proved profile cannot offset a lost proof, a new disagreement or a
 missing profile. Preserve all three requested levels even when the
 compiler emits identical bytes for more than one of them.
 
+A proof can be lost because the output reads better: `return f(x)` for
+`local y = f(x) return y`, or a call written into the argument that takes its
+value. Lower a lock entry only with other evidence for that profile. Run the
+original and the output in the mock world (`scripts/mock_world`) at the input's
+level and at `-O1`, and say in the commit that every event agreed.
+
 ## Optimization directives
 
 Luau can override the requested optimization level in a source header.
@@ -51,10 +57,12 @@ class must hold equal values on **every** incoming path. The intersection
 at a join groups slots by their pair of old and arriving labels. Losing
 an equality schedules the block again, including on back edges.
 
-Only a private `MOVE` or `LOADNIL` can advance independently. All other
-steps require a bijection of reachable instruction sites, equal operation
-and operand shapes, equal values for all inputs and the same ordered
-successors. Results use fresh paired classes outside the entire incoming
+Only a private `MOVE` or `LOADNIL`, and a `JUMP`, can advance independently.
+All other steps require equal operation and operand shapes, equal values for
+all inputs and the same ordered successors. A branch and its negation are one
+operation with exchanged successors. One side may hold several copies of a
+tail the other shares: each pair of sites that control reaches has to match.
+Results use fresh paired classes outside the entire incoming
 range. A result from a previous loop iteration therefore cannot silently
 stand in for the current result. Caller clobbers, conditional writes,
 the implicit iterator index, concatenation scratch slots and recursive
@@ -65,6 +73,14 @@ and stack inspection, resource limits and observations of GC timing.
 When the budget runs out, a register is invalid or the proof fails, the
 result remains `unknown`. The checker never overrides a symbolic
 disagreement or edits the source being evaluated.
+
+## One table, two constructors
+
+Luau builds `{ ["key"] = value }` with `NEWTABLE` and `{ key = value }` from a
+`DUPTABLE` template. `scripts/bytecode_templates.py` gives both one form before
+any comparison, where the hash part has the size of the keys and each key is
+stored once, in order, before anything can see the table. A constant stored
+into a table nothing has seen yet counts as part of its template.
 
 ## Running the Roact package outside Roblox
 

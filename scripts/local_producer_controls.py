@@ -68,7 +68,10 @@ def exercise(args, metadata, group):
     graph = lexical_graph(parse_source(args.ast, source), source)
     positive = attach_storage(copy.deepcopy(graph), metadata, source)
     rows = [dict(control='original', status='passed', summary=summarize(positive))]
-    bid = group['records'][0]['binding_id']
+    # A binding something reads, where the pass made one.
+    reads = {token['binding_id'] for token in metadata['binding_provenance']['output_map']['bindings'] if token['role'] == 'read'}
+    made = [record['binding_id'] for record in group['records']]
+    bid = next((item for item in made if item in reads), made[0])
 
     def producer(d):
         return next(g for g in d['binding_provenance']['local_producers']['passes'] if g['pass'] == pass_name)
@@ -89,7 +92,8 @@ def exercise(args, metadata, group):
     def missing_token(d):
         trace = d['binding_provenance']
         tokens = trace['output_map']['bindings']
-        index = next(i for i, token in enumerate(tokens) if token['binding_id'] == bid and token['role'] == 'read')
+        index = next(i for i, token in enumerate(tokens)
+                     if token['binding_id'] == bid and (token['role'] == 'read' or bid not in reads))
         tokens.pop(index)
         trace['summary']['identifier_spans'] -= 1
 

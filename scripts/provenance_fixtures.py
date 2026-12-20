@@ -208,7 +208,7 @@ def main():
     for example in audit['examples']:
         trace = example['trace']
         results = [r for f in trace['functions'] for r in f['conditional_results']
-                   if r['phase'] == 'constructed_ssa' and r['final_bindings']]
+                   if r['phase'] in ('constructed_ssa', 'checked_plan') and r['final_bindings']]
         if not results:
             raise RuntimeError('conditional probe lost phi-to-final-binding trace')
         if '_g2.' in example['script_path']:
@@ -217,7 +217,10 @@ def main():
                 raise RuntimeError('conditional debug result binding lost')
         elif '_g1.' in example['script_path'] and 'value_provenance' in trace:
             roles = trace['value_provenance']['bindings']
-            selected = [r for r in roles if 'inferred_conditional_result' in r['classifications']]
+            # The region engine names the result in the plan it checked.
+            planned = {bid for r in results if r['phase'] == 'checked_plan' for bid in r['final_bindings']}
+            selected = [r for r in roles if 'inferred_conditional_result' in r['classifications']
+                        or r['binding_id'] in planned]
             if not selected or any('output_parameter' in r['classifications'] for r in selected):
                 raise RuntimeError('conditional result was merged back into an input parameter')
     if args.fixtures_report:

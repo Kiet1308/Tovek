@@ -4,11 +4,16 @@ Allocation timing is outside the dataflow model's contract; ordered template
 keys/capacity, nil/dead-key history and externally observable stores stay exact.
 Closure bodies have separate event identities and are never rebased here.
 """
+ZERO = ('num', '0000000000000000')
+
+
 def normalize_private_tables(events, terminal, offset, remaining):
     from bytecode_dataflow import Unknown
     if terminal[0] != 'return':
         raise Unknown('private table normalization requires a return segment')
     private = {}
+    # Where each template is in `kept`, and its keys nothing is stored in yet.
+    unstored = {}
     allocations = set()
     kept = []
     def spend():
@@ -36,10 +41,11 @@ def normalize_private_tables(events, terminal, offset, remaining):
             remaining[0] -= len(fields)
             if remaining[0] < 0:
                 raise Unknown('private table normalization budget')
-            if all(key[0] == 'str' and value[0] == 'num' and value[1] == '0000000000000000' for key, value in fields):
+            if all(key[0] == 'str' and value[0] in ('num', 'str', 'bool', 'vec') for key, value in fields):
                 # Duplicate keys keep the last actual value, with unchanged template order.
                 event = ('DUPTABLE', ('table', fields))
                 private[identity] = dict(fields)
+                unstored[identity] = (len(kept), {key for key, value in fields if value == ZERO and fields.count((key, value)) == 1})
                 allocations.add(identity)
         elif kind == 'NEWTABLE':
             private[identity] = {}
@@ -49,11 +55,21 @@ def normalize_private_tables(events, terminal, offset, remaining):
                 table = event[1][1]
                 key, value = event[2:]
                 # No deletion/reinsertion normalization, even while the table is private.
-                if value[0] in ('num', 'str', 'bool', 'vec') and private[table].get(key) == value:
-                    continue
+                if value[0] in ('num', 'str', 'bool', 'vec'):
+                    if private[table].get(key) == value:
+                        continue
+                    at, empty = unstored.get(table, (None, ()))
+                    if key in empty:
+                        # The template holds the key: the constant may as well be in it.
+                        empty.remove(key)
+                        private[table][key] = value
+                        _, (_, (tag, fields)) = kept[at]
+                        kept[at] = table, ('DUPTABLE', (tag, tuple((k, value if k == key else v) for k, v in fields)))
+                        continue
                 escaped = references((key, value))
                 if key[0] == 'str':
                     private[table][key] = value
+                    unstored.get(table, (None, set()))[1].discard(key)
                 else:
                     escaped.add(table)
             else:

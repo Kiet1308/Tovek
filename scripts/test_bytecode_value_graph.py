@@ -28,6 +28,24 @@ class PrivateValues(unittest.TestCase):
         self.refuse(simple, branch(0, 1))
         self.refuse(branch(0, 1), branch(1, 0))
 
+    def test_a_negated_branch_exchanges_its_edges(self):
+        def branch(name, yes, no, aux=0):
+            return chunk([op(name, 0, d=1 if name in ("JUMPIF", "JUMPIFNOT") else 2, aux=aux),
+                          op("RETURN", no, 2), op("RETURN", yes, 2)], constants=[("num", 1.0)])
+        self.proved(branch("JUMPIF", 0, 1), branch("JUMPIFNOT", 1, 0))
+        self.refuse(branch("JUMPIF", 0, 1), branch("JUMPIFNOT", 0, 1))
+        self.proved(branch("JUMPIFLT", 0, 1, 1), branch("JUMPIFNOTLT", 1, 0, 1))
+        self.refuse(branch("JUMPIFLT", 0, 1, 1), branch("JUMPIFNOTLE", 1, 0, 1))
+        self.proved(branch("JUMPXEQKN", 0, 1), branch("JUMPXEQKN", 1, 0, 1 << 31))
+
+    def test_one_side_may_copy_a_shared_tail(self):
+        def tail(*last):
+            return chunk([op("JUMPIFNOT", 0, d=3), op("SETGLOBAL", 1, aux=0), *last,
+                          op("SETGLOBAL", 0, aux=0), op("RETURN", 1, 2)], constants=[("str", 1)], strings=[b"g"])
+        shared, copied = tail(op("JUMP", d=2)), tail(op("RETURN", 1, 2))
+        self.proved(shared, copied)
+        self.refuse(shared, tail(op("RETURN", 0, 2)))
+
     def test_loop_requires_fresh_results_and_revisiting_body(self):
         def loop(argument):
             return chunk([op("MOVE", 3, 0), op("MOVE", 4, 0), op("JUMPIFNOT", 1, d=3),

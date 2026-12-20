@@ -428,9 +428,12 @@ def load_cross_optimization_baseline(path):
 
 
 def required_cross_level_passes(baseline):
-    """Keep the historical evidence intact and pin fixes by profile, never by total."""
+    """Keep the historical evidence intact and pin fixes by profile, never by total.
+
+    A row with an `accepted` reason is a limit that stays one.
+    """
     return {key for key, row in baseline.items()
-            if row['status'] == 'cross_level_limit'
+            if row['status'] == 'cross_level_limit' and not row.get('accepted')
             or key[0] == 'fastcall_fallback_captured'
             or (key[0] == 'fastcall_fallback_effects' and key[2] == 0)}
 

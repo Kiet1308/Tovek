@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "compiler_commit": "c2ec0d4e5ca50796ba174a7565298f59aa572268",
-  "description": "Reviewed cross-optimization behaviour: profiles whose output is compiled at another level than its input. compiler_sensitive: the output behaves exactly like the original source at the output level. cross_level_limit: the output follows the output level's own semantics (O2 inlining reads, builtin folding, FASTCALL arity) where the bytecode cannot tell the source's spelling; exactness is promised at the input's level only. Neither is a semantic pass. Exact source, driver, compiler options and raw/normalized observations must match; new or changed mismatches fail. Re-baselined 2026-10-30 after restoring source spellings and the safeenv import rule on v2.8-dev.",
+  "description": "Reviewed cross-optimization behaviour: profiles whose output is compiled at another level than its input. compiler_sensitive: the output behaves exactly like the original source at the output level. cross_level_limit: the output follows the output level's own semantics (O2 inlining reads, builtin folding, FASTCALL arity) where the bytecode cannot tell the source's spelling; exactness is promised at the input's level only. Neither is a semantic pass. Exact source, driver, compiler options and raw/normalized observations must match; new or changed mismatches fail. Re-baselined 2026-10-30 after restoring source spellings and the safeenv import rule on v2.8-dev. Three rows were added on 2026-12-21: calls that Luau -O2 inlined are calls again, so below -O2 their closures are new ones, and math.max returns whatever a replacement of it returns.",
   "profiles": [
     {
       "ca": "closure_identity_across_inlined_copies",
@@ -3467,6 +3467,108 @@
           "portable": "19d9730e85f7c53722d9074c9a994a6f1c42369436f7a08fcd92887cb9706eab"
         }
       }
+    },
+    {
+      "ca": "builtin_constant_call",
+      "input_optimization": 2,
+      "output_optimization": 0,
+      "debug": 2,
+      "source_sha256": "91e2f36259230955bac5c573ef45347e62c0c3e52b2266679b0b200db9b86adb",
+      "driver_sha256": "cff4d90924ace160fdc06ff9b6ddfc77bf01995bd63f98eaefd22adfa5ee9593",
+      "compiler_options": [
+        "--fflags=false",
+        "--vector-lib=vector",
+        "--vector-ctor=create"
+      ],
+      "driver_optimization": 1,
+      "driver_debug": 1,
+      "status": "cross_level_limit",
+      "observations": {
+        "goc": {
+          "raw": "cd2dbd6d5a11a8ee36d2b0d1d95fdcbc6a5cd05605a1a004a18c745819665297",
+          "normalized": "cc3788fa9dda4f4b0be9b52fd3514b8936adc41a6f06b73f72010a654853e9bb",
+          "portable": "16f5ea49b1aff865a2c340c525e81b27f41e0f918ff073e17020f82f9252aac8"
+        },
+        "sau_sua": {
+          "raw": "9cdd7f9083c03da75a542f4b8061b77eb445443acb0875648043b03829218778",
+          "normalized": "ab5e7898f36a985736511c05527519209dd7d8dfac43d3ad73d2cbcf2383d3ff",
+          "portable": "9d97b9f3473ec129a79fe166dd672ab19e12cd7fd8c63b2a4f7d3f0ce4724d73"
+        },
+        "source_at_output_optimization": {
+          "raw": "3bfdf99fb8a8c7495fd545439524dde65d00a6e7913ea3eebe5e04b1dfb93a36",
+          "normalized": "6ab524a1cdf9a36e8a65df4a4e64cd470717ea8d74025fd492181546fca07a0a",
+          "portable": "9ec6eaa53138c1263f36eb646ac39bc7eef8be373ee3497646de423948a09ff0"
+        }
+      },
+      "accepted": "Luau -O2 takes one value of math.max with parentheses or without: below -O2 a replacement of it that returns two gives both"
+    },
+    {
+      "ca": "builtin_constant_call",
+      "input_optimization": 2,
+      "output_optimization": 1,
+      "debug": 2,
+      "source_sha256": "91e2f36259230955bac5c573ef45347e62c0c3e52b2266679b0b200db9b86adb",
+      "driver_sha256": "cff4d90924ace160fdc06ff9b6ddfc77bf01995bd63f98eaefd22adfa5ee9593",
+      "compiler_options": [
+        "--fflags=false",
+        "--vector-lib=vector",
+        "--vector-ctor=create"
+      ],
+      "driver_optimization": 1,
+      "driver_debug": 1,
+      "status": "cross_level_limit",
+      "observations": {
+        "goc": {
+          "raw": "cd2dbd6d5a11a8ee36d2b0d1d95fdcbc6a5cd05605a1a004a18c745819665297",
+          "normalized": "cc3788fa9dda4f4b0be9b52fd3514b8936adc41a6f06b73f72010a654853e9bb",
+          "portable": "16f5ea49b1aff865a2c340c525e81b27f41e0f918ff073e17020f82f9252aac8"
+        },
+        "sau_sua": {
+          "raw": "9cdd7f9083c03da75a542f4b8061b77eb445443acb0875648043b03829218778",
+          "normalized": "ab5e7898f36a985736511c05527519209dd7d8dfac43d3ad73d2cbcf2383d3ff",
+          "portable": "9d97b9f3473ec129a79fe166dd672ab19e12cd7fd8c63b2a4f7d3f0ce4724d73"
+        },
+        "source_at_output_optimization": {
+          "raw": "3bfdf99fb8a8c7495fd545439524dde65d00a6e7913ea3eebe5e04b1dfb93a36",
+          "normalized": "6ab524a1cdf9a36e8a65df4a4e64cd470717ea8d74025fd492181546fca07a0a",
+          "portable": "9ec6eaa53138c1263f36eb646ac39bc7eef8be373ee3497646de423948a09ff0"
+        }
+      },
+      "accepted": "Luau -O2 takes one value of math.max with parentheses or without: below -O2 a replacement of it that returns two gives both"
+    },
+    {
+      "ca": "closure_identity_across_inlined_copies",
+      "input_optimization": 2,
+      "output_optimization": 0,
+      "debug": 2,
+      "source_sha256": "821f56ab270f1d3cb80bc679e8f68af63d05aeb35380466f840961d156274fb3",
+      "driver_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "compiler_options": [
+        "--fflags=false",
+        "--vector-lib=vector",
+        "--vector-ctor=create"
+      ],
+      "driver_optimization": 1,
+      "driver_debug": 1,
+      "status": "cross_level_limit",
+      "observations": {
+        "goc": {
+          "raw": "235cd2a0cf2d5541b6ea67b2ade7fc2d1e1d34250d1464259d3cf9e80eea87a2",
+          "normalized": "1094e20382fd46683cbcadfb02c2f0ea7d3fa268bdab9973dff66a1a0e411e8f",
+          "portable": "da8bb1ea56bde32bae74f82e1a3799e1a9370500f13cae13fdc09d03245f36f7"
+        },
+        "sau_sua": {
+          "raw": "d8232c86d4f1abaf57c647ee7e1907d86a124c3c5648f257927a4039023da5a6",
+          "normalized": "1f8ab5106b8e9e6570d0dc979a4c37b5146ef089619d2562c75a9574f81157b6",
+          "portable": "0f346e717f66e0511ae2cf5e0d88189d3436712c6f35ba8098d40cb4571b4da3"
+        },
+        "source_at_output_optimization": {
+          "raw": "5dbf87192ae988d65af17fb0ebc11ed4bc7627d65f99376d54b6c24b73a0f20e",
+          "normalized": "1d597119f29e7ced842c61f026c0500dd500a77b7f71266a586032c2ed39a69d",
+          "portable": "816934e302a8755995415baa587a9af88c00f1814b2e7a6561822568631b4394"
+        }
+      },
+      "accepted": "Luau -O2 inlined the calls, so the output calls again: below -O2 each call makes a closure of its own"
     }
   ]
 }

@@ -123,7 +123,7 @@ def main():
             continue
         left, right = sidecar(args.before, a[key]), sidecar(args.after, b[key])
         # The detailed reports exist only with --emit-binding-provenance.
-        ignored = {'binding_provenance', 'source_recovery', 'name_inference', 'analysis_id', 'decompile_option_bits'}
+        ignored = {'binding_provenance', 'source_recovery', 'name_inference', 'condition_evaluations', 'analysis_id', 'decompile_option_bits'}
         if {k: v for k, v in left.items() if k not in ignored} != {k: v for k, v in right.items() if k not in ignored}:
             row['status'] = 'prior_metadata_changed'
         if left['decompile_option_bits'] & ~16 != right['decompile_option_bits'] & ~16:

@@ -84,7 +84,7 @@ def main():
 
     # This exact insertion was emitted by the old pass on the native witness.
     source = (root / 'register_pressure/source.luau').read_text(encoding='utf-8')
-    old = source.replace('\n', '\n\tlocal WAIT_INTERVAL = 0.123456789\n\tlocal DELAY_DURATION = 2.123456789\n', 1)
+    old = source.replace(')\n', ')\n\tlocal WAIT_INTERVAL = 0.123456789\n\tlocal DELAY_DURATION = 2.123456789\n', 1)
     old = old.replace('task.wait(0.123456789)', 'task.wait(WAIT_INTERVAL)').replace('task.delay(2.123456789,', 'task.delay(DELAY_DURATION,')
     if old.count('WAIT_INTERVAL') != 4 or old.count('DELAY_DURATION') != 4:
         raise ValueError('register control shape differs')

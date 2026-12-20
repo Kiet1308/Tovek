@@ -499,7 +499,7 @@ def collect(args):
         if (folder / "identity.json").exists() and read(folder / "identity.json")["sha256"] != identity["sha256"]:
             raise SystemExit(f"{label}: another executable collected into this folder")
         save(folder / "identity.json", identity)
-        service = Service(tool[0], tool[1], args.rpm) if remote else None
+        service = Service(tool, args.rpm) if remote else None
 
         def job(sha):
             receipt = folder / (sha + ".json")
@@ -522,12 +522,21 @@ def collect(args):
 
 
 class Service:
-    """A decompiler behind HTTP: `http-raw` posts the bytes, `http-json` posts
-    `{"script": base64}`. Requests keep to `rpm` a minute across threads, and
-    a busy answer (429, 5xx) is tried again after the wait it asks for."""
+    """A decompiler behind HTTP: `http-raw URL` posts the bytes, `http-json URL`
+    posts `{"script": base64}`. More words say what differs: `field=value` for
+    the JSON body, where `{base64}` is the bytecode, `key=NAME` for a Bearer key
+    in that environment variable, and `source=a.b` for where a JSON answer holds
+    the source. Requests keep to `rpm` a minute across threads, and a busy
+    answer (429, 5xx) is tried again after the wait it asks for."""
 
-    def __init__(self, kind, url, rpm):
-        self.kind, self.url, self.interval = kind, url, 60 / rpm
+    def __init__(self, tool, rpm):
+        self.kind, self.url, *words = tool
+        self.interval = 60 / rpm
+        self.fields = dict(word.split("=", 1) for word in words)
+        key = self.fields.pop("key", None)
+        self.headers = {"Authorization": "Bearer " + os.environ[key]} if key else {}
+        self.source = self.fields.pop("source", None)
+        self.fields = self.fields or {"script": "{base64}"}
         self.lock, self.next = threading.Lock(), 0.0
 
     def slot(self):
@@ -545,12 +554,14 @@ class Service:
         if self.kind == "http-raw":
             body, kind = data, "application/octet-stream"
         else:
-            body, kind = json.dumps({"script": base64.b64encode(data).decode("ascii")}).encode(), "application/json"
+            text = base64.b64encode(data).decode("ascii")
+            body = json.dumps({name: value.replace("{base64}", text) for name, value in self.fields.items()}).encode()
+            kind = "application/json"
         attempts = []
         for attempt in range(5):
             self.slot()
             request = urllib.request.Request(self.url, data=body, method="POST", headers={
-                "Content-Type": kind, "User-Agent": "decompiler-benchmark/1.0"})
+                "Content-Type": kind, "User-Agent": "decompiler-benchmark/1.0", **self.headers})
             start = time.perf_counter()
             retry_after = None
             try:
@@ -571,6 +582,14 @@ class Service:
                 time.sleep(min(120.0, delay))
                 continue
             break
+        if code == 200 and self.source:
+            try:
+                answer = json.loads(text)
+            except ValueError:
+                answer = None
+            for name in self.source.split("."):
+                answer = answer.get(name) if isinstance(answer, dict) else None
+            code, text = (200, answer.encode()) if isinstance(answer, str) else (422, text)
         if code == 200:
             output.write_bytes(text)
             status = "output" if text.strip() else "empty"
