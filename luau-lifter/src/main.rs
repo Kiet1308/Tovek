@@ -95,6 +95,10 @@ struct FolderSettings {
     /// observers outside a guarded helper to see an additional call frame.
     #[arg(long, default_value = "conservative", value_parser = ["conservative", "preserve", "relaxed"])]
     call_frames: String,
+    /// Recover `receiver:method(...)` syntax from `receiver.method(receiver, ...)`
+    /// when receiver and argument evaluation order is provably preserved.
+    #[arg(long)]
+    recover_method_calls: bool,
 }
 
 impl FolderSettings {
@@ -115,6 +119,7 @@ impl FolderSettings {
             ),
         });
         settings.frames = parse_call_frames(&self.call_frames);
+        settings.recover_method_calls = self.recover_method_calls;
         if self.preserve_builtin_arity {
             settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
         }
@@ -307,13 +312,14 @@ mod policy_tests {
     fn both_folder_routes_use_identical_engine_settings() {
         for command in ["decompile-folder","validate-folder"] {
             let args = ["luau-lifter", command, "src", "out", "--preserve-builtin-arity",
-                "--engine", "general", "--call-frames", "preserve", "--style", "compact", "--no-deinline"];
+                "--engine", "general", "--call-frames", "preserve", "--style", "compact", "--no-deinline",
+                "--recover-method-calls"];
             let parsed = Cli::try_parse_from(args).unwrap();
             let settings = match parsed.command {
                 Command::DecompileFolder(args) => args.settings,
                 Command::ValidateFolder(args) => args.settings,
             };
-            let flags = "FORCE_GENERAL_CFG|PRESERVE_BUILTIN_ARITY|PRESERVE_CALL_FRAMES|COMPACT_STYLE|NO_DEINLINE|STRICT_NO_SYNTHETIC_CONTROL";
+            let flags = "FORCE_GENERAL_CFG|PRESERVE_BUILTIN_ARITY|PRESERVE_CALL_FRAMES|COMPACT_STYLE|NO_DEINLINE|STRICT_NO_SYNTHETIC_CONTROL|RECOVER_METHOD_CALLS";
             assert_eq!(settings.build(false, false), flags.parse().unwrap());
             assert!(Cli::try_parse_from(args.into_iter().chain(["--assume-standard-libraries"])).is_err());
         }
@@ -393,7 +399,7 @@ const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PAT
 [--stats-json PATH] [--style default|compact] [--strict-no-synthetic-control] \
 [--allow-certified-dispatcher] [--dont-reuse-var] [--no-synth-helpers] [--no-deinline] [--assume-no-nan] \
 [--assume-standard-libraries | --preserve-builtin-arity] [--engine general|adaptive] \
-[--call-frames conservative|preserve|relaxed] [--synthesize-arithmetic-loops]\n       luau-lifter --help";
+[--call-frames conservative|preserve|relaxed] [--synthesize-arithmetic-loops] [--recover-method-calls]\n       luau-lifter --help";
 
 /// The script's name where the file is named as one (`PlayerData.luac`,
 /// `Inventory/init.luac`), as executors dump scripts: the module then reads
@@ -433,6 +439,7 @@ fn run_single_file() {
     let mut stats_json = None;
     let mut options = luau_lifter::DecompileOptions::default();
     let mut preserve_builtin_arity = false;
+    let mut recover_method_calls = false;
     let mut engine = luau_lifter::engine::Engine::default();
     let mut frames = luau_lifter::engine::CallFrames::default();
 
@@ -460,6 +467,7 @@ fn run_single_file() {
             }
             "--call-frames" => frames = parse_call_frames(&args.next().unwrap_or_default()),
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
+            "--recover-method-calls" => recover_method_calls = true,
             "--allow-certified-dispatcher" => {
                 options.control_flow_policy =
                     luau_lifter::ControlFlowOutputPolicy::AllowCertifiedDispatcher;
@@ -492,6 +500,7 @@ fn run_single_file() {
     let mut settings = luau_lifter::EngineOptions::from(options);
     settings.engine = engine;
     settings.frames = frames;
+    settings.recover_method_calls = recover_method_calls;
     if preserve_builtin_arity {
         if options.assume_standard_libraries {
             usage_error("--preserve-builtin-arity conflicts with --assume-standard-libraries");

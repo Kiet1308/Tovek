@@ -287,6 +287,9 @@ pub(super) fn prepare(
         }
     }
     ast::eliminate_nil::inline_unwritten_nils(body);
+    if ctx.request.settings.recover_method_calls {
+        ast::recover_method_calls::finish_method_calls(body);
+    }
     let name_inference = {
         ptime!(S_REFINE_NAMES);
         ast::refine_names::refine_final_names(
