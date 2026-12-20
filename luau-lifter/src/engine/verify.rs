@@ -170,7 +170,7 @@ fn replay<'ir, 'code>(
                 Some(Action::Iterator)
             }
             LOP_NEWTABLE | LOP_DUPTABLE if let Action::Build(last) = step.action => {
-                records::check(ir, &plan, id, last)?;
+                records::check(ir, &plan, id, last, spent)?;
                 Some(step.action)
             }
             LOP_NEWTABLE | LOP_DUPTABLE

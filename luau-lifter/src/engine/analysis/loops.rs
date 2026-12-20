@@ -55,6 +55,29 @@ pub(super) fn decode(code: &[Instruction], pc: Pc) -> Result<Form, Issue> {
     }))
 }
 
+/// The next trip of a generic loop makes its variables again, whatever the body
+/// stored in them.
+pub(super) fn renew(
+    ir: &FunctionIr<'_>,
+    step: OpId,
+    mut hold: impl FnMut(Reg, ValueId) -> Result<(), Issue>,
+) -> Result<(), Issue> {
+    let Instruction::AD { d, .. } = ir.instruction(step) else {
+        return Ok(());
+    };
+    // `decode` found the body right behind the preparation.
+    let before = ir.op(step).pc.index().checked_add_signed(d as isize);
+    let Some(&head) = before.and_then(|pc| ir.by_pc.get(pc)) else {
+        return Ok(());
+    };
+    if matches!(ir.op(head).form, Form::For(pair) if !pair.numeric) {
+        for value in ir.op(head).writes.indices() {
+            hold(ir.values[value].reg, ValueId(value as u32))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn operands(pair: ForPair, mut visit: impl FnMut(Access, u8)) {
     let base = pair.base.0;
     if pair.numeric {

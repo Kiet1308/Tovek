@@ -558,7 +558,7 @@ fn build_plan(
     let builds = constructors::Builds::find(ir, &reads, &copied);
     let mut flow = flow::find(ir, reads, &builds, lines, &copied_line)?;
     let storage = storage::Storage::for_closures(ir);
-    let mut webs = webs::Webs::find(ir, &flow, &storage, parameters, &copied, globals.reused_registers);
+    let mut webs = webs::Webs::find(ir, &flow, &storage, parameters, &copied, &|table| builds.of(table).is_some(), globals.reused_registers);
     let private = std::mem::take(&mut flow.inner);
     let inner = |value: ValueId| private.get(value.index()).copied().unwrap_or(false);
 

@@ -104,6 +104,7 @@ impl Builds {
         };
         let mut items = 0;
         let mut keyed = false;
+        let mut numbered = false;
         let mut last = None;
         let mut reader = None;
         for i in table.index() + 1..ir.ops.len() {
@@ -132,8 +133,9 @@ impl Builds {
                     }
                     // shortcut: no list items beside computed keys, as the items are
                     // evaluated before the keys and stored after them.
-                    (None, Instruction::BC { op_code: LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN, .. }) if items == 0 => {
+                    (None, Instruction::BC { op_code: key @ (LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN), .. }) if items == 0 => {
                         keyed = true;
+                        numbered |= key != LOP_SETTABLEKS;
                         true
                     }
                     _ => false,
@@ -147,16 +149,26 @@ impl Builds {
             }
         }
         let last = last?;
+        // `x and { ... } or y` tests the table it may keep.
+        let tested = joined == 1
+            && reader.is_some_and(|reader| {
+                matches!(opcode(ir.instruction(reader)), LOP_JUMPIF | LOP_JUMPIFNOT)
+                    && ir.op(reader).block == op.block
+            });
         if joined > 1
-            || (joined == 1) == reader.is_some()
+            || (joined == 1) == reader.is_some() && !tested
             || template.is_some_and(|template| template.mask() != 0)
         {
             return None;
         }
         let inside = match reader {
             None => true,
+            Some(_) if tested => true,
             Some(reader) => {
-                copied(op) && opcode(ir.instruction(reader)) != LOP_MOVE
+                // `x = { [2] = a }` moves a finished table down to `x`. Only a
+                // constructor gets a hash part for keys that are no names.
+                let sized = || numbered && matches!(ir.instruction(table), Instruction::BC { b: 1.., .. });
+                copied(op) && (opcode(ir.instruction(reader)) != LOP_MOVE || sized())
                     || in_frame(ir, reader)
                     || self.pending(ir, table, reader)
             }

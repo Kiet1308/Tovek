@@ -95,6 +95,9 @@ fn construct<'a>(
             operand(Access::Write, comparison.result.0);
         }
         result?;
+        if form == Form::Advance {
+            loops::renew(&ir, id, |reg, value| versions.hold(block, reg, value, pc))?;
+        }
         if !known {
             return Err(pc.issue(Refusal::Unsupported("operand_protocol")));
         }

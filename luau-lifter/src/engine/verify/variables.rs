@@ -268,11 +268,15 @@ impl Variables {
             let mut above = None;
             match site {
                 Site::Parameter => {}
-                Site::At(id) => {
-                    if matches!(plan.steps[id.index()].action, Action::Declare(_)) {
-                        events.push((id, UNKNOWN));
+                Site::At(id) => match plan.steps[id.index()].action {
+                    Action::Declare(_) => events.push((id, UNKNOWN)),
+                    // Each trip of a generic loop makes its variables again.
+                    Action::For { step, .. } if matches!(ir.op(id).form, Form::For(pair) if !pair.numeric) => {
+                        let made = ir.op(id).writes.indices().find(|&slot| plan.bindings[slot] == Some(binding));
+                        events.extend(made.map(|slot| (OpId(ir.blocks[step.index()].ops.start), slot as u32)));
                     }
-                }
+                    _ => {}
+                },
                 Site::Before(id) => events.push((id, UNKNOWN)),
                 Site::Loop(index) => above = Some(plan.loops[index as usize].head),
             }

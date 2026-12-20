@@ -137,28 +137,28 @@ pub(super) fn check(
     // Every visible variable belongs only to the body of this trip.
     // A fresh scratch register may replace a frame slot after the exit.
     // Variables outside the private frame are followed on their own. An
-    // inner loop may own scratch above this frame.
+    // inner loop may own scratch above this frame. The body may store in a
+    // variable of a generic loop: the next trip starts from the control slot.
+    // The one of a numeric loop is its counter.
+    let private = usize::from(base)..if numeric { limit } else { visible };
     for index in id.index() + 1..update.index() {
         let op = &ir.ops[index];
-        if op.writes.indices().any(|v| {
-            (usize::from(base)..limit).contains(&usize::from(ir.values[v].reg.0))
-        }) {
+        if op
+            .writes
+            .indices()
+            .any(|v| private.contains(&usize::from(ir.values[v].reg.0)))
+        {
             return Err(op.pc.issue(Refusal::Unsupported("loop_carried_store")));
         }
         for &read in &ir.reads[op.reads.indices()] {
             let v = ir.value(read);
             let r = usize::from(v.reg.0);
-            if r < usize::from(base) {
-                continue;
-            }
-            let valid = if r < limit {
-                r >= visible && v.definition == Definition::Result(id)
-            } else {
-                match v.definition {
-                    Definition::Result(source) => source > id,
-                    Definition::Join { block, .. } => block > head.block,
-                    _ => false,
-                }
+            let valid = match v.definition {
+                _ if r < usize::from(base) => continue,
+                Definition::Result(source) if source == id => (visible..limit).contains(&r),
+                Definition::Result(source) => r >= visible && source > id,
+                Definition::Join { block, .. } => r >= visible && block > head.block,
+                _ => false,
             };
             if !valid {
                 return Err(op.pc.issue(Refusal::Unsafe("private_iterator_read")));

@@ -736,9 +736,13 @@ impl<'code> Builder<'_, 'code> {
                             return false;
                         }
                         let follows = self.target(rest.edge) == inner.last as usize + 1;
+                        // A test above leads into the body as well: no `if` of
+                        // its own stands around it.
+                        let alone = || self.entered_from(inner.last as usize + 1, first, inner.last as usize);
                         if carried.is_none()
                             && follows
                             && !self.starts_else(shared)
+                            && alone()
                             && if self.line(head).is_some_and(self.copied) {
                                 // The call stands on an unknown line: only
                                 // what is computed above the second test is a
@@ -902,19 +906,22 @@ impl<'code> Builder<'_, 'code> {
     }
 
     /// Whether an operand stands in the frame of what reads a joined value
-    /// since before the branches. No statement can start in between.
+    /// since before the branches, or the value is a field of a constructor
+    /// made before them. No statement can start in between.
     fn pending(&self, head: OpId, join: ValueId) -> bool {
         let (reads, reader) = self.flow.reads[join.index()];
         let reg = self.ir.value(join).reg;
+        let field = || self.builds.field(self.ir, reader).is_some_and(|build| build.table < head)
+            && self.ir.operands(reader).last() == Some(&join);
         reads == 1
             && self.ir.value(join).uses == 1
-            && in_frame(self.ir, reader)
+            && (field() || in_frame(self.ir, reader)
             && self.ir.operands(reader).iter().any(|&operand| {
                 let operand = self.ir.value(operand);
                 operand.uses == 1
                     && operand.reg < reg
                     && matches!(operand.definition, Definition::Result(id) if id < head)
-            })
+            }))
     }
 
     /// Two arms that store one value each are an expression only where the
@@ -1172,6 +1179,15 @@ impl<'code> Builder<'_, 'code> {
             if split == end && !reaches(skip, next) {
                 return unsupported("arm_target");
             }
+            // `if a == b then end`: Luau falls into the arm it does not have.
+            if split == arm && skip == arm {
+                let falls = matches!(ir.edges[yes.edge.index()].kind, EdgeKind::Fallthrough);
+                let test = if falls { tree } else { self.not(tree) };
+                let arm = BlockId(arm as u32);
+                self.flow.actions[head.index()] = Some(Action::Guard { test, arm, split: arm, after: arm });
+                at = split;
+                continue;
+            }
             if split <= arm {
                 return unsupported("empty_arm");
             }
@@ -1180,19 +1196,28 @@ impl<'code> Builder<'_, 'code> {
             // may reach it.
             let leaving = self.terminator(split - 1);
             if split < end {
-                if let [edge] = ir.successors(BlockId(split as u32 - 1))
-                    && edge.kind == EdgeKind::Jump
-                    && edge.target.index() > split
-                    && leaves(edge.target.index()) != Some(Transfer::Break)
-                {
-                    let target = edge.target.index();
-                    after = if target <= end {
+                let past = |target: usize| {
+                    if target <= end {
                         target
                     } else if reaches(target, next) {
                         end
                     } else {
                         split
-                    };
+                    }
+                };
+                if let [edge] = ir.successors(BlockId(split as u32 - 1))
+                    && edge.kind == EdgeKind::Jump
+                    && edge.target.index() > split
+                    && leaves(edge.target.index()) != Some(Transfer::Break)
+                {
+                    after = past(edge.target.index());
+                } else if let Some(target) = self.jumps_past(arm, split).filter(|&target| leaves(target).is_none())
+                    && past(target) > split
+                {
+                    after = past(target);
+                    if self.returns_past(head, leaving, next) {
+                        self.flow.actions[leaving.index()] = Some(Action::ImplicitReturn);
+                    }
                 } else if self.returns_past(head, leaving, next) {
                     self.flow.actions[leaving.index()] = Some(Action::ImplicitReturn);
                     after = end;
@@ -1227,6 +1252,21 @@ impl<'code> Builder<'_, 'code> {
         (at..end)
             .find(|&block| !self.ir.unreachable(BlockId(block as u32)))
             .unwrap_or(next)
+    }
+
+    /// Where the blocks of `arm..split`, the last of which returns, jump to past
+    /// the `else` at `split`: the end of the `if`.
+    fn jumps_past(&self, arm: usize, split: usize) -> Option<usize> {
+        let ir = self.ir;
+        if !ir.successors(BlockId(split as u32 - 1)).is_empty() {
+            return None;
+        }
+        (arm..split)
+            .filter(|&block| !ir.unreachable(BlockId(block as u32)))
+            .flat_map(|block| ir.successors(BlockId(block as u32)))
+            .map(|edge| edge.target.index())
+            .filter(|&target| target > split)
+            .max()
     }
 
     /// A void return on the line of the statement before it is the jump out of

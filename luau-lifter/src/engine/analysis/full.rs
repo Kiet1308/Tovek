@@ -20,9 +20,15 @@ fn merge(into: &mut State, source: &State) {
 }
 
 fn set_outputs(state: &mut State, ir: &FunctionIr<'_>, op: OpId) {
-    for value in ir.op(op).writes.indices() {
+    // The step of a generic loop writes what its preparation does.
+    let pc = ir.op(op).pc;
+    let source = (0..ir.ops.len() as u32)
+        .map(OpId)
+        .find(|&head| matches!(ir.op(head).form, Form::For(pair) if !pair.numeric && pair.step == pc))
+        .unwrap_or(op);
+    for value in ir.op(source).writes.indices() {
         let info = &ir.values[value];
-        assert_eq!(info.definition, Definition::Result(op));
+        assert_eq!(info.definition, Definition::Result(source));
         let slot = &mut state[usize::from(info.reg.0)];
         slot.clear();
         slot.insert(ValueId(value as u32));

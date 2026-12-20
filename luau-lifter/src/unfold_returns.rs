@@ -13,16 +13,18 @@
 //!
 //! The jump comes back where the register is that of a variable the source
 //! declares and assigns later, and inside `return a or b and c`, whose other
-//! operands jump to the last RETURN with the value they test.
+//! operands jump to the last RETURN with the value they test or, as `a == b`
+//! does, with the boolean they loaded.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     deserializer::function::Function,
     instruction::Instruction,
     op_code::OpCode::{
         LOP_FORGLOOP, LOP_FORGPREP, LOP_FORGPREP_INEXT, LOP_FORGPREP_NEXT, LOP_FORNLOOP, LOP_FORNPREP, LOP_JUMP, LOP_JUMPIF,
-        LOP_JUMPIFNOT, LOP_LOADNIL, LOP_RETURN,
+        LOP_JUMPIFEQ, LOP_JUMPIFLE, LOP_JUMPIFLT, LOP_JUMPIFNOT, LOP_JUMPIFNOTEQ, LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT,
+        LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKNIL, LOP_JUMPXEQKS, LOP_LOADB, LOP_LOADNIL, LOP_RETURN,
     },
     temporaries::{accesses, opens, successors, unit_length, Access, Registers},
 };
@@ -40,9 +42,9 @@ pub(crate) fn unfold(function: &mut Function, lines: &[Option<u32>], inlined: &[
     let Some(units) = Units::of(&function.instructions) else { return };
     let jumps = returns.iter().enumerate().filter_map(|(index, &(pc, register))| {
         let target = returns[index + 1..].iter().find(|&&(_, other)| other == register)?.0;
+        if let Some(target) = units.chained(function, pc, register) { return Some((pc, target)); }
         // Its line is that of the statement before the jump.
         let unit = units.at.iter().position(|unit| unit.pc == pc)?;
-        if units.chained(function, pc, target, register) { return Some((pc, target)); }
         let before = units.at[..unit].last()?;
         let line = |pc: usize| lines.get(pc).copied().flatten();
         if line(pc)? != line(before.pc + before.length - 1)? || line(target)? <= line(pc)?
@@ -52,7 +54,11 @@ pub(crate) fn unfold(function: &mut Function, lines: &[Option<u32>], inlined: &[
         if units.at[stored + 1..=unit].iter().any(|unit| units.leaders.contains(&unit.pc)) { return None; }
         units.declared(function, stored, register).then_some((pc, target))
     }).collect::<Vec<_>>();
-    for (pc, target) in jumps {
+    // The next RETURN may be such a jump too: the last ones come first.
+    let mut ends = FxHashMap::default();
+    for &(pc, target) in jumps.iter().rev() {
+        let target = ends.get(&target).copied().unwrap_or(target);
+        ends.insert(pc, target);
         let Ok(d) = i16::try_from(target - pc - 1) else { continue };
         function.instructions[pc] = Instruction::AD { op_code: LOP_JUMP, a: 0, d, aux: 0 };
     }
@@ -116,12 +122,25 @@ impl Units {
         Some(units)
     }
 
-    /// Whether `pc` stands between a test of the register that keeps its value
-    /// for the RETURN at `target` and that RETURN: both are in one expression.
-    fn chained(&self, function: &Function, pc: usize, target: usize, register: u8) -> bool {
-        self.leaders.contains(&target) && self.at.iter().take_while(|unit| unit.pc < pc).any(|unit| {
-            matches!(function.instructions[unit.pc], Instruction::AD { op_code: LOP_JUMPIF | LOP_JUMPIFNOT, a, d, .. }
-                if a == register && (unit.pc + 1).checked_add_signed(isize::from(d)) == Some(target))
+    /// The RETURN below `pc` for which a test above it keeps the value of the
+    /// register: both are in one expression. The value is what the test reads,
+    /// or the boolean a comparison has loaded right above it.
+    fn chained(&self, function: &Function, pc: usize, register: u8) -> Option<usize> {
+        let before = self.at.partition_point(|unit| unit.pc < pc);
+        (0..before).rev().find_map(|index| {
+            let unit = &self.at[index];
+            let Instruction::AD { op_code, a, d, .. } = function.instructions[unit.pc] else { return None };
+            let keeps = match op_code {
+                LOP_JUMPIF | LOP_JUMPIFNOT => a == register,
+                LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT
+                | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => index.checked_sub(1).is_some_and(|above| {
+                    matches!(function.instructions[self.at[above].pc], Instruction::BC { op_code: LOP_LOADB, a, c: 0, .. } if a == register)
+                }),
+                _ => false,
+            };
+            let target = (unit.pc + 1).checked_add_signed(isize::from(d)).filter(|&target| keeps && target > pc)?;
+            matches!(function.instructions.get(target), Some(&Instruction::BC { op_code: LOP_RETURN, a, b: 2, .. }) if a == register)
+                .then_some(target)
         })
     }
 

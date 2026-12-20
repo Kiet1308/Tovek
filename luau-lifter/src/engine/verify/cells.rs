@@ -9,11 +9,14 @@ use super::super::{
     ir::*,
     plan::{Action, RegionPlan, Site},
 };
+use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
 
 /// What may have become of a variable since its declaration.
 const FRESH: u8 = 1;
 const OPEN: u8 = 2;
 const CLOSED: u8 = 4;
+/// Closed by the operation before.
+const JUST: u8 = 8;
 
 struct Cell {
     binding: BindingId,
@@ -133,13 +136,16 @@ fn step(
         return (state, true);
     }
     let mut sound = true;
+    // `return x` closes the cell of `x` and then reads the register.
+    let returns = state & JUST != 0 && opcode(ir.instruction(id)) == LOP_RETURN;
+    state &= !JUST;
     // A read of the register, whatever the plan makes of the copy.
     if ir
         .operands(id)
         .iter()
         .any(|&read| plan.bindings[read.index()] == Some(cell.binding))
     {
-        sound &= state & CLOSED == 0;
+        sound &= state & CLOSED == 0 || returns;
     }
     if state & OPEN != 0 {
         sound &= ir.operands(id).iter().all(|&read| {
@@ -152,7 +158,8 @@ fn step(
         && first <= cell.reg
         && state & OPEN != 0
     {
-        state = state & !OPEN | CLOSED;
+        let just = if state & CLOSED == 0 { JUST } else { 0 };
+        state = state & !OPEN | CLOSED | just;
     }
     let captures = op.closure.is_some_and(|site| {
         let mut reads = op.reads.indices();
@@ -183,6 +190,7 @@ fn step(
     for slot in op.writes.indices() {
         if plan.bindings[slot] == Some(cell.binding) {
             sound &= declares || state & CLOSED == 0;
+            sound &= state & OPEN == 0 || ir.values[slot].reg == cell.reg || moved(ir, id, slot, cell);
         } else if ir.values[slot].reg == cell.reg {
             // A MOVE the plan forwards still writes the register.
             sound &= state & OPEN == 0 || partial(ir, plan, ValueId(slot as u32), cell);
@@ -198,6 +206,25 @@ fn step(
         state = OPEN;
     }
     (state, sound)
+}
+
+/// Whether a result made elsewhere goes down to the cell at once: what a
+/// closure shares is its register, and no other.
+fn moved(ir: &FunctionIr<'_>, id: OpId, slot: usize, cell: &Cell) -> bool {
+    let mut value = ValueId(slot as u32);
+    for at in id.index() + 1..ir.blocks[ir.op(id).block.index()].ops.end as usize {
+        let copy = OpId(at as u32);
+        if opcode(ir.instruction(copy)) != LOP_MOVE {
+            return false;
+        }
+        if ir.operands(copy) == [value] {
+            value = ValueId(ir.op(copy).writes.start);
+            if ir.value(value).reg == cell.reg {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether a value is an operand of the one expression stored in the variable.

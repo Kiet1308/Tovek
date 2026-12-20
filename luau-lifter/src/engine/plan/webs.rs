@@ -70,6 +70,7 @@ impl Webs {
         storage: &Storage,
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
+        built: &dyn Fn(OpId) -> bool,
         reused: bool,
     ) -> Self {
         let mut webs = Self::default();
@@ -140,7 +141,7 @@ impl Webs {
         // A result goes down to its variable in steps, the last one first.
         for _ in 0..2 {
             let placed = webs.placed.len();
-            webs.settled(ir, flow, parameters, copied, &inner);
+            webs.settled(ir, flow, parameters, copied, built, &inner);
             if webs.placed.len() == placed {
                 break;
             }
@@ -348,6 +349,7 @@ impl Webs {
         flow: &Flow,
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
+        built: &dyn Fn(OpId) -> bool,
         inner: &dyn Fn(ValueId) -> bool,
     ) {
         let n = ir.values.len();
@@ -370,12 +372,14 @@ impl Webs {
             let given = match ir.value(source).definition {
                 Definition::Parameter => source.index() < parameters,
                 Definition::Result(made) => {
-                    copied(ir.op(made)) && !matches!(ir.op(made).form, Form::For(_))
+                    copied(ir.op(made)) && !matches!(ir.op(made).form, Form::For(_)) && !built(made)
                 }
                 Definition::Join { .. } => self.root(source).is_some(),
                 Definition::Alias(_) => false,
             };
-            if !given {
+            // A closure keeps the variable it shares, whatever the copy of it
+            // goes on to hold.
+            if !given || self.is_shared(source) || self.is_shared(value) {
                 continue;
             }
             let (from, into) = (self.root(source), self.root(value));

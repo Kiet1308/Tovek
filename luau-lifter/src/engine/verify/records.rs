@@ -79,6 +79,7 @@ pub(super) fn check(
     plan: &RegionPlan,
     build: OpId,
     last: OpId,
+    spent: &[u32],
 ) -> Result<(), Issue> {
     let op = ir.op(build);
     let invalid = || op.pc.issue(Refusal::Unsafe("record_ownership"));
@@ -179,7 +180,8 @@ pub(super) fn check(
     }
     if plan.receivers.get(last.index()) != Some(&Some(build))
         || template.is_some_and(|template| template.mask() != 0)
-        || ir.value(table).uses != stores + 1
+        // The test of `x and { ... } or y` hands the join what it reads.
+        || ir.value(table).uses - spent[table.index()] != stores + 1
     {
         return Err(invalid());
     }
