@@ -206,9 +206,10 @@ impl<'a: 'b, 'b> Reduce for Binary {
                 BinaryOperation::And | BinaryOperation::Or,
             ) => match self.operation {
                 BinaryOperation::And if !left => RValue::Literal(Literal::Boolean(false)),
-                BinaryOperation::And => right.reduce(),
+                // An operand gives one value, and so does what stands for all of it.
+                BinaryOperation::And => crate::single_value(right.reduce()),
                 BinaryOperation::Or if left => RValue::Literal(Literal::Boolean(true)),
-                BinaryOperation::Or => right.reduce(),
+                BinaryOperation::Or => crate::single_value(right.reduce()),
                 _ => unreachable!(),
             },
             // A logical expression snapshots a local before later operands run;

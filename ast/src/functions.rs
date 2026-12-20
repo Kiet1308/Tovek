@@ -123,6 +123,13 @@ pub fn each_ref(body: &Block, mut visit: impl FnMut(&Block)) {
     below(body).functions.iter().for_each(|found| visit(&found.function.lock().body));
 }
 
+/// Tell the functions of [`crate::local::BindingRoles::keeps_snapshots`] so.
+pub fn note_snapshots(body: &Block) {
+    each_declared(body, |local, function| {
+        if local.0.lock().4.keeps_snapshots { function.lock().keeps_snapshots = true; }
+    });
+}
+
 /// Each `local f = function ... end` in the order the code has them, as
 /// [`crate::deinline::each_closure_decl`] finds them.
 pub(crate) fn each_declared(body: &Block, mut visit: impl FnMut(&RcLocal, &Arc<Mutex<Function>>)) {
@@ -234,6 +241,11 @@ impl Marked {
     /// Run `pass` on the body of each function with work of its own, wherever
     /// one is created, inner before outer, with the closure's upvalues.
     pub fn each_inner_first(&self, body: &mut Block, mut pass: impl FnMut(&mut Block, &[Upvalue])) {
+        self.each_and_snapshots(body, |body, upvalues, _| pass(body, upvalues));
+    }
+
+    /// As [`Self::each_inner_first`], and [`Function::keeps_snapshots`].
+    pub fn each_and_snapshots(&self, body: &mut Block, mut pass: impl FnMut(&mut Block, &[Upvalue], bool)) {
         fn collect(marked: &Marked, body: &Block, found: &mut Vec<(Handle, Vec<Upvalue>)>) {
             body.any_statement(&mut |statement| {
                 closures(statement, &mut |closure| {
@@ -253,10 +265,12 @@ impl Marked {
             collect(self, body, &mut found);
         }
         for (function, upvalues) in &found {
-            pass(&mut function.lock().body, upvalues);
+            let mut function = function.lock();
+            let snapshots = function.keeps_snapshots;
+            pass(&mut function.body, upvalues, snapshots);
         }
         if self.body.own {
-            pass(body, &[]);
+            pass(body, &[], false);
         }
     }
 }

@@ -85,6 +85,7 @@ pub(super) fn run(
     // `local v = a; if v then v = f(x) end`, left by a call rebuilt in
     // the branch, as `local v = a and f(x)` before temps fold.
     ast::conditional_expressions::fold_self_guards(body);
+    ast::functions::note_snapshots(body);
     {
         ptime!(S_INLINE_TEMPS_1);
         ast::inline_temps::inline_single_use_temps(body);

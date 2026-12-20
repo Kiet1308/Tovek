@@ -20,7 +20,10 @@ use rustc_hash::FxHashSet;
 use crate::{
     deserializer::function::Function,
     instruction::Instruction,
-    op_code::OpCode::{LOP_JUMP, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_LOADNIL, LOP_RETURN},
+    op_code::OpCode::{
+        LOP_FORGLOOP, LOP_FORGPREP, LOP_FORGPREP_INEXT, LOP_FORGPREP_NEXT, LOP_FORNLOOP, LOP_FORNPREP, LOP_JUMP, LOP_JUMPIF,
+        LOP_JUMPIFNOT, LOP_LOADNIL, LOP_RETURN,
+    },
     temporaries::{accesses, opens, successors, unit_length, Access, Registers},
 };
 
@@ -52,6 +55,30 @@ pub(crate) fn unfold(function: &mut Function, lines: &[Option<u32>], inlined: &[
     for (pc, target) in jumps {
         let Ok(d) = i16::try_from(target - pc - 1) else { continue };
         function.instructions[pc] = Instruction::AD { op_code: LOP_JUMP, a: 0, d, aux: 0 };
+    }
+}
+
+/// A loop's back edge to the jump its body begins with goes where that jump
+/// does (`for i = 1, n do break end`), so none is left. The same edge, put
+/// back to the body, closes the loop again.
+pub(crate) fn close_loops(function: &mut Function) {
+    let code = &mut function.instructions;
+    for step in 0..code.len() {
+        let Instruction::AD { op_code: op_code @ (LOP_FORNLOOP | LOP_FORGLOOP), a, d, aux } = code[step] else { continue };
+        let Some(target) = (step + 1).checked_add_signed(d as isize) else { continue };
+        let Some(body) = code[..step].iter().rposition(|instruction| matches!(*instruction,
+            Instruction::AD { op_code: LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT, a: base, .. } if base == a))
+            .map(|prepare| prepare + 1) else { continue };
+        let leaves = target != body && match (code[body], code.get(target)) {
+            (Instruction::AD { op_code: LOP_JUMP, d, .. }, _) => (body + 1).checked_add_signed(d as isize) == Some(target),
+            // A jump to a `return` is one.
+            (Instruction::BC { op_code: LOP_RETURN, a, b, .. }, Some(&Instruction::BC { op_code: LOP_RETURN, a: other, b: count, .. })) =>
+                (a, b) == (other, count),
+            _ => false,
+        };
+        if leaves && let Ok(d) = i16::try_from(body as isize - step as isize - 1) {
+            code[step] = Instruction::AD { op_code, a, d, aux };
+        }
     }
 }
 

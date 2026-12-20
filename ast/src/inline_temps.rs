@@ -492,26 +492,40 @@ fn inline_in_block(block: &mut Block, facts: &MotionFacts) -> bool {
     }
     if let Some(uses) = &facts.uses {
         let mut changed = false;
-        uses.functions.each_inner_first(block, |body, upvalues| {
-            changed |= inline_in_block_with_usage(body, facts, &mut None, &upvalue_ids(upvalues));
+        uses.functions.each_and_snapshots(block, |body, upvalues, snapshots| {
+            changed |= inline_in_block_with_usage(body, facts, &mut None, &Upvalues::of(upvalues, snapshots));
         });
         return changed;
     }
     let mut usage = if cfg!(feature = "reference-temp-census") { None } else { SubtreeUsage::new(block) };
-    inline_in_block_with_usage(block, facts, &mut usage, &FxHashSet::default())
+    inline_in_block_with_usage(block, facts, &mut usage, &Upvalues::default())
 }
 
-fn upvalue_ids(upvalues: &[crate::Upvalue]) -> FxHashSet<u64> {
-    upvalues.iter().map(|upvalue| {
-        let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
-        local.stable_id()
-    }).collect()
+/// The locals a function reads as upvalues.
+#[derive(Default)]
+struct Upvalues {
+    ids: FxHashSet<u64>,
+    /// Where Luau puts the function's code in place of a call they are
+    /// registers of the caller, and it read one before a call there.
+    snapshots: bool,
+}
+
+impl Upvalues {
+    fn of(upvalues: &[crate::Upvalue], snapshots: bool) -> Self {
+        let ids = upvalues.iter().map(|upvalue| {
+            let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
+            local.stable_id()
+        }).collect();
+        Self { ids, snapshots }
+    }
+
+    fn has(&self, local: &RcLocal) -> bool { self.ids.contains(&local.stable_id()) }
 }
 
 /// `upvalues`: the locals the function owning `block` reads as upvalues;
 /// any other local it reads is one of its registers.
 fn inline_in_block_with_usage(block: &mut Block, facts: &MotionFacts, usage: &mut Option<SubtreeUsage>,
-    upvalues: &FxHashSet<u64>) -> bool {
+    upvalues: &Upvalues) -> bool {
     let mut changed = inline_nested_blocks(block, facts, usage, upvalues);
     changed |= inline_current_block_with_usage(block, facts, usage.as_mut(), upvalues);
     changed
@@ -523,11 +537,11 @@ fn inline_in_block_with_usage(block: &mut Block, facts: &MotionFacts, usage: &mu
 /// reads/captures inside a moved closure. Only the removed binder disappears.
 #[cfg(test)]
 fn inline_current_block(block: &mut Block, facts: &MotionFacts) -> bool {
-    inline_current_block_with_usage(block, facts, None, &FxHashSet::default())
+    inline_current_block_with_usage(block, facts, None, &Upvalues::default())
 }
 
 fn inline_current_block_with_usage(block: &mut Block, facts: &MotionFacts, mut usage: Option<&mut SubtreeUsage>,
-    upvalues: &FxHashSet<u64>) -> bool {
+    upvalues: &Upvalues) -> bool {
     // Descendant usage is irrelevant when this block cannot remove a binder.
     if !block.iter().any(|statement| candidate_decl(statement).is_some_and(|(local, _)| match &facts.uses {
         Some(uses) => uses.locals.contains(local),
@@ -672,7 +686,7 @@ impl InlineWorklist {
 }
 
 fn inline_nested_blocks(block: &mut Block, facts: &MotionFacts, usage: &mut Option<SubtreeUsage>,
-    upvalues: &FxHashSet<u64>) -> bool {
+    upvalues: &Upvalues) -> bool {
     let mut changed = false;
     for statement in &mut block.0 {
         changed |= inline_nested_in_statement(statement, facts, usage, upvalues);
@@ -681,7 +695,7 @@ fn inline_nested_blocks(block: &mut Block, facts: &MotionFacts, usage: &mut Opti
 }
 
 fn inline_nested_in_statement(statement: &mut Statement, facts: &MotionFacts, usage: &mut Option<SubtreeUsage>,
-    upvalues: &FxHashSet<u64>) -> bool {
+    upvalues: &Upvalues) -> bool {
     // With `uses`, `inline_in_block` reaches each function on its own.
     let closures_changed = facts.uses.is_none() && inline_closures_in_statement(statement, facts, usage);
     let blocks_changed = match statement {
@@ -705,7 +719,8 @@ fn inline_closures_in_statement(statement: &mut Statement, facts: &MotionFacts, 
     let mut functions = Vec::new();
     statement.post_traverse_rvalues(&mut |rvalue| -> Option<()> {
         if let RValue::Closure(closure) = rvalue {
-            functions.push((closure.function.clone(), upvalue_ids(&closure.upvalues)));
+            let snapshots = closure.function.lock().keeps_snapshots;
+            functions.push((closure.function.clone(), Upvalues::of(&closure.upvalues, snapshots)));
         }
         None
     });
@@ -717,7 +732,7 @@ fn inline_closures_in_statement(statement: &mut Statement, facts: &MotionFacts, 
 /// `operand`: a part of one constructor with its use, where no statement and
 /// so no local of the source stands.
 fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFacts, motion: &mut MotionQueries,
-    upvalues: &FxHashSet<u64>, operand: bool) -> bool {
+    upvalues: &Upvalues, operand: bool) -> bool {
     let Some((local, replacement)) = candidate_decl(&block[index]) else { return false; };
     #[cfg(test)]
     chain_probe::record_attempt(replacement);
@@ -800,9 +815,9 @@ fn inline_at(block: &mut Block, index: usize, use_index: usize, facts: &MotionFa
         crate::telemetry::count("inline_refused_intervening_statement", 1);
         return false;
     }
-    if !crate::evaluation_order::can_sink_with_summary(&block.0[use_index], &local, &replacement, &|l| {
-        facts.callback_may_write(l)
-    }, &|l| !upvalues.contains(&l.stable_id()), facts.candidate_effects(&replacement)) {
+    let sinks = |inlined: bool| crate::evaluation_order::can_sink_with_summary(&block.0[use_index], &local, &replacement,
+        &|l| facts.callback_may_write(l), &|l| inlined || !upvalues.has(l), facts.candidate_effects(&replacement));
+    if !sinks(false) || upvalues.snapshots && !sinks(true) {
         crate::telemetry::count("inline_refused_evaluation_position", 1);
         return false;
     }
@@ -846,7 +861,7 @@ fn inline_once_full_rescan(block: &mut Block, facts: &MotionFacts) -> bool {
             inlineable_direct_rvalue_read_count(&block[use_index], local) > 0
                 || (facts.rebuild_call_chains && is_single_index_key_use(&block[use_index], local)))
         else { continue; };
-        if inline_at(block, index, use_index, facts, &mut motion, &FxHashSet::default(), false) { block.0.remove(index); return true; }
+        if inline_at(block, index, use_index, facts, &mut motion, &Upvalues::default(), false) { block.0.remove(index); return true; }
     }
     false
 }
@@ -1175,13 +1190,13 @@ fn replace_direct_rvalue_use(
     local: &RcLocal,
     replacement: &mut RValue,
     facts: &MotionFacts,
-    upvalues: &FxHashSet<u64>,
+    upvalues: &Upvalues,
 ) -> bool {
     let mut before_side_effects = match &*statement {
         Statement::Assign(assign) => assign
             .left
             .iter()
-            .any(|left| lvalue_evaluation_order_barrier(left, facts, &|local| !upvalues.contains(&local.stable_id()))),
+            .any(|left| lvalue_evaluation_order_barrier(left, facts, &|local| !upvalues.has(local))),
         _ => false,
     };
     let mut replaced = false;

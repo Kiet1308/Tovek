@@ -56,6 +56,8 @@ pub struct Function {
     /// function-name fold to [`crate::fold_function_names`]; an evidence
     /// hint, never a proof.
     pub inlined_by_compiler: bool,
+    /// See [`crate::local::BindingRoles::keeps_snapshots`].
+    pub keeps_snapshots: bool,
     /// The dead declarations `local f = function ... end` the SSA inliner
     /// kept aside for the de-inliner, of anonymous function literals
     /// capturing nothing that Luau inlined everywhere

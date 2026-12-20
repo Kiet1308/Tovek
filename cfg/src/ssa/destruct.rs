@@ -1361,14 +1361,15 @@ impl<'a> Destructor<'a> {
     /// Where the constant `assign` stores before the statement at `index` was
     /// loaded: above what went into registers above its own, which it is no
     /// operand of. One of the copies `before` it may still move the value the
-    /// constant replaces (`b = c; c = 3`).
+    /// constant replaces (`b = c; c = 3`). A parallel copy above still waits to
+    /// be replaced where it stands: nothing goes over it.
     fn loaded_at(&self, node: NodeIndex, index: usize, before: &[ast::Assign], assign: &ast::Assign, numbers: &FxHashMap<u64, u8>) -> Option<usize> {
         let ([ast::LValue::Local(target)], [ast::RValue::Literal(_)]) = (&assign.left[..], &assign.right[..]) else { return None };
         if before.iter().any(|copy| copy.values_read().contains(&target)) { return None; }
         let number = numbers.get(&target.stable_id())?;
         let block = self.function.block(node).unwrap();
         let above = block[..index].iter().rev().take_while(|statement| matches!(statement, ast::Statement::Assign(before)
-            if !matches!(before.right[..], [ast::RValue::Closure(_)]) && matches!(&before.left[..], [ast::LValue::Local(local)] if local != target
+            if !before.parallel && !matches!(before.right[..], [ast::RValue::Closure(_)]) && matches!(&before.left[..], [ast::LValue::Local(local)] if local != target
                 && self.register_group(local).and_then(|group| self.register_groups?.numbers.get(group)).is_some_and(|other| other > number))
                 && !statement.any_local_read(&mut |read| read == target)))
             .count();

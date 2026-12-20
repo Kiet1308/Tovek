@@ -62,6 +62,10 @@ pub struct BindingRoles {
     /// Luau loaded a nil nothing reads before the branches that store into
     /// it: the source declared it there, an `if` expression loads none.
     pub declared_nil: bool,
+    /// A function whose code, where Luau put it in place of a call, held a
+    /// variable closures share in a local of its own: read there where it
+    /// stands, the variable would be read only after the calls around it.
+    pub keeps_snapshots: bool,
     /// A variable the source declares and assigns later, as its register or
     /// a capture shows.
     pub assigned: bool,

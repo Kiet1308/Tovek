@@ -212,6 +212,16 @@ pub fn table_takes_another_key(table: &Table, key: &RValue) -> bool {
     u32::try_from(table.hash_keys() + 1).is_ok_and(|after| after <= capacity)
 }
 
+/// [`table_takes_another_key`] where a SETLIST of the same constructor follows:
+/// the store was an entry of it, also one whose slot a list item holds or will
+/// (`{ 1, [1] = 10, f() }`). Luau counts it as a hash field.
+pub(crate) fn table_takes_entry_between_items(table: &Table, key: &RValue) -> bool {
+    match table.2 {
+        TableShape::NewTable { hash, .. } if table.0.iter().any(|(key, _)| key.is_none()) => table.hash_keys() < hash as usize,
+        _ => table_takes_another_key(table, key),
+    }
+}
+
 /// [`table_takes_another_key`] of a table `listed` counts the fields of, which
 /// only takes a walk of them where a template's values matter.
 pub fn table_takes_another_listed_key(table: &Table, listed: &ListedKeys, key: &RValue) -> bool {

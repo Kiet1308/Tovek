@@ -33,6 +33,15 @@ fn is_boolean(r: &RValue) -> bool {
 }
 
 
+fn one_value(value: RValue) -> RValue {
+    match value {
+        RValue::Call(call) => ast::Select::Call(call).into(),
+        RValue::MethodCall(call) => ast::Select::MethodCall(call).into(),
+        RValue::VarArg(value) => ast::Select::VarArg(value).into(),
+        value => value,
+    }
+}
+
 impl LegacyReduce for RValue {
     fn legacy_reduce(self) -> RValue {
         let origin = node_origins::value(&self).map(|o| o.snapshot());
@@ -117,9 +126,10 @@ impl LegacyReduce for Binary {
                 BinaryOperation::And | BinaryOperation::Or,
             ) => match self.operation {
                 BinaryOperation::And if !left => RValue::Literal(Literal::Boolean(false)),
-                BinaryOperation::And => right.legacy_reduce(),
+                // Since then: an operand gives one value, and so does what stands for all of it.
+                BinaryOperation::And => one_value(right.legacy_reduce()),
                 BinaryOperation::Or if left => RValue::Literal(Literal::Boolean(true)),
-                BinaryOperation::Or => right.legacy_reduce(),
+                BinaryOperation::Or => one_value(right.legacy_reduce()),
                 _ => unreachable!(),
             },
             (left, right, BinaryOperation::And)

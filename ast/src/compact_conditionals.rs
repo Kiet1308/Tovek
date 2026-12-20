@@ -53,7 +53,8 @@ pub fn readable_conditionals(block: &mut Block) {
 fn holds_select(block: &Block) -> bool {
     block.0.iter().enumerate().any(|(index, statement)| {
         let mut found = matches!(statement, Statement::If(_)) && (return_chain::candidate(&block[index..])
-            || returned_select(statement, block.0.get(index + 1)).is_some() || {
+            || returned_select(statement, block.0.get(index + 1)).is_some()
+            || block.0.get(index + 1).is_some_and(|next| returned_choice(statement, next).is_some()) || {
             let declared = index.checked_sub(1).and_then(|previous| bare_declaration(&block.0[previous]));
             let target = declared.clone().or_else(|| first_assigned_local(statement));
             target.is_some_and(|target| select_value(statement, &target, declared.is_some(), 0, declared.is_some()).is_some())
@@ -146,6 +147,14 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
                 continue;
             }
         }
+        if !compact && index + 2 == block.0.len()
+            && let Some(choice) = returned_choice(&block.0[index], &block.0[index + 1])
+            && readable_width(&choice, depth)
+        {
+            block.truncate(index);
+            block.push(choice);
+            break;
+        }
         // `local x` directly before the chain: the missing arm is its `nil`.
         let declared = index
             .checked_sub(1)
@@ -209,7 +218,7 @@ fn compact_block(block: &mut Block, compact: bool, depth: usize, safety: Option<
             block.0.remove(index);
             if one_line && returned_at_once(block, index - 1) { break; }
             let stored = stored_at_once(block, index - 1, safety);
-            index -= if stored == 0 { taken_where_read(block, index - 1, depth) } else { stored };
+            index -= if stored == 0 { taken_where_read(block, index - 1, depth, safety) } else { stored };
         } else {
             block.0[index] = assign.into();
             index += 1;
@@ -290,6 +299,21 @@ fn returned_at_once(block: &mut Block, at: usize) -> bool {
     true
 }
 
+/// How often `statements` read `local`, for a declaration that goes where the
+/// one read is. What else needs it counts as two: a read that may run again or
+/// not at all, and an assignment, which without it is one to a global.
+fn uses(statements: &[Statement], local: &RcLocal) -> usize {
+    let mentions = |statement: &Statement| statement.any_local_read(&mut |read| read == local)
+        || statement.any_local_write(&mut |written| written == local);
+    statements.iter().map(|statement| {
+        let mut uses = 0;
+        statement.any_local_read(&mut |read| { uses += usize::from(read == local); false });
+        if statement.any_local_write(&mut |written| written == local) { uses += 2; }
+        crate::functions::child_blocks(statement, &mut |child| if child.any_statement(&mut |statement| mentions(statement)) { uses += 2; });
+        uses
+    }).sum()
+}
+
 /// `local k = #t + 1; local v = if ...; t[k] = v` on the line of the store is
 /// `t[#t + 1] = if ...`: Luau evaluates the key before the value. How many
 /// declarations went.
@@ -309,12 +333,7 @@ fn stored_at_once(block: &mut Block, at: usize, safety: Option<&CaptureSafety>) 
     let key = at.checked_sub(1).and_then(|before| declared(&block.0[before]))
         .filter(|(key, _, lines)| matches!(&*index.right, RValue::Local(read) if read == key)
             && lines.first().is_some_and(|line| store.node_origin.1.first() == Some(line)));
-    let used_once = |local: &RcLocal| block.0[at + 1..].iter().map(|statement| {
-        let mut reads = 0;
-        statement.any_local_read(&mut |read| { reads += usize::from(read == local); false });
-        crate::functions::child_blocks(statement, &mut |child| reads += usize::from(child.0.iter().any(|statement| statement.any_local_read(&mut |read| read == local))) * 2);
-        reads
-    }).sum::<usize>() == 1;
+    let used_once = |local: &RcLocal| uses(&block.0[at + 1..], local) == 1;
     if *stored != value_local || !used_once(&value_local) || index.left.any_local_read(&mut |read| *read == value_local) {
         return 0;
     }
@@ -334,7 +353,7 @@ fn stored_at_once(block: &mut Block, at: usize, safety: Option<&CaptureSafety>) 
 /// `local v = if ...` read once by the next statement, after values that run
 /// no code, on the lines of that statement: the value goes where it is read
 /// (`UDim2.new(0, if c then a else b, 0, 0)`). How many declarations went.
-fn taken_where_read(block: &mut Block, at: usize, depth: usize) -> usize {
+fn taken_where_read(block: &mut Block, at: usize, depth: usize, safety: Option<&CaptureSafety>) -> usize {
     let Some(Statement::Assign(declaration)) = block.0.get(at) else { return 0 };
     let ([LValue::Local(local)], [value @ RValue::IfExpression(_)]) = (&declaration.left[..], &declaration.right[..]) else { return 0 };
     if local.has_source_binding() || local.preserve_binding() { return 0; }
@@ -348,19 +367,23 @@ fn taken_where_read(block: &mut Block, at: usize, depth: usize) -> usize {
     let statement_lines = crate::source_lines::statement(next);
     let within = lines.first().zip(statement_lines.first()).zip(statement_lines.last())
         .is_some_and(|((line, first), last)| first <= line && line <= last);
-    let later = block.0[at + 2..].iter().any(|statement| {
-        let mut read = statement.any_local_read(&mut |read| read == local);
-        crate::functions::child_blocks(statement, &mut |child| read = read || child.0.iter().any(|statement| statement.any_local_read(&mut |read| read == local)));
-        read
-    });
-    if !within || later { return 0; }
+    if !within || uses(&block.0[at + 1..], local) != 1 { return 0; }
     let value = value.clone();
+    // What is read before a value that runs code must read the same after it:
+    // `v + (if c then 0 else f())`, where `f` stores into `v`, does not.
+    // shortcut: a metamethod that does so is not looked for.
+    let runs = calls(&value);
+    let fixed = |operand: &RValue| !runs || match operand {
+        RValue::Literal(_) => true,
+        RValue::Local(read) => safety.is_some_and(|safety| safety.stable_register(read)),
+        operand => crate::deinline_safety::library_import(operand),
+    };
     let mut replaced = next.clone();
     let mut reads = 0;
     let mut pure = true;
     let mut found = false;
     replaced.visit_rvalues_mut(&mut |operand| {
-        evaluated(operand, local, &value, &mut reads, &mut pure, &mut found);
+        evaluated(operand, local, &value, &fixed, &mut reads, &mut pure, &mut found);
         true
     });
     let text = Block(vec![replaced.clone()]).to_string();
@@ -371,10 +394,27 @@ fn taken_where_read(block: &mut Block, at: usize, depth: usize) -> usize {
     1
 }
 
+/// Whether `value` calls what may store into a variable: any function but
+/// `typeof` and those of `math`.
+fn calls(value: &RValue) -> bool {
+    use crate::Select;
+    let pure = |callee: &RValue| match callee {
+        RValue::Global(global) => matches!(&global.0[..], b"typeof" | b"type"),
+        RValue::Index(index) => matches!(&*index.left, RValue::Global(library) if library.0 == b"math"),
+        _ => false,
+    };
+    match value {
+        RValue::Closure(_) => false,
+        RValue::Call(call) | RValue::Select(Select::Call(call)) if !pure(&call.value) => true,
+        RValue::MethodCall(_) | RValue::Select(Select::MethodCall(_)) => true,
+        value => !value.visit_rvalues(&mut |child| !calls(child)),
+    }
+}
+
 /// Visits `operand` in the order Luau evaluates it, putting `value` where it
 /// reads `local`; `pure` while what runs before reads nothing that may run
-/// code.
-fn evaluated(operand: &mut RValue, local: &RcLocal, value: &RValue, reads: &mut usize, pure: &mut bool, found: &mut bool) {
+/// code, and is `fixed` whatever the value runs.
+fn evaluated(operand: &mut RValue, local: &RcLocal, value: &RValue, fixed: &dyn Fn(&RValue) -> bool, reads: &mut usize, pure: &mut bool, found: &mut bool) {
     if let RValue::Local(read) = operand && read == local {
         *reads += 1;
         *found = true;
@@ -388,12 +428,15 @@ fn evaluated(operand: &mut RValue, local: &RcLocal, value: &RValue, reads: &mut 
     };
     if !*found && !simple && !matches!(operand, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_) | RValue::Table(_)) {
         // Its operands first, then the operation itself.
-        operand.visit_rvalues_mut(&mut |inner| { evaluated(inner, local, value, reads, pure, found); true });
+        operand.visit_rvalues_mut(&mut |inner| { evaluated(inner, local, value, fixed, reads, pure, found); true });
         if !*found { *pure = false; }
         return;
     }
-    if simple { return; }
-    operand.visit_rvalues_mut(&mut |inner| { evaluated(inner, local, value, reads, pure, found); true });
+    if simple {
+        if !*found && !fixed(operand) { *pure = false; }
+        return;
+    }
+    operand.visit_rvalues_mut(&mut |inner| { evaluated(inner, local, value, fixed, reads, pure, found); true });
     // A call runs after its operands.
     if !*found && matches!(operand, RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(_)) { *pure = false; }
 }
@@ -544,6 +587,48 @@ fn returned_select(statement: &Statement, following: Option<&Statement>) -> Opti
     Some((crate::Return { site, ..crate::Return::new(vec![value]) }, consumes_next, truncated || chained || one_line))
 }
 
+/// Whether evaluating `value` runs no code and raises nothing: `x == nil` asks
+/// no `__eq`, which takes two tables.
+fn runs_nothing(value: &RValue) -> bool {
+    use crate::{BinaryOperation::*, UnaryOperation};
+    let plain = |value: &RValue| matches!(value, RValue::Literal(Literal::Nil | Literal::Boolean(_) | Literal::Number(_) | Literal::String(_)));
+    match value {
+        RValue::Binary(binary) => match binary.operation {
+            Equal | NotEqual if !plain(&binary.left) && !plain(&binary.right) => false,
+            Equal | NotEqual | And | Or => runs_nothing(&binary.left) && runs_nothing(&binary.right),
+            _ => crate::is_total_pure(value),
+        },
+        RValue::Unary(unary) if unary.operation == UnaryOperation::Not => runs_nothing(&unary.value),
+        value => crate::is_total_pure(value),
+    }
+}
+
+/// `local list = if wrap then { item } else item` and `return id, list`: Luau
+/// returns from each arm. The one `return` is on a line below the test, or on
+/// its line; where it stands for a jump there, it has the line of the test.
+fn returned_choice(statement: &Statement, following: &Statement) -> Option<Statement> {
+    let (Statement::If(branch), Statement::Return(no)) = (statement, following) else { return None };
+    let then_block = branch.then_block.lock();
+    let [Statement::Return(yes)] = then_block.0.as_slice() else { return None };
+    let (test, jumped, line) = (branch.node_origin.1.last()?, yes.node_origin.1.last()?, no.node_origin.1.last()?);
+    if !branch.else_block.lock().0.is_empty() || test > line || jumped != line && (jumped != test || line != test + 1)
+        || yes.values.len() != no.values.len() || yes.values.len() < 2
+        || [yes, no].iter().any(|ret| matches!(ret.values.last(), Some(RValue::Call(_) | RValue::MethodCall(_) | RValue::VarArg(_))))
+        || !runs_nothing(&branch.condition)
+    {
+        return None;
+    }
+    let mut differs = yes.values.iter().zip(&no.values).enumerate().filter(|(_, (yes, no))| yes != no);
+    let (at, (first, second)) = differs.next()?;
+    // The others are read before the test now.
+    if differs.next().is_some() || yes.values.iter().enumerate().any(|(index, value)| index != at && !matches!(value, RValue::Local(_) | RValue::Literal(_))) {
+        return None;
+    }
+    let mut values = yes.values.clone();
+    values[at] = crate::IfExpression::from_scalar_arms(branch.condition.clone(), first.clone(), second.clone()).into();
+    Some(crate::Return { node_origin: yes.node_origin.clone(), site: yes.site, ..crate::Return::new(values) }.into())
+}
+
 /// One line, or one per keyword of the `if` expression, and those of a
 /// value it spans.
 fn lays_out(statement: &Statement, depth: usize) -> bool {
@@ -628,6 +713,21 @@ mod tests {
                     Block(vec![crate::Return::new(vec![Literal::Nil.into()]).into()])).into()]),
                 ..Default::default()
             }))) }.into()
+    }
+
+    /// `local key = "count"`, `t[key] = v` and `key = {}` in a function that
+    /// shares its variables: without the declaration the last is a global's.
+    #[test]
+    fn a_declaration_stays_for_a_later_assignment_however_deep() {
+        let key = local("key");
+        let read = || crate::Return::new(vec![value(&key)]).into();
+        let nested = |statement: crate::Statement| crate::Statement::from(If::new(Global::from("a").into(),
+            Block(vec![If::new(Global::from("b").into(), Block(vec![statement]), Block::default()).into()]), Block::default()));
+        assert_eq!(super::uses(&[read()], &key), 1);
+        for other in [assign(&key, string("x")), nested(assign(&key, string("x"))), nested(read())] {
+            assert!(super::uses(&[read(), other], &key) > 1);
+        }
+        assert_eq!(super::uses(&[nested(assign(&local("other"), string("x")))], &key), 0);
     }
 
     #[test]

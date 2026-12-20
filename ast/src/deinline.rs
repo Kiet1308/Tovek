@@ -5596,6 +5596,11 @@ fn deinline_block(
                 }
             }
             newly.moved_functions = newly.moved_functions || block_has_closure(&stmts[start..start + removed]);
+            if let Some(target) = targets.iter().find(|target| target.f_local == hit.f_local)
+                && snapshots(&target.pat, &target.captures).any(|read| snapshots(&stmts[start..start + removed], &target.captures).any(|here| here == read))
+            {
+                hit.f_local.0.lock().4.keeps_snapshots = true;
+            }
             let added = replacement.len();
             stmts.splice(start..start + removed, replacement);
             if !hit.mode.is_empty() {
@@ -8630,6 +8635,17 @@ fn hosted_spread(t: &Target, pattern: &RValue, site: &RValue, spread: Spread) ->
         }
         (false, _) => (spread == Spread::One || t.single_valued).then_some(false),
     }
+}
+
+/// The variables a closure writes that `stmts` hold in a local (`local saved = key`).
+fn snapshots<'a>(stmts: &'a [Statement], captures: &'a crate::deinline_safety::CaptureSafety) -> impl Iterator<Item = &'a RcLocal> {
+    stmts.iter().filter_map(move |statement| match statement {
+        Statement::Assign(assign) if assign.prefix => match (&assign.left[..], &assign.right[..]) {
+            ([LValue::Local(_)], [RValue::Local(read)]) if captures.closure_written(read) => Some(read),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// The rebuilt call of a hosted copy, `(f(args))` where it must keep one
