@@ -24,7 +24,7 @@ fn restored(chunk: &mut Chunk<'_>) -> Restored {
 
 fn restored_but_for(chunk: &mut Chunk<'_>, kept: &[usize]) -> Restored {
     let mut lines: Vec<_> = chunk.functions.iter().map(decode_source_lines).collect();
-    restore(chunk, &mut lines, false, kept)
+    restore(chunk, &mut lines, Assumed { standard: true, ..Default::default() }, kept)
 }
 
 fn function_with(chunk: &Chunk<'_>, op: OpCode) -> usize {
@@ -162,7 +162,7 @@ fn a_long_function_gets_its_calls_back() {
     long.functions[caller].instructions.resize(length, nothing);
     let last = *lines[caller].last().unwrap();
     lines[caller].resize(length, last);
-    let found = restore(&mut long, &mut lines, false, &[]);
+    let found = restore(&mut long, &mut lines, Assumed { standard: true, ..Default::default() }, &[]);
     assert!(calls[caller] > 1);
     assert_eq!(found.calls[caller].len(), calls[caller]);
 }

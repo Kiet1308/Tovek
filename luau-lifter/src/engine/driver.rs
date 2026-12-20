@@ -38,7 +38,11 @@ pub(super) fn run<'a>(
     let profile_context = profile::context(request.script_name, request.bytecode);
     let _profile_context = ast::telemetry::enter(profile_context.clone());
     let _profile_file = ast::telemetry::Span::new("DECOMPILE");
-    let watched = request.settings.frames == super::CallFrames::Relaxed;
+    let libraries = request.settings.libraries();
+    let assumed = super::recover::copies::Assumed {
+        watched: request.settings.frames == super::CallFrames::Relaxed,
+        standard: libraries == super::Libraries::Standard || request.encode_key == 203 && libraries != super::Libraries::Replaceable,
+    };
     ast::telemetry::count("input_bytes", request.bytecode.len() as u64);
     let (mut facts, mut raw) = {
         let _span = ast::telemetry::Span::new("DESER_LIFT");
@@ -55,7 +59,7 @@ pub(super) fn run<'a>(
                 });
             }
             Input::Program(input) => {
-                let calls = (!options.no_deinline).then_some((watched, &[][..]));
+                let calls = (!options.no_deinline).then_some((assumed, &[][..]));
                 Facts::build(input, request.analysis, calls)?
             },
         }
@@ -109,7 +113,7 @@ pub(super) fn run<'a>(
                 };
                 let calls = (!failed.is_empty() && kept.is_empty()).then(|| {
                     kept = failed;
-                    (watched, &kept[..])
+                    (assumed, &kept[..])
                 });
                 (facts, _) = Facts::build(input, false, calls)?;
                 sharing = Default::default();

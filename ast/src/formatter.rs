@@ -2507,7 +2507,9 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
                 // (=> 1 element) must NOT render as `{f()}` (=> all of f()'s
                 // results). A rendered key (`field = f()` / `[k] = f()`, non-
                 // sequential) already truncates, so no wrap is needed.
-                let wrap = is_last && sequential_keys && Self::is_multret_expression(value);
+                // Luau names the function of a field after it.
+                let wrap = is_last && sequential_keys && Self::is_multret_expression(value)
+                    || key.is_some() && matches!(value, RValue::Closure(closure) if closure.function.lock().unnamed);
                 if wrap {
                     write!(self.output, "(")?;
                 }
@@ -3740,6 +3742,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             && assign.right.len() == 1
             && let RValue::Closure(closure) = &assign.right[0]
             && !Self::is_callback_property(&assign.left[0])
+            && !closure.function.lock().unnamed
         {
             let left = &assign.left[0];
             // `function name()` needs a name path; a global no identifier

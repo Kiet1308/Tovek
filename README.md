@@ -409,8 +409,8 @@ and call-frame settings.
 
 | Option | Contract |
 | --- | --- |
-| `--preserve-builtin-arity` | Keep explicit one-result adjustments even if a host replaces a library function. |
-| `--assume-standard-libraries` | Permit standard constant spellings and audited one-result forms such as `return math.abs(x)`. A one-result `math.modf` keeps its parentheses. Mutually exclusive with the preceding option. |
+| `--preserve-builtin-arity` | Keep explicit one-result adjustments, and the raw number of a folded `math.pi`, even if a host replaces a library function. |
+| `--assume-standard-libraries` | Permit library spellings of folded constants in bytecode that is not from Roblox, and audited one-result forms such as `return math.abs(x)`. A one-result `math.modf` keeps its parentheses. Mutually exclusive with the preceding option. |
 | `--call-frames conservative` | Default. Check for observable changes to the call stack before recovering helpers. |
 | `--call-frames preserve` | Disable helper reconstruction and synthesis. |
 | `--call-frames relaxed` | Allow indirect debug observers outside guarded helpers to see a recovered frame. |
@@ -426,13 +426,16 @@ the chosen arm evaluate in the same order; function and table literals and
 expressions longer than one line stay statements. The default style is
 unchanged. Available in single-file and folder modes.
 
-`--assume-standard-libraries` writes constants the compiler folded out of a
-library as `math.pi`, `math.huge` and `Vector3.new(x, y, z)` instead of
-`3.141592653589793`, `1e999` and a `createVector` snapshot. It applies only
-when the script never writes those globals and never names getfenv/setfenv,
-so the spelling compiles back to the same constant; it still assumes no other
-script replaces the libraries in its environment, which the exact default
-does not.
+In bytecode from Roblox (`-e`), constants the compiler folded out of `math` read
+as `math.pi`, `2 * math.pi`, `math.rad(30)` and `math.huge` instead of
+`3.141592653589793`, `6.283185307179586`, `0.5235987755982988` and `1e999`, and
+vector constants as `Vector3.new(x, y, z)`. This applies only when the script
+never writes the library and never names getfenv/setfenv, so the spelling
+compiles back to the same constant, bit for bit. It assumes no other script
+replaces `math` in its environment; `--preserve-builtin-arity` does not assume
+that and keeps the number. Bytecode of another host keeps its exact constants:
+nothing says what its libraries hold. `--assume-standard-libraries` spells them
+there too.
 
 A number constant that is exactly `p / q` with `q <= 1000` prints as that
 fraction when it reads shorter than its decimal: `task.wait(7 / 60)` instead of

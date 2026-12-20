@@ -154,6 +154,19 @@ pub(super) fn prepare(
     if let Some(census) = &census {
         ast::preserve_builtin_calls::preserve_builtin_calls(body, census);
     }
+    // At `-O0` no operator takes a constant: POW stays POW.
+    if let Some(far) = computed_powers(chunk) {
+        ast::computed_powers::keep_computed_powers(body, chunk.main, &far, pristine_libraries(globals).math);
+    }
+    // `debug.info(f, "n")`, of a bytecode that has names. A game asks for its
+    // logs, and `local function f` reads better.
+    let has = |name: &[u8]| chunk.string_table.contains(&name);
+    let asks_names = |options: &&[u8]| options.contains(&b'n') && options.iter().all(|option| b"slnaf".contains(option));
+    if request.encode_key != 203 && has(b"debug") && has(b"info") && chunk.string_table.iter().any(asks_names)
+        && chunk.functions.iter().any(|function| function.function_name != 0)
+    {
+        ast::keep_functions_unnamed(body);
+    }
     // Repeating decimals as the fractions the compiler folded. Every
     // pass before this one sees the raw literals, as the de-inliner's
     // constant-folded argument recovery (E2) will need.
@@ -169,8 +182,12 @@ pub(super) fn prepare(
             });
         ast::spell_constants::Fractions::of_constants(numbers).spell(body);
     }
-    if standard {
-        ast::library_constants::spell_library_constants(body, pristine_libraries(&globals));
+    // Nobody reads `1e999` or `1.5707963267948966`. Roblox's own compiler folds
+    // `math`; of another host nothing says that it has one.
+    let mut spelled = pristine_libraries(&globals);
+    spelled.vector3 &= standard;
+    if standard || request.encode_key == 203 && request.settings.libraries() != crate::engine::Libraries::Replaceable {
+        ast::library_constants::spell_library_constants(body, spelled);
     }
     let mut materialize_vectors = None;
     if chunk.functions.iter().any(|function| {
@@ -354,4 +371,23 @@ pub(super) fn prepare(
         materialize_vectors,
         table_open_list_snapshots,
     })
+}
+
+/// The exponents past the first 256 constants of their function
+/// ([`ast::computed_powers`]). `None` where the output computes every power as
+/// the bytecode did.
+fn computed_powers(chunk: &deserializer::chunk::Chunk) -> Option<rustc_hash::FxHashSet<(usize, u64)>> {
+    use crate::op_code::OpCode::*;
+    let (mut raises, mut optimized) = (false, false);
+    for instruction in chunk.functions.iter().flat_map(|function| &function.instructions) {
+        let instruction::Instruction::BC { op_code, .. } = instruction else { continue };
+        raises |= matches!(op_code, LOP_POW | LOP_POWK);
+        optimized |= matches!(op_code, LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK | LOP_DIVRK);
+    }
+    (raises && optimized).then(|| chunk.functions.iter().enumerate().flat_map(|(id, function)| {
+        function.constants.iter().skip(256).filter_map(move |constant| match constant {
+            deserializer::constant::Constant::Number(number) if ast::computed_powers::EXPONENTS.contains(number) => Some((id, number.to_bits())),
+            _ => None,
+        })
+    }).collect())
 }

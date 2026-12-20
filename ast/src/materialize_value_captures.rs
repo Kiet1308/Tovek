@@ -432,6 +432,7 @@ pub(crate) fn clone_function_tree(
         orphans,
         native,
         name,
+        unnamed: false,
         parameters,
         parameter_annotations,
         return_annotation,

@@ -188,6 +188,7 @@ fn synthesize_scope(stmts: &mut Vec<Statement>, safety: &CaptureSafety) -> usize
                 orphans: Vec::new(),
                 native: false,
                 name: function_name,
+                unnamed: false,
                 parameters: Vec::new(),
                 parameter_annotations: Vec::new(),
                 return_annotation: None,

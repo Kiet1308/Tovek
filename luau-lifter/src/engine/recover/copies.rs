@@ -108,10 +108,20 @@ struct Variable {
 /// `watched`: whether code that reads the call stack may see the frames of these
 /// calls. A function that reads it itself is never called. `kept`: functions
 /// whose copies stay as they are.
+/// What the caller may take for granted.
+#[derive(Clone, Copy, Default)]
+pub(in crate::engine) struct Assumed {
+    /// Code outside the chunk may see the frames of restored calls.
+    pub watched: bool,
+    /// `math.abs` is the library's when the code runs: Luau folded `probe(-3)`
+    /// to `3` by what it does, and the call would ask for it again.
+    pub standard: bool,
+}
+
 pub(in crate::engine) fn restore(
     chunk: &mut Chunk<'_>,
     lines: &mut [Vec<Option<u32>>],
-    watched: bool,
+    Assumed { watched, standard }: Assumed,
     kept: &[usize],
 ) -> Restored {
     let count = chunk.functions.len();
@@ -135,7 +145,7 @@ pub(in crate::engine) fn restore(
     for _ in 0..ROUNDS {
         let prototypes = inlined_prototypes(&chunk.functions, lines);
         let (_, _, owners) = &prototypes;
-        let mut round = Round::new(chunk, lines, (owners, &before), &changed, reads && !watched);
+        let mut round = Round::new(chunk, lines, (owners, &before), &changed, reads && !watched, standard);
         for (function, defined) in defined.iter_mut().enumerate() {
             let now = round.sites[function].is_some();
             let earlier = std::mem::replace(defined, now);
@@ -221,6 +231,8 @@ struct Round<'a, 'code> {
     parents: Vec<Option<usize>>,
     /// Whether some code reads the call stack and may not see another frame.
     unseen: bool,
+    /// [`Assumed::standard`].
+    standard: bool,
     lines: &'a [Vec<Option<u32>>],
     owners: &'a [u32],
     before: &'a [u32],
@@ -460,6 +472,7 @@ impl<'a, 'code> Round<'a, 'code> {
         (owners, before): (&'a [u32], &'a [u32]),
         changed: &[bool],
         unseen: bool,
+        standard: bool,
     ) -> Self {
         let count = chunk.functions.len();
         let mut sites: Vec<Option<Site>> = vec![None; count];
@@ -499,6 +512,7 @@ impl<'a, 'code> Round<'a, 'code> {
             flags: Flags::default(),
             parents,
             unseen,
+            standard,
             lines,
             owners,
             before,
@@ -793,6 +807,7 @@ impl<'a, 'code> Round<'a, 'code> {
         let shape = self.shape(helper);
         let copy = Copy {
             chunk,
+            standard: self.standard,
             texts: &self.texts,
             helper,
             caller,
