@@ -3,8 +3,8 @@
 //!
 //! Each `fixtures/<name>.luau` was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false <name>.luau`, with `-O1` for
-//! `branches_without_a_body` and without `--fflags=false` for
-//! `key_read_before_a_call`.
+//! `branches_without_a_body`, `-O0` for `list_after_a_scoped_local` and
+//! without `--fflags=false` for `key_read_before_a_call`.
 
 use luau_lifter::{
     Request,
@@ -138,4 +138,19 @@ fn a_constructor_on_the_only_line_stays_whole() {
     outputs(include_bytes!("fixtures/minified_open_cells.luaubc"), |source| {
         assert!(source.contains("\t\t\t\tv4 = { [2] = p, [3] = key }\n\t\t\t\tv3[key] = v4\n"), "{source}");
     });
+}
+
+
+/// Locals of a `do` block are out of scope at its end, and Luau gives their
+/// registers to the items of the list below: those are no stores into the
+/// locals. The region engine took them for ones, and the open list at the end
+/// of the constructor could then not be proved: no output at all.
+#[test]
+fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
+    let source = Request::new(include_bytes!("fixtures/list_after_a_scoped_local.luaubc"), 1)
+        .execute()
+        .unwrap_or_else(|failure| panic!("{}", failure.message))
+        .source;
+    assert!(source.contains(" = {\n\t0,\n\t1,\n\t2,\n"), "{source}");
+    assert!(source.contains("\tv(7, 8, 9),\n}\n"), "{source}");
 }

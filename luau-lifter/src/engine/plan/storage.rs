@@ -21,7 +21,8 @@ impl Storage {
         self.updates.iter().copied()
     }
 
-    pub fn for_closures(ir: &FunctionIr<'_>) -> Self {
+    /// `reads`: how many operations read each value, and the last of them.
+    pub fn for_closures(ir: &FunctionIr<'_>, reads: &[(u32, OpId)]) -> Self {
         let mut slots = Self::default();
         if ir.closures.is_empty() {
             return slots;
@@ -54,9 +55,17 @@ impl Storage {
             for slot in writes.indices() {
                 let value = &ir.values[slot];
                 let reg = usize::from(value.reg.0);
+                // An operand in the frame of what reads it is a temporary: the
+                // local is out of scope, as at the end of a `do` block.
+                // `return a, b` reads locals where they are.
+                let operand = value.uses == 1
+                    && reads[slot].0 == 1
+                    && super::constructors::in_frame(ir, reads[slot].1)
+                    && opcode(ir.instruction(reads[slot].1)) != LOP_RETURN;
                 if let Some(Some(initial)) = pending.get_mut(reg).map(Option::take)
                     && writes.len() == 1
                     && value.uses != 0
+                    && !operand
                 {
                     slots.updates.push((ValueId(slot as u32), initial));
                 }

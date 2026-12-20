@@ -222,6 +222,17 @@ impl Webs {
                     continue;
                 }
                 let at = open.iter().position(|&(held, outer, _)| held == reg && flow.encloses(outer, range));
+                // An operand in the frame of what reads it: Luau gives a
+                // register to a temporary only once the local in it is out
+                // of scope, as at the end of a `do` block. `return a, b`
+                // reads locals where they are.
+                if let Some(at) = at
+                    && self.operand(ir, flow, value)
+                    && opcode(ir.instruction(flow.reads[value.index()].1)) != LOP_RETURN
+                {
+                    open.remove(at);
+                    continue;
+                }
                 if let Some(at) = at {
                     if ir.value(value).uses != 0 {
                         match open[at].2 {
