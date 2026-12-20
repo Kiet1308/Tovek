@@ -58,6 +58,9 @@ pub(super) fn run(
             names,
         );
     }
+    if ctx.request.settings.recover_method_calls {
+        ast::recover_method_calls::recover_method_calls(body);
+    }
     let legacy_naming = {
         ptime!(S_NAME_LOCALS);
         name_locals_with_evidence(

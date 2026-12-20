@@ -45,6 +45,8 @@ pub const PRESERVE_BUILTIN_ARITY: u32 = 1 << 10;
 pub const FORCE_GENERAL_CFG: u32 = 1 << 11;
 pub const PRESERVE_CALL_FRAMES: u32 = 1 << 12;
 pub const RELAX_CALL_FRAMES: u32 = 1 << 13;
+/// Opt-in: recover `receiver:method(...)` from `receiver.method(receiver, ...)`.
+pub const RECOVER_METHOD_CALLS: u32 = 1 << 14;
 
 /// How to handle extra frames introduced by recovered calls.
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
@@ -76,6 +78,7 @@ pub struct EngineOptions {
     replaceable: bool,
     pub engine: Engine,
     pub frames: CallFrames,
+    pub recover_method_calls: bool,
 }
 
 impl From<DecompileOptions> for EngineOptions {
@@ -85,6 +88,7 @@ impl From<DecompileOptions> for EngineOptions {
             replaceable: false,
             engine: Engine::default(),
             frames: CallFrames::default(),
+            recover_method_calls: false,
         }
     }
 }
@@ -117,6 +121,7 @@ impl EngineOptions {
             | (u32::from(self.engine == Engine::General) * FORCE_GENERAL_CFG)
             | (u32::from(self.frames == CallFrames::Preserve) * PRESERVE_CALL_FRAMES)
             | (u32::from(self.frames == CallFrames::Relaxed) * RELAX_CALL_FRAMES)
+            | (u32::from(self.recover_method_calls) * RECOVER_METHOD_CALLS)
     }
 
     pub fn from_flag_bits(bits: u32) -> Option<Self> {
@@ -130,7 +135,8 @@ impl EngineOptions {
             bits & !(PRESERVE_BUILTIN_ARITY
                 | FORCE_GENERAL_CFG
                 | PRESERVE_CALL_FRAMES
-                | RELAX_CALL_FRAMES),
+                | RELAX_CALL_FRAMES
+                | RECOVER_METHOD_CALLS),
         )?;
         let engine = if bits & FORCE_GENERAL_CFG != 0 {
             Engine::General
@@ -138,6 +144,7 @@ impl EngineOptions {
             Engine::Adaptive
         };
         let replaceable = bits & PRESERVE_BUILTIN_ARITY != 0;
+        let recover_method_calls = bits & RECOVER_METHOD_CALLS != 0;
         if replaceable && options.assume_standard_libraries {
             return None;
         }
@@ -146,6 +153,7 @@ impl EngineOptions {
             replaceable,
             engine,
             frames,
+            recover_method_calls,
         })
     }
 }
@@ -213,7 +221,7 @@ mod tests {
 
     #[test]
     fn flags_are_unambiguous_and_round_trip() {
-        for bits in 0..(RELAX_CALL_FRAMES << 1) {
+        for bits in 0..(RECOVER_METHOD_CALLS << 1) {
             let parsed = EngineOptions::from_flag_bits(bits);
             let conflict = bits & PRESERVE_BUILTIN_ARITY != 0
                 && bits & crate::ASSUME_STANDARD_LIBRARIES != 0

@@ -5,7 +5,7 @@
 
 use super::{
     EngineOptions, FORCE_GENERAL_CFG, PRESERVE_BUILTIN_ARITY, PRESERVE_CALL_FRAMES,
-    RELAX_CALL_FRAMES,
+    RECOVER_METHOD_CALLS, RELAX_CALL_FRAMES,
 };
 use crate::{
     ASSUME_NO_NAN, ASSUME_STANDARD_LIBRARIES, COMPACT_ANNOTATIONS, COMPACT_STYLE, DONT_REUSE_VAR,
@@ -86,6 +86,7 @@ impl FromStr for EngineOptions {
                 "FORCE_GENERAL_CFG" => FORCE_GENERAL_CFG,
                 "PRESERVE_CALL_FRAMES" => PRESERVE_CALL_FRAMES,
                 "RELAX_CALL_FRAMES" => RELAX_CALL_FRAMES,
+                "RECOVER_METHOD_CALLS" => RECOVER_METHOD_CALLS,
                 _ => return Err(format!("unsupported decompile flag: {token}")),
             };
         }
@@ -99,7 +100,7 @@ mod tests {
 
     #[test]
     fn transport_round_trips_bits_and_checks_cross_channel_conflicts() {
-        for mask in 0..(RELAX_CALL_FRAMES << 1) {
+        for mask in 0..(RECOVER_METHOD_CALLS << 1) {
             assert_eq!(
                 mask.to_string().parse::<EngineOptions>().ok(),
                 EngineOptions::from_flag_bits(mask)
