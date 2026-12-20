@@ -322,6 +322,8 @@ pub(super) fn prepare(
         let _span = ast::telemetry::Span::new("S_READABLE_CONDITIONALS");
         ast::compact_conditionals::readable_conditionals(body);
     }
+    ast::cleanup_returns::restore_empty_branches(body);
+    ast::cleanup_final::drop_unused_results(body);
     // Temporaries left apart for the folding passes may, where some
     // did not fold, push a huge function past the local or register
     // limit, as may source locals of `do` blocks the output flattens:

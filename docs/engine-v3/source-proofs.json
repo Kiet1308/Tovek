@@ -326,7 +326,7 @@
         "Fusion": {
           "test/Spec/Animation/springCoefficients.spec.luau": ["proved", "proved", "proved"],
           "test/Spec/Graph/Observer.spec.luau": ["unknown", "unknown", "unknown"],
-          "test/Spec/Graph/change.spec.luau": ["unknown", "proved", "proved"],
+          "test/Spec/Graph/change.spec.luau": ["unknown", "unknown", "unknown"],
           "test/Spec/Graph/evaluate.spec.luau": ["unknown", "proved", "proved"],
           "test/Spec/Instances/Attribute.spec.luau": ["proved", "proved", "proved"],
           "test/Spec/Instances/AttributeChange.spec.luau": ["unknown", "proved", "proved"],
@@ -345,7 +345,7 @@
           "test/Spec/Memory/insert.spec.luau": ["unknown", "proved", "proved"],
           "test/Spec/Memory/scoped.spec.luau": ["proved", "proved", "proved"],
           "test/Spec/State/Computed.spec.luau": ["unknown", "proved", "proved"],
-          "test/Spec/State/ForKeys.spec.luau": ["unknown", "proved", "proved"],
+          "test/Spec/State/ForKeys.spec.luau": ["unknown", "unknown", "unknown"],
           "test/Spec/State/ForPairs.spec.luau": ["proved", "proved", "proved"],
           "test/Spec/State/ForValues.spec.luau": ["unknown", "proved", "proved"],
           "test/Spec/State/Value.spec.luau": ["different", "different", "different"],

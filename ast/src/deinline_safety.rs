@@ -1221,7 +1221,7 @@ fn builtin_global(name: &[u8]) -> bool {
 }
 
 /// Names commonly used for library tables.
-fn fixed_library(name: &[u8]) -> bool {
+pub(crate) fn fixed_library(name: &[u8]) -> bool {
     matches!(
         name,
         b"math" | b"string" | b"table" | b"bit32" | b"utf8" | b"os" | b"coroutine" | b"buffer" | b"vector"

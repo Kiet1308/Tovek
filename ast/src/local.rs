@@ -66,6 +66,11 @@ pub struct BindingRoles {
     /// variable closures share in a local of its own: read there where it
     /// stands, the variable would be read only after the calls around it.
     pub keeps_snapshots: bool,
+    /// Holds the condition of an `if` with nothing in it.
+    pub condition: bool,
+    /// Holds a select the lowering of selects wrote as statements, which
+    /// stay so.
+    pub lowered: bool,
     /// A variable the source declares and assigns later, as its register or
     /// a capture shows.
     pub assigned: bool,

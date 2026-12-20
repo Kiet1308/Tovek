@@ -675,7 +675,14 @@ fn short_circuit_shape(condition: &RValue, then_value: &RValue, else_value: &RVa
 }
 
 fn build_shape(shape: ShortCircuit, condition: RValue, then_value: RValue, else_value: RValue) -> RValue {
-    let not = |condition| -> RValue { Unary::new(condition, UnaryOperation::Not).into() };
+    // `x == nil` for `not (x ~= nil)`. A value keeps its `not`: `not not x` is
+    // a boolean, `x` need not be one.
+    let not = |condition| match condition {
+        RValue::Binary(binary) if matches!(binary.operation, BinaryOperation::Equal | BinaryOperation::NotEqual) => {
+            crate::flatten_guards::negate(binary.into())
+        }
+        condition => Unary::new(condition, UnaryOperation::Not).into(),
+    };
     match shape {
         ShortCircuit::Not => not(condition),
         ShortCircuit::NotAnd => Binary::new(not(condition), else_value, BinaryOperation::And).into(),

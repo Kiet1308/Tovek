@@ -2,10 +2,14 @@
 //! copied is written once.
 //!
 //! Each `fixtures/<name>.luau` was compiled with Luau c2ec0d4:
-//! `luau-compile --binary -O2 -g1 --fflags=false <name>.luau`, without
-//! `--fflags=false` for `key_read_before_a_call`.
+//! `luau-compile --binary -O2 -g1 --fflags=false <name>.luau`, with `-O1` for
+//! `branches_without_a_body` and without `--fflags=false` for
+//! `key_read_before_a_call`.
 
-use luau_lifter::{Request, engine::Engine};
+use luau_lifter::{
+    Request,
+    engine::{Engine, EngineReport},
+};
 
 /// What each engine makes of `bytecode` has to pass `check`.
 fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
@@ -77,5 +81,61 @@ fn a_shared_table_takes_the_entries_between_its_items() {
         let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("{ [1] = size(), { 3, \"x\" }, [2] = 1, tail(1), tail(2), }"), "{source}");
         assert!(flat.contains("{ tail(1) + 1, { 0 }, [1] = size(), tail(2), }"), "{source}");
+    });
+}
+
+/// `local _ = status == failure` for an `if` with nothing in it, which the
+/// region engine left to the older path, and `not (x ~= nil)` for `x == nil`.
+#[test]
+fn an_if_with_nothing_in_it_is_still_one() {
+    outputs(include_bytes!("fixtures/branches_without_a_body.luaubc"), |source| {
+        assert!(!source.contains("local _ = "), "{source}");
+        assert!(source.contains("\tif p == Enum.AssetFetchStatus.Failure then\n\tend\n"), "{source}");
+        assert!(source.contains("\t\tif v < 3 then\n\t\tend\n"), "{source}");
+        assert!(source.contains(" = value.open == nil or value.open\n"), "{source}");
+        // `not not flag` is a boolean, `flag` need not be one.
+        assert!(source.contains("if p2 then true else false") || source.contains("p2 and true or false"), "{source}");
+        assert!(source.contains("if p2 then value.other else false"), "{source}");
+    });
+}
+
+/// The region engine refused all seven: a body that stores in the variable of
+/// its loop, `return`s copied into the arms of a chain, a closure's variable
+/// returned, a table tested by the `and` it is in, an arm that ends in a
+/// `return` after jumping past its `else`, a condition on several lines.
+#[test]
+fn loop_variables_and_copied_returns_are_planned_as_regions() {
+    const BYTECODE: &[u8] = include_bytes!("fixtures/loop_variables_and_returns.luaubc");
+    let mut report = EngineReport::default();
+    Request::new(BYTECODE, 1).execute_with_report(&mut report).unwrap();
+    assert!(report.functions.iter().all(|row| row.path == "region"));
+    outputs(BYTECODE, |source| {
+        assert!(source.contains("\t\t\tv, item = item:await()\n\t\t\tif not v then\n\t\t\t\treturn item\n"), "{source}");
+        assert!(source.contains("\telseif p == 3 then\n\t\tv = data.c\n\tend\n\treturn v\n"), "{source}");
+        assert!(source.contains("\tend)\n\treturn connection\n"), "{source}");
+        assert!(source.contains("\treturn p.name and { name = p.name } or nil\n"), "{source}");
+        assert!(source.contains(" or not p and state.written == written then\n\t\treturn\n"), "{source}");
+    });
+}
+
+/// `local _, _ = pcall(f)` and `local part, _, _ = ray(list)` name results
+/// nothing reads. `Vector3.new(1, 2, 3)` alone would look like a call that
+/// does something; the older path drops what nothing reads already.
+#[test]
+fn results_nothing_reads_have_no_name() {
+    outputs(include_bytes!("fixtures/loop_variables_and_returns.luaubc"), |source| {
+        assert!(source.contains("\tpcall(callback, p)\n\tlocal success = pcall(callback)\n\tlocal v = callback(p)\n\tcallback(1)\n"), "{source}");
+    });
+    let job = Request::new(include_bytes!("fixtures/loop_variables_and_returns.luaubc"), 1);
+    let source = job.execute().unwrap().source;
+    assert!(source.contains("\tlocal _ = Vector3.new(1, p.x, 3)\n"), "{source}");
+}
+
+/// On one line everything looks like a copy of a helper. A hash part for keys
+/// that are no names still tells `c = { [2] = a }` from stores into `c = {}`.
+#[test]
+fn a_constructor_on_the_only_line_stays_whole() {
+    outputs(include_bytes!("fixtures/minified_open_cells.luaubc"), |source| {
+        assert!(source.contains("\t\t\t\tv4 = { [2] = p, [3] = key }\n\t\t\t\tv3[key] = v4\n"), "{source}");
     });
 }

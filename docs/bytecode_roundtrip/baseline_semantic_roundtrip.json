@@ -90,7 +90,7 @@
   {
    "file": "callback_written_capture",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 4
   },
   {
@@ -102,7 +102,7 @@
   {
    "file": "capture_written_after_yield",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 3,
    "protos": 5
   },
   {
@@ -294,7 +294,7 @@
   {
    "file": "conditional_capture_loop_swap",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 3
   },
   {

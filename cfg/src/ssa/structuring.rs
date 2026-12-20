@@ -248,6 +248,7 @@ fn try_remove_unnecessary_condition(function: &mut Function, node: NodeIndex) ->
             // (C11). `is_total_pure` is stricter than `!has_side_effects()`.
             cond if !ast::is_total_pure(&cond) => {
                 let local = ast::RcLocal::default();
+                local.0.lock().4.condition = true;
                 let mut origin = ast::node_origins::Origin::default();
                 if let Some(trace) = &mut function.provenance {
                     trace.condition_evaluation(&local);

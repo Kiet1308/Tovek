@@ -862,6 +862,7 @@ impl Attempt<'_> {
                     return Ok((prefix, selected));
                 }
                 let local = self.fresh(Role::ScalarSelectResult)?;
+                local.0.lock().4.lowered = true;
                 let (mut yes, yes_value) = self.value(&node.then_value)?;
                 let (mut no, no_value) = self.value(&node.else_value)?;
                 // One destination adjusts each branch to one result, including

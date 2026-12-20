@@ -13,7 +13,8 @@ fn shared_assignment_after_nested_tests_is_printed_once() {
     let source =
         luau_lifter::try_decompile_bytecode_with_options(BYTECODE, 1, None, Default::default())
             .expect("fixture decompiles");
-    assert!(source.contains("if v2 and v2.a <= a then"), "{source}");
-    assert_eq!(source.matches("v2 = v3").count(), 1, "{source}");
-    assert_eq!(source.matches("v3 = v2").count(), 2, "{source}");
+    // The body stores in the variable of its loop, `lane` here.
+    assert!(source.contains("if v and v.a <= a then"), "{source}");
+    assert_eq!(source.matches("\tv = v2\n").count(), 1, "{source}");
+    assert_eq!(source.matches("v2 = v\n").count(), 2, "{source}");
 }

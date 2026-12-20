@@ -965,7 +965,7 @@ impl Writer<'_, '_> {
                     after,
                 } => {
                     self.hoist(Site::Before(id), body);
-                    let condition = match self.keep(id, body)? {
+                    let mut condition = match self.keep(id, body)? {
                         Some(value) => value,
                         None => self.test(test)?,
                     };
@@ -974,6 +974,11 @@ impl Writer<'_, '_> {
                     let mut other = ast::Block::default();
                     self.range(split.index(), after.index(), &mut other)?;
                     break_last(&mut other);
+                    if arm.0.is_empty() && !other.0.is_empty() {
+                        // The jump past a condition that does nothing when true.
+                        condition = super::decisions::negated(condition);
+                        std::mem::swap(&mut arm, &mut other);
+                    }
                     // Adjacent short-circuit tests share the same skipped
                     // continuation. Neither arm may carry a statement
                     // before the inner test or a live alternative.
@@ -989,9 +994,11 @@ impl Writer<'_, '_> {
                             ast::Binary::new(condition, inner.condition, Binary::And).into();
                         inner.node_origin = Default::default();
                         inner.into()
-                    } else if arm.0.is_empty() && !other.0.is_empty() {
-                        // The jump past a condition that does nothing when true.
-                        ast::If::new(super::decisions::negated(condition), other, arm).into()
+                    } else if arm.0.is_empty() {
+                        match super::decisions::idle(condition) {
+                            Some(statement) => statement,
+                            None => continue,
+                        }
                     } else {
                         ast::If::new(condition, arm, other).into()
                     }

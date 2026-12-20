@@ -178,6 +178,26 @@ fn strip_tail(block: &mut Block, may_empty: bool) {
     }
 }
 
+/// `local _ = a == b`, which kept the test of an `if` with nothing in it
+/// ([`crate::local::BindingRoles::condition`]), as that `if`.
+pub fn restore_empty_branches(block: &mut Block) {
+    fn within(block: &mut Block) {
+        for statement in &mut block.0 {
+            crate::functions::child_blocks(statement, &mut |child| within(child));
+            if let Statement::Assign(assign) = statement
+                && assign.prefix
+                && let ([crate::LValue::Local(local)], [_]) = (&assign.left[..], &assign.right[..])
+                && local.0.lock().4.condition
+            {
+                let mut branch = crate::If::new(assign.right.pop().unwrap(), Block::default(), Block::default());
+                branch.node_origin = std::mem::take(&mut assign.node_origin);
+                *statement = branch.into();
+            }
+        }
+    }
+    crate::functions::each(block, |body, _| within(body));
+}
+
 /// `if c then A else B end return x`: instead of a jump to the one `return`,
 /// Luau leaves a copy of it at the end of `A`, on the line of what stands above.
 pub fn share_copied_returns(block: &mut Block) {

@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    Assign, Block, Break, Index, LValue, Literal, LocalRw, RValue, RcLocal, Reduce,
+    Assign, Block, Break, Index, LValue, Literal, LocalRw, RValue, RcLocal, Reduce, Select,
     Statement, Table, Traverse,
 };
 
@@ -18,6 +18,7 @@ const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
     let source_empty = empty_ifs(block);
+    crate::functions::each(block, |body, _| drop_self_copies(body));
     simplify_constants_in_tree(block);
     crate::functions::each(block, |body, _| rewrite_tail_loop_returns(body));
     crate::functions::marked(block, holds_dead_discard).each_inner_first(block, |body, upvalues|
@@ -31,6 +32,71 @@ pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
             remove_dead_discards_with_worklist(body, &upvalue_locals(upvalues)));
     }
     recover_named_module_return(block, script_name);
+}
+
+/// `f(x)` for `local _ = f(x)`, and `local a = f(x)` for `local a, _ = f(x)`:
+/// a name that only says nothing reads a result. Runs once names are final.
+/// `local _ = Vector3.new(x, y, z)` stays, as `Vector3.new(x, y, z)` alone
+/// would look like it did something.
+pub fn drop_unused_results(block: &mut Block) {
+    /// `_`, which names nothing; `_mouse` still tells what a call gives.
+    fn unread(value: &LValue) -> Option<&RcLocal> {
+        value.as_local().filter(|local| local.0.lock().0.as_deref() == Some("_"))
+    }
+    fn result(statement: &Statement) -> Option<&Assign> {
+        statement.as_assign().filter(|assign| assign.prefix && !assign.parallel
+            && matches!(assign.right.as_slice(), [RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(Select::Call(_) | Select::MethodCall(_))])
+            && assign.left.last().is_some_and(|last| unread(last).is_some()))
+    }
+    /// A value some library makes, or what a method of such a value gives.
+    fn library_value(value: &RValue) -> bool {
+        match value {
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => matches!(&*call.value, RValue::Index(member)
+                if matches!(&*member.left, RValue::Global(library)
+                    if crate::deinline_safety::fixed_library(&library.0) && !matches!(&library.0[..], b"task" | b"coroutine" | b"debug" | b"table" | b"Instance"))),
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => library_value(&call.value),
+            // Interpolated text, which is no statement.
+            RValue::Literal(Literal::String(_)) => true,
+            _ => false,
+        }
+    }
+    fn within(block: &mut Block, usage: &crate::inline_temps::Usages) {
+        for statement in &mut block.0 {
+            crate::functions::child_blocks(statement, &mut |child| within(child, usage));
+            if result(statement).is_none() { continue; }
+            let assign = statement.as_assign_mut().unwrap();
+            let least = usize::from(library_value(&assign.right[0]));
+            while assign.left.len() > least && assign.left.last().and_then(unread)
+                .is_some_and(|local| usage.get(local).is_some_and(|usage| usage.reads == 0 && usage.writes == 1))
+            {
+                assign.left.pop();
+            }
+            if assign.left.is_empty() {
+                let origin = std::mem::take(&mut assign.node_origin);
+                *statement = match crate::untruncated(assign.right.pop().unwrap()) {
+                    RValue::Call(call) => call.into(),
+                    RValue::MethodCall(call) => call.into(),
+                    _ => unreachable!("`result` found a call"),
+                };
+                crate::node_origins::statement_mut(statement).unwrap().merge(&origin);
+            }
+        }
+    }
+    if crate::functions::any(block, |body| body.any_statement(&mut |statement| result(statement).is_some())) {
+        let usage = crate::inline_temps::collect_usage(block);
+        crate::functions::each(block, |body, _| within(body, &usage));
+    }
+}
+
+/// `x = x`, where two variables the bytecode copies between became one.
+fn drop_self_copies(block: &mut Block) {
+    for statement in &mut block.0 {
+        crate::functions::child_blocks(statement, &mut |child| drop_self_copies(child));
+    }
+    block.0.retain(|statement| {
+        !matches!(statement, Statement::Assign(assign) if !assign.prefix
+            && matches!((&assign.left[..], &assign.right[..]), ([LValue::Local(to)], [RValue::Local(from)]) if to == from))
+    });
 }
 
 /// The `if`s with nothing in either arm, by their `then` block, in `block`
@@ -1282,6 +1348,33 @@ mod tests {
         // Exhausted summaries never grant permission to discard.
         let wide = Table::new(vec![(None, boolean(true)); 8193]);
         assert!(!super::disposable_unused_value(&wide.into()));
+    }
+
+    #[test]
+    fn drops_copies_of_a_local_to_itself_and_names_nothing_reads() {
+        let (kept, other, read) = (local("kept"), local("other"), local("_"));
+        let call = || RValue::Call(Call::new(global("observe"), vec![]));
+        let mut block = Block(vec![
+            declare(&kept, vec![call()]),
+            Assign::new(vec![kept.clone().into()], vec![kept.clone().into()]).into(),
+            Assign::new(vec![kept.clone().into()], vec![other.clone().into()]).into(),
+        ]);
+        super::drop_self_copies(&mut block);
+        assert_eq!(block.to_string(), "local kept = observe()\nkept = other");
+        let pair = |left: [&RcLocal; 2]| -> crate::Statement {
+            let mut assign = Assign::new(left.map(|local| local.clone().into()).into(), vec![call()]);
+            assign.prefix = true;
+            assign.into()
+        };
+        let mut block = Block(vec![
+            pair([&local("_"), &local("_")]),
+            pair([&kept, &local("_")]),
+            // A source may name a local it reads `_`.
+            pair([&kept, &read]),
+            crate::Return::new(vec![read.clone().into()]).into(),
+        ]);
+        super::drop_unused_results(&mut block);
+        assert_eq!(block.to_string(), "observe()\nlocal kept = observe()\nlocal kept, _ = observe()\nreturn _");
     }
 
     #[test]
