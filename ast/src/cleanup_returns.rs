@@ -179,15 +179,18 @@ fn strip_tail(block: &mut Block, may_empty: bool) {
 }
 
 /// `local _ = a == b`, which kept the test of an `if` with nothing in it
-/// ([`crate::local::BindingRoles::condition`]), as that `if`.
+/// ([`crate::local::BindingRoles::condition`]), as that `if`. Not where the
+/// local now shares its storage with a variable used later: the statement
+/// declares that one.
 pub fn restore_empty_branches(block: &mut Block) {
-    fn within(block: &mut Block) {
+    fn within(block: &mut Block, usage: &crate::inline_temps::Usages) {
         for statement in &mut block.0 {
-            crate::functions::child_blocks(statement, &mut |child| within(child));
+            crate::functions::child_blocks(statement, &mut |child| within(child, usage));
             if let Statement::Assign(assign) = statement
                 && assign.prefix
                 && let ([crate::LValue::Local(local)], [_]) = (&assign.left[..], &assign.right[..])
                 && local.0.lock().4.condition
+                && usage.get(local).is_some_and(|usage| usage.reads == 0 && usage.writes == 1)
             {
                 let mut branch = crate::If::new(assign.right.pop().unwrap(), Block::default(), Block::default());
                 branch.node_origin = std::mem::take(&mut assign.node_origin);
@@ -195,7 +198,12 @@ pub fn restore_empty_branches(block: &mut Block) {
             }
         }
     }
-    crate::functions::each(block, |body, _| within(body));
+    let conditions = |body: &Block| body.any_statement(&mut |statement| matches!(statement, Statement::Assign(assign)
+        if assign.prefix && matches!(&assign.left[..], [crate::LValue::Local(local)] if local.0.lock().4.condition)));
+    if crate::functions::any(block, conditions) {
+        let usage = crate::inline_temps::collect_usage(block);
+        crate::functions::each(block, |body, _| within(body, &usage));
+    }
 }
 
 /// `if c then A else B end return x`: instead of a jump to the one `return`,
@@ -323,6 +331,28 @@ mod tests {
 
     fn void_return() -> Statement {
         Return::new(vec![]).into()
+    }
+
+    /// The local that keeps the test of an empty `if` may share its storage
+    /// with a variable assigned later, as functions near the local limit do:
+    /// its statement is that variable's declaration, which stays.
+    #[test]
+    fn a_kept_condition_shared_with_a_later_variable_stays_declared() {
+        let local = crate::RcLocal::new(crate::Local::new(Some("v".into())));
+        local.0.lock().4.condition = true;
+        let mut declare = Assign::new(vec![local.clone().into()], vec![global("ready")]);
+        declare.prefix = true;
+        let mut block = Block(vec![
+            declare.clone().into(),
+            Assign::new(vec![local.clone().into()], vec![global("out")]).into(),
+            Call::new(local.clone().into(), vec![string("x")]).into(),
+        ]);
+        super::restore_empty_branches(&mut block);
+        assert_eq!(block.to_string(), "local v = ready\nv = out\nv(\"x\")");
+        // Alone, it is the test of the `if` again.
+        let mut block = Block(vec![declare.into()]);
+        super::restore_empty_branches(&mut block);
+        assert_eq!(block.to_string(), "if ready then\nend");
     }
 
     fn function(body: Vec<Statement>) -> Arc<Mutex<Function>> {
