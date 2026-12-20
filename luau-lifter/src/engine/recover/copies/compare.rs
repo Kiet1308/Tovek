@@ -479,7 +479,8 @@ impl<'code> Copy<'_, 'code> {
                 Ok(outcome) => {
                     let Some(end) = fits(&outcome) else { continue };
                     // Other arguments may account for what comes next too.
-                    let last = !guess.open || !self.goes_on(&outcome, end);
+                    // and where only copies are alike, so may others anyway.
+                    let last = outcome.same && (!guess.open || !self.goes_on(&outcome, end));
                     let unsaid = guess.unsaid;
                     match guess.settle() {
                         Ok(arguments) if found.as_ref().is_none_or(|&(other, ..)| other < end) => {

@@ -121,3 +121,49 @@ fn a_function_handed_to_a_call_is_no_local_to_call() {
     }
     assert!(source.contains("local function update() -- 3 equivalent calls inferred from this helper"), "{source}");
 }
+
+/// `luau-compile --binary -O2 -g1 --fflags=false restored_among_handlers.luau`
+#[test]
+fn a_register_used_again_is_another_function() {
+    const HANDLERS: &[u8] = include_bytes!("fixtures/restored_among_handlers.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(HANDLERS, 1, None, Default::default())
+        .expect("fixture decompiles");
+    // What was handed to `Opened:Connect` was where `hide` is now.
+    let closed = &source[source.find("Closed:Connect").expect("the last handler")..];
+    assert!(closed.contains("\thide() -- inferred equivalent call\n\tshow(false) -- inferred equivalent call\n"), "{source}");
+    // A function inside prints what `paint` got.
+    assert!(source.contains("\tpaint(nil) -- inferred equivalent call\n"), "{source}");
+}
+
+/// `luau-compile --binary -O2 -g1 --fflags=false restored_side_by_side.luau`
+#[test]
+fn a_call_leaves_the_functions_beside_it_where_they_are() {
+    const BESIDE: &[u8] = include_bytes!("fixtures/restored_side_by_side.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(BESIDE, 1, None, Default::default())
+        .expect("fixture decompiles");
+    let calls: Vec<&str> = source.lines().filter(|line| line.ends_with("-- inferred equivalent call"))
+        .map(|line| line.trim().split(" -- ").next().unwrap()).collect();
+    let mixed = "buffer.writeu32(buf, mix(v, v2, 1, alpha(pixel)) * 4, pixel)";
+    assert_eq!(calls, ["fill()", "choose(1)", "fill()", "choose(2)", "fill()", "return choose(...)", mixed], "{source}");
+    // No call of what is being made: `set(box, "set", set)`.
+    assert!(source.contains("function box:set(key, value)\n"), "{source}");
+}
+
+/// `luau-compile --binary -O2 -g1 --fflags=false restored_results.luau`
+#[test]
+fn results_and_arguments_keep_their_values_on_the_way() {
+    const RESULTS: &[u8] = include_bytes!("fixtures/restored_results.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(RESULTS, 1, None, Default::default())
+        .expect("fixture decompiles");
+    // The argument moved into the call without `many`, whose values it takes.
+    assert!(source.contains("show(math.max(many())) -- inferred equivalent call\n"), "{source}");
+    // `c, nil, d, d`: one result went where another was still to be taken from.
+    assert!(
+        source.contains(
+            "local v, v2, v3 = project(p, nil, p2) -- inferred equivalent call\n\
+             \tlocal v4, _, v5 = project(v, nil, p2) -- inferred equivalent call\n\
+             \treturn v3, v2, v4, v5\n"
+        ),
+        "{source}"
+    );
+}

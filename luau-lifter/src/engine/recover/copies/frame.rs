@@ -9,7 +9,7 @@ use super::{
     jump_target, length, opcode,
     rewrite::{Edit, Rank, Shift},
     operations,
-    scopes::Scopes,
+    scopes::{Scopes, takes_open},
     words::{self, Const, Operand, Test, Word},
 };
 use crate::{
@@ -113,6 +113,12 @@ impl Round<'_, '_> {
             at: site.pc,
             shared: false,
         };
+        // `function t:set(k, v) self[k] = v end` stores itself on the line of its
+        // body, which does what the body does.
+        let itself = |argument: &Option<Argument>| source(argument) == Some(site.register);
+        if site.parent == caller && copy.start == site.pc + 1 + site.captures && found.arguments.iter().any(itself) {
+            return None;
+        }
         let spread = self.spread(caller, found, scopes);
         // An argument the function never reads left no trace.
         let count = match &spread {
@@ -140,6 +146,13 @@ impl Round<'_, '_> {
         }
         if site.parent == caller {
             above.insert(site.register);
+        }
+        // A function whose calls were all inlined is read no more, and will be
+        // by the calls put back.
+        for made in &self.writes(caller).made {
+            if made.at < entry && copy.end < made.until {
+                above.insert(made.register);
+            }
         }
         let floor = above
             .iter()
@@ -201,6 +214,7 @@ impl Round<'_, '_> {
 
         let function = if binder.home == caller {
             if binder.at >= entry
+                || self.moved.contains(&(caller, binder.at))
                 || written.contains(binder.register)
                 || !self.bound(binder, copy.start)
             {
@@ -243,10 +257,13 @@ impl Round<'_, '_> {
         if returns {
             code.push(word(LOP_RETURN, slot(0), 0, 0));
         }
-        for &(register, index) in results {
-            if register != slot(index) {
-                code.push(word(LOP_MOVE, register, slot(index), 0));
-            }
+        // A result goes where no other one still waits to be taken from.
+        let mut waiting: Vec<(u8, u8)> =
+            results.iter().map(|&(register, index)| (register, slot(index))).filter(|(to, from)| to != from).collect();
+        while !waiting.is_empty() {
+            let free = waiting.iter().position(|&(to, _)| waiting.iter().all(|&(_, from)| from != to))?;
+            let (to, from) = waiting.remove(free);
+            code.push(word(LOP_MOVE, to, from, 0));
         }
 
         // The code of an argument has the line of the call.
@@ -268,6 +285,9 @@ impl Round<'_, '_> {
         for place in places {
             let by = (base + 1 + place.index) as i16 - i16::from(place.register);
             if by != 0 {
+                let moved: Vec<_> = self.writes(caller).made.iter().map(|made| made.at)
+                    .filter(|at| place.code.contains(at)).map(|at| (caller, at)).collect();
+                self.moved.extend(moved);
                 self.shifts[caller].push(Shift {
                     code: place.code,
                     from: place.register,
@@ -318,7 +338,11 @@ impl Round<'_, '_> {
     /// function does nothing with it but test it.
     fn flag(&mut self, helper: usize, parameter: u8) -> u32 {
         let code = &self.chunk.functions[helper].instructions;
-        let tests = operations(code).all(|pc| {
+        // A function inside may do anything with it.
+        let taken = |instruction: &Instruction| {
+            matches!(*instruction, Instruction::BC { op_code: LOP_CAPTURE, a: 0 | 1, b, .. } if b == parameter)
+        };
+        let tests = !code.iter().any(taken) && operations(code).all(|pc| {
             let mut reads = false;
             // Handed on by a MOVE, it is more than tested.
             temporaries::accesses(code, pc, None, &mut |access, register| {
@@ -475,7 +499,9 @@ impl Round<'_, '_> {
         let before = self.placed[caller].iter().rev().skip_while(|call| call.code.start >= end);
         let mut placed = before.peekable();
         let mut steps = scopes.steps[..scopes.steps.partition_point(|step| step.pc < end)].iter().rev();
-        while higher(&scopes.live[pc]) || pc > most || pc == end {
+        // Whether what a call leaves open is read below and not yet made.
+        let mut open = false;
+        while higher(&scopes.live[pc]) || pc > most || pc == end || open {
             if end - pc > MAX_ARGUMENT_WORDS {
                 return None;
             }
@@ -491,6 +517,7 @@ impl Round<'_, '_> {
             }
             let step = steps.next()?;
             pc = step.pc;
+            open = takes_open(code[pc]) || open && !leaves_open(code[pc]);
             let leaves = jump_target(code, pc).is_some_and(|target| target > end);
             if leaves
                 || ends(code, pc, register)
@@ -507,6 +534,15 @@ impl Round<'_, '_> {
             )
         {
             pc = step.pc;
+        }
+        // A function made on the way stays where calls put back will look for
+        // it, unless it is the argument or a field of it.
+        let local = self.writes(caller).made.iter().any(|made| {
+            pc <= made.at && made.at < end && end < made.until
+                && made.register != register && made.stored.is_none_or(|table| table < register)
+        });
+        if local {
+            return None;
         }
         // The code runs from its start to its end, and no other way leads in.
         let from = scopes.jumps.partition_point(|&(target, _)| target <= pc);
@@ -571,6 +607,12 @@ impl Round<'_, '_> {
     }
 }
 
+
+/// Whether an operation leaves as many values as there are.
+fn leaves_open(instruction: Instruction) -> bool {
+    matches!(instruction, Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, c: 0, .. }
+        | Instruction::BC { op_code: LOP_GETVARARGS, b: 0, .. })
+}
 
 /// Whether an operation is a statement, which no argument has: it stores into
 /// something else, or jumps back or out.

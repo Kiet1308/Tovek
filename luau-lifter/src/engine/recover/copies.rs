@@ -24,7 +24,7 @@ use crate::{
 use compare::{Argument, Copy, Held, Match, Outcome, Shape};
 use frame::{Flags, Placed};
 use rewrite::{Edit, Rank, Shift};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use scopes::{Scopes, takes_open};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -244,7 +244,10 @@ struct Round<'a, 'code> {
     /// Code of a caller with the line of the copy before it.
     relabelled: Vec<Vec<(std::ops::Range<usize>, Option<u32>)>>,
     /// (function, home, register) -> the slot a new capture gets.
-    added: FxHashMap<(usize, usize, u8), u8>,
+    added: FxHashMap<(usize, usize, u8, usize), u8>,
+    /// (function, instruction) of functions made in what moved to become an
+    /// argument: they are no longer in their registers.
+    moved: FxHashSet<(usize, usize)>,
 }
 
 /// Whether code that names these may look at the call stack.
@@ -348,25 +351,64 @@ struct Writes {
     closes: Vec<(usize, u8)>,
     /// (where it leads, the jump).
     jumps: Vec<(usize, usize)>,
+    /// The functions made, in order.
+    made: Vec<Made>,
+}
+
+/// A function made in a register.
+struct Made {
+    register: u8,
+    at: usize,
+    /// Where the register is written or cut off.
+    until: usize,
+    /// The table it goes into before anything else reads it: a field of that
+    /// table, if not a local function that is also stored.
+    stored: Option<u8>,
+    read: bool,
 }
 
 impl Writes {
     fn of(code: &[Instruction]) -> Self {
         let (mut of, mut closes, mut jumps) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut made, mut open) = (Vec::<Made>::new(), Vec::<usize>::new());
         for pc in operations(code) {
             if let Instruction::BC { op_code: LOP_CLOSEUPVALS | LOP_CALL | LOP_CALLFB, a, .. } = code[pc] {
                 closes.push((pc, a));
+                open.retain(|&function| {
+                    let stays = made[function].register < a;
+                    if !stays {
+                        made[function].until = pc;
+                    }
+                    stays
+                });
             }
             jumps.extend(jump_target(code, pc).map(|target| (target, pc)));
             temporaries::accesses(code, pc, None, &mut |access, register| {
+                let function = open.iter().position(|&function| made[function].register == register);
                 if access == Access::Write {
                     of.push((register, pc));
+                    if let Some(at) = function {
+                        made[open.swap_remove(at)].until = pc;
+                    }
+                } else if let Some(function) = function.map(|at| &mut made[open[at]])
+                    && !std::mem::replace(&mut function.read, true)
+                {
+                    function.stored = match code[pc] {
+                        Instruction::BC { op_code: LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS, a, b, .. }
+                            if a == register && b != register => Some(b),
+                        Instruction::BC { op_code: LOP_SETLIST, a, .. } if a != register => Some(a),
+                        _ => None,
+                    };
                 }
             });
+            if let Instruction::AD { op_code: LOP_NEWCLOSURE | LOP_DUPCLOSURE, a, .. } = code[pc] {
+                open.push(made.len());
+                made.push(Made { register: a, at: pc, until: usize::MAX, stored: None, read: false });
+            }
         }
         of.sort_unstable();
         jumps.sort_unstable();
-        Self { of, closes, jumps }
+        Self { of, closes, jumps, made }
     }
 }
 
@@ -475,6 +517,7 @@ impl<'a, 'code> Round<'a, 'code> {
             room: vec![None; count],
             relabelled: vec![Vec::new(); count],
             added: FxHashMap::default(),
+            moved: FxHashSet::default(),
         };
         for function in 0..count {
             // What the compiler can work out from the arguments leaves no trace.
@@ -941,13 +984,16 @@ impl<'a, 'code> Round<'a, 'code> {
         None
     }
 
+    fn writes(&self, function: usize) -> std::cell::RefMut<'_, Writes> {
+        std::cell::RefMut::map(self.writes.borrow_mut(), |cache| {
+            cache.entry(function).or_insert_with(|| Writes::of(&self.chunk.functions[function].instructions))
+        })
+    }
+
     /// Whether a register keeps its variable between two instructions.
     fn kept(&self, variable: Variable, to: usize) -> bool {
         let (from, to) = (variable.at.min(to), variable.at.max(to));
-        let mut cache = self.writes.borrow_mut();
-        let writes = cache
-            .entry(variable.home)
-            .or_insert_with(|| Writes::of(&self.chunk.functions[variable.home].instructions));
+        let writes = self.writes(variable.home);
         let closed = writes.closes.partition_point(|&(pc, _)| pc < from);
         let mut closes = writes.closes[closed..].iter().take_while(|&&(pc, _)| pc < to);
         if closes.any(|&(_, register)| register <= variable.register) {
@@ -1013,7 +1059,8 @@ impl<'a, 'code> Round<'a, 'code> {
         if let Some(slot) = self.slot(function, variable) {
             return Some(slot);
         }
-        let key = (function, variable.home, variable.register);
+        // The register of a function handed to a call is that of a variable later.
+        let key = (function, variable.home, variable.register, variable.at);
         if let Some(&slot) = self.added.get(&key) {
             return Some(slot);
         }
@@ -1021,6 +1068,7 @@ impl<'a, 'code> Round<'a, 'code> {
         let (kind, from) = if site.parent == variable.home {
             // A temporary gives its register to the next function made.
             if site.pc <= variable.at
+                || self.moved.contains(&(variable.home, variable.at))
                 || site.register == variable.register
                 || !self.bound(variable, site.pc)
             {
