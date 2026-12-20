@@ -492,13 +492,20 @@ impl Writer<'_, '_> {
         self.building
             .push((ValueId(self.ir.op(id).writes.start), local));
         let mut next_slot = 0;
+        let mut listed = (opcode(self.ir.instruction(id)) == LOP_NEWTABLE).then(ast::ListedKeys::default);
         for field in (id.0 + 1..=last.0).map(OpId) {
             if self.plan.receivers[field.index()] != Some(id) {
                 continue;
             }
             let mut store = self.statement(field)?;
             self.locate(field, &mut store);
-            if !fill(&mut init, &mut store, &mut next_slot) {
+            let filled = match &mut listed {
+                Some(listed) if matches!(store, Statement::Assign(_)) => {
+                    ast::rebuild_table_literals::add_constructor_entry(&mut init, &mut store, listed)
+                }
+                _ => fill(&mut init, &mut store, &mut next_slot),
+            };
+            if !filled {
                 return Err(self
                     .ir
                     .op(field)

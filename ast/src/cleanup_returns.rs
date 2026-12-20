@@ -178,6 +178,42 @@ fn strip_tail(block: &mut Block, may_empty: bool) {
     }
 }
 
+/// `if c then A else B end return x`: instead of a jump to the one `return`,
+/// Luau leaves a copy of it at the end of `A`, on the line of what stands above.
+pub fn share_copied_returns(block: &mut Block) {
+    crate::functions::each(block, |body, _| {
+        if let Some(Statement::Return(ret)) = body.0.last()
+            && !ret.values.is_empty()
+            && ret.values.iter().all(|value| matches!(value, RValue::Local(_) | RValue::Literal(_)))
+            && let Some(ret) = body.0.pop()
+        {
+            share_copies(&mut body.0, &ret.as_return().unwrap().values);
+            body.0.push(ret);
+        }
+    });
+}
+
+/// `body` goes on to a `return` of `values`.
+fn share_copies(body: &mut Vec<Statement>, values: &[RValue]) {
+    let copied = |body: &[Statement]| matches!(body.last(), Some(Statement::Return(ret)) if ret.values == values)
+        && crate::source_lines::ends_in_copied_return(body);
+    if copied(body) {
+        body.pop();
+    }
+    while let Some(at) = body.iter().rposition(|statement| matches!(statement, Statement::If(branch)
+        if !branch.is_scope() && branch.else_block.lock().0.is_empty() && copied(&branch.then_block.lock().0)))
+    {
+        let rest = body.split_off(at + 1);
+        let Statement::If(branch) = &body[at] else { unreachable!() };
+        branch.then_block.lock().0.pop();
+        branch.else_block.lock().0 = rest;
+    }
+    if let Some(Statement::If(branch)) = body.last() {
+        share_copies(&mut branch.then_block.lock().0, values);
+        share_copies(&mut branch.else_block.lock().0, values);
+    }
+}
+
 /// In tail position, `if c then A return end` followed only by an `if` is
 /// that `if` as the guard's `elseif`: the return merely skipped it
 /// (`if c then A elseif d then B end`). A value return stays a guard, and so

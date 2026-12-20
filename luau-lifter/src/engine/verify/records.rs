@@ -103,6 +103,7 @@ pub(super) fn check(
         _ => return Err(invalid()),
     };
     let mut items = 0;
+    let mut keyed = false;
     let mut stores = 0;
     for i in build.index() + 1..=last.index() {
         let id = OpId(i as u32);
@@ -160,12 +161,19 @@ pub(super) fn check(
                     aux,
                     ..
                 },
-            ) if aux as usize == items + 1 => {
+            ) if aux as usize == items + 1 && !keyed => {
                 items += store.reads.len() - 1;
                 if store.consumes.is_some() && id != last {
                     return Err(unsupported());
                 }
             }
+            (
+                None,
+                Instruction::BC {
+                    op_code: LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN,
+                    ..
+                },
+            ) if items == 0 => keyed = true,
             _ => return Err(unsupported()),
         }
     }

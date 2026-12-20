@@ -5,6 +5,40 @@ use triomphe::Arc;
 
 use crate::{Assign, Block, LValue, LocalRw, RcLocal, Statement, dense::{LocalIndex, LocalVec}};
 
+/// `local v` with `v = {}` right below it is `local v = {}`, unless the value
+/// speaks of `v` (a function that calls itself).
+pub fn join_first_values(body: &mut Block) {
+    crate::functions::each(body, |body, _| join_in(body));
+}
+
+fn join_in(block: &mut Block) {
+    for statement in &mut block.0 {
+        crate::functions::child_blocks(statement, &mut |child| join_in(child));
+    }
+    let mut index = 1;
+    while index < block.0.len() {
+        let declared = match &block.0[index - 1] {
+            Statement::Assign(Assign { left, right, prefix: true, parallel: false, .. })
+                if right.is_empty() || matches!(right[..], [crate::RValue::Literal(crate::Literal::Nil)]) => match &left[..] {
+                [LValue::Local(local)] => Some(local.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(local) = declared
+            && let Statement::Assign(assign) = &mut block.0[index]
+            && !assign.prefix && !assign.parallel && !assign.compound && assign.right.len() == 1
+            && matches!(&assign.left[..], [LValue::Local(target)] if *target == local)
+            && !assign.any_local_read(&mut |read| *read == local)
+        {
+            assign.prefix = true;
+            block.0.remove(index - 1);
+        } else {
+            index += 1;
+        }
+    }
+}
+
 /// A block, or the two arms of an `if` together, with the statement of its
 /// parent holding it.
 struct Scope {
@@ -244,6 +278,24 @@ mod tests {
                 declaration.prefix = true;
                 block.insert(index, declaration.into());
             }
+        }
+    }
+
+    #[test]
+    fn a_bare_declaration_takes_the_value_below_it() {
+        let number = |value: f64| crate::RValue::from(crate::Literal::Number(value));
+        for (reads_itself, expected) in [(false, "local v = { 1 }\nprint(v)"), (true, "local v\nv = { v }\nprint(v)")] {
+            let local = RcLocal::new(crate::Local::new(Some("v".into())));
+            let mut declaration = Assign::new(vec![local.clone().into()], vec![]);
+            declaration.prefix = true;
+            let item = if reads_itself { local.clone().into() } else { number(1.0) };
+            let mut body = Block(vec![
+                declaration.into(),
+                Assign::new(vec![local.clone().into()], vec![crate::Table::new(vec![(None, item)]).into()]).into(),
+                crate::Call::new(crate::Global::from("print").into(), vec![local.into()]).into(),
+            ]);
+            super::join_first_values(&mut body);
+            assert_eq!(body.to_string(), expected);
         }
     }
 

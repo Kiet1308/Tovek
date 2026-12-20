@@ -103,6 +103,7 @@ impl Builds {
             _ => None,
         };
         let mut items = 0;
+        let mut keyed = false;
         let mut last = None;
         let mut reader = None;
         for i in table.index() + 1..ir.ops.len() {
@@ -124,10 +125,16 @@ impl Builds {
                         template.mask() != 0
                             && template.next_store().is_some_and(|(_, next)| next == key)
                     }),
-                    (None, Instruction::BC { op_code: LOP_SETLIST, aux, .. }) => {
+                    (None, Instruction::BC { op_code: LOP_SETLIST, aux, .. }) if !keyed => {
                         let first = aux as usize == items + 1;
                         items += operands.len() - 1;
                         first
+                    }
+                    // shortcut: no list items beside computed keys, as the items are
+                    // evaluated before the keys and stored after them.
+                    (None, Instruction::BC { op_code: LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN, .. }) if items == 0 => {
+                        keyed = true;
+                        true
                     }
                     _ => false,
                 };
@@ -176,6 +183,9 @@ impl Builds {
         let Definition::Result(object) = ir.value(operands[0]).definition else {
             return false;
         };
+        if self.of(object).is_some_and(|around| reader <= around.last) {
+            return true;
+        }
         if opcode(ir.instruction(object)) == LOP_DUPTABLE {
             // A field of a constructor around it.
             let Instruction::AD { d, .. } = ir.instruction(object) else {
@@ -212,7 +222,7 @@ impl Builds {
         if self.0.is_empty()
             || !matches!(
                 opcode(ir.instruction(store)),
-                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETLIST
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST
             )
         {
             return None;

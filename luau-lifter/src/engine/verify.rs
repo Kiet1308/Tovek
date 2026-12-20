@@ -182,7 +182,7 @@ fn replay<'ir, 'code>(
             {
                 Some(step.action)
             }
-            LOP_SETLIST | LOP_SETTABLE if step.action == Action::Field => Some(Action::Field),
+            LOP_SETLIST | LOP_SETTABLE | LOP_SETTABLEN if step.action == Action::Field => Some(Action::Field),
             LOP_SETLIST => {
                 let Some(&table) = plan.inputs(op).first() else {
                     return Err(op.pc.issue(Refusal::Unsafe("list_receiver")));

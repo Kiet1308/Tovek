@@ -18,6 +18,7 @@ mod boxed_statement;
 mod r#break;
 mod call;
 pub mod call_origins;
+pub mod called_literals;
 pub mod node_origins;
 pub mod annotations;
 mod close;

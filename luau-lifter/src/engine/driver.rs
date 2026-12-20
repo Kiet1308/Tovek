@@ -245,6 +245,10 @@ fn attempt(
         report.as_deref_mut(),
     );
     let mut local_producers = Vec::new();
+    ast::local_declarations::join_first_values(&mut body);
+    let kept = functions_in_variables(&ctx.facts.chunk);
+    let named = ast::called_literals::name_called_literals(&mut body, &|prototype| kept.contains(&prototype));
+    local_producers.extend(named.filter(|_| ctx.request.analysis));
     let (functions, names) = simplify::run(ctx, &mut body, functions, &mut local_producers);
     finalize::check_control(&body, ctx.facts.chunk.main, diagnostics)?;
     let presentation = finalize::prepare(ctx, &mut body, freshness, local_producers)?;
@@ -268,4 +272,31 @@ fn attempt(
         presentation,
         call_origins,
     ))
+}
+
+/// The prototypes whose closure the bytecode copies out of the register it was
+/// made in: that register was a variable.
+fn functions_in_variables(chunk: &crate::deserializer::chunk::Chunk) -> rustc_hash::FxHashSet<usize> {
+    use crate::{deserializer::constant::Constant, instruction::Instruction, op_code::OpCode, temporaries::{Access, accesses}};
+    let mut kept = rustc_hash::FxHashSet::default();
+    for function in &chunk.functions {
+        let code = &function.instructions;
+        for (pc, instruction) in code.iter().enumerate() {
+            let Instruction::AD { op_code: op_code @ (OpCode::LOP_NEWCLOSURE | OpCode::LOP_DUPCLOSURE), a, d, .. } = *instruction else { continue };
+            let prototype = match op_code {
+                OpCode::LOP_NEWCLOSURE => function.functions.get(d as usize).copied(),
+                _ => match function.constants.get(d as usize) { Some(&Constant::Closure(prototype)) => Some(prototype), _ => None },
+            };
+            for next in pc + 1..code.len() {
+                if matches!(code[next], Instruction::BC { op_code: OpCode::LOP_MOVE, b, .. } if b == a) {
+                    kept.extend(prototype);
+                    break;
+                }
+                let mut written = false;
+                accesses(code, next, None, &mut |access, register| written |= register == a && matches!(access, Access::Write));
+                if written { break; }
+            }
+        }
+    }
+    kept
 }

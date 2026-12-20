@@ -5797,7 +5797,9 @@ impl Namer {
         let record_name = if table_shape
             && (fields.len() >= 3 || (fields.len() >= 2 && usage.field_written))
         {
-            Some(if usage.field_written { "state" } else { "data" })
+            let name = if usage.field_written { "state" } else { "data" };
+            // `state.state.isChecked` says nothing of the outer one.
+            Some(if fields.contains(name) { "object" } else { name })
         } else {
             None
         };

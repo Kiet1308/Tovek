@@ -14,6 +14,7 @@ PASSES = {
     'table_open_list_snapshots': ('private-prefix-snapshots-v1', {'constructor_initializer_snapshot'}),
     'materialize_vectors': ('entry_constructor_snapshot_v1', {'vector_constructor'}),
     'native_constant_arguments': ('native_argument_barrier_v2', {'evaluation_snapshot'}),
+    'called_literals': ('called-literal-declaration-v1', {'called_function'}),
 }
 
 

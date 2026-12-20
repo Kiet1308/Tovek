@@ -431,17 +431,34 @@ impl RegionPlan {
                     }
                     continue;
                 }
-                // An in-place NAMECALL consumes the previous receiver,
-                // even with a multiline callback between chained calls.
-                if index == op.reads.start as usize
-                    && matches!(reader, crate::instruction::Instruction::BC { op_code:LOP_NAMECALL | LOP_NAMECALLUDATA, a,b,.. } if a == b)
-                    && producer.effect == Effect::Call
-                {
-                    continue;
-                }
                 let callee = index == op.reads.start as usize
                     && matches!(opcode(reader), LOP_CALL | LOP_CALLFB)
                     && producer.closure.is_some();
+                // A local stands below the frame of a call or of a chain, which
+                // copies it. What was made there is none, on whichever line.
+                let frame = match reader {
+                    crate::instruction::Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, a, .. }
+                        if index == op.reads.start as usize => Some(Reg(a)),
+                    _ if matches!(opcode(reader), LOP_CONCAT | LOP_CALL | LOP_CALLFB) => Some(ir.value(ir.reads[index]).reg),
+                    _ => None,
+                };
+                let mut copy = ir.reads[index];
+                let in_frame = frame.is_some_and(|frame| loop {
+                    if ir.value(copy).reg < frame {
+                        break false;
+                    }
+                    if copy == value {
+                        break true;
+                    }
+                    let Definition::Result(made) = ir.value(copy).definition else {
+                        break false;
+                    };
+                    let &[source] = ir.operands(made) else { break false };
+                    copy = source;
+                });
+                if in_frame && !callee {
+                    continue;
+                }
                 if self.steps[id.index()].action == Action::Inline
                     && (callee
                         || matches!(
@@ -803,7 +820,7 @@ fn build_plan(
             {
                 Action::Build(build.last)
             }
-            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETLIST
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST
                 if let Some(build) = builds.field(ir, id)
                     && matches!(plan.steps[build.table.index()].action, Action::Build(_)) =>
             {

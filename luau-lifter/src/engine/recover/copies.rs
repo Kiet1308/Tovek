@@ -57,6 +57,14 @@ impl Restored {
         self.calls.iter().any(|calls| !calls.is_empty())
     }
 
+    /// Where instruction `pc` of a function, or its end, stood in the input.
+    pub fn origin(&self, prototype: usize, pc: usize) -> usize {
+        match self.origins.get(prototype) {
+            Some(Some(origins)) => origins.get(pc).map_or(pc, |&origin| origin as usize),
+            _ => pc,
+        }
+    }
+
     /// Make a trace name the instructions of the input: a call stands for the
     /// copy it replaced.
     pub fn locate(&self, trace: &mut cfg::provenance::FunctionTrace) {

@@ -228,6 +228,7 @@ pub(super) fn prepare(
     }
     ast::compound_bases::fold_compound_bases(body);
     ast::fold_tuple_copies::fold_stores(body);
+    ast::cleanup_returns::share_copied_returns(body);
     let inlines = ctx.facts.restored.any() || ctx.facts.inlined.contains(&true);
     let contract = crate::engine::present::builtin_contract(
         request.settings.libraries(),
