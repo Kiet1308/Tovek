@@ -263,7 +263,9 @@ def symbolic_tree(chunk, proto, *, budget=20000, depth=0, _remaining=None, _temp
                 return (tuple(events), ("fastcall", name, a, arguments, call_b, call_c, native, fallback))
             elif name in ("CALL", "GETVARARGS"):
                 if name == "CALL":
-                    result = event(name, read(a), pack(a + 1, b), c)
+                    # The callee cannot tell how many fixed results the caller
+                    # keeps; a result nothing reads is no event of its own.
+                    result = event(name, read(a), pack(a + 1, b), "open" if c == 0 else "fixed")
                     count = c
                 else:
                     if not proto.is_vararg:

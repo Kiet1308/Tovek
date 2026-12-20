@@ -76,7 +76,8 @@ class PrivateValues(unittest.TestCase):
                        constants=[("str", 1)], strings=[b"f"])
         self.proved(direct, call("GETTABLEKS", 4))
         self.refuse(direct, call("GETTABLEKS", 5))
-        self.refuse(direct, call("GETTABLEKS", 4, 2))
+        # A second result nothing reads: the callee cannot tell it was asked for.
+        self.proved(direct, call("GETTABLEKS", 4, 2))
         self.refuse(direct, call("GETGLOBAL", 4))
         wrong = deepcopy(direct)
         wrong.strings = [b"g"]

@@ -133,6 +133,16 @@ class GraphTests(unittest.TestCase):
         bad = chunk([ins('RETURN', 0, 0)])
         self.refuses(bad, bad)
 
+    def test_a_result_nothing_reads_is_no_step_of_its_own(self):
+        # `local a, _ = f(); return a` and `local a = f(); return a`.
+        kept = chunk([ins('MOVE', 1, 0), ins('CALL', 1, 1, 3), ins('RETURN', 1, 2)])
+        dropped = chunk([ins('MOVE', 1, 0), ins('CALL', 1, 1, 2), ins('RETURN', 1, 2)])
+        self.proved(kept, dropped)
+        self.assertEqual(compare_dataflow(kept, dropped)['status'], 'proved')
+        # Returned, the second result is read.
+        read = chunk([ins('MOVE', 1, 0), ins('CALL', 1, 1, 3), ins('RETURN', 1, 3)])
+        self.refuses(read, dropped)
+
     def test_pool_reorder_and_distinct_literal_bits(self):
         a = self.while_loop()
         b = self.while_loop(9)
