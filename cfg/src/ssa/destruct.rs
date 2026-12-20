@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 
-use ast::{LocalRw, RcLocal, Traverse};
+use ast::{LocalRw, RcLocal, SideEffects, Traverse};
 use ast::FxIndexMap as IndexMap;
 use itertools::Itertools;
 use petgraph::{
@@ -1876,6 +1876,36 @@ impl<'a> Destructor<'a> {
             && (self.try_coalesce_copy_by_value(left, right) || self.try_coalesce_copy_by_sharing(left, right))
     }
 
+    /// Whether a copy between a variable closures share and a value of no cell
+    /// may make them one: the value then lives in the cell from where it is
+    /// made, and a closure that runs before the copy (`v = t` after
+    /// `t = {}; t[2] = f()`, where `f` reads `v`) would see it early, half
+    /// made. Statements of the copy's block that run code and fill the value
+    /// may not stand between.
+    fn cell_copy_in_place(&mut self, node: NodeIndex, stat_index: usize, left: Id, right: Id) -> bool {
+        let classes = [self.class_of(left), self.class_of(right)];
+        let cells = classes.map(|class| self.class(class).holds_cell);
+        if cells[0] == cells[1] {
+            return true;
+        }
+        let plain = classes[usize::from(cells[0])];
+        let order = self.order[node.index()];
+        let block = self.function.block(node).unwrap();
+        self.class(plain).locals().all(|local| {
+            let definition = self.locals[local].definition;
+            let name = self.locals.name(local);
+            let fills = |statement: &ast::Statement| statement.has_side_effects()
+                && (statement.values_read().contains(&name) || statement.values_written().contains(&name));
+            definition == Point::NOWHERE
+                || definition.0 & Point::STATEMENT == 0
+                || definition.0 >> 32 != u64::from(order)
+                || {
+                    let at = (definition.0 & (Point::STATEMENT - 1)) as usize;
+                    !block.0.get(at + 1..stat_index).is_some_and(|between| between.iter().any(fills))
+                }
+        })
+    }
+
     fn coalesce_copies_for_block(&mut self, node: NodeIndex, same_register_only: bool, copies: &mut Vec<(usize, Id, Id)>) {
         for stat_index in 0..self.function.block(node).unwrap().len() {
             let ast::Statement::Assign(assign) = &self.function.block(node).unwrap()[stat_index] else { continue };
@@ -1884,7 +1914,9 @@ impl<'a> Destructor<'a> {
                 let number = |local| self.locals.find(local).unwrap();
                 (i, number(left), number(right))
             }));
-            copies.retain(|&(_, left, right)| self.redundant_copy(left, right, same_register_only));
+            copies.retain(|&(_, left, right)| {
+                self.cell_copy_in_place(node, stat_index, left, right) && self.redundant_copy(left, right, same_register_only)
+            });
             if copies.is_empty() { continue; }
             let block = self.function.block_mut(node).unwrap();
             let assign = block[stat_index].as_assign_mut().unwrap();

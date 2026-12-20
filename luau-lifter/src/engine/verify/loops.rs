@@ -57,7 +57,9 @@ pub(super) fn check(
         || pair.step != last.pc
         || next != if numeric { LOP_FORNLOOP } else { LOP_FORGLOOP }
         || !matches!(last.form, Form::Advance)
-        || plan.steps[update.index()].action != Action::Advance
+        // A body that always leaves (`return` at its end) never goes round
+        // again: nothing reaches the step but the first call it stands for.
+        || plan.steps[update.index()].action != if ir.unreachable(step) { Action::Omit } else { Action::Advance }
         || (last.pc.index() + 1).checked_add_signed(back as isize) != Some(head.end.index())
         || last.reads.len() != 0
         || last.writes.len() != 0

@@ -4,7 +4,9 @@
 //! Each `fixtures/<name>.luau` was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false <name>.luau`, with `-O1` for
 //! `branches_without_a_body`, `-O0` for `list_after_a_scoped_local` and
-//! without `--fflags=false` for `key_read_before_a_call`.
+//! without `--fflags=false` for `key_read_before_a_call`;
+//! `table_for_a_shared_variable` with `-O2 -g2`, `loop_returning_its_variable`
+//! with `-O1 -g1`, both without `--fflags=false`.
 
 use luau_lifter::{
     Request,
@@ -153,4 +155,30 @@ fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
         .source;
     assert!(source.contains(" = {\n\t0,\n\t1,\n\t2,\n"), "{source}");
     assert!(source.contains("\tv(7, 8, 9),\n}\n"), "{source}");
+}
+
+/// Luau builds a table in a register of its own and moves it to a variable a
+/// closure shares once it is filled. The older path, which takes `-g2`, made
+/// them one variable from the start: the stores that run code came after the
+/// variable held the table, and the list could not be proved. No output.
+#[test]
+fn a_table_for_a_shared_variable_is_filled_before_it_goes_there() {
+    outputs(include_bytes!("fixtures/table_for_a_shared_variable.luaubc"), |source| {
+        assert!(source.contains("\t\t\t[2] = 1,\n\t\t\ttail(1),\n\t\t\ttail(2),\n\t\t}\n"), "{source}");
+    });
+}
+
+/// A body that always leaves never reaches the step of its loop, and a
+/// variable of the loop a closure shares is returned after its cell closes:
+/// `return x` closes the cell and then reads the register.
+#[test]
+fn a_loop_that_returns_its_shared_variable_is_one_region() {
+    const BYTECODE: &[u8] = include_bytes!("fixtures/loop_returning_its_variable.luaubc");
+    let mut report = EngineReport::default();
+    let source = Request::new(BYTECODE, 1).execute_with_report(&mut report).unwrap().source;
+    assert!(report.functions.iter().all(|row| row.path == "region"), "{source}");
+    assert!(source.contains("\t\titem = item:await()\n\t\treturn item\n\tend\n"), "{source}");
+    assert!(source.contains("\t\titem = 1\n\t\tif item then return item end\n"), "{source}");
+    // The older path, which takes `-g2`, proved no cell for the `return`.
+    outputs(BYTECODE, |source| assert!(source.contains(" = item:await()\n\t\treturn item\n"), "{source}"));
 }
