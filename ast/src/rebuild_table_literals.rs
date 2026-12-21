@@ -740,8 +740,12 @@ impl OpenListSnapshots {
             && !self.safety.upvalue_of(local, function))
     }
 
-    fn snapshots(&mut self, fields: &mut [(Option<RValue>, RValue)], function: Option<usize>) -> Vec<Statement> {
+    /// `crossed`: what the fields wait behind. A local of this function alone
+    /// that nothing there assigns is the same value below, and needs no copy.
+    fn snapshots(&mut self, fields: &mut [(Option<RValue>, RValue)], function: Option<usize>, crossed: &[Statement]) -> Vec<Statement> {
         let mut prefix = Vec::new();
+        let kept = |value: &RValue, captured: &rustc_hash::FxHashSet<u64>| matches!(value, RValue::Local(local)
+            if !captured.contains(&local.stable_id()) && !crossed.iter().any(|statement| writes_local(statement, local)));
         for (key, value) in fields {
             // An owning register key is read by SETTABLE after the value callback.
             let key_last = matches!(key, Some(RValue::Local(local))
@@ -751,7 +755,7 @@ impl OpenListSnapshots {
             if key_last { values.swap(0, 1); }
             for (value, name) in values {
                 let Some(value) = value else { continue; };
-                if matches!(value, RValue::Literal(_)) { continue; }
+                if matches!(value, RValue::Literal(_)) || kept(value, &self.inventory.captured) { continue; }
                 let local = crate::rehoist_constants::unique_local(name, &mut self.inventory.reserved);
                 let mut declaration = Assign::new(vec![local.clone().into()],
                     vec![std::mem::replace(value, local.clone().into())]);
@@ -825,7 +829,10 @@ impl OpenListSnapshots {
             let mut lists = Vec::new();
             let mut endpoint = None;
             let mut proof = ConstructorMotion { object: object.stable_id(), dependencies: Default::default(), remaining: 4096, loops: 0, looped: false };
-            for next in index + 1..block.0.len().min(index + 65) {
+            // A table with room for more items has their store below, past
+            // whatever computes them: the proof's budget bounds the way there.
+            let reach = if waits_for_items(original) { 4096 } else { 65 };
+            for next in index + 1..block.0.len().min(index + reach) {
                 if let Statement::SetList(list) = &block.0[next] {
                     // Another table's items: nothing moves across its store
                     // but the stores into this private one.
@@ -869,13 +876,15 @@ impl OpenListSnapshots {
             if table.hash_padding().is_err() { index += 1; continue; }
             // A private key checker needs no array padding that might overwrite a checked numeric key.
             interleave_checks |= positional > 0 && can_raise;
+            // What stands below the table, and below each of its stores from there.
+            let crossed = block.0[index + 1..end].to_vec();
             let mut prefix = if interleave_checks {
                 let mut check = block.0[index].as_assign().unwrap().clone();
                 // This private table only checks keys; the final constructor retains allocation and layout.
                 check.right[0] = Table::default().into();
                 let mut prefix = vec![check.into()];
                 for field in &mut table.0[..initial_fields] {
-                    prefix.extend(self.snapshots(std::slice::from_mut(field), function));
+                    prefix.extend(self.snapshots(std::slice::from_mut(field), function, &crossed));
                     if let Some(key) = &field.0 {
                         prefix.push(Assign::new(vec![Index::new(object.clone().into(), key.clone()).into()],
                             vec![field.1.clone()]).into());
@@ -883,11 +892,11 @@ impl OpenListSnapshots {
                 }
                 prefix
             } else {
-                self.snapshots(&mut table.0[..initial_fields], function)
+                self.snapshots(&mut table.0[..initial_fields], function, &crossed)
             };
             let mut replacements = Vec::new();
             for (position, field) in stores {
-                let mut prefix = self.snapshots(&mut table.0[field..field + 1], function);
+                let mut prefix = self.snapshots(&mut table.0[field..field + 1], function, &crossed[position - index..]);
                 if can_raise {
                     let mut store = block.0[position].as_assign().unwrap().clone();
                     store.left[0].as_index_mut().unwrap().right = Box::new(table.0[field].0.clone().unwrap());
@@ -897,7 +906,7 @@ impl OpenListSnapshots {
                 replacements.push((position, prefix));
             }
             for (position, fields) in lists {
-                replacements.push((position, self.snapshots(&mut table.0[fields], function)));
+                replacements.push((position, self.snapshots(&mut table.0[fields], function, &crossed[position - index..])));
             }
             replacements.sort_by_key(|(position, _)| *position);
             let mut initializer = block.0[index].as_assign().unwrap().clone();
@@ -1085,6 +1094,11 @@ impl ConstructorRegions {
         self.0.get(from).is_some_and(|&end| end >= to)
     }
 
+    /// The last statement of the constructor that `from` is a part of, or 0.
+    fn end(&self, from: usize) -> usize {
+        self.0.get(from).copied().unwrap_or(0)
+    }
+
     /// Follows statements `from..to` of the block, the first of which moves
     /// to the end of them.
     fn sink(&mut self, from: usize, to: usize) {
@@ -1121,6 +1135,9 @@ fn fold_selects_in(block: &mut Block, usage: &crate::inline_temps::Usages) -> bo
         {
             let Statement::Assign(declaration) = &mut block.0[index] else { unreachable!() };
             declaration.right = vec![value];
+            // No statement of the source stands inside a constructor: a value
+            // of two lines is an item of it all the same, not a variable.
+            local.0.lock().4.declared = false;
             folded.push(index + 1);
         } else if regions.joins(index, index + 2)
             && let Some(value) = guarded_value(&block.0[index], &block.0[index + 1], usage)
@@ -1816,7 +1833,9 @@ fn sink_private_constructor_regions(
         let reach = match proof.initializer(initializer, captured, 0) {
             _ if own.is_none() => 2,
             _ if !declared && captured.contains(&object) => 2,
-            true => 65,
+            // A table that waits for its items goes as far as the store of
+            // them, however much it takes to compute them.
+            true => 65.max((regions.end(index + 1) + 1).saturating_sub(index)),
             false if !declared => 2,
             false => { index += 1; continue; }
         };
@@ -2934,7 +2953,8 @@ mod tests {
                     let key = local("key");
                     let object = local("object");
                     let pure = crate::is_total_pure(&value);
-                    let literal = matches!(value, RValue::Literal(_));
+                    // A literal, and a local nothing assigns before the list, need no copy.
+                    let literal = matches!(value, RValue::Literal(_) | RValue::Local(_));
                     let fields = if split { vec![] } else { vec![(Some(key.clone().into()), value.clone())] };
                     let mut block = Block(vec![declare(&local("change"), closure_capturing(&key)),
                         declare(&object, Table(fields, Default::default(),

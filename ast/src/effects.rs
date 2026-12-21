@@ -106,6 +106,20 @@ pub(crate) fn intrinsic_with_literal_numbers(value: &RValue, is_capture: &impl F
             {
                 Effects::default()
             }
+            // `1 / 0` and `"slot" .. 1` reach no metamethod and raise nothing
+            // ([`crate::is_total_pure`]): what their literals may do is theirs.
+            BinaryOperation::Add | BinaryOperation::Sub | BinaryOperation::Mul | BinaryOperation::Div
+            | BinaryOperation::IDiv | BinaryOperation::Mod | BinaryOperation::Pow
+                if [&*binary.left, &*binary.right].into_iter().all(|value| matches!(value, RValue::Literal(Literal::Number(_)))) =>
+            {
+                Effects::default()
+            }
+            BinaryOperation::Concat
+                if [&*binary.left, &*binary.right].into_iter()
+                    .all(|value| matches!(value, RValue::Literal(Literal::Number(_) | Literal::String(_)))) =>
+            {
+                Effects::default()
+            }
             _ => Effects::DYNAMIC_CALL,
         },
         RValue::IfExpression(_) => Effects::CONDITIONAL,
