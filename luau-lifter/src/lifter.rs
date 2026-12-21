@@ -493,12 +493,29 @@ impl<'a> Lifter<'a> {
         for register in 0..self.debug_ranges.register_count() {
             ranges.clear();
             self.debug_ranges.covering(register as u8, block_start, &mut ranges);
+            // Two variables in one register at once are one value under two
+            // names (`local u = i`, neither assigned again, takes no register
+            // of its own): the register is that of the one that started first,
+            // and of two that start together the one whose scope closes last,
+            // which Luau lists last.
+            if ranges.len() > 1 {
+                let owner = ranges.iter().copied()
+                    .min_by_key(|&index| (debug_locals[index].start_pc, std::cmp::Reverse(index))).unwrap();
+                ranges.clear();
+                ranges.push(owner);
+            }
             let covering = ranges.len();
             // A variable that starts here before anything writes its register
             // has the value the block was entered with: a table filled across
             // blocks (`local t = { a, if c then b else d }`) was made in another.
             let first = definitions.get(&(register as u8)).map_or(block_end, |writes| writes[0].0.min(block_end));
             self.debug_ranges.starting_after_through(register as u8, block_start, first, &mut ranges);
+            // One that starts while the owner is in scope is another name of it.
+            if covering == 1 {
+                let end = debug_locals[ranges[0]].end_pc;
+                let mut at = 0;
+                ranges.retain(|&index| { at += 1; at == 1 || debug_locals[index].start_pc >= end });
+            }
             if let [index] = ranges.as_slice() {
                 let debug = &debug_locals[*index];
                 if let (Some(local), Some(binding)) = (self.register_map.get(debug.register as usize).and_then(Option::as_ref), self.debug_bindings[*index].as_ref()) {
