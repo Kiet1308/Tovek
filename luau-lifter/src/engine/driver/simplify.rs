@@ -175,6 +175,8 @@ pub(super) fn run(
     {
         ptime!(S_CLEANUP_FINAL);
         ast::cleanup_final::cleanup_final(body, script_name);
+        // A branch folded away leaves `local v` above the one `v = ...` kept.
+        ast::local_declarations::join_first_values(body);
     }
     ctx.dump("cleanup_final", body);
     // Normalize boolean/condition shapes (proposal §10): collapse

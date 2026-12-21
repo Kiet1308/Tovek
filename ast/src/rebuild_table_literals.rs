@@ -548,10 +548,16 @@ fn reserve_slots(block: &mut Block, functions: Reserves<'_>) -> Result<(), &'sta
         {
             sized = sized_by_stores(table, rest, &object);
             if !sized {
-                reserve_allocation_slots(table)?;
+                reserve_allocation_slots(table, refilled(rest, &object))?;
             }
             reserve_list_slots(table, rest, &object)?;
         }
+        // A table a variable that was there takes has its stores below it too.
+        let mut again = match constructed_local(&block.0[index]) {
+            Some(object) if block.0[index].as_assign().is_some_and(|assign| !assign.prefix) =>
+                refilled(&block.0[index + 1..], &object),
+            _ => 0,
+        };
         let statement = &mut block.0[index];
         let mut nested = Ok(());
         statement.traverse_rvalues(&mut |value| {
@@ -564,7 +570,7 @@ fn reserve_slots(block: &mut Block, functions: Reserves<'_>) -> Result<(), &'sta
                     }
                     // The first table is the constructor itself.
                     RValue::Table(_) if std::mem::take(&mut sized) => Ok(()),
-                    RValue::Table(table) => reserve_allocation_slots(table),
+                    RValue::Table(table) => reserve_allocation_slots(table, std::mem::take(&mut again)),
                     _ => Ok(()),
                 };
             }
@@ -1021,7 +1027,15 @@ pub(crate) struct ConstructorRegions(Vec<usize>);
 /// Whether `statement` declares a table some field of which may come later.
 pub(crate) fn waits_for_fields(statement: &Statement) -> bool {
     matches!(statement, Statement::Assign(assign) if matches!(&assign.right[..], [RValue::Table(table)]
-        if (0..table.0.len().min(32)).any(|entry| table.waits(entry))))
+        if waits_for_items(table) || (0..table.0.len().min(32)).any(|entry| table.waits(entry))))
+}
+
+/// Whether Luau made room for more list items than `table` has: a SETLIST
+/// further down stores the rest, and what stands before it computes them
+/// (`{ a, [7] = b, if c then d else e }`).
+fn waits_for_items(table: &Table) -> bool {
+    matches!(table.2, crate::TableShape::NewTable { array, .. }
+        if array as usize > table.0.iter().filter(|(key, _)| key.is_none()).count())
 }
 
 impl ConstructorRegions {
@@ -1029,9 +1043,18 @@ impl ConstructorRegions {
         if !block.iter().any(waits_for_fields) { return Self(Vec::new()); }
         let mut waiting: rustc_hash::FxHashMap<RcLocal, (usize, Vec<&Vec<u8>>)> = Default::default();
         let mut ends = Vec::new();
+        let mut lists: rustc_hash::FxHashMap<&RcLocal, usize> = Default::default();
         for (index, statement) in block.iter().enumerate() {
+            if let Statement::SetList(list) = statement {
+                if let Some(&start) = lists.get(&list.object_local) {
+                    ends.resize(block.len(), 0);
+                    ends[start + 1] = index;
+                }
+                continue;
+            }
             let Statement::Assign(assign) = statement else { continue };
             match (&assign.left[..], &assign.right[..]) {
+                ([LValue::Local(local)], [RValue::Table(table)]) if waits_for_items(table) => { lists.insert(local, index); }
                 ([LValue::Local(local)], [RValue::Table(table)]) if matches!(table.2, crate::TableShape::Template { .. }) => {
                     let fields: Vec<_> = table.0.iter().enumerate().filter_map(|(entry, (key, _))| match key {
                         Some(RValue::Literal(crate::Literal::String(key))) if table.waits(entry) => Some(key),
@@ -1331,7 +1354,7 @@ impl ArrayPrediction<'_> {
     }
 }
 
-fn reserve_allocation_slots(table: &mut Table) -> Result<(), &'static str> {
+fn reserve_allocation_slots(table: &mut Table, refilled: usize) -> Result<(), &'static str> {
     let crate::TableShape::NewTable { array, .. } = table.2 else { return Ok(()); };
     let slots = lower_array_keys(table)?;
     let missing = (array as usize).saturating_sub(slots);
@@ -1339,7 +1362,7 @@ fn reserve_allocation_slots(table: &mut Table) -> Result<(), &'static str> {
         if missing > crate::table::MAX_ALLOCATION_PADDING || ends_open(table) {
             return Err(LARGE_ALLOCATION);
         }
-        pad_array_slots(table, slots, array as usize)?;
+        pad_array_slots(table, slots, array as usize, refilled)?;
     }
     table.hash_padding().map(|_| ())
 }
@@ -1391,11 +1414,28 @@ fn reserve_list_slots(table: &mut Table, statements: &[Statement], object: &RcLo
     if slots - listed > stored.saturating_add(MAX_LIST_GAP) {
         return Err(LIST_INDEX_GAP);
     }
-    pad_array_slots(table, listed, slots)?;
+    pad_array_slots(table, listed, slots, refilled(statements, object))?;
     Ok(true)
 }
 
-fn pad_array_slots(table: &mut Table, listed: usize, slots: usize) -> Result<(), &'static str> {
+/// The slots of `object` its list stores fill before anything else may see it.
+fn refilled(statements: &[Statement], object: &RcLocal) -> usize {
+    let mut slots = 0;
+    for statement in statements {
+        match statement {
+            Statement::SetList(list) if &list.object_local == object =>
+                slots = slots.max(list.index.saturating_sub(1).saturating_add(list.values.len())),
+            statement if observed_before(std::slice::from_ref(statement), object, &mut 4096, 0) => break,
+            _ => {}
+        }
+    }
+    slots
+}
+
+/// `covered`: the slots a store fills again before the table is seen, where a
+/// `nil` item clears nothing that lasts (`{ a, [2] = b, if c then d else e }`
+/// stores its second item over `b` as well).
+fn pad_array_slots(table: &mut Table, listed: usize, slots: usize, covered: usize) -> Result<(), &'static str> {
     // With no positional fields, reserve before keyed stores: a computed key
     // may address the array. Luau flushes these nil items before the first key.
     let position = if listed == 0 { 0 } else { table.0.len() };
@@ -1403,10 +1443,10 @@ fn pad_array_slots(table: &mut Table, listed: usize, slots: usize) -> Result<(),
     if table.0[..position].iter().any(|(key, value)| {
         let aliases = match key {
             Some(RValue::Literal(crate::Literal::Number(index))) => {
-                index.fract() == 0.0 && *index > listed as f64 && *index <= slots as f64
+                index.fract() == 0.0 && *index > listed.max(covered) as f64 && *index <= slots as f64
             }
             None | Some(RValue::Literal(_)) => false,
-            Some(_) => true,
+            Some(_) => slots > covered,
         };
         aliases && !matches!(value, RValue::Literal(crate::Literal::Nil))
     }) {
@@ -1763,7 +1803,18 @@ fn sink_private_constructor_regions(
     let mut mentions = LastMentions::default();
     let mut regions = ConstructorRegions::of(&block.0);
     while index + 1 < block.0.len() {
-        let Some(object) = constructed_local(&block.0[index]) else { index += 1; continue; };
+        // A table assigned to the variable it reads (`list = { list and 1,
+        // f() }`) reads the value from before: it takes the entries stored
+        // right below it, and moves nowhere.
+        let own = constructed_local(&block.0[index]);
+        let again = || match &block.0[index] {
+            Statement::Assign(assign) if !assign.prefix && !assign.parallel => match (&assign.left[..], &assign.right[..]) {
+                ([LValue::Local(local)], [RValue::Table(_)]) => Some(local.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(object) = own.clone().or_else(again) else { index += 1; continue; };
         let declared = block.0[index].as_assign().unwrap().prefix;
         if matches!(&block.0[index + 1], Statement::Comment(comment) if comment.trailing) {
             index += 1;
@@ -1775,6 +1826,7 @@ fn sink_private_constructor_regions(
         // What stands right after the table needs no motion. A closure may see
         // more of an assigned one, which Luau fills in its variable as well.
         let reach = match proof.initializer(initializer, captured, 0) {
+            _ if own.is_none() => 2,
             _ if !declared && captured.contains(&object) => 2,
             true => 65,
             false if !declared => 2,
@@ -2487,7 +2539,7 @@ mod tests {
             Default::default(),
             crate::TableShape::NewTable { hash: 1, array: 2 },
         );
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         assert_eq!(table.0[0], (None, nil()));
         assert_eq!(table.0[1], (Some(string("name")), number(10.0)));
         assert_eq!(table.0[2], (None, number(2.0)));
@@ -2658,23 +2710,23 @@ mod tests {
         let mut table = Table(vec![(Some(string("first")), number(1.0)),
             (Some(string("second")), nil())], Default::default(), crate::TableShape::NewTable { hash: 8, array: 0 });
         let original = table.0.clone();
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         assert_eq!(table.0, original);
         assert_eq!(table.to_string().matches("[\"first\"] = nil").count(), 3);
         let padded = table.clone();
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         assert_eq!(table, padded);
         // No field can carry the padding: the legacy constructor prints unchanged.
         for fields in [vec![(None, number(1.0))], vec![(Some(global("key")), number(1.0))]] {
             let mut table = Table(fields, Default::default(), crate::TableShape::NewTable { hash: 8, array: 0 });
             let before = table.0.clone();
-            super::reserve_allocation_slots(&mut table).unwrap();
+            super::reserve_allocation_slots(&mut table, 0).unwrap();
             assert_eq!(table.0, before);
         }
         table.2 = crate::TableShape::NewTable { hash: 1 << 30, array: 0 };
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         table.2 = crate::TableShape::NewTable { hash: 0, array: (crate::table::MAX_ALLOCATION_PADDING + 1) as u32 };
-        assert!(super::reserve_allocation_slots(&mut table).is_err());
+        assert!(super::reserve_allocation_slots(&mut table, 0).is_err());
     }
 
     #[test]
@@ -2682,31 +2734,44 @@ mod tests {
         let mut table = Table(vec![(Some(number(1.0)), nil()),
             (Some(number(2.0)), Call::new(global("many"), vec![]).into())],
             Default::default(), crate::TableShape::NewTable { hash: 0, array: 2 });
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         // SETTABLEN, as the SETLIST of a list item is not.
         assert_eq!(table.to_string(), "{ [1] = nil, [2] = many() }");
         table.2 = crate::TableShape::NewTable { hash: 0, array: 3 };
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         assert_eq!(table.0.len(), 3);
         assert_eq!(table.0[2], (None, nil()));
         table.2 = crate::TableShape::NewTable { hash: 1, array: 3 };
         let fields = table.0.clone();
         for _ in 0..2 {
-            super::reserve_allocation_slots(&mut table).unwrap();
+            super::reserve_allocation_slots(&mut table, 0).unwrap();
             assert!(table.to_string().contains("[1] = nil"));
             assert_eq!(table.0, fields);
         }
         let mut gap = Table(vec![(Some(number(2.0)), number(1.0))],
             Default::default(), crate::TableShape::NewTable { hash: 0, array: 3 });
-        assert!(super::reserve_allocation_slots(&mut gap).is_err());
+        assert!(super::reserve_allocation_slots(&mut gap, 0).is_err());
         let mut mixed = Table(vec![(None, number(1.0)), (Some(number(2.0)), nil()), (None, number(3.0))],
             Default::default(), crate::TableShape::NewTable { hash: 1, array: 2 });
-        super::reserve_allocation_slots(&mut mixed).unwrap();
+        super::reserve_allocation_slots(&mut mixed, 0).unwrap();
         assert!(mixed.to_string().contains("[2] = nil"));
         assert_eq!(mixed.0.len(), 3);
         mixed.0.pop();
         mixed.0[1].1 = number(9.0);
-        assert!(super::reserve_allocation_slots(&mut mixed).is_err());
+        assert!(super::reserve_allocation_slots(&mut mixed, 0).is_err());
+        // A store that fills the slot again leaves nothing of the key to keep.
+        super::reserve_allocation_slots(&mut mixed, 2).unwrap();
+        assert_eq!(mixed.to_string(), "{\n\t1,\n\t[2] = 9,\n\tnil,\n}");
+        // So for a table a variable that was there takes: its stores are below it.
+        let object = RcLocal::default();
+        let again = Table(vec![(None, number(1.0)), (Some(number(3.0)), number(7.0))],
+            Default::default(), crate::TableShape::NewTable { hash: 1, array: 3 });
+        let mut block = Block(vec![
+            Assign::new(vec![object.clone().into()], vec![again.into()]).into(),
+            crate::SetList::new(object, 2, vec![number(2.0), number(3.0)], None).into(),
+        ]);
+        super::reserve_unfolded_table_slots(&mut block, None).unwrap();
+        assert!(block.0[0].to_string().ends_with("[3] = 7,\n\tnil,\n\tnil,\n}"), "{block}");
     }
 
     #[test]
@@ -2714,16 +2779,16 @@ mod tests {
         for keys in [vec![2.0], vec![1.0, 3.0], vec![3.0, 1.0]] {
             let fields: Vec<_> = keys.into_iter().map(|key| (Some(number(key)), number(key * 10.0))).collect();
             let mut table = Table(fields.clone(), Default::default(), crate::TableShape::NewTable { hash: 4, array: 3 });
-            super::reserve_allocation_slots(&mut table).unwrap();
+            super::reserve_allocation_slots(&mut table, 0).unwrap();
             assert_eq!(&table.0[..3], &[(None, nil()), (None, nil()), (None, nil())]);
             assert_eq!(&table.0[3..], &fields);
             let padded = table.clone();
-            super::reserve_allocation_slots(&mut table).unwrap();
+            super::reserve_allocation_slots(&mut table, 0).unwrap();
             assert_eq!(table, padded);
         }
         let fields = vec![(Some(number(1.0)), number(1.0)), (Some(number(3.0)), number(3.0))];
         let mut table = Table(fields.clone(), Default::default(), crate::TableShape::NewTable { hash: 1, array: 3 });
-        assert!(super::reserve_allocation_slots(&mut table).is_err());
+        assert!(super::reserve_allocation_slots(&mut table, 0).is_err());
         assert_eq!(table.0, fields);
     }
 
@@ -2736,11 +2801,11 @@ mod tests {
         let mut block = Block(vec![declare(&object, table.clone().into()),
             crate::SetList::new(object.clone(), 1, vec![number(1.0)],
                 Some(Call::new(global("tail"), vec![]).into())).into()]);
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         assert_eq!(table.0[..2], [(None, nil()), (None, nil())]);
         assert_eq!(table.0[2..], original);
         let reserved = table.clone();
-        super::reserve_allocation_slots(&mut table).unwrap();
+        super::reserve_allocation_slots(&mut table, 0).unwrap();
         assert_eq!(table, reserved);
         // An open tail is refused before mutating the constructor, so the late
         // snapshot recovery can still see the original fields.
@@ -3128,7 +3193,7 @@ mod tests {
             assert_eq!(indexed, scanning);
             assert_eq!(changed, first_value != nil());
             if !changed { assert_eq!(indexed, original); }
-            super::reserve_allocation_slots(&mut indexed).unwrap();
+            super::reserve_allocation_slots(&mut indexed, 0).unwrap();
             assert_eq!(indexed.0.len() + indexed.hash_padding().unwrap().0, 3);
         }
     }

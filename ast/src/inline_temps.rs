@@ -249,7 +249,9 @@ pub fn rebuild_ui_expression_trees(block: &mut Block) -> bool {
         #[cfg(test)]
         chain_probe::record_round();
         let selected = constructors && crate::rebuild_table_literals::fold_constructor_selects(block, &usage);
-        let rebuilt = crate::rebuild_table_literals::rebuild_with_captured(block, &facts.captured, &facts.stable_captured) | selected;
+        // A value folded within a constructor goes into it as an operand,
+        // before the table moves below what computes it.
+        let rebuilt = selected || crate::rebuild_table_literals::rebuild_with_captured(block, &facts.captured, &facts.stable_captured);
         if rebuilt {
             usage = collect_usage(block);
         }

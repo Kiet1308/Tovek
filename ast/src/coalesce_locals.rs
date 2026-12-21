@@ -263,6 +263,12 @@ fn coalesce_generated_locals_in_function_ex(
     let mut captured = FxHashSet::default();
     let mut infos: FxHashMap<RcLocal, LocalInfo> = FxHashMap::default();
     let mut loop_spans: FxHashMap<usize, (usize, usize, Vec<(usize, bool)>)> = FxHashMap::default();
+    // What a constructor still waits for is an operand of it: in a slot it
+    // shares with other values it stays a statement, and the table in pieces.
+    let mut operands = FxHashSet::default();
+    constructor_operands(block, &mut operands);
+    operands.extend(protected.iter().cloned());
+    let protected = &operands;
     collect_block(
         block,
         &mut position,
@@ -438,6 +444,8 @@ struct ScopeGroups {
 /// its own, and a closure starts from its parameters.
 pub fn declared_locals_exceed_limit(block: &Block) -> bool {
     fn scope(statements: &[Statement], mut active: usize) -> bool {
+        // The variables of a loop count where its body is empty too.
+        if active > LOCAL_LIMIT { return true; }
         for statement in statements {
             let mut exceeded = false;
             statement.traverse_rvalues_ref(&mut |value| {
@@ -1476,7 +1484,7 @@ fn scope_function(body: &mut Block, parameters: usize) {
 
 /// [`declared_locals_exceed_limit`] for one function, its closures apart.
 fn own_locals_exceed_limit(statements: &[Statement], mut active: usize) -> bool {
-    statements.iter().any(|statement| {
+    active > LOCAL_LIMIT || statements.iter().any(|statement| {
         let nested = match statement {
             Statement::Assign(assign) if assign.prefix => {
                 active += assign.left.len();
@@ -1652,6 +1660,20 @@ fn folds_into_its_use(info: &LocalInfo) -> bool {
                 && use_.read && !use_.written && use_.branches == definition.branches
         }
         _ => false,
+    }
+}
+
+/// The locals written between a table and the stores of the items it has
+/// room for, or the fields its template names: `{ a, if c then b else d }`.
+fn constructor_operands(block: &Block, kept: &mut FxHashSet<RcLocal>) {
+    fn written(statement: &Statement, kept: &mut FxHashSet<RcLocal>) {
+        statement.visit_local_writes(&mut |local| { kept.insert(local.clone()); true });
+        crate::functions::child_blocks(statement, &mut |child| child.0.iter().for_each(|inner| written(inner, kept)));
+    }
+    let regions = crate::rebuild_table_literals::ConstructorRegions::of(&block.0);
+    for (index, statement) in block.0.iter().enumerate() {
+        if regions.joins(index, index + 1) { written(statement, kept); }
+        crate::functions::child_blocks(statement, &mut |child| constructor_operands(child, kept));
     }
 }
 
@@ -2618,6 +2640,34 @@ mod tests {
         let function = Function { body: Block(declare(LOCAL_LIMIT + 1)), ..Function::default() };
         let closure = Closure { node_origin: Default::default(), function: ByAddress(Arc::new(Mutex::new(function))), upvalues: Vec::new() };
         assert!(declared_locals_exceed_limit(&Block(vec![Call::new(Global::from("run").into(), vec![closure.into()]).into()])));
+        // The variables of a loop are declared whatever its body holds.
+        for (above, exceeds) in [(LOCAL_LIMIT - 2, false), (LOCAL_LIMIT - 1, true)] {
+            let mut around = Block(declare(above));
+            around.push(crate::GenericFor::new(vec![RcLocal::default(), RcLocal::default()],
+                vec![Global::from("items").into()], Block::default()).into());
+            assert_eq!(declared_locals_exceed_limit(&around), exceeds);
+        }
+    }
+
+    #[test]
+    fn what_a_constructor_waits_for_shares_no_slot() {
+        let (table, item, key, other) = (RcLocal::default(), RcLocal::default(), RcLocal::default(), RcLocal::default());
+        // Luau gives the key of `[1] = x` a register too: it is no item.
+
+        let declare = |local: &RcLocal, value: RValue| -> Statement {
+            Assign { prefix: true, ..Assign::new(vec![local.clone().into()], vec![value]) }.into()
+        };
+        let waiting = crate::Table(Vec::new(), Default::default(), crate::TableShape::NewTable { hash: 0, array: 1 });
+        let block = Block(vec![
+            declare(&other, Global::from("above").into()),
+            declare(&table, waiting.into()),
+            declare(&item, Global::from("value").into()),
+            crate::SetList::new(table.clone(), 1, vec![item.clone().into()], None).into(),
+            declare(&key, Literal::Number(1.0).into()),
+        ]);
+        let mut operands = FxHashSet::default();
+        constructor_operands(&block, &mut operands);
+        assert_eq!(operands, FxHashSet::from_iter([item]));
     }
 
     #[test]
