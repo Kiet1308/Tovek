@@ -94,8 +94,10 @@ impl Powers<'_> {
             Some(Value::Number(_)) if pow => return,
             Some(Value::Number(base)) => {
                 let computed = if power == 2.0 { base * base } else if power == 3.0 { base * base * base } else { base.sqrt() };
-                if computed.is_nan() || computed.to_bits() == base.powf(power).to_bits() { return; }
-                Literal::Number(computed).into()
+                let folded = base.powf(power);
+                if computed.to_bits() == folded.to_bits() || computed.is_nan() && folded.is_nan() { return; }
+                // `sqrt` of the negative infinity is no number, and its `pow` is the positive one.
+                Literal::Number(if computed.is_nan() { f64::NAN.copysign(-1.0) } else { computed }).into()
             }
             // shortcut: `x ^ 2` stays, which rounds differently once in two thousand.
             _ if pow && self.library && power != 2.0 => Call::new(
@@ -117,8 +119,8 @@ mod tests {
         let number = |value: f64| RValue::from(Literal::Number(value));
         let power = |base: RValue, power: f64| RValue::from(Binary::new(base, number(power), BinaryOperation::Pow));
         for (pow, expected) in [
-            (false, "local base = -0\nreturn -0, 2 ^ 3, 5 ^ 2, 1.5625e-14, x ^ 3, x ^ 7"),
-            (true, "local base = -0\nreturn base ^ 0.5, 2 ^ 3, 5 ^ 2, (0.005 ^ 2) ^ 3, math.pow(x, 3), x ^ 7"),
+            (false, "local base = -0\nreturn -0, 2 ^ 3, 5 ^ 2, 1.5625e-14, x ^ 3, x ^ 7, (0 / 0), (-1) ^ 0.5"),
+            (true, "local base = -0\nreturn base ^ 0.5, 2 ^ 3, 5 ^ 2, (0.005 ^ 2) ^ 3, math.pow(x, 3), x ^ 7, (-1e999) ^ 0.5, (-1) ^ 0.5"),
         ] {
             let base = RcLocal::new(Local::new(Some("base".into())));
             let unknown = || RValue::from(Global::from("x"));
@@ -127,7 +129,8 @@ mod tests {
             let mut body = Block(vec![
                 declared.into(),
                 Return::new(vec![power(base.into(), 0.5), power(number(2.0), 3.0), power(number(5.0), 2.0),
-                    power(power(number(0.005), 2.0), 3.0), power(unknown(), 3.0), power(unknown(), 7.0)]).into(),
+                    power(power(number(0.005), 2.0), 3.0), power(unknown(), 3.0), power(unknown(), 7.0),
+                    power(number(f64::NEG_INFINITY), 0.5), power(number(-1.0), 0.5)]).into(),
             ]);
             let far = if pow { EXPONENTS.iter().map(|power| (4, power.to_bits())).collect() } else { FxHashSet::default() };
             keep_computed_powers(&mut body, 4, &far, true);
