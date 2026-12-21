@@ -211,8 +211,8 @@ impl Webs {
             return;
         }
         let n = ir.values.len();
-        // (register, range, first version stored after the nil)
-        let mut open: Vec<(Reg, u32, Option<ValueId>)> = Vec::new();
+        // (register, range, first version stored after the nil, the nil)
+        let mut open: Vec<(Reg, u32, Option<ValueId>, OpId)> = Vec::new();
         for (i, op) in ir.ops.iter().enumerate() {
             let range = flow.lexical[op.block.index()];
             for slot in op.writes.indices() {
@@ -221,14 +221,15 @@ impl Webs {
                 if inner(value) || usize::from(reg.0) < parameters {
                     continue;
                 }
-                let at = open.iter().position(|&(held, outer, _)| held == reg && flow.encloses(outer, range));
+                let at = open.iter().position(|&(held, outer, ..)| held == reg && flow.encloses(outer, range));
                 // An operand in the frame of what reads it: Luau gives a
                 // register to a temporary only once the local in it is out
                 // of scope, as at the end of a `do` block. `return a, b`
                 // reads locals where they are.
                 if let Some(at) = at
-                    && self.operand(ir, flow, value)
-                    && opcode(ir.instruction(flow.reads[value.index()].1)) != LOP_RETURN
+                    && (self.operand(ir, flow, value)
+                        && opcode(ir.instruction(flow.reads[value.index()].1)) != LOP_RETURN
+                        || super::constructors::field_operand(ir, &flow.reads, value, open[at].3))
                 {
                     open.remove(at);
                     continue;
@@ -246,7 +247,7 @@ impl Webs {
                     && !copied(op)
                 {
                     open.retain(|&(held, ..)| held != reg);
-                    open.push((reg, range, None));
+                    open.push((reg, range, None, OpId(i as u32)));
                 }
             }
         }

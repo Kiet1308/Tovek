@@ -683,8 +683,13 @@ impl<'code> Builder<'_, 'code> {
                 let passed = reads == 0
                     && matches!(after.exit, Exit::Value { head: None, tree, .. }
                         if matches!(self.flow.nodes[tree.index()], Node::Value { value, .. } if value == output));
+                // `(if c then a else b) or d` tests the value and may keep it.
+                let kept = reads == 1
+                    && matches!(after.exit, Exit::Test { head, yes, no, .. } if head == reader
+                        && [yes, no].iter().any(|goal| goal.itself
+                            .is_some_and(|join| self.argument(join, goal.edge) == Some(output))));
                 part.plain &= after.plain
-                    && self.ir.value(output).uses == 1
+                    && self.ir.value(output).uses == 1 + u32::from(kept)
                     && (reads == 1 || passed);
                 part.reach = part.reach.max(after.reach);
                 if reads == 1 {

@@ -66,6 +66,8 @@ impl Storage {
                     && writes.len() == 1
                     && value.uses != 0
                     && !operand
+                    && !matches!(ir.value(initial).definition, Definition::Result(declared)
+                        if super::constructors::field_operand(ir, reads, ValueId(slot as u32), declared))
                 {
                     slots.updates.push((ValueId(slot as u32), initial));
                 }

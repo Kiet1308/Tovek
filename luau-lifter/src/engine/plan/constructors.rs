@@ -26,6 +26,21 @@ pub(super) fn in_frame(ir: &FunctionIr<'_>, reader: OpId) -> bool {
     }
 }
 
+/// A key or a value of a field of a table made after `declared`, in a register
+/// below: the local a nil declared there is out of scope, or the table would
+/// stand above it (`do local a, b = f() end`, then `{ [1] = x }`).
+pub(super) fn field_operand(ir: &FunctionIr<'_>, reads: &[(u32, OpId)], value: ValueId, declared: OpId) -> bool {
+    let (count, reader) = reads[value.index()];
+    ir.value(value).uses == 1
+        && count == 1
+        && matches!(opcode(ir.instruction(reader)), LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN)
+        && ir.operands(reader)[0] != value
+        && matches!(ir.value(ir.operands(reader)[0]).definition, Definition::Result(table)
+            if table > declared
+                && matches!(opcode(ir.instruction(table)), LOP_NEWTABLE | LOP_DUPTABLE)
+                && ir.value(ir.operands(reader)[0]).reg < ir.value(value).reg)
+}
+
 /// The constant that names the field of a store.
 fn field_key(ir: &FunctionIr<'_>, store: OpId) -> Option<usize> {
     match ir.instruction(store) {
