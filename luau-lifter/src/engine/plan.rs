@@ -641,14 +641,17 @@ fn build_plan(
         plan.sites.push(Site::Parameter);
     }
     plan.binding_count = parameters;
+    let mut web_sites = vec![None; ir.values.len()];
+    for &(web, site) in &webs.sites {
+        web_sites[web as usize].get_or_insert(site);
+    }
     // Every version of a variable takes the binding of its first one.
     let shared = |plan: &mut RegionPlan, root: u32| {
         if plan.bindings[root as usize].is_none() {
-            let site = webs.sites.iter().find(|&&(web, _)| web == root);
+            let site = web_sites[root as usize];
             plan.bindings[root as usize] = Some(BindingId(plan.binding_count as u32));
             plan.binding_count += 1;
-            plan.sites
-                .push(site.map_or(Site::At(OpId(0)), |&(_, site)| site));
+            plan.sites.push(site.unwrap_or(Site::At(OpId(0))));
         }
         plan.bindings[root as usize].unwrap()
     };

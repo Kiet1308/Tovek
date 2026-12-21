@@ -21,6 +21,8 @@ pub(super) struct Variables {
     entry: Vec<u32>,
     /// (variable, operation) of every store into those, in order.
     stores: Vec<(BindingId, OpId)>,
+    /// (body head block, step block) of every `Action::For` in `plan.steps`.
+    for_loops: Vec<(BlockId, BlockId)>,
 }
 
 fn fault(reason: &'static str) -> Issue {
@@ -137,6 +139,7 @@ impl Variables {
             }
         }
         let mut stores = Vec::new();
+        let mut for_loops = Vec::new();
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
             let reach = |binding: BindingId| {
@@ -148,6 +151,9 @@ impl Variables {
             };
             match plan.steps[i].action {
                 action @ (Action::Bind | Action::For { .. }) => {
+                    if let Action::For { step, .. } = action {
+                        for_loops.push((BlockId(op.block.0 + 1), step));
+                    }
                     for slot in op.writes.indices() {
                         let binding = plan.bindings[slot].unwrap();
                         if action == Action::Bind {
@@ -202,6 +208,7 @@ impl Variables {
             entry: vec![PENDING; several.len() * blocks],
             several,
             stores,
+            for_loops,
         };
         variables.follow(ir, plan, sources)?;
         Ok(variables)
@@ -246,6 +253,19 @@ impl Variables {
         {
             return Err(fault("overlapping_binding"));
         }
+        let mut kept_all: Vec<(BindingId, BlockId, BlockId)> = plan
+            .decisions
+            .iter()
+            .filter(|decision| decision.kind == DecisionKind::Kept)
+            .filter_map(|decision| {
+                Some((
+                    plan.bindings[decision.output.index()]?,
+                    ir.op(decision.head).block,
+                    decision.last,
+                ))
+            })
+            .collect();
+        kept_all.sort_unstable();
         let mut events: Vec<(OpId, u32)> = Vec::new();
         let mut exit = vec![PENDING; blocks];
         let mut last = vec![PENDING; blocks];
@@ -287,18 +307,11 @@ impl Variables {
             exit.fill(PENDING);
             // The outcome of a guard that does not keep its value overwrote
             // whatever the variable held.
-            let kept: Vec<_> = plan
-                .decisions
-                .iter()
-                .filter(|decision| {
-                    decision.kind == DecisionKind::Kept
-                        && plan.bindings[decision.output.index()] == Some(binding)
-                })
-                .map(|decision| (ir.op(decision.head).block, decision.last, decision.output))
-                .collect();
+            let kept = &kept_all[kept_all.partition_point(|&(b, ..)| b < binding)
+                ..kept_all.partition_point(|&(b, ..)| b <= binding)];
             let outside = |source: BlockId, block: usize| {
                 above.is_some_and(|head| head.index() == block) && source.index() < block
-                    || kept.iter().any(|&(first, last, _)| {
+                    || kept.iter().any(|&(_, first, last)| {
                         first <= source && source <= last && block > last.index()
                     })
             };
@@ -425,10 +438,10 @@ impl Variables {
                     .loops
                     .iter()
                     .any(|around| repeats(around.head, around.latch))
-                && !ir.ops.iter().enumerate().any(|(i, op)| {
-                    matches!(plan.steps[i].action, Action::For { step, .. }
-                        if repeats(BlockId(op.block.0 + 1), step))
-                })
+                && !self
+                    .for_loops
+                    .iter()
+                    .any(|&(head, step)| repeats(head, step))
         })
     }
 }
