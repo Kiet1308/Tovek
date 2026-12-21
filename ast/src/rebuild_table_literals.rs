@@ -451,8 +451,9 @@ fn rebuild_current_block(block: &mut Block, captured: &rustc_hash::FxHashSet<RcL
                 Some(placement) => placement,
                 // Luau emits SETLIST for a constructor's list items only: a
                 // store before one was an entry of the constructor itself,
-                // listed key included (`{[0] = nil, [-0] = v, item}`).
-                None if set_list_follows(rest, &object_local) => {
+                // listed key included (`{[0] = nil, [-0] = v, item}`), and so
+                // past the values of the items, which are statements until then.
+                None if items_ahead(rest, &object_local) => {
                     appended_slot_keys = true;
                     Placement::Append
                 }
@@ -461,7 +462,7 @@ fn rebuild_current_block(block: &mut Block, captured: &rustc_hash::FxHashSet<RcL
             if !keeps_template_layout(table, placement, key, value) {
                 // A constructor may repeat a nil key: retain the later store
                 // when replacing the earlier one would change collision history.
-                if !set_list_follows(rest, &object_local) || !crate::table::table_takes_entry_between_items(table, key) { break; }
+                if !items_ahead(rest, &object_local) || !crate::table::table_takes_entry_between_items(table, key) { break; }
                 appended_slot_keys = true;
                 placement = Placement::Append;
             }
@@ -1470,19 +1471,6 @@ fn writes_local(statement: &Statement, local: &RcLocal) -> bool {
             Statement::GenericFor(node) => node.block.lock().0.iter().any(|statement| writes_local(statement, local)),
             _ => false,
         }
-}
-
-/// Whether the run of stores to `object` that `statements` starts with ends
-/// at a SETLIST of it.
-fn set_list_follows(statements: &[Statement], object: &RcLocal) -> bool {
-    for statement in statements {
-        match statement {
-            Statement::SetList(list) => return &list.object_local == object,
-            statement if statement.as_assign().and_then(|assign| field_assignment_parts(assign, object)).is_some() => {}
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// Whether a SETLIST of `object` comes within `statements`, past nothing that
