@@ -9,7 +9,11 @@
 //! `key_in_the_register_of_an_ended_local` and `value_of_a_folded_branch` with
 //! `-O0 -g1`, `named_copy_of_a_loop_variable` with `-O1 -g2`,
 //! `table_that_reads_its_variable` with `-O2 -g0`, `swap_of_named_variables`
-//! and `loop_beside_the_capture` with `-O1 -g2`.
+//! and `loop_beside_the_capture` with `-O1 -g2`, `two_tables_after_a_block`
+//! with `-O0 -g1`, `method_of_a_long_string` with `-O2 -g2`,
+//! `loop_beside_a_capture_without_lines` with `-O1 -g0`,
+//! `captures_in_two_branches`, `tests_of_a_known_value` and
+//! `key_stored_again_between_items` with `-O1 -g1`.
 
 use luau_lifter::{
     Request,
@@ -133,5 +137,78 @@ fn a_loop_beside_the_capture_changes_the_same_variable() {
         assert!(source.contains("\t\tfor index = 1, math.min(#text, 4) do\n\t\t\ttext ..= piece\n\t\tend\n"), "{source}");
         assert!(source.contains("\t\t\ttext ..= \"x\"\n"), "{source}");
         assert!(source.trim_end().ends_with("report(text)"), "{source}");
+    });
+}
+
+/// "an open SETLIST without a proved native constructor": the items and keys
+/// of two tables go into the registers of locals declared without a value in
+/// a block that ended. A table made since stands in a register below those,
+/// which a local still in scope would not allow: they are temporaries, also
+/// where a test among the items puts a join between one and its only read.
+#[test]
+fn items_above_two_tables_are_no_stores_into_ended_locals() {
+    outputs(include_bytes!("fixtures/two_tables_after_a_block.luaubc"), |source| {
+        assert!(source.contains(" = {\n\tmake() == 1,\n\t2,\n\t[1] = 5e-324,\n\t\"x\",\n\tk = 3,\n\tmore(),\n}\n"), "{source}");
+        assert!(source.contains("\tmore(1, 2) == true,\n\tselect(\"#\", ...),\n\t[1] = 5e-324,\n\t\"x\",\n\t[\"nil\"] = tostring(true),\n\tmore(4, 0),\n}\n"), "{source}");
+    });
+}
+
+/// A constant loaded on a line above the call that reads it was taken for a
+/// variable's (`local text = "kept"`, then `text = text:sub(2, 3)`). A long
+/// string starts a line above the method called on it: it is the operand,
+/// and the table it goes into needs no variable beside it.
+#[test]
+fn a_string_of_two_lines_is_the_operand_of_its_method() {
+    outputs(include_bytes!("fixtures/method_of_a_long_string.luaubc"), |source| {
+        assert!(source.contains("\t[1.5] = (\"long\\nstring\"):sub(3, 3),"), "{source}");
+        assert!(!source.contains("constructorValue"), "{source}");
+        assert!(source.contains("local text = \"kept\"\nreport(text)\ntext = text:sub(2, 3)\n"), "{source}");
+    });
+}
+
+/// Without line information any function may have been inlined elsewhere,
+/// and the values of a variable before its capture were then left apart.
+#[test]
+fn a_loop_beside_the_capture_needs_no_line_information() {
+    outputs(include_bytes!("fixtures/loop_beside_a_capture_without_lines.luaubc"), |source| {
+        assert!(source.contains("\t\tfor _ = 1, math.min(#v, 4) do\n\t\t\tv ..= piece\n\t\tend\n"), "{source}");
+        assert!(source.trim_end().ends_with("report(v)"), "{source}");
+    });
+}
+
+/// Two closures took one variable, each in its own arm of an `if`, and the
+/// variable ended after both: no block has both open, so what the second arm
+/// stored after its closure went to a variable the closure never saw.
+#[test]
+fn closures_in_two_arms_hold_one_variable() {
+    outputs(include_bytes!("fixtures/captures_in_two_branches.luaubc"), |source| {
+        assert!(source.contains("\tv -= 1\n\tbump(2)\n\tv -= 1\n"), "{source}");
+    });
+}
+
+/// Inside `if value == "a"` the value is known, which printed `"a" == "b"`,
+/// `nil ~= nil` and `check("a")`. It decides the tests it can; the others,
+/// and every other read, keep the variable.
+#[test]
+fn a_known_value_decides_a_test_or_stays_a_variable() {
+    outputs(include_bytes!("fixtures/tests_of_a_known_value.luaubc"), |source| {
+        assert!(source.contains("\t\tif p == \"b\" then\n\t\t\treport(p2)\n\t\tend\n"), "{source}");
+        assert!(source.contains("\n\t\treport(\"same\")\n"), "{source}");
+        assert!(source.contains("\t\tif check(p) then\n\t\t\treport(p < p2)\n"), "{source}");
+        assert!(source.contains("\tif p == nil then\n\t\treport(\"nil\")\n\tend\n"), "{source}");
+        assert!(!source.contains("never"), "{source}");
+        assert!(source.contains("\t\t\tv = false\n\t\telse\n\t\t\tlocal v2 = p2[key]\n\t\t\tv = shaped(v2, v2)\n\t\tend\n"), "{source}");
+    });
+}
+
+/// "array allocation padding that could overwrite an explicit key": a
+/// constructor gives a key twice, and the values of the items after the
+/// second store were still statements between that store and the items.
+#[test]
+fn a_key_given_twice_stays_in_its_constructor() {
+    outputs(include_bytes!("fixtures/key_stored_again_between_items.luaubc"), |source| {
+        for entry in ["[3] = \"first\",", "make(),", "[3] = \"second\","] {
+            assert!(source.contains(entry), "{source}");
+        }
     });
 }
