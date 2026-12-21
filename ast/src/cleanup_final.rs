@@ -270,6 +270,7 @@ fn simplify_constant_block(
                     let mut selected = selected.lock();
                     changed |=
                         simplify_constant_block(&mut selected, captured, &mut selected_state);
+                    changed |= lift_decided_tail(&mut selected);
                     let can_flatten = block_can_flatten_into_parent(&selected);
                     let statements = can_flatten.then(|| std::mem::take(&mut selected.0));
                     (can_flatten, statements)
@@ -301,6 +302,9 @@ fn simplify_constant_block(
                     simplify_constant_block(&mut node.then_block.lock(), captured, &mut then_state);
                 changed |=
                     simplify_constant_block(&mut node.else_block.lock(), captured, &mut else_state);
+                // One arm at a time: equal arms may be one block.
+                changed |= lift_decided_tail(&mut node.then_block.lock());
+                changed |= lift_decided_tail(&mut node.else_block.lock());
             }
             *state = intersect_states(&then_state, &else_state);
             // A variable an arm assigns is one the source keeps for a later
@@ -358,21 +362,39 @@ fn replace_constants(value: &mut RValue, state: &ConstantState) -> bool {
     }
     #[cfg(test)]
     CONSTANT_VALUE_VISITS.with(|visits| visits.set(visits.get() + 1));
-    if let RValue::Local(local) = value
-        && let Some(constant) = state.get(local)
-    {
-        *value = RValue::Literal(constant.clone());
-        return true;
+    decide_tests(value, state)
+}
+
+/// What a known value decides of a condition: the truth of the local, and its
+/// equality with a literal. Elsewhere the local stays, for `f(v)` and `v < 5`
+/// say more than `f(3)` and `3 < 5`. Another string or number is no answer
+/// either: the branch the bytecode has for it stays with its test.
+fn decide_tests(value: &mut RValue, state: &ConstantState) -> bool {
+    use crate::BinaryOperation as Op;
+    match value {
+        RValue::Local(local) => {
+            let Some(constant) = state.get(local) else { return false };
+            *value = RValue::Literal(constant.clone());
+            true
+        }
+        RValue::Unary(unary) if unary.operation == crate::UnaryOperation::Not => decide_tests(&mut unary.value, state),
+        RValue::Binary(binary) if matches!(binary.operation, Op::And | Op::Or) =>
+            decide_tests(&mut binary.left, state) | decide_tests(&mut binary.right, state),
+        RValue::Binary(binary) if matches!(binary.operation, Op::Equal | Op::NotEqual) => {
+            let (local, literal) = match (&*binary.left, &*binary.right) {
+                (RValue::Local(local), RValue::Literal(literal))
+                | (RValue::Literal(literal), RValue::Local(local)) => (local, literal),
+                _ => return false,
+            };
+            let Some(constant) = state.get(local) else { return false };
+            let plain = |literal: &Literal| matches!(literal, Literal::Nil | Literal::Boolean(_));
+            let equal = constant == literal;
+            if !equal && !plain(constant) && !plain(literal) { return false; }
+            *value = Literal::Boolean(equal == (binary.operation == Op::Equal)).into();
+            true
+        }
+        _ => false,
     }
-    if matches!(value, RValue::Closure(_)) {
-        return false;
-    }
-    let mut changed = false;
-    value.visit_rvalues_mut(&mut |child| {
-        changed |= replace_constants(child, state);
-        true
-    });
-    changed
 }
 
 fn update_state_after_statement(
@@ -427,7 +449,8 @@ fn refine_guard(condition: &RValue, taken: bool, captured: &FxHashSet<RcLocal>, 
                             && n.abs().to_bits() != std::f64::consts::PI.to_bits(),
                         _ => false,
                     };
-                    if exact && !captured.contains(local) { state.insert(local.clone(), literal.clone()); }
+                    // A value known already stays: a test for another one stays in the output.
+                    if exact && !captured.contains(local) { state.entry(local.clone()).or_insert_with(|| literal.clone()); }
                 }
             }
         }
@@ -440,6 +463,20 @@ fn intersect_states(left: &ConstantState, right: &ConstantState) -> ConstantStat
         .filter(|(local, value)| right.get(*local) == Some(*value))
         .map(|(local, value)| (local.clone(), value.clone()))
         .collect()
+}
+
+/// `else if true then local v = f() ... end end`: a decided `if` that ends an
+/// arm keeps a block only for what it declares, and the arm ends there too.
+/// The arm takes the statements, and the `elseif true then` is an `else`.
+fn lift_decided_tail(arm: &mut Block) -> bool {
+    let Some(Statement::If(node)) = arm.0.last() else { return false };
+    let RValue::Literal(Literal::Boolean(taken)) = node.condition else { return false };
+    let selected = if taken { node.then_block.clone() } else { node.else_block.clone() };
+    let mut selected = selected.lock();
+    if selected.0.iter().any(|statement| matches!(statement, Statement::Label(_) | Statement::Goto(_))) { return false; }
+    arm.0.pop();
+    arm.0.append(&mut selected.0);
+    true
 }
 
 fn block_can_flatten_into_parent(block: &Block) -> bool {
