@@ -3,11 +3,11 @@
   <img alt="Tovek" src="docs/assets/brand/tovek-logo.svg" height="64">
 </picture></h1>
 
-**A high-readability, high-performance Luau decompiler.** **Tovek V2.7**
+**A high-readability, high-performance Luau decompiler.** **Tovek V3 Beta**
 
-[**Download V2.7 for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v2.7) · [What’s new in V2.7](https://kiet1308.github.io/Tovek/changelog/v2.7/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
+[**Download V3 Beta for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v3-beta) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [What’s new in V3 Beta](https://kiet1308.github.io/Tovek/changelog/v3-beta/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
 
-Builds are published for Windows x86_64, Linux x86_64, Linux aarch64 and macOS on Apple silicon. Each package holds the two programs, `luau-lifter` (CLI) and `web-server` (local HTTP server), plus the licence; the executor client scripts live in this repository. The release tag is `v2.7`; Rust package versions are `2.7.0`.
+Builds are published for Windows x86_64, Linux x86_64, Linux aarch64 and macOS on Apple silicon. Each package holds the two programs, `luau-lifter` (CLI) and `web-server` (local HTTP server), plus the licence; the executor client scripts live in this repository. The release tag is `v3-beta`; Rust package versions are `3.0.0-beta.1`.
 
 [**💬 Join the Tovek Discord →**](https://discord.gg/phY6VUDSF7)
 
@@ -23,6 +23,26 @@ stay local and must not be committed or uploaded to GitHub, including release
 assets, workflow artifacts or Git LFS.
 
 ---
+
+## What's new in V3 Beta
+
+| | Tovek V2.7 | **Tovek V3 Beta** |
+|---|---|---|
+| 1,500 random game scripts, one thread | 4.66 s | **2.84 s** |
+| The 330 largest scripts, one thread each | 34.2 s | **12.3 s** |
+| The slowest script found (351 KB) | 3,690 ms | **73 ms** |
+| Scripts it cannot decompile, of 46,504 from 13 games | 75 | **0** |
+| Rebuilt helper calls in those scripts | 56,263 | **74,843** |
+| Test programs that still behave the same, of 1,555 | 1,527 | **1,555** |
+| [DIX](https://kiet1308.github.io/Tovek/dix/), out of 100 | 77.4 | **89.4** |
+
+V3 Beta has a new core. It reads a whole function first (facts, then one
+intermediate form), plans how the source should look, verifies that plan against
+the bytecode, and only then writes the code. The new core builds about 90% of the
+functions; the older engine still does the rest, and every script compiled with
+full debug info (`-g2`). Single files take `-o` and `--threads`, and
+`--no-deinline` leaves the compiler's copies in place. See the
+[V3 Beta release notes](https://kiet1308.github.io/Tovek/changelog/v3-beta/).
 
 ## What's new in V2.5
 

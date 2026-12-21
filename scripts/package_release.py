@@ -62,13 +62,16 @@ def main():
     parser.add_argument('--out', type=pathlib.Path, required=True)
     args = parser.parse_args()
     # Two tag schemes: the first V2 build was `v2-v0.1` ("V2 v0.1"); later
-    # releases use the product version directly, e.g. `v2.1` ("V2.1").
+    # releases use the product version directly, e.g. `v2.1` ("V2.1"). The beta
+    # of V3 is `v3-beta` ("V3 Beta").
     if re.fullmatch(r'v2-v\d+\.\d+(?:\.\d+)?', args.tag):
         display = 'V2 ' + args.tag.removeprefix('v2-')
     elif re.fullmatch(r'v2\.\d+(?:\.\d+)?', args.tag):
         display = 'V' + args.tag.removeprefix('v')
+    elif args.tag == 'v3-beta':
+        display = 'V3 Beta'
     else:
-        parser.error('expected a V2 release tag such as v2.1 or v2-v0.1')
+        parser.error('expected a release tag such as v2.1, v2-v0.1 or v3-beta')
     suffix = '.exe' if args.platform.startswith('windows') else ''
     cli = (args.bin_dir / ('luau-lifter' + suffix)).resolve()
     server = (args.bin_dir / ('web-server' + suffix)).resolve()

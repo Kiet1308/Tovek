@@ -1,45 +1,49 @@
-Tovek V2.7 gives back more of what the Luau compiler took away, and decompiles
-every edge case we have found exactly.
+Tovek V3 Beta has a new core. It reads the whole function first, decides how the
+source should look, checks that plan against the bytecode, and only then writes
+the code down. The result is faster, more exact and easier to read.
+
+Speed, against V2.7 on the same PC (Core Ultra 9 285K)
+- 1,500 random game scripts, one thread: 4.66 s -> 2.84 s, 1.6 times faster.
+- The 330 largest scripts, one thread each: 34.2 s -> 12.3 s, 2.8 times faster.
+- The slowest script we found (351 KB): 3,690 ms -> 73 ms, 50 times faster.
+- 46,504 scripts from 13 games (270 MB) on 24 threads: 14.9 s with the files
+  already in memory, about 24 s for the very first run. None failed. V2.7 cannot
+  decompile 75 of them.
 
 De-inlining
-- Copies Luau pasted into their callers come back as calls in more places:
-  helpers whose early return from a loop became a store and a break, copies
-  whose constants Luau folded through branches, locals and math.pow, copies
-  inside other copies, copies split by a declaration the caller evaluated in
-  between, and calls that forward their varargs.
-- Every rebuilt call is checked twice: the helper, specialized to the call's
-  constant arguments, must match the copy exactly, and evaluating the arguments
-  first must change nothing the copy observed. Where the bytecode's line
-  numbers show none of a helper's code in a function, a match there is code the
-  author wrote, and it stays as written.
-- Four real games (9,987 scripts): 8,474 -> 9,623 rebuilt helper calls.
+- 74,843 calls that the Luau compiler had copied into their callers come back in
+  those 13 games. V2.7 brings back 56,263.
+- Loops that the compiler had unrolled roll back up.
+- Every call brought back still has a comment beside it: the game does not really
+  call the function there, so a hook will not see that place.
 
-Exactness
-- 341 edge-case fixtures at -O0, -O1 and -O2: 1,023 of 1,023
-  runs decompile, recompile and print what the original prints (V2.6.1: 965).
-- 658 review cases: 0 decompiled wrong (V2.6.1: 93).
-- 9,000 fresh typed fuzz programs: no wrong output. Hand-patched bytecode no
-  source can spell is refused, never printed as something else.
-- Table constructors keep their bytecode's allocation, so pairs visits keys in
-  the same order, including explicit array keys beside record keys.
+Reading
+- Line numbers in the bytecode decide where tables, conditions and long calls
+  break, so the code keeps the shape its author gave it.
+- Better names from how a value is made and used, a module named after its file,
+  swaps on one line, early returns that stay early.
 
-Names and presentation
-- Names from evidence for rebuilt calls, running extremes, sets, collection
-  elements, stored clock readings and documented Roblox APIs. Four games:
-  generated names 60,491 -> 58,668; output 1.5% shorter.
-- Guard clauses, bottom-tested loops and one-shot loops read as written; do
-  blocks keep their scope; Roblox vector constants print as Vector3.new.
+Being right
+- 1,555 test programs, decompiled, compiled again and run: all 1,555 still do the
+  same thing (V2.7: 1,527).
+- 2,368 tests run on every change. Where Tovek cannot be sure, it says so and
+  prints no code instead of code that might be wrong.
+- DIX, our open index for Luau decompilers: 89.4 out of 100, from 77.4.
 
-Scale
-- Long functions no longer grow passes quadratically, and the HTTP server
-  streams large batches and returns memory when idle. Decompile time on the
-  four games is about the same as V2.6.1.
+Command line
+- -o and --threads for a single file, --no-deinline to leave the copies in place.
+
+Why it is a beta
+- The new core builds about 90% of the functions. The older engine still does the
+  rest, and scripts that were compiled with full debug info. The official V3 will
+  use the new core for everything.
 
 Downloads: Windows x86_64, Linux x86_64, Linux aarch64 and macOS (Apple silicon).
 Each package contains luau-lifter (CLI), web-server (local HTTP server), and the
 MIT licence. SHA256SUMS.txt lists the checksums.
 
-Release notes: https://kiet1308.github.io/Tovek/changelog/v2.7/
-Film: https://kiet1308.github.io/Tovek/watch/?film=v27
+Try it in your browser: https://kiet1308.github.io/Tovek/
+Release notes: https://kiet1308.github.io/Tovek/changelog/v3-beta/
+DIX: https://kiet1308.github.io/Tovek/dix/
 Usage: https://github.com/Kiet1308/Tovek/blob/main/README.md
-Source: https://github.com/Kiet1308/Tovek/tree/v2.7
+Source: https://github.com/Kiet1308/Tovek/tree/v3-beta

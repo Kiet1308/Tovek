@@ -2,7 +2,7 @@ name: Build and Release
 
 on:
   push:
-    tags: ['v2-v*', 'v2.*']
+    tags: ['v2-v*', 'v2.*', 'v3-beta']
   workflow_dispatch:
     inputs:
       tag:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.platform }}
-    if: startsWith(github.ref, 'refs/tags/v2-v') || startsWith(github.ref, 'refs/tags/v2.') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v2-v') || startsWith(github.ref, 'refs/tags/v2.') || github.ref == 'refs/tags/v3-beta' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -83,9 +83,10 @@ jobs:
           cat SHA256SUMS-*.txt > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           cd ..
-          # v2-v0.1 -> "Tovek V2 v0.1"; v2.1 -> "Tovek V2.1"
+          # v2-v0.1 -> "Tovek V2 v0.1"; v2.1 -> "Tovek V2.1"; v3-beta -> "Tovek V3 Beta"
           case "$RELEASE_TAG" in
             v2-v*) TITLE="Tovek V2 ${RELEASE_TAG#v2-}" ;;
+            v3-beta) TITLE="Tovek V3 Beta" ;;
             *) TITLE="Tovek V${RELEASE_TAG#v}" ;;
           esac
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
