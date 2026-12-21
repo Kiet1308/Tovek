@@ -16,7 +16,8 @@
 //! `key_stored_again_between_items` with `-O1 -g1`, `test_with_one_target`
 //! with `-O1 -g1`, `method_call_on_a_helper_line` with `-O2 -g1`,
 //! `open_list_after_inlined_items` with `-O2 -g0`,
-//! `choice_of_two_lines_among_keys` with `-O0 -g1`.
+//! `choice_of_two_lines_among_keys` with `-O0 -g1`,
+//! `second_name_of_a_loop_variable` with `-O1 -g2`.
 
 use luau_lifter::{
     Request,
@@ -259,5 +260,17 @@ fn an_item_of_two_lines_is_no_variable() {
     outputs(include_bytes!("fixtures/choice_of_two_lines_among_keys.luaubc"), |source| {
         assert!(source.contains("\t{ 1, \"a\" }, [-1] = make(), 1 / 0, "), "{source}");
         assert!(source.contains("\t[true] = math.huge, tail(2, 1),\n}\nreport(v)"), "{source}");
+    });
+}
+
+/// "residual goto/label would be invalid Luau": `local alias = index` takes no
+/// register, so two names cover one register at once. The value the loop
+/// entered with then had no name, took that of a copy made of it below, and
+/// was another variable than the one the `for` counts.
+#[test]
+fn a_second_name_of_a_loop_variable_is_the_same_variable() {
+    outputs(include_bytes!("fixtures/second_name_of_a_loop_variable.luaubc"), |source| {
+        assert!(source.contains("\tfor index = 3, 1 do\n\t\twhile ready() do\n\t\tend\n"), "{source}");
+        assert!(source.contains("\t\trepeat\n\t\t\tcount += 1\n\t\tuntil limit <= count\n"), "{source}");
     });
 }
