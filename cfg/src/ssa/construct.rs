@@ -957,6 +957,35 @@ fn mark_upvalues(
     passed
 }
 
+/// A version is in one cell. Two closures that take it by reference where only
+/// one of them runs, as in the arms of an `if` whose variable ends after it,
+/// have no block where both are open: they hold the same variable all the same.
+/// It shows once the copies are gone: each capture has a version of its own before.
+fn join_cells_of_one_version(passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>) {
+    for cells in passed.values_mut().filter(|cells| cells.len() > 1) {
+        let mut sites = cells.keys().copied().collect::<Vec<_>>();
+        sites.sort_unstable();
+        // The first of the sites that share a version keeps them all.
+        let mut first = (0..sites.len()).collect::<Vec<_>>();
+        let mut held = FxHashMap::default();
+        for (index, site) in sites.iter().enumerate() {
+            for version in &cells[site] {
+                let other = *held.entry(version).or_insert(index);
+                let (mut from, mut to) = (index, other);
+                while first[from] != from { from = first[from]; }
+                while first[to] != to { to = first[to]; }
+                first[from.max(to)] = from.min(to);
+            }
+        }
+        drop(held);
+        for index in (1..sites.len()).rev() {
+            if first[index] == index { continue; }
+            let versions = cells.remove(&sites[index]).unwrap();
+            cells.get_mut(&sites[first[index]]).unwrap().extend(versions);
+        }
+    }
+}
+
 /// The versions a cell's register holds before any closure has the cell, which
 /// are in no cell for reaching no capture: `s ..= c` in a loop, then `s = d`
 /// and a closure over `s`, or a loop on the path that makes no closure. A phi

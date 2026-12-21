@@ -277,6 +277,7 @@ impl SsaConstructor<'_> {
                 block.0 = prefix;
             }
         }
+        super::join_cells_of_one_version(&mut self.upvalues_passed);
         (
             self.old_locals,
             self.new_upvalues_in.into_iter().collect(),

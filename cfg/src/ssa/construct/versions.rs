@@ -846,8 +846,9 @@ impl<'a> Constructor<'a> {
     fn finish(
         self,
         local_count: usize,
-        passed: FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+        mut passed: FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
     ) -> Constructed {
+        super::join_cells_of_one_version(&mut passed);
         (
             local_count,
             RegisterGroups {
