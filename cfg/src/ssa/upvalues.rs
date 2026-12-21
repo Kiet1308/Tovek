@@ -24,7 +24,7 @@ type ReferenceOpen = FxHashMap<NodeIndex, FxHashMap<ast::RcLocal, RangeInclusive
 /// `UpvaluesOpen::new`. (At SSA-construction time the lifter emits every
 /// `NEWCLOSURE` as its own `tmp = function … end`, so a closure passed as a call
 /// argument is still a top-level RHS here.)
-fn ref_upvalues(statement: &ast::Statement) -> impl Iterator<Item = &ast::RcLocal> {
+pub(super) fn ref_upvalues(statement: &ast::Statement) -> impl Iterator<Item = &ast::RcLocal> {
     statement
         .as_assign()
         .into_iter()

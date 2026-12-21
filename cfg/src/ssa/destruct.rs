@@ -976,11 +976,73 @@ impl<'a> Destructor<'a> {
         })
     }
 
+    /// `first, second = second, first + second` is two statements once the
+    /// temporaries of its values are gone, each into a variable with a name of
+    /// its own (`first = second`, `second = first + second`). The second reads
+    /// what the first one's variable held before: as one statement, which
+    /// gives both as the source did, neither needs a variable beside its own
+    /// to keep that. Only among variables no closure shares.
+    fn join_assignments(&mut self) {
+        let Some(groups) = self.register_groups else { return };
+        let cells = &self.upvalue_to_group;
+        let single = |statement: &ast::Statement| match statement {
+            ast::Statement::Assign(assign) if !assign.parallel && !assign.prefix && !assign.compound => {
+                match (&assign.left[..], &assign.right[..]) {
+                    ([ast::LValue::Local(to)], [value]) if groups.get(to).is_some()
+                        && !matches!(value, ast::RValue::Closure(_) | ast::RValue::VarArg(_))
+                        && !matches!(value, ast::RValue::Call(_) | ast::RValue::MethodCall(_)) =>
+                        Some((to.clone(), assign.node_origin.1.first())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        for node in self.function.graph().node_indices().collect::<Vec<_>>() {
+            let block = self.function.block_mut(node).unwrap();
+            let mut index = 0;
+            while index + 1 < block.len() {
+                // The targets of the run.
+                let mut run: Vec<RcLocal> = Vec::new();
+                let (mut old, mut line) = (false, None);
+                while let Some((to, at)) = block.get(index + run.len()).and_then(single) {
+                    let value = &block[index + run.len()].as_assign().unwrap().right[0];
+                    // Nothing in one statement reads what it gives, no variable
+                    // takes two values, and all of it stood on one line. A
+                    // variable closures share keeps its statement: whether a
+                    // copy of it may be the variable depends on what is
+                    // stored after the copy, which one statement does not say.
+                    if value.any_local_read(&mut |read| run.contains(read) || cells.contains_key(read))
+                        || run.iter().any(|earlier| groups.get(earlier) == groups.get(&to))
+                        || cells.contains_key(&to)
+                        || !run.is_empty() && line != at
+                    {
+                        break;
+                    }
+                    old |= value.any_local_read(&mut |read| run.iter().any(|earlier| groups.get(earlier) == groups.get(read)));
+                    line = at;
+                    run.push(to);
+                }
+                if run.len() > 1 && old {
+                    let node_origin = block[index].as_assign().unwrap().node_origin.clone();
+                    let right = block.0.drain(index + 1..index + run.len())
+                        .map(|statement| statement.into_assign().unwrap().right.pop().unwrap()).collect::<Vec<_>>();
+                    let first = block.0[index].as_assign_mut().unwrap();
+                    first.left = run.iter().map(|to| to.clone().into()).collect();
+                    first.right.extend(right);
+                    first.parallel = true;
+                    first.node_origin = node_origin;
+                }
+                index += run.len().max(1);
+            }
+        }
+    }
+
     pub fn destruct(mut self) {
         if let Some(node) = self.terminal_block {
             ast::telemetry::count("ssa_destruct_terminal_admitted", 1);
             ast::telemetry::count("ssa_destruct_terminal_statements", self.function.block(node).unwrap().len() as u64);
         }
+        self.join_assignments();
         let coalesces = self.may_coalesce();
         #[cfg(test)]
         let coalesces = coalesces || FULL_ANALYSIS.get();

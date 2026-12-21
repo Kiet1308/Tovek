@@ -41,6 +41,9 @@ pub struct Function {
     /// Source binding visible at a block entry, keyed by original register-local
     /// identity. Only SSA input/phi creation consumes these facts.
     pub entry_source_bindings: FxHashMap<(NodeIndex, RcLocal), ast::SourceBinding>,
+    /// The variable that starts in a block before anything there writes its
+    /// register: it has the value the block was entered with.
+    pub started_source_bindings: FxHashMap<(NodeIndex, RcLocal), ast::SourceBinding>,
     /// For each by-reference captured SSA local, loops whose original close
     /// paths prove that capture uses a fresh iteration cell. An empty set is
     /// significant: coalescing with an unproven capture invalidates a proof.
@@ -130,6 +133,7 @@ impl Function {
             local_type_hints: FxHashMap::default(),
             local_source_bindings: FxHashMap::default(),
             entry_source_bindings: FxHashMap::default(),
+            started_source_bindings: FxHashMap::default(),
             iteration_capture_proofs: FxHashMap::default(),
             iteration_capture_obligations: FxHashMap::default(),
             local_capture_bindings: FxHashSet::default(),
@@ -181,6 +185,7 @@ impl Function {
             local_type_hints: self.local_type_hints.clone(),
             local_source_bindings: self.local_source_bindings.clone(),
             entry_source_bindings: self.entry_source_bindings.clone(),
+            started_source_bindings: self.started_source_bindings.clone(),
             iteration_capture_proofs: self.iteration_capture_proofs.clone(),
             iteration_capture_obligations: self.iteration_capture_obligations.clone(),
             local_capture_bindings: self.local_capture_bindings.clone(),

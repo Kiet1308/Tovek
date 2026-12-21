@@ -957,6 +957,76 @@ fn mark_upvalues(
     passed
 }
 
+/// The versions a cell's register holds before any closure has the cell, which
+/// are in no cell for reaching no capture: `s ..= c` in a loop, then `s = d`
+/// and a closure over `s`, or a loop on the path that makes no closure. A phi
+/// that takes a version of the cell is the variable, and so is what a phi of
+/// the cell takes. Only where no capture of the register leads: a closure
+/// made by then would see the stores, and may hold an earlier cell.
+fn join_versions_before_capture(
+    function: &Function,
+    old_locals: &FxHashMap<RcLocal, RcLocal>,
+    passed: &mut FxHashMap<RcLocal, FxHashMap<(NodeIndex, usize), FxHashSet<RcLocal>>>,
+) {
+    let mut cell = FxHashMap::default();
+    for (register, cells) in passed.iter() {
+        for (&site, versions) in cells {
+            cell.extend(versions.iter().map(|version| (version.clone(), (register.clone(), site))));
+        }
+    }
+    let phis = function.graph().edge_references()
+        .flat_map(|edge| edge.weight().arguments.iter().map(move |(param, argument)| (edge.target(), param, argument)))
+        .filter_map(|(block, param, argument)| Some((block, param, argument.as_local()?)))
+        .filter(|(_, param, argument)| old_locals.get(*param).is_some_and(|register| {
+            passed.contains_key(register) && old_locals.get(*argument) == Some(register)
+        }))
+        .collect::<Vec<_>>();
+    if !phis.iter().any(|(_, param, argument)| cell.contains_key(*param) != cell.contains_key(*argument)) {
+        return;
+    }
+    // Where each version is made, and the blocks a capture of a cell leads to:
+    // another variable that had the register, in a block that ended, is another cell.
+    let mut made = FxHashMap::default();
+    for (block, param, _) in &phis { made.insert((*param).clone(), *block); }
+    let mut captured: FxHashMap<(RcLocal, (NodeIndex, usize)), FxHashSet<NodeIndex>> = FxHashMap::default();
+    for (node, block) in function.blocks() {
+        for statement in block.iter() {
+            statement.visit_local_writes(&mut |local| { made.insert(local.clone(), node); true });
+            for capture in super::upvalues::ref_upvalues(statement) {
+                if let Some(held) = cell.get(capture) {
+                    captured.entry(held.clone()).or_default().insert(node);
+                }
+            }
+        }
+    }
+    for blocks in captured.values_mut() {
+        let mut pending = blocks.iter().copied().collect::<Vec<_>>();
+        while let Some(node) = pending.pop() {
+            pending.extend(function.successor_blocks(node).filter(|&next| blocks.insert(next)));
+        }
+    }
+    let before = |held: &(RcLocal, (NodeIndex, usize)), version: &RcLocal| made.get(version)
+        .is_some_and(|block| !captured.get(held).is_some_and(|blocks| blocks.contains(block)));
+    let mut joined = FxHashSet::default();
+    loop {
+        let known = joined.len();
+        for &(_, param, argument) in &phis {
+            let (from, version) = match (cell.contains_key(param), cell.contains_key(argument)) {
+                (false, true) => (argument, param),
+                (true, false) => (param, argument),
+                _ => continue,
+            };
+            let held = cell[from].clone();
+            if before(&held, version) {
+                passed.get_mut(&held.0).unwrap().get_mut(&held.1).unwrap().insert(version.clone());
+                cell.insert(version.clone(), held);
+                joined.insert(version.clone());
+            }
+        }
+        if joined.len() == known { return; }
+    }
+}
+
 /// Record original SSA dependencies while lifted statement positions are still
 /// valid, before copy propagation removes statements.
 fn record_provenance(function: &mut Function) {

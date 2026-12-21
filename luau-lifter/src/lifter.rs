@@ -471,17 +471,6 @@ impl<'a> Lifter<'a> {
         let debug_locals = &self.function_list[self.function.id].debug_locals;
         if self.typed_locals.is_empty() && debug_locals.is_empty() { return; }
         let block_start = self.function.block_pc_range(node).unwrap().start;
-        let mut ranges = Vec::new();
-        for register in 0..self.debug_ranges.register_count() {
-            ranges.clear();
-            self.debug_ranges.covering(register as u8, block_start, &mut ranges);
-            if let [index] = ranges.as_slice() {
-                let debug = &debug_locals[*index];
-                if let (Some(local), Some(binding)) = (self.register_map.get(debug.register as usize).and_then(Option::as_ref), self.debug_bindings[*index].as_ref()) {
-                    self.function.entry_source_bindings.insert((node, local.clone()), binding.clone());
-                }
-            }
-        }
         // Enumerate local writes once, preserving PC/statement/write order.
         let mut writes = Vec::new();
         let mut definitions: FxHashMap<u8, Vec<(usize, usize, usize)>> = FxHashMap::default();
@@ -500,6 +489,24 @@ impl<'a> Lifter<'a> {
         let block_end = last + usize::from(!matches!(self.function_list[self.function.id].instructions.get(last),
             Some(Instruction::AD { op_code: OpCode::LOP_FORNPREP | OpCode::LOP_FORGPREP | OpCode::LOP_FORGPREP_INEXT
                 | OpCode::LOP_FORGPREP_NEXT, .. })));
+        let mut ranges = Vec::new();
+        for register in 0..self.debug_ranges.register_count() {
+            ranges.clear();
+            self.debug_ranges.covering(register as u8, block_start, &mut ranges);
+            let covering = ranges.len();
+            // A variable that starts here before anything writes its register
+            // has the value the block was entered with: a table filled across
+            // blocks (`local t = { a, if c then b else d }`) was made in another.
+            let first = definitions.get(&(register as u8)).map_or(block_end, |writes| writes[0].0.min(block_end));
+            self.debug_ranges.starting_after_through(register as u8, block_start, first, &mut ranges);
+            if let [index] = ranges.as_slice() {
+                let debug = &debug_locals[*index];
+                if let (Some(local), Some(binding)) = (self.register_map.get(debug.register as usize).and_then(Option::as_ref), self.debug_bindings[*index].as_ref()) {
+                    let bindings = if covering == 1 { &mut self.function.entry_source_bindings } else { &mut self.function.started_source_bindings };
+                    bindings.insert((node, local.clone()), binding.clone());
+                }
+            }
+        }
         for (pc, index, written_index, register) in writes {
                 // A debug interval starts AFTER initialization. Use the last
                 // reaching write within this block; never guess across CFG edges.

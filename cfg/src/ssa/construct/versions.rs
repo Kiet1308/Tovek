@@ -142,6 +142,9 @@ pub(super) struct Constructor<'a> {
     /// temporary that holds it first, if one does.
     updates: Vec<(u32, u32, Option<u32>)>,
     assignments: Vec<(RcLocal, RcLocal)>,
+    /// The variable that starts with the value of a version, in a block that
+    /// writes none before ([`Function::started_source_bindings`]).
+    started: FxHashMap<u32, ast::SourceBinding>,
     /// Entry-live-in non-parameter, non-upvalue versions that must be
     /// initialized to `nil` in the entry block so SSA destruction always
     /// sees a defining site.
@@ -224,6 +227,7 @@ impl<'a> Constructor<'a> {
             captured_values: Vec::new(),
             updates: Vec::new(),
             assignments: Vec::new(),
+            started: FxHashMap::default(),
             entry_nils: Vec::new(),
             function, dfs, incoming, incoming_of, starts,
         };
@@ -294,6 +298,7 @@ impl<'a> Constructor<'a> {
         let version = self.mint(register);
         self.versions[version as usize].defined = self.starts[block] << 32;
         if self.function.provenance.is_some() || !self.function.entry_source_bindings.is_empty()
+            || !self.function.started_source_bindings.is_empty()
             || block == 0 || self.upvalues[register].is_some()
         {
             let local = self.local(version).clone();
@@ -304,6 +309,8 @@ impl<'a> Constructor<'a> {
             }
             if let Some(binding) = self.function.entry_source_bindings.get(&(node, register_local.clone())) {
                 local.0.lock().add_source_binding(binding.clone());
+            } else if let Some(binding) = self.function.started_source_bindings.get(&(node, register_local.clone())) {
+                self.started.insert(version, binding.clone());
             }
             if let Some(trace) = &mut self.function.provenance {
                 trace.definition(&local, &register_local, node, None, Vec::new());
@@ -660,9 +667,43 @@ impl<'a> Constructor<'a> {
         self.upvalues_in = upvalues_in;
     }
 
+    /// Names what a variable starts with where another block made it: a table
+    /// filled across blocks, in the block of its last store. Every value that
+    /// may come in has to be made in the register of the variable; a copy of
+    /// another variable keeps that variable's name, here and where it is read.
+    fn name_started(&mut self) {
+        if self.started.is_empty() { return; }
+        let arguments = self.parameters.iter().enumerate().flat_map(|(block, parameters)| {
+            let edges = self.incoming_of[block].len();
+            parameters.iter().map(move |&(parameter, first)| (parameter, first..first + edges))
+        }).collect::<FxHashMap<_, _>>();
+        let mut started = std::mem::take(&mut self.started).into_iter().collect::<Vec<_>>();
+        started.sort_unstable_by_key(|&(version, _)| version);
+        for (version, binding) in started {
+            let register = self.versions[version as usize].register;
+            let (mut pending, mut seen, mut made) = (vec![version], FxHashSet::default(), Vec::new());
+            let mut own = true;
+            while let Some(version) = pending.pop() {
+                if !seen.insert(version) { continue; }
+                match arguments.get(&version) {
+                    Some(taken) => pending.extend(&self.arguments[taken.clone()]),
+                    None => {
+                        let value = &self.versions[version as usize];
+                        own &= value.register == register && value.copy_of == NONE && value.defined != 0;
+                        made.push(version);
+                    }
+                }
+            }
+            if own {
+                for version in made { self.local(version).0.lock().add_source_binding(binding.clone()); }
+            }
+        }
+    }
+
     pub fn construct(mut self) -> Constructed {
         let in_place = !self.function.local_type_hints.is_empty();
         self.rename();
+        self.name_started();
         let local_count = self.versions.len();
         // defaults() reads register identities. The optional trace writes SSA
         // locals into those same statements before copy propagation.
@@ -675,8 +716,9 @@ impl<'a> Constructor<'a> {
         self.inherit(&[], &mut passed);
         self.function.iteration_capture_proofs.clear();
         self.function.iteration_capture_obligations.clear();
+        let mut old_locals = FxHashMap::default();
         if self.captures_register {
-            let old_locals = self.versions.iter().filter(|version| version.register != usize::MAX)
+            old_locals = self.versions.iter().filter(|version| version.register != usize::MAX)
                 .map(|version| (version.local.clone().unwrap(), self.registers[version.register].clone().unwrap()))
                 .collect();
             passed = mark_upvalues(self.function, &self.dfs, &old_locals, &self.upvalues_in, &self.original_parameters);
@@ -698,6 +740,7 @@ impl<'a> Constructor<'a> {
             .filter_map(|assigned| Some((assigned.version, self.replaced(&assigned, &passed, &joins, &held)?)))
             .collect::<Vec<_>>();
         self.join_assigned_cells(&replaced, &mut passed);
+        if !self.function.inlined_elsewhere { super::join_versions_before_capture(self.function, &old_locals, &mut passed); }
         let assignments = self.assigned_again(&passed, replaced);
         if in_place {
             if !self.captures_register { self.record_captured_upvalues(); }
@@ -820,7 +863,15 @@ impl<'a> Constructor<'a> {
         // `for i = 1, 10 do ... end; local n = 0.5`: a new variable in a
         // register the loop held, no earlier value of it.
         if found.iter().any(|before| held.contains(before)) { return None; }
-        let declared = matches!(&found[..], &[before] if self.versions[before as usize].nil && self.versions[before as usize].reads == 0 && !self.versions[before as usize].joined);
+        let declared = matches!(&found[..], &[before] if self.versions[before as usize].nil && self.versions[before as usize].reads == 0 && !self.versions[before as usize].joined)
+            // A table made since in a register below: the variable the nil
+            // declared is out of scope, or the table would stand above it,
+            // and what is read once there is a temporary (`do local a, b =
+            // f() end`, then the key of `{ [1] = x }`).
+            && !(version.reads == 1 && !version.joined && self.versions.iter().any(|table| {
+                table.table && table.register < version.register
+                    && table.defined > self.versions[found[0] as usize].defined && table.defined < version.defined
+            }));
         let alone = || {
             let (local, register) = (version.local.as_ref()?, self.registers[version.register].as_ref()?);
             let cell = passed.get(register).filter(|_| self.function.reassigned_captures.contains(register))?
