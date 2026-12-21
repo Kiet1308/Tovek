@@ -434,14 +434,14 @@ struct Target {
 /// locked then). Evidence only admits a helper below the floor in a
 /// function, or refuses a match; unification proves every rewrite.
 pub(crate) struct Evidence {
-    copies: std::rc::Rc<evidence::Copies>,
+    copies: std::sync::Arc<evidence::Copies>,
     protos: std::cell::RefCell<FxHashMap<FnPtr, Option<usize>>>,
     /// The helpers whose code each function's holds ([`evidence::Copies::present`]).
     held: FxHashMap<usize, Vec<usize>>,
 }
 
 impl Evidence {
-    fn new(copies: std::rc::Rc<evidence::Copies>) -> Self {
+    fn new(copies: std::sync::Arc<evidence::Copies>) -> Self {
         let mut held: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
         for &(caller, helper) in &copies.present {
             held.entry(caller as usize).or_default().push(helper as usize);
@@ -1657,7 +1657,7 @@ pub fn deinline_orphans_in_with_literal_numbers(body: &mut Block, chunk_orphans:
 
 #[allow(clippy::too_many_arguments)]
 fn deinline_targets(body: &mut Block, chunk_orphans: &mut Vec<(RcLocal, Closure)>, orphans: Vec<Orphan>,
-    copies: Option<std::rc::Rc<evidence::Copies>>, tidy: Tidy, shown: Option<FxHashSet<usize>>, literal_numbers: bool,
+    copies: Option<std::sync::Arc<evidence::Copies>>, tidy: Tidy, shown: Option<FxHashSet<usize>>, literal_numbers: bool,
     kept: &std::rc::Rc<kept_constants::Kept>) -> Run {
     let census = |body: &Block| crate::deinline_safety::CaptureSafety::new(body)
         .with_literal_numbers(literal_numbers).with_kept_constants(kept.clone());
@@ -20407,7 +20407,7 @@ mod tests {
             census.copies.insert((caller, helper), count);
         }
         census.nested.extend(nested.iter().copied());
-        let lines = Evidence::new(std::rc::Rc::new(census));
+        let lines = Evidence::new(std::sync::Arc::new(census));
         for proto in 1..8usize {
             lines.protos.borrow_mut().insert(proto as FnPtr, Some(proto));
         }

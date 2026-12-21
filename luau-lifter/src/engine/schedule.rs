@@ -115,6 +115,18 @@ pub(super) fn functions<T: Send, R: Send>(
     weight: impl Fn(&T) -> usize,
     run: impl Fn((usize, T)) -> R + Sync,
 ) -> Vec<R> {
+    functions_with_state(inputs, words, weight, || (), |(), item| run(item))
+}
+
+/// Process an owned set of functions in cost order with one reusable worker-local
+/// scratchpad per lane while preserving the original occurrence index.
+pub(super) fn functions_with_state<T: Send, S, R: Send>(
+    inputs: Vec<T>,
+    words: usize,
+    weight: impl Fn(&T) -> usize,
+    init: impl Fn() -> S + Sync,
+    run: impl Fn(&mut S, (usize, T)) -> R + Sync,
+) -> Vec<R> {
     let workers = if words < crate::PARALLEL_INSTRUCTIONS || inputs.len() < 2 {
         1
     } else {
@@ -129,11 +141,21 @@ pub(super) fn functions<T: Send, R: Send>(
         }
     };
     if workers <= 1 {
-        return inputs.into_iter().enumerate().map(run).collect();
+        let mut state = init();
+        return inputs
+            .into_iter()
+            .enumerate()
+            .map(|item| run(&mut state, item))
+            .collect();
     }
     let weights = inputs.iter().map(weight).collect::<Vec<_>>();
     if weights.iter().filter(|&&n| n > 0).take(2).count() < 2 {
-        return inputs.into_iter().enumerate().map(run).collect();
+        let mut state = init();
+        return inputs
+            .into_iter()
+            .enumerate()
+            .map(|item| run(&mut state, item))
+            .collect();
     }
     let mut order = (0..inputs.len()).collect::<Vec<_>>();
     order.sort_unstable_by_key(|&i| (Reverse(weights[i]), i));
@@ -142,12 +164,12 @@ pub(super) fn functions<T: Send, R: Send>(
         .into_iter()
         .map(|input| Mutex::new(Some(input)))
         .collect();
-    scatter(&order, workers, &mut results, |index, _| {
+    scatter_with_state(&order, workers, &mut results, init, |state, index, _| {
         let task = inputs[index]
             .lock()
             .take()
             .expect("one owner per occurrence");
-        run((index, task))
+        run(state, (index, task))
     });
     finish(results)
 }
@@ -160,16 +182,29 @@ fn scatter<R: Send>(
     results: &mut [Option<R>],
     work: impl Fn(usize, usize) -> R + Sync,
 ) {
+    scatter_with_state(order, workers, results, || (), |(), index, pending| {
+        work(index, pending)
+    });
+}
+
+fn scatter_with_state<S, R: Send>(
+    order: &[usize],
+    workers: usize,
+    results: &mut [Option<R>],
+    init: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, usize, usize) -> R + Sync,
+) {
     let cursor = AtomicUsize::new(0);
     let workers = workers.min(order.len());
     let lanes: Vec<_> = (0..workers)
         .into_par_iter()
         .map(|_| {
+            let mut state = init();
             let mut done = Vec::with_capacity(order.len().div_ceil(workers));
             loop {
                 let pos = cursor.fetch_add(1, Ordering::Relaxed);
                 let Some(&index) = order.get(pos) else { break };
-                done.push((index, work(index, order.len() - pos)));
+                done.push((index, work(&mut state, index, order.len() - pos)));
             }
             done
         })

@@ -394,7 +394,7 @@ fn materialize_the_guarded_pack_with_pc_ancestry() {
     let ir = build(ProtoId(0), f).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
     let lines = crate::upvalue_analysis::decode_source_lines(f);
-    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0"), true, &Default::default(), &[]).unwrap();
+    let materialized = emit::emit(&checked, &chunk, &lines, Some("root:p0"), true, &Default::default(), &[], None).unwrap();
     assert_eq!(materialized.upvalues.len(), 2);
     assert_eq!(materialized.parameters.len(), 1);
     let call = ir.ops.iter().find(|op| op.effect == Effect::Call).unwrap();

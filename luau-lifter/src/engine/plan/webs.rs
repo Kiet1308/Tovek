@@ -138,9 +138,10 @@ impl Webs {
         webs.results(ir, flow, copied, &inner);
         webs.updates(ir, flow, parameters, copied, &inner, reused);
         // A result goes down to its variable in steps, the last one first.
+        let mut settled_index: Option<SettledIndex> = None;
         for _ in 0..2 {
             let placed = webs.placed.len();
-            webs.settled(ir, flow, parameters, copied, &inner);
+            webs.settled(ir, flow, parameters, copied, &inner, &mut settled_index);
             if webs.placed.len() == placed {
                 break;
             }
@@ -349,10 +350,12 @@ impl Webs {
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
         inner: &dyn Fn(ValueId) -> bool,
+        index: &mut Option<SettledIndex>,
     ) {
         let n = ir.values.len();
-        // The operations each loop runs again.
-        let mut rounds: Option<Vec<std::ops::Range<usize>>> = None;
+        let (mut old, mut new, mut stores) = (Vec::new(), Vec::new(), Vec::new());
+        let mut copy_queue: Vec<(ValueId, usize)> = Vec::new();
+        let mut copy_seen: Vec<ValueId> = Vec::new();
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
             if opcode(ir.instruction(id)) != LOP_MOVE || !copied(op) || ir.unreachable(op.block) {
@@ -378,53 +381,104 @@ impl Webs {
             if !given {
                 continue;
             }
+            let idx = index.get_or_insert_with(|| SettledIndex::build(ir, flow, self));
             let (from, into) = (self.root(source), self.root(value));
-            let of = |web: Option<u32>, one: ValueId, value: ValueId| {
-                value == one || web.is_some() && self.root(value) == web
+            let of = |web: Option<u32>, one: ValueId, val: ValueId| {
+                val == one || web.is_some() && self.root(val) == web
             };
             // Every operation that has to do with the source, and with the
             // variable it goes to.
-            let (mut old, mut new) = (Vec::new(), Vec::new());
-            let (mut stored, mut stores) = (false, Vec::new());
-            // A copy of what the variable held before reads it as well.
-            let mut copies = Vec::new();
-            for (j, other) in ir.ops.iter().enumerate() {
-                if j == i || ir.unreachable(other.block) {
-                    continue;
-                }
-                if opcode(ir.instruction(OpId(j as u32))) == LOP_MOVE {
-                    let read = ir.operands(OpId(j as u32))[0];
-                    if of(into, value, read) || copies.contains(&read) {
-                        copies.push(ValueId(other.writes.start));
+            old.clear();
+            new.clear();
+            stores.clear();
+            let mut stored = false;
+            // Collect ops touching `from` (either the whole web or just `source`).
+            let mut cur = from.unwrap_or(source.0);
+            loop {
+                let v = ValueId(cur);
+                for &(j_u32, _) in idx.ops_of(v) {
+                    let j = j_u32 as usize;
+                    if j == i {
+                        continue;
                     }
-                }
-                let touched = || {
-                    other
-                        .writes
-                        .indices()
-                        .map(|slot| ValueId(slot as u32))
-                        .chain(ir.operands(OpId(j as u32)).iter().copied())
-                };
-                let range = flow.lexical[other.block.index()];
-                if touched().any(|value| of(from, source, value)) {
-                    old.push((j, range));
-                    if j > i && !touched().all(|value| value == source || !of(from, source, value)) {
+                    old.push((j, flow.lexical[ir.ops[j].block.index()]));
+                    if j > i && v != source {
                         stored = true;
                     }
                 }
-                if touched().any(|touched| of(into, value, touched) || copies.contains(&touched)) {
+                if from.is_none() {
+                    break;
+                }
+                cur = idx.next[cur as usize];
+                if cur == u32::MAX {
+                    break;
+                }
+            }
+            old.sort_unstable_by_key(|&(j, _)| j);
+            old.dedup_by_key(|&mut (j, _)| j);
+            // Collect ops touching `into`, stores into `into`, and seed
+            // transitive LOP_MOVE copies of `into`.
+            copy_queue.clear();
+            copy_seen.clear();
+            let mut cur = into.unwrap_or(value.0);
+            loop {
+                let v = ValueId(cur);
+                for &(j_u32, flags) in idx.ops_of(v) {
+                    let j = j_u32 as usize;
+                    if j == i {
+                        continue;
+                    }
+                    let range = flow.lexical[ir.ops[j].block.index()];
                     new.push((j, range));
-                    if other.writes.indices().any(|slot| of(into, value, ValueId(slot as u32))) {
+                    if (flags & TOUCH_WRITE) != 0 {
                         stores.push((j, range));
+                    }
+                    if (flags & TOUCH_MOVE_SRC) != 0 {
+                        let dst = ValueId(ir.ops[j].writes.start);
+                        if !of(into, value, dst) && !copy_seen.contains(&dst) {
+                            copy_seen.push(dst);
+                            copy_queue.push((dst, j));
+                        }
+                    }
+                }
+                if into.is_none() {
+                    break;
+                }
+                cur = idx.next[cur as usize];
+                if cur == u32::MAX {
+                    break;
+                }
+            }
+            // A copy of what the variable held before reads it as well.
+            let mut head = 0;
+            while head < copy_queue.len() {
+                let (c, t_add) = copy_queue[head];
+                head += 1;
+                for &(j_u32, flags) in idx.ops_of(c) {
+                    let j = j_u32 as usize;
+                    if j == i || j < t_add {
+                        continue;
+                    }
+                    new.push((j, flow.lexical[ir.ops[j].block.index()]));
+                    if j > t_add && (flags & TOUCH_MOVE_SRC) != 0 {
+                        let dst = ValueId(ir.ops[j].writes.start);
+                        if !of(into, value, dst) && !copy_seen.contains(&dst) {
+                            copy_seen.push(dst);
+                            copy_queue.push((dst, j));
+                        }
                     }
                 }
             }
+            new.sort_unstable_by_key(|&(j, _)| j);
+            new.dedup_by_key(|&mut (j, _)| j);
+            stores.sort_unstable_by_key(|&(j, _)| j);
+            stores.dedup_by_key(|&mut (j, _)| j);
             let here = (i, flow.lexical[op.block.index()]);
             let follows = |a: (usize, u32), b: (usize, u32)| a.0 < b.0 && !flow.exclusive(a.1, b.1);
             let first = old.first().map_or(i, |&(j, _)| j);
             // With other results beside it the copy reads its local on.
             let (reads, reader) = flow.reads[value.index()];
-            let last = if reads == 1 && self.placed.contains(&reader) { reader.index() } else { i };
+            let last = if reads == 1 && idx.placed[reader.index()] { reader.index() } else { i };
             let beside = [last.wrapping_sub(1), last + 1].into_iter().any(|beside| {
                 ir.ops.get(beside).is_some_and(|other| {
                     opcode(ir.instruction(OpId(beside as u32))) == LOP_MOVE
@@ -444,16 +498,7 @@ impl Webs {
                 Definition::Join { block, .. } => ir.blocks[block.index()].ops.start as usize,
                 _ => 0,
             };
-            let rounds = rounds.get_or_insert_with(|| {
-                let first = |block: BlockId| ir.blocks[block.index()].ops.indices();
-                let loops = flow.loops.iter().map(|l| first(l.head).start..first(l.latch).end);
-                let steps = ir.ops.iter().enumerate().filter_map(|(i, op)| match op.form {
-                    Form::For(pair) => Some(i + 1..ir.by_pc[pair.step.index()].index() + 1),
-                    _ => None,
-                });
-                loops.chain(steps).collect()
-            });
-            let again = rounds.iter().any(|round| {
+            let again = idx.rounds.iter().any(|round| {
                 round.contains(&i)
                     && made < round.start
                     && stores.iter().any(|(store, _)| round.contains(store))
@@ -464,8 +509,12 @@ impl Webs {
                     follows(stored, here) || old.iter().any(|&used| follows(stored, used))
                 });
             if apart {
+                let ra = if self.parent.is_empty() { source.0 } else { self.find_root(source) };
+                let rb = if self.parent.is_empty() { value.0 } else { self.find_root(value) };
                 self.join(n, source, value);
+                idx.merge_webs(ra, rb);
                 self.placed.push(id);
+                idx.placed[id.index()] = true;
             }
         }
     }
@@ -519,6 +568,12 @@ impl Webs {
         for parameter in 0..parameters {
             note(&mut versions, ValueId(parameter as u32), 0);
         }
+        // O(1) lookup for MOVEs placed by `results`.
+        let mut placed_mask = vec![false; if self.placed.is_empty() { 0 } else { ir.ops.len() }];
+        for &op in &self.placed {
+            placed_mask[op.index()] = true;
+        }
+        let is_placed = |op: OpId| placed_mask.get(op.index()).copied().unwrap_or(false);
         for (i, op) in ir.ops.iter().enumerate() {
             let id = OpId(i as u32);
             let range = flow.lexical[op.block.index()];
@@ -557,7 +612,7 @@ impl Webs {
                                         || Self::computed_from(ir, ir.operands(id)[0], reg, source.reg, &mut 64)
                                 })
                         })
-                    } else if self.placed.contains(&id)
+                    } else if is_placed(id)
                         && let Definition::Result(call) = source.definition
                     {
                         // `a, b = step(a, b)`: each result goes down to the
@@ -576,7 +631,7 @@ impl Webs {
                                     })
                                     .filter(|&old| !matches!(ir.value(old).definition, Definition::Result(made)
                                         if opcode(ir.instruction(made)) == LOP_MOVE
-                                            && (copied(ir.op(made)) || self.placed.contains(&made))))
+                                            && (copied(ir.op(made)) || is_placed(made))))
                             })
                         };
                         let all = Self::updates_all(ir, call)
@@ -825,6 +880,18 @@ impl Webs {
                 }
             }
         }
+        // Precompute `Form::For` ops once so `looped` avoids scanning `ir.ops`
+        // on every MOVE.
+        let for_ops: Vec<(OpId, Pc, OpId)> = ir
+            .ops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, op)| match op.form {
+                Form::For(pair) => Some((OpId(i as u32), op.pc, ir.by_pc[pair.step.index()])),
+                _ => None,
+            })
+            .collect();
+        let monotonic_pc = ir.ops.windows(2).all(|w| w[0].pc <= w[1].pc);
         let mut found = Vec::new();
         for i in (0..ir.ops.len()).rev() {
             let id = OpId(i as u32);
@@ -870,7 +937,7 @@ impl Webs {
                         let after = OpId(ir.blocks[around.latch.index()].ops.end);
                         id < first && first <= end && end < after && self.stored_in(root, OpId(first.0 - 1), after)
                     })
-                    || self.looped(ir, root, id, end))
+                    || self.looped(ir, root, id, end, &for_ops, monotonic_pc))
             {
                 found.push(id);
                 continue;
@@ -885,10 +952,29 @@ impl Webs {
     }
 
     /// The same for the body of a `for` loop.
-    fn looped(&self, ir: &FunctionIr<'_>, root: u32, copy: OpId, read: OpId) -> bool {
+    fn looped(
+        &self,
+        ir: &FunctionIr<'_>,
+        root: u32,
+        copy: OpId,
+        read: OpId,
+        for_ops: &[(OpId, Pc, OpId)],
+        monotonic_pc: bool,
+    ) -> bool {
+        if for_ops.is_empty() {
+            return false;
+        }
+        let read_pc = ir.op(read).pc;
+        if monotonic_pc {
+            let start = for_ops.partition_point(|&(op_id, ..)| op_id <= copy);
+            return for_ops[start..]
+                .iter()
+                .take_while(|&&(_, pc, _)| pc <= read_pc)
+                .any(|&(op_id, _, step)| read <= step && self.stored_in(root, op_id, step));
+        }
         ir.ops[copy.index() + 1..]
             .iter()
-            .take_while(|op| op.pc <= ir.op(read).pc)
+            .take_while(|op| op.pc <= read_pc)
             .enumerate()
             .any(|(i, op)| {
                 let Form::For(pair) = op.form else {
@@ -1018,5 +1104,109 @@ impl Webs {
             .binary_search_by_key(&op, |&(id, _)| id)
             .ok()?;
         Some(self.declarations[at].1)
+    }
+}
+
+const TOUCH_WRITE: u8 = 1;
+const TOUCH_MOVE_SRC: u8 = 2;
+
+/// CSR and web-member index built lazily for `Webs::settled`, avoiding
+/// `O(moves * ops)` scans while preserving exact web-merge semantics.
+struct SettledIndex {
+    offsets: Vec<u32>,
+    entries: Vec<(u32, u8)>,
+    next: Vec<u32>,
+    tail: Vec<u32>,
+    placed: Vec<bool>,
+    rounds: Vec<std::ops::Range<usize>>,
+}
+
+impl SettledIndex {
+    fn build(ir: &FunctionIr<'_>, flow: &Flow, webs: &Webs) -> Self {
+        let n = ir.values.len();
+        let mut counts = vec![0u32; n];
+        for (j, op) in ir.ops.iter().enumerate() {
+            if ir.unreachable(op.block) {
+                continue;
+            }
+            for slot in op.writes.indices() {
+                counts[slot] += 1;
+            }
+            for &read in ir.operands(OpId(j as u32)) {
+                counts[read.index()] += 1;
+            }
+        }
+        let mut offsets = Vec::with_capacity(n + 1);
+        let mut total = 0u32;
+        for &c in &counts {
+            offsets.push(total);
+            total += c;
+        }
+        offsets.push(total);
+        let mut cursor = offsets[..n].to_vec();
+        let mut entries = vec![(0u32, 0u8); total as usize];
+        for (j, op) in ir.ops.iter().enumerate() {
+            if ir.unreachable(op.block) {
+                continue;
+            }
+            let id = OpId(j as u32);
+            for slot in op.writes.indices() {
+                let pos = cursor[slot] as usize;
+                entries[pos] = (j as u32, TOUCH_WRITE);
+                cursor[slot] += 1;
+            }
+            let is_move = opcode(ir.instruction(id)) == LOP_MOVE;
+            for (k, &read) in ir.operands(id).iter().enumerate() {
+                let pos = cursor[read.index()] as usize;
+                let flag = if is_move && k == 0 { TOUCH_MOVE_SRC } else { 0 };
+                entries[pos] = (j as u32, flag);
+                cursor[read.index()] += 1;
+            }
+        }
+        let mut next = vec![u32::MAX; n];
+        let mut tail: Vec<u32> = (0..n as u32).collect();
+        if !webs.parent.is_empty() {
+            for v in 0..n {
+                let r = webs.find_root(ValueId(v as u32)) as usize;
+                if r != v {
+                    next[tail[r] as usize] = v as u32;
+                    tail[r] = v as u32;
+                }
+            }
+        }
+        let mut placed = vec![false; ir.ops.len()];
+        for &op in &webs.placed {
+            placed[op.index()] = true;
+        }
+        let first = |block: BlockId| ir.blocks[block.index()].ops.indices();
+        let loops = flow.loops.iter().map(|l| first(l.head).start..first(l.latch).end);
+        let steps = ir.ops.iter().enumerate().filter_map(|(i, op)| match op.form {
+            Form::For(pair) => Some(i + 1..ir.by_pc[pair.step.index()].index() + 1),
+            _ => None,
+        });
+        let rounds = loops.chain(steps).collect();
+        Self {
+            offsets,
+            entries,
+            next,
+            tail,
+            placed,
+            rounds,
+        }
+    }
+
+    fn ops_of(&self, value: ValueId) -> &[(u32, u8)] {
+        let start = self.offsets[value.index()] as usize;
+        let end = self.offsets[value.index() + 1] as usize;
+        &self.entries[start..end]
+    }
+
+    fn merge_webs(&mut self, ra: u32, rb: u32) {
+        if ra == rb {
+            return;
+        }
+        let (a, b) = if ra <= rb { (ra, rb) } else { (rb, ra) };
+        self.next[self.tail[a as usize] as usize] = b;
+        self.tail[a as usize] = self.tail[b as usize];
     }
 }

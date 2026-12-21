@@ -7,7 +7,6 @@ use super::super::{
     present::emit::{self, Materialized},
     verify,
 };
-use crate::op_code::OpCode::*;
 
 #[derive(Default)]
 pub(super) struct Workspace<'a> {
@@ -26,6 +25,7 @@ pub(super) fn lower<'a>(
     id_base: u64,
     globals: &ast::ChunkGlobals,
     typed_locals: &[crate::lifter::TypedLocalHint],
+    preallocated: Option<&[(usize, super::lift::Handle)]>,
 ) -> Result<Materialized, Issue> {
     use Refusal::{Budget, Unsupported};
     let facts = context.facts;
@@ -69,6 +69,7 @@ pub(super) fn lower<'a>(
                 context.options.emit_binding_provenance,
                 globals,
                 typed_locals,
+                preallocated,
             );
             ast::set_local_id_base(outer);
             checked.recycle(&mut workspace.planner);

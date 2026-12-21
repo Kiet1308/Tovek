@@ -666,3 +666,62 @@ fn decoded_windows_keep_every_slot_and_diagnostic_across_mixed_budgets() {
         }
     }
 }
+
+#[test]
+fn parallel_checked_lift_matches_serial_byte_for_byte() {
+    let fixtures: &[(&str, &[u8])] = &[
+        ("guarded_results", include_bytes!("fixtures/guarded_results.luaubc")),
+        ("checked_branches", include_bytes!("fixtures/checked_branches.luaubc")),
+    ];
+    let pool1 = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .stack_size(8 << 20)
+        .build()
+        .unwrap();
+    let pool4 = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .stack_size(8 << 20)
+        .build()
+        .unwrap();
+    for &(name, bytes) in fixtures {
+        for trace in [false, true] {
+            let mut job = Request::new(bytes, 1);
+            job.analysis = trace;
+            job.settings = EngineOptions::from(DecompileOptions {
+                emit_binding_provenance: trace,
+                ..Default::default()
+            });
+            job.settings.engine = Engine::Adaptive;
+            let (serial, serial_report) = pool1.install(|| {
+                let mut report = EngineReport::default();
+                let out = job.execute_with_report(&mut report).unwrap();
+                (out, report)
+            });
+            for _ in 0..3 {
+                let (parallel, parallel_report) = pool4.install(|| {
+                    let mut report = EngineReport::default();
+                    let out = job.execute_with_report(&mut report).unwrap();
+                    (out, report)
+                });
+                assert_eq!(parallel.source, serial.source, "{name} trace={trace}");
+                assert_eq!(
+                    parallel.upvalue_analysis, serial.upvalue_analysis,
+                    "{name} trace={trace}"
+                );
+                assert_eq!(
+                    parallel_report
+                        .functions
+                        .iter()
+                        .map(|r| (r.prototype, r.path, r.reason))
+                        .collect::<Vec<_>>(),
+                    serial_report
+                        .functions
+                        .iter()
+                        .map(|r| (r.prototype, r.path, r.reason))
+                        .collect::<Vec<_>>(),
+                    "{name} trace={trace}"
+                );
+            }
+        }
+    }
+}
