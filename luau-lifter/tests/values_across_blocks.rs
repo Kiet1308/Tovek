@@ -13,7 +13,10 @@
 //! with `-O0 -g1`, `method_of_a_long_string` with `-O2 -g2`,
 //! `loop_beside_a_capture_without_lines` with `-O1 -g0`,
 //! `captures_in_two_branches`, `tests_of_a_known_value` and
-//! `key_stored_again_between_items` with `-O1 -g1`.
+//! `key_stored_again_between_items` with `-O1 -g1`, `test_with_one_target`
+//! with `-O1 -g1`, `method_call_on_a_helper_line` with `-O2 -g1`,
+//! `open_list_after_inlined_items` with `-O2 -g0`,
+//! `choice_of_two_lines_among_keys` with `-O0 -g1`.
 
 use luau_lifter::{
     Request,
@@ -210,5 +213,51 @@ fn a_key_given_twice_stays_in_its_constructor() {
         for entry in ["[3] = \"first\",", "make(),", "[3] = \"second\","] {
             assert!(source.contains(entry), "{source}");
         }
+    });
+}
+
+/// "residual goto/label would be invalid Luau": a jump with both targets in
+/// one place hands the join one value twice. That was a choice, `c and i or
+/// i`, and its result a store into the counter of the `for` around it.
+#[test]
+fn a_jump_with_one_target_chooses_nothing() {
+    outputs(include_bytes!("fixtures/test_with_one_target.luaubc"), |source| {
+        assert!(source.contains("\t\tprobe(v)\n\t\treport(\"kept\", 5, false, 7)\n"), "{source}");
+        assert!(source.contains("\tfor _ = 3, 1 do\n"), "{source}");
+    });
+}
+
+/// A panic where a method call is lifted: with the helper, the call of it and
+/// a method call on one line, the call that ends the method call was taken
+/// for a copy of `make(first, second)`, and the call of the helper put in
+/// between NAMECALL and its CALL.
+#[test]
+fn the_call_of_a_method_is_no_copy_of_a_helper() {
+    outputs(include_bytes!("fixtures/method_call_on_a_helper_line.luaubc"), |source| {
+        assert!(source.contains("\tapply(build, p, p2) -- inferred equivalent call\n\tsignal.Touched:Connect(function(_) end)\n"), "{source}");
+    });
+}
+
+/// "an open SETLIST without a proved native constructor": the stores of a
+/// list's items stood further below the table than the passes looked that
+/// move it to them. The one item that calls keeps its place in a local; the
+/// locals nothing assigns on the way need no copy.
+#[test]
+fn a_list_reaches_its_open_end_past_long_items() {
+    outputs(include_bytes!("fixtures/open_list_after_inlined_items.luaubc"), |source| {
+        assert!(source.contains("\tother(\"o36\"),\n}"), "{source}");
+        assert!(source.matches("local constructorValue").count() <= 2, "{source}");
+    });
+}
+
+/// "an open SETLIST without a proved native constructor": an item that an
+/// `if` of two lines chooses, between two keys. The lines call a value made
+/// a line above its reader a variable, and inside a constructor there is
+/// none; and `1 / 0` before it was taken for a call the choice may not pass.
+#[test]
+fn an_item_of_two_lines_is_no_variable() {
+    outputs(include_bytes!("fixtures/choice_of_two_lines_among_keys.luaubc"), |source| {
+        assert!(source.contains("\t{ 1, \"a\" }, [-1] = make(), 1 / 0, "), "{source}");
+        assert!(source.contains("\t[true] = math.huge, tail(2, 1),\n}\nreport(v)"), "{source}");
     });
 }
