@@ -2,7 +2,10 @@
 //! module depends on presentation, the number of workers, or observer flags.
 
 use super::recover::{calls::RetainedCalls, copies};
-use std::{borrow::Cow, cell::OnceCell, rc::Rc, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
 
 use ast::{deinline::evidence, reconstruction_search};
 
@@ -23,15 +26,15 @@ pub(super) struct Facts<'a> {
     pub globals: Arc<ast::ChunkGlobals>,
     pub inlined: Vec<bool>,
     pub contains_copies: Vec<bool>,
-    retained_calls: OnceCell<RetainedCalls>,
+    retained_calls: OnceLock<RetainedCalls>,
     pub self_updates: Vec<bool>,
     pub lines_known: bool,
-    pub copies: Option<Rc<evidence::Copies>>,
+    pub copies: Option<Arc<evidence::Copies>>,
     /// The calls put back in place of inlined copies.
     pub restored: copies::Restored,
     // Absence here means a chunk larger than the whole-file search budget.
     // Its line tables are decoded one function at a time to bound peak memory.
-    lines: Option<Rc<Vec<Vec<Option<u32>>>>>,
+    lines: Option<Arc<Vec<Vec<Option<u32>>>>>,
 }
 
 impl<'a> Facts<'a> {
@@ -64,7 +67,7 @@ impl<'a> Facts<'a> {
             Some(lines) if let Some((watched, kept)) = calls => copies::restore(&mut chunk, lines, watched, kept),
             _ => copies::Restored::default(),
         };
-        let lines = lines.map(Rc::new);
+        let lines = lines.map(Arc::new);
 
         let (mut inlined, inlined_lines, line_owners, copies) = if let Some(lines) = &lines
             && n > 1
@@ -144,7 +147,7 @@ impl<'a> Facts<'a> {
         );
         Ok((
             Self {
-                retained_calls: OnceCell::new(),
+                retained_calls: OnceLock::new(),
                 chunk,
                 pc_count,
                 captures,
@@ -179,7 +182,7 @@ impl<'a> Facts<'a> {
             Some(lines) if lines.len() == 1 => {
                 reconstruction_search::enter_single_prototype(self.pc_count)
             }
-            Some(lines) => reconstruction_search::enter_shared(Rc::clone(lines)),
+            Some(lines) => reconstruction_search::enter_shared(Arc::clone(lines)),
         }
     }
 

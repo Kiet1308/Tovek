@@ -25,6 +25,9 @@ use ast::{
 pub(in crate::engine) struct Materialized {
     pub body: ast::Block,
     pub children: Vec<Child>,
+    /// Child closures folded into named stores; applied on the driver thread
+    /// when lifting in parallel.
+    pub folded_children: Vec<crate::engine::driver::lift::Handle>,
     /// See [`ast::Function::orphans`].
     pub orphans: Vec<(RcLocal, ast::Closure)>,
     pub parameters: Vec<RcLocal>,
@@ -40,6 +43,7 @@ pub(in crate::engine) fn emit(
     trace: bool,
     globals: &ast::ChunkGlobals,
     typed_locals: &[crate::lifter::TypedLocalHint],
+    preallocated: Option<&[(usize, crate::engine::driver::lift::Handle)]>,
 ) -> Result<Materialized, Issue> {
     let (ir, plan) = checked.parts();
     let f = &chunk.functions[ir.proto.index()];
@@ -66,7 +70,7 @@ pub(in crate::engine) fn emit(
         building: Vec::new(),
         predicts_fields: chunk.version == 9 && globals.sized_by_stores,
         globals,
-        children: closures::instantiate(checked, chunk, parent),
+        children: closures::instantiate(checked, chunk, parent, preallocated),
         chunk,
         lines,
         operand_lines: crate::source_layout::operand_lines(ir.code, lines),
@@ -75,9 +79,14 @@ pub(in crate::engine) fn emit(
         observer,
     };
     writer.roles();
+    let mut folded_children = Vec::new();
     for &id in &plan.folds {
         if let Some(site) = ir.op(id).closure {
-            writer.children[site.index()].0.lock().named_store_fold = true;
+            if preallocated.is_some() {
+                folded_children.push(writer.children[site.index()].0.0.clone());
+            } else {
+                writer.children[site.index()].0.lock().named_store_fold = true;
+            }
         }
     }
     let mut body = ast::Block::default();
@@ -94,6 +103,7 @@ pub(in crate::engine) fn emit(
     Ok(Materialized {
         body,
         children: writer.children,
+        folded_children,
         orphans: writer.orphans,
         parameters: writer.locals,
         upvalues: writer.upvalues,

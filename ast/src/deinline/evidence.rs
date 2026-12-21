@@ -10,12 +10,12 @@
 //! unification, so forged or missing line info can only cost recall.
 //! Without line info (`-g0`) nothing here applies.
 
-use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
+use std::{cell::RefCell, marker::PhantomData, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The inlined copies a chunk's line info shows, by prototype index.
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Debug)]
 pub struct Copies {
     /// The chunk's main prototype, which the chunk body is.
     pub main: usize,
@@ -62,7 +62,27 @@ pub struct Copies {
     /// off `copy_refs` by [`enter`].
     copy_numbers: FxHashMap<u32, FxHashSet<u64>>,
     /// Some function of the tree was made since, of no prototype.
-    made_functions: Cell<bool>,
+    made_functions: AtomicBool,
+}
+
+impl Clone for Copies {
+    fn clone(&self) -> Self {
+        Self {
+            main: self.main,
+            copies: self.copies.clone(),
+            present: self.present.clone(),
+            nested: self.nested.clone(),
+            nested_copies: self.nested_copies.clone(),
+            constant_copies: self.constant_copies.clone(),
+            constant_refs: self.constant_refs.clone(),
+            copy_refs: self.copy_refs.clone(),
+            inlined: self.inlined.clone(),
+            folded: self.folded.clone(),
+            folded_helpers: self.folded_helpers.clone(),
+            copy_numbers: self.copy_numbers.clone(),
+            made_functions: AtomicBool::new(self.made_functions.load(Ordering::Relaxed)),
+        }
+    }
 }
 
 /// The fully folded copies of one helper producing one constant in one
@@ -146,7 +166,7 @@ impl Copies {
 
     /// Whether line info shows no copy of any helper in any function.
     pub(crate) fn shows_none(&self) -> bool {
-        self.present.is_empty() && !self.made_functions.get()
+        self.present.is_empty() && !self.made_functions.load(Ordering::Relaxed)
     }
 
     /// Whether some function holds a copy of `helper`.
@@ -222,7 +242,7 @@ pub(crate) fn admitted(copies: &Copies, probed: &[Probed]) -> Vec<bool> {
 }
 
 thread_local! {
-    static STATE: RefCell<Option<Rc<Copies>>> = const { RefCell::new(None) };
+    static STATE: RefCell<Option<Arc<Copies>>> = const { RefCell::new(None) };
     /// The fully folded copies the constant ledger rebuilt as calls, by
     /// `(caller, helper, value bits)`.
     static LEDGER: RefCell<FxHashSet<(u32, u32, u64)>> = RefCell::new(FxHashSet::default());
@@ -230,7 +250,7 @@ thread_local! {
 
 /// Holds the census of the chunk being decompiled on this thread until it
 /// drops, then restores what was there before.
-pub struct Scope(Option<Rc<Copies>>, FxHashSet<(u32, u32, u64)>, PhantomData<Rc<()>>);
+pub struct Scope(Option<Arc<Copies>>, FxHashSet<(u32, u32, u64)>, PhantomData<Rc<()>>);
 
 impl Drop for Scope {
     fn drop(&mut self) {
@@ -275,17 +295,17 @@ pub fn enter(copies: Option<Copies>) -> Scope {
 }
 
 /// Build immutable indices once. A retry starts with a fresh ledger.
-pub fn index(mut copies: Copies) -> Rc<Copies> {
+pub fn index(mut copies: Copies) -> Arc<Copies> {
     copies.inlined = copies.copies.keys().map(|&(_, helper)| helper).collect();
     copies.folded = copies.copy_refs.keys().map(|&(caller, helper, _)| (caller, helper)).collect();
     copies.folded_helpers = copies.folded.iter().map(|&(_, helper)| helper).collect();
     for &(_, helper, bits) in copies.copy_refs.keys() {
         copies.copy_numbers.entry(helper).or_default().insert(bits);
     }
-    Rc::new(copies)
+    Arc::new(copies)
 }
 
-pub fn enter_shared(copies: Option<Rc<Copies>>) -> Scope {
+pub fn enter_shared(copies: Option<Arc<Copies>>) -> Scope {
     let previous = STATE.with(|state| state.replace(copies));
     let ledger = LEDGER.with(|state| std::mem::take(&mut *state.borrow_mut()));
     Scope(previous, ledger, PhantomData)
@@ -293,11 +313,15 @@ pub fn enter_shared(copies: Option<Rc<Copies>>) -> Scope {
 
 /// Records that a pass made a function, whose code line info says nothing of.
 pub(crate) fn record_made_function() {
-    STATE.with(|state| if let Some(copies) = &*state.borrow() { copies.made_functions.set(true); });
+    STATE.with(|state| {
+        if let Some(copies) = &*state.borrow() {
+            copies.made_functions.store(true, Ordering::Relaxed);
+        }
+    });
 }
 
 /// The census of the chunk being decompiled, if it has line info.
-pub(crate) fn current() -> Option<Rc<Copies>> {
+pub(crate) fn current() -> Option<Arc<Copies>> {
     STATE.with(|state| state.borrow().clone())
 }
 

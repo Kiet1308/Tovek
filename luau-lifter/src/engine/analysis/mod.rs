@@ -30,6 +30,46 @@ pub(super) fn for_output(proto: ProtoId, f: &Function) -> Result<FunctionIr<'_>,
     construct(proto, f, true, &mut Workspace::default())
 }
 
+/// Exact `(pc, child_proto, dup_constant)` closure sites in reachable blocks
+/// matching `construct(..., for_output = true)`.
+pub(super) fn reachable_closures<'a>(
+    proto: ProtoId,
+    f: &'a Function,
+    workspace: &mut Workspace<'a>,
+) -> Result<Vec<(usize, usize, Option<usize>)>, Issue> {
+    let ir = layout::layout(proto, f, true, workspace)?;
+    let mut sites = Vec::new();
+    for at in 0..ir.ops.len() {
+        let id = OpId(at as u32);
+        let op = ir.op(id);
+        if ir.unreachable(op.block) {
+            continue;
+        }
+        let Instruction::AD {
+            op_code: op_code @ (LOP_NEWCLOSURE | LOP_DUPCLOSURE),
+            d,
+            ..
+        } = ir.instruction(id)
+        else {
+            continue;
+        };
+        let shared = op_code == LOP_DUPCLOSURE;
+        let child = if shared {
+            match f.constants.get(d as usize) {
+                Some(Constant::Closure(child)) => Some(*child),
+                _ => None,
+            }
+        } else {
+            f.functions.get(d as usize).copied()
+        };
+        let Some(child) = child.and_then(|p| usize::try_from(p).ok()) else {
+            return Err(op.pc.issue(Refusal::Unsafe("child_prototype")));
+        };
+        sites.push((op.pc.index(), child, shared.then_some(d as usize)));
+    }
+    Ok(sites)
+}
+
 fn construct<'a>(
     proto: ProtoId,
     f: &'a Function,
