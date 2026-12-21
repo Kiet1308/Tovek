@@ -645,9 +645,13 @@ impl<'a, 'code> Round<'a, 'code> {
                 if !candidates.is_empty() && live.is_none() {
                     live = Some(Scopes::of(self.chunk, caller, |pc| self.copied(caller, pc).is_some()));
                 }
+                // NAMECALL and the call after it are one operation of the caller:
+                // the call alone does what `f(a, b)` does, and is no copy of that.
+                let method_call = pc >= 2 && matches!(opcode(code[pc - 2]), LOP_NAMECALL | LOP_NAMECALLUDATA);
                 for candidate in candidates.into_iter().rev() {
                     let Some(Some(scopes)) = &live else { return };
                     match self.copy(caller, candidate, pc, stop, scopes) {
+                        Ok(_) if method_call => {}
                         Ok(copy) => found.push(copy),
                         Err(started) if candidate == helper => begins = started,
                         Err(_) => {}
