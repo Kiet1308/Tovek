@@ -381,7 +381,7 @@ struct Walk<'a> {
     by_root: &'a FxHashMap<Discriminant<RValue>, Vec<usize>>,
     decl_map: &'a FxHashMap<RcLocal, std::ops::Range<usize>>,
     round: Round,
-    copies: Option<std::rc::Rc<crate::deinline::evidence::Copies>>,
+    copies: Option<std::sync::Arc<crate::deinline::evidence::Copies>>,
     /// Each function body's prototype, read where the walk enters it.
     protos: FxHashMap<FnPtr, Option<usize>>,
     /// Each evidence helper's matches (or rebuilt calls, in an admitting

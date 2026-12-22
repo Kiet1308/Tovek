@@ -65,7 +65,7 @@ fn computed_destination_keeps_every_effect_and_store_pc() {
     assert_eq!(p.binding_count, 0);
     assert_eq!(p.steps[2].action, Action::Build(OpId(6)));
     let checked = verify::check(&ir, p).unwrap();
-    let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, &Default::default(), &[]).unwrap();
+    let result = emit::emit(&checked, &chunk, &[], Some("root:p0"), true, &Default::default(), &[], None).unwrap();
     assert_eq!(
         result.body.to_string().trim(),
         "dst[key] = { x = A, y = B, z = 17 }"
@@ -137,7 +137,7 @@ fn distinct_bytecode_slots_with_the_same_key_cannot_be_fused() {
         chunk.string_table[5] = key;
         let ir = for_output(ProtoId(0), &chunk.functions[0]).unwrap();
         let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
-        emit::emit(&checked, &chunk, &[], None, false, &Default::default(), &[])
+        emit::emit(&checked, &chunk, &[], None, false, &Default::default(), &[], None)
             .map(|output| output.body.to_string().trim().to_owned())
             .map_err(|issue| issue.cause)
     };
@@ -184,7 +184,7 @@ fn long_straight_line_records_have_a_bounded_trace_and_no_dangling_inputs() {
     assert!(fits_direct(f));
     let ir = for_output(ProtoId(0), f).unwrap();
     let checked = verify::check(&ir, plan::propose(&ir).unwrap()).unwrap();
-    let write = |trace| emit::emit(&checked, &chunk, &[], Some("root:p0"), trace, &Default::default(), &[]).unwrap();
+    let write = |trace| emit::emit(&checked, &chunk, &[], Some("root:p0"), trace, &Default::default(), &[], None).unwrap();
     let observed = write(true);
     assert_eq!(observed.body.len(), 4000);
     assert_eq!(observed.body.to_string(), write(false).body.to_string());
@@ -264,7 +264,7 @@ fn constants_keep_their_slots_before_between_and_after_lookups() {
         let p = plan::propose(&ir).unwrap();
         assert_eq!(p.steps[2].action, Action::Build(OpId(6)));
         let checked = verify::check(&ir, p).unwrap();
-        let result = emit::emit(&checked, &chunk, &[], None, false, &Default::default(), &[]).unwrap();
+        let result = emit::emit(&checked, &chunk, &[], None, false, &Default::default(), &[], None).unwrap();
         assert_eq!(result.body.to_string().trim(), expected);
     }
 }

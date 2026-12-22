@@ -4,7 +4,7 @@
 
 mod calls;
 mod finalize;
-mod lift;
+pub(super) mod lift;
 mod link;
 mod output;
 mod route;
@@ -80,7 +80,7 @@ pub(super) fn run<'a>(
         if let Some(report) = report.as_deref_mut() {
             report.attempts += 1;
         }
-        let ctx = Context::new(request, &facts, options, sharing, loops_apart);
+        let ctx = Context::new(request, &facts, options, sharing, loops_apart, calls);
         match attempt(
             &ctx,
             &mut raw,
@@ -148,15 +148,21 @@ struct Context<'a, 'input> {
     sharing: Sharing,
     /// See [`cfg::function::Function::loops_apart`].
     loops_apart: bool,
+    calls: ast::set_list::Calls,
     globals: std::sync::Arc<ast::ChunkGlobals>,
     vector_spelling: ast::materialize_vectors::VectorSpelling,
 }
+
+const _: fn() = || {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<Context<'_, '_>>();
+};
 
 impl<'a, 'input> Context<'a, 'input> {
     fn adaptive_calls(&self) -> bool {
         self.request.settings.engine == super::Engine::Adaptive
             && !self.options.no_deinline
-            && ast::set_list::rebuilt_calls() != ast::set_list::Calls::Inlined
+            && self.calls != ast::set_list::Calls::Inlined
     }
 
     fn retained_calls(&self) -> Option<&super::recover::calls::RetainedCalls> {
@@ -169,6 +175,7 @@ impl<'a, 'input> Context<'a, 'input> {
         options: DecompileOptions,
         sharing: Sharing,
         loops_apart: bool,
+        calls: ast::set_list::Calls,
     ) -> Self {
         let mut globals = facts.globals.clone();
         if sharing > ast::coalesce_locals::Sharing::Deferred {
@@ -186,6 +193,7 @@ impl<'a, 'input> Context<'a, 'input> {
             options,
             sharing,
             loops_apart,
+            calls,
             globals,
             vector_spelling,
         }
@@ -223,7 +231,7 @@ fn attempt(
     let _search = ctx.facts.search();
     let _evidence = ast::deinline::evidence::enter_shared(ctx.facts.copies.clone());
 
-    let units = lift::prepare(ctx, report.as_deref_mut());
+    let units = lift::prepare(ctx, report.as_deref_mut(), profile);
     let link::Linked {
         mut body,
         helpers,

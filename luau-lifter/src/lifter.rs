@@ -50,6 +50,7 @@ pub struct Lifter<'a> {
     // over PC order then breaks ties deterministically. A hash map keyed by the
     // ASLR-randomized `ByAddress` would leave tied entries in a run-dependent order.
     child_functions: Vec<constructors::Child>,
+    preallocated_children: Option<&'a [(usize, triomphe::Arc<parking_lot::Mutex<ast::Function>>)]>,
     static_function_id: Option<String>,
     // Bytecode registers form a small dense range. Keep unmaterialized slots
     // empty so local IDs still follow first use, including reverse block order.
@@ -254,6 +255,39 @@ impl<'a> Lifter<'a> {
         Vec<ast::RcLocal>,
         Vec<constructors::Child>,
     ) {
+        Self::lift_with_lines_and_children(
+            f_list,
+            str_list,
+            bytecode_version,
+            function_id,
+            static_function_id,
+            typed_locals,
+            trace_provenance,
+            versions,
+            source_lines,
+            restored,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lift_with_lines_and_children(
+        f_list: &'a Vec<BytecodeFunction>,
+        str_list: &'a [&'a [u8]],
+        bytecode_version: u8,
+        function_id: usize,
+        static_function_id: Option<String>,
+        typed_locals: &'a [TypedLocalHint],
+        trace_provenance: bool,
+        versions: Option<u64>,
+        source_lines: &'a [Option<u32>],
+        restored: &'a [u32],
+        preallocated_children: Option<&'a [(usize, triomphe::Arc<parking_lot::Mutex<ast::Function>>)]>,
+    ) -> (
+        Function,
+        Vec<ast::RcLocal>,
+        Vec<constructors::Child>,
+    ) {
         let mut context = Self {
             restored,
             function_list: f_list,
@@ -268,6 +302,7 @@ impl<'a> Lifter<'a> {
             blocks: vec![None; f_list[function_id].instructions.len() + 2],
             function: Function::new(function_id),
             child_functions: Vec::new(),
+            preallocated_children,
             static_function_id,
             register_map: vec![None; usize::from(f_list[function_id].max_stack_size
                 .max(f_list[function_id].num_parameters))],
@@ -1847,12 +1882,19 @@ impl<'a> Lifter<'a> {
                             upvalues_passed.push(local);
                         }
 
-                        let child = constructors::Site {
-                            parent: self.function.id,
-                            pc: constructor_pc,
-                            child: func_index,
-                            constant: (op_code == OpCode::LOP_DUPCLOSURE).then_some(d as usize),
-                        }.instantiate(func, self.string_table, self.static_function_id.as_deref());
+                        let child = if let Some(handles) = self.preallocated_children {
+                            let pos = handles
+                                .binary_search_by_key(&constructor_pc, |&(pc, _)| pc)
+                                .expect("preallocated closure handle for site pc");
+                            (by_address::ByAddress(handles[pos].1.clone()), func_index, None)
+                        } else {
+                            constructors::Site {
+                                parent: self.function.id,
+                                pc: constructor_pc,
+                                child: func_index,
+                                constant: (op_code == OpCode::LOP_DUPCLOSURE).then_some(d as usize),
+                            }.instantiate(func, self.string_table, self.static_function_id.as_deref())
+                        };
                         let function = child.0.clone();
                         self.child_functions.push(child);
                         statements.push(
