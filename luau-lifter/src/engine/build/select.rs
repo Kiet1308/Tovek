@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
                         Node::Value { value, .. } => {
                             let id = self.chosen(value);
                             self.mark_single(id);
-                            ready.push(id);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
                         }
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
@@ -218,8 +218,13 @@ fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
     }
 }
 
-/// What only its truth counts of: `a` of `a or false`.
-fn tested(tree: &mut Tree, id: Id) -> Id {
+/// What only its truth counts of: `a` of `a or false`, and of `not not a`.
+fn tested(tree: &mut Tree, mut id: Id) -> Id {
+    while let Expr::Unary { op: Unary::Not, value } = tree.expr(id)
+        && let Expr::Unary { op: Unary::Not, value } = tree.expr(value)
+    {
+        id = value;
+    }
     let (and, operands) = match tree.expr(id) {
         Expr::And(operands) => (true, operands),
         Expr::Or(operands) => (false, operands),
