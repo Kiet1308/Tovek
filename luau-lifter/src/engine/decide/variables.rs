@@ -33,6 +33,8 @@ pub(super) struct Variables {
     joint: Vec<OpId>,
     /// (variable, operation) of each store into those that take several values.
     stores: Vec<(VarId, OpId)>,
+    /// Copies whose variable had the value before them.
+    direct: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
     copied: Vec<(ValueId, ValueId)>,
     // ---- where they are declared, by variable
@@ -54,19 +56,21 @@ impl Variables {
     ) {
         self.joined(ir, webs, plan);
         self.inside(ir, operands, plan);
-        self.recorded(ir, operands, webs);
-        if style == Style::Readable {
-            assign::Finder { ir, operands, webs, plan, inner: &self.inner }.find();
+        self.recorded(ir, operands, webs, plan);
+        self.direct.clear();
+        if style != Style::Plain {
+            assign::Finder { ir, operands, webs, plan, inner: &self.inner, direct: &mut self.direct }.find();
         }
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
         } else if !program.exact {
-            self.evidence(program, ir, operands, webs, plan, ranges);
+            self.evidence(program, ir, style, operands, webs, plan, ranges);
         }
-        if style == Style::Readable && !program.exact {
+        if style != Style::Plain && !program.exact {
             self.copies(ir, operands, webs, plan);
         }
         self.number(ir, operands, webs, plan);
+        self.direct.iter().for_each(|copy| plan.acts[copy.index()] = Act::Forward);
         assign::finish(plan);
         self.stores(ir, plan);
         for (copy, of) in self.copied.drain(..) {
@@ -170,7 +174,7 @@ impl Variables {
     }
 
     /// All values of a recorded range.
-    fn recorded(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs) {
+    fn recorded(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &Plan) {
         if ir.ranges.is_empty() {
             return;
         }
@@ -178,9 +182,15 @@ impl Variables {
         self.ranged.resize(ir.ranges.len(), ValueId::NONE);
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
             // An operand of the initializer is none of them.
-            let result = matches!(value.definition, Definition::Result(_));
-            let apart = (value.joined == 0 || self.is_inner(at)) && !operands.forced[at];
-            if result && (apart || !operands.used(ir, ValueId(at as u32))) {
+            let free = !operands.forced[at];
+            let apart = match value.definition {
+                Definition::Parameter => false,
+                Definition::Result(_) => {
+                    free && (value.joined == 0 || self.is_inner(at)) || !operands.used(ir, ValueId(at as u32))
+                }
+                Definition::Join { .. } => free && plan.chosen[at].known() && self.is_inner(at),
+            };
+            if apart {
                 continue;
             }
             let first = &mut self.ranged[value.range.index()];
@@ -245,12 +255,13 @@ impl Variables {
         &mut self,
         program: &Program<'_>,
         ir: &Ir<'_>,
+        style: Style,
         operands: &mut Operands,
         webs: &mut Webs,
         plan: &Plan,
         ranges: &Ranges,
     ) {
-        let keeps = program.key != ROBLOX && !program.proto(ir.proto()).shares_lines;
+        let keeps = style == Style::Tight || program.key != ROBLOX && !program.proto(ir.proto()).shares_lines;
         self.held.clear();
         self.held.resize(256, (ValueId::NONE, 0));
         for reg in 0..ir.parameters {
@@ -268,6 +279,14 @@ impl Variables {
             }
             for id in block.ops.range() {
                 let op = &ir.ops[id];
+                // What closures shared ends here, and its register is free, unless
+                // the next word is a way out from below it.
+                let leaves = id + 2 == block.ops.end as usize && matches!(plan.ends[at], End::Leave { .. } | End::Return);
+                if let Effect::Close(low) = op.effect
+                    && !leaves
+                {
+                    self.held[usize::from(low.0)..].fill((ValueId::NONE, 0));
+                }
                 if plan.acts[id] == Act::Nothing && !matches!(op.form, Form::For { .. }) {
                     continue;
                 }
@@ -283,12 +302,15 @@ impl Variables {
                         && !self.part[at];
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
-                    if self.is_inner(value) || !operands.forced[value] && ir.values[value].joined == 0 {
+                    let once = !operands.forced[value] && ir.values[value].joined == 0;
+                    if self.is_inner(value) || once && !operands.seen_through(ValueId(value as u32)) {
                         self.held[reg.min(top)..top].fill((ValueId::NONE, 0));
                         top = top.min(reg);
                         continue;
                     }
                     let computed = (op.writes.len() == 1).then_some((op, plan));
+                    // The variables of a `for` are gone behind its body.
+                    let range = if let Form::For { .. } = op.form { ranges.of[at + 1] } else { range };
                     self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
                     top = top.max(reg + 1);
                 }
@@ -320,7 +342,14 @@ impl Variables {
         let updates = |(op, plan): (&Op, &Plan)| {
             ranges.around(around) == ranges.around(range) && self.reads(ir, operands, plan, op, old, 8)
         };
+        // A call put back can take a value its copy had taken before this one.
+        let over = |old: ValueId| {
+            let last = operands.reader[old.index()];
+            let called = last.known() && matches!(ir.op(last).form, Form::Restored(_));
+            !called || !ir.maker(value).is_some_and(|maker| last > maker)
+        };
         let stored = old.known()
+            && over(old)
             && ranges.encloses(around, range)
             && (reg.0 < ir.parameters || !taken(old) && !taken(value) && (keeps || computed.is_some_and(updates)));
         if stored {

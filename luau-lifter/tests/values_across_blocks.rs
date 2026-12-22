@@ -18,7 +18,8 @@
 //! `open_list_after_inlined_items` with `-O2 -g0`,
 //! `choice_of_two_lines_among_keys` with `-O0 -g1`,
 //! `second_name_of_a_loop_variable` with `-O1 -g2`,
-//! `value_between_loop_arms` with `-O2 -g1`.
+//! `value_between_loop_arms` with `-O2 -g1`, `chosen_in_native_code` with
+//! `-O2 -g1 -t1`.
 
 use luau_lifter::{
     DecompileOptions, Request,
@@ -292,4 +293,16 @@ fn a_value_a_loop_leaves_behind_is_declared_above_it() {
     for copy in copies {
         assert!(copy.contains("\t\t\t\tfoundItem = item\n") && copy.contains("\n\t\tif foundItem then\n"), "{source}");
     }
+}
+
+/// "a chosen value that is not there where the program goes on": the value an
+/// inner test chooses is in the register of the variable the outer one stores
+/// into. Native code records that for both, and they were made one variable.
+#[test]
+fn a_value_chosen_inside_another_is_no_value_of_its_variable() {
+    outputs(include_bytes!("fixtures/chosen_in_native_code.luaubc"), |source| {
+        assert!(source.contains("return if v >= 1 then v .. \"d\" elseif v2 >= 1 then v2 .. \"h\" else p .. \"s\"\n"), "{source}");
+        assert!(source.contains("return v .. (v > 1 and \" days\" or \" day\")\n"), "{source}");
+        assert_eq!(source.matches("local ").count(), 2, "{source}");
+    });
 }

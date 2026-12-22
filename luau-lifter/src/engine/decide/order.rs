@@ -248,6 +248,10 @@ impl<'x, 'a> Walk<'x, 'a> {
             Act::Multiple(at) => self.assignment(at)?,
             _ => self.evaluate(id, op, act)?,
         };
+        // Written down where it is read, it begins there.
+        if act == Act::Forward && self.operands.seen_through(ValueId(op.writes.start)) {
+            seen.start = OpId::NONE;
+        }
         self.order.seen[id.index()] = seen;
         match act {
             Act::Multiple(_) => return self.statement(id, &seen),
@@ -284,7 +288,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             Act::Place | Act::Forward => return self.value(id, id, &seen),
             // A script that asks for one result and never looks at it had a
             // variable for it, which is worth reading if it has a name of its own.
-            Act::Statement if op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
+            Act::Statement if self.style != Style::Tight && op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
                 self.keep(ValueId(op.writes.start), id);
                 self.plan.acts[id.index()] = Act::Store;
             }
@@ -346,7 +350,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             let index = if turned { 1 - index } else { index };
             // `in f()` is one call for all the operands.
             let made = self.operand(ir.operands(id)[index]).1;
-            if made.is_some() && made == last {
+            if made.is_some() && made == last && matches!(op.form, Form::For { .. }) {
                 self.plan.reads[reads.start + index] = ir.operands(id)[index];
                 continue;
             }
@@ -484,7 +488,9 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// What an operand means, and what makes it if that waits for the reader.
     fn operand(&self, read: ValueId) -> (ValueId, Option<From>) {
         if self.plan.variable[read.index()].known() {
-            return (read, None);
+            // Its variable has the value since before the copy.
+            let copy = self.ir.maker(read).filter(|copy| self.plan.acts[copy.index()] == Act::Forward);
+            return (copy.map_or(read, |copy| self.plan.reads[self.ir.op(copy).reads.start as usize]), None);
         }
         match self.ir.value(read).definition {
             Definition::Parameter => (read, None),

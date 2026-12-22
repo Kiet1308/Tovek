@@ -89,12 +89,36 @@ impl Operands {
         for join in ir.joins as usize..ir.values.len() {
             self.force(ir, join);
         }
+        self.see_through(ir, plan);
+    }
+
+    /// Who reads a copy of a variable can read the variable, unless that is
+    /// stored in between, which the order finds out.
+    fn see_through(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        for (at, op) in ir.ops.iter().enumerate() {
+            if op.code != LOP_MOVE || plan.acts[at] != Act::Store {
+                continue;
+            }
+            let (value, read) = (op.writes.start as usize, ir.reads[op.reads.start as usize]);
+            let variable = self.forced[read.index()] || ir.value(read).definition == Definition::Parameter;
+            let own = self.shared[value] || self.captured[value] || ir.values[value].range.known();
+            if variable && !own && self.uses[value] > 1 && ir.values[value].joined == 0 {
+                self.forced[value] = false;
+                plan.acts[at] = Act::Forward;
+            }
+        }
     }
 
     /// Whether anything has to do with a value. One that nothing reads is no
     /// value of a variable that something reads.
     pub(super) fn used(&self, ir: &Ir<'_>, value: ValueId) -> bool {
         self.uses[value.index()] != 0 || self.shared[value.index()] || ir.value(value).joined != 0
+    }
+
+    /// Whether a value is a copy of a variable that several read through, as
+    /// long as nothing else is known about its register.
+    pub(super) fn seen_through(&self, value: ValueId) -> bool {
+        self.uses[value.index()] > 1 && !self.forced[value.index()]
     }
 
     fn one_made(&mut self, ir: &Ir<'_>, op: &Op) -> Act {
@@ -142,10 +166,17 @@ fn nothing_made(op: &Op) -> Act {
 
 /// A recorded range of native code starts above the initializer. What the
 /// next value of the register is made of is an operand there:
-/// `local x = a.b.c` writes it twice.
+/// `local x = a.b.c` writes it twice. And without a name to say, one that is
+/// only returned needs no variable. A function names it, though, and a call
+/// would be one in parentheses.
 fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
     if !ir.ranges[value.range.index()].native {
         return false;
+    }
+    let says = matches!(value.definition, Definition::Result(maker)
+        if ir.op(maker).closure.known() || ir.op(maker).effect == Effect::Call && value.kind == Kind::Unknown);
+    if uses == 1 && value.joined == 0 && !says && ir.op(reader).code == LOP_RETURN {
+        return ir.op(reader).reads.len() == 1;
     }
     // `local x = a and b or c`: each operand is there for the join alone.
     if value.joined == 1 {
