@@ -202,10 +202,23 @@ impl Flow<'_, '_> {
         self.ir.value(id).joined == 1 && self.operands.uses[id.index()] == uses && !self.operands.forced[id.index()]
     }
 
+    /// The joins an edge leads to, each with the value it takes over it.
+    fn brings(&self, edge: EdgeId) -> impl Iterator<Item = (ValueId, ValueId)> + '_ {
+        let ir = self.ir;
+        let to = ir.edges[edge.index()].target;
+        let entries = ir.entries(to);
+        // Without a second way in there is nothing to join.
+        let joins = (entries.len() > 1).then(|| ir.joins(to)).into_iter().flatten();
+        let mut at = None;
+        joins.map(move |join| {
+            let at = *at.get_or_insert_with(|| entries.binary_search(&edge).expect("an edge into the block"));
+            (join, ir.inputs(join)[at])
+        })
+    }
+
     /// The join that takes a value over an edge.
     fn join(&self, edge: EdgeId, value: ValueId) -> Option<ValueId> {
-        let to = self.ir.edges[edge.index()].target;
-        self.ir.joins(to).find(|&join| self.ir.input(join, edge) == value)
+        self.brings(edge).find(|&(_, brought)| brought == value).map(|(join, _)| join)
     }
 
     /// An operand that is the result if it decides is put into the register of
@@ -266,11 +279,8 @@ impl Flow<'_, '_> {
                 _ => None,
             }
         };
-        let to = ir.edges[taken.index()].target;
-        let (join, value, (load, truth)) = ir.joins(to).find_map(|join| {
-            let value = ir.input(join, taken);
-            Some((join, value, load(value)?))
-        })?;
+        let (join, value, (load, truth)) =
+            self.brings(taken).find_map(|(join, value)| Some((join, value, load(value)?)))?;
         let equal = !matches!(ir.op(test).code, LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE);
         if truth != jumps && !equal {
             return None;
@@ -329,10 +339,8 @@ impl Flow<'_, '_> {
             }
             None if given => {
                 // Passes on what the choice above has computed.
-                let to = ir.edges[edge.index()].target;
-                return ir.joins(BlockId(block)).filter(|&join| self.handed(join, 0)).find_map(|value| {
-                    Some((ir.joins(to).find(|&join| ir.input(join, edge) == value)?, value))
-                });
+                let mut joins = ir.joins(BlockId(block)).filter(|&join| self.handed(join, 0));
+                return joins.find_map(|value| Some((self.join(edge, value)?, value)));
             }
             None => return None,
         };
@@ -682,9 +690,8 @@ impl Flow<'_, '_> {
 
     /// Whether two edges into one block bring every join but one the same.
     fn brings_same(&self, a: EdgeId, b: EdgeId, except: ValueId) -> bool {
-        let ir = self.ir;
         self.target(a) == self.target(b)
-            && ir.joins(ir.edges[a.index()].target).all(|join| join == except || ir.input(join, a) == ir.input(join, b))
+            && self.brings(a).zip(self.brings(b)).all(|((join, a), (_, b))| join == except || a == b)
     }
 
     /// The truth a value is known to have, whatever way it is computed.
