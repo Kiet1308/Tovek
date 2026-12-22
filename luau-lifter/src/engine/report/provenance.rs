@@ -32,6 +32,7 @@ impl Seen {
         }
         let ranges: BTreeMap<Local, Range> = self.origins.ranges.iter().copied().collect();
 
+        let holds = self.holds();
         let mut introduced = Vec::new();
         let mut bindings = Vec::new();
         for &local in &printed {
@@ -51,9 +52,11 @@ impl Seen {
             // No other variable is made without a value of the bytecode.
             if variable.register == u8::MAX {
                 let role = match variable {
+                    Variable { loops: true, .. } => "counter_of_a_loop_written_out",
                     Variable { invented: true, .. } => "exit_flag",
                     Variable { captured: true, .. } => "capture_from_code_that_is_gone",
-                    _ => "function_nothing_creates",
+                    _ if holds.contains_key(&local) => "function_nothing_creates",
+                    _ => "result_nothing_reads",
                 };
                 row["introduced"] = json!(role);
                 introduced.push(json!({"binding_id": id(local), "role": role}));
@@ -65,7 +68,6 @@ impl Seen {
         // A call may be printed at several places.
         let mut calls: BTreeMap<Id, usize> = BTreeMap::new();
         let (mut events, mut occurrences) = (Vec::new(), Vec::new());
-        let holds = self.holds();
         for event in &self.events {
             match event.what {
                 What::Variable { local, role } => tokens.push(json!({

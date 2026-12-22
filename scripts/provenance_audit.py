@@ -14,7 +14,8 @@ from roadmap_v2 import sha256
 from emission_map_audit import validate_emission_map
 
 
-ROLES = {'exit_flag', 'capture_from_code_that_is_gone', 'function_nothing_creates'}
+ROLES = {'exit_flag', 'counter_of_a_loop_written_out', 'result_nothing_reads',
+         'capture_from_code_that_is_gone', 'function_nothing_creates'}
 
 
 def validate_trace(trace, metadata=None):
