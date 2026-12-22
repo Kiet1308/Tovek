@@ -1,0 +1,622 @@
+//! Each test is a small program and the names its variables get, in the order
+//! they are declared in it.
+
+mod parse;
+
+use self::parse::{Parsed, parse};
+use super::{Input, Names, assign, misread, words};
+use crate::{
+    deserializer::chunk::Chunk,
+    engine::tree::{FnId, Text},
+};
+
+struct Done {
+    program: Parsed,
+    names: Names,
+}
+
+fn run(source: &'static str, script: Option<&str>, unique: bool) -> Done {
+    let mut program = parse(source);
+    let chunk = Chunk { version: 14, string_table: program.strings.clone(), functions: Vec::new(), main: 0, userdata_type_names: Vec::new() };
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique });
+    assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
+    Done { program, names }
+}
+
+impl Done {
+    fn text(&self, text: Text) -> &str {
+        std::str::from_utf8(self.program.tree.text(&self.program.strings, text)).unwrap()
+    }
+
+    fn names(&self) -> String {
+        self.names.of.iter().map(|&name| self.text(name)).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The names of the functions written with a colon.
+    fn methods(&self) -> String {
+        let methods = self.program.tree.functions.iter().filter(|function| function.method);
+        methods.map(|function| self.text(Text(function.name - 1))).collect::<Vec<_>>().join(" ")
+    }
+
+    fn returns(&self, function: u32) -> &str {
+        match self.program.tree.functions[FnId(function).index()].returns {
+            0 => "",
+            text => self.text(Text(text - 1)),
+        }
+    }
+}
+
+#[track_caller]
+fn check(source: &'static str, expected: &str) {
+    assert_eq!(run(source, None, false).names(), expected, "{source}");
+}
+
+/// Of a body that is a function, so that nothing is the head of a script.
+#[track_caller]
+fn check_all(cases: &[(&'static str, &str)]) {
+    for (source, expected) in cases {
+        check(source, expected);
+    }
+}
+
+// ---- what a value calls itself
+
+#[test]
+fn a_value_is_called_what_it_is_read_from() {
+    check_all(&[
+        ("local a = x.Humanoid print(a)", "humanoid"),
+        ("local a = x._light print(a)", "light"),
+        ("local a = x:FindFirstChild(\"UIListLayout\") print(a)", "uiListLayout"),
+        ("local a = x:GetAttribute(\"OwnerId\") print(a)", "ownerId"),
+        ("local a = x:GetChildren() print(a)", "children"),
+        ("local a = x:GetPlayerFromCharacter(y) print(a)", "player"),
+        ("local a = x:Clone() print(a)", "clone"),
+        ("local a = x.Touched:Connect(print) print(a)", "touchedConnection"),
+        ("local a = x:GetPropertyChangedSignal(\"Health\"):Connect(print) print(a)", "healthChangedConnection"),
+        ("local a = x.CharacterAdded:Wait() print(a)", "character"),
+        ("local a = Instance.new(\"Part\") print(a)", "part"),
+        ("local a = Color3.fromRGB(1, 2, 3) print(a)", "color"),
+        ("local a = Vector2.new(1, 2) local b = Vector2.new(3, 4) print(a, b)", "vector2 vector2_2"),
+        ("local a = tonumber(x.PlaceId) print(a)", "placeId"),
+        ("local a = tonumber(\"5\", 16) print(a)", "v"),
+        ("local a = math.clamp(x.Scale or 0, 0, 1) print(a)", "scale"),
+        ("local a = x.Character or x.CharacterAdded:Wait() print(a)", "character"),
+        ("local a = t[k] or t.Icon print(a)", "icon"),
+        ("local a = os.clock() print(a)", "now"),
+        ("local a = x.Open == true print(a)", "open"),
+        ("local a = x.Open == false print(a)", "v"),
+        ("local a = x.Open ~= nil print(a)", "v"),
+        ("local a = kind == Enum.FillDirection.Horizontal print(a)", "isHorizontal"),
+        ("local a = kind == Enum.KeyCode.A print(a)", "isKeyCodeA"),
+        ("local a = config:Get(\"EmitDelay\") print(a)", "emitDelay"),
+        ("local a = utils.merge(x, y) print(a)", "merged"),
+        ("local a = x:Fire() print(a)", "v"),
+        ("local a = rng:NextNumber() print(a)", "number"),
+        ("local a = integer.band(x, y) print(a)", "v"),
+        ("local a = x[1] print(a)", "v"),
+        ("local a = x.Parts[1] print(a)", "part"),
+        ("local a = x.End1 print(a)", "end1"),
+        ("local a = x[\"end\"] print(a)", "v"),
+        ("local a = x.self print(a)", "v"),
+    ]);
+}
+
+#[test]
+fn distances_and_differences() {
+    check_all(&[
+        ("local a = (x.Position - y.Position).Magnitude print(a)", "distance"),
+        ("local a = (x.Position - y.Position).Unit print(a)", "direction"),
+        ("local a = x.Position - y.Position print(a)", "offset"),
+        ("local a, b = x.x - y.x, x.y - y.y print(a, b)", "dx dy"),
+        ("local a = x.x - y.y print(a)", "v"),
+        ("local a = { ... } print(a)", "args"),
+    ]);
+}
+
+#[test]
+fn modules_keep_their_spelling() {
+    check_all(&[
+        ("local a = require(script.Signal) print(a)", "Signal"),
+        ("local a = require(script.nameOf) print(a)", "nameOf"),
+        ("local a = require(script.Parent) print(a)", "parentModule"),
+        ("local a = require(\"@pkg/React\") print(a)", "React"),
+        ("local a = require(\"./Util/init.luau\") print(a)", "Util"),
+        ("local a = require(x:FindFirstChild(name)) print(a)", "module"),
+        ("local a = game:GetService(\"Players\") print(a)", "Players"),
+        ("local a = require(script.loader).load(script) local b = a(\"Maid\") local c = b.new() print(c)", "loaded Maid maid"),
+        ("local a = _G[script] print(a) local b = a.import(script, script.Parent, \"rx\", \"rx-binder\") print(b)", "TS RxBinder"),
+        ("local a = require(script.Config).get() print(a)", "config"),
+    ]);
+}
+
+#[test]
+fn functions_named_for_what_they_make() {
+    check_all(&[
+        ("local function getOwnPlot() end local a = getOwnPlot() print(a)", "getOwnPlot ownPlot"),
+        ("local function getOrCreateFXPart() end local a = getOrCreateFXPart() print(a)", "getOrCreateFXPart fxPart"),
+        ("local function summarizeStatus() end local a = summarizeStatus() print(a)", "summarizeStatus v"),
+        ("local function cloneFromNode() end local a = cloneFromNode() print(a)", "cloneFromNode v"),
+        ("local function isReady() end local a = isReady() print(a)", "isReady ready"),
+        ("local function island() end local a = island() print(a)", "island v"),
+        ("local function FrameClock() end local a = FrameClock() print(a)", "FrameClock frameClock"),
+        ("local function getRoots() local t = {} return t end print(getRoots())", "getRoots roots"),
+    ]);
+}
+
+#[test]
+fn a_tween_needs_its_service() {
+    check("local a = game:GetService(\"TweenService\") local b = a:Create(x, y, z) print(b)", "TweenService tween");
+    check("local a = Effects:Create(x, y, z) print(a)", "v");
+}
+
+#[test]
+fn several_results() {
+    check_all(&[
+        ("local a, b = pcall(f) print(a, b)", "success result"),
+        ("local a, b = pcall(store.GetAsync, store, key) print(a, b)", "success async"),
+        ("local a, b = pcall(require, script.Maid) print(a, b)", "success Maid"),
+        ("local a, b, c = color:ToHSV() print(a, b, c)", "hue saturation value"),
+        ("local a, b = f() print(a, b)", "v v2"),
+        ("local a, b = React.useState(0) print(a, b)", "state setState"),
+        ("local a, b = React.useState(0) print(a) return { setCount = b }", "count setCount"),
+    ]);
+}
+
+// ---- several stores
+
+#[test]
+fn all_stores_have_to_agree() {
+    check_all(&[
+        ("local a if x then a = p.Left else a = q.Left end print(a)", "left"),
+        ("local a if x then a = p.Left else a = p.Right end print(a)", "v"),
+        ("local a if x then a = p.Left else a = f() end print(a)", "v"),
+        ("local a = false a = p.Visible print(a)", "visible"),
+        ("local a = p.Size a = a * 2 print(a)", "size"),
+        ("local a = p.Node while a do a = a.next end", "node"),
+        ("local a = Instance.new(\"Part\") if x then a = Instance.new(\"Model\") end print(a)", "v"),
+        ("local a = class.zero a = f(x) print(a)", "v"),
+        ("local a = p.Left a, b = f() print(a)", "v"),
+    ]);
+}
+
+#[test]
+fn a_parameter_that_is_stored_into_keeps_its_name() {
+    check("local function f(a) a = x.Humanoid print(a) end f()", "f p");
+}
+
+#[test]
+fn variables_that_change_have_a_role() {
+    check_all(&[
+        ("local a = 0 for _, b in x do a = a + b end print(a)", "sum _ v"),
+        ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
+        ("local a = 1 while t[a] do a += 1 end", "i"),
+        ("local a = 0 while x do print(buffer.readu8(b, a)) a += 4 end", "offset"),
+        ("local a = 0 for _, b in x do a = math.max(a, b.Size) end print(a)", "maxSize _ v"),
+        ("local a = 0 a = math.max(a, 1) print(a)", "v"),
+        ("local a = \"\" for _, b in x do a = a .. b end print(a)", "text _ v"),
+        ("local a = os.clock() f() print(os.clock() - a)", "startTime"),
+        ("local a = 0 local function f() if os.clock() - a > 1 then a = os.clock() end end f()", "lastTime f"),
+        ("local a = tick() f() print(os.clock() - a)", "now"),
+        ("local a = os.clock() f() local b = os.clock() - a print(b, b)", "startTime elapsed"),
+        ("local a = false for _, b in x do if b then a = true break end end print(a)", "found _ v"),
+        ("local a for _, b in crops do if b.Ripe then a = b break end end print(a)", "foundCrop _ crop"),
+        ("local a local function f(b) if b.Speed ~= a then a = b.Speed end end f()", "speed f p"),
+        ("local a sig.Stopped:Once(function() a = true end) print(a)", "stopped"),
+        ("local a = false local function f() if a then return end a = true wait(1) a = false end f()", "debounce f"),
+        ("local a = true local function f() if a then print(1) end end function g() a = false end f()", "flag f"),
+    ]);
+}
+
+#[test]
+fn text_made_for_an_error_is_a_message() {
+    check("local a = string.format(\"%d\", x) error(a) print(1)", "message");
+    check("local a = string.format(\"%d\", x) f(a) g(a)", "text");
+}
+
+// ---- tables
+
+#[test]
+fn tables_are_named_by_what_is_in_them() {
+    check_all(&[
+        ("local a = {} for _, b in x do local c = b.Model table.insert(a, c) end print(a)", "models _ v model"),
+        ("local a = {} for b in x do local c = b.Model local d = b.Owner a[d] = c end print(a)", "modelsByOwner k model owner"),
+        ("local a = {} for b in x do a[b.Id] = true end print(a)", "idSet k"),
+        ("local a = {} a[1] = x.Touched:Connect(f) a[2] = y.Ended:Connect(f) print(a)", "connections"),
+        ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "v"),
+        ("local a = { Name = \"Sword\" } print(a)", "sword"),
+        ("local a = { ClassName = \"Maid\" } print(a)", "Maid"),
+        ("local a = {} function a.f() end return { Penalty = a }", "Penalty"),
+        ("local a = { Stroke = require(x.Components.Stroke), Fill = require(x.Components.Fill) } print(a)", "components"),
+    ]);
+}
+
+#[test]
+fn the_returned_table_is_the_module() {
+    let source = "local a = {} function a.f() end return a";
+    assert_eq!(run(source, Some("Combat/DamageService.lua"), false).names(), "DamageService");
+    assert_eq!(run(source, None, false).names(), "Module");
+    assert_eq!(words::script_module_hint("Shared/Net/init.lua").as_deref(), Some("Net"));
+    assert_eq!(words::script_module_hint("init.server.lua"), None);
+    assert_eq!(words::script_module_hint("LocalScript"), None);
+    assert_eq!(words::script_module_hint("7.lua"), None);
+    // A table made elsewhere is not the module.
+    assert_eq!(run("local a = f() return a", Some("Net"), false).names(), "v");
+}
+
+// ---- uses
+
+#[test]
+fn a_parameter_is_what_it_is_stored_as() {
+    check_all(&[
+        ("function f(a) x.range = a end", "range"),
+        ("function f(a) x._balance = a end", "balance"),
+        ("function f(a) x.BackgroundColor3 = a end", "backgroundColor"),
+        ("function f(a) return { width = a } end", "width"),
+        ("function f(a) x.range = a or 5 end", "range"),
+        ("function f(a) x.range = if a == nil then 5 else a end", "range"),
+        ("function f(a) x.id = tonumber(a) end", "id"),
+        ("function f(a) x.left = a x.right = a end", "p"),
+        ("function f(a) x.Value = a end", "value"),
+        ("function f(a) x:SetAttribute(\"Level\", a) end", "level"),
+        ("function f(a) assert(a, \"No serviceBag\") end", "serviceBag"),
+        ("function f(a) return { onClose = a } end", "onClose"),
+        ("function f(a) x.EXTREMELY_DANGEROUS_usedAsValue = a end", "p"),
+    ]);
+}
+
+#[test]
+fn a_variable_is_the_argument_it_fills() {
+    check_all(&[
+        ("function f(a) x:FindFirstChild(a) end", "childName"),
+        ("function f(a) x:FindFirstChild(a) x:GetAttribute(a) end", "p"),
+        ("function f(a) x:TakeDamage(a) end", "amount"),
+        ("function f(a, b) return math.random(a, b) end", "min max"),
+        ("local floor = math.random function f(a, b) return floor(a, b) end", "random min max"),
+        ("function f(a) x:HasTag(a) end", "tag"),
+        ("function f(a, b) x:HasTag(a, b) end", "instance tag"),
+        ("function f(a) x:FindFirstChild(a) a:Destroy() end", "instance"),
+        ("local a = f(x) task.wait(a) task.wait(a)", "duration"),
+    ]);
+}
+
+#[test]
+fn a_variable_is_the_class_it_is_tested_for() {
+    check_all(&[
+        ("function f(a) return a:IsA(\"BasePart\") end", "part"),
+        ("function f(a) return a:IsA(\"ParticleEmitter\") or a:IsA(\"Beam\") end", "effect"),
+        ("function f(a) return a:IsA(\"BasePart\") or a:IsA(\"Sound\") end", "instance"),
+        ("for _, a in x:GetDescendants() do print(a:IsA(\"BasePart\") or a:IsA(\"Sound\")) end", "_ descendant"),
+        ("function f(a) return a:Dot(x) end", "vector"),
+        ("function f(a) a:Disconnect() end", "connection"),
+    ]);
+}
+
+#[test]
+fn the_kind_of_a_parameter_nothing_names() {
+    check_all(&[
+        ("function f(a) a() end", "callback"),
+        ("function f(a) for _, b in ipairs(a) do print(b) end end", "list _ item"),
+        ("function f(a) a = a or {} print(a) end", "options"),
+        ("function f(a) if typeof(a) == \"string\" then print(a) end end", "value"),
+        ("function f(a) print(a.Character) end", "player"),
+        ("function f(a) print(a.UserId) end", "player"),
+        ("function f(a) print(a.One, a.Two, a.Three) end", "data"),
+        ("function f(a) a.One = a.Two end", "state"),
+        ("function f(a) print(a.UserInputType, a.KeyCode) end", "input"),
+        ("function f(a) print(a.EasingStyle, a.EasingDirection, a.Time) end", "tweenInfo"),
+        ("function f(a) print(a.EasingStyle, a.EasingDirection, a.Time, a.UserInputType, a.KeyCode) end", "data"),
+    ]);
+}
+
+#[test]
+fn a_recorded_type_names_what_nothing_else_does() {
+    check("function f(a: vector3) print(a, a) end", "vector3");
+    check("function f(a: vector3) x.Goal = a end", "goal");
+}
+
+#[test]
+fn two_parameters_of_a_kind() {
+    check("function f(a, b) return a.x * b.x + a.y * b.y end", "a b");
+    check("function f(a, b) return a.x + b end", "p p2");
+    check("table.sort(x, function(p, q) return p.Order < q.Order end)", "a b");
+}
+
+#[test]
+fn metamethods_and_events_say_what_they_pass() {
+    check("setmetatable(x, { __newindex = function(a, b, c) rawset(a, b, c) end })", "self key value");
+    check("setmetatable(x, { __add = function(a, b) return a.n + b end })", "a b");
+    check("y.Heartbeat:Connect(function(a) print(a) end)", "dt");
+    check("local function f(a, b) print(a, b) end y.InputBegan:Connect(f)", "f input gameProcessed");
+    check("function g(a) print(a) end y.Climbing:connect(g)", "speed");
+    check("y.OnClientEvent:Connect(function(a) print(a) end)", "p");
+}
+
+// ---- loops
+
+#[test]
+fn loops() {
+    check_all(&[
+        ("for a = 1, 3 do for b = 1, 3 do print(a, b) end end", "i j"),
+        ("for a = 1, 3 do print(1) end", "_"),
+        ("for a, b in ipairs(crops) do print(a, b) end", "i crop"),
+        ("for a, b in pairs(x.Entries) do print(a, b) end", "k entry"),
+        ("for a, b in x.status do print(a, b) end", "k v"),
+        ("for a, b in x do print(a + 1, b) end", "i v"),
+        ("for a, b in x:GetChildren() do print(a, b) end", "i child"),
+        ("local ip = ipairs for a, b in ip(x:GetChildren()) do print(a, b) end", "ipairs i child"),
+        ("for a, b in modulesByName do print(a, b) end", "k module"),
+        ("for a, b in next, crops do print(a, b) end", "k crop"),
+        ("for _, a in x do y:FindFirstChild(a) end", "_ childName"),
+    ]);
+}
+
+// ---- links
+
+#[test]
+fn calls_name_parameters() {
+    check_all(&[
+        ("local function f(a) print(a) end f(x.PetData) f(y.PetData)", "f petData"),
+        ("local function f(a) print(a) end f(x.PetData) f(y.Other)", "f p"),
+        ("local function f(a) print(a) end f(x.PetData) f(g())", "f p"),
+        // What was put back does not speak against what was written.
+        ("local function f(a) print(a) end f(x.PetData) f!(y.Other)", "f petData"),
+        ("local function f(a) print(a) f(a.Next) end f(x.PetData)", "f petData"),
+        ("local function f(a) print(a) f(a.Goal) end", "f goal"),
+        ("local function f(a) print(a) end f(Vector2.new(1, 2))", "f vector2"),
+        ("local function f(a) x.goal = a end function g(b) f(b) end", "f goal goal"),
+        ("local function f(a) x.goal = a end local b = g() f(b) print(b)", "f goal goal"),
+    ]);
+}
+
+#[test]
+fn functions_name_results() {
+    check("local function f() local a = x.Track return a end local b = f() print(b)", "f track track");
+    check("local function f() return x.Track end local b = f() print(b)", "f track");
+    check("local function f() if y then return x.Track end return x.Other end local b = f() print(b)", "f v");
+}
+
+#[test]
+fn the_name_of_a_required_thing() {
+    check("local function f(a) return pcall(require, a) end f(\"bench\")", "f name");
+    check("local function f(a) return require(a) end f(x)", "f moduleScript");
+}
+
+// ---- the learned table
+
+#[test]
+fn every_line_of_the_table_is_found() {
+    let table = std::str::from_utf8(super::learned::TABLE).unwrap();
+    for line in table.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let found = super::learned::found(super::learned::Usage::of(fields[0]));
+        assert_eq!(found, Some((fields[1], fields[2].parse().unwrap())), "{line}");
+        assert!(words::legal(fields[1].as_bytes()));
+    }
+}
+
+#[test]
+fn one_field_names_only_where_sources_agree_and_two_add_up() {
+    check("function f(a) print(a.Position) end", "p");
+    check("function f(a) print(a.Position, a.Position) end", "p");
+    check("function f(a) print(a.Position, a.KeyCode) end", "input");
+    check("function f(a) print(a.Max) end", "value");
+    check("local function lerp(a, b, t) return a + (b - a) * t end print(lerp)", "lerp a b t");
+}
+
+// ---- spelling
+
+#[test]
+fn recorded_names_come_first() {
+    check("local speed! = x.Humanoid print(speed)", "speed");
+    // The guess yields to the function below it.
+    check("local a = x:Clone() local function clone() return a end print(clone)", "clone2 clone");
+    check("local a = x.Speed do local speed! = 1 print(speed, a) end", "speed2 speed");
+}
+
+#[test]
+fn a_recorded_name_may_hide_one_that_is_done() {
+    check("local x! = 1 print(x) local x! = 2 print(x)", "x x");
+    check("local x! = 1 local function f() local x! = 2 print(x) end print(f, x)", "x f x");
+    check("local x! = 1 local function f(a!) local x! = 2 print(x, a) end f(x)", "x f a x");
+}
+
+#[test]
+fn guesses_never_hide_each_other() {
+    check("local a = x.Part do local b = y.Part print(b) end do local b = z.Part print(b) end print(a)", "part part2 part2");
+    check("do local a = x.Part print(a) end local b = y.Part print(b)", "part part");
+    check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 v4 v4");
+}
+
+#[test]
+fn a_global_keeps_its_name_only_where_it_is_used() {
+    check("local a = x.foo print(foo, a)", "foo2");
+    check("print(foo) local a = x.foo print(a)", "foo");
+    check("local function f() print(f) end foo = f", "f");
+    check("local a = x.math print(a)", "Math");
+    check("local a = x.type print(a)", "kind");
+    check("local a = type print(a)", "type");
+    check("local a = x.types print(a)", "types");
+}
+
+#[test]
+fn a_taken_name_is_told_apart_by_what_it_belongs_to() {
+    check("local a = x.light local b = self._light print(a, b)", "light _light");
+    check("local a = x.RootPart local b = x.Position local c = a.Position print(a, b, c)", "rootPart position rootPartPosition");
+    check("local a = x.Folder local b = a and a:FindFirstChild(\"Client\") print(a, b)", "folder folderClient");
+    check("local a = x.ClientModel local b = x.Model local c = a.Model print(a, b, c)", "clientModel model model2");
+}
+
+#[test]
+fn the_head_of_a_script_keeps_the_spelling_of_members() {
+    check("local a = game:GetService(\"ReplicatedStorage\") local b = a:WaitForChild(\"Shared\") print(b)", "ReplicatedStorage Shared");
+    check("local a = Enum.KeyCode print(a)", "KeyCode");
+    check("local a = x.Humanoid print(a)", "humanoid");
+    check("local function f() local a = Enum.KeyCode print(a) end f()", "f keyCode");
+}
+
+#[test]
+fn what_nothing_reads() {
+    check_all(&[
+        ("local a, b = f() print(b)", "_ v"),
+        ("function f(a, b) return b end", "_ p"),
+        ("local a = f()", "_"),
+        ("local a = require(script.Maid)", "Maid"),
+        ("local function f() local a = x.Player end f()", "f _player"),
+        ("local function f() local a = Vector2.new(1, 2) end f()", "f _"),
+        // The script has a `_` of its own.
+        ("local a, b = f() print(b, _)", "v v2"),
+    ]);
+}
+
+#[test]
+fn no_name_twice_in_a_file() {
+    let unique = |source| run(source, None, true).names();
+    assert_eq!(unique("do local a = x.Part print(a) end local b = y.Part print(b)"), "part part2");
+    // The variables of loops may come again, but not after another variable had the name.
+    assert_eq!(unique("for a = 1, 2 do print(a) end for b = 1, 2 do print(b) end"), "i i");
+    assert_eq!(unique("for _, a in x do print(a) end local b = f() print(b)"), "_ v v2");
+}
+
+#[test]
+fn spellings() {
+    for (raw, expected) in [
+        ("UIListLayout", "uiListLayout"), ("ID", "id"), ("IDs", "ids"), ("NPCsFolder", "npcsFolder"), ("CFrame", "cframe"),
+        ("UDim2", "udim2"), ("DEFAULT_BRUSH", "DEFAULT_BRUSH"), ("HTTP2", "HTTP2"), ("MAX_retryCount", "MAX_retryCount"),
+        ("_queuedReject", "queuedReject"), ("_x", "_x"), ("2d", "_2d"), ("a b", "ab"),
+    ] {
+        assert_eq!(words::camel(raw).as_deref(), Some(expected), "{raw}");
+    }
+    for raw in ["", "end", "self", "_", "%"] {
+        assert_eq!(words::camel(raw), None, "{raw}");
+    }
+    for (many, one) in [("crops", Some("crop")), ("entries", Some("entry")), ("status", None), ("movies", None), ("boxes", Some("box")),
+        ("children", Some("child")), ("MAIL_KEYS", Some("mailKey")), ("pointList", Some("point")), ("zoneIdToZoneObj", Some("zoneObj"))] {
+        assert_eq!(words::element(many).as_deref(), one, "{many}");
+    }
+    assert!(words::builtin("math") && !words::builtin("task"));
+    // Longer than any name.
+    check(concat!("local a = x.", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa print(a)"), "v");
+}
+
+/// The checks do not depend on the rules they check.
+#[test]
+fn misread_names_are_found() {
+    for (source, names, found) in [
+        ("local a = 1 local b = 2 print(a, b)", [Some("x"), Some("x")], "x stands behind another"),
+        ("local a = 1 print(foo, a)", [Some("foo"), None], "foo is a global behind a variable"),
+        ("local a = 1 print(a)", [Some("end"), None], "end is no name"),
+        ("local a = 1 local b = 2 print(b)", [Some("x"), Some("x")], ""),
+        ("local function a() print(foo) end", [Some("foo"), None], "foo is a global behind a variable"),
+    ] {
+        let mut program = parse(source);
+        let of = names.iter().flatten().map(|name| {
+            program.tree.texts.push((*name).into());
+            Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
+        }).collect();
+        assert_eq!(misread(&program.tree, &Names { of }, &program.strings).join("; "), found, "{source}");
+    }
+}
+
+/// A name is found in time that does not grow with how often it is taken.
+#[test]
+fn thousands_of_names() {
+    let mut source = String::new();
+    for _ in 0..20_000 {
+        source.push_str("local a = f() print(a) ");
+    }
+    let done = run(source.leak(), None, false);
+    assert!(done.names().ends_with("v19999 v20000"));
+}
+
+// ---- methods
+
+#[track_caller]
+fn check_methods(source: &'static str, expected: &str) {
+    assert_eq!(run(source, None, false).methods(), expected, "{source}");
+}
+
+#[test]
+fn methods_are_known_by_their_calls() {
+    check_methods("local T = {} function T.m(a) print(a) end x:m()", "m");
+    check_methods("local T = {} function T.m(a) print(a) end x:m() y.m(1)", "");
+    check_methods("local T = {} function T.a(p) p:b() end function T.b(p) print(p) end", "a b");
+    check_methods("local T, U = {}, {} function T.a(p) p:b() end function U.b(p) print(p) end", "b");
+    check_methods("local T = {} function T.m(a) a.x = 1 end", "m");
+    check_methods("local T = {} function T.m(a) print(a._x) end", "m");
+    // A utility of the table, whatever it does to what it is given.
+    check_methods("local T = {} function T.m(a) a.Health = 1 end T.m(x.Humanoid)", "");
+    check_methods("local T = {} function T.m(a) a:Destroy() end", "");
+    check_methods("local T = {} function T.m(a) print(a.Position) end", "");
+}
+
+#[test]
+fn a_class_tells_its_methods() {
+    let class = "local T = {} T.__index = T function T.new(a) return setmetatable({ width = a }, T) end \
+        function T.isGlue(a) return false end function T.wide(a) return a.width end function T.get(a, b) return a[b] end \
+        function T.fromKey(a) return a.key end function T.__tostring(a) return a.width end function T.__eq(a, b) return a.width == b.width end \
+        function T.touch(a) a.width = 1 end";
+    check_methods(class, "isGlue wide get __tostring touch");
+    check("local T = X:extend(\"Button\") function T.render(a) return f(a.props) end", "Button self");
+    check_methods("local T = X:extend(\"Button\") function T.getDerivedStateFromProps(a) return a end", "");
+}
+
+#[test]
+fn what_cannot_be_self() {
+    // Stored into.
+    check_methods("local T = {} function T.m(a) a.x = 1 a = 2 end", "");
+    // Recorded with another name.
+    check_methods("local T = {} function T.m(a!) a.x = 1 end", "");
+    // The script has a global of that name.
+    check_methods("local T = {} function T.m(a) a.x = 1 print(self) end", "");
+    // A method inside that uses the outer object.
+    check_methods("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
+    check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "v self p");
+    // No colon can stand before a computed place, nor in a table.
+    check("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "self self");
+    check_methods("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "");
+}
+
+#[test]
+fn objects_of_constructors() {
+    check("local T = {} function T.new() local a = setmetatable({}, T) return a end", "class self");
+    check("local T = {} function T.new() local a = {} a.x = 1 return setmetatable(a, T) end", "class self");
+    check("local a = setmetatable({}, T) return f(a)", "object");
+}
+
+// ---- types
+
+#[track_caller]
+fn check_returns(source: &'static str, expected: &str) {
+    assert_eq!(run(source, None, false).returns(1), expected, "{source}");
+}
+
+#[test]
+fn results_are_typed_only_if_every_way_out_proves_it() {
+    for (body, expected) in [
+        ("function f(a) return a == 1 end", "boolean"),
+        ("function f(a) if a then return 1 end return \"x\" end", "number | string"),
+        ("function f(a) if a then return 1 end end", ""),
+        ("function f(a) if a then return 1, nil end return \"x\", true end", "(number | string, nil | boolean)"),
+        ("function f(a) if a then return 1 end return 1, 2 end", ""),
+        ("function f(a) while true do return 1 end end", ""),
+        ("function f(a) print(a) end", ""),
+        ("function f(count) return count + 1 end", ""),
+        ("function f() return 1 + 2 end", "number"),
+        ("function f(a) return a .. \"x\" end", ""),
+        ("function f(a) return tostring(a) .. \"x\" end", "string"),
+        ("function f(a) return tostring(a):lower() end", "string"),
+        ("function f(a) return math.floor(a) end", "number"),
+        ("function f(a) return Vector3.new(a) end", "Vector3"),
+        ("function f(a) return select(\"#\", a) end", "number"),
+        ("function f(a) return select(1, a) end", ""),
+        ("function f(a) return if a then 1 elseif b then nil else true end", "nil | boolean | number"),
+        ("function f(a) return a and 1 end", ""),
+        ("function f(a) return a == 1 or \"a\" end", "boolean | string"),
+    ] {
+        check_returns(body, expected);
+    }
+    // Somebody else's functions prove nothing.
+    check_returns("function f(a) return math.floor(a) end math = x", "");
+    check_returns("function f(a) return math.floor(a) end getfenv()", "");
+}

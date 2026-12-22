@@ -1,0 +1,178 @@
+//! Calls, and what must be said about how many results they give. The
+//! bytecode says of each how many are taken. Where the source would take all
+//! of them, a call cut to one needs parentheses, unless nothing could tell:
+//! the function gives one anyway, or the one it is passed to takes no more.
+
+use super::*;
+use crate::builtins;
+
+impl Builder<'_, '_> {
+    pub(super) fn call(&mut self, id: OpId) -> Id {
+        let op = *self.ir.op(id);
+        let lines = self.lines(id);
+        let first = self.prefix(id);
+        let base = self.work.list.len();
+        self.read_all(id, 1);
+        if !op.consumes.known() {
+            self.cut_last(base, (op.code == LOP_CALL).then_some((id, first)));
+        }
+        let list = self.take_list(base);
+        let count = list.len as u16;
+        let expr = if op.code == LOP_NAMECALL {
+            let ir = self.ir;
+            Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
+        } else {
+            let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
+            Expr::Call { callee: first, args: list.start, count, marks }
+        };
+        let call = self.push(expr, lines);
+        self.argument_lines(id, call);
+        call
+    }
+
+    /// A call put back over the copy of the function.
+    pub(super) fn restored(&mut self, id: OpId, at: u32) -> Id {
+        let ir = self.ir;
+        let call = &ir.restored[at as usize];
+        let callee = self.called(id, call.callee);
+        let callee = self.local(callee);
+        let base = self.work.list.len();
+        let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
+        for argument in &call.arguments {
+            let expr = match *argument {
+                Place::Made { .. } | Place::Entered { .. } | Place::Restored { .. } => {
+                    let id = self.read(id, read);
+                    read += 1;
+                    self.work.list.push(id);
+                    continue;
+                }
+                Place::Nil => Expr::Nil,
+                Place::Boolean(value) => value::boolean(value),
+                Place::Number(number) => Expr::Number(number),
+                Place::Integer(number) => Expr::Integer(number),
+                Place::String(text) => Expr::String(Text(text)),
+                Place::Constant(proto, constant) => {
+                    let constants = &self.program.function(proto).constants;
+                    self.constant(id, constants.get(constant as usize))
+                }
+            };
+            let id = self.push(expr, Lines::default());
+            self.work.list.push(id);
+        }
+        // What is not passed is nil. The first one stays: it says that the
+        // function takes something.
+        while self.work.list.len() > base + 1
+            && let [.., before, last] = self.work.list[base..]
+            && self.tree.expr(last) == Expr::Nil
+            && !self.gives_many(before)
+            && matches!(call.arguments[self.work.list.len() - base - 1], Place::Nil)
+        {
+            self.work.list.pop();
+        }
+        self.cut_last(base, Some((id, callee)));
+        let list = self.take_list(base);
+        let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
+        let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };
+        self.push(expr, Lines::default())
+    }
+
+    pub(super) fn gives_many(&self, id: Id) -> bool {
+        matches!(self.tree.expr(id), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg)
+    }
+
+    /// Cuts the last of the waiting values from `base` on to one result, if
+    /// the source would give more of them there. `within`: the call they are
+    /// the arguments of, and its function.
+    pub(super) fn cut_last(&mut self, base: usize, within: Option<(OpId, Id)>) {
+        let count = self.work.list.len() - base;
+        let Some(&last) = self.work.list[base..].last() else { return };
+        if self.gives_many(last)
+            && !self.is_single(last)
+            && !within.is_some_and(|(_, callee)| self.takes_no_more(callee, count))
+            || within.is_some_and(|(call, _)| self.gives_many(last) && self.copies_early(call, last))
+        {
+            let one = self.push(Expr::One(last), Lines::default());
+            *self.work.list.last_mut().expect("it was there") = one;
+        }
+    }
+
+    /// Whether open results at the end would change when the arguments before
+    /// them are read: the fast path of a builtin takes a variable late, and
+    /// open results make Luau copy it first.
+    fn copies_early(&self, call: OpId, last: Id) -> bool {
+        let op = self.ir.op(call);
+        op.builtin.is_some()
+            && self.tree.expr(last) != Expr::VarArg
+            && self.plan.operands(op)[1..].iter().any(|&value| self.plan.var(value).is_some_and(|var| var.shared))
+    }
+
+    /// Whether a function does nothing with more than `count` arguments.
+    fn takes_no_more(&self, callee: Id, count: usize) -> bool {
+        let known = self.known(callee).is_some_and(|proto| {
+            let function = self.program.function(proto);
+            !function.is_vararg && count >= usize::from(function.num_parameters)
+        });
+        known || self.library(callee).is_some_and(|path| builtins::takes(path) == Some(count))
+    }
+
+    /// Whether a call gives one result whatever it is asked for.
+    fn is_single(&self, call: Id) -> bool {
+        match self.tree.expr(call) {
+            Expr::Call { callee, marks, .. } => {
+                marks.single
+                    || self.known(callee).is_some_and(|proto| self.program.proto(proto).returns_one)
+                    || self.library(callee).is_some_and(builtins::gives_one)
+            }
+            // The methods of a string are the string library.
+            Expr::Method { object, name, .. } => {
+                self.program.standard()
+                    && matches!(self.tree.expr(object), Expr::String(_))
+                    && builtins::gives_one((b"string", self.bytes(name)))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn bytes(&self, text: Text) -> &[u8] {
+        self.program.chunk.string_table[text.index()]
+    }
+
+    /// The path of a library function that nobody can replace; the library is
+    /// empty for a global.
+    fn library(&self, callee: Id) -> Option<builtins::Path<'_>> {
+        match self.tree.expr(callee) {
+            Expr::Global(name) => self.program.fixed_global(name.index() + 1).then(|| (&b""[..], self.bytes(name))),
+            Expr::Field { base, name } => {
+                let Expr::Global(library) = self.tree.expr(base) else { return None };
+                if !self.program.fixed_library(library.index() + 1) {
+                    return None;
+                }
+                Some((self.bytes(library), self.bytes(name)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the function of a call needs parentheses, so that compiled
+    /// again it is no call of a builtin: such a one reads its arguments late,
+    /// when a later one may have stored into the variable of an earlier one.
+    fn grouped(&self, id: OpId, callee: Id, args: List) -> bool {
+        let op = self.ir.op(id);
+        if op.builtin.is_some() || op.reads.len() < 3 {
+            return false;
+        }
+        let shared = |value: &ValueId| self.plan.var(*value).is_some_and(|var| var.shared);
+        let Some(first) = self.plan.operands(op)[1..].iter().position(shared) else { return false };
+        self.library(callee).is_some_and(builtins::is_fast)
+            && self.tree.list(args)[first + 1..].iter().any(|&arg| !self.is_quiet(arg))
+    }
+
+    /// Whether evaluating an expression runs no code of a script.
+    fn is_quiet(&self, id: Id) -> bool {
+        match self.tree.expr(id) {
+            Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
+            | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) | Expr::Function(_) => true,
+            _ => false,
+        }
+    }
+}

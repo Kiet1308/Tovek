@@ -49,8 +49,7 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// Decide [`Plan::nodes`], `choices`, `chosen`, `loops`, `tails`, `ends` and
-/// `line`. [`Plan::literals`] has to be there already. Everything is written
-/// anew, so it can be asked again with other `operands`.
+/// `line`. [`Plan::literals`] and [`Plan::acts`] have to be there already.
 pub(in crate::engine) fn flow(
     ir: &Ir<'_>,
     operands: &Operands,
@@ -58,16 +57,9 @@ pub(in crate::engine) fn flow(
     plan: &mut Plan,
     ranges: &mut Ranges,
 ) -> Result<(), Fault> {
-    plan.nodes.clear();
-    plan.choices.clear();
-    plan.loops.clear();
-    plan.tails.clear();
-    plan.chosen.clear();
     plan.chosen.resize(ir.values.len(), ChoiceId::NONE);
     let count = ir.blocks.len();
-    plan.ends.clear();
     plan.ends.resize(count, End::Next);
-    plan.line.clear();
     plan.line.extend((0..count as u32).map(BlockId));
     ranges.ranges.clear();
     ranges.of.clear();
