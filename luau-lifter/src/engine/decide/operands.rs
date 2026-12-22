@@ -59,7 +59,7 @@ impl Operands {
             }
             plan.acts[at] = match op.writes.len() {
                 _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
-                0 if open => Act::Place,
+                _ if open => Act::Place,
                 0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,
                 1 => self.one_made(ir, op),
