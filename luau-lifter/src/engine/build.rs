@@ -100,6 +100,8 @@ pub(in crate::engine) struct Workspace {
     before_loops: Vec<(OpId, VarId)>,
     /// The trees of the choices whose value is tested as well, and the values.
     kept: Vec<(NodeId, ValueId)>,
+    /// The same choices by their first test.
+    kept_heads: Vec<(OpId, ChoiceId)>,
     /// Arguments of what is being built, the innermost last.
     list: Vec<Id>,
     written: lines::Written,
@@ -287,8 +289,13 @@ impl Builder<'_, '_> {
             }
         }
         work.kept.clear();
-        work.kept.extend(plan.choices.iter().filter(|choice| choice.kind == ChoiceKind::Kept).map(|choice| (choice.tree, choice.output)));
+        work.kept_heads.clear();
+        for (at, choice) in plan.choices.iter().enumerate().filter(|(_, choice)| choice.kind == ChoiceKind::Kept) {
+            work.kept.push((choice.tree, choice.output));
+            work.kept_heads.push((choice.head, ChoiceId(at as u32)));
+        }
         work.kept.sort_unstable();
+        work.kept_heads.sort_unstable();
         work.before.sort_unstable();
         work.before_loops.sort_unstable();
         // Every parameter has a place in the list, read or not.
@@ -306,6 +313,33 @@ impl Builder<'_, '_> {
         self.tree.functions[self.function.index()].parameters =
             List { start: parameters, len: u32::from(ir.parameters) };
         work.written.start(ir);
+        self.hint();
+    }
+
+    /// Native code records the types of variables in place of their names.
+    fn hint(&mut self) {
+        let types = self.program.function(self.ir.proto()).type_info.as_ref();
+        if types.is_none_or(|types| types.local_types.is_empty()) {
+            return;
+        }
+        let first = self.program.chunk.string_table.len();
+        for typed in crate::typed_local_hints_from_bytecode(types, &self.program.chunk.userdata_type_names) {
+            // It begins at its initializer, or right behind it.
+            let made = |pc: usize| {
+                let op = self.ir.op(*self.ir.by_pc.get(pc)?);
+                op.writes.range().find(|&value| self.ir.values[value].reg.0 == typed.register)
+            };
+            let Some(at) = typed.start_pc.checked_sub(1).and_then(made).or_else(|| made(typed.start_pc)) else { continue };
+            let var = self.plan.variable[at];
+            if var.known() {
+                let text = (first + self.tree.texts.len()) as u32 + 1;
+                let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
+                if local.debug == 0 && local.hint == 0 && !local.parameter {
+                    local.hint = text;
+                    self.tree.texts.push(typed.name.into());
+                }
+            }
+        }
     }
 
     // ---- control
@@ -503,10 +537,9 @@ impl Builder<'_, '_> {
                 if let End::If { test, .. } | End::Leave { test, .. } | End::Idle(test) = end
                     && test.known()
                 {
-                    let kept = self.plan.choices.binary_search_by_key(&op, |choice| choice.head).ok();
-                    let kept = kept.filter(|&id| self.plan.choices[id].kind == ChoiceKind::Kept);
+                    let heads = &self.work.kept_heads;
+                    let choice = heads.binary_search_by_key(&op, |kept| kept.0).map_or(ChoiceId::NONE, |at| heads[at].1);
                     let last = self.last_of(test);
-                    let choice = kept.map_or(ChoiceId::NONE, |id| ChoiceId(id as u32));
                     if last != block && (choice.known() || !matches!(end, End::If { .. })) {
                         return self.work.open.push(Open::Test { end, head: op, last, choice });
                     }

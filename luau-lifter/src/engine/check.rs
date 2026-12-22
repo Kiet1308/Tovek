@@ -90,6 +90,9 @@ pub(in crate::engine) struct Workspace {
     alive: Vec<u32>,
     /// The first of the ways that lead there, an index into `ways`.
     reached: Vec<u32>,
+    /// Whether the turn of a loop can go on from it to the next one; made for
+    /// one loop at a time.
+    round: Vec<bool>,
     /// The choice whose first test ends it. Empty without choices.
     choices: Vec<ChoiceId>,
     // ---- by edge
@@ -251,8 +254,10 @@ impl Checker<'_, '_> {
         macro_rules! emptied {
             ($($name:ident),+) => {$( work.$name.clear(); )+};
         }
-        emptied!(copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
-            tokens, carried, steps, labels, exits, through);
+        emptied!(
+            copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
+            tokens, carried, steps, labels, exits, through
+        );
         if ir.joins as usize != ir.values.len() {
             work.place.resize(ir.edges.len(), 0);
             for block in &ir.blocks {
@@ -268,9 +273,10 @@ impl Checker<'_, '_> {
         }
         for (at, op) in ir.ops.iter().enumerate() {
             let reads = op.reads.range();
-            let same = ir.reads[reads.clone()].iter().zip(&plan.reads[reads]).all(|(read, seen)| {
-                work.copies[read.index()].from == *seen
-            });
+            let same = ir.reads[reads.clone()]
+                .iter()
+                .zip(&plan.reads[reads])
+                .all(|(read, seen)| work.copies[read.index()].from == *seen);
             if !same {
                 return Err(op.pc.fault("an operand that is another value"));
             }
@@ -348,7 +354,11 @@ impl Checker<'_, '_> {
     /// Everything that is there was said, once.
     fn finish(&mut self) -> Result<(), Fault> {
         let guarded = self.work.guards.iter().all(|guard| guard.begun);
-        if self.next_loop != self.plan.loops.len() || self.next_tail != self.plan.tails.len() || !guarded || self.next_scope != self.plan.scopes.len() {
+        if self.next_loop != self.plan.loops.len()
+            || self.next_tail != self.plan.tails.len()
+            || !guarded
+            || self.next_scope != self.plan.scopes.len()
+        {
             return Err(Pc(0).fault("a loop or a `do` that stands nowhere"));
         }
         if self.acted != self.acting {

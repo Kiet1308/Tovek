@@ -6,7 +6,11 @@
 //! edge is led on once and every block is part of one statement, the program
 //! has the control flow of the bytecode and no other.
 
-use super::{state::By, groups::{Exit, Goal}, *};
+use super::{
+    groups::{Exit, Goal},
+    state::By,
+    *,
+};
 
 /// Statements that stand between two places, one list of the source.
 #[derive(Clone, Copy)]
@@ -33,8 +37,13 @@ pub(super) struct Frame {
 enum Kind {
     Function,
     /// The arm of an `if`, up to its `else`, and that up to what follows.
-    Arm { split: u32, after: u32 },
-    Else { after: u32 },
+    Arm {
+        split: u32,
+        after: u32,
+    },
+    Else {
+        after: u32,
+    },
     Loop,
     /// `do ... end` up to the statement at this operation.
     Scope(OpId),
@@ -179,7 +188,11 @@ impl Checker<'_, '_> {
     fn empty(&mut self, at: u32) -> Result<(), Fault> {
         let last = self.ir.end(BlockId(at));
         let &[Edge { target, .. }] = self.ir.successors(BlockId(at)) else {
-            return if self.plan.ends[at as usize] == End::Return { Ok(()) } else { self.fault(last, "a `return` that is not written") };
+            return if self.plan.ends[at as usize] == End::Return {
+                Ok(())
+            } else {
+                self.fault(last, "a `return` that is not written")
+            };
         };
         let to = match self.plan.ends[at as usize] {
             End::Next => self.onward(at + 1),
@@ -225,7 +238,11 @@ impl Checker<'_, '_> {
                 }
                 Kind::Scope(last) => {
                     if self.at < last {
-                        return if block < frame.end { Ok(()) } else { self.fault(last, "a `do` that ends in another statement") };
+                        return if block < frame.end {
+                            Ok(())
+                        } else {
+                            self.fault(last, "a `do` that ends in another statement")
+                        };
                     }
                     self.close_scope();
                 }
@@ -246,7 +263,9 @@ impl Checker<'_, '_> {
                         self.top().over &= block < round.at.latch.0;
                         return Ok(());
                     }
-                    if round.stage == Stage::Test || matches!(round.at.kind, LoopKind::Repeat { .. }) && round.stage != Stage::Tested {
+                    if round.stage == Stage::Test
+                        || matches!(round.at.kind, LoopKind::Repeat { .. }) && round.stage != Stage::Tested
+                    {
                         return self.fault(round.step, "a loop without its condition");
                     }
                     self.work.rounds.pop();
@@ -360,7 +379,8 @@ impl Checker<'_, '_> {
 
     /// The `do` blocks and lone declarations above the statement at `op`.
     fn begin(&mut self, op: OpId) -> Result<(), Fault> {
-        while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op) {
+        while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op)
+        {
             self.next_scope += 1;
             if first != op || last < op {
                 return self.fault(op, "a `do` that begins in another statement");
@@ -396,9 +416,9 @@ impl Checker<'_, '_> {
     /// can have some above it in its block, if nothing jumps to the condition.
     fn may_stand(&mut self, op: OpId) -> Result<(), Fault> {
         match self.work.rounds.last() {
-            Some(&Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. }) => {
-                self.fault(op, "a statement in the condition of a loop")
-            }
+            Some(
+                &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },
+            ) => self.fault(op, "a statement in the condition of a loop"),
             _ => Ok(()),
         }
     }
@@ -483,7 +503,8 @@ impl Checker<'_, '_> {
     /// with the next.
     fn header(&mut self, at: u32, header: OpId) -> Result<u32, Fault> {
         let bad = "a header without its loop";
-        let (Form::For { step, .. }, Some(&lasting)) = (self.ir.op(header).form, self.plan.loops.get(self.next_loop)) else {
+        let (Form::For { step, .. }, Some(&lasting)) = (self.ir.op(header).form, self.plan.loops.get(self.next_loop))
+        else {
             return self.fault(header, bad);
         };
         let &[skip, enter] = self.ir.successors(BlockId(at)) else { return self.fault(header, bad) };
@@ -678,7 +699,9 @@ impl Checker<'_, '_> {
             matches!(checker.ir.value(kept).definition, Definition::Join { block, .. }
                 if block == checker.ir.edges[edge.index()].target)
         };
-        self.at = self.at.max(self.work.exits.last().map_or(OpId(0), |exit| self.ir.end(self.ir.edges[exit.edge.index()].source)));
+        self.at = self
+            .at
+            .max(self.work.exits.last().map_or(OpId(0), |exit| self.ir.end(self.ir.edges[exit.edge.index()].source)));
         for joined in [true, false] {
             if !joined {
                 if !kept.known() {
@@ -701,7 +724,8 @@ impl Checker<'_, '_> {
         let (end, kept) = self.condition(test, at)?;
         let begins = self.work.alive[end as usize + 1];
         let top = *self.top();
-        if !(end < arm && arm <= split && split <= after && after <= top.end) || self.work.alive[arm as usize] != begins {
+        if !(end < arm && arm <= split && split <= after && after <= top.end) || self.work.alive[arm as usize] != begins
+        {
             return self.fault(self.ir.end(BlockId(at)), "an `if` that ends in another statement");
         }
         let behind = self.onward(after);
@@ -796,7 +820,11 @@ impl Checker<'_, '_> {
         };
         // Where nothing is returned there is nothing to compare but the way.
         if reads.is_empty() {
-            return if self.ir.same(self.ir.edges[edge.index()].target, block) { Ok(()) } else { self.fault(source, "a jump to another place") };
+            return if self.ir.same(self.ir.edges[edge.index()].target, block) {
+                Ok(())
+            } else {
+                self.fault(source, "a jump to another place")
+            };
         }
         for index in reads.range() {
             let wanted = self.over(self.ir.reads[index], edge, block.0, given)?;

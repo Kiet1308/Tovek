@@ -50,12 +50,24 @@ fn place(ir: &Ir, plan: &mut Plan, op: OpId) {
     }
 }
 
+/// What each operand means once the copies marked so are seen through.
+fn see_through(ir: &Ir, plan: &mut Plan) {
+    let mut of: Vec<_> = (0..ir.values.len() as u32).map(ValueId).collect();
+    for (at, op) in ir.ops.iter().enumerate() {
+        for read in op.reads.range() {
+            plan.reads[read] = of[ir.reads[read].index()];
+        }
+        if plan.acts[at] == Act::Forward && op.form != Form::Dead {
+            of[op.writes.start as usize] = plan.reads[op.reads.start as usize];
+        }
+    }
+}
+
 /// A copy is seen through.
 fn forward(ir: &Ir, plan: &mut Plan, op: OpId) {
-    let (copy, of) = (made(ir, op), plan.operands(ir.op(op))[0]);
     place(ir, plan, op);
     plan.acts[op.index()] = Act::Forward;
-    plan.reads.iter_mut().filter(|read| **read == copy).for_each(|read| *read = of);
+    see_through(ir, plan);
 }
 
 /// One variable for the values of two operations.
@@ -72,7 +84,7 @@ fn what_happens_happens_once_and_in_order() {
     });
     refused("lazy", "an operation that runs under another condition", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
     refused("eager", "an operand that may not run", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
-    refused("grown", "an operation that runs twice", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+    refused("twice", "an operation that runs twice", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
     refused("once", "an operation that runs in another loop", |ir, plan| place(ir, plan, nth(ir, LOP_NEWTABLE, 0)));
 }
 
@@ -126,12 +138,11 @@ fn closures_share_what_they_shared() {
         plan.vars[var.index()].home = Home::Before(nth(ir, LOP_FORNPREP, 0));
     });
     // `old` is `n` before the call that may change it.
-    // `b` is no value the cell of `n` ever has.
+    // `local n` without its zero, which the cell has.
     refused("shared", "a variable that holds another value where it is read", |ir, plan| {
-        let call = nth(ir, LOP_CALL, 0);
         plan.acts[nth(ir, LOP_LOADN, 0).index()] = Act::Nothing;
         let var = plan.variable[made(ir, nth(ir, LOP_LOADN, 0)).index()];
-        plan.vars[var.index()].home = Home::Before(call);
+        plan.vars[var.index()].home = Home::Before(nth(ir, LOP_MOVE, 0));
     });
     refused("shared", "something read after it may have changed", |ir, plan| forward(ir, plan, nth(ir, LOP_MOVE, 1)));
     refused("shared", "a variable closures share without a mark", |ir, plan| {
@@ -139,6 +150,17 @@ fn closures_share_what_they_shared() {
         plan.vars[var.index()].shared = false;
     });
     refused("taken", "a function that takes what is no variable", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+}
+
+#[test]
+fn a_closure_on_a_way_out_is_not_there_the_next_turn() {
+    // So nobody sees `a = 5`, and the plan can do without it.
+    let leaves_out = |ir: &Ir, plan: &mut Plan| {
+        let five = nth(ir, LOP_LOADN, 1);
+        plan.variable[made(ir, five).index()] = VarId::NONE;
+        plan.acts[five.index()] = Act::Place;
+    };
+    assert_eq!(said(PLANS, "leaving", leaves_out), Ok(()));
 }
 
 #[test]
@@ -207,16 +229,17 @@ fn a_literal_has_its_entries_in_order() {
     });
 }
 
-/// `a, b = b, a` as one statement, whatever the planner makes of it today.
+/// `a, b = b, a` as one statement, whatever the planner makes of it.
 fn swapped(ir: &Ir, plan: &mut Plan) {
-    let (first, second) = (nth(ir, LOP_MOVE, 1), nth(ir, LOP_MOVE, 2));
-    if plan.multiples.is_empty() {
-        forward(ir, plan, nth(ir, LOP_MOVE, 0));
-        plan.stores.extend([first, second]);
-        plan.multiples.push(Multiple { stores: Span::between(0, 2), call: OpId::NONE });
-        plan.acts[first.index()] = Act::Nothing;
-        plan.acts[second.index()] = Act::Multiple(0);
-    }
+    let [first, second] = [nth(ir, LOP_MOVE, 1), nth(ir, LOP_MOVE, 2)];
+    plan.multiples = vec![Multiple { stores: Span::between(0, 2), call: OpId::NONE }];
+    plan.stores = vec![first, second];
+    plan.acts[nth(ir, LOP_MOVE, 0).index()] = Act::Forward;
+    plan.acts[first.index()] = Act::Nothing;
+    plan.acts[second.index()] = Act::Multiple(0);
+    plan.variable[made(ir, first).index()] = plan.variable[1];
+    plan.variable[made(ir, second).index()] = plan.variable[0];
+    see_through(ir, plan);
 }
 
 #[test]
@@ -228,9 +251,15 @@ fn several_targets_take_their_values_first() {
         plan.acts[nth(ir, LOP_MOVE, 1).index()] = Act::Store;
         plan.acts[nth(ir, LOP_MOVE, 2).index()] = Act::Store;
     });
-    refused("swap", "an assignment with its stores in another order", |ir, plan| {
+    // `b, a = a, b`: all values are there before the first store.
+    let turned = |ir: &Ir, plan: &mut Plan| {
         swapped(ir, plan);
         plan.stores.swap(0, 1);
+    };
+    assert_eq!(said(PLANS, "swap", turned), Ok(()));
+    refused("swap", "one variable for two results of a call", |ir, plan| {
+        swapped(ir, plan);
+        plan.variable[made(ir, nth(ir, LOP_MOVE, 1)).index()] = plan.variable[0];
     });
     // `t[f()] += g()`: the key once.
     refused("grown", "no compound assignment", |ir, plan| {

@@ -134,7 +134,9 @@ struct Cell {
 pub(super) struct Side<'a> {
     pub ir: Ir<'a>,
     program: &'a Program<'a>,
-    cells: Vec<(Reg, OnceCell<Cell>)>,
+    /// The registers closures share, and whether one of them stores in it: no
+    /// call changes the others.
+    cells: Vec<(Reg, bool, OnceCell<Cell>)>,
     noise: OnceCell<Last>,
     /// By block: the start of the loop around it, or of the next one out if it
     /// starts one itself.
@@ -147,12 +149,16 @@ pub(super) struct Side<'a> {
 
 impl<'a> Side<'a> {
     pub fn new(program: &'a Program<'a>, ir: Ir<'a>) -> Self {
-        let mut cells: Vec<(Reg, OnceCell<Cell>)> = Vec::new();
-        for capture in &ir.captures {
-            if let Capture::Shared(value) = *capture {
-                let reg = ir.value(value).reg;
-                if cells.iter().all(|cell| cell.0 != reg) {
-                    cells.push((reg, OnceCell::new()));
+        let mut cells: Vec<(Reg, bool, OnceCell<Cell>)> = Vec::new();
+        for site in &ir.closures {
+            let slots = program.slots(site.child);
+            for (capture, slot) in ir.captures[site.captures.range()].iter().zip(slots) {
+                if let Capture::Shared(value) = *capture {
+                    let reg = ir.value(value).reg;
+                    match cells.iter_mut().find(|cell| cell.0 == reg) {
+                        Some(cell) => cell.1 |= slot.written,
+                        None => cells.push((reg, slot.written, OnceCell::new())),
+                    }
                 }
             }
         }
@@ -173,7 +179,7 @@ impl<'a> Side<'a> {
     }
 
     fn cell(&self, reg: Reg) -> Option<&Cell> {
-        let (_, cell) = self.cells.iter().find(|cell| cell.0 == reg)?;
+        let (.., cell) = self.cells.iter().find(|cell| cell.0 == reg)?;
         Some(cell.get_or_init(|| {
             let ir = &self.ir;
             let ops = 0..ir.ops.len() as u32;
@@ -259,7 +265,7 @@ impl<'a> Side<'a> {
     pub fn noisy(&self, id: OpId) -> bool {
         let op = self.ir.op(id);
         match op.code {
-            _ if op.form == Form::Dead => false,
+            _ if op.form == Form::Dead || !self.ir.block(op.block).live => false,
             LOP_CALL => !self.quiet(id),
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
             _ => false,
@@ -331,16 +337,25 @@ impl<'a> Side<'a> {
     /// variable got this value.
     fn changed(&self, value: ValueId, at: At) -> Option<u32> {
         let &Value { reg, definition, .. } = self.ir.value(value);
-        if !self.shared(reg, at) {
-            return None;
-        }
-        let since = match definition {
-            Definition::Parameter => 0,
-            Definition::Result(op) => self.noise(At { block: self.ir.op(op).block, upto: op.0 + 1 }),
-            Definition::Join { block, .. } => self.noise(At { block, upto: self.ir.block(block).ops.start }),
+        let (.., cell) = self.cells.iter().find(|&&(of, stored, _)| of == reg && stored)?;
+        let made = match definition {
+            Definition::Parameter => At { block: BlockId(0), upto: 0 },
+            Definition::Result(op) => At { block: self.ir.op(op).block, upto: op.0 + 1 },
+            Definition::Join { block, .. } => At { block, upto: self.ir.block(block).ops.start },
         };
-        let now = self.noise(at);
-        (now != since).then_some(now)
+        let now = if self.shared(reg, at) {
+            self.noise(at)
+        } else {
+            // It keeps what it held when the closures lost it.
+            let closed = &cell.get()?.closed;
+            match closed.at(&self.ir, at) {
+                last if last == closed.at(&self.ir, made) => return None,
+                last if last >= JOIN => self.noise(at),
+                last if self.shared(reg, self.before(OpId(last - 1))) => self.noise(self.before(OpId(last - 1))),
+                _ => return None,
+            }
+        };
+        (now != self.noise(made)).then_some(now)
     }
 
     /// What a register that closures share holds at some point: a value, or
