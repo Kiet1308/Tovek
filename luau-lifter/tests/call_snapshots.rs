@@ -40,7 +40,7 @@ fn mutable_captures_are_read_before_their_sibling_call() {
         for pattern in [
             // The variable stays one the closures share, not a value of its own.
             "return { [key] = callback(",
-            "v2[v] = callback(",
+            "v[key] = callback(",
             "v3.field = callback(",
             "v3[v4] = callback(",
             "return v + callback(",

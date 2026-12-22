@@ -69,8 +69,8 @@ fn a_variable_read_after_a_call_is_not_read_before_it() {
 #[test]
 fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
     outputs(include_bytes!("fixtures/key_read_before_a_call.luaubc"), |source| {
-        assert_eq!(source.matches("local v3 = v\n").count(), 1, "{source}");
-        assert_eq!(source.matches("v2[v3] = callback(change)\n").count(), 1, "{source}");
+        assert_eq!(source.matches("local key = v\n").count(), 1, "{source}");
+        assert_eq!(source.matches("v2[key] = callback(change)\n").count(), 1, "{source}");
         assert!(source.contains("\tinner() -- inferred equivalent call\n"), "{source}");
     });
 }

@@ -56,7 +56,7 @@ fn roblox_client_bytecode_spells_constants_as_vector3_new() {
 fn other_chunks_spell_constants_as_vector_create() {
     let single = include_bytes!("fixtures/vector_single_constant.luaubc");
     for (bytecode, expected) in [
-        (INLINE, "return p + vector.create(0, 0.5, 0)\n"),
+        (INLINE, "return vector2 + vector.create(0, 0.5, 0)\n"),
         (INLINE, "print(vector.create(4, 1.5, 2))"),
         (single.as_slice(), "return vector.create(1, 2, 3)"),
     ] {

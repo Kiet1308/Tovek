@@ -34,5 +34,5 @@ fn boolean_returns_fold_only_on_a_boolean_condition() {
     assert!(!source.contains("and true or false"), "{source}");
     assert!(source.contains("\tif callback(p) then\n\t\treturn true\n\tend\n\n\treturn false\n"), "{source}");
     assert!(!source.contains("return callback(p)\n"), "truthy values must still become booleans: {source}");
-    assert!(source.contains("\treturn p < 1\n"), "{source}");
+    assert!(source.contains("\treturn x < 1\n"), "{source}");
 }
