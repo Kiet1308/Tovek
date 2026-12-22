@@ -17,6 +17,7 @@ mod tests;
 mod value;
 
 pub(in crate::engine) use spelling::{Constructor, Spelling};
+pub(in crate::engine) use value::is_backtick;
 
 use super::{names::Names, tree::*};
 use lines::{Source, Start};

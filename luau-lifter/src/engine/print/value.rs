@@ -407,42 +407,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- backtick strings
 
     fn is_string_format(&self, object: Id, name: Text) -> bool {
-        matches!(self.tree.expr(object), Expr::String(_)) && self.text_of(name) == b"format"
+        is_string_format(self.tree, self.strings, object, name)
     }
 
-    /// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
-    /// placeholder takes any value, and every one has its argument.
     fn is_backtick(&self, id: Id) -> bool {
-        let Expr::Method { object, name, args, count } = self.tree.expr(id) else { return false };
-        if !self.is_string_format(object, name) {
-            return false;
-        }
-        let args = self.tree.list(List { start: args, len: u32::from(count) });
-        // An open last argument may give no value, which `format` refuses.
-        if args.last().is_some_and(|&last| match self.tree.expr(last) {
-            Expr::Call { marks, .. } => !marks.single,
-            Expr::Method { .. } | Expr::VarArg => true,
-            _ => false,
-        }) {
-            return false;
-        }
-        let Expr::String(text) = self.tree.expr(object) else { return false };
-        let Ok(text) = std::str::from_utf8(self.text_of(text)) else { return false };
-        let mut places = 0;
-        let mut rest = text.chars();
-        while let Some(c) = rest.next() {
-            match c {
-                '%' => match rest.next() {
-                    Some('%') => {}
-                    Some('*') => places += 1,
-                    _ => return false,
-                },
-                '\n' | '\r' | '\t' | '\x0C' => {}
-                c if c.is_control() => return false,
-                _ => {}
-            }
-        }
-        places == args.len()
+        is_backtick(self.tree, self.strings, id)
     }
 
     fn backtick(&mut self, id: Id) -> Print {
@@ -771,4 +740,43 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn part(&mut self, id: Id) -> Print {
         self.grouped(matches!(self.tree.expr(id), Expr::Select { .. }), id)
     }
+}
+
+fn is_string_format(tree: &Tree, strings: &[&[u8]], object: Id, name: Text) -> bool {
+    matches!(tree.expr(object), Expr::String(_)) && tree.text(strings, name) == b"format"
+}
+
+/// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
+/// placeholder takes any value, and every one has its argument.
+pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> bool {
+    let Expr::Method { object, name, args, count } = tree.expr(id) else { return false };
+    if !is_string_format(tree, strings, object, name) {
+        return false;
+    }
+    let args = tree.list(List { start: args, len: u32::from(count) });
+    // An open last argument may give no value, which `format` refuses.
+    if args.last().is_some_and(|&last| match tree.expr(last) {
+        Expr::Call { marks, .. } => !marks.single,
+        Expr::Method { .. } | Expr::VarArg => true,
+        _ => false,
+    }) {
+        return false;
+    }
+    let Expr::String(text) = tree.expr(object) else { return false };
+    let Ok(text) = std::str::from_utf8(tree.text(strings, text)) else { return false };
+    let mut places = 0;
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '%' => match rest.next() {
+                Some('%') => {}
+                Some('*') => places += 1,
+                _ => return false,
+            },
+            '\n' | '\r' | '\t' | '\x0C' => {}
+            c if c.is_control() => return false,
+            _ => {}
+        }
+    }
+    places == args.len()
 }
