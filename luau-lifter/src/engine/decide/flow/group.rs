@@ -67,16 +67,19 @@ pub(super) struct Part {
     /// The choice at its start whose value the rest goes on with.
     pub whole: u32,
     /// The same block entered with the value of a choice, if that makes a
-    /// difference, and the same part before its missing value was given up: in
-    /// [`Workspace::others`].
+    /// difference; in [`Workspace::others`].
     pub given: u32,
-    hope: u32,
+    /// There too: for a condition the value it may become if what is above
+    /// brings the rest, for a tall value its condition alone.
+    pub hope: u32,
+    /// A value made in the first block that a test further down hands on.
+    owes: ValueId,
     /// What it takes for granted about what stands above: the join of its block
-    /// is the output of a choice, the boolean of its comparison was loaded
-    /// right before that.
+    /// is the output of a choice; what its test hands on, a boolean or a table
+    /// that was still being filled, was made right before that.
     wants: ValueId,
     loaded: OpId,
-    /// The comparison `loaded` belongs to.
+    /// The test that hands on what `loaded` made.
     by: OpId,
 }
 
@@ -194,23 +197,9 @@ impl Flow<'_, '_> {
         part
     }
 
-    /// How often a value is read but by the entries of its own literal.
-    fn reads(&self, id: ValueId) -> u32 {
-        let value = self.ir.value(id);
-        match self.literal(id) {
-            Some(literal) => value.reads - (literal.entries.len() as u32).min(value.reads),
-            None => value.reads,
-        }
-    }
-
-    fn literal(&self, id: ValueId) -> Option<&Literal> {
-        let literal = self.operands.entry.get(self.ir.maker(id)?.index())?;
-        self.plan.literals.get(literal.index())
-    }
-
     /// Whether a value is only there to be tested once and go along.
-    fn handed(&self, id: ValueId, reads: u32) -> bool {
-        self.ir.value(id).joined == 1 && self.reads(id) == reads && !self.operands.forced[id.index()]
+    fn handed(&self, id: ValueId, uses: u32) -> bool {
+        self.ir.value(id).joined == 1 && self.operands.uses[id.index()] == uses && !self.operands.forced[id.index()]
     }
 
     /// The join that takes a value over an edge.
@@ -228,24 +217,35 @@ impl Flow<'_, '_> {
         if !self.handed(value, 1) {
             return None;
         }
-        let wants = match ir.value(value).definition {
+        let (mut wants, mut loaded) = (ValueId::NONE, OpId::NONE);
+        match ir.value(value).definition {
+            Definition::Result(maker) if given && ir.op(maker).block.0 < block => {
+                // A table with a choice among its entries.
+                let start = ir.blocks[block as usize].ops.start;
+                if !matches!(self.plan.acts[maker.index()], Act::Literal(_)) || !self.only_operands(start..test.0, test) {
+                    return None;
+                }
+                loaded = maker;
+            }
             Definition::Result(maker) => {
-                let mut between = (maker.0 + 1..test.0).map(OpId);
-                let apart = |id| ir.op(id).form != Form::Dead && !self.operands.entry[id.index()].known();
-                if ir.op(maker).block.0 != block || between.any(apart) {
+                let between = maker.0 + 1..test.0;
+                let near = match self.plan.acts[maker.index()] {
+                    Act::Literal(_) => self.only_operands(between, test),
+                    _ => between.into_iter().all(|at| self.plan.acts[at as usize] == Act::Nothing),
+                };
+                if ir.op(maker).block.0 != block || !near {
                     return None;
                 }
                 // `local x = f()` and below it `if not x then x = g() end`.
                 if ir.line(maker) < ir.line(test) && ir.line(maker) != 0 {
                     return None;
                 }
-                ValueId::NONE
             }
-            Definition::Join { block: at, .. } if given && at.0 == block && self.alone(block) => value,
+            Definition::Join { block: at, .. } if given && at.0 == block && self.alone(block) => wants = value,
             _ => return None,
-        };
+        }
         let join = self.join(EdgeId(ir.blocks[block as usize].out.start), value)?;
-        Some(Carried { join, value, wants, loaded: OpId::NONE, truth: jumps_when(ir, test) })
+        Some(Carried { join, value, wants, loaded, truth: jumps_when(ir, test) })
     }
 
     /// Whether a block holds nothing but its last operation.
@@ -299,15 +299,12 @@ impl Flow<'_, '_> {
     /// Whether all of these make values that something up to `test` reads once.
     fn only_operands(&self, ops: std::ops::Range<u32>, test: OpId) -> bool {
         let ir = self.ir;
-        ops.into_iter().all(|at| {
-            let op = &ir.ops[at as usize];
-            op.form == Form::Dead
-                || self.operands.entry[at as usize].known()
-                || op.writes.len() == 1 && {
-                    let value = ValueId(op.writes.start);
-                    self.reads(value) == 1 && ir.value(value).reader <= test
-                }
-                || op.writes.is_empty() && op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open
+        ops.into_iter().all(|at| match self.plan.acts[at as usize] {
+            Act::Nothing | Act::Entry(_) => true,
+            Act::Store | Act::Statement => false,
+            _ => ir.ops[at as usize].writes.range().all(|value| {
+                self.operands.uses[value] == 1 && self.operands.reader[value] <= test
+            }),
         })
     }
 
@@ -318,17 +315,12 @@ impl Flow<'_, '_> {
             return None;
         }
         let ops = ir.blocks[block as usize].ops;
-        let made = ops.range().rev().map(|at| OpId(at as u32)).find(|&id| {
-            let op = ir.op(id);
-            op.form != Form::Dead && op.code != LOP_JUMP
-        });
+        let made = ops.range().rev().map(|at| OpId(at as u32)).find(|&id| self.plan.acts[id.index()] != Act::Nothing);
         let value = match made {
-            Some(id) if self.operands.entry[id.index()].known() => {
-                // The outermost literal that is finished here.
-                let literal = self.plan.literals[self.operands.entry[id.index()].index()];
-                ValueId(ir.op(literal.table).writes.start)
-            }
-            Some(id) => {
+            Some(mut id) => {
+                if let Act::Entry(literal) = self.plan.acts[id.index()] {
+                    id = self.plan.literals[literal.index()].table;
+                }
                 let writes = ir.op(id).writes;
                 if writes.len() != 1 {
                     return None;
@@ -361,42 +353,36 @@ impl Flow<'_, '_> {
         let tests = matches!(part.exit, Exit::Test { .. });
         for at in ops.start..ops.end - usize::from(tests) {
             let op = &ir.ops[at];
-            if op.form == Form::Dead || op.code == LOP_JUMP {
-                continue;
-            }
-            let entry = self.operands.entry[at];
-            let table = matches!(op.code, LOP_NEWTABLE | LOP_DUPTABLE);
-            if entry.known() && !table {
-                let table = self.plan.literals[entry.index()].table;
-                part.needs = part.needs.min(ir.op(table).block.0);
-                continue;
-            }
-            match op.effect {
-                Effect::Store | Effect::WriteUpvalue(_) | Effect::Close(_) | Effect::Control => return,
-                _ => {}
-            }
-            if op.produces.known() {
-                match ir.packs[op.produces.index()].demand {
-                    Demand::Discard | Demand::Fixed(_) => return,
-                    Demand::Open => continue,
-                    Demand::One => {}
+            match self.plan.acts[at] {
+                Act::Nothing if matches!(op.effect, Effect::Close(_)) => return,
+                Act::Nothing => continue,
+                Act::Entry(literal) => {
+                    let table = self.plan.literals[literal.index()].table;
+                    part.needs = part.needs.min(ir.op(table).block.0);
+                    continue;
                 }
-            }
-            if op.writes.len() != 1 {
-                return;
-            }
-            let id = ValueId(op.writes.start);
-            if id == goes {
-                if table && entry.known() {
-                    part.reach = part.reach.max(ir.op(self.plan.literals[entry.index()].last).block.0);
+                Act::Literal(literal) => {
+                    part.reach = part.reach.max(ir.op(self.plan.literals[literal.index()].last).block.0);
                 }
-                continue;
+                Act::Place | Act::Forward => {}
+                _ => return,
             }
-            let value = ir.value(id);
-            if self.reads(id) != 1 || value.joined != 0 || self.operands.forced[id.index()] {
-                return;
+            for id in op.writes.range() {
+                if id == goes.index() {
+                    continue;
+                }
+                if self.operands.forced[id] {
+                    return;
+                }
+                if ir.values[id].joined == 1 && (op.code == LOP_LOADB || matches!(self.plan.acts[at], Act::Literal(_))) && !part.owes.known() {
+                    part.owes = ValueId(id as u32);
+                    continue;
+                }
+                if self.operands.uses[id] != 1 || ir.values[id].joined != 0 {
+                    return;
+                }
+                part.reach = part.reach.max(ir.op(self.operands.reader[id]).block.0);
             }
-            part.reach = part.reach.max(ir.op(value.reader).block.0);
         }
         part.plain = true;
     }
@@ -422,14 +408,18 @@ impl Flow<'_, '_> {
                 folded = self.fold(&part, &hope, next);
             }
             let Some(folded) = folded else { break };
-            if matches!(folded.exit, Exit::Partial(_)) && !matches!(part.exit, Exit::Partial(_)) {
+            if let Exit::Test { .. } = part.exit {
                 best = part;
             }
             part = folded;
         }
-        if let Exit::Partial(_) = part.exit {
-            best.hope = self.other(part);
-            return best;
+        match part.exit {
+            Exit::Partial(_) => {
+                best.hope = self.other(part);
+                return best;
+            }
+            Exit::Value { tests: true, .. } if part.tall => part.hope = self.other(best),
+            _ => {}
         }
         part
     }
@@ -441,6 +431,7 @@ impl Flow<'_, '_> {
         let next = part.last + 1;
         let mut below = self.work.parts[next as usize];
         let (mut loaded, mut by) = (part.loaded, part.by);
+        let mut owes = part.owes;
         let mut fits = false;
         if below.given != NONE {
             let other = self.work.others[below.given as usize];
@@ -456,6 +447,9 @@ impl Flow<'_, '_> {
                 });
             if fits {
                 below = other;
+                if owes.known() && self.ir.maker(owes) == Some(other.loaded) {
+                    owes = ValueId::NONE;
+                }
             } else {
                 (loaded, by) = (part.loaded, part.by);
             }
@@ -465,20 +459,21 @@ impl Flow<'_, '_> {
         let value = self.ir.value(output);
         let read = if fits && below.wants == output {
             next
-        } else if value.reads == 1 && value.joined == 0 {
-            self.ir.op(value.reader).block.0
+        } else if self.operands.uses[output.index()] == 1 && value.joined == 0 {
+            self.ir.op(self.operands.reader[output.index()]).block.0
         } else {
             NONE
         };
         let tall = part.tall && !self.pending(self.end(block), output);
         let over = |below: Part| Part {
-            plain: part.plain && below.plain && read != NONE && !self.operands.forced[output.index()],
+            plain: part.plain && below.plain && !below.owes.known() && read != NONE && !self.operands.forced[output.index()],
             tall: tall || below.tall,
             reach: part.reach.max(below.reach).max(if read == NONE { 0 } else { read }),
             needs: part.needs.min(below.needs),
             whole,
             given: NONE,
             hope: NONE,
+            owes,
             wants: part.wants,
             loaded,
             by,
@@ -714,7 +709,7 @@ impl Flow<'_, '_> {
     /// The line a block starts on.
     fn line(&self, block: u32) -> u32 {
         let mut ops = self.ir.blocks[block as usize].ops.range().map(|at| OpId(at as u32));
-        ops.find(|&id| self.ir.op(id).form != Form::Dead).map_or(0, |id| self.ir.line(id))
+        ops.find(|id| self.plan.acts[id.index()] != Act::Nothing || self.end(block) == *id).map_or(0, |id| self.ir.line(id))
     }
 
     /// Whether an operand beside a joined value, or the table it goes into, was
@@ -722,18 +717,17 @@ impl Flow<'_, '_> {
     fn pending(&self, head: OpId, mut value: ValueId) -> bool {
         let ir = self.ir;
         for _ in 0..8 {
-            if ir.value(value).reads != 1 || ir.value(value).joined != 0 {
+            if self.operands.uses[value.index()] != 1 || ir.value(value).joined != 0 {
                 return false;
             }
-            let reader = ir.value(value).reader;
-            let entry = self.operands.entry[reader.index()];
-            if entry.known() {
-                return self.plan.literals[entry.index()].table < head;
+            let reader = self.operands.reader[value.index()];
+            if let Act::Entry(literal) = self.plan.acts[reader.index()] {
+                return self.plan.literals[literal.index()].table < head;
             }
             let operands = ir.operands(reader);
             let Some(index) = operands.iter().position(|&operand| operand == value) else { return false };
             if ir.copies_operand(reader, index) {
-                return operands[..index].iter().any(|&operand| ir.maker(operand).is_some_and(|maker| maker < head) && self.reads(operand) == 1);
+                return operands[..index].iter().any(|&operand| ir.maker(operand).is_some_and(|maker| maker < head) && self.operands.uses[operand.index()] == 1);
             }
             let writes = ir.op(reader).writes;
             if writes.len() != 1 {
@@ -767,6 +761,7 @@ impl Part {
             whole: NONE,
             given: NONE,
             hope: NONE,
+            owes: ValueId::NONE,
             wants: ValueId::NONE,
             loaded: OpId::NONE,
             by: OpId::NONE,
@@ -775,6 +770,6 @@ impl Part {
 
     /// Whether it is all operands of its own exit, `first` its first block.
     pub(super) fn fits(&self, first: u32) -> bool {
-        self.plain && self.reach <= self.last && self.needs >= first
+        self.plain && !self.owes.known() && self.reach <= self.last && self.needs >= first
     }
 }

@@ -16,6 +16,14 @@ impl Builder<'_, '_> {
                     let of = self.ir.value(value);
                     return if of.reads + of.joined > 1 { self.again(built) } else { built };
                 }
+                // One that is part of another expression is only met here.
+                if let choice = self.plan.chosen[value.index()]
+                    && choice.known()
+                {
+                    let id = self.choice(choice);
+                    self.work.built[value.index()] = id;
+                    return id;
+                }
                 self.fail(self.op, "a value nothing makes");
                 self.push(Expr::Nil, Lines::default())
             }

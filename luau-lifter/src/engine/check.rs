@@ -82,7 +82,7 @@ pub(in crate::engine) struct Workspace {
     /// The straight line it is part of: two blocks with one number run both or
     /// none. 0 until it is known.
     line: Vec<u32>,
-    /// The loop it is in, counted from 1.
+    /// The loop it is in; 1 is the function itself, 0 is not known yet.
     turn: Vec<u32>,
     /// The next block control gets to.
     alive: Vec<u32>,

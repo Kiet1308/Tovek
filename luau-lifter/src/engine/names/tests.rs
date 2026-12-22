@@ -3,6 +3,8 @@
 
 mod parse;
 
+use std::time::{Duration, Instant};
+
 use self::parse::{Parsed, parse};
 use super::{Input, Names, assign, misread, words};
 use crate::{
@@ -13,14 +15,17 @@ use crate::{
 struct Done {
     program: Parsed,
     names: Names,
+    took: Duration,
 }
 
 fn run(source: &'static str, script: Option<&str>, unique: bool) -> Done {
     let mut program = parse(source);
     let chunk = Chunk { version: 14, string_table: program.strings.clone(), functions: Vec::new(), main: 0, userdata_type_names: Vec::new() };
+    let start = Instant::now();
     let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique });
+    let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
-    Done { program, names }
+    Done { program, names, took }
 }
 
 impl Done {
@@ -517,15 +522,30 @@ fn misread_names_are_found() {
     }
 }
 
-/// A name is found in time that does not grow with how often it is taken.
+/// Whatever a program has many of, the time stays in proportion.
 #[test]
-fn thousands_of_names() {
-    let mut source = String::new();
-    for _ in 0..20_000 {
-        source.push_str("local a = f() print(a) ");
-    }
-    let done = run(source.leak(), None, false);
+fn thousands_of_everything() {
+    let many = |count: usize, one: &str| one.repeat(count);
+    let done = run(many(20_000, "local a = f() print(a) ").leak(), None, false);
     assert!(done.names().ends_with("v19999 v20000"));
+    for source in [
+        many(20_000, "local a! = f() print(a) "),
+        "local t = {} ".to_owned() + &many(20_000, "local a = x.Part t[a] = a "),
+        "local function f(p) return p end ".to_owned() + &many(20_000, "local a = f(x.Part) print(a) "),
+        "local function f(p) ".to_owned() + &many(10_000, "if p then return p.Part end ") + "end " + &many(10_000, "local a = f(x) print(a) "),
+        "local T = {} T.__index = T ".to_owned() + &many(10_000, "function T.a(p) p:a() end ") + "setmetatable({}, T)",
+        many(10_000, "do local T = {} T.__index = T function T.a(p) p.b = 1 end setmetatable({ c = 1 }, T) end "),
+        many(10_000, "foo = function(p) return math.floor(p) end "),
+        "local a = 0 ".to_owned() + &many(20_000, "a = a + x "),
+        "local a = 0 ".to_owned() + &many(20_000, "for i = 1, 2 do local j = 1 while t[j] do j += 1 end end "),
+        many(150, "local function f(p) ") + "print(p) " + &many(150, "f(x.Part) end "),
+        "local a = ".to_owned() + &many(20_000, "x + ") + "x",
+    ] {
+        let source: &str = source.leak();
+        let took = run(source, None, false).took;
+        println!("{took:?} {}", &source[..60]);
+        assert!(took.as_secs() < 2, "{took:?} {}", &source[..60]);
+    }
 }
 
 // ---- methods

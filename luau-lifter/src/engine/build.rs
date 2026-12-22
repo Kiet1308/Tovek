@@ -67,6 +67,9 @@ enum Open {
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
     Choice { id: ChoiceId, last: BlockId },
+    /// A statement that stands behind the last block of its test, and the first
+    /// jump of that. `choice`: the value tested is kept as well.
+    Test { end: End, head: OpId, last: BlockId, choice: ChoiceId },
     Scope { last: OpId, start: usize },
     /// Between the exits and the place they go to.
     Tail { id: TailId, start: usize, body: Option<usize> },
@@ -90,6 +93,8 @@ pub(in crate::engine) struct Workspace {
     /// without a header by its step.
     before: Vec<(OpId, VarId)>,
     before_loops: Vec<(OpId, VarId)>,
+    /// The trees of the choices whose value is tested as well, and the values.
+    kept: Vec<(NodeId, ValueId)>,
     /// Arguments of what is being built, the innermost last.
     list: Vec<Id>,
     written: lines::Written,
@@ -216,6 +221,9 @@ impl Builder<'_, '_> {
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
+        work.kept.clear();
+        work.kept.extend(plan.choices.iter().filter(|choice| choice.kind == ChoiceKind::Kept).map(|choice| (choice.tree, choice.output)));
+        work.kept.sort_unstable();
         work.before.sort_unstable();
         work.before_loops.sort_unstable();
         // Every parameter has a place in the list, read or not.
@@ -342,7 +350,7 @@ impl Builder<'_, '_> {
                     self.work.open.pop();
                     self.close_for(header, start, values);
                 }
-                Open::Choice { last, .. } => {
+                Open::Choice { last, .. } | Open::Test { last, .. } => {
                     if block <= last {
                         break;
                     }
@@ -370,19 +378,19 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        while let Some(tail) = self.plan.tails.get(self.next_tail).filter(|tail| tail.body <= block) {
-            let start = self.work.drafts.len();
-            if tail.join > block {
-                self.work.open.push(Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
+        // What begins here, the outer first.
+        loop {
+            let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head == block && lasting.kind != LoopKind::For);
+            let around = |tail: &&Tail| tail.body <= block && lasting.is_none_or(|lasting| tail.tail > lasting.latch);
+            if let Some(tail) = self.plan.tails.get(self.next_tail).filter(around) {
+                let start = self.work.drafts.len();
+                if tail.join > block {
+                    self.work.open.push(Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
+                }
+                self.next_tail += 1;
+                continue;
             }
-            self.next_tail += 1;
-        }
-        while let Some(&Loop { head, latch, kind }) = self.plan.loops.get(self.next_loop)
-            && head == block
-        {
-            if kind == LoopKind::For {
-                break;
-            }
+            let Some(&Loop { latch, kind, .. }) = lasting else { break };
             if let LoopKind::While { body, .. } = kind {
                 // What stands at the operations of the condition is the loop.
                 self.begin_statement(OpId(self.ir.block(body).ops.start.max(1) - 1));
@@ -403,13 +411,38 @@ impl Builder<'_, '_> {
 
     /// What the last operation of a block does to control.
     fn end(&mut self, block: BlockId, op: OpId) {
-        if let Some(&Open::Choice { id, last }) = self.work.open.last()
-            && last == block
-        {
-            self.work.open.pop();
-            self.finish_choice(id);
+        let mut end = self.plan.ends[block.index()];
+        let mut op = op;
+        match self.work.open.last() {
+            Some(&Open::Choice { id, last }) if last == block => {
+                self.work.open.pop();
+                self.finish_choice(id);
+            }
+            Some(&Open::Test { end: then, head, last, choice }) if last == block => {
+                self.work.open.pop();
+                if choice.known() {
+                    self.finish_choice(choice);
+                }
+                (end, op) = (then, head);
+            }
+            _ => {
+                if let End::If { test, .. } | End::Leave { test, .. } | End::Idle(test) = end
+                    && test.known()
+                {
+                    let kept = self.plan.choices.binary_search_by_key(&op, |choice| choice.head).ok();
+                    let kept = kept.filter(|&id| self.plan.choices[id].kind == ChoiceKind::Kept);
+                    let last = self.last_of(test);
+                    let choice = kept.map_or(ChoiceId::NONE, |id| ChoiceId(id as u32));
+                    if last != block && (choice.known() || !matches!(end, End::If { .. })) {
+                        return self.work.open.push(Open::Test { end, head: op, last, choice });
+                    }
+                    if choice.known() {
+                        self.finish_choice(choice);
+                    }
+                }
+            }
         }
-        match self.plan.ends[block.index()] {
+        match end {
             End::Next | End::Operand | End::Step => {}
             // The lines of a test are none of the first statement below it.
             End::Header => self.seen = Lines::default(),
@@ -445,11 +478,22 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The last block of a condition: its tests stand in the order of the code.
+    fn last_of(&self, mut node: NodeId) -> BlockId {
+        loop {
+            node = match self.plan.nodes[node.index()] {
+                Node::Test(op) => return self.ir.op(op).block,
+                Node::Value { edge, .. } => return self.ir.edges[edge.index()].source,
+                Node::Not(node) | Node::And(_, node) | Node::Or(_, node) | Node::Select(_, _, node) => node,
+            };
+        }
+    }
+
     fn leave(&mut self, how: Leave, test: NodeId, op: OpId) {
         let stmt = match how {
             Leave::Break => Stmt::Break,
             Leave::Continue => Stmt::Continue,
-            Leave::Return(at) => Stmt::Return(self.returned(at)),
+            Leave::Return(at) => Stmt::Return(self.returned_from(op, at)),
             Leave::Past(id) => return self.leave_past(id, test, op),
         };
         if test.known() {
@@ -475,7 +519,7 @@ impl Builder<'_, '_> {
     fn leave_past(&mut self, id: TailId, test: NodeId, op: OpId) {
         let start = self.work.drafts.len();
         let tail = self.plan.tails[id.index()];
-        if let How::Flag(var) = tail.how {
+        if let How::Flag(var) | How::Further(var) = tail.how {
             let flag = self.work.locals[var.index()];
             self.tree.locals[flag.index()].assigned = true;
             let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
@@ -514,18 +558,45 @@ impl Builder<'_, '_> {
             How::Repeat => self.fail(self.op, "a statement on several ways"),
             How::Flag(var) => {
                 let flag = self.work.locals[var.index()];
-                let value = self.push(Expr::False, Lines::default());
-                let (names, values) = (self.names(&[flag]), self.list(&[value]));
-                let stmt = Stmt::Declare { names, values };
-                self.work.drafts.insert(
-                    start,
-                    Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false },
-                );
+                let mut body = body;
+                // The first tail with a flag declares it, above all its exits.
+                if !self.plan.tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var)) {
+                    let value = self.push(Expr::False, Lines::default());
+                    let (names, values) = (self.names(&[flag]), self.list(&[value]));
+                    let stmt = Stmt::Declare { names, values };
+                    self.work.drafts.insert(
+                        start,
+                        Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false },
+                    );
+                    body += 1;
+                    for open in &mut self.work.open {
+                        if let Open::Tail { body: Some(body), .. } = open {
+                            *body += usize::from(*body > start);
+                        }
+                    }
+                }
                 let value = self.local(flag);
                 let test = self.negate(value);
-                self.enclose_if(test, body + 1);
+                self.enclose_if(test, body);
+            }
+            How::Further(var) => {
+                let test = self.local(self.work.locals[var.index()]);
+                let start = self.work.drafts.len();
+                self.draft(Stmt::Break, Lines::default(), 1, true);
+                self.enclose_if(test, start);
             }
         }
+    }
+
+    /// The value a condition tests, if it is that of a choice which is written
+    /// by now, and whether it tests the value or its opposite.
+    fn kept(&self, node: NodeId) -> Option<(ValueId, bool)> {
+        let (node, holds) = match self.plan.nodes[node.index()] {
+            Node::Not(node) => (node, false),
+            _ => (node, true),
+        };
+        let kept = &self.work.kept;
+        Some((kept[kept.binary_search_by_key(&node, |kept| kept.0).ok()?].1, holds))
     }
 
     fn open_for(&mut self, header: OpId) {
