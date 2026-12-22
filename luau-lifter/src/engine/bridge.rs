@@ -5,7 +5,7 @@
 
 use super::{names::Names, tree::*};
 use ast::{
-    Assign, Block, Call, Closure, Index, LValue, Literal, MethodCall, RValue, RcLocal, Select, Statement, TableShape,
+    Assign, Block, Call, Closure, Index, LValue, Literal, MethodCall, RValue, RcLocal, Select, Statement, Table, TableShape,
     formatter::{Decisions, Methods},
     node_origins, source_lines,
 };
@@ -18,7 +18,6 @@ pub(super) struct Bridged {
     pub ids: Vec<Option<String>>,
     /// Beside [`Tree::locals`]: the binding's id in the old reports.
     pub bindings: Vec<u64>,
-    pub locals: Vec<RcLocal>,
 }
 
 struct Bridge {
@@ -35,7 +34,7 @@ type Done<T> = Result<T, String>;
 
 pub(super) fn bridge(main: &Block, strings: &[&[u8]]) -> Done<Bridged> {
     let mut bridge = Bridge {
-        out: Bridged { tree: Tree::default(), names: Names::default(), ids: vec![None], bindings: Vec::new(), locals: Vec::new() },
+        out: Bridged { tree: Tree::default(), names: Names::default(), ids: vec![None], bindings: Vec::new() },
         decisions: Decisions::of(main),
         methods: Methods::of(main),
         strings: strings.len(),
@@ -112,7 +111,6 @@ impl Bridge {
         self.out.tree.locals.push(variable);
         self.out.names.of.push(name);
         self.out.bindings.push(local.stable_id());
-        self.out.locals.push(local.clone());
         self.locals.insert(local.stable_id(), id);
         Ok(id)
     }
@@ -416,8 +414,8 @@ impl Bridge {
         Ok(id)
     }
 
-    fn table(&mut self, table: &ast::Table) -> Done<Id> {
-        let mut own = lines(table.1.1);
+    fn table(&mut self, table: &Table) -> Done<Id> {
+        let own = lines(table.1.1);
         let positional = table.0.iter().all(|(key, _)| key.is_none())
             || !matches!(table.2, TableShape::NewTable { .. })
                 && table.0.iter().enumerate().all(|(at, (key, _))| {
@@ -425,7 +423,7 @@ impl Bridge {
                 });
         let (padding, padded) = table.hash_padding()?;
         let bracketed = if positional || padding > 0 { 0 } else { table.bracketed_record_keys() };
-        let mut stored: FxHashMap<u32, (u32, bool)> = table.1.parts().iter().map(|&(tag, line)| (tag, (line, false))).collect();
+        let stored: FxHashMap<u32, u32> = table.1.parts().iter().copied().collect();
         let mut items = Vec::with_capacity(padding + table.0.len());
         for _ in 0..padding {
             let key = match padded {
@@ -437,16 +435,13 @@ impl Bridge {
         let mut listed = 0;
         for (at, (key, value)) in table.0.iter().enumerate() {
             let tag = match key {
-                Some(key) => ast::Table::key_tag(key),
+                Some(key) => Table::key_tag(key),
                 None => {
                     listed += 1;
-                    Some(ast::Table::item_tag(listed - 1))
+                    Some(Table::item_tag(listed - 1))
                 }
             };
-            let line = tag.and_then(|tag| stored.get_mut(&tag)).map_or(0, |(line, used)| {
-                *used = true;
-                *line
-            });
+            let line = tag.and_then(|tag| stored.get(&tag).copied()).unwrap_or(0);
             let new = match key {
                 Some(RValue::Literal(Literal::String(name))) if at >= 32 || bracketed & 1 << at == 0 => Key::Name(self.text(name)?),
                 Some(key) if !positional => Key::Value(self.value(key)?),
@@ -463,8 +458,16 @@ impl Bridge {
             }
             items.push(Item { key: new, value: id, line });
         }
-        // Lines of stores whose entries are gone still belong to the table.
-        stored.values().filter(|(_, used)| !used).for_each(|&(line, _)| own.include(Lines::at(line)));
+        // Where the keys have changed since their stores, the old printer took
+        // every entry to have a line of its own.
+        if own.known() && !stored.is_empty() && items.iter().all(|item| item.line == 0) {
+            let mut end = own.first;
+            for (item, (_, value)) in items[padding..].iter_mut().zip(&table.0) {
+                let held = lines(source_lines::value(value));
+                item.line = if held.first >= end { held.first } else { end + 1 };
+                end = item.line.max(held.last);
+            }
+        }
         let list = List { start: self.out.tree.items.len() as u32, len: items.len() as u32 };
         self.out.tree.items.extend(items);
         Ok(self.push(Expr::Table { items: list }, own))

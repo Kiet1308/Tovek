@@ -57,11 +57,6 @@ pub(in crate::engine) struct Input<'a> {
 /// Names the variables of a tree, and sets [`super::tree::Function::method`]
 /// and the annotations.
 pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
-    for function in &mut tree.functions {
-        (function.method, function.returns) = (false, 0);
-    }
-    tree.locals.iter_mut().for_each(|local| local.annotation = 0);
-    let strings = &input.chunk.string_table[..];
     let mut namer = Namer::new(tree, input.chunk);
     (namer.receivers, namer.classes) = methods::receivers(&namer);
     namer.facts(input.script);
@@ -75,7 +70,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     learned::fill(&mut namer);
     let spelled = spell::spell(&mut namer, input);
     let types = types::annotations(&namer);
-    let mut texts = Texts::of(&namer.pool, strings, tree.texts.len());
+    let mut texts = Texts::of(&namer.pool, &input.chunk.string_table, tree.texts.len());
     let of = spelled.names.iter().map(|&name| texts.text(name)).collect();
     // One above the index, as the tree wants it.
     let mut annotate = |text: String| {
