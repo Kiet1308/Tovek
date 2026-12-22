@@ -22,7 +22,7 @@ pub(super) enum Frame {
 /// An expression without a name stands in place up to this many nodes, in a
 /// statement of up to that many.
 const SHORT: u16 = 8;
-const STATEMENT: u16 = 24;
+const STATEMENT: u16 = 16;
 
 /// Deeper expressions are split.
 const DEEP: u8 = 100;
@@ -293,6 +293,10 @@ impl Walk<'_, '_> {
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
         }
+        // `a.b():C()` is long enough before something else is done with it.
+        if self.is_method_of_call(maker) && ir.op(reader).code == LOP_NAMECALL && ir.operands(reader)[0] == value {
+            return false;
+        }
         // An interpolated string shows values, it does not make them.
         if seen.holds & ACTS != 0 && self.is_text(reader) {
             return false;
@@ -379,9 +383,21 @@ impl Walk<'_, '_> {
             && ir.operands(reader).last() == Some(&value)
     }
 
-    /// `` `a{b}` `` is a call of `format` on the text.
-    fn is_text(&self, reader: OpId) -> bool {
+    /// `f():Name()`
+    fn is_method_of_call(&self, maker: OpId) -> bool {
         let ir = self.ir;
+        ir.op(maker).code == LOP_NAMECALL
+            && ir.maker(ir.operands(maker)[0]).is_some_and(|object| {
+                ir.op(object).effect == Effect::Call && self.plan.acts[object.index()] == Act::Place
+            })
+    }
+
+    /// `` `a{b}` `` is a call of `format` on the text.
+    fn is_text(&self, mut reader: OpId) -> bool {
+        let ir = self.ir;
+        while self.plan.acts[reader.index()] == Act::Forward {
+            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+        }
         ir.op(reader).code == LOP_NAMECALL
             && matches!(ir.constant(reader), Some(&Constant::String(name)) if self.program.string(name) == Some(b"format"))
             && ir.maker(ir.operands(reader)[0]).is_some_and(|object| ir.op(object).code == LOP_LOADK)
