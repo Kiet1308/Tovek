@@ -52,7 +52,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 if told.unwrap_or_else(|| self.stands_apart(at, above)) {
                     self.newline();
                 } else {
-                    tight = told.is_none();
+                    tight = told.is_none() && !self.leads(at - 1, at);
                 }
             }
             let (start, events) = (self.at.line, self.events.len());
