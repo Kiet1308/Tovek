@@ -198,8 +198,22 @@ struct Named {
 
 /// Names that say of what kind a thing is, not which one.
 fn weak(name: &str) -> bool {
-    matches!(name, "callback" | "data" | "flag" | "instance" | "items" | "list" | "number" | "object" | "options"
-        | "result" | "string" | "table" | "value")
+    matches!(
+        name,
+        "callback"
+            | "data"
+            | "flag"
+            | "instance"
+            | "items"
+            | "list"
+            | "number"
+            | "object"
+            | "options"
+            | "result"
+            | "string"
+            | "table"
+            | "value"
+    )
 }
 
 /// Ranks from here on are left alone by what other variables are called.
@@ -342,14 +356,18 @@ impl<'t> Namer<'t> {
             Expr::Local(local) => self.function_in(local).map(|function| (function, false)),
             Expr::Global(name) => by_name(&self.globals, name).map(|function| (function, false)),
             // A module from elsewhere has functions of its own.
-            Expr::Field { base, name } if !self.is_foreign(base) => by_name(&self.fields, name).map(|function| (function, true)),
+            Expr::Field { base, name } if !self.is_foreign(base) => {
+                by_name(&self.fields, name).map(|function| (function, true))
+            }
             _ => None,
         }
     }
 
     /// Whether something is loaded or a service.
     fn is_foreign(&self, value: Id) -> bool {
-        self.behind(value).is_some_and(|value| own::loads(self, value) || matches!(self.is(value), Is::Method { name: b"GetService", .. }))
+        self.behind(value).is_some_and(|value| {
+            own::loads(self, value) || matches!(self.is(value), Is::Method { name: b"GetService", .. })
+        })
     }
 
     fn stored_once(&mut self) {
@@ -358,14 +376,23 @@ impl<'t> Namer<'t> {
             _ => None,
         };
         let mut globals: Vec<_> = self.census.defined.iter().map(|&(name, value)| (name, function(value))).collect();
-        let mut fields: Vec<_> = self.census.functions.iter().enumerate().filter_map(|(index, made)| match made.place {
-            Place::Field(_, name) | Place::Entry(_, name) => Some((name, Some(FnId(index as u32)))),
-            _ => None,
-        }).collect();
+        let mut fields: Vec<_> = self
+            .census
+            .functions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, made)| match made.place {
+                Place::Field(_, name) | Place::Entry(_, name) => Some((name, Some(FnId(index as u32)))),
+                _ => None,
+            })
+            .collect();
         let once = |table: &mut Vec<(Text, Option<FnId>)>| {
             table.sort_unstable();
-            table.chunk_by(|a, b| a.0 == b.0).filter(|same| same.len() == 1)
-                .filter_map(|same| Some((same[0].0, same[0].1?))).collect::<Vec<_>>()
+            table
+                .chunk_by(|a, b| a.0 == b.0)
+                .filter(|same| same.len() == 1)
+                .filter_map(|same| Some((same[0].0, same[0].1?)))
+                .collect::<Vec<_>>()
         };
         (self.globals, self.fields) = (once(&mut globals), once(&mut fields));
     }
@@ -376,7 +403,8 @@ impl<'t> Namer<'t> {
         own.or(match self.census.functions[function.index()].place {
             Place::Field(_, name) | Place::Entry(_, name) | Place::Global(name) => Some(name),
             _ => None,
-        }).map(|name| self.text(name))
+        })
+        .map(|name| self.text(name))
     }
 
     /// Names nobody has to guess, and that of the table a script returns.
@@ -394,18 +422,24 @@ impl<'t> Namer<'t> {
                 continue;
             };
             let name = self.tree.text(self.strings, text);
-            if name != b"_" && let Some(name) = self.pool.spelled(text, name) {
+            if name != b"_"
+                && let Some(name) = self.pool.spelled(text, name)
+            {
                 self.named[local.index()] = Named { name, rank, noun: rank == RECORDED };
             }
         }
         if let Some(module) = self.module() {
-            let name = self.script.clone()
-                .filter(|name| !self.named.iter().any(|named| named.rank == FUNCTION && self.pool.str(named.name) == name));
+            let name = self.script.clone().filter(|name| {
+                !self.named.iter().any(|named| named.rank == FUNCTION && self.pool.str(named.name) == name)
+            });
             if self.named[module.index()].rank == 0 {
-                self.set(module, match name {
-                    Some(name) => Own { name: name.into(), rank: 100, noun: true },
-                    None => Own { name: "Module".into(), rank: 35, noun: true },
-                });
+                self.set(
+                    module,
+                    match name {
+                        Some(name) => Own { name: name.into(), rank: 100, noun: true },
+                        None => Own { name: "Module".into(), rank: 35, noun: true },
+                    },
+                );
             }
         }
     }
@@ -417,11 +451,12 @@ impl<'t> Namer<'t> {
         let &[value] = self.tree.list(values) else { return None };
         let local = self.local(value)?;
         let binding = &self.census.bindings[local.index()];
-        let made = binding.only != NONE && match self.tree.expr(binding.only) {
-            Expr::Table { .. } => true,
-            Expr::Call { .. } => matches!(self.callee(binding.only), Some(("", "setmetatable" | "newproxy"))),
-            _ => false,
-        };
+        let made = binding.only != NONE
+            && match self.tree.expr(binding.only) {
+                Expr::Table { .. } => true,
+                Expr::Call { .. } => matches!(self.callee(binding.only), Some(("", "setmetatable" | "newproxy"))),
+                _ => false,
+            };
         (made && binding.home == Home::Local { top: true }).then_some(local)
     }
 
@@ -436,10 +471,13 @@ impl<'t> Namer<'t> {
             }
             self.asked.set(false);
             // The same evidence says more once other names are known.
-            if let Some(mut own) = self.evidence(local) && own.rank >= rank {
+            if let Some(mut own) = self.evidence(local)
+                && own.rank >= rank
+            {
                 if self.keeps_spelling(local)
                     && let Some(kept) = self.member_of_handle(self.census.bindings[local.index()].only)
-                    && words::camel(&kept).as_deref() == Some(&own.name) && self.script.as_ref() != Some(&kept)
+                    && words::camel(&kept).as_deref() == Some(&own.name)
+                    && self.script.as_ref() != Some(&kept)
                 {
                     own.name = kept.into();
                 }
@@ -452,7 +490,9 @@ impl<'t> Namer<'t> {
     /// Whether a variable is named after a member of something known by its name.
     fn keeps_spelling(&self, local: Local) -> bool {
         let binding = &self.census.bindings[local.index()];
-        binding.home == Home::Local { top: true } && binding.only != NONE && self.member_of_handle(binding.only).is_some()
+        binding.home == Home::Local { top: true }
+            && binding.only != NONE
+            && self.member_of_handle(binding.only).is_some()
     }
 
     /// The head of a script keeps the spelling of what it takes from a module
@@ -460,7 +500,9 @@ impl<'t> Namer<'t> {
     fn member_of_handle(&self, value: Id) -> Option<String> {
         let key = match self.is(value) {
             Is::Field { base, key } if self.is_handle(base) => key,
-            Is::Method { object, name: b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } if self.is_handle(object) => {
+            Is::Method { object, name: b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. }
+                if self.is_handle(object) =>
+            {
                 match self.is(self.argument(value, 0)?) {
                     Is::String(key) => key,
                     _ => return None,
@@ -479,7 +521,8 @@ impl<'t> Namer<'t> {
             let name = match self.is(value) {
                 Is::Global(name) => {
                     let name = own::text(name);
-                    return matches!(name, "game" | "workspace" | "script" | "shared" | "plugin" | "_G") || name.starts_with(words::upper);
+                    return matches!(name, "game" | "workspace" | "script" | "shared" | "plugin" | "_G")
+                        || name.starts_with(words::upper);
                 }
                 Is::Variable => return self.called(value).is_some_and(|(name, _)| name.starts_with(words::upper)),
                 Is::Field { base, key } => {
@@ -534,7 +577,9 @@ impl Best {
     }
 
     fn own(&mut self, own: Option<Own>) {
-        if let Some(own) = own && own.rank > self.rank() {
+        if let Some(own) = own
+            && own.rank > self.rank()
+        {
             self.0 = Some(own);
         }
     }

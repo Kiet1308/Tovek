@@ -10,6 +10,7 @@ mod calls;
 mod check;
 mod flow;
 mod names;
+mod print;
 mod shape;
 mod ssa;
 mod tree;

@@ -168,14 +168,14 @@ const PASS: usize = 8;
 const PASSES: usize = 32;
 
 /// `f(1) f(2) f(3)` from one line, as Luau writes out a short loop: a block
-/// with `for i = 1, 3 do f(i) end` in its place.
-pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: List) -> Option<List> {
+/// with `for i = 1, 3 do f(i) end` in its place. `above` is the line above it.
+pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: List, above: u32) -> Option<List> {
     let mut made: Vec<(Stmt, Lines, Closed)> = Vec::new();
     let mut at = block.start as usize;
     let end = block.range().end;
     let mut found = false;
     while at < end {
-        if let Some((length, passes, counter)) = passes(tree, closed, block, at) {
+        if let Some((length, passes, counter)) = passes(tree, closed, block, above, at) {
             let body = List { start: at as u32, len: length as u32 };
             let stmt = write_loop(tree, body, passes, counter);
             let mut inside = Closed { size: 1, ..Closed::default() };
@@ -211,7 +211,7 @@ struct Counter {
 }
 
 /// The passes that begin at a statement: how long one is and how many.
-fn passes(tree: &Tree, closed: &[Closed], block: List, at: usize) -> Option<(usize, usize, Option<Counter>)> {
+fn passes(tree: &Tree, closed: &[Closed], block: List, above: u32, at: usize) -> Option<(usize, usize, Option<Counter>)> {
     let end = block.range().end;
     let line = closed[at].span.first;
     if line == 0 {
@@ -231,9 +231,9 @@ fn passes(tree: &Tree, closed: &[Closed], block: List, at: usize) -> Option<(usi
             all.include(closed.span);
             all
         });
-        let above = if at > block.start as usize { closed[at - 1].span.last } else { 0 };
+        let above = if at > block.start as usize { closed[at - 1].span.last } else { above };
         let below = closed[at + count * length..end].first().map_or(0, |next| next.span.first);
-        let apart = above + 2 <= line && (below == 0 || below >= pass.last + 2);
+        let apart = above.saturating_add(2) <= line && (below == 0 || below >= pass.last + 2);
         if count > PASSES || pass.first == pass.last && !apart {
             continue;
         }

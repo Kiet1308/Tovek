@@ -25,14 +25,18 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         "old" => None,
         "bridge" => Some(bridged),
         "print" => Some(printed),
+        "print-spelled" => Some(super::print::spelled),
+        "print-seen" => Some(super::print::seen_alike),
         _ => return None,
     };
     Some(tapped(job, compact, tap))
 }
 
 pub(super) fn tapped(job: &Job, compact: bool, tap: Option<Tap>) -> Result<String, String> {
-    let options = crate::DecompileOptions { compact_style: compact, ..Default::default() };
-    let request = Request { script_name: job.name, settings: options.into(), ..Request::new(job.bytecode, job.key) };
+    let seen = tap.is_some_and(|tap| std::ptr::fn_addr_eq(tap, super::print::seen_alike as Tap));
+    let options = crate::DecompileOptions { compact_style: compact, emit_binding_provenance: seen, ..Default::default() };
+    let request =
+        Request { script_name: job.name, settings: options.into(), analysis: seen, ..Request::new(job.bytecode, job.key) };
     TAP.set(tap);
     // The one comment of the old printer that has no place in the tree.
     let done = request.execute().map(|done| done.source.replace(" -- parallel", "")).map_err(|failure| failure.message);

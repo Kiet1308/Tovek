@@ -123,8 +123,8 @@ impl Builder<'_, '_> {
             let base = self.work.list.len();
             self.read_all(store, 1);
             // Only the last entry of all gives more than one.
-            if !op.consumes.known() && at + 1 == entries.len() {
-                self.cut_last(base, None);
+            if at + 1 == entries.len() {
+                self.cut_last(base, None, op.consumes.known());
             }
             listed += self.work.list.len() - base;
             for index in base..self.work.list.len() {
