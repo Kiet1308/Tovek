@@ -63,10 +63,11 @@ impl Planner {
     fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, raw: Option<Ir<'a>>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
         let ir = match raw {
-            Some(ir) if restored.is_empty() => ir,
-            _ => ssa::build(program, proto, restored, &mut self.values)?,
+            Some(ir) if restored.is_empty() => Ok(ir),
+            _ => ssa::build(program, proto, restored, &mut self.values),
         };
-        self.planned(program, calls, ir).or_else(|fault| if restored.is_empty() { Err(fault) } else { self.plain(program, proto, calls) })
+        let planned = ir.and_then(|ir| self.planned(program, calls, ir));
+        if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) }
     }
 
     /// A function as Luau left it: with the code it copied.
