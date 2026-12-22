@@ -141,8 +141,27 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
             if let (Is::Global(library), "create" | "new") = (of.is(base), key) {
                 return made(words::camel(&(key.to_owned() + &words::capitalized(text(library)))), 60);
             }
-            // The parent of a tool may be known for what it is.
-            made(words::camel(key), if key == "Parent" { PARENT } else { 60 })
+            // `stats.Coins.Value` are the coins.
+            if key == "Value" {
+                let holder = match of.is(base) {
+                    Is::Field { key, .. } => words::camel(text(key)),
+                    Is::Method { name: b"FindFirstChild" | b"WaitForChild", .. } => {
+                        string(of, of.argument(base, 0)).and_then(words::camel)
+                    }
+                    _ => None,
+                };
+                if let Some(holder) = holder.filter(|holder| holder != "parent") {
+                    return own(holder, 60);
+                }
+            }
+            let rank = match key {
+                // The parent of a tool may be known for what it is.
+                "Parent" => PARENT,
+                // Whatever is done with it says more.
+                _ if words::vague_key(key) => MEANINGFUL,
+                _ => 60,
+            };
+            made(words::camel(key), rank)
         }
         Is::Index { base, key } => {
             if (of.is(base), of.is(key)) == (Is::Global(b"_G"), Is::Global(b"script")) {
@@ -575,6 +594,7 @@ fn method<'a, S: Values<'a>>(
         "WorldToViewportPoint" => return own("viewportPoint", 47),
         "ScreenPointToRay" | "ViewportPointToRay" => return own("ray", 47),
         "GetPartBoundsInBox" | "GetPartBoundsInRadius" | "GetPartsInPart" => return own("parts", 55),
+        "GetServerTimeNow" => return own("now", 60),
         "Dot" if count == 1 => return own("dot", 47),
         "Cross" if count == 1 => return own("cross", 47),
         "sub" | "gsub" | "rep" | "reverse" => return own("text", 26),
@@ -680,6 +700,11 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
             if place(left) && place(right) {
                 return own("offset", 60);
             }
+            match (is_now(of, left), is_now(of, right)) {
+                (true, false) => return own("elapsed", 44),
+                (false, true) => return own("timeLeft", 44),
+                _ => {}
+            }
             let (left, right) = (inner(left)?, inner(right)?);
             let end = words::shared_end(&left.name, &right.name).filter(|end| end.len() > 3 && !super::state::vague(end))?;
             if left.noun && right.noun { own(end + "Difference", 36) } else { None }
@@ -732,6 +757,18 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
             if op == Binary::Equal { is_item(of, left, right) } else { None }
         }
         _ => None,
+    }
+}
+
+/// Whether a value is the time it is.
+fn is_now<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
+    match of.is(value) {
+        Is::Call { callee, count: 0 } => {
+            matches!(member(of, callee), Some(("os", "clock" | "time") | ("", "tick" | "time")))
+        }
+        Is::Method { name, .. } => name == b"GetServerTimeNow",
+        Is::Variable => of.called(value).is_some_and(|(name, _)| name == "now"),
+        _ => false,
     }
 }
 

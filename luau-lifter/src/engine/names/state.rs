@@ -18,6 +18,7 @@ pub(super) enum Clock {
     Time,
     Process,
     Calendar,
+    Server,
 }
 
 /// How a variable goes on from its own value.
@@ -163,6 +164,9 @@ impl<'t> Namer<'t> {
     /// What the one value of a variable is worth beside its own name.
     fn one_value(&self, local: Local, value: Id, best: &mut Best) {
         let uses = self.census.uses(local);
+        if let Some(unit) = self.unit_of_time(value) {
+            best.offer(unit, 46);
+        }
         match self.bare(value) {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
             Expr::Call { .. } => match self.callee(value) {
@@ -185,6 +189,7 @@ impl<'t> Namer<'t> {
             },
             Expr::Binary { op: Binary::Concat, .. } => self.message(uses, best),
             Expr::Method { name, .. } if self.text(name) == "format" => self.message(uses, best),
+            Expr::Binary { op: Binary::Div, left, right } if self.counts_up_to(left, right) => best.offer("fraction", 29),
             // `now - lastTime`.
             Expr::Binary { op: Binary::Sub, left, right } => {
                 if let Some(clock) = self.clock(left, 0)
@@ -220,6 +225,58 @@ impl<'t> Namer<'t> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `i / count` in `for i = 1, count do`.
+    fn counts_up_to(&self, part: Id, whole: Id) -> bool {
+        let Some(counter) = self.local(part) else { return false };
+        let Home::Counter(statement) = self.census.bindings[counter.index()].home else { return false };
+        let Stmt::Count { to, .. } = self.tree.stmts[statement as usize] else { return false };
+        match (self.bare(to), self.bare(whole)) {
+            (Expr::Number(to), Expr::Number(whole)) => to == whole,
+            (Expr::Local(to), Expr::Local(whole)) => to == whole,
+            _ => false,
+        }
+    }
+
+    /// The hours, minutes and so on of a time that is taken apart. Sixty may
+    /// divide anything, so there it needs both the quotient and the rest.
+    fn unit_of_time(&self, mut value: Id) -> Option<&'static str> {
+        while let Some(("math", "floor" | "round" | "ceil")) = self.callee(value) {
+            value = *self.arguments(value).first()?;
+        }
+        let by = |value: Id| match self.bare(value) {
+            Expr::Binary { op: op @ (Binary::Div | Binary::IDiv | Binary::Mod), left, right } => match self.bare(right) {
+                Expr::Number(number) => Some((op == Binary::Mod, left, number)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let whole = |mut value: Id| {
+            while let Some(("math", "floor")) = self.callee(value) {
+                value = *self.arguments(value).first()?;
+            }
+            Some(value)
+        };
+        match by(value)? {
+            (false, _, 86400.0) => Some("days"),
+            (false, _, 3600.0) => Some("hours"),
+            (true, of, 24.0) if matches!(by(whole(of)?), Some((false, _, 3600.0))) => Some("hours"),
+            (true, of, 60.0) if matches!(by(whole(of)?), Some((false, _, 60.0))) => Some("minutes"),
+            (false, of, 60.0) if matches!(by(of), Some((true, _, 3600.0))) => Some("minutes"),
+            (rest, of, 60.0) => {
+                let time = self.local(of)?;
+                let split = self.census.uses(time).iter().filter(|used| used.kind == Kind::Operand).any(|used| {
+                    match by(used.node) {
+                        Some((false, _, number)) => rest && (number == 60.0 || number == 3600.0),
+                        Some((true, _, number)) => !rest && number == 60.0,
+                        None => false,
+                    }
+                });
+                split.then_some(if rest { "seconds" } else { "minutes" })
+            }
+            _ => None,
         }
     }
 
@@ -401,8 +458,8 @@ impl<'t> Namer<'t> {
             self.flag(local, truths, falses, found, best);
         }
         if copies != 0
-            && only(copies + numbers + strings + truths + falses)
             && let Some(source) = copied.on()
+            && (only(copies + numbers + strings + truths + falses) || self.measured_against(local, source))
         {
             self.copies(local, source, searched, best);
         }
@@ -493,6 +550,15 @@ impl<'t> Namer<'t> {
         said.on().flatten().filter(|event| event.ends_with("ed")).and_then(words::camel)
     }
 
+    /// `(x - last).Magnitude`, or how far `x` is from it in another way.
+    fn measured_against(&self, local: Local, source: Local) -> bool {
+        self.census.uses(local).iter().any(|used| {
+            used.kind == Kind::Operand
+                && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Sub, left, right }
+                    if self.local(left) == Some(source) && self.local(right) == Some(local))
+        })
+    }
+
     /// A variable that keeps what another one held: the smallest one a loop
     /// has seen, the last one, or what the loop looked for.
     fn copies(&self, local: Local, source: Local, searched: bool, best: &mut Best) {
@@ -559,6 +625,7 @@ impl<'t> Namer<'t> {
                 ("os", "time") => Some(Clock::Calendar),
                 _ => None,
             },
+            Expr::Method { name, .. } if self.text(name) == "GetServerTimeNow" => Some(Clock::Server),
             Expr::Local(local) if depth < 64 => self.clock_in(local, depth + 1),
             _ => None,
         }

@@ -189,6 +189,10 @@ pub(super) fn type_like(name: &str) -> bool {
 /// Words that say nothing about a thing but that it is there.
 const VAGUE_KEYS: [&str; 9] = ["value", "val", "data", "item", "key", "index", "type", "result", "arg"];
 
+pub(super) fn vague_key(key: &str) -> bool {
+    VAGUE_KEYS.iter().any(|vague| key.eq_ignore_ascii_case(vague))
+}
+
 /// What a value stored under `key` is called: without the private `_` and the
 /// number of a type or a place (`BackgroundColor3`, `icon_0`). `Err` for a key
 /// that says too little.
