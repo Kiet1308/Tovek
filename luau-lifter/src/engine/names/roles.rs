@@ -267,6 +267,10 @@ impl<'t> Namer<'t> {
                     }
                 }
                 Kind::Key => shape.key = true,
+                Kind::Operand if self.meets_a_vector(used) => {
+                    shape.more = true;
+                    best.offer("vector", 22);
+                }
                 // `now - lastTime < x`.
                 Kind::Operand if self.bounds_a_time(used) => best.offer("duration", 42),
                 Kind::Callee => shape.called = true,
@@ -496,6 +500,21 @@ impl<'t> Namer<'t> {
             _ => None,
         });
         members.next() == Some(true) && members.all(|of_instance| of_instance)
+    }
+
+    /// `x + Vector3.new(...)`.
+    fn meets_a_vector(&self, used: Use) -> bool {
+        let Expr::Binary { op: Binary::Add | Binary::Sub, left, right } = self.tree.expr(used.node) else {
+            return false;
+        };
+        let other = if used.slot == 0 { right } else { left };
+        match self.bare(other) {
+            Expr::Vector(_) => true,
+            Expr::Call { .. } => {
+                matches!(self.callee(other), Some(("Vector3" | "Vector2", "new") | ("vector", "create")))
+            }
+            _ => false,
+        }
     }
 
     fn bounds_a_time(&self, used: Use) -> bool {

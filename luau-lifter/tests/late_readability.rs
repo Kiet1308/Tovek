@@ -80,7 +80,7 @@ fn a_table_its_later_stores_size_prints_empty() {
     let source = decompile(TABLE_SHAPE);
     // Luau sizes `local t = {}` from the stores after it: no `nil` items.
     assert!(source.contains("local function collect(p, p2, p3) -- 2 equivalent calls inferred from this helper\n\tlocal v = {}\n"), "{source}");
-    assert!(source.contains("local function fill(p) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
+    assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
     assert!(source.contains("local function shuffled(p) -- 1 equivalent call inferred from this helper\n\tlocal v2 = {}\n\tv2[2] = p\n"), "{source}");
 }
 
@@ -408,7 +408,7 @@ fn a_returned_local_stored_at_every_leaf_is_a_value_helper() {
     let source = decompile(RETURNED_LOCAL_LEAVES);
     // Each copy stores the helper's leaves into its result: declared, then
     // a local the caller has, down an `and` chain.
-    assert!(source.contains("	return IsFinite(data.x) and IsFinite(data.y) and IsFinite(data.z) -- inferred equivalent call
+    assert!(source.contains("	return IsFinite(vector.x) and IsFinite(vector.y) and IsFinite(vector.z) -- inferred equivalent call
 "), "{source}");
     assert!(source.contains("local function IsFinite(value): boolean -- 3 equivalent calls inferred from this helper
 "), "{source}");
