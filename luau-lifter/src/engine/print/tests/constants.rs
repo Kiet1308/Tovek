@@ -145,6 +145,12 @@ fn binary_data_goes_over_several_lines() {
     assert!(text.starts_with(r#""\255\\\"0\0001"#));
     assert!(text.contains("\\z\n\t\\032 "));
     assert!(text.lines().count() == 5 && text.lines().all(|line| line.len() <= 118));
+    // Far to the right a line still holds more than one byte.
+    let deep = program(|b| {
+        let body = vec![b.declare(&["s"], &[b.string(&data)])];
+        (0..40).fold(body, |body, _| vec![b.branch(&[(b.global("a"), &body)], &[])])
+    });
+    assert!(deep.lines().count() < 95, "{deep}");
     assert_eq!(text, old_program(Literal::String(data)));
     assert_eq!(value(|b| b.string([b' '; 540])).lines().count(), 1);
     // Tried on the line of the call, where it cannot stay.

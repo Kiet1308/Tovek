@@ -62,7 +62,10 @@ impl Walk<'_, '_> {
             return None;
         }
         if self.style == Style::Plain {
-            return next(ir, self.plan, end, reader).then_some(false);
+            let stays = self.variables.part[made.index()]
+                || self.operands.entry[reader.index()].known()
+                || next(ir, self.plan, end, reader);
+            return stays.then_some(false);
         }
         // All variables are recorded: this is none.
         if self.program.exact {
@@ -370,13 +373,23 @@ impl Walk<'_, '_> {
     }
 }
 
-/// Whether nothing that can be noticed stands between a value and its reader.
+/// Whether nothing that can be noticed stands between a value and its reader,
+/// so that nobody can tell where it is evaluated.
 pub(super) fn next(ir: &Ir<'_>, plan: &Plan, end: OpId, reader: OpId) -> bool {
-    ir.op(end).block == ir.op(reader).block
-        && ir.ops[end.index() + 1..reader.index()].iter().zip(end.index() + 1..).all(|(op, at)| {
-            matches!(op.effect, Effect::Pure | Effect::Allocate)
-                && matches!(plan.acts[at], Act::Nothing | Act::Forward | Act::Place)
-        })
+    let quiet = |at: usize| {
+        let op = &ir.ops[at];
+        match plan.acts[at] {
+            Act::Nothing | Act::Forward | Act::Place | Act::Literal(_) => {
+                matches!(op.effect, Effect::Pure | Effect::Allocate)
+            }
+            // Nobody else has the table; only a computed key can raise.
+            Act::Entry(_) => op.code != LOP_SETTABLE,
+            _ => false,
+        }
+    };
+    let constant = matches!(ir.op(end).code, LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL);
+    let (made, read) = (ir.op(end).block, ir.op(reader).block);
+    constant && plan.straight(made, read) || made == read && (end.index() + 1..reader.index()).all(quiet)
 }
 
 /// F1: the register of a value against those of its reader.
