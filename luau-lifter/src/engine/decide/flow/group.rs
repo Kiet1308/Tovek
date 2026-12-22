@@ -509,8 +509,7 @@ impl Flow<'_, '_> {
                 if self.skips(next) {
                     // An empty arm, or an operand that is constant.
                     let onward = Goal::plain(EdgeId(self.ir.blocks[next as usize].out.start));
-                    let (to, over) = (self.target(onward.edge), self.target(other.edge));
-                    if over != next + 1 || self.meets(over, to) {
+                    if self.target(other.edge) != next + 1 {
                         return None;
                     }
                     let (yes, no) = if truth { (onward, no) } else { (yes, onward) };

@@ -472,15 +472,28 @@ impl Flow<'_, '_> {
         }
         let ir = self.ir;
         let last = &ir.blocks[split as usize - 1];
-        let past = |edge: &Edge| edge.target.0 > split && matches!(self.way(edge.target.0, frame), Way::Next | Way::None);
-        let to = match &ir.edges[last.out.range()] {
+        let again = self.work.scopes.get(frame.lasting as usize).map_or(NONE, |scope| scope.again);
+        let ends = |to: u32| {
             // To a statement of this list it is no way out, even if that is a
             // `return` or the test of a `repeat`.
-            [edge] if last.live => (past(edge) || (split + 1..frame.end).contains(&edge.target.0)).then_some(edge.target.0),
+            (split + 1..frame.end).contains(&to)
+                || to > split && to != again && matches!(self.way(to, frame), Way::Next | Way::None)
+        };
+        let to = match &ir.edges[last.out.range()] {
+            [edge] if last.live && ends(edge.target.0) => Some(edge.target.0),
+            // It leaves, or may do so; but a jump from inside past what follows
+            // goes past an `else`, all the more to a place no statement leads to.
             _ => {
                 let edges = ir.blocks[arm as usize].out.start as usize..last.out.end as usize;
-                let live = |edge: &&Edge| ir.block(edge.source).live && past(edge);
-                ir.edges[edges].iter().filter(live).map(|edge| edge.target.0).max()
+                let (mut next, mut none) = (None, None);
+                for edge in ir.edges[edges].iter().filter(|edge| edge.target.0 > split && ir.block(edge.source).live) {
+                    match self.way(edge.target.0, frame) {
+                        Way::Next => next = next.max(Some(edge.target.0)),
+                        Way::None => none = none.max(Some(edge.target.0)),
+                        _ => {}
+                    }
+                }
+                none.or(next)
             }
         };
         match to {
