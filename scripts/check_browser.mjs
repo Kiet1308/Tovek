@@ -1,12 +1,14 @@
 // The browser build must print what the command line prints.
-//   node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folder with *.luaubc]
+//   node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folders with *.luaubc]
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 const root = join(import.meta.dirname, '..');
-const [cli, wasm = join(root, 'docs/assets/v3/tovek/tovek.wasm'), folder = join(root, 'docs/assets/v26/tovek/samples')] = process.argv.slice(2);
-if (!cli) throw new Error('usage: node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folder]');
+const [cli, wasm = join(root, 'docs/assets/v3/tovek/tovek.wasm'), ...given] = process.argv.slice(2);
+if (!cli) throw new Error('usage: node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folders]');
+// The samples of the page are of one bytecode version, the fixtures of four.
+const folders = given.length ? given : ['docs/assets/v26/tovek/samples', 'luau-lifter/tests/fixtures'].map((folder) => join(root, folder));
 const { exports: x } = (await WebAssembly.instantiate(readFileSync(wasm), {})).instance;
 const put = (bytes) => { const p = x.tovek_alloc(bytes.length); new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes); return p; };
 const take = (p) => {
@@ -23,9 +25,9 @@ const decompile = (bytes, name) => {
 };
 
 console.log(take(x.tovek_version()).text, 'warm-up', x.tovek_warm(), 'bytes');
-let bad = 0, files = readdirSync(folder).filter((f) => f.endsWith('.luaubc'));
-for (const file of files) {
-  const path = join(folder, file), name = `${basename(file, '.luaubc')}.lua`, bytes = readFileSync(path);
+let bad = 0, files = folders.flatMap((folder) => readdirSync(folder).filter((f) => f.endsWith('.luaubc')).map((f) => join(folder, f)));
+for (const path of files) {
+  const file = basename(path), name = `${basename(file, '.luaubc')}.lua`, bytes = readFileSync(path);
   const native = execFileSync(cli, [path, '--script-name', name], { encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n').trimEnd();
   const start = performance.now(), here = decompile(bytes, name), ms = performance.now() - start;
   const same = here.status === 0 && here.text.trimEnd() === native;

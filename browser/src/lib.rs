@@ -55,8 +55,9 @@ fn saved(text: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn decompile(input: &[u8], form: u32, key: u8, mut flags: u32, policy: u32, name: Option<&str>) -> (u32, u8, u32, String) {
-    // A bytecode file starts with its version, which is no character of a text file.
-    let form = if form == 0 { if input.first().is_some_and(|b| *b < 32 && !matches!(b, b'\t' | b'\n' | b'\r')) { RAW } else { TEXT } } else { form };
+    // A bytecode file starts with two version numbers, a text file with two characters. The first number alone does not
+    // tell: 9, 10 and 13 are a tab and the ends of a line.
+    let form = if form == 0 { if input.iter().take(2).any(|b| *b < 32 && !matches!(b, b'\t' | b'\n' | b'\r')) { RAW } else { TEXT } } else { form };
     // As in the command line: a folder of saved scripts is strict, a single bytecode file is not.
     if policy == STRICT || (policy == 0 && form == TEXT) {
         flags |= STRICT_NO_SYNTHETIC_CONTROL;
