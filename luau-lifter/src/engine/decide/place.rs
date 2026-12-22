@@ -94,6 +94,10 @@ impl Walk<'_, '_> {
                 return Some(false);
             }
         }
+        // `local b = a` alone reads `a`: one name is enough.
+        if ir.op(reader).code == LOP_MOVE && self.plan.acts[reader.index()] == Act::Store && !ir.op(maker).closure.known() {
+            return Some(false);
+        }
         let mut evidence = self.frame(value, reader);
         // `x = f()` moves the result down to `x`. A function that was copied
         // moves what it returns as well: `t.Name = f()` needs no name for it.

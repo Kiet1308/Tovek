@@ -343,9 +343,9 @@ impl Builder<'_, '_> {
         let before = above(id);
         let alone = self.work.exits[before.index()] != NOWHERE && ir.op(before).form != Form::Step;
         // Behind the loop around it nothing is left but `last`. Who stores a
-        // variable and leaves says `break`, and who does nothing else too:
-        // `else break end`.
-        let leaves = if given == END { alone } else { self.work.variable[id.index()] };
+        // variable and leaves says `break`, and who does nothing else in an
+        // `else` too. For `if c then break end` the test itself would jump.
+        let leaves = if given == END { alone && ir.op(before).code == LOP_JUMP } else { self.work.variable[id.index()] };
         if leaves && exit != NOWHERE && self.first(exit) == last {
             return Stood::Yes;
         }
