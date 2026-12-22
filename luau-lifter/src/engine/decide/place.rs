@@ -56,7 +56,7 @@ impl Walk<'_, '_> {
             return steady.then_some(false);
         }
         if self.operands.seen_through(value) {
-            return None;
+            return (ir.op(maker).code == LOP_GETUPVAL).then_some(false);
         }
         if made != read && !self.plan.straight(made, read) {
             // A constant says the same wherever it is written, and so does a

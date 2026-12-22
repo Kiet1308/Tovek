@@ -17,13 +17,13 @@ pub(in crate::engine) enum Is<'a, V> {
     Nil,
     Boolean(bool),
     Number(f64),
-    String(&'a [u8]),
+    String(&'a str),
     /// A variable: what is in it may change.
     Variable,
-    Global(&'a [u8]),
+    Global(&'a str),
     Field {
         base: V,
-        key: &'a [u8],
+        key: &'a str,
     },
     Index {
         base: V,
@@ -35,11 +35,11 @@ pub(in crate::engine) enum Is<'a, V> {
     },
     Method {
         object: V,
-        name: &'a [u8],
+        name: &'a str,
         count: usize,
     },
     /// With its name in the bytecode.
-    Function(Option<&'a [u8]>),
+    Function(Option<&'a str>),
     Table,
     /// `...`.
     Rest,
@@ -127,9 +127,9 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
     }
     let inner = |value| at(of, value, depth + 1);
     match of.is(value) {
-        Is::Global(name) => made(words::kept(text(name)), 60),
+        Is::Global(name) => made(words::kept(name), 60),
         Is::Field { base, key } => {
-            let key = text(key);
+            let key = key;
             if let Is::Binary(Binary::Sub, ..) = of.is(base) {
                 match key {
                     "Magnitude" | "magnitude" => return own("distance", 60),
@@ -139,13 +139,13 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
             }
             // `local createVector = vector.create`: the verb alone says nothing.
             if let (Is::Global(library), "create" | "new") = (of.is(base), key) {
-                return made(words::camel(&(key.to_owned() + &words::capitalized(text(library)))), 60);
+                return made(words::camel(&(key.to_owned() + &words::capitalized(library))), 60);
             }
             // `stats.Coins.Value` are the coins.
             if key == "Value" {
                 let holder = match of.is(base) {
-                    Is::Field { key, .. } => words::camel(text(key)),
-                    Is::Method { name: b"FindFirstChild" | b"WaitForChild", .. } => {
+                    Is::Field { key, .. } => words::camel(key),
+                    Is::Method { name: "FindFirstChild" | "WaitForChild", .. } => {
                         string(of, of.argument(base, 0)).and_then(words::camel)
                     }
                     _ => None,
@@ -164,7 +164,7 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
             made(words::camel(key), rank)
         }
         Is::Index { base, key } => {
-            if (of.is(base), of.is(key)) == (Is::Global(b"_G"), Is::Global(b"script")) {
+            if (of.is(base), of.is(key)) == (Is::Global("_G"), Is::Global("script")) {
                 return own("TS", 75);
             }
             let collection = collection(of, base)?;
@@ -174,8 +174,8 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
             made(words::element(&collection), 45)
         }
         Is::Call { callee, count } => call(of, value, callee, count, depth),
-        Is::Method { object, name, count } => method(of, value, object, text(name), count, depth),
-        Is::Function(name) => made(name.and_then(|name| words::camel(text(name))), 60).or_else(|| own("fn", 30)),
+        Is::Method { object, name, count } => method(of, value, object, name, count, depth),
+        Is::Function(name) => made(name.and_then(|name| words::camel(name)), 60).or_else(|| own("fn", 30)),
         Is::Packed => own("args", 60),
         Is::Length(_) => own("len", 30),
         Is::Binary(op, left, right) => binary(of, op, left, right, depth),
@@ -229,8 +229,8 @@ pub(super) fn collection<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<S
     };
     match of.is(value) {
         Is::Variable => of.called(value).filter(|(name, _)| !words::generated(name)).map(|(name, _)| name.to_owned()),
-        Is::Field { key, .. } | Is::Global(key) => Some(text(key).to_owned()),
-        Is::Method { name, .. } => got(text(name)),
+        Is::Field { key, .. } | Is::Global(key) => Some(key.to_owned()),
+        Is::Method { name, .. } => got(name),
         // `gatherEmitters(model)` gives emitters.
         Is::Call { callee, .. } => {
             let called = match of.is(callee) {
@@ -257,10 +257,10 @@ pub(super) fn member<'a, S: Values<'a>>(of: &S, callee: S::Value) -> Option<(&'a
         _ => callee,
     };
     match of.is(callee) {
-        Is::Global(name) => Some(("", text(name))),
+        Is::Global(name) => Some(("", name)),
         Is::Field { base, key } => match of.is(base) {
-            Is::Global(library) => Some((text(library), text(key))),
-            _ => Some(("?", text(key))),
+            Is::Global(library) => Some((library, key)),
+            _ => Some(("?", key)),
         },
         _ => None,
     }
@@ -268,7 +268,7 @@ pub(super) fn member<'a, S: Values<'a>>(of: &S, callee: S::Value) -> Option<(&'a
 
 fn string<'a, S: Values<'a>>(of: &S, value: Option<S::Value>) -> Option<&'a str> {
     match of.is(value?) {
-        Is::String(bytes) => Some(text(bytes)),
+        Is::String(bytes) => Some(bytes),
         _ => None,
     }
 }
@@ -292,7 +292,7 @@ fn kept_in<'a, S: Values<'a>>(of: &S, call: S::Value, base: S::Value, count: usi
         return None;
     }
     let name = match of.is(base) {
-        Is::Field { key, .. } | Is::Global(key) => text(key),
+        Is::Field { key, .. } | Is::Global(key) => key,
         Is::Variable => of.called(base).filter(|&(name, rank)| rank >= 40 && !super::state::vague(name))?.0,
         _ => return None,
     };
@@ -317,9 +317,9 @@ fn asked_for<'a, S: Values<'a>>(of: &S, call: S::Value, count: usize) -> Option<
 /// The module a path leads to, spelled as the module is.
 fn module<'a, S: Values<'a>>(of: &S, path: S::Value) -> Option<String> {
     let name = match of.is(path) {
-        Is::Global(name) | Is::Field { key: name, .. } => text(name),
-        Is::String(path) => return words::of_path(text(path)),
-        Is::Method { name, .. } if name.starts_with(b"FindFirst") || name.starts_with(b"WaitFor") => {
+        Is::Global(name) | Is::Field { key: name, .. } => name,
+        Is::String(path) => return words::of_path(path),
+        Is::Method { name, .. } if name.starts_with("FindFirst") || name.starts_with("WaitFor") => {
             string(of, of.argument(path, 0))?
         }
         _ => return None,
@@ -330,13 +330,14 @@ fn module<'a, S: Values<'a>>(of: &S, path: S::Value) -> Option<String> {
 fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usize, depth: usize) -> Option<Own> {
     let first = of.argument(value, 0);
     let inner = |value: Option<S::Value>| at(of, value?, depth + 1);
+    let what = of.is(callee);
     let known = member(of, callee);
     if known == Some(("", "require")) && count == 1 {
         return made(module(of, first?), 70).or_else(|| own("module", 50));
     }
     // The name of the callee as the reader sees it. What `createRequire(script)`
     // makes is a `require`.
-    let built = match of.is(callee) {
+    let built = match what {
         // `require(x.GetSounds)()`.
         Is::Call { callee: inner, count } if count != 0 && loads(of, callee) => {
             module(of, of.argument(callee, 0)?).filter(|_| of.is(inner) != Is::Variable)
@@ -344,9 +345,9 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Is::Call { callee, .. } => member(of, callee).and_then(|(_, maker)| words::of_maker(maker)),
         _ => None,
     };
-    let name = match of.is(callee) {
+    let name = match what {
         Is::Variable => of.called(callee).map(|(name, _)| name),
-        Is::Global(name) | Is::Field { key: name, .. } => Some(text(name)),
+        Is::Global(name) | Is::Field { key: name, .. } => Some(name),
         _ => built.as_deref(),
     };
     if count == 1 {
@@ -374,7 +375,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         }
     }
     // `scope:New("Frame") { ... }` makes the class all the same.
-    if let Is::Method { name: b"New", .. } = of.is(callee) {
+    if let Is::Method { name: "New", .. } = what {
         return made(string(of, of.argument(callee, 0)).and_then(words::camel), 60);
     }
     if let Some(name) = import(of, value, callee, count) {
@@ -454,7 +455,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
         // The value kept under a key: `config.get(instance, "EmitDelay", 0)`.
         Some((_, "get" | "Get"))
-            if let Is::Field { base, .. } = of.is(callee)
+            if let Is::Field { base, .. } = what
                 && let Some(kept) = kept_in(of, value, base, count) =>
         {
             return own(kept, 40);
@@ -468,8 +469,8 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("math" | "os" | "bit32" | "utf8" | "coroutine", _)) => return None,
         _ => {}
     }
-    if let Is::Field { base, key } = of.is(callee) {
-        let key = text(key);
+    if let Is::Field { base, key } = what {
+        let key = key;
         if matches!(key, "new" | "New")
             || key.starts_with("from")
             || key.starts_with("From")
@@ -485,7 +486,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         }
         if matches!(key, "create" | "Create") {
             let class = match of.is(base) {
-                Is::Global(name) | Is::Field { key: name, .. } => Some(text(name)),
+                Is::Global(name) | Is::Field { key: name, .. } => Some(name),
                 Is::Variable => of.called(base).map(|(name, _)| name),
                 _ => None,
             };
@@ -537,15 +538,15 @@ fn described(result: Option<&'static str>) -> Option<Own> {
 }
 
 /// Fields of a class that hold what an object of it starts as.
-pub(super) fn starts(key: &[u8]) -> bool {
-    matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default" | b"new")
+pub(super) fn starts(key: &str) -> bool {
+    matches!(key, "zero" | "one" | "identity" | "huge" | "empty" | "none" | "default" | "new")
 }
 
 /// What a constructor of `class` makes. The number of a vector is its type,
 /// that of a color only a version.
 pub(super) fn constructed<'a, S: Values<'a>>(of: &S, class: S::Value) -> Option<Own> {
     let class = match of.is(class) {
-        Is::Global(name) | Is::Field { key: name, .. } => text(name),
+        Is::Global(name) | Is::Field { key: name, .. } => name,
         _ => {
             let own = name(of, class);
             let name = of.called(class).map(|(name, _)| name).or(own.as_ref().map(|own| &*own.name))?;
@@ -566,7 +567,7 @@ pub(super) fn only_a_type<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
         Is::Call { callee, .. } => match of.is(callee) {
             Is::Field { base, key } => {
                 matches!(of.is(base), Is::Global(_))
-                    && (key == b"new" || key.starts_with(b"from"))
+                    && (key == "new" || key.starts_with("from"))
                     && string(of, of.argument(value, 0)).is_none()
             }
             _ => false,
@@ -577,8 +578,8 @@ pub(super) fn only_a_type<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
 
 /// `TS.import(script, script.Parent, "maid")` of roblox-ts names its module.
 fn import<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usize) -> Option<String> {
-    let Is::Field { key: b"import", .. } = of.is(callee) else { return None };
-    if of.is(of.argument(value, 0)?) != Is::Global(b"script") {
+    let Is::Field { key: "import", .. } = of.is(callee) else { return None };
+    if of.is(of.argument(value, 0)?) != Is::Global("script") {
         return None;
     }
     let mut path = of.argument(value, count - 1)?;
@@ -598,7 +599,7 @@ fn import<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: u
 pub(super) fn loads<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
     match of.is(value) {
         Is::Call { callee, count } => {
-            of.is(callee) == Is::Global(b"require") || count > 0 && import(of, value, callee, count).is_some()
+            of.is(callee) == Is::Global("require") || count > 0 && import(of, value, callee, count).is_some()
         }
         _ => false,
     }
@@ -647,7 +648,7 @@ fn method<'a, S: Values<'a>>(
         "Wait"
             if count == 0
                 && let Is::Field { key, .. } = of.is(object)
-                && let Some(added) = text(key).strip_suffix("Added").filter(|added| !added.is_empty()) =>
+                && let Some(added) = key.strip_suffix("Added").filter(|added| !added.is_empty()) =>
         {
             return made(words::camel(added), 60);
         }
@@ -721,8 +722,8 @@ fn given(callee: &str) -> Option<Own> {
 /// `touchedConnection` of `part.Touched:Connect(...)`.
 fn connection<'a, S: Values<'a>>(of: &S, signal: S::Value) -> String {
     let event = match of.is(signal) {
-        Is::Field { key, .. } => Some(text(key).to_owned()),
-        Is::Method { name: b"GetPropertyChangedSignal" | b"GetAttributeChangedSignal", .. } => {
+        Is::Field { key, .. } => Some(key.to_owned()),
+        Is::Method { name: "GetPropertyChangedSignal" | "GetAttributeChangedSignal", .. } => {
             string(of, of.argument(signal, 0)).map(|key| key.to_owned() + "Changed")
         }
         _ => None,
@@ -738,7 +739,7 @@ fn connection<'a, S: Values<'a>>(of: &S, signal: S::Value) -> String {
 pub(super) fn tweens<'a, S: Values<'a>>(of: &S, object: S::Value) -> bool {
     match of.is(object) {
         Is::Variable => of.called(object).is_some_and(|(name, _)| name == "TweenService"),
-        Is::Method { name: b"GetService", .. } => string(of, of.argument(object, 0)) == Some("TweenService"),
+        Is::Method { name: "GetService", .. } => string(of, of.argument(object, 0)) == Some("TweenService"),
         _ => false,
     }
 }
@@ -749,9 +750,9 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
         Binary::Sub => {
             if let (Is::Field { key: a, .. }, Is::Field { key: b, .. }) = (of.is(left), of.is(right)) {
                 let axis = match a {
-                    b"X" | b"x" => Some("dx"),
-                    b"Y" | b"y" => Some("dy"),
-                    b"Z" | b"z" => Some("dz"),
+                    "X" | "x" => Some("dx"),
+                    "Y" | "y" => Some("dy"),
+                    "Z" | "z" => Some("dz"),
                     _ => None,
                 };
                 if a == b
@@ -781,7 +782,7 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
         // A CFrame times a vector is a point, times anything else a CFrame.
         Binary::Mul if is_cframe(of, left) => {
             let point = matches!(of.is(right), Is::Call { callee, .. }
-                if matches!(of.is(callee), Is::Field { base, .. } if of.is(base) == Is::Global(b"Vector3")));
+                if matches!(of.is(callee), Is::Field { base, .. } if of.is(base) == Is::Global("Vector3")));
             own(if point { "position" } else { "cframe" }, 60)
         }
         Binary::Concat => own("text", 30),
@@ -812,8 +813,8 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
             for (subject, literal) in [(left, right), (right, left)] {
                 if let Is::Boolean(truth) = of.is(literal) {
                     let key = match of.is(subject) {
-                        Is::Field { key, .. } => text(key),
-                        Is::Method { name: b"GetAttribute", .. } => string(of, of.argument(subject, 0))?,
+                        Is::Field { key, .. } => key,
+                        Is::Method { name: "GetAttribute", .. } => string(of, of.argument(subject, 0))?,
                         _ => return None,
                     };
                     return if truth == (op == Binary::Equal) {
@@ -835,7 +836,7 @@ fn is_now<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
         Is::Call { callee, count: 0 } => {
             matches!(member(of, callee), Some(("os", "clock" | "time") | ("", "tick" | "time")))
         }
-        Is::Method { name, .. } => name == b"GetServerTimeNow",
+        Is::Method { name, .. } => name == "GetServerTimeNow",
         Is::Variable => of.called(value).is_some_and(|(name, _)| name == "now"),
         _ => false,
     }
@@ -849,8 +850,8 @@ fn presence(thing: Own) -> Option<Own> {
 
 fn is_cframe<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
     match of.is(value) {
-        Is::Field { key, .. } => key == b"CFrame",
-        Is::Method { name, .. } => name == b"GetPivot",
+        Is::Field { key, .. } => key == "CFrame",
+        Is::Method { name, .. } => name == "GetPivot",
         Is::Call { callee, .. } => matches!(member(of, callee), Some(("CFrame", _))),
         _ => false,
     }
@@ -860,7 +861,7 @@ fn is_cframe<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
 fn halved<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
     let name = |value| match of.is(value) {
         Is::Variable => of.called(value).map(|(name, _)| name),
-        Is::Field { key, .. } => Some(text(key)),
+        Is::Field { key, .. } => Some(key),
         _ => None,
     };
     if let Is::Binary(Binary::Add, left, right) = of.is(value) {
@@ -886,21 +887,21 @@ fn halved<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
 fn is_item<'a, S: Values<'a>>(of: &S, left: S::Value, right: S::Value) -> Option<Own> {
     let (kind, item) = match of.is(right) {
         Is::Field { base, key } => match of.is(base) {
-            Is::Field { base, key: kind } if of.is(base) == Is::Global(b"Enum") => (text(kind), text(key)),
+            Is::Field { base, key: kind } if of.is(base) == Is::Global("Enum") => (kind, key),
             // `state == States.Round.Over`.
-            Is::Field { key: kind, .. } if words::type_like(text(kind)) && words::type_like(text(key)) => {
-                (text(kind), text(key))
+            Is::Field { key: kind, .. } if words::type_like(kind) && words::type_like(key) => {
+                (kind, key)
             }
             Is::Variable
-                if words::type_like(text(key))
+                if words::type_like(key)
                     && of.called(base).is_some_and(|(name, rank)| rank >= 40 && words::type_like(name)) =>
             {
-                ("", text(key))
+                ("", key)
             }
             _ => return None,
         },
         Is::String(item) if item.len() >= 3 && !matches!(of.is(left), Is::String(_) | Is::Number(_)) => {
-            ("", text(item))
+            ("", item)
         }
         _ => return None,
     };
@@ -921,7 +922,7 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
         Is::And(last) if !matches!(of.is(last), Is::And(_)) => return source(of, last),
         Is::Or(first, _) if !matches!(of.is(first), Is::Or(..)) => return source(of, first),
         Is::Field { base, .. } => base,
-        Is::Method { name: b"Create", object, .. } if tweens(of, object) => of.argument(value, 0)?,
+        Is::Method { name: "Create", object, .. } if tweens(of, object) => of.argument(value, 0)?,
         Is::Method { object, .. } => object,
         // `DirectoryEggs` and `TypesEggs`, two modules called `Eggs`.
         Is::Call { .. } if loads(of, value) => match of.is(of.argument(value, 0)?) {
@@ -933,7 +934,7 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
     };
     let (name, rank) = match of.is(from) {
         Is::Variable => of.called(from)?,
-        Is::Field { key, .. } => (text(key), 60),
+        Is::Field { key, .. } => (key, 60),
         _ => return None,
     };
     let name = if name.contains('_') { words::of_title(name) } else { words::camel(name) }?;
@@ -961,7 +962,7 @@ pub(super) fn qualified(source: &str, name: &str) -> Option<String> {
 /// has are named with their parent at once.
 fn guarded_child<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
     let Is::Method { object, name, .. } = of.is(value) else { return None };
-    if of.is(object) != Is::Variable || !(name.starts_with(b"FindFirst") || name.starts_with(b"WaitFor")) {
+    if of.is(object) != Is::Variable || !(name.starts_with("FindFirst") || name.starts_with("WaitFor")) {
         return None;
     }
     let child = words::camel(string(of, of.argument(value, 0))?)?;
@@ -987,17 +988,17 @@ fn guarded_child<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
 /// The name of one result of a call that is asked for several.
 pub(in crate::engine) fn result<'a, S: Values<'a>>(of: &S, value: S::Value, slot: usize) -> Option<Own> {
     let names = match of.is(value) {
-        Is::Method { name, .. } if !api::method_results(text(name)).is_empty() => api::method_results(text(name)),
+        Is::Method { name, .. } if !api::method_results(name).is_empty() => api::method_results(name),
         Is::Call { callee, count } => match member(of, callee).unwrap_or_default() {
             ("", "pcall" | "xpcall") if slot == 0 => return own("success", 85),
             ("", protected @ ("pcall" | "xpcall")) if slot == 1 => {
                 let called = of.argument(value, 0)?;
                 let name = match of.is(called) {
-                    Is::Global(b"require") if count > 1 => {
+                    Is::Global("require") if count > 1 => {
                         module(of, of.argument(value, 1 + usize::from(protected == "xpcall"))?)
                     }
                     Is::Field { key, .. } => {
-                        let key = text(key);
+                        let key = key;
                         key.strip_prefix("Get")
                             .or_else(|| key.strip_prefix("Find"))
                             .filter(|rest| !rest.is_empty())

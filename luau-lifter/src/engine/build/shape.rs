@@ -34,6 +34,10 @@ pub(in crate::engine) struct Scratch {
     done: Vec<Draft>,
     /// Blocks still to walk.
     lists: Vec<List>,
+    /// The variables without a recorded name that several stores fill and one
+    /// operation reads, and where the expressions of the function start.
+    pub once: Vec<Local>,
+    pub first: usize,
 }
 
 /// No line of the source.
@@ -69,6 +73,8 @@ impl Builder<'_, '_> {
             todo: &mut shape.todo,
             done: &mut shape.done,
             lists: &mut shape.lists,
+            once: &shape.once,
+            first: shape.first,
             above: std::mem::replace(&mut shape.above, UNKNOWN),
             no_nan: shape.no_nan,
             roomy: self.plan.vars.len() <= ROOMY,
@@ -173,6 +179,8 @@ struct Shaper<'x> {
     todo: &'x mut Vec<Draft>,
     done: &'x mut Vec<Draft>,
     lists: &'x mut Vec<List>,
+    once: &'x [Local],
+    first: usize,
     /// See [`Scratch::above`].
     above: u32,
     no_nan: bool,
@@ -208,14 +216,14 @@ impl Shaper<'_> {
         if other > arm && other < self.drafts.len() && !leaves(self, other) {
             // The positive test first, unless that puts a short arm below a
             // long one.
-            if let Expr::Unary { op: Unary::Not, value } = self.tree.expr(test)
+            if is_denied(self.tree, test)
                 && !self.is_one_if(other)
                 && {
                     let (own, alternative) = (self.size(arm..other), self.size(other..self.drafts.len()));
                     alternative <= 8 || alternative <= 2 * own
                 }
             {
-                test = value;
+                test = negate(self.tree, test, Use::Test, self.no_nan);
                 self.drafts[arm..].rotate_left(other - arm);
                 other = arm + self.drafts.len() - other;
             }
@@ -573,10 +581,11 @@ impl Shaper<'_> {
         let mut deep = false;
         while let Some(draft) = self.todo.pop() {
             let Stmt::If { mut arms, other } = draft.stmt else {
-                if !open || !self.returns_test(draft) {
+                let arms_return = !open && self.returns_in_arms(draft);
+                if !arms_return && !(open && self.returns_test(draft)) {
                     self.done.push(draft);
                 }
-                open = false;
+                open = arms_return;
                 continue;
             };
             if arms.len > 1 {
@@ -739,6 +748,53 @@ impl Shaper<'_> {
         self.tree.args.push(value);
         let both = self.done.last_mut().expect("the `if` above");
         *both = Draft { stmt: Stmt::Return(values), lines: lines_in(self.tree, value), span, size: size - 1, leaves: true };
+        true
+    }
+
+    /// `local v  if a then v = 1 else v = 2 end  return v` returns in the
+    /// arms, where no value has to be cut to one for that.
+    fn returns_in_arms(&mut self, draft: Draft) -> bool {
+        let tree = &*self.tree;
+        let Stmt::Return(returned) = draft.stmt else { return false };
+        let &[returned] = tree.list(returned) else { return false };
+        let Expr::Local(local) = tree.expr(returned) else { return false };
+        let Some(&Draft { stmt: Stmt::If { arms, other }, .. }) = self.done.last() else { return false };
+        if other.is_empty() || self.once.binary_search(&local).is_err() {
+            return false;
+        }
+        let bare = |draft: &Draft| matches!(draft.stmt, Stmt::Declare { names, values: List::EMPTY } if tree.bindings[names.range()] == [local]);
+        let Some(declared) = self.done.iter().rposition(bare) else { return false };
+        let mut stores = Vec::new();
+        for body in tree.arms[arms.range()].iter().map(|arm| arm.body).chain([other]) {
+            let Some(last) = body.last() else { return false };
+            if self.closed[last].leaves {
+                continue;
+            }
+            let Stmt::Assign { targets, values } = tree.stmts[last] else { return false };
+            let (&[target], &[value]) = (tree.list(targets), tree.list(values)) else { return false };
+            let one = match tree.expr(value) {
+                Expr::Call { marks, .. } => marks.single,
+                Expr::Method { .. } | Expr::VarArg => false,
+                _ => true,
+            };
+            if tree.expr(target) != Expr::Local(local) || !one {
+                return false;
+            }
+            stores.push((last, values));
+        }
+        // A jump to the `return` is one more, and says the variable as well.
+        let said = tree.exprs[self.first..].iter().filter(|&&expr| expr == Expr::Local(local)).count();
+        if said != stores.len() + 1 {
+            return false;
+        }
+        for (at, values) in stores {
+            self.tree.stmts[at] = Stmt::Return(values);
+            self.closed[at].leaves = true;
+        }
+        self.done.remove(declared);
+        let chain = self.done.last_mut().expect("the `if`");
+        chain.stmt = Stmt::If { arms, other: List::EMPTY };
+        self.reopen(other);
         true
     }
 

@@ -80,3 +80,17 @@ fn a_register_is_one_variable_where_there_is_room_for_no_more() {
     assert!(source.contains("\nloaded = load(3)\nlocal "), "{source}");
     assert!(!source.contains("do\n"), "{source}");
 }
+
+/// "more variables at once than Luau has room for": a function that a call put
+/// back names could be called by every closure made behind it, so all of them
+/// lived to the end of the script. Those that are called only where they are
+/// made last until then.
+///
+/// `functions_called_in_their_blocks.luau`, `-O2 -g0`.
+#[test]
+fn a_function_called_where_it_is_made_goes_with_its_block() {
+    let source = decompile(include_bytes!("fixtures/functions_called_in_their_blocks.luaubc"));
+    assert!(top_level_declarations(&source) < 200, "{source}");
+    assert_eq!(source.matches(" -- inferred equivalent call").count(), 210, "{source}");
+    assert!(source.contains("\tfn(fn2)\n\tfn(fn2(v, 208)) -- inferred equivalent call\nend\n"), "{source}");
+}

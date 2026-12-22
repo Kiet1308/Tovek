@@ -35,11 +35,13 @@ const LINES: usize = {
 
 const SLOTS: usize = 4096;
 
-/// The lines, and one above the index of each by the hash of its use.
-static INDEX: ([Line; LINES], [u16; SLOTS]) = index();
+/// The lines, and one above the index of each by the hash of its use, with
+/// more of the hash above it: most uses are in no line, and those are not
+/// looked at for them.
+static INDEX: ([Line; LINES], [u32; SLOTS]) = index();
 
 #[allow(long_running_const_eval)]
-const fn index() -> ([Line; LINES], [u16; SLOTS]) {
+const fn index() -> ([Line; LINES], [u32; SLOTS]) {
     let mut lines = [Line { usage: 0, name: 0, length: 0, percent: 0 }; LINES];
     let mut slots = [0; SLOTS];
     let (mut at, mut line) = (0, 0);
@@ -70,9 +72,13 @@ const fn index() -> ([Line; LINES], [u16; SLOTS]) {
             slot = (slot + 1) % SLOTS;
         }
         line += 1;
-        slots[slot] = line as u16;
+        slots[slot] = line as u32 | tag(usage);
     }
     (lines, slots)
+}
+
+const fn tag(usage: u64) -> u32 {
+    (usage >> 32) as u32 & 0xffff_0000
 }
 
 const SEED: u64 = 0xcbf2_9ce4_8422_2325;
@@ -84,9 +90,9 @@ const fn step(hash: u64, byte: u8) -> u64 {
 pub(super) fn found(Usage(usage): Usage) -> Option<(&'static str, u8)> {
     let (lines, slots) = &INDEX;
     let mut slot = usage as usize % SLOTS;
-    while let Some(line) = slots[slot].checked_sub(1) {
-        let line = lines[usize::from(line)];
-        if line.usage == usage {
+    while slots[slot] != 0 {
+        let line = &lines[(slots[slot] & 0xffff) as usize - 1];
+        if slots[slot] & 0xffff_0000 == tag(usage) && line.usage == usage {
             let name = &TABLE[line.name as usize..][..usize::from(line.length)];
             return Some((std::str::from_utf8(name).expect("a table of names"), line.percent));
         }
@@ -348,13 +354,13 @@ impl<'t> Namer<'t> {
                 let (name, rank) = self.name(self.local(value)?);
                 (rank != 0 && name != "_" && !words::generated(name)).then_some((name, false))
             }
-            Is::Global(name) | Is::Field { key: name, .. } => Some((own::text(name), false)),
+            Is::Global(name) | Is::Field { key: name, .. } => Some((name, false)),
             Is::Call { callee, .. } if !matches!(self.is(callee), Is::Call { .. }) => {
                 self.leaf(callee).filter(|leaf| !leaf.1).map(|leaf| (leaf.0, true))
             }
             Is::Method { name, count, .. } => match (count, self.argument(value, 0).map(|first| self.is(first))) {
-                (1, Some(Is::String(name))) => Some((own::text(name), false)),
-                _ => Some((own::text(name), true)),
+                (1, Some(Is::String(name))) => Some((name, false)),
+                _ => Some((name, true)),
             },
             _ => None,
         }
@@ -482,7 +488,7 @@ impl<'t> Namer<'t> {
                     poll.hear(with(usage));
                 }
             }
-            Is::Method { name, .. } => poll.hear(with(poll.kind("im").text(own::text(name)).next())),
+            Is::Method { name, .. } => poll.hear(with(poll.kind("im").text(name).next())),
             Is::And(last) if depth < 8 => self.poll_value(last, flags, slot, poll, depth + 1),
             Is::Or(first, second) if depth < 8 => {
                 self.poll_value(first, flags, slot, poll, depth + 1);

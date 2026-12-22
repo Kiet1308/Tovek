@@ -31,7 +31,7 @@ impl Builder<'_, '_> {
         while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= op.pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= op.pc || in_copy(self.program, ir.restored, range) {
+            if range.owner != id || range.end <= op.pc || in_copy(self.program, ir.restored, ir.ranges, id) {
                 continue;
             }
             work.active[usize::from(range.reg.0)] = id;
@@ -134,25 +134,34 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) 
             .any(|at| ir.entries(BlockId(at)).iter().any(|edge| ir.edges[edge.index()].source < from))
 }
 
-/// How many words can stand between the first argument of a copy and its code:
-/// the constants among the others, and room for the results.
+/// How many words can stand between the arguments of a copy and its code: the
+/// constants among them, and room for the results.
 const LOADS: u32 = 8;
 
 /// Whether a range is a variable of a function whose copy a call stands for.
-fn in_copy(program: &Program<'_>, restored: &[Restored], range: &Range) -> bool {
-    let next = restored.partition_point(|call| call.start < range.start);
-    if next.checked_sub(1).is_some_and(|before| range.start < restored[before].end) {
+fn in_copy(program: &Program<'_>, restored: &[Restored], ranges: &[Range], id: RangeId) -> bool {
+    let range = &ranges[id.index()];
+    let above = restored.partition_point(|call| call.start <= range.start);
+    let inside = |call: &Restored| range.end <= call.end || call.start < range.start && range.start < call.end;
+    if above != 0 && inside(&restored[above - 1]) {
         return true;
     }
-    // One above the copy is a parameter if it is called so and lasts until the
-    // results are moved to their places. Else it is a local of the caller.
-    let Some(call) = restored.get(next) else { return false };
+    // A parameter begins above the copy, and lasts until the results are moved
+    // to their places. A local of the caller can end there too, but begins
+    // somewhere else or is not called so. Without names it reads as well in its
+    // place.
+    let last = restored.partition_point(|call| call.start < range.end);
+    let Some(call) = last.checked_sub(1).map(|at| &restored[at]) else { return false };
+    if call.start < range.start || range.end.0 > call.end.0 + call.results.len() as u32 {
+        return false;
+    }
+    if range.native {
+        let given = |place: &Place| matches!(*place, Place::Made { pc, reg } if reg == range.reg && pc >= range.start);
+        // That of a variable the caller hands over is another one, around it.
+        let mut within = ranges[id.index() + 1..].iter().take_while(|other| other.start < call.end);
+        return call.arguments.iter().any(given) && !within.any(|other| other.owner == id && other.start >= call.start);
+    }
     let helper = program.function(call.helper);
     let named = |local: &DebugLocal| local.name_index == range.name as usize && local.register < helper.num_parameters;
-    call.start.0 - range.start.0 <= LOADS
-        && call.start < range.end
-        && (call.start == range.start && range.end <= call.end
-            || range.end.0 <= call.end.0 + call.results.len() as u32
-                && range.name != 0
-                && helper.debug_locals.iter().any(named))
+    range.name != 0 && call.start.0 - range.start.0 <= LOADS && helper.debug_locals.iter().any(named)
 }

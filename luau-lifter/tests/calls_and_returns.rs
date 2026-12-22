@@ -182,3 +182,24 @@ fn a_loop_that_returns_its_shared_variable_is_one_region() {
     // The older path, which takes `-g2`, proved no cell for the `return`.
     outputs(BYTECODE, |source| assert!(source.contains(" = item:await()\n\t\treturn item\n"), "{source}"));
 }
+
+/// Native code records where the variables of a copied function are, but not
+/// their names: its parameters were taken for variables of the caller, and one
+/// in an `and` takes a flag to say. Compiled with `-O2 -g1 -t1`.
+#[test]
+fn arguments_of_a_copy_in_native_code_are_no_variables() {
+    outputs(include_bytes!("fixtures/arguments_of_native_copies.luaubc"), |source| {
+        assert!(source.contains(" = pretty and \"\\n\" .. indent(data.char, data.size, data.depth) or \"\" -- inferred equivalent call\n"), "{source}");
+        assert!(source.contains("\tlocal size = data.size\n"), "{source}");
+        assert!(!source.contains("local char") && !source.contains("local depth"), "{source}");
+    });
+}
+
+/// A variable that every arm stores once and only the `return` below reads.
+#[test]
+fn a_value_carried_to_the_return_is_returned_where_it_is_made() {
+    outputs(include_bytes!("fixtures/boolean_choice.luaubc"), |source| {
+        assert!(source.contains(" then\n\t\treturn value == value2\n\tend\n\treturn false\nend"), "{source}");
+        assert!(!source.contains("local v\n"), "{source}");
+    });
+}

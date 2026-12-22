@@ -296,11 +296,24 @@ impl<'a> Side<'a> {
         };
         match (word.aux >> 30, name(20), name(10)) {
             (1, Some(name), _) => {
-                matches!(name, b"type" | b"typeof" | b"select" | b"rawequal" | b"rawget" | b"rawset" | b"rawlen" | b"unpack")
+                matches!(
+                    name,
+                    b"type" | b"typeof" | b"select" | b"rawequal" | b"rawget" | b"rawset" | b"rawlen" | b"unpack" | b"tonumber" | b"next"
+                        | b"pairs" | b"ipairs"
+                )
             }
             (2, Some(library), Some(name)) => match library {
                 b"math" | b"bit32" | b"buffer" | b"vector" => true,
-                b"string" => matches!(name, b"byte" | b"char" | b"len" | b"lower" | b"upper" | b"rep" | b"reverse" | b"sub"),
+                // A function or a table may stand for what is put there.
+                b"string" if name == b"gsub" => {
+                    self.ir.operands(id).get(3).is_some_and(|&by| self.ir.value(by).kind == Kind::String)
+                }
+                b"string" => {
+                    matches!(
+                        name,
+                        b"byte" | b"char" | b"len" | b"lower" | b"upper" | b"rep" | b"reverse" | b"sub" | b"find" | b"match" | b"split"
+                    )
+                }
                 b"table" => {
                     matches!(name, b"create" | b"clone" | b"freeze" | b"insert" | b"remove" | b"unpack" | b"pack" | b"clear")
                 }
