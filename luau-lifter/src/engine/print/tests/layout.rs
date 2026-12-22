@@ -318,13 +318,15 @@ fn a_long_choice_hangs_from_its_keywords() {
         b.select(&[b.global("condition"), wide(), b.global("condition"), wide()], b.string("b"))
     };
     assert_eq!(returned(|b| choice(b, 3)), "if condition then \"aaa\" elseif condition then \"aaa\" else \"b\"");
+    // One that is returned is statements then, an entry cannot be.
+    let entry = |width| returned(|b| b.record(&[("k", choice(b, width))]));
     assert_eq!(
-        returned(|b| choice(b, 80)),
-        format!("if condition\n\tthen \"{v}\"\n\telseif condition then \"{v}\"\n\telse \"b\"")
+        entry(80),
+        format!("{{\n\tk = if condition\n\t\tthen \"{v}\"\n\t\telseif condition then \"{v}\"\n\t\telse \"b\",\n}}")
     );
     // An `elseif` too long for the line breaks as the `if` does.
     let v = "a".repeat(100);
-    assert!(returned(|b| choice(b, 100)).contains(&format!("\n\telseif condition\n\tthen \"{v}\"\n\telse")));
+    assert!(entry(100).contains(&format!("\n\t\telseif condition\n\t\tthen \"{v}\"\n\t\telse")));
 }
 
 #[test]

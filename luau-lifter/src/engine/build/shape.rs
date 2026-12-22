@@ -534,7 +534,9 @@ impl Shaper<'_> {
         let mut open = false;
         while let Some(draft) = self.todo.pop() {
             let Stmt::If { mut arms, other } = draft.stmt else {
-                self.done.push(draft);
+                if !open || !self.returns_test(draft) {
+                    self.done.push(draft);
+                }
                 open = false;
                 continue;
             };
@@ -550,6 +552,10 @@ impl Shaper<'_> {
             }
             if arms.len == 1 && other.is_empty() {
                 if self.keeps_itself(draft, arms) || open && self.joins_guard(draft, arms) {
+                    continue;
+                }
+                if self.is_default(draft, arms) {
+                    open = false;
                     continue;
                 }
                 if around == Around::Loop && self.todo.is_empty() && self.guards_rest(draft, arms) {
@@ -658,6 +664,39 @@ impl Shaper<'_> {
         } else {
             self.todo.push(Draft { stmt: Stmt::Assign { targets, values }, size: 1, ..draft });
         }
+        true
+    }
+
+    /// `if a == b then return true end` and `return false` are
+    /// `return a == b`. The last of several guards that return the same stays
+    /// one.
+    fn returns_test(&mut self, draft: Draft) -> bool {
+        let Stmt::Return(last) = draft.stmt else { return false };
+        let tree = &*self.tree;
+        // The last arm of an `if` that returns one value, and the value.
+        let guard = |draft: &Draft| {
+            let Stmt::If { arms, .. } = draft.stmt else { return None };
+            let Arm { test, body, .. } = tree.arms[arms.range().end - 1];
+            let &[Stmt::Return(values)] = tree.block(body) else { return None };
+            if let &[value] = tree.list(values) { Some((arms.len, test, tree.expr(value))) } else { None }
+        };
+        let [above @ .., Draft { span, size, .. }] = &self.done[..] else { return false };
+        let (span, size) = (*span, *size);
+        let (Some((1, test, first)), &[last]) = (self.done.last().and_then(guard), tree.list(last)) else { return false };
+        if above.last().and_then(guard).is_some_and(|(.., value)| value == first) {
+            return false;
+        }
+        let value = match (first, tree.expr(last)) {
+            (Expr::True, Expr::False) if is_boolean(tree, test) => test,
+            (Expr::False, Expr::True) if denies_well(tree, test, self.no_nan) => {
+                negate(self.tree, test, Use::Value, self.no_nan)
+            }
+            _ => return false,
+        };
+        let values = List { start: self.tree.args.len() as u32, len: 1 };
+        self.tree.args.push(value);
+        let both = self.done.last_mut().expect("the `if` above");
+        *both = Draft { stmt: Stmt::Return(values), lines: lines_in(self.tree, value), span, size: size - 1, leaves: true };
         true
     }
 
@@ -780,6 +819,28 @@ impl Shaper<'_> {
         true
     }
 
+    /// `if not x then x = e end` on one line is `x = x or e`.
+    fn is_default(&mut self, draft: Draft, arms: List) -> bool {
+        let Arm { test, body, line } = self.arms[arms.start as usize];
+        let tree = &*self.tree;
+        let Expr::Unary { op: Unary::Not, value: tested } = tree.expr(test) else { return false };
+        let &[Stmt::Assign { targets, values }] = tree.block(body) else { return false };
+        let (&[target], &[value]) = (tree.list(targets), tree.list(values)) else { return false };
+        let store = self.closed[body.start as usize].span;
+        if !matches!(tree.expr(tested), Expr::Local(_))
+            || tree.expr(target) != tree.expr(tested)
+            || store.known() && store.first != line
+        {
+            return false;
+        }
+        let value = join(self.tree, false, &[tested, value]);
+        let values = List { start: self.tree.args.len() as u32, len: 1 };
+        self.tree.args.push(value);
+        let lines = self.tree.lines_at(body.start as usize);
+        self.done.push(Draft { stmt: Stmt::Assign { targets, values }, lines, size: 1, ..draft });
+        true
+    }
+
     /// Two tests that go the same way are one, where no line tells that the
     /// source had two.
     fn joins_guard(&mut self, draft: Draft, arms: List) -> bool {
@@ -873,7 +934,13 @@ impl Shaper<'_> {
                         Some(&next) => lines_in(self.tree, next).first,
                         None => self.closed[body.start as usize].span.first,
                     };
-                    let last = lines_in(self.tree, operand).last;
+                    let bare = match self.tree.expr(operand) {
+                        Expr::Unary { op: Unary::Not, value } => value,
+                        _ => operand,
+                    };
+                    // A name has no line, the jump has.
+                    let named = count == 1 && matches!(self.tree.expr(bare), Expr::Local(_));
+                    let last = if named { line } else { lines_in(self.tree, operand).last };
                     if last != 0 && next > last + 2 {
                         guards.push(from..at + 1);
                         from = at + 1;

@@ -260,6 +260,17 @@ fn lines_tell_a_guard_from_a_nested_rest() {
         end",
         "for i = 1, 2 do if not a then continue end f() end",
     );
+    // A name has no line of its own.
+    lined(
+        "for _, x in t do
+            if not x then
+
+
+                f()
+            end
+        end",
+        "for _, x in t do if x then continue end f() end",
+    );
     lined(
         "for i = 1, 2 do
             if a
@@ -395,8 +406,43 @@ fn a_variable_that_keeps_itself() {
     lined(
         "local x = f()
         if not x then x = g(t.a, t.b, t.c, t.d) end",
-        "local x = f() if not x then x = g(t.a, t.b, t.c, t.d) end",
+        "local x = f() x = x or g(t.a, t.b, t.c, t.d)",
     );
+}
+
+#[test]
+fn a_default_on_one_line_is_an_or() {
+    let source = "local x x = f(x) h() if not x then x = g() end";
+    check(source, "local x x = f(x) h() x = x or g()");
+    lined(
+        "local x x = f(x) h() if not x then
+            x = g()
+        end",
+        source,
+    );
+    stays("local x x = f(x) h() if x then x = g() end");
+    stays("local x, y x = f(x) h() if not x then y = g() end");
+}
+
+#[test]
+fn a_test_that_is_returned() {
+    check("if a == b then return true end return false", "return a == b");
+    check("if a == b and not c then return true else return false end", "return a == b and not c");
+    check("if a then return false end return true", "return not a");
+    check("if a == b then return false end return true", "return a ~= b");
+    for source in [
+        // `a` need not be a boolean.
+        "if a then return true end return false",
+        "if a and b == c then return true end return false",
+        "if not a then return false end return true",
+        "if a < b then return false end return true",
+        "if a and b then return false end return true",
+        "if a == b then return true end return nil",
+        // One of several guards.
+        "if a then return false end if b then return false end return true",
+    ] {
+        stays(source);
+    }
 }
 
 #[test]
