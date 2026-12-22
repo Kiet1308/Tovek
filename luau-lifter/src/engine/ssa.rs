@@ -729,9 +729,12 @@ pub(in crate::engine) fn build<'a>(
     work: &mut Workspace,
 ) -> Result<Ir<'a>, Fault> {
     let function = program.function(proto);
-    let mut spare = work.spare.pop().unwrap_or_default();
-    // Once for all functions of the chunk, instead of a little more for each.
-    let words = program.longest;
+    // What goes from function to function gets room for all of the chunk, once.
+    // Those that are kept side by side get only their own.
+    let (mut spare, words) = match work.spare.pop() {
+        Some(spare) => (spare, program.longest),
+        None => (Ir::default(), function.instructions.len()),
+    };
     spare.ops.reserve(words);
     spare.by_pc.reserve(words);
     spare.reads.reserve(words);
