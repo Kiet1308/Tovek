@@ -140,6 +140,8 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     /// Binary data over several lines: `\z` skips the space that follows it.
     fn wrapped(&mut self, text: &[u8]) {
         let indented = 4 * (self.at.level + 1);
+        // However deep it stands, or every byte would get a line and its tabs.
+        let width = WIDTH.max(indented + GROUP);
         let mut column = self.column() + 1;
         self.byte(b'"');
         for (at, &byte) in text.iter().enumerate() {
@@ -150,7 +152,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             }
             let length = self.out.len() - start;
             column += length;
-            if column + 2 > WIDTH {
+            if column + 2 > width {
                 self.out.truncate(start);
                 self.put("\\z");
                 self.newline();
