@@ -329,7 +329,7 @@ impl Builder<'_, '_> {
             && writes.len() > 1
             && writes.end as usize == ir.values.len()
             && ir.reads[reads..].iter().map(|value| value.0).eq(writes.start..writes.end)
-            && self.work.made.last().is_none_or(|made| made.2.0 < writes.start);
+            && ir.values[writes.range()].iter().all(|value| !value.range.known());
         if !all {
             return PackId::NONE;
         }
