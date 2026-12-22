@@ -111,6 +111,10 @@ fn a_chain_is_a_list() {
         "if a then f() else if b then return 1 end g() end",
         "if a then f() elseif b then return 1 else g() end",
     );
+    unlined(
+        "for i = 1, 2 do if a then f() else if not b and c ~= 1 then break end g() end end",
+        "for i = 1, 2 do if a then f() elseif b or c == 1 then g() else break end end",
+    );
     // Its lines have a place for the `else` of its own.
     lined(
         "if a then
