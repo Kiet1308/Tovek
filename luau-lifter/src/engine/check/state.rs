@@ -25,13 +25,12 @@ const TOKEN: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Slot {
+    pub var: VarId,
     pub holds: u32,
     /// 1 above the operation since when nothing may be stored in it any more: a
     /// closure has taken a copy, or its cell was closed. 0 if there is none.
     pub done: u32,
 }
-
-const EMPTY: Slot = Slot { holds: NIL, done: 0 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Token {
@@ -185,8 +184,7 @@ impl Checker<'_, '_> {
         known.declared = true;
         if !known.plain {
             known.slot = self.work.now.len() as u32;
-            self.work.now.push(EMPTY);
-            self.work.slots.push(var);
+            self.work.now.push(Slot { var, holds: NIL, done: 0 });
             self.state = NONE;
         }
         if self.work.vars[var.index()].shared != NONE { self.renewed(var, at) } else { Ok(()) }
@@ -209,7 +207,6 @@ impl Checker<'_, '_> {
             known.declared = false;
             if !known.plain {
                 self.work.now.pop();
-                self.work.slots.pop();
                 self.state = NONE;
             }
         }
@@ -383,7 +380,7 @@ impl Checker<'_, '_> {
                 let other = self.arriving(slots, at);
                 if now != other {
                     let done = if now.done == 0 || other.done == 0 { now.done | other.done } else { now.done.min(other.done) };
-                    self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done };
+                    self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done, ..now };
                 }
             }
             if self.shares {
@@ -406,11 +403,12 @@ impl Checker<'_, '_> {
     /// past the declaration of the next flag, which stands right above it. Else
     /// only the `continue` of a `repeat` goes past one, and there nothing is.
     fn arriving(&self, slots: Span, at: usize) -> Slot {
-        let missing = || {
-            let flag = self.work.vars[self.work.slots[at].index()].values == 0;
-            Slot { holds: if flag { UNSET } else { LOST }, done: 0 }
-        };
-        self.work.kept[slots.range()].get(at).copied().unwrap_or_else(missing)
+        let var = self.work.now[at].var;
+        match self.work.kept[slots.range()].get(at) {
+            Some(slot) if slot.var == var => *slot,
+            _ if self.work.vars[var.index()].values == 0 => Slot { var, holds: UNSET, done: 0 },
+            _ => Slot { var, holds: LOST, done: 0 },
+        }
     }
 
     /// The joins of a block. Those of the blocks before are behind us.
@@ -447,7 +445,8 @@ impl Checker<'_, '_> {
                 continue;
             }
             let slots = self.work.states[state as usize].slots;
-            let Some(&Slot { holds, .. }) = self.work.kept[slots.range()].get(known.slot as usize) else { return bad() };
+            let there = self.work.kept[slots.range()].get(known.slot as usize).filter(|slot| slot.var == var);
+            let Some(&Slot { holds, .. }) = there else { return bad() };
             let right = match by {
                 _ if given == join => holds == join.0,
                 By::Edge(edge) => {
@@ -526,9 +525,8 @@ impl Checker<'_, '_> {
         let from = self.ir.blocks[head as usize].ops.start;
         let to = self.ir.blocks[latch as usize].ops.end;
         for at in 0..slots as usize {
-            let var = self.work.slots[at];
+            let Slot { var, holds, .. } = self.work.now[at];
             let known = self.work.vars[var.index()];
-            let holds = self.work.now[at].holds;
             let joined = holds < TOKEN
                 && matches!(self.ir.values[holds as usize].definition, Definition::Join { block, .. } if block.0 == head);
             if joined {
@@ -563,7 +561,7 @@ impl Checker<'_, '_> {
                 continue;
             }
             let input = self.input(ValueId(head), edge);
-            let shared = self.work.vars[self.work.slots[slot as usize].index()].shared != NONE;
+            let shared = self.work.vars[self.work.now[slot as usize].var.index()].shared != NONE;
             if !self.holds(holds, self.work.copies[input.index()].from, shared) {
                 return bad(self);
             }
