@@ -33,8 +33,7 @@ def main():
         parser.add_argument(f"--{name}", required=True, type=pathlib.Path)
     args = parser.parse_args()
     before, after = inventory(args.before), inventory(args.after)
-    rows, renamed = [], []
-    statuses, reasons, totals = (collections.Counter() for _ in range(3))
+    rows, reasons = [], collections.Counter()
     for key in sorted(before.keys() | after.keys()):
         row = {"script_path": key, "status": "passed"}
         if key not in before or key not in after:
@@ -52,24 +51,14 @@ def main():
         protected = {bid: value for bid, value in lbindings.items() if value["origins"]}
         if any(rbindings.get(bid) != value for bid, value in protected.items()):
             row["status"] = "protected_binding_changed"
-        report = b["name_inference"]
-        row.update(renamed=report["renamed"], conflicts=report["conflicts"],
-                   budget_exhausted=report["budget_exhausted"], recorded_names=right["recorded_names"],
+        report = b["name_inference"]["bindings"]
+        row.update(bindings=len(report), recorded_names=right["recorded_names"],
                    mapped_names=right["mapped_names"], protected_bindings=len(protected))
-        for field in ("visited_nodes", "bindings", "renamed", "conflicts", "budget_exhausted", "unresolved_calls", "refused_edges"):
-            totals[field] += report[field]
-        for binding in report["rows"]:
-            statuses[binding["status"]] += 1
-            if binding["status"] == "renamed":
-                priority = max(c["priority"] for c in binding["candidates"])
-                winners = [c for c in binding["candidates"] if c["priority"] == priority]
-                reasons.update({c["reason"] for c in winners})
-                renamed.append({"script_path": key, **binding})
+        reasons.update(binding["reason"] for binding in report)
         rows.append(row)
-    report = {"schema_version": 1, "summary": {"scripts": len(rows),
-              "status": dict(collections.Counter(r["status"] for r in rows)), **totals,
-              "binding_status": dict(statuses), "winning_rules": dict(reasons)},
-              "rows": rows, "renamed_bindings": renamed,
+    report = {"schema_version": 2, "summary": {"scripts": len(rows),
+              "status": dict(collections.Counter(r["status"] for r in rows)), "reasons": dict(reasons)},
+              "rows": rows,
               "limitations": "This preserves recorded mappings and reports inferred evidence; it is not an exact-name quality score. Lexical correctness is checked separately with the pinned parser's binding graph."}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8", newline="\n")

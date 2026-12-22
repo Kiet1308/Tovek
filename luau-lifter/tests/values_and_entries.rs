@@ -24,11 +24,11 @@ fn keyed_entries_stay_between_the_items_they_were_written_between() {
     outputs(include_bytes!("fixtures/entries_between_items.luaubc"), |source| {
         let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
         for table in [
-            "{ 1, [1] = 10, { 5 }, v(0, 1) }",
-            "{ v2(), k = 1, [\"\"] = tostring(v2), [1] = 10, v(0.5) }",
-            "{ 1, 2, [10] = 5, 3, v() }",
-            "{ [1] = v2(), { 3, \"x\" }, [2] = 1, v(1), v(2) }",
-            "{ v(1) + 1, { 0 }, [1] = v2(), v(2) }",
+            "{ 1, [1] = 10, { 5 }, fn(0, 1) }",
+            "{ fn2(), k = 1, [\"\"] = tostring(fn2), [1] = 10, fn(0.5) }",
+            "{ 1, 2, [10] = 5, 3, fn() }",
+            "{ [1] = fn2(), { 3, \"x\" }, [2] = 1, fn(1), fn(2) }",
+            "{ fn(1) + 1, { 0 }, [1] = fn2(), fn(2) }",
         ] {
             assert!(flat.contains(table), "{table} missing:\n{source}");
         }

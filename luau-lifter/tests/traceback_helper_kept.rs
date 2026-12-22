@@ -33,5 +33,5 @@ fn a_frame_scan_blaming_within_a_branch_keeps_calls_rebuilt() {
     let source = try_decompile_bytecode_artifact_with_diagnostics(SCAN, 1, None, DecompileOptions::default())
         .expect("decompiles")
         .source;
-    assert!(source.contains("scale(p, 2) + scale(p2, 3)"), "{source}");
+    assert!(source.contains("scale(vector, 2) + scale(vector2, 3)"), "{source}");
 }

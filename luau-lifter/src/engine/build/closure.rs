@@ -4,7 +4,10 @@
 //! that makes it: they may give it different variables.
 
 use super::*;
-use crate::deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE};
+use crate::{
+    deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
+    instruction::Instruction,
+};
 
 /// Puts a function into the tree whose body is still to be written.
 pub(super) fn declare(
@@ -19,9 +22,13 @@ pub(super) fn declare(
     let id = FnId(tree.functions.len() as u32);
     let function = program.function(proto);
     let mut lines = Lines::default();
-    if !program.lines(proto).is_empty() {
+    let mut ends = false;
+    if let [.., last] = program.lines(proto) {
         lines.include(Lines::at(function.line_defined as u32));
         program.lines(proto).iter().for_each(|&line| lines.include(Lines::at(line)));
+        // One that falls off its end returns there.
+        ends = *last == lines.last
+            && matches!(function.instructions.last(), Some(Instruction::BC { op_code: LOP_RETURN, b: 1, .. }));
     }
     tree.functions.push(Function {
         proto: proto.0,
@@ -37,6 +44,7 @@ pub(super) fn declare(
         body: List::EMPTY,
         name: program.string(function.function_name).map_or(0, |_| function.function_name as u32),
         lines,
+        ends,
         restored: 0,
     });
     work.holder.push(NO_LOCAL);

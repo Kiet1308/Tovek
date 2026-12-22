@@ -386,6 +386,9 @@ pub(in crate::engine) struct Ir<'a> {
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
+    /// A restored call names this function: Luau copies it there again, and what
+    /// is an upvalue here is a register then.
+    pub copied: bool,
     /// The words that have a line of a function Luau copied.
     pub foreign: Vec<Foreign>,
 }
@@ -399,8 +402,6 @@ pub(in crate::engine) struct Foreign {
     /// The lines the call may stand on.
     lines: (u32, u32),
 }
-
-
 
 impl Ir<'_> {
     pub fn op(&self, id: OpId) -> &Op {

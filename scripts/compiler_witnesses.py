@@ -55,7 +55,6 @@ def main():
                         default=ROOT / 'docs/failure_fixtures/compiler_witnesses/manifest.json')
     for name in ('compiler', 'luau', 'ast', 'lifter', 'keep', 'report'):
         parser.add_argument('--' + name, type=pathlib.Path, required=True)
-    parser.add_argument('--synthesize-arithmetic-loops', action='store_true')
     parser.add_argument('--evaluation-use', choices=('development', 'initial-holdout', 'unblinded-regression'), default='development')
     args = parser.parse_args()
     spec = json.loads(args.manifest.read_text(encoding='utf-8'))
@@ -97,8 +96,7 @@ def main():
     for threads in (1, 4):
         stdout, _ = checked([args.lifter, 'decompile-folder', inputs, work / f'output{threads}',
                             '--key', 1, '--threads', threads, '--emit-binding-provenance',
-                            '--strict-no-synthetic-control',
-                            *(['--synthesize-arithmetic-loops'] if args.synthesize_arithmetic_loops else [])], timeout=180)
+                            '--strict-no-synthetic-control'], timeout=180)
         (work / f'output{threads}.log').write_bytes(stdout)
     a, b = work / 'output1', work / 'output4'
     _, one = manifest(a); _, four = manifest(b)
@@ -118,7 +116,7 @@ def main():
             (directory / 'output.txt').write_bytes(checked([*command, '--text', emitted], timeout=30)[0])
             trees = [parse_ast(args.ast, directory / (variant + '.luau')) for variant in ('source', 'output')]
             trace = metadata['binding_provenance']
-            errors = validate_trace(trace) + validate_emission_map(trace, output)
+            errors = validate_trace(trace, metadata) + validate_emission_map(trace, output)
             errors.extend(validate_parser_identity(trace, output, trees[1])[0])
             if errors: raise ValueError('; '.join(errors))
             input_chunk = parse_chunk(raw, 1)
@@ -155,8 +153,6 @@ def main():
                        source_helper_calls=helper_calls(trees[0]), output_helper_calls=helper_calls(trees[1]),
                        helper_prototypes=helper_prototypes,
                        reconstructed_helper_occurrences=sum(o['event_id'] in inferred_events for o in trace['call_reconstruction']['occurrences']),
-                       synthesized_arithmetic_loops=sum(a['text'] == 'equivalent fixed-count loop synthesized; original loop unknown'
-                                                        for a in trace['output_map']['annotations']),
                        call_events=trace['call_reconstruction'], caller_prototype=caller.id,
                        caller_instructions=[dict(zip(('pc', 'opcode', 'a', 'b', 'c', 'd', 'e', 'aux'),
                            (insn[0], OPCODES[insn[1]], *insn[2:]))) for insn in caller.insns])
@@ -167,7 +163,6 @@ def main():
                   dataset=spec.get('dataset', 'development-compiler-witnesses'),
                   evaluation_use=args.evaluation_use,
                   observation_line_endings='CRLF (locked manifest convention); raw stdout hashes retained per row',
-                  synthesize_arithmetic_loops=args.synthesize_arithmetic_loops,
                   tools={name: dict(path=str(getattr(args, name).resolve()), sha256=sha256(getattr(args, name)))
                          for name in ('compiler', 'luau', 'ast', 'lifter')}, work=str(work), rows=rows,
                   summary=dict(profiles=len(rows), status=dict(collections.Counter(r['status'] for r in rows)),

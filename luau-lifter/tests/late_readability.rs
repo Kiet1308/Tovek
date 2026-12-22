@@ -80,7 +80,7 @@ fn a_table_its_later_stores_size_prints_empty() {
     let source = decompile(TABLE_SHAPE);
     // Luau sizes `local t = {}` from the stores after it: no `nil` items.
     assert!(source.contains("local function collect(p, p2, p3) -- 2 equivalent calls inferred from this helper\n\tlocal v = {}\n"), "{source}");
-    assert!(source.contains("local function fill(p) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
+    assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
     assert!(source.contains("local function shuffled(p) -- 1 equivalent call inferred from this helper\n\tlocal v2 = {}\n\tv2[2] = p\n"), "{source}");
 }
 
@@ -271,8 +271,8 @@ fn flattened_do_blocks_come_back_over_the_local_limit() {
         let (name, expression) = declaration.split_once(" = ").unwrap();
         assert_ne!(name, base);
         assert_eq!(expression, format!("{base} + {i}"));
-        assert_eq!(lines.next().unwrap(), format!("\tlocal function c{i}(p)"));
-        assert_eq!(lines.next().unwrap(), format!("\t\treturn p + {name} * {}", i % 7));
+        assert_eq!(lines.next().unwrap(), format!("\tlocal function c{i}(x)"));
+        assert_eq!(lines.next().unwrap(), format!("\t\treturn x + {name} * {}", i % 7));
         assert_eq!(lines.next(), Some("\tend"));
         assert_eq!(lines.next().unwrap(), format!("\t{table}[{i}] = c{i}"));
         assert_eq!(lines.next(), Some("end"));
@@ -408,7 +408,7 @@ fn a_returned_local_stored_at_every_leaf_is_a_value_helper() {
     let source = decompile(RETURNED_LOCAL_LEAVES);
     // Each copy stores the helper's leaves into its result: declared, then
     // a local the caller has, down an `and` chain.
-    assert!(source.contains("	return IsFinite(data.x) and IsFinite(data.y) and IsFinite(data.z) -- inferred equivalent call
+    assert!(source.contains("	return IsFinite(vector.x) and IsFinite(vector.y) and IsFinite(vector.z) -- inferred equivalent call
 "), "{source}");
     assert!(source.contains("local function IsFinite(value): boolean -- 3 equivalent calls inferred from this helper
 "), "{source}");
@@ -755,7 +755,7 @@ fn a_copy_inside_the_helpers_own_guard_is_the_whole_guard() {
 fn a_clock_timestamp_starting_at_zero_is_named_for_the_time_it_holds() {
     let source = decompile(COOLDOWN_TIMESTAMP);
     assert!(source.contains("local lastTime = 0"), "{source}");
-    assert!(source.contains("os.clock() - lastTime < p"), "{source}");
+    assert!(source.contains("os.clock() - lastTime < duration"), "{source}");
 }
 
 #[test]

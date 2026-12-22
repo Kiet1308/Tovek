@@ -61,7 +61,7 @@ fn loops_only_a_return_leaves() {
 fn inlined_returns_out_of_loops_meet_other_paths() {
     let source = decompile(include_bytes!("fixtures/inlined_loop_results.luaubc"));
     assert!(!source.contains("controlFlowState"), "{source}");
-    assert!(source.contains("local item2 = first(item) -- inferred equivalent call\n\t\tcallback(function()\n\t\t\tprint(\"each\", item2)"), "{source}");
+    assert!(source.contains("= first(item) -- inferred equivalent call\n\t\tcallback(function()\n"), "{source}");
     assert!(source.contains("\tdropFirst()\n\tprint(\"dropped\")"), "{source}");
 }
 

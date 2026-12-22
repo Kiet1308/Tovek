@@ -434,6 +434,20 @@ fn the_registers_of_a_loop_are_its_own() {
 }
 
 #[test]
+fn registers_a_call_ran_over_hold_nothing() {
+    let after = |word: Instruction, read: u8| {
+        check(&program_of(4, vec![word, bc(LOP_RETURN, read, 2, 0)], Vec::new()), |_| {})
+    };
+    let gone = Err("a register nothing has written");
+    // One result in r1, arguments in r2: the function had r2 and r3 for itself.
+    let call = bc(LOP_CALL, 1, 2, 2);
+    assert_eq!([0, 1, 2, 3].map(|read| after(call, read)), [Ok(()), Ok(()), gone, gone]);
+    // The parts are put together where they lie.
+    let concat = bc(LOP_CONCAT, 0, 1, 2);
+    assert_eq!([0, 1, 2, 3].map(|read| after(concat, read)), [Ok(()), gone, gone, Ok(())]);
+}
+
+#[test]
 fn nils_behind_a_call_in_a_header_are_told_from_its_results() {
     see(&read(SHAPES), "plain", |ir| {
         let headers: Vec<_> = ops(ir, LOP_FORGPREP).map(|header| ir.explicit_nils(header)).collect();

@@ -329,6 +329,29 @@ fn a_long_choice_hangs_from_its_keywords() {
     assert!(entry(100).contains(&format!("\n\t\telseif condition\n\t\tthen \"{v}\"\n\t\telse")));
 }
 
+/// Too long for a line, a choice is a statement, whatever takes its value.
+#[test]
+fn a_long_choice_is_an_if_around_what_takes_it() {
+    let long = "a".repeat(60);
+    let choice = |b: &Build, value: Id| b.select(&[b.global("ready"), value], b.string(long.as_str()));
+    let text = program(|b| {
+        let count = |b: &Build| b.binary(b.local("size"), Binary::Mul, b.field(b.global(&long), "x"));
+        vec![
+            b.declare(&["size"], &[choice(b, b.string(long.as_str()))]),
+            b.assign(&[b.local("size")], &[choice(b, count(b))]),
+            b.give(&[choice(b, b.call(b.global(&long), &[]))]),
+        ]
+    });
+    assert_eq!(
+        text,
+        format!(
+            "local size\nif ready then\n\tsize = \"{long}\"\nelse\n\tsize = \"{long}\"\nend\n\n\
+             if ready then\n\tsize *= {long}.x\nelse\n\tsize = \"{long}\"\nend\n\n\
+             if ready then\n\treturn ({long}())\nend\nreturn \"{long}\""
+        )
+    );
+}
+
 #[test]
 fn a_long_chain_of_method_calls_hangs_every_call_after_the_first() {
     let chain = |names: &[&str]| {

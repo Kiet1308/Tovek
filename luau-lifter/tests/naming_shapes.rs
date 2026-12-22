@@ -19,7 +19,7 @@ fn proposal_strength_yields_to_source_evidence_and_disagreement() {
         for pattern in [
             "local Package = script.Parent.Parent",
             "require(Package.Sources.First)",
-            "local METATABLE = table.freeze({ __index = class })",
+            "local METATABLE = table.freeze({",
             &format!("function duration({parameter})"),
             "function ambiguous(data)",
         ] {

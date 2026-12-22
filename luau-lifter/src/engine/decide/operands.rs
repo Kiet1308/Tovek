@@ -4,7 +4,7 @@
 //! nothing, and so reads nothing either.
 
 use super::{Act, LiteralId, Operands, Plan};
-use crate::{engine::ssa::*, instruction::Instruction, op_code::OpCode::*};
+use crate::{deserializer::constant::Constant, engine::ssa::*, instruction::Instruction, op_code::OpCode::*};
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
@@ -47,8 +47,12 @@ impl Operands {
             let id = OpId(at as u32);
             let needed = op.writes.range().any(|value| self.used(ir, ValueId(value as u32)));
             let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
-            // A function nobody calls is still something to read.
-            if !needed && !open && !op.effect.acts() && !op.closure.known() {
+            // A function nobody calls is still something to read, and so are the
+            // names and constants of a table.
+            let tells = op.closure.known()
+                || op.code == LOP_DUPTABLE
+                    && matches!(ir.constant(id), Some(Constant::TableWithConstants(pairs)) if pairs.iter().any(|pair| pair.1 >= 0));
+            if !needed && !open && !op.effect.acts() && !tells {
                 continue;
             }
             for &read in &ir.reads[op.reads.range()] {
@@ -85,12 +89,36 @@ impl Operands {
         for join in ir.joins as usize..ir.values.len() {
             self.force(ir, join);
         }
+        self.see_through(ir, plan);
+    }
+
+    /// Who reads a copy of a variable can read the variable, unless that is
+    /// stored in between, which the order finds out.
+    fn see_through(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        for (at, op) in ir.ops.iter().enumerate() {
+            if op.code != LOP_MOVE || plan.acts[at] != Act::Store {
+                continue;
+            }
+            let (value, read) = (op.writes.start as usize, ir.reads[op.reads.start as usize]);
+            let variable = self.forced[read.index()] || ir.value(read).definition == Definition::Parameter;
+            let own = self.shared[value] || self.captured[value] || ir.values[value].range.known();
+            if variable && !own && self.uses[value] > 1 && ir.values[value].joined == 0 {
+                self.forced[value] = false;
+                plan.acts[at] = Act::Forward;
+            }
+        }
     }
 
     /// Whether anything has to do with a value. One that nothing reads is no
     /// value of a variable that something reads.
     pub(super) fn used(&self, ir: &Ir<'_>, value: ValueId) -> bool {
         self.uses[value.index()] != 0 || self.shared[value.index()] || ir.value(value).joined != 0
+    }
+
+    /// Whether a value is a copy of a variable that several read through, as
+    /// long as nothing else is known about its register.
+    pub(super) fn seen_through(&self, value: ValueId) -> bool {
+        self.uses[value.index()] > 1 && !self.forced[value.index()]
     }
 
     fn one_made(&mut self, ir: &Ir<'_>, op: &Op) -> Act {

@@ -99,7 +99,10 @@ impl Builder<'_, '_> {
                         Some(chain)
                     };
                     match self.plan.nodes[node.index()] {
-                        Node::Test(op) => ready.push(self.test(op)),
+                        Node::Test(op) => {
+                            let id = self.test(op);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
+                        }
                         Node::Value { value, .. } => ready.push(self.chosen(value)),
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
@@ -209,6 +212,18 @@ fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
     {
         ready.pop();
     }
+}
+
+/// What only its truth counts of: `a` of `a or false`.
+fn tested(tree: &mut Tree, id: Id) -> Id {
+    let (and, operands) = match tree.expr(id) {
+        Expr::And(operands) => (true, operands),
+        Expr::Or(operands) => (false, operands),
+        _ => return id,
+    };
+    let mut kept = tree.list(operands).to_vec();
+    without_words(tree, &mut kept, 0, and);
+    if kept.len() == operands.len as usize { id } else { join(tree, and, &kept) }
 }
 
 /// Takes the operands off a test that decide nothing: `a or false`.
@@ -458,13 +473,23 @@ fn choose(tree: &mut Tree, ready: &mut Vec<Id>, base: usize, wanted: Use, operan
     let mut at = kept;
     while at > base {
         at -= 2;
-        let (test, value) = (ready[at], single(tree, ready[at + 1]));
+        let (mut test, mut value) = (ready[at], single(tree, ready[at + 1]));
         if let Some(truth) = known_truth(tree, test) {
             if truth {
                 other = value;
                 ready.truncate(kept);
             }
             continue;
+        }
+        // `if x then b else false` for `if not x then false else b`: without
+        // the `if` it would be `not not x and b`.
+        if ready.len() == kept
+            && wanted == Use::Value
+            && tree.expr(value) == Expr::False
+            && let Expr::Unary { op: Unary::Not, value: bare } = tree.expr(test)
+            && !is_boolean(tree, bare)
+        {
+            (test, value, other) = (bare, other, value);
         }
         if ready.len() == kept
             && let Some(id) = without_if(tree, test, value, other, wanted, operand, no_nan)
@@ -500,7 +525,11 @@ fn without_if(tree: &mut Tree, test: Id, value: Id, other: Id, wanted: Use, oper
         Expr::Unary { op: Unary::Not, value } => Some(value),
         _ => None,
     };
-    let same = |tree: &Tree, a: Id, b: Id| is_plain(tree, a) && tree.expr(a) == tree.expr(b);
+    let same = |tree: &Tree, a: Id, b: Id| match (tree.expr(a), tree.expr(b)) {
+        // `0` and `-0` are equal and not the same.
+        (Expr::Number(a), Expr::Number(b)) => a.to_bits() == b.to_bits(),
+        (first, second) => is_plain(tree, a) && first == second,
+    };
     match (then, or) {
         // `not a or nil` hides that there are two of them.
         (Expr::False | Expr::True, Expr::Nil) | (Expr::Nil, Expr::True) => return None,

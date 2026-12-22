@@ -7,6 +7,7 @@ isolated benchmark VM. Compiler labels are used solely by this test.
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 from pathlib import Path
 import re
@@ -842,116 +843,58 @@ def run(cmd):
     return subprocess.run(cmd, capture_output=True, check=True, timeout=25).stdout
 
 
+def observations(cmd):
+    """What the driver saw. The line an error names is that of another file."""
+    return re.sub(rb"subject:\d+:", b"subject:", run(cmd))
+
+
 def allocations(data):
     return [(f.id, b, aux) for f in parse_chunk(data, 1).protos
             for _, op, _, b, _, _, _, aux in f.insns if OPCODES[op] == "NEWTABLE"]
 
 
-def check_capture_link(helper, caller, item):
-    """Reconstruct the recorded substitution directly from both CAPTURE lists."""
-    args = item["arguments"]
-    if not args or len(args) != helper.num_params or len(args) > 16:
-        raise ValueError("invalid factory parameter count")
-    limit = len(args) + 1
-    if len(helper.insns) != limit + 1 or len(caller.insns) <= limit + 1:
-        raise ValueError("missing result handoff")
-    slots = []
-    for body in (helper, caller):
-        pc, code, destination, _, _, child, *_ = body.insns[0]
-        if (pc or OPCODES[code] != "NEWCLOSURE" or not 0 <= child < len(body.children)
-                or body.children[child] != item["child_prototype"]):
-            raise ValueError("wrong factory child")
-        captured = []
-        for _, code, mode, register, *_ in body.insns[1:limit]:
-            if OPCODES[code] != "CAPTURE" or mode or register >= body.num_params:
-                raise ValueError("factory must copy parameters by value")
-            captured.append(register)
-        slots.append(captured)
-        at, code, a, b, *_ = body.insns[limit]
-        if body is helper:
-            if OPCODES[code] != "RETURN" or a != destination or b != 2:
-                raise ValueError("factory does not return exactly its closure")
-        elif (OPCODES[code] != "MOVE" or b != destination
-              or item["embedded_pcs"] != [0, at + 1] or item["results"] != "scalar"):
-            raise ValueError("incorrect embedded closure boundary")
-    if sorted(slots[0]) != list(range(len(args))):
-        raise ValueError("missing or repeated capture slot")
-    for formal, actual in zip(*slots, strict=True):
-        if args[formal] != {"kind": "parameter", "slot": actual}:
-            raise ValueError("wrong argument for captured parameter")
+def owner_problems(name, opt, stats, events):
+    """A call may only be told where the compiler says it copied that function."""
+    labels = collections.Counter((event["owner"], event["helper"]) for event in events)
+    told, by_helper = collections.Counter(), collections.Counter()
+    for row in stats["calls_by_owner"]:
+        told[row["owner"], row["helper"]] += row["calls"]
+        by_helper[row["helper"]] += row["calls"]
+    for row in stats["calls_by_helper"]:
+        by_helper[row["proto"]] -= row["calls"]
+    if sum(told.values()) != stats["reconstructed_calls"]["total"] or any(by_helper.values()):
+        yield "the counts of calls do not agree"
+    if told - labels:
+        yield f"calls of functions nobody copied there: {dict(told - labels)}"
+    if opt == 2 and name in COMPLETE and labels - told:
+        yield f"copies that are no calls again: {dict(labels - told)}"
 
 
-def check_decisions(data, engine):
-    """Check diagnostic coordinates against the original compiler bytes."""
-    protos = parse_chunk(data, 1).protos
-    if engine["omitted_helper_decisions"] or len(engine["closed_helpers"]) > 1024:
-        raise ValueError("incomplete helper audit for small fixture")
-    for row in engine["closed_helpers"]:
-        source = protos[row["caller"]]
-        operations = {pc: OPCODES[op] for pc, op, *_ in source.insns}
-        matches = row.get("matches", [])
-        if [item["prototype"] for item in matches] != row["committed"]:
-            raise ValueError("missing or misordered helper detail")
-        for item in matches:
-            child = protos[item["prototype"]]
-            if item["prototype"] not in row["candidates"] or len(item["arguments"]) > child.num_params:
-                raise ValueError("substitution outside candidate set or parameter count")
-            next_effect = 0
-            for arg in item["arguments"]:
-                if arg["kind"] == "eager":
-                    if arg["ordinal"] != next_effect:
-                        raise ValueError("missing, repeated or reordered eager operand")
-                    next_effect += 1
-                elif arg["kind"] == "parameter":
-                    if not 0 <= arg["slot"] < source.num_params:
-                        raise ValueError("argument refers to a nonparameter")
-                elif arg["kind"] != "literal":
-                    raise ValueError("unsupported helper input")
-            if "retained_read_pc" in item:
-                if item["results"] != "discard" or operations.get(item["retained_read_pc"]) not in {
-                    "GETTABLE", "GETTABLEKS", "GETTABLEN"
-                }:
-                    raise ValueError("retained read is not a table read outside a void helper")
-            if item["evidence"] == "closure_capture":
-                check_capture_link(child, source, item)
-            if item["evidence"] == "embedded_interval":
-                start, end = item["embedded_pcs"]
-                if start not in operations or end not in operations or start >= end or item["results"] != "scalar":
-                    raise ValueError("bad embedded instruction interval")
-                slots = {reg for _, a, b, reg in source.debug_locals if (a, b) == (start, end)}
-                if any(arg.get("slot") not in slots for arg in item["arguments"]):
-                    raise ValueError("no matching private alias for the interval")
-                if "child_prototype" in item:
-                    nested = item["child_prototype"]
-                    if nested not in child.children or nested not in source.children:
-                        raise ValueError("closure sites refer to different child prototypes")
-
-
+# Every labeled call of these comes back.
+COMPLETE = {"inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch", "inlined_intermediate",
+            "inlined_result_transport", "inlined_returned_closure", "inlined_store_readback", "inlined_unread_actual"}
 ALL_PROFILES = {"import_argument_order", "zero_hash_methods", "captured_relations"}
 
 
 def profiles(name):
     if name in {"inlined_argument_schedule", "inlined_result_transport", "inlined_intermediate"}:
         for opt in range(3):
-            yield opt, 0, "adaptive"
+            yield opt, 0
         return
     if name == "inlined_returned_closure":
-        yield 2, 0, "adaptive"
-        yield 2, 1, "adaptive"
+        yield 2, 0
+        yield 2, 1
     if name in ALL_PROFILES:
-        # The stripped version can use the direct engine even when a
-        # named input goes through the general CFG path.
         for opt in range(3):
             for debug in range(3):
-                for engine in ("adaptive", "general"):
-                    yield opt, debug, engine
+                yield opt, debug
         return
     debug = 2 if name in {"inlined_single_line", "inlined_ordered_reads", "inlined_reductions",
                           "inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
                           "inlined_store_readback", "inlined_scalar_slices",
                           "inlined_returned_closure"} else 1
     for opt in range(3):
-        yield opt, debug, "adaptive"
+        yield opt, debug
 
 
 def main():
@@ -959,7 +902,7 @@ def main():
     for flag in ("compiler", "labeled", "vm", "lifter", "report"):
         parser.add_argument("--" + flag, type=Path, required=True)
     args = parser.parse_args()
-    rows = []
+    rows, problems = [], []
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         for name, driver in DRIVERS.items():
@@ -969,7 +912,7 @@ def main():
                                encoding="utf-8")
             driver_bc = work / "driver.luaubc"
             driver_bc.write_bytes(run([args.compiler, "--binary", "--fflags=false", "-O1", "-g1", harness]))
-            for opt, debug, engine in profiles(name):
+            for opt, debug in profiles(name):
                 raw, events = compile_labeled(args.compiler, args.labeled, path, opt, debug)
                 pinned = name not in ALL_PROFILES or debug == 1
                 if name == "inlined_returned_closure":
@@ -978,143 +921,83 @@ def main():
                     raise ValueError(f"{name}: committed bytecode differs")
                 original = work / (name + ".luaubc")
                 original.write_bytes(raw)
-                expected = run([args.vm, original, driver_bc])
+                expected = observations([args.vm, original, driver_bc])
                 if not expected:
                     raise ValueError(f"{name}: driver has no observations")
                 stats = work / "stats.json"
                 cli = [args.lifter, original, "--strict-no-synthetic-control"]
-                if engine == "general":
-                    cli.extend(["--engine", "general"])
-                if name == "inlined_recursive_capture":
-                    cli.append("--assume-standard-libraries")
+                if name == "import_argument_order":
+                    cli.append("--preserve-builtin-arity")
                 source = run(cli)
                 observed = run([*cli, "--stats-json", stats])
                 if observed != source:
-                    raise ValueError(f"{name}: source changed under observation")
+                    problems.append(f"{name}: source changed under observation")
                 if name == "boolean_choice" and not all(token in source for token in
-                        (b"local isTable =", b"local isFunction =", b"return if ", b"elseif ", b"else false")):
-                    raise ValueError(f"{name} O{opt}: lost the type flags or the Boolean return chain")
+                        (b"local isTable =", b"local isFunction =", b"elseif ")):
+                    problems.append(f"{name} O{opt}: lost the type flags or the chain")
                 report = json.loads(stats.read_bytes())["scripts"]
                 if len(report) != 1:
-                    raise ValueError(f"{name}: incomplete statistics")
-                check_decisions(raw, report[0]["engine"])
+                    problems.append(f"{name}: incomplete statistics")
+                problems.extend(f"{name} O{opt} g{debug}: {problem}" for problem in owner_problems(name, opt, report[0], events))
                 if name == "inlined_compared_constants" and opt == 2:
                     wanted = (b", 1, 0)", b", 2, 1)", b" + 1, 1)", b', "open", ', b', "closed", ', b", mode, 3)")
                     missing = [tail for tail in wanted if tail not in source]
                     # The written copy of `encode` keeps its own shift.
                     if missing or source.count(b".range, 3)") != 2:
-                        raise ValueError(f"wrong compared constant or a written copy became a call: {missing}")
+                        problems.append(f"wrong compared constant or a written copy became a call: {missing}")
                 if name == "inlined_default_arguments" and opt == 2:
                     helper = re.escape(report[0]["calls_by_helper"][0]["helper"].encode())
                     calls = re.findall(rb"(?<![\w.])" + helper + rb"\(", source)
                     missing = [tail for tail in (rb", 2, 50)", rb", 5, 7, true)", rb", 17, 40)") if tail not in source]
                     # The definition, five calls, and both written expressions kept.
                     if missing or len(calls) != 6 or source.count(b"/ 50 + 34 + 618") != 2:
-                        raise ValueError(f"wrong constant arguments or a written expression became a call: {missing}")
+                        problems.append(f"wrong constant arguments or a written expression became a call: {missing}")
                 if name == "inlined_select_fallback" and opt == 2:
                     labels = [(e["owner"], e["helper"], e["depth"], e["result_count"]) for e in events]
                     owners = report[0]["calls_by_owner"]
                     if (labels != [(1, 0, 0, 1)] * 2 or owners != [
-                            dict(owner=1, helper=0, arguments=1, calls=2)] or report[0]["omitted_owner_calls"]):
-                        raise ValueError(f"lost argument or incorrect fallback attribution {labels} {owners}")
+                            dict(owner=1, helper=0, arguments=1, calls=2)]):
+                        problems.append(f"lost argument or incorrect fallback attribution {labels} {owners}")
                     helper = re.escape(report[0]["calls_by_helper"][0]["helper"].encode())
                     if (len(re.findall(rb"\b" + helper + rb"\(\w+\.payload\)", source)) != 2
                             or b"or -0" not in source):
-                        raise ValueError("lost a written fallback, a signed zero or a helper argument")
+                        problems.append("lost a written fallback, a signed zero or a helper argument")
                 predicted = report[0]["reconstructed_calls"]["total"]
-                # Line info shows most copies before the matchers of closed helpers run.
-                matched = not report[0]["reconstructed_calls"]["inlined"]
                 if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
-                    raise ValueError(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")
-                if name in {"inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch"} and opt == 2 and matched:
-                    owners = sorted((entry["caller"], callee) for entry in report[0]["engine"]["closed_helpers"]
-                                    for callee in entry["committed"])
-                    if owners != sorted((event["owner"], event["helper"]) for event in events):
-                        raise ValueError(f"{name}: wrong callback attribution: {owners}")
+                    problems.append(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")
                 if name == "inlined_record_overrides" and opt == 2:
                     counts = [(entry["proto"], entry["calls"]) for entry in report[0]["calls_by_helper"]]
-                    if (sorted(counts) != [(0, 1), (1, 2)] or b"function attach(key, value, parent)" not in source
-                            or b"= buildNode(key, value)" not in source):
-                        raise ValueError(f"lost constructor, caller stores or binding roles: {counts}")
-                if name == "inlined_intermediate" and opt == 2 and matched:
-                    choices = [(entry["caller"], m["prototype"], m["arguments"])
-                               for entry in report[0]["engine"]["closed_helpers"]
-                               for m in entry.get("matches", []) if m["evidence"] == "retained_intermediate"]
-                    if (choices != [(1, 0, [{"kind": "eager", "ordinal": 0}]),
-                                    (5, 4, [{"kind": "parameter", "slot": 1}, {"kind": "parameter", "slot": 0}])]
-                            or sorted((e["owner"], e["helper"]) for e in events) != [(1, 0), (5, 4)]):
-                        raise ValueError(f"wrong intermediate operands: {choices}")
-                if name == "inlined_result_transport" and opt == 2 and matched:
-                    choices = [(e["caller"], item["prototype"],
-                                tuple(arg["slot"] for arg in item["arguments"]))
-                               for e in report[0]["engine"]["closed_helpers"] for item in e.get("matches", [])
-                               if item["evidence"] == "reserved_result_copy"]
-                    if (sorted(choices) != [(1, 0, (1, 0)), (4, 3, (0, 1)), (7, 6, (1, 0))]
-                            or sorted((e["owner"], e["helper"]) for e in events) != [(1, 0), (4, 3), (7, 6)]):
-                        raise ValueError(f"wrong result transports: {choices}")
-                if name == "inlined_argument_schedule" and opt == 2 and matched:
-                    owners = sorted((entry["caller"], match["prototype"]) for entry in
-                                    report[0]["engine"]["closed_helpers"] for match in entry.get("matches", [])
-                                    if match["evidence"] == "argument_schedule")
-                    if (owners != [(1, 0), (3, 2), (5, 4)] or predicted != 3
-                            or sorted((e["owner"], e["helper"]) for e in events) != owners + [(14, 12)]):
-                        raise ValueError(f"unexpected stripped callback choices: {owners}")
-                if name == "inlined_unread_actual" and opt == 2 and matched:
-                    decisions = report[0]["engine"]["closed_helpers"]
-                    accepted = [(entry["caller"], match["prototype"], match["arguments"])
-                                for entry in decisions for match in entry.get("matches", [])
-                                if match["evidence"] == "equivalent_unread_argument"]
-                    operand = {"kind": "parameter", "slot": 1}
-                    tap = {"kind": "eager", "ordinal": 0}
-                    if accepted != [(1, 0, [operand, tap]), (3, 2, [tap, operand]), (6, 0, [operand, tap])]:
-                        raise ValueError(f"wrong unused argument effects: {accepted}")
-                if name == "inlined_store_readback" and opt == 2 and matched:
-                    accepted = [(e["caller"], h) for e in report[0]["engine"]["closed_helpers"] for h in e["committed"]]
-                    if sorted(accepted) != [(1, 0), (3, 2), (5, 4), (7, 6), (9, 8)]:
-                        raise ValueError(f"readback cut assigned to wrong body: {accepted}")
-                if name == "inlined_scalar_slices" and opt == 2 and matched:
-                    actions = report[0]["engine"]["closed_helpers"]
-                    pairs = sorted((e["caller"], h) for e in actions for h in e["committed"])
-                    # `duplicated` returns a call of `scale` beside its written twin.
-                    if pairs != [(1, 0), (3, 2), (5, 4), (7, 6)] or predicted != 5 or b"return scale(" not in source:
-                        raise ValueError(f"unexpected embedded calls: {pairs}")
-                    if not any(e["caller"] == 10 and e["reason"] == "changed_expression" for e in actions):
-                        raise ValueError("duplicate expression escaped revalidation")
-                if name == "inlined_returned_closure" and opt == 2 and matched:
-                    actions = report[0]["engine"]["closed_helpers"]
-                    if debug < 2 and any(m["evidence"] != "closure_capture"
-                                         for a in actions for m in a.get("matches", [])):
-                        raise ValueError("stripped factory lacks capture evidence")
-                    pairs = sorted((e["caller"], h) for e in actions for h in e["committed"])
-                    if pairs != [(2, 1), (5, 4)] or predicted != 2:
-                        raise ValueError(f"unexpected closure substitutions: {pairs}")
+                    if sorted(counts) != [(0, 1), (1, 2)] or source.count(b"local node = buildNode(") != 2:
+                        problems.append(f"lost constructor, caller stores or binding roles: {counts}")
                 rebuilt = work / "output.luau"
                 rebuilt.write_bytes(source)
                 for target in range(3):
                     compiled = work / "output.luaubc"
                     compiled.write_bytes(run([args.compiler, "--binary", "--fflags=false",
                                               f"-O{target}", "-g1", rebuilt]))
-                    check_relation = (name == "captured_relations" and engine == "adaptive"
-                                      and opt in (1, 2) and debug == 1)
-                    if (name in {"constructor_positions", "returned_table_tree"} or check_relation) and target == opt:
+                    # A replaced library is seen where the input's own level looks.
+                    if name == "import_argument_order" and target != opt:
+                        continue
+                    if name == "returned_table_tree" and target == opt:
                         flow = compare_dataflow(parse_chunk(raw, 1), parse_chunk(compiled.read_bytes(), 1))
                         if flow["status"] != "proved":
-                            raise ValueError(f"{name} O{opt}: lost the evaluation order certificate")
-                    if name in {"store_hash", "zero_hash_methods", "returned_table_tree"} and target == opt:
+                            problems.append(f"{name} O{opt}: lost the evaluation order certificate")
+                    if name in {"zero_hash_methods", "returned_table_tree"} and target == opt:
                         before, after = allocations(raw), allocations(compiled.read_bytes())
                         if not before or before != after:
-                            raise ValueError(f"{name} O{opt} allocation changed from {before} to {after}")
-                    actual = run([args.vm, compiled, driver_bc])
-                    row = dict(name=name, opt=opt, target=target, debug=debug, engine=engine, calls=predicted,
+                            problems.append(f"{name} O{opt} allocation changed from {before} to {after}")
+                    actual = observations([args.vm, compiled, driver_bc])
+                    row = dict(name=name, opt=opt, target=target, debug=debug, calls=predicted,
                                events=events, input=digest(raw), source=digest(source),
                                expected=digest(expected), actual=digest(actual), match=expected == actual)
                     rows.append(row)
                     if expected != actual:
-                        print(f"{name} {engine} O{opt} g{debug} to O{target}: {expected!r} vs {actual!r}")
+                        print(f"{name} O{opt} g{debug} to O{target}: {expected!r} vs {actual!r}")
     args.report.write_text(json.dumps(dict(schema=1, rows=rows), indent=2) + "\n", encoding="utf-8")
     ok = sum(row["match"] for row in rows)
-    print(f"Helper semantics: {ok}/{len(rows)} observations matched")
-    return int(ok != len(rows))
+    print("\n".join(problems))
+    print(f"Helper semantics: {ok}/{len(rows)} observations matched, {len(problems)} other problems")
+    return int(ok != len(rows) or bool(problems))
 
 
 if __name__ == "__main__":

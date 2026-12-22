@@ -6,7 +6,6 @@ shadowing, recursive functions, loop bindings, repeat scope and implicit self.
 Neither a storage ID nor a generated spelling proves an original source binding.
 """
 import argparse
-import bisect
 import collections
 import concurrent.futures
 import hashlib
@@ -20,7 +19,6 @@ import time
 
 from emission_map_audit import validate_emission_map
 from provenance_audit import manifest, validate_trace
-from local_producers import introductions
 
 
 MODEL = 'luau-lexical-declarations-v1'
@@ -215,6 +213,11 @@ def lexical_graph(root, source, limits=LIMITS):
                 visited_nodes=visited, functions=functions, declarations=rows, storage=[])
 
 
+# How a variable without a register is declared.
+KINDS = dict(exit_flag=('local',), counter_of_a_loop_written_out=('iteration',), result_nothing_reads=('local', 'iteration'),
+             capture_from_code_that_is_gone=('local',), function_nothing_creates=('local_function',))
+
+
 def attach_storage(graph, metadata, source):
     """Join exact identifier spans; never expand storage origins into source equality."""
     if metadata['source_sha256'] != digest(source) or graph['source_sha256'] != digest(source):
@@ -238,37 +241,21 @@ def attach_storage(graph, metadata, source):
         token['emitter_role'] = occurrence['role']
         covered.add(bounds)
         storage_declarations[bid].add(row['declaration_id'])
-    opaque = sorted((r['span']['start']['byte_offset'], r['span']['end']['byte_offset'])
-                    for r in trace['output_map']['opaque_regions'])
-    # Prefix maximum permits overlapping regions without an O(tokens * regions) scan.
-    opaque_starts, opaque_ends = [], []
-    for start, end in opaque:
-        opaque_starts.append(start)
-        opaque_ends.append(max(end, opaque_ends[-1] if opaque_ends else 0))
     for bounds, (_, token) in token_map.items():
-        index = bisect.bisect_right(opaque_starts, bounds[0]) - 1
-        in_opaque = index >= 0 and bounds[1] <= opaque_ends[index]
-        token['storage_mapping'] = ('mapped' if bounds in covered else 'opaque' if in_opaque
-                                    else 'output_map_budget' if trace['output_map']['omitted_occurrences'] else 'missing')
-        if token['storage_mapping'] == 'missing':
+        if bounds not in covered:
             raise Refused('unexplained_unmapped_local_token')
-    origin_index = {}
-    for function in trace['functions']:
-        for register in function['registers']:
-            origin_index[register['id']] = dict(kind=register['kind'], prototype=function['prototype'],
-                                                function_id=function['function_id'], slot=register['slot'])
-    recorded = {row['binding_id']: row for row in metadata.get('source_recovery', {}).get('bindings', [])}
-    producers = introductions(trace)
+        token['storage_mapping'] = 'mapped'
+    functions = {function['function_id']: function['prototype'] for function in trace['functions']}
+    recorded = {row['binding_id']: row for row in metadata['source_recovery']['bindings']}
+    introduced = {row['binding_id']: row['introduced'] for row in trace['final_bindings'] if 'introduced' in row}
     for final in trace['final_bindings']:
         bid = final['binding_id']
         lexical = sorted(storage_declarations[bid], key=lambda d: int(d[1:]))
-        graph['storage'].append(dict(storage_id=bid, declarations=lexical,
-            lineage=final['lineage'], incomplete=final['incomplete'],
-            has_conditional_result_ancestry=final.get('has_conditional_result_ancestry', False),
-            input_slots=[dict(origin_id=origin, **origin_index[origin]) for origin in final['lineage'] if origin in origin_index],
+        graph['storage'].append(dict(storage_id=bid, declarations=lexical, function_id=final['function_id'],
+            prototype=functions[final['function_id']], register=final['register'], definition_pcs=final['definition_pcs'],
             recorded_origins=recorded.get(bid, {}).get('origins', [])))
-        if bid in producers:
-            graph['storage'][-1]['emitter_introduction'] = producers[bid]
+        if bid in introduced:
+            graph['storage'][-1]['introduced'] = introduced[bid]
     for row in graph['declarations']:
         bid = row['storage_id']
         if bid is None:
@@ -283,16 +270,10 @@ def attach_storage(graph, metadata, source):
             row['recorded_identity_status'] = 'unrecorded'
         # Protect any recorded evidence, even when shared-storage attribution is ambiguous.
         row['protect_recorded_name'] = bool(evidence and evidence.get('origins'))
-        if bid in producers:
-            allowed_kinds = {'local'}
-            if producers[bid]['role'] in ('evaluation_snapshot', 'short_circuit_result'):
-                allowed_kinds.add('local_function')
-            if row['kind'] not in allowed_kinds:
+        if bid in introduced:
+            if row['kind'] not in KINDS[introduced[bid]]:
                 raise Refused('introduced_local_has_incompatible_lexical_kind')
-            if len(storage_declarations[bid]) == 1:
-                row['emitter_introduction'] = producers[bid]
-            else:
-                row['emitter_introduction_status'] = 'ambiguous_shared_storage'
+            row['introduced'] = introduced[bid]
     return graph
 
 
@@ -302,8 +283,7 @@ def summarize(graph):
         tokens=sum(len(row['tokens']) for row in rows), captured_bindings=sum(row['captured_in_output'] for row in rows),
         written_bindings=sum(row['written_in_output'] for row in rows),
         shared_storage_ids=sum(len(row['declarations']) > 1 for row in graph['storage']))
-    result['explicit_emitter_introductions'] = sum('emitter_introduction' in row for row in rows)
-    result['ambiguous_emitter_introductions'] = sum(row.get('emitter_introduction_status') == 'ambiguous_shared_storage' for row in rows)
+    result['introduced'] = sum('introduced' in row for row in rows)
     result.update('kind_' + row['kind'] for row in rows)
     result.update('identity_' + row['recorded_identity_status'] for row in rows)
     result.update('token_' + token['storage_mapping'] for row in rows for token in row['tokens'] if 'storage_mapping' in token)
@@ -312,9 +292,9 @@ def summarize(graph):
 
 CONTRACT = ('Lexical IDs identify declarations in these exact output bytes, independently of IR storage. '
             'Current syntax/capture roles and historical storage ancestry are separate. Recorded origins '
-            'on shared storage remain ambiguous. Synthesis is reported only for validated explicit emitter '
-            'introductions, never inferred from missing debug/SSA evidence. No unique original source identity, '
-            'compiler-temporary, precise nested value/PC, REF/VAL, CLOSE, ownership or effect proof is inferred.')
+            'on shared storage remain ambiguous. A variable is called introduced only where the decompiler says '
+            'so, never for missing debug evidence. No unique original source identity, compiler-temporary, '
+            'precise nested value/PC, REF/VAL, CLOSE, ownership or effect proof is inferred.')
 
 
 def main():

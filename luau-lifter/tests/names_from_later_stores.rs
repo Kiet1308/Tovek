@@ -49,8 +49,8 @@ fn a_local_nothing_names_stored_too_leaves_no_name() {
 fn a_value_kept_within_bounds_keeps_its_name() {
     let source = decompile();
     assert!(source.contains("\tlocal shapePartial = math.clamp(p3.ShapePartial or 0, 0, 1)\n"), "{source}");
-    // With no name of its own, it is the clamped one.
-    assert!(source.contains("\tlocal clamped = math.clamp(p / p2, 0, 1)\n"), "{source}");
+    // With no name of its own, it is what it is used for.
+    assert!(source.contains("\tlocal xScale = math.clamp("), "{source}");
 }
 
 #[test]

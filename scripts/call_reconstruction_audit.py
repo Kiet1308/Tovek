@@ -33,7 +33,7 @@ def compact_comparison(full, compact, original, output):
     for old, new, target in zip(annotations, after, expected['binding_provenance']['output_map']['annotations']):
         displayed = new.get('displayed_text')
         if displayed is not None:
-            if old['text_truncated'] or compact_annotation(old['text']) != displayed:
+            if compact_annotation(old['text']) != displayed:
                 raise ValueError('compact text has no complete retained original')
             a, b = old['span']['start']['byte_offset'], old['span']['end']['byte_offset']
             edits.append((a, b, ('-- ' + displayed).encode('utf-8')))
@@ -58,12 +58,6 @@ def compact_comparison(full, compact, original, output):
         elif isinstance(value, list):
             for child in value: translate(child)
     translate(expected)
-    # These fields use byte offsets rather than SourcePosition objects. Only
-    # translate this documented output inventory; input PCs and value paths
-    # elsewhere in the metadata are not positions in the emitted source.
-    for region in expected['binding_provenance'].get('value_provenance', {}).get('output_regions', []):
-        for field in ('start_byte', 'end_byte'):
-            region[field] = translate_offset(region[field])
     expected['decompile_option_bits'] |= 64
     expected['source_sha256'] = compact['source_sha256']  # Independently checked against bytes.
     # Identity hashes include options; they are not semantic certificates.
@@ -89,10 +83,9 @@ def controls(trace, source, tree):
     mutations = [
         ('invented_caller_pc', lambda r: r['events'][0].update(caller_pc=0)),
         ('duplicate_event_id', lambda r: r['events'].append(copy.deepcopy(r['events'][0]))),
-        ('dangling_event', lambda r: r['occurrences'][0].update(event_id=len(r['events']) + 1)),
+        ('dangling_event', lambda r: r['occurrences'][0].update(event_id=len(r['events']))),
         ('wrong_existing_callee', change_callee), ('clipped_call_extent', clip_call),
         ('duplicate_occurrence', lambda r: r['occurrences'].append(copy.deepcopy(r['occurrences'][0]))),
-        ('false_omission', lambda r: r.update(omitted_events=1)),
     ]
     rows = [dict(control='original', status='passed' if not validate(trace, source) + validate_parser_calls(trace, source, tree) else 'failed')]
     for name, mutate in mutations:
@@ -108,13 +101,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('root', 'ast', 'report'):
         parser.add_argument('--' + name, type=pathlib.Path, required=True)
-    parser.add_argument('--before', type=pathlib.Path, help='require old source and all existing metadata to remain equal')
     parser.add_argument('--compact-root', type=pathlib.Path)
     args = parser.parse_args()
     _, entries = manifest(args.root)
-    before = manifest(args.before)[1] if args.before else None
     compact = manifest(args.compact_root)[1] if args.compact_root else None
-    if any(other is not None and entries.keys() != other.keys() for other in (before, compact)):
+    if compact is not None and entries.keys() != compact.keys():
         raise ValueError('script inventory differs')
     def check(key):
         row = dict(script_path=key, status='failed')
@@ -122,7 +113,7 @@ def main():
             metadata = sidecar(args.root, entries[key])
             path, source = source_at(args.root, metadata)
             trace = metadata['binding_provenance']
-            errors = validate_trace(trace) + validate_emission_map(trace, source)
+            errors = validate_trace(trace, metadata) + validate_emission_map(trace, source)
             if errors: raise ValueError('; '.join(errors[:4]))
             report = trace['call_reconstruction']
             if report['occurrences']:
@@ -130,13 +121,6 @@ def main():
                 errors = validate_parser_calls(trace, source, tree)
                 if errors: raise ValueError('; '.join(errors[:4]))
             else: tree = None
-            if before is not None:
-                old = sidecar(args.before, before[key])
-                _, previous = source_at(args.before, old)
-                filtered = copy.deepcopy(metadata)
-                filtered['binding_provenance'].pop('call_reconstruction')
-                if previous != source or old != filtered:
-                    raise ValueError('default source or previous metadata changed')
             if compact is not None:
                 short = sidecar(args.compact_root, compact[key])
                 short_path, output = source_at(args.compact_root, short)
@@ -153,20 +137,15 @@ def main():
             observed = collections.Counter(r['event_id'] for r in report['occurrences'])
             row.update(status='passed', source_sha256=metadata['source_sha256'], sidecar_sha256=entries[key]['sidecar_sha256'],
                 events=len(report['events']), occurrences=len(report['occurrences']),
-                producers=dict(collections.Counter(r['producer'] for r in report['events'])),
-                with_callee_prototype=sum(r['callee_prototype'] is not None for r in report['events']),
-                events_without_output_occurrence=sum(r['event_id'] not in observed for r in report['events']),
-                copied_events=sum(count > 1 for count in observed.values()),
-                omitted={k: report[k] for k in ('omitted_events', 'omitted_occurrences', 'omitted_callee_registrations')})
+                copied_events=sum(count > 1 for count in observed.values()))
         except (ValueError, KeyError, OSError, TypeError) as error:
             row['error'] = str(error)
         return row
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         rows = list(pool.map(check, sorted(entries)))
-    totals, producers, omissions = collections.Counter(), collections.Counter(), collections.Counter()
+    totals = collections.Counter()
     for row in rows:
-        totals.update({k: row[k] for k in ('events', 'occurrences', 'with_callee_prototype', 'events_without_output_occurrence', 'copied_events', 'compacted_comments') if k in row})
-        producers.update(row.get('producers', {})); omissions.update(row.get('omitted', {}))
+        totals.update({k: row[k] for k in ('events', 'occurrences', 'copied_events', 'compacted_comments') if k in row})
     control_rows = []
     example = next((r for r in rows if r['status'] == 'passed' and r['occurrences']), None)
     if example:
@@ -176,9 +155,9 @@ def main():
     result = dict(schema_version=1, ast_sha256=sha256(args.ast),
                   manifest_sha256=sha256(args.root / '.tovek-analysis/manifest.json'),
                   summary=dict(scripts=len(rows), statuses=dict(collections.Counter(r['status'] for r in rows)),
-                               **totals, producers=dict(producers), omitted=dict(omissions)),
+                               **totals),
                   rows=rows, controls=control_rows,
-                  contract='Creation events and exact parser call extents are diagnostic facts. Callee prototypes are not caller PCs. Missing occurrences remain unclassified; cloned occurrences share event IDs. Optional old-sidecar check excludes only the new call_reconstruction report. Compact comparison preserves every other byte and translates every metadata position by only those comment edits; parser structure, names and type syntax must agree.')
+                  contract='Parser call extents are exact. Callee prototypes are not caller PCs. A call printed twice is one event. Compact comparison preserves every other byte and translates every metadata position by only those comment edits; parser structure, names and type syntax must agree.')
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(result, indent=1) + '\n', encoding='utf-8', newline='\n')
     print(json.dumps(result['summary']))

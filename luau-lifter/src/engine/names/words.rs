@@ -68,6 +68,20 @@ pub(super) fn capitalized(name: &str) -> String {
     name
 }
 
+/// Two names as one, spelled as the second is: `maxSize`, `rootCFrame`,
+/// `last_tick_rate`.
+pub(super) fn joined(first: &str, second: &str) -> String {
+    if second.contains('_') && !second.contains(upper) {
+        return format!("{first}_{second}");
+    }
+    for (lower, spelled) in [("cframe", "CFrame"), ("udim", "UDim")] {
+        if let Some(rest) = second.strip_prefix(lower) {
+            return format!("{first}{spelled}{rest}");
+        }
+    }
+    first.to_owned() + &capitalized(second)
+}
+
 pub(super) fn uncapitalized(name: &str) -> String {
     let mut name = name.to_owned();
     if let Some(first) = name.get_mut(..1) {
@@ -494,6 +508,32 @@ pub(super) fn of_callee(name: &str) -> Option<String> {
     camel(name.strip_suffix("Of").or_else(|| name.strip_suffix("By")).filter(|rest| !rest.is_empty()).unwrap_or(name))
 }
 
+/// Whether a function is one that is called again for every frame.
+pub(super) fn steps(function: &str) -> bool {
+    let mut words = words(function).map(uncapitalized).skip_while(|word| word == "on");
+    words.next().is_some_and(|verb| {
+        matches!(verb.as_str(), "update" | "step" | "stepped" | "tick" | "heartbeat" | "render" | "animate" | "simulate")
+    })
+}
+
+/// Whether a function says how far something is after a share of its time.
+pub(super) fn eases(function: &str) -> bool {
+    let mut words = words(function).map(uncapitalized).peekable();
+    // `toQuart` measures.
+    words.peek().is_some_and(|word| word != "to") && words.any(|word| {
+        matches!(word.as_str(), "ease" | "easing" | "bezier" | "lerp" | "quad" | "cubic" | "quart" | "quint" | "sine"
+            | "expo" | "circ" | "elastic" | "bounce" | "back" | "linear" | "quadratic" | "quartic" | "quintic"
+            | "exponential" | "circular")
+    })
+}
+
+/// A field that adds up time.
+pub(super) fn timer(field: &str) -> bool {
+    words(field).last().is_some_and(|word| {
+        matches!(uncapitalized(word).as_str(), "time" | "elapsed" | "timer" | "clock" | "accumulator" | "accumulated" | "age")
+    })
+}
+
 /// What a setter sets: `color` of `SetColor`.
 pub(super) fn of_setter(function: &str) -> Option<String> {
     let name = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"))?;
@@ -642,7 +682,7 @@ pub(super) fn plural(name: &str) -> Option<String> {
     if !name.is_ascii() || name.is_empty() {
         return None;
     }
-    if matches!(name, "children" | "people" | "data") || singular(name).is_some() {
+    if matches!(name, "children" | "people" | "data") || name.ends_with("Data") || singular(name).is_some() {
         return Some(name.to_owned());
     }
     if let Some((many, _)) = IRREGULAR.iter().find(|(_, one)| *one == name) {
@@ -672,6 +712,12 @@ pub(super) fn shared_end(a: &str, b: &str) -> Option<String> {
         .last()?
         .0;
     camel(&a[start..]).filter(|end| end.len() > 1)
+}
+
+/// What many of a thing are called; nobody says `enableds` or `vector2s`.
+pub(super) fn many(name: &str) -> Option<String> {
+    let name = uncounted(name);
+    if name.len() < 3 || participle(name) { None } else { plural(name) }
 }
 
 /// A collection named for being one alone: `list`, `array2`.

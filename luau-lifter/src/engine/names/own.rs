@@ -338,7 +338,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
                 (true, false) => inner(Some(second)),
                 (false, false) => {
                     let end = words::shared_end(&inner(first)?.name, &inner(Some(second))?.name)?;
-                    own(bound.to_owned() + &words::capitalized(&end), 44)
+                    own(words::joined(bound, &end), 44)
                 }
                 _ => None,
             };
@@ -351,6 +351,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("", "assert")) => return inner(first),
         Some(("", "typeof" | "type")) if count == 1 => return own("typeName", 60),
         Some(("", "getmetatable")) => return own("metatable", 60),
+        Some(("", "pcall" | "xpcall")) => return own("success", 85),
         Some(("", "setmetatable")) => return own("object", 58),
         Some(("coroutine", "running" | "create" | "wrap")) | Some(("task", "spawn" | "defer" | "delay")) => {
             return own("thread", 60);
@@ -368,7 +369,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some((_, "useContext")) if count == 1 => {
             let context = inner(first).map_or("context".into(), |own| own.name);
             let theme = context.strip_suffix("Context").filter(|rest| rest.len() > 1);
-            return theme.map_or_else(|| own("context", 40), |theme| own(theme.to_owned(), 60));
+            return theme.map_or_else(|| own("context", 40), |theme| made(words::camel(theme), 60));
         }
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
         // The value kept under a key: `config.get(instance, "EmitDelay", 0)`.
@@ -553,6 +554,18 @@ fn method<'a, S: Values<'a>>(
             return made(words::camel(added), 60);
         }
         "format" => return own("text", 40),
+        "PointToObjectSpace" | "pointToObjectSpace" => return own("localPoint", 47),
+        "PointToWorldSpace" | "pointToWorldSpace" => return own("worldPoint", 47),
+        "VectorToObjectSpace" | "vectorToObjectSpace" => return own("localVector", 47),
+        "VectorToWorldSpace" | "vectorToWorldSpace" => return own("worldVector", 47),
+        "ToObjectSpace" | "toObjectSpace" => return own("localCFrame", 47),
+        "ToWorldSpace" | "toWorldSpace" => return own("worldCFrame", 47),
+        "WorldToScreenPoint" => return own("screenPoint", 47),
+        "WorldToViewportPoint" => return own("viewportPoint", 47),
+        "ScreenPointToRay" | "ViewportPointToRay" => return own("ray", 47),
+        "GetPartBoundsInBox" | "GetPartBoundsInRadius" | "GetPartsInPart" => return own("parts", 55),
+        "Dot" if count == 1 => return own("dot", 47),
+        "Cross" if count == 1 => return own("cross", 47),
         "sub" | "gsub" | "rep" | "reverse" => return own("text", 26),
         "split" | "Split" => return own("parts", 60),
         "lower" | "upper" if count == 0 => return inner(object).or_else(|| own("text", 26)),
@@ -639,7 +652,12 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
                     name == "pos" || name.ends_with("position")
                 })
             };
-            if place(left) && place(right) { own("offset", 60) } else { None }
+            if place(left) && place(right) {
+                return own("offset", 60);
+            }
+            let (left, right) = (inner(left)?, inner(right)?);
+            let end = words::shared_end(&left.name, &right.name).filter(|end| end.len() > 3 && !super::state::vague(end))?;
+            if left.noun && right.noun { own(end + "Difference", 36) } else { None }
         }
         // A CFrame times a vector is a point, times anything else a CFrame.
         Binary::Mul if is_cframe(of, left) => {
@@ -657,6 +675,18 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
             presence(inner(list)?)
         }
         Binary::Div if of.is(right) == Is::Number(2.0) => halved(of, left),
+        Binary::Mul if of.is(right) == Is::Number(0.5) => halved(of, left),
+        Binary::Mul if of.is(left) == Is::Number(0.5) => halved(of, right),
+        // `health / maxHealth`.
+        Binary::Div => {
+            let (part, whole) = (inner(left)?.name, inner(right)?.name);
+            let least = ["max", "total"].iter().find_map(|word| whole.strip_prefix(word))?;
+            if words::shared_end(&part, least)?.eq_ignore_ascii_case(least) {
+                own(words::uncapitalized(least) + "Ratio", 44)
+            } else {
+                None
+            }
+        }
         Binary::Equal | Binary::NotEqual => {
             // `x.Open == true` and `x.Open ~= false` are what `Open` says; the
             // opposite tests, and one against nil, are something else.
@@ -683,7 +713,7 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
 /// `hasOwner` of `x.Owner ~= nil` and `hasParts` of `#parts > 0`.
 fn presence(thing: Own) -> Option<Own> {
     let known = thing.rank >= 40 && thing.noun && words::of_predicate(&thing.name).is_none() && thing.name.len() <= 24;
-    own("has".to_owned() + &words::capitalized(&thing.name), 44).filter(|_| known)
+    own(words::joined("has", &thing.name), 44).filter(|_| known)
 }
 
 fn is_cframe<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
@@ -716,7 +746,7 @@ fn halved<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
     if vague || words::generated(&name) || name.len() > 32 {
         None
     } else {
-        own("half".to_owned() + &words::capitalized(&name), 36)
+        own(words::joined("half", &name), 36)
     }
 }
 
@@ -772,7 +802,7 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
 pub(super) fn qualified(source: &str, name: &str) -> Option<String> {
     let (whole, part) = (source.to_ascii_lowercase(), words::public(name).to_ascii_lowercase());
     (!whole.ends_with(&part) && !whole.starts_with(&part) && !part.starts_with(&whole) && whole.len() + part.len() <= 24)
-        .then(|| source.to_owned() + &words::capitalized(words::public(name)))
+        .then(|| words::joined(source, words::public(name)))
 }
 
 /// `folder and folder:FindFirstChild("Client")`: children every other thing

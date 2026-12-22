@@ -23,6 +23,15 @@ fn template(id: usize, pc: usize, constants: &[Constant], index: usize) -> Resul
         Some(_) => return Err(error("constant is not a table template")),
         None => return Err(error("constant index")),
     };
+    // The last of two with one name gives the value, but the entry is one.
+    let mut names: Vec<usize> = keys.iter().filter_map(|&(key, _)| match constants.get(key) {
+        Some(&Constant::String(name)) => Some(name),
+        _ => None,
+    }).collect();
+    names.sort_unstable();
+    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(error("template has a name twice"));
+    }
     for (key, value) in keys {
         if key >= index || !scalar(key) {
             return Err(error("template key is not an earlier scalar constant"));
@@ -64,9 +73,10 @@ mod tests {
     }
 
     fn chunk(instructions: Vec<Instruction>, constants: Vec<Constant>) -> Chunk<'static> {
+        let is_vararg = matches!(instructions[0], Instruction::BC { op_code: LOP_PREPVARARGS, .. });
         Chunk { version: 9, main: 0, string_table: vec![], userdata_type_names: vec![],
             functions: vec![Function { max_stack_size: 8, num_parameters: 0, num_upvalues: 0,
-                is_vararg: true, flags: 0, instructions, constants, functions: vec![], line_defined: 0,
+                is_vararg, flags: 0, instructions, constants, functions: vec![], line_defined: 0,
                 function_name: 0, line_gap_log2: None, line_info_delta: None, abs_line_info_delta: None,
                 has_debug_info: false, debug_locals: vec![], debug_upvalue_name_indices: vec![], type_info: None }] }
     }
@@ -85,11 +95,36 @@ mod tests {
     }
 
     #[test]
+    fn refuses_what_the_vm_takes_for_granted() {
+        let ret = || bc(LOP_RETURN, 0, 1, 0);
+        let refused = |chunk: &Chunk, what: &str| {
+            let error = validate(chunk).unwrap_err();
+            assert!(error.contains(what), "{error}");
+        };
+        let mut forged = chunk(vec![ret()], vec![]);
+        forged.functions[0].is_vararg = true;
+        refused(&forged, "not put aside");
+        forged = chunk(vec![bc(LOP_PREPVARARGS, 1, 0, 0), ret()], vec![]);
+        refused(&forged, "not put aside");
+        forged.functions[0].num_parameters = 1;
+        assert!(validate(&forged).is_ok());
+        forged = chunk(vec![ret()], vec![]);
+        forged.functions[0].num_upvalues = 1;
+        refused(&forged, "upvalues, which nothing gives");
+        refused(&chunk(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 9, 0, 0), bc(LOP_RETURN, 9, 0, 0)], vec![]), "register");
+        refused(&chunk(vec![Instruction::BC { op_code: LOP_NEWTABLE, a: 0, b: 0, c: 0, aux: 1 << 27 }, bc(LOP_NOP, 0, 0, 0), ret()], vec![]), "table size");
+        refused(&chunk(vec![bc(LOP_ADDK, 0, 0, 0), ret()], vec![Constant::String(1)]), "number constant");
+        let template = |pairs| vec![Constant::String(1), Constant::String(1), Constant::Number(1.0), Constant::TableWithConstants(pairs)];
+        refused(&chunk(vec![ad(LOP_DUPTABLE, 0, 3, 0), ret()], template(vec![(0, -1), (1, 2)])), "a name twice");
+        refused(&chunk(vec![ad(LOP_DUPTABLE, 0, 3, 0), ret()], template(vec![(0, 9)])), "not an earlier scalar");
+    }
+
+    #[test]
     fn refuses_nonliteral_constant_operands() {
         assert!(check(vec![ad(LOP_LOADK, 0, 0, 0)], vec![Constant::Table(vec![])])
             .unwrap_err().contains("literal constant"));
         assert!(check(vec![bc(LOP_ADDK, 0, 1, 0)], vec![Constant::Import(0)])
-            .unwrap_err().contains("literal constant"));
+            .unwrap_err().contains("number constant"));
         assert!(check(vec![ad(LOP_LOADK, 0, 0, 0), bc(LOP_RETURN, 0, 2, 0)], vec![Constant::Number(1.0)]).is_ok());
     }
 
@@ -118,8 +153,10 @@ mod tests {
             assert!(check(vec![instruction, bc(LOP_NOP, 0, 0, 0)], vec![])
                 .unwrap_err().contains("open result list"));
         }
-        assert!(check(vec![bc(LOP_GETVARARGS, 1, 0, 0), bc(LOP_CALL, 0, 0, 0), bc(LOP_RETURN, 0, 0, 0)], vec![]).is_ok());
-        assert!(check(vec![bc(LOP_GETVARARGS, 0, 0, 0), ad(LOP_JUMP, 0, 0, 0), bc(LOP_RETURN, 0, 0, 0)], vec![])
+        assert!(check(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 1, 0, 0), bc(LOP_CALL, 0, 0, 0), bc(LOP_RETURN, 0, 0, 0)], vec![]).is_ok());
+        assert!(check(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 0, 0, 0), ad(LOP_JUMP, 0, 0, 0), bc(LOP_RETURN, 0, 0, 0)], vec![])
+            .unwrap_err().contains("open result list"));
+        assert!(check(vec![bc(LOP_GETVARARGS, 1, 0, 0), bc(LOP_RETURN, 0, 0, 0)], vec![])
             .unwrap_err().contains("open result list"));
     }
 
@@ -145,7 +182,7 @@ mod tests {
                 .contains("cannot preserve open call results across an operation without a tuple-order proof"));
         }
         // Pure varargs do not run code before the intervening lookup.
-        assert!(check(vec![bc(LOP_GETVARARGS, 2, 0, 0), import(), nop(),
+        assert!(check(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 2, 0, 0), import(), nop(),
             bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(0)]).is_ok());
         // An adjacent native consumer retains every result, including zero or nil.
         for consumer in [bc(LOP_CALL, 0, 0, 0), ret(),
@@ -179,9 +216,8 @@ mod tests {
 }
 
 pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
-    let main = &chunk.functions[chunk.main];
-    if main.num_upvalues != 0 || main.num_parameters != 0 {
-        return Err("the main function has upvalues or parameters, which nothing gives it".into());
+    if chunk.functions[chunk.main].num_upvalues != 0 {
+        return Err("the main function has upvalues, which nothing gives it".into());
     }
     for (id, function) in chunk.functions.iter().enumerate() {
         let code = &function.instructions;
@@ -214,7 +250,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         }
         let prepared = matches!(code[0], Instruction::BC { op_code: LOP_PREPVARARGS, a, .. } if a == function.num_parameters);
         if function.is_vararg != prepared {
-            return Err(format!("prototype {id}: arguments without PREPVARARGS, or the other way round"));
+            return Err(format!("prototype {id}: a `...` that is not put aside"));
         }
         // Branch destinations, for instruction groups that must not be entered midway.
         let mut targets = vec![false; code.len()];
