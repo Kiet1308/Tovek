@@ -263,21 +263,42 @@ fn lines_tell_a_guard_from_a_nested_rest() {
             if a then
 
 
-                f()
+                f() g()
             end
         end",
-        "for i = 1, 2 do if not a then continue end f() end",
+        "for i = 1, 2 do if not a then continue end f() g() end",
     );
+    // Nor has a call put back: what stands beside it tells.
+    let mut program = parse("for i = 1, 2 do\nif a and f(i) then\n\n\nf() g() end end");
+    for expr in &mut program.tree.exprs {
+        if let Expr::Call { count: 1, marks, .. } = expr {
+            marks.restored = true;
+        }
+    }
+    again(&mut program.tree, false);
+    assert!(words(&text(program)).starts_with("for i = 1, 2 do if not a or not f(i) then"));
     // A name has no line of its own.
     lined(
         "for _, x in t do
             if not x then
 
 
+                f() g()
+            end
+        end",
+        "for _, x in t do if x then continue end f() g() end",
+    );
+    // One statement says it as shortly in the `if`.
+    lined(
+        "for i = 1, 2 do
+            if a then
+
+
+
                 f()
             end
         end",
-        "for _, x in t do if x then continue end f() end",
+        "for i = 1, 2 do if a then f() end end",
     );
     lined(
         "for i = 1, 2 do
