@@ -541,7 +541,11 @@ impl Shaper<'_> {
             if arms.len > 1 {
                 self.joins_arms(&mut arms);
             }
-            if !other.is_empty() && (self.shares_end(draft, arms, other) || self.leaves_else(draft, arms, other, around)) {
+            if !other.is_empty()
+                && (self.stores_test(draft, arms, other)
+                    || self.shares_end(draft, arms, other)
+                    || self.leaves_else(draft, arms, other, around))
+            {
                 continue;
             }
             if arms.len == 1 && other.is_empty() {
@@ -616,6 +620,45 @@ impl Shaper<'_> {
             }
             self.todo.push(Draft { stmt, lines: self.tree.lines_at(at), span, size, leaves });
         }
+    }
+
+    /// `if a == b then x = true else x = false end` is `x = a == b`.
+    fn stores_test(&mut self, draft: Draft, arms: List, other: List) -> bool {
+        let Arm { test, body, .. } = self.arms[arms.start as usize];
+        if arms.len != 1 {
+            return false;
+        }
+        let tree = &*self.tree;
+        let (&[Stmt::Assign { targets, values }], &[Stmt::Assign { targets: same, values: otherwise }]) =
+            (tree.block(body), tree.block(other))
+        else {
+            return false;
+        };
+        let (&[target], &[same]) = (tree.list(targets), tree.list(same)) else { return false };
+        let (&[value], &[otherwise]) = (tree.list(values), tree.list(otherwise)) else { return false };
+        let holds = match (tree.expr(value), tree.expr(otherwise)) {
+            (Expr::True, Expr::False) => true,
+            (Expr::False, Expr::True) => false,
+            _ => return false,
+        };
+        // Nothing of the target may be evaluated before the test.
+        let Expr::Local(local) = tree.expr(target) else { return false };
+        if tree.expr(same) != Expr::Local(local) || holds && !is_boolean(tree, test) {
+            return false;
+        }
+        let value = if holds { test } else { negate(self.tree, test, Use::Value, self.no_nan) };
+        let values = List { start: self.tree.args.len() as u32, len: 1 };
+        self.tree.args.push(value);
+        if let Some(Draft { stmt: Stmt::Declare { names, values: none @ List::EMPTY }, span, .. }) = self.done.last_mut()
+            && self.tree.bindings[names.range()] == [local]
+            && !may_read(self.tree, value, local)
+        {
+            *none = values;
+            span.include(draft.span);
+        } else {
+            self.todo.push(Draft { stmt: Stmt::Assign { targets, values }, size: 1, ..draft });
+        }
+        true
     }
 
     /// The statements all arms end with stand once behind the `if`.

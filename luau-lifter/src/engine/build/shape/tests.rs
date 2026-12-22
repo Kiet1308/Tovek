@@ -340,6 +340,15 @@ fn the_same_end_of_both_arms_stands_behind() {
 }
 
 #[test]
+fn a_test_can_be_stored() {
+    check("local x if a < 1 then x = true else x = false end", "local x = a < 1");
+    check("local x f() if a then x = false else x = true end", "local x f() x = not a");
+    check("local x if x == 1 then x = true else x = false end", "local x x = x == 1");
+    stays("local x if a then x = true else x = false end");
+    stays("if a < 1 then t.x = true else t.x = false end");
+}
+
+#[test]
 fn neighbours_that_do_the_same_are_one_arm() {
     check(
         "if a then f() elseif b == 1 then g() elseif c then g() elseif d then h() else g() end",

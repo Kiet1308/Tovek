@@ -54,6 +54,7 @@ fn a_negation_goes_in_where_it_gets_shorter() {
         ("not (a and b ~= 1)", "not a or b == 1"),
         ("not (a and b and c and d)", "not (a and b and c and d)"),
         ("not (a and (b or c == 1))", "not (a and (b or c == 1))"),
+        ("not (a or b ~= 1 and c ~= 2)", "not a and (b == 1 or c == 2)"),
         ("not (a == 1 and (b or c == 1))", "a ~= 1 or not b and c ~= 1"),
         ("not (not (a == b))", "a == b"),
     ]);
@@ -81,7 +82,7 @@ fn choices_between_booleans() {
     ]);
     // Of a nil the first is `false` and `a and b` is nil.
     stays(&["if a then b else false", "if a then true else false", "if a then true else b"]);
-    stays(&["if a then false else nil"]);
+    stays(&["if a then false else nil", "if a == 1 then true else nil"]);
 }
 
 #[test]

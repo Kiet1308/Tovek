@@ -61,19 +61,23 @@ impl Builder<'_, '_> {
 
     /// The value of a choice.
     pub(super) fn choice(&mut self, id: ChoiceId) -> Id {
+        use crate::op_code::OpCode::*;
         let Choice { tree, output, .. } = self.plan.choices[id.index()];
-        // `x + (c and 1 or 0)`: an operand of something larger reads better
-        // without the words of an `if`.
-        let operand = !self.plan.variable[output.index()].known()
-            && self.ir.ops.get(self.ir.value(output).reader.index()).is_some_and(|reader| {
-                use crate::op_code::OpCode::*;
-                matches!(
-                    reader.code,
-                    LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_ADDK | LOP_SUBK | LOP_MULK
-                        | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK | LOP_DIVRK | LOP_CONCAT | LOP_MINUS
-                )
-            });
-        self.nodes(tree, Use::Value, operand)
+        let mut wanted = Use::Value;
+        let mut operand = false;
+        if !self.plan.variable[output.index()].known()
+            && let Some(reader) = self.ir.ops.get(self.ir.value(output).reader.index())
+        {
+            match reader.code {
+                LOP_JUMPIF | LOP_JUMPIFNOT | LOP_NOT if self.ir.value(output).joined == 0 => wanted = Use::Test,
+                // `x + (c and 1 or 0)`: an operand of something larger reads
+                // better without the words of an `if`.
+                LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_ADDK | LOP_SUBK | LOP_MULK
+                | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK | LOP_DIVRK | LOP_CONCAT | LOP_MINUS => operand = true,
+                _ => {}
+            }
+        }
+        self.nodes(tree, wanted, operand)
     }
 
     /// `not` a value, as a boolean.
@@ -127,7 +131,13 @@ impl Builder<'_, '_> {
                     let base = base as usize;
                     let id = match chain {
                         Chain::Select => choose(self.tree, &mut ready, base, wanted, operand, no_nan),
-                        _ => join(self.tree, chain == Chain::And, &ready[base..]),
+                        _ => {
+                            let and = chain == Chain::And;
+                            if wanted == Use::Test {
+                                without_words(self.tree, &mut ready, base, and);
+                            }
+                            join(self.tree, and, &ready[base..])
+                        }
                     };
                     ready.truncate(base);
                     ready.push(id);
@@ -165,9 +175,30 @@ fn single(tree: &Tree, id: Id) -> Id {
     }
 }
 
+/// Takes the operands off a test that decide nothing: `a or false`.
+fn without_words(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
+    let mut kept = base;
+    for at in base..ready.len() {
+        let id = ready[at];
+        let says = match tree.expr(id) {
+            Expr::True => and,
+            Expr::False | Expr::Nil => !and,
+            _ => false,
+        };
+        if !says || kept == base && at + 1 == ready.len() {
+            ready[kept] = id;
+            kept += 1;
+        }
+    }
+    ready.truncate(kept);
+}
+
 /// `a and b and c`, or with `or`. An operand that is such a chain itself gives
 /// its operands: the value is that of the last one evaluated either way.
 pub(super) fn join(tree: &mut Tree, and: bool, operands: &[Id]) -> Id {
+    if let &[one] = operands {
+        return one;
+    }
     let start = tree.args.len();
     for &id in operands {
         match tree.expr(id) {
@@ -294,9 +325,12 @@ fn opposite(tree: &Tree, id: Id, no_nan: bool) -> Option<Expr> {
 
 /// Whether the negation says no more than the thing itself: `a ~= b` for
 /// `a == b`, `x` for `not x`.
-pub(super) fn negates_simply(tree: &Tree, id: Id, wanted: Use, no_nan: bool) -> bool {
+fn negates_simply(tree: &Tree, id: Id, wanted: Use, no_nan: bool, deep: u32) -> bool {
     match tree.expr(id) {
         Expr::True | Expr::False => true,
+        Expr::And(list) | Expr::Or(list) => {
+            deep != 0 && tree.list(list).iter().all(|&id| negates_simply(tree, id, wanted, no_nan, deep - 1))
+        }
         Expr::Unary { op: Unary::Not, value } => wanted == Use::Test || is_boolean(tree, value),
         _ => opposite(tree, id, no_nan).is_some(),
     }
@@ -312,7 +346,7 @@ fn distributes(tree: &Tree, operands: List, wanted: Use, no_nan: bool) -> bool {
             Expr::Local(_) | Expr::Global(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Call { .. } | Expr::Method { .. }
         )
     };
-    operands.iter().any(|&id| negates_simply(tree, id, wanted, no_nan)) || operands.len() <= 3 && operands.iter().all(short)
+    operands.iter().any(|&id| negates_simply(tree, id, wanted, no_nan, DEEP)) || operands.len() <= 3 && operands.iter().all(short)
 }
 
 /// Whether every part of it says what is not so.
@@ -396,7 +430,7 @@ fn choose(tree: &mut Tree, ready: &mut Vec<Id>, base: usize, wanted: Use, operan
     if ready.len() - kept == 2
         && tree.expr(ready[kept + 1]) == Expr::Nil
         && tree.expr(other) != Expr::Nil
-        && negates_simply(tree, ready[kept], Use::Test, no_nan)
+        && negates_simply(tree, ready[kept], Use::Test, no_nan, 0)
     {
         // The value first, nil as what is left.
         ready[kept] = negate(tree, ready[kept], Use::Test, no_nan);
@@ -416,11 +450,12 @@ fn without_if(tree: &mut Tree, test: Id, value: Id, other: Id, wanted: Use, oper
     };
     let same = |tree: &Tree, a: Id, b: Id| is_plain(tree, a) && tree.expr(a) == tree.expr(b);
     match (then, or) {
+        // `not a or nil` hides that there are two of them.
+        (Expr::False | Expr::True, Expr::Nil) | (Expr::Nil, Expr::True) => return None,
         (Expr::False, Expr::True) => return Some(negate(tree, test, wanted, no_nan)),
         (Expr::True, Expr::False) if exact => return Some(test),
         (_, Expr::False) if exact => return Some(join(tree, true, &[test, value])),
         (Expr::True, _) if exact => return Some(join(tree, false, &[test, other])),
-        (Expr::False, Expr::Nil) | (Expr::Nil, Expr::True) => return None,
         (Expr::False, _) => {
             let test = negate(tree, test, wanted, no_nan);
             return Some(join(tree, true, &[test, other]));
