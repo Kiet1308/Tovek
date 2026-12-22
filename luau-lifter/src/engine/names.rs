@@ -72,6 +72,8 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
         namer.decide(round != 0);
     }
     learned::fill(&mut namer);
+    // What waited for a name only other sources know.
+    namer.decide(true);
     let spelled = spell::spell(&mut namer, input);
     let types = types::annotations(&namer);
     let first = input.chunk.string_table.len() + tree.texts.len();

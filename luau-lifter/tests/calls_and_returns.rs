@@ -154,7 +154,7 @@ fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
         .unwrap_or_else(|failure| panic!("{}", failure.message))
         .source;
     assert!(source.contains(" = {\n\t0,\n\t1,\n\t2,\n"), "{source}");
-    assert!(source.contains("\tv(7, 8, 9),\n}\n"), "{source}");
+    assert!(source.contains("\tfn(7, 8, 9),\n}\n"), "{source}");
 }
 
 /// Luau builds a table in a register of its own and moves it to a variable a

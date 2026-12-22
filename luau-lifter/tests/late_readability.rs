@@ -271,8 +271,8 @@ fn flattened_do_blocks_come_back_over_the_local_limit() {
         let (name, expression) = declaration.split_once(" = ").unwrap();
         assert_ne!(name, base);
         assert_eq!(expression, format!("{base} + {i}"));
-        assert_eq!(lines.next().unwrap(), format!("\tlocal function c{i}(p)"));
-        assert_eq!(lines.next().unwrap(), format!("\t\treturn p + {name} * {}", i % 7));
+        assert_eq!(lines.next().unwrap(), format!("\tlocal function c{i}(x)"));
+        assert_eq!(lines.next().unwrap(), format!("\t\treturn x + {name} * {}", i % 7));
         assert_eq!(lines.next(), Some("\tend"));
         assert_eq!(lines.next().unwrap(), format!("\t{table}[{i}] = c{i}"));
         assert_eq!(lines.next(), Some("end"));
@@ -754,7 +754,7 @@ fn a_copy_inside_the_helpers_own_guard_is_the_whole_guard() {
 fn a_clock_timestamp_starting_at_zero_is_named_for_the_time_it_holds() {
     let source = decompile(COOLDOWN_TIMESTAMP);
     assert!(source.contains("local lastTime = 0"), "{source}");
-    assert!(source.contains("os.clock() - lastTime < p"), "{source}");
+    assert!(source.contains("os.clock() - lastTime < duration"), "{source}");
 }
 
 #[test]

@@ -164,7 +164,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             // What goes over many things is not called one, whoever says so;
             // and a kind is worth no name.
             let kind = super::weak(namer.pool.str(name)) || namer.pool.str(name) == "item";
-            if best.rank != 0 && kind {
+            if best.rank != 0 && best.noun && kind {
                 continue;
             }
             // That two are of a kind says less than any name.
@@ -223,11 +223,10 @@ impl Namer<'_> {
         };
         let from = self.local(from).filter(|from| self.named[from.index()].rank < SETTLED)?;
         let name = self.pool.str(named.name);
-        // Nobody says `enableds` or `t0s`.
-        if super::state::vague(name) || words::participle(name) || name.ends_with(|c: char| c.is_ascii_digit()) {
+        if super::state::vague(name) {
             return None;
         }
-        let many = words::plural(name)?;
+        let many = words::many(name)?;
         Some((from, Named { name: self.pool.word(many), ..named }))
     }
 

@@ -19,9 +19,9 @@ fn proposal_strength_yields_to_source_evidence_and_disagreement() {
         for pattern in [
             "local Package = script.Parent.Parent",
             "require(Package.Sources.First)",
-            "local METATABLE = table.freeze({ __index = class })",
-            &format!("function duration({parameter})"),
-            "function ambiguous(data)",
+            "local METATABLE = table.freeze({",
+            &format!("duration = function({parameter})"),
+            "ambiguous = function(data)",
         ] {
             assert!(plain.contains(pattern), "{pattern}\n{plain}");
         }

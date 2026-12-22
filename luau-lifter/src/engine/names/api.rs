@@ -285,6 +285,15 @@ pub(super) fn of_instance(method: &str) -> bool {
         | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA")
 }
 
+/// Properties and events only things drawn on a screen have.
+pub(super) fn on_screen(field: &str) -> bool {
+    matches!(field, "Text" | "Image" | "TextColor3" | "ImageColor3" | "BackgroundColor3" | "BackgroundTransparency"
+        | "TextTransparency" | "ImageTransparency" | "ImageRectOffset" | "Visible" | "LayoutOrder" | "AbsoluteSize"
+        | "AbsolutePosition" | "CanvasPosition" | "CanvasSize" | "AutoButtonColor" | "GroupTransparency" | "AnchorPoint"
+        | "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "Activated" | "ZIndex" | "PlaceholderText"
+        | "TextSize" | "TextStrokeTransparency" | "BorderSizePixel")
+}
+
 pub(super) fn of_string(method: &str) -> bool {
     matches!(method, "sub" | "gsub" | "gmatch" | "match" | "find" | "lower" | "upper" | "split" | "rep" | "byte" | "len"
         | "format")
