@@ -304,6 +304,10 @@ pub(in crate::engine) struct Site {
 pub(in crate::engine) enum Place {
     Made { pc: Pc, reg: Reg },
     Entered { pc: Pc, reg: Reg },
+    /// The function never looks at it there.
+    Nothing,
+    /// All that is left are the extra arguments of the caller: `...`.
+    Rest,
     Nil,
     Boolean(bool),
     Number(f64),

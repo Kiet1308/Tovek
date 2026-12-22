@@ -131,6 +131,8 @@ impl Walk<'_, '_> {
         let first = ir.operands(reader).first() == Some(&value);
         let table = self.is_table(maker);
         let used = match ir.op(reader).code {
+            // The function called is no operand, or no table.
+            _ if matches!(ir.op(reader).form, Form::Restored(_)) => false,
             LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_CALL | LOP_NAMECALL => first,
             // `({ Init = f }).Init()`
             LOP_GETTABLEKS if first => {
@@ -353,7 +355,7 @@ impl Walk<'_, '_> {
     /// `pairs((f()))`: the last operand of a call would give all it has.
     fn takes_parentheses(&self, maker: OpId, mut reader: OpId) -> bool {
         let ir = self.ir;
-        if !matches!(ir.op(maker).code, LOP_CALL | LOP_NAMECALL) || ir.op(maker).builtin.is_some() {
+        if ir.op(maker).builtin.is_some() || !self.gives_many(From::Op(maker)) {
             return false;
         }
         let mut value = ValueId(ir.op(maker).writes.start);
@@ -362,8 +364,15 @@ impl Walk<'_, '_> {
             reader = self.operands.reader[value.index()];
         }
         let op = ir.op(reader);
+        let takes_more = match op.form {
+            Form::Restored(at) => {
+                let call = &ir.restored[at as usize];
+                call.arguments.len() < usize::from(self.program.function(call.helper).num_parameters)
+            }
+            _ => op.reads.len() > 1,
+        };
         matches!(op.code, LOP_CALL | LOP_NAMECALL | LOP_SETLIST)
-            && op.reads.len() > 1
+            && takes_more
             && op.builtin.is_none()
             && !op.consumes.known()
             && ir.operands(reader).last() == Some(&value)
