@@ -203,9 +203,11 @@ impl Table {
                 .take_while(|(store, at)| key(store) == StoreKey::Number(f64::from(*at)));
             return if array > 0.0 && counted.count() as f64 >= array { array as usize } else { 0 };
         }
-        let listed =
-            |store: &OpId| matches!(key(store), StoreKey::Number(at) if at >= 1.0 && at <= array && at.fract() == 0.0);
-        let hashed = stores[..direct].iter().filter(|store| !listed(store)).count();
+        let mut sizes = Sizes::default();
+        for store in &stores[..direct] {
+            sizes = sizes.with(program, key(store), array);
+        }
+        let hashed = sizes.hashed();
         if hashed <= hash / 2 {
             return 0;
         }
@@ -214,24 +216,19 @@ impl Table {
         if hashed > hash && program.optimized && self.sized_by_names(program, ir, stores, hash) {
             return 0;
         }
-        let mut count = 0;
-        let mut names = true;
+        let mut sizes = Sizes::default();
         let mut data = true;
-        let mut taken = 0;
         for store in &stores[..direct] {
-            if !listed(store) {
-                if taken == hash {
-                    break;
-                }
-                taken += 1;
-                names &= name(program, key(store)).is_some();
+            let more = sizes.with(program, key(store), array);
+            if more.hashed() > hash {
+                break;
             }
+            sizes = more;
             let stored = *ir.operands(*store).last().expect("a store has a value");
             data &= ir.maker(stored).is_none_or(|maker| !ir.op(maker).closure.known());
-            count += 1;
         }
         // Of the two the literal reads better, unless functions stand in it.
-        if names && !data && !inside && taken <= TEMPLATE && program.optimized { 0 } else { count }
+        if !sizes.other && !data && !inside && sizes.hashed() <= TEMPLATE && program.optimized { 0 } else { sizes.count }
     }
 
     /// Whether the names stored to account for the size alone.
@@ -240,6 +237,32 @@ impl Table {
         names.sort_unstable();
         names.dedup();
         names.len() > hash / 2 && names.len() <= hash
+    }
+}
+
+/// What Luau makes a table for that has so many entries and no items.
+#[derive(Clone, Copy, Default)]
+struct Sizes {
+    count: usize,
+    /// `[1] = a, [2] = b` go to the array part, but not beside another key in
+    /// brackets.
+    listed: usize,
+    other: bool,
+}
+
+impl Sizes {
+    fn with(self, program: &Program<'_>, key: StoreKey, array: f64) -> Self {
+        let next = (self.listed + 1) as f64;
+        let listed = key == StoreKey::Number(next) && next <= array;
+        Self {
+            count: self.count + 1,
+            listed: self.listed + usize::from(listed),
+            other: self.other || !listed && name(program, key).is_none(),
+        }
+    }
+
+    fn hashed(self) -> usize {
+        if self.other { self.count } else { self.count - self.listed }
     }
 }
 
