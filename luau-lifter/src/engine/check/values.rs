@@ -278,7 +278,8 @@ impl Checker<'_, '_> {
             }
             Act::Statement => {
                 // Those the source has no words for alone.
-                if matches!(op.code, LOP_SETLIST | LOP_NEWCLASSMEMBER | LOP_CLOSEUPVALS)
+                if matches!(op.code, LOP_NEWCLASSMEMBER | LOP_CLOSEUPVALS)
+                    || op.code == LOP_SETLIST && !self.only_filled(id)
                     || !matches!(op.form, Form::Plain | Form::Boolean(_) | Form::Restored(_))
                     || op.effect == Effect::Control
                     || op.produces.known() && self.ir.packs[op.produces.index()].demand == Demand::Open
@@ -295,6 +296,22 @@ impl Checker<'_, '_> {
             return self.fault(id, "a function that has itself where it is not stored");
         }
         Ok(())
+    }
+
+    /// Whether `t[1] = a t[2] = b` is what a SETLIST does: nothing else had the
+    /// table, which could tell its stores from those of the program.
+    fn only_filled(&self, id: OpId) -> bool {
+        let ir = self.ir;
+        let table = ir.operands(id)[0];
+        let maker = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE);
+        !ir.op(id).consumes.known()
+            && maker.is_some_and(|maker| {
+                (maker.0 + 1..id.0).map(OpId).all(|op| {
+                    let reads = ir.operands(op);
+                    let fills = matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
+                    !reads[usize::from(fills).min(reads.len())..].contains(&table)
+                })
+            })
     }
 
     /// `local` in front of a statement for the variables that begin with it.

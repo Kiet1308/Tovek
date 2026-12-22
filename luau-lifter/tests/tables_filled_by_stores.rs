@@ -46,3 +46,17 @@ fn a_slot_stored_twice_is_no_entry_of_a_literal() {
     // Beside `[key]` Luau puts `[1]` in the hash part too.
     assert!(source.contains("local v = {}\n\tv[1] = callback(1)\n"), "{source}");
 }
+
+/// A function Luau copied into the middle of a constructor, whose call is not
+/// put back: `record("multi", 3)` stands between the variable that is read for
+/// the table and the items. No literal can say it, and the script was refused.
+/// Built with `luau-compile --binary -O2 -g0`.
+#[test]
+fn items_behind_a_statement_are_stored_one_by_one() {
+    let bytecode = include_bytes!("fixtures/items_behind_a_statement.luaubc");
+    let options = luau_lifter::DecompileOptions { no_deinline: true, ..Default::default() };
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, options).unwrap();
+    let [read, call, first, second] = ["[true] = ", "(\"multi\", 3)", "[1] = -3\n", "[2] = table.unpack("]
+        .map(|part| source.find(part).unwrap_or_else(|| panic!("no {part}: {source}")));
+    assert!(read < call && call < first && first < second, "{source}");
+}

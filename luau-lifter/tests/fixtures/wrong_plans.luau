@@ -371,4 +371,9 @@ function M.lesser(f, b)
 	local a = f()
 	return if a < b then 1 else a
 end
+function M.listed(f)
+	local t = { f(1), (f(2)) }
+	f(t)
+	return t
+end
 return M
