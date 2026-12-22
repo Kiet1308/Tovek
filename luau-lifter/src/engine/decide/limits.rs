@@ -100,8 +100,8 @@ fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
             own.partition_point(|other| other.start <= life.end) - from < longest
         };
         let mut fits = first.movable && short(first);
-        while let Some(life) = own.get(next).filter(|life| life.start <= last) {
-            fits &= short(life);
+        while fits && let Some(life) = own.get(next).filter(|life| life.start <= last) {
+            fits = short(life);
             last = last.max(life.end);
             next += 1;
         }
