@@ -288,7 +288,7 @@ fn a_value_a_loop_leaves_behind_is_declared_above_it() {
     let mut job = Request::new(include_bytes!("fixtures/value_between_loop_arms.luaubc"), 1);
     job.settings = DecompileOptions { no_deinline: true, ..Default::default() }.into();
     let source = job.execute().unwrap().source;
-    let copies = source.split("\t\tlocal foundItem\n\n\t\trepeat\n").skip(1).collect::<Vec<_>>();
+    let copies = source.split("\t\tlocal foundItem\n\t\trepeat\n").skip(1).collect::<Vec<_>>();
     assert_eq!(copies.len(), 2, "{source}");
     for copy in copies {
         assert!(copy.contains("\t\t\t\tfoundItem = item\n") && copy.contains("\n\t\tif foundItem then\n"), "{source}");
