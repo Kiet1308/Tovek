@@ -259,10 +259,11 @@ impl Shaper<'_> {
         }
         let run = self.run(other, taken);
         // `elseif not a then break else .. end` is `elseif a then .. else break`.
+        // Luau sends only the test of the second one straight out of the loop.
         if rest.is_some()
             && let Some(last) = self.arms.get_mut(run)
             && last.body.len == 1
-            && is_negative(self.tree, last.test)
+            && (matches!(self.tree.block(last.body), [Stmt::Break | Stmt::Continue]) || is_negative(self.tree, last.test))
         {
             last.test = negate(self.tree, last.test, Use::Test, self.no_nan);
             std::mem::swap(&mut last.body, &mut alternative);
