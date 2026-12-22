@@ -15,10 +15,12 @@
 mod compare;
 mod constant;
 mod ends;
+mod frames;
 mod operation;
 mod side;
 
 use super::{
+    CallFrames,
     program::Program,
     ssa::{self, *},
 };
@@ -75,9 +77,14 @@ struct Start<'a> {
     loops: u32,
 }
 
-pub(in crate::engine) fn recover<'a>(program: &'a Program<'a>, work: &mut Workspace) -> Recovered<'a> {
+pub(in crate::engine) fn recover<'a>(
+    program: &'a Program<'a>,
+    frames: CallFrames,
+    work: &mut Workspace,
+) -> Recovered<'a> {
     let lines = program.lines_tell();
     if program.texts.environment
+        || frames == CallFrames::Preserve
         || program.protos.len() < 2
         || lines && !program.protos.iter().any(|proto| proto.shares_lines)
     {
@@ -85,14 +92,14 @@ pub(in crate::engine) fn recover<'a>(program: &'a Program<'a>, work: &mut Worksp
     }
     let count = program.protos.len();
     let raw: Vec<OnceCell<Option<Side<'a>>>> = (0..count).map(|_| OnceCell::new()).collect();
-    let (mut calls, mut texts, mut unsaid, survivors) = find(program, work, &raw, lines, &vec![false; count]);
+    let (mut calls, mut texts, mut unsaid, survivors) = find(program, (frames, lines), work, &raw, &vec![false; count]);
     // Where a call of a small function was left in place, the compiler copied
     // no function at all: code like it was written by hand.
     let mut found = vec![0; count];
     calls.iter().flatten().for_each(|call| found[call.helper.index()] += 1);
     let banned: Vec<bool> = found.iter().zip(&survivors).map(|(&found, &left)| 0 < found && found <= left).collect();
     if banned.contains(&true) {
-        (calls, texts, unsaid, _) = find(program, work, &raw, lines, &banned);
+        (calls, texts, unsaid, _) = find(program, (frames, lines), work, &raw, &banned);
     }
     say(&mut calls, unsaid);
     let mut counts = vec![0; count];
@@ -110,9 +117,9 @@ type Calls = Vec<Vec<Restored>>;
 /// each function the compiler left where it could have copied it.
 fn find<'a>(
     program: &'a Program<'a>,
+    (frames, lines): (CallFrames, bool),
     work: &mut Workspace,
     raw: &[OnceCell<Option<Side<'a>>>],
-    lines: bool,
     banned: &[bool],
 ) -> (Calls, Vec<Box<str>>, Vec<Unsaid>, Vec<u32>) {
     let calls: Vec<OnceCell<Vec<Restored>>> = raw.iter().map(|_| OnceCell::new()).collect();
@@ -132,7 +139,7 @@ fn find<'a>(
             unsaid: Vec::new(),
         };
         let survivors = if lines { Vec::new() } else { finder.survivors() };
-        finder.search(banned);
+        finder.search(banned, frames);
         (finder.pool.texts, finder.unsaid, survivors)
     };
     let calls = calls.into_iter().map(|calls| calls.into_inner().unwrap_or_default()).collect();
@@ -250,7 +257,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     }
 
     /// Find the calls of all functions but `banned` ones.
-    fn search(&mut self, banned: &[bool]) {
+    fn search(&mut self, banned: &[bool], frames: CallFrames) {
         let program = self.program;
         let ids = || (0..program.protos.len() as u32).map(ProtoId);
         // The last function with code on each line.
@@ -269,6 +276,16 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             each_line(program.lines(id), |line| some |= copied(line, id));
             some && !banned[id.index()] && self.eligible(id)
         }).collect();
+        // Looked at only now: most chunks are done by the lines above.
+        let texts = program.texts;
+        let seen = if helpers.contains(&true) && texts.debug && (texts.info || texts.traceback) {
+            let callee = |id, side: &Side<'a>, value, op| self.function(id, side, side.read(value, side.before(op)).value);
+            frames::seen(|id| self.raw(id), program.protos.len() as u32, callee, frames == CallFrames::Relaxed)
+        } else {
+            Some(vec![false; program.protos.len()])
+        };
+        let Some(seen) = seen else { return };
+        let helpers: Vec<bool> = helpers.iter().zip(seen).map(|(&helper, seen)| helper && !seen).collect();
         let starts_of = |this: &Self, id: ProtoId, side| {
             let mut starts = this.starts(side, id);
             starts.retain(|start| if this.lines { copied(start.line, id) } else { start.key != BARE });
@@ -354,11 +371,6 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let program = self.program;
         let mut left = vec![0; program.protos.len()];
         let ids = || (0..program.protos.len() as u32).map(ProtoId);
-        let made = |side: &Side<'_>, home: ProtoId, value: ValueId| {
-            let op = side.ir.op(side.ir.maker(value)?);
-            let child = side.ir.closures.get(op.closure.index())?.child;
-            program.creation(child).filter(|at| at.home == home && at.pc == op.pc).map(|_| child)
-        };
         for id in ids() {
             let Some(side) = self.raw(id) else { continue };
             let ir = &side.ir;
@@ -368,12 +380,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     continue;
                 }
                 let held = side.read(ir.operands(op)[0], side.before(op));
-                let helper = made(side, id, held.value).or_else(|| {
-                    let load = ir.maker(held.value).filter(|&load| ir.op(load).code == LOP_GETUPVAL)?;
-                    let slot = usize::from(Word::from(ir.word(load)).b);
-                    let Some(Identity::Value(home, held)) = self.variables(id)[slot] else { return None };
-                    made(self.raw(home)?, home, held.value)
-                });
+                let helper = self.function(id, side, held.value);
                 let Some(helper) = helper else { continue };
                 let open = ir.packs.get(call.produces.index()).is_some_and(|pack| pack.demand == Demand::Open);
                 let mut around = Some(id);
@@ -386,6 +393,21 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
         }
         left
+    }
+
+    /// The function of the chunk a value is.
+    fn function(&self, id: ProtoId, side: &Side<'_>, value: ValueId) -> Option<ProtoId> {
+        let made = |side: &Side<'_>, home: ProtoId, value: ValueId| {
+            let op = side.ir.op(side.ir.maker(value)?);
+            let child = side.ir.closures.get(op.closure.index())?.child;
+            self.program.creation(child).filter(|at| at.home == home && at.pc == op.pc).map(|_| child)
+        };
+        made(side, id, value).or_else(|| {
+            let load = side.ir.maker(value).filter(|&load| side.ir.op(load).code == LOP_GETUPVAL)?;
+            let slot = usize::from(Word::from(side.ir.word(load)).b);
+            let Some(Identity::Value(home, held)) = self.variables(id)[slot] else { return None };
+            made(self.raw(home)?, home, held.value)
+        })
     }
 
     /// Whether the compiler copies a function wherever it is called.
