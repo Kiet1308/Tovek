@@ -191,6 +191,23 @@ fn what_the_compiler_decides_anew_for_each_copy_makes_no_difference() {
     }
 }
 
+/// `luau-compile --binary -O2 -g1 arguments_seen_in_parts.luau`
+#[test]
+fn an_argument_is_put_together_from_the_bits_that_show() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/arguments_seen_in_parts.luaubc"), 1).execute().unwrap().source;
+    for call in [
+        // `band(by, 0xFFFF)` and `rshift(by, 16)`; `0 * first` stands behind the rest.
+        " = widen(#entries, 7, 2246822535) -- inferred equivalent call\n",
+        " = widen(0, v, 3) -- inferred equivalent call\n",
+        "\nflags(80, \"small\") -- inferred equivalent call\n",
+        // `300 + i` is `i + 300` where the compiler knows both for numbers.
+        "\nplace(300, tostring(v)) -- inferred equivalent call\n",
+        "\nplace(#entries, \"a longer name\")\n",
+    ] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+}
+
 /// `bind(player.Character)`, whose copy holds one of `reset()`: what that stores
 /// in the variables closures share is what they hold behind the outer call too.
 /// "a register nothing has written": without it the closure behind the copy took
@@ -220,5 +237,9 @@ fn a_loop_that_changes_what_it_was_given_is_no_copy_of_one_that_does_not() {
 fn the_end_of_a_copy_is_no_call_of_the_function() {
     let bytecode = include_bytes!("fixtures/end_of_a_folded_copy.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
-    assert!(!source.contains("inferred") && source.contains("if SLOW then\n\tend\n"), "{source}");
+    let (solved, not) = source.split_at(source.find("local function mix(").expect("the second function"));
+    assert!(!not.contains("inferred") && not.contains("if SLOW then\n\tend\n"), "{source}");
+    // Here the bits that show say what the arguments were, as far as it matters.
+    assert!(solved.contains(" = product(0, x, 2654404608, 51847) -- inferred equivalent call\n"), "{source}");
+    assert!(!solved.contains("nil"), "{source}");
 }

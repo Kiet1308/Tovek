@@ -106,7 +106,7 @@ impl<'a> Pool<'a> {
 
     /// Whether [`Self::fold`] knows a library function.
     pub fn folds(builtin: u8) -> bool {
-        matches!(builtin, 2..=13 | 16..=19 | 21..=32 | 35 | 36 | 38..=41 | 43..=48 | 55 | 56 | 89)
+        matches!(builtin, 2..=13 | 16..=19 | 21..=41 | 43..=48 | 55 | 56 | 59 | 89)
     }
 
     pub fn constant(constant: &Constant) -> Const<'_> {
@@ -263,13 +263,26 @@ impl<'a> Pool<'a> {
             *number = operand.as_number()?;
         }
         let [x, y, z, ..] = numbers;
-        let bits = |value: f64| (value.trunc() % 4_294_967_296.0) as i64 as u32;
         let all = |start: u32, join: fn(u32, u32) -> u32| {
-            f64::from(numbers[..count].iter().fold(start, |all, &value| join(all, bits(value))))
+            f64::from(numbers[..count].iter().fold(start, |all, &value| join(all, whole(value))))
         };
         let small = |shift: f64| (0.0..32.0).contains(&shift).then_some(shift as u32);
+        // The bits of a field, if there is one.
+        let field = |start: f64, width: f64| {
+            let (start, width) = (start as i32, width as i32);
+            (start >= 0 && width > 0 && start.checked_add(width)? <= 32).then_some((start, u32::MAX >> (32 - width)))
+        };
         const DEGREE: f64 = PI / 180.0;
         let value = match (builtin, count) {
+            (33, 1..) => return Some(Const::Boolean(all(u32::MAX, |a, b| a & b) != 0.0)),
+            (34 | 59, 2 | 3) => {
+                let (start, mask) = field(y, if count == 2 { 1.0 } else { z })?;
+                f64::from(whole(x) >> start & mask)
+            }
+            (37, 3 | 4) => {
+                let (start, mask) = field(z, if count == 3 { 1.0 } else { numbers[3] })?;
+                f64::from(whole(x) & !(mask << start) | (whole(y) & mask) << start)
+            }
             (2, 1) => x.abs(),
             (7, 1) => x.ceil(),
             (12, 1) => x.floor(),
@@ -300,14 +313,14 @@ impl<'a> Pool<'a> {
             (29, 1..) => all(u32::MAX, |a, b| a & b),
             (31, 1..) => all(0, |a, b| a | b),
             (32, 1..) => all(0, |a, b| a ^ b),
-            (30, 1) => f64::from(!bits(x)),
-            (36, 2) => f64::from(bits(x) << small(y)?),
-            (39, 2) => f64::from(bits(x) >> small(y)?),
-            (28, 2) => f64::from((bits(x) as i32 >> small(y)?) as u32),
-            (35, 2) => f64::from(bits(x).rotate_left(small(y)?)),
-            (38, 2) => f64::from(bits(x).rotate_right(small(y)?)),
-            (55, 1) => f64::from(bits(x).leading_zeros()),
-            (56, 1) => f64::from(bits(x).trailing_zeros()),
+            (30, 1) => f64::from(!whole(x)),
+            (36, 2) => f64::from(whole(x) << small(y)?),
+            (39, 2) => f64::from(whole(x) >> small(y)?),
+            (28, 2) => f64::from((whole(x) as i32 >> small(y)?) as u32),
+            (35, 2) => f64::from(whole(x).rotate_left(small(y)?)),
+            (38, 2) => f64::from(whole(x).rotate_right(small(y)?)),
+            (55, 1) => f64::from(whole(x).leading_zeros()),
+            (56, 1) => f64::from(whole(x).trailing_zeros()),
             _ => return None,
         };
         Some(Const::number(value))
@@ -368,6 +381,47 @@ impl<'a> Pool<'a> {
         };
         Some(Const::number(value))
     }
+
+    /// Which bits of the operand at `at` show in these of the result, and what
+    /// they are: `(which, bits)`.
+    pub fn uncover(rule: Rule, operands: &[Option<Const<'_>>], at: usize, (shown, bits): (u32, u32)) -> Option<(u32, u32)> {
+        let Rule::Library(builtin) = rule else { return None };
+        let mut others = (operands.iter().enumerate().filter(|&(other, _)| other != at))
+            .map(|(_, known)| Some(whole(known.as_ref()?.as_number()?)));
+        if let 29 | 31 | 32 = builtin {
+            let others: Vec<u32> = others.collect::<Option<_>>()?;
+            return Some(match builtin {
+                29 => (others.iter().fold(shown, |all, one| all & one), bits),
+                31 => (others.iter().fold(shown, |all, one| all & !one), bits),
+                _ => (shown, others.iter().fold(bits, |all, one| all ^ one)),
+            });
+        }
+        if (builtin, at) == (30, 0) {
+            return Some((shown, !bits));
+        }
+        let by = others.next()??;
+        if at != 0 || by > 31 {
+            return None;
+        }
+        let back: fn(u32, u32) -> u32 = match builtin {
+            36 => |bits, by| bits >> by,
+            28 | 39 => |bits, by| bits << by,
+            35 => u32::rotate_right,
+            38 => u32::rotate_left,
+            34 | 59 => {
+                let width = others.next().unwrap_or(Some(1))?;
+                let field = u32::MAX.checked_shr(32u32.checked_sub(width)?).unwrap_or(0);
+                return Some(((shown & field) << by, bits << by));
+            }
+            _ => return None,
+        };
+        Some((back(shown, by), back(bits, by)))
+    }
+}
+
+/// A number as the functions of `bit32` take it.
+fn whole(value: f64) -> u32 {
+    (value.trunc() % 4_294_967_296.0) as i64 as u32
 }
 
 fn modulo(a: f64, b: f64) -> f64 {
