@@ -842,6 +842,11 @@ fn compile_error_source(message: &str, output: &mut impl std::fmt::Write) -> std
 fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecode_validate::Seen]) -> Result<(), String> {
     use crate::{instruction::Instruction, op_code::OpCode};
     use deserializer::constant::Constant;
+    const PREPARES: u128 = bytecode_validate::set(&[OpCode::LOP_FORGPREP_NEXT, OpCode::LOP_FORGPREP_INEXT]);
+    const CHECKED: u128 = bytecode_validate::set(&[
+        OpCode::LOP_FASTCALL, OpCode::LOP_FASTCALL1, OpCode::LOP_FASTCALL2, OpCode::LOP_FASTCALL2K, OpCode::LOP_FASTCALL3,
+        OpCode::LOP_FASTPCALL, OpCode::LOP_CMPPROTO,
+    ]);
     let spelled_nan = |value: f64| !value.is_nan() || value.to_bits() << 1 == 0x7ff8_0000_0000_0000 << 1;
     let spelled_component = |value: f32| !value.is_nan() || value.to_bits() << 1 == 0x7fc0_0000 << 1;
     for (prototype, (function, seen)) in chunk.functions.iter().zip(seen).enumerate() {
@@ -851,20 +856,13 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecod
         };
         // The function each register was last loaded with in straight-line
         // code: the generator a generic loop is prepared over.
-        let prepares = seen.any(&[OpCode::LOP_FORGPREP_NEXT, OpCode::LOP_FORGPREP_INEXT]);
+        let prepares = seen.any(PREPARES);
         let mut generators = vec![Generator::Unknown; if prepares { 256 } else { 0 }];
         let targets = if prepares { jump_targets(&function.instructions) } else { Vec::new() };
-        let some = prepares || seen.any(&[
-            OpCode::LOP_NAMECALL, OpCode::LOP_NAMECALLUDATA, OpCode::LOP_FASTCALL, OpCode::LOP_FASTCALL1, OpCode::LOP_FASTCALL2,
-            OpCode::LOP_FASTCALL2K, OpCode::LOP_FASTCALL3, OpCode::LOP_FASTPCALL, OpCode::LOP_CMPPROTO,
-        ]);
-        let mut pc = if some { 0 } else { function.instructions.len() };
-        while let Some(instruction) = function.instructions.get(pc) {
-            let (Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. }) =
-                *instruction;
-            let at = pc;
-            pc += if op_code.has_aux() { 2 } else { 1 };
-            let pc = at;
+        let some = prepares || seen.odd_method || seen.any(CHECKED);
+        let code = if some { &function.instructions[..] } else { &[] };
+        for pc in bytecode_validate::starts(code) {
+            let instruction = &code[pc];
             if prepares && targets[pc] {
                 generators.fill(Generator::Unknown);
             }
