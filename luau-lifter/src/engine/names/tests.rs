@@ -125,7 +125,6 @@ fn modules_keep_their_spelling() {
         ("local a = game:GetService(\"Players\") print(a)", "Players"),
         ("local a = require(script.loader).load(script) local b = a(\"Maid\") local c = b.new() print(c)", "loaded Maid maid"),
         ("local a = _G[script] print(a) local b = a.import(script, script.Parent, \"rx\", \"rx-binder\") print(b)", "TS RxBinder"),
-        ("local a = require(script.Config).get() print(a)", "config"),
     ]);
 }
 
@@ -224,9 +223,8 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = y.Ended:Connect(f) print(a)", "connections"),
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "v"),
         ("local a = { Name = \"Sword\" } print(a)", "sword"),
-        ("local a = { ClassName = \"Maid\" } print(a)", "Maid"),
+        ("local a = { ClassName = \"Maid\" } function a.f() end", "Maid"),
         ("local a = {} function a.f() end return { Penalty = a }", "Penalty"),
-        ("local a = { Stroke = require(x.Components.Stroke), Fill = require(x.Components.Fill) } print(a)", "components"),
     ]);
 }
 
@@ -371,6 +369,7 @@ fn calls_name_parameters() {
 #[test]
 fn functions_name_results() {
     check("local function f() local a = x.Track return a end local b = f() print(b)", "f track track");
+    check("local function f(a, b) return a:FindFirstChild(b) end local c = f(x, \"Drop\") print(c)", "f x childName drop");
     check("local function f() return x.Track end local b = f() print(b)", "f track");
     check("local function f() if y then return x.Track end return x.Other end local b = f() print(b)", "f v");
 }

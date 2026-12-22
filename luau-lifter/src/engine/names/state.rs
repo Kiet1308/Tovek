@@ -130,9 +130,6 @@ impl<'t> Namer<'t> {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
             Expr::Call { .. } => match self.callee(value) {
                 Some(("", "setmetatable")) => {
-                    if let Some(class) = self.arguments(value).get(1).and_then(|&meta| self.text_of(meta)) {
-                        best.offer(class, 92);
-                    }
                     if self.is_built(local, value) {
                         best.offer("self", 59);
                     }
@@ -173,7 +170,6 @@ impl<'t> Namer<'t> {
                     best.offer(name.to_owned(), rank.min(60) - 1);
                 }
             }
-            Expr::Function(_) if best.rank() <= 30 => self.dispatched(uses, best),
             _ => {}
         }
         if own::loads(self, value) && own::member(self, value).is_none() && self.callee(value) != Some(("", "require")) {
@@ -219,32 +215,6 @@ impl<'t> Namer<'t> {
         {
             best.offer("message", 62);
         }
-    }
-
-    /// `if name == "Open" then return f(...)`: `f` opens.
-    fn dispatched(&self, uses: &[Use], best: &mut Best) {
-        let mut said = Agreed::Unseen;
-        for used in uses.iter().filter(|used| used.kind == Kind::Callee) {
-            let Some(name) = self.arm_of(used.node) else { return };
-            said.note(name);
-        }
-        if let Some(name) = said.on() {
-            best.offer(name.to_owned(), 61);
-        }
-    }
-
-    /// The word whose arm only returns this call.
-    fn arm_of(&self, call: Id) -> Option<&'t str> {
-        let at = self.tree.stmts.iter().position(|&statement| {
-            matches!(statement, Stmt::Return(values) if self.tree.list(values) == [call])
-        })?;
-        let arm = self.tree.arms.iter().find(|arm| arm.body.len == 1 && arm.body.start as usize == at)?;
-        let Expr::Binary { op: Binary::Equal, left, right } = self.tree.expr(arm.test) else { return None };
-        let name = self.local(left).and_then(|_| match self.tree.expr(right) {
-            Expr::String(name) => Some(self.text(name)),
-            _ => None,
-        })?;
-        (name.len() <= 32 && words::legal(name.as_bytes())).then_some(name)
     }
 
     /// `setmetatable({}, Class)` that its function returns: the `self` of a
@@ -471,7 +441,7 @@ impl<'t> Namer<'t> {
                 if name == "now" { "Time".to_owned() } else { words::capitalized(noun.unwrap_or(name)) }
             });
         if searched {
-            best.offer("found".to_owned() + &noun.unwrap_or_default(), 38);
+            best.offer("found".to_owned() + &noun.unwrap_or_default(), 35);
         } else {
             let kept = if self.census.bindings[local.index()].stores == 1 { "previous" } else { "last" };
             // Without a noun it waits for one.
@@ -515,23 +485,6 @@ impl<'t> Namer<'t> {
 
     // ---- tables
 
-    /// The name a table of methods gives itself: `__tostring` returns it.
-    fn text_of(&self, table: Id) -> Option<String> {
-        let Expr::Table { items } = self.bare(table) else { return None };
-        self.tree.items[items.range()].iter().find_map(|item| match (item.key, self.tree.expr(item.value)) {
-            (Key::Name(name), Expr::Function(function)) if self.text(name) == "__tostring" => {
-                let body = self.tree.functions[function.index()].body;
-                let &[Stmt::Return(values)] = self.tree.block(body) else { return None };
-                let &[value] = self.tree.list(values) else { return None };
-                match self.tree.expr(value) {
-                    Expr::String(name) => Some(self.text(name)).filter(|name| words::type_like(name)).map(str::to_owned),
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
-    }
-
     fn table(&self, local: Local, table: Id, empty: bool, best: &mut Best) {
         let uses = self.census.uses(local);
         let Expr::Table { items } = self.bare(table) else { return };
@@ -561,27 +514,22 @@ impl<'t> Namer<'t> {
                 _ => {}
             }
         }
+        let function = |value: Id| value != NONE && matches!(self.tree.expr(value), Expr::Function(_));
+        let functions = items.iter().any(|item| function(item.value))
+            || uses.iter().any(|used| used.kind == Kind::FieldSet && function(used.other));
         if let Some(Some(class)) = class.on() {
-            best.offer(class.to_owned(), 92);
+            // Without functions it is a record of one, not the class.
+            best.offer(if functions { class.to_owned() } else { words::uncapitalized(class) }, 92);
         }
         if let Some(Some(name)) = name.on() && !dynamic {
             best.offer(name, 75);
-        }
-        if let Some(name) = self.behind_public(uses) {
-            best.offer(name, 90);
         }
         if uses.iter().any(|used| used.kind == Kind::Argument && used.slot == 0
             && self.callee(used.node) == Some(("", "setmetatable")) && self.is_built(local, used.node))
         {
             best.offer("self", 59);
         }
-        if !items.is_empty() && items.iter().all(|item| item.key != Key::Next && self.callee(item.value) == Some(("", "require"))) {
-            best.offer(self.folder(items.iter().map(|item| self.arguments(item.value)[0])), 45);
-        }
         // `{ __mode = "k" }` is a metatable and no class.
-        let function = |value: Id| value != NONE && matches!(self.tree.expr(value), Expr::Function(_));
-        let functions = items.iter().any(|item| function(item.value))
-            || uses.iter().any(|used| used.kind == Kind::FieldSet && function(used.other));
         if functions && self.is_class(local) || empty && (self.is_class(local) || uses.iter().any(|used| used.kind == Kind::Receiver)) {
             best.offer("class", 34);
         }
@@ -600,45 +548,6 @@ impl<'t> Namer<'t> {
             Kind::FieldSet | Kind::IndexSet => self.tree.expr(used.node),
             _ => Expr::Nil,
         }
-    }
-
-    /// `getmetatable(Public).__index = internal`.
-    fn behind_public(&self, uses: &[Use]) -> Option<String> {
-        let base = uses.iter().find_map(|used| match used.kind {
-            Kind::Stored if self.text(used.text()) == "__index" => match self.tree.expr(used.other) {
-                Expr::Field { base, .. } if self.callee(base) == Some(("", "getmetatable")) => Some(base),
-                _ => None,
-            },
-            _ => None,
-        })?;
-        let &[public] = self.arguments(base) else { return None };
-        let (name, _) = self.name(self.local(public)?);
-        words::type_like(name).then(|| name.to_owned() + "Internal")
-    }
-
-    /// The deepest folder with a plural name that holds all modules of a table.
-    fn folder(&self, paths: impl Iterator<Item = Id>) -> String {
-        let mut common: Option<Vec<&str>> = None;
-        for path in paths {
-            let mut folders = Vec::new();
-            let mut at = path;
-            while let Expr::Field { base, name } = self.tree.expr(at) {
-                folders.push(self.text(name));
-                at = base;
-            }
-            folders.reverse();
-            folders.pop();
-            common = Some(match common {
-                None => folders,
-                Some(mut shared) => {
-                    shared.truncate(shared.iter().zip(&folders).take_while(|(a, b)| a == b).count());
-                    shared
-                }
-            });
-        }
-        common.unwrap_or_default().into_iter().rev()
-            .find(|name| name.len() > 3 && name.ends_with('s') && !name.ends_with("ss") && name.bytes().all(|b| b.is_ascii_alphabetic()))
-            .and_then(|name| words::camel(&words::uncapitalized(name))).unwrap_or_else(|| "modules".to_owned())
     }
 
     /// What a table is filled with, and what is done with it then.
@@ -726,7 +635,7 @@ impl<'t> Namer<'t> {
                 None => best.offer("set", 32),
             }
         } else if let Some(value) = word(values) && let Some(many) = words::plural(value) {
-            match word(keys).filter(|key| !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase())) {
+            match word(keys).filter(|&key| key != value && !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase())) {
                 Some(key) => best.offer(format!("{many}By{}", words::capitalized(key)), 53),
                 None => best.offer(many, 52),
             }

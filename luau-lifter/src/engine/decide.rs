@@ -148,11 +148,13 @@ pub(in crate::engine) struct Tail {
 pub(in crate::engine) enum How {
     /// The tail only loads constants: they are stored above the body.
     Hoist,
-    /// `if v == nil then tail end`: every exit leaves a value that is not nil.
-    Unset(VarId),
+    /// `if v == nil then tail end` for the variable of this join: every exit
+    /// brings it a value that is not nil.
+    Unset(ValueId),
     /// The one statement of the tail is written on every way that gets there.
     Repeat,
-    /// `if not found then tail end`, with a flag the exits set.
+    /// `if not found then tail end`, with a flag the exits set. The variable is
+    /// made after the control flow is known.
     Flag(VarId),
 }
 
@@ -262,6 +264,52 @@ pub(in crate::engine) struct Plan {
     /// Beside [`Ir::blocks`]: the block whose straight line each continues:
     /// both run whenever either does.
     pub line: Vec<BlockId>,
+}
+
+/// How much the plan may move. The second is the answer when a plan of the
+/// first kind does not pass the checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) enum Style {
+    #[default]
+    Readable,
+    /// One variable per register between the closes of its cells, and nothing
+    /// written past an operation with an effect.
+    Plain,
+}
+
+/// What [`flow`] has to know about values to tell an operand from a statement.
+/// Made before it from facts alone; an order that cannot be kept adds a cut.
+#[derive(Debug, Default)]
+pub(in crate::engine) struct Operands {
+    /// Beside [`Ir::values`]: has to be a variable, whoever reads it.
+    pub forced: Vec<bool>,
+    /// Beside [`Ir::ops`]: the literal a store is an entry of.
+    pub entry: Vec<LiteralId>,
+    /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
+    pub cut: Vec<bool>,
+}
+
+/// A stretch of the program in which a variable can be declared: the function,
+/// an arm, the body of a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Range {
+    /// The range around it; the function's own is its own parent.
+    pub parent: u32,
+    pub depth: u32,
+    /// The statement of the parent it belongs to: arms of one `if` share it.
+    pub opener: OpId,
+    pub first: BlockId,
+    pub end: BlockId,
+    /// The loop whose body it is, an index into [`Plan::loops`].
+    pub around: Option<u32>,
+}
+
+/// Where the blocks stand, for whoever decides where variables are declared.
+#[derive(Debug, Default)]
+pub(in crate::engine) struct Ranges {
+    pub ranges: Vec<Range>,
+    /// Beside [`Ir::blocks`].
+    pub of: Vec<u32>,
 }
 
 impl Plan {
