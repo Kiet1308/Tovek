@@ -144,7 +144,8 @@ impl Variables {
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
             // An operand of the initializer is none of them.
             let result = matches!(value.definition, Definition::Result(_));
-            if (value.joined == 0 || self.is_inner(at)) && !operands.forced[at] && result {
+            let apart = (value.joined == 0 || self.is_inner(at)) && !operands.forced[at];
+            if result && (apart || !operands.used(ir, ValueId(at as u32))) {
                 continue;
             }
             let first = &mut self.ranged[value.range.index()];
@@ -172,6 +173,7 @@ impl Variables {
         }
         for (at, value) in ir.values.iter().enumerate() {
             let own = self.is_inner(at)
+                || !operands.used(ir, ValueId(at as u32)) && !matches!(value.definition, Definition::Parameter)
                 || self.counts[webs.root(ValueId(at as u32)).index()] != 0
                 || match value.definition {
                     Definition::Parameter => false,
@@ -236,6 +238,9 @@ impl Variables {
                 }
                 for value in op.writes.range() {
                     let reg = usize::from(ir.values[value].reg.0);
+                    if !operands.used(ir, ValueId(value as u32)) && !matches!(op.form, Form::For { .. }) {
+                        continue;
+                    }
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
                     if self.is_inner(value) || !operands.forced[value] && ir.values[value].joined == 0 {

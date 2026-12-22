@@ -41,6 +41,9 @@ fn main() {
             errors.entry(text).or_insert((0, at)).0 += 1;
         }
         println!("{mode}: {} files in {:.2} s, {} errors", files.len(), start.elapsed().as_secs_f64(), errors.values().map(|e| e.0).sum::<usize>());
+        if let Some(report) = lab::report() {
+            println!("  {report}");
+        }
         let mut errors: Vec<_> = errors.into_iter().collect();
         errors.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
         for (text, (count, at)) in errors.into_iter().take(40) {
@@ -69,7 +72,7 @@ fn main() {
         });
         fs::write(file, all.collect::<String>()).unwrap();
     } else if let Some(folder) = args.get(3) {
-        for (at, out) in done.iter().enumerate() {
+        for (at, out) in done.iter().enumerate().filter(|(_, out)| out.as_ref().map_or(true, |text| !text.is_empty())) {
             let path = format!("{folder}/{at:05}_{}.luau", files[at].0.replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
             fs::create_dir_all(folder).unwrap();
             fs::write(path, out.as_ref().map_or_else(|error| format!("-- ERROR {error}\n"), Clone::clone)).unwrap();
