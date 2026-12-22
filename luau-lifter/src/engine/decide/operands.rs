@@ -166,10 +166,17 @@ fn nothing_made(op: &Op) -> Act {
 
 /// A recorded range of native code starts above the initializer. What the
 /// next value of the register is made of is an operand there:
-/// `local x = a.b.c` writes it twice.
+/// `local x = a.b.c` writes it twice. And without a name to say, one that is
+/// only returned needs no variable. A function names it, though, and a call
+/// would be one in parentheses.
 fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
     if !ir.ranges[value.range.index()].native {
         return false;
+    }
+    let says = matches!(value.definition, Definition::Result(maker)
+        if ir.op(maker).closure.known() || ir.op(maker).effect == Effect::Call && value.kind == Kind::Unknown);
+    if uses == 1 && value.joined == 0 && !says && ir.op(reader).code == LOP_RETURN {
+        return ir.op(reader).reads.len() == 1;
     }
     // `local x = a and b or c`: each operand is there for the join alone.
     if value.joined == 1 {

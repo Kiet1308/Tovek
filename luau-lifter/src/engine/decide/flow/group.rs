@@ -109,6 +109,14 @@ impl Flow<'_, '_> {
             let step = ir.op(OpId(block.ops.end - 1));
             if step.form == Form::Step {
                 let head = ir.edges[block.out.start as usize].target;
+                // Nothing goes round, and Luau sent a jump to its last `return`
+                // from outside: not a loop any more.
+                let entered = |inside: usize| {
+                    ir.entries(BlockId(inside as u32)).iter().any(|edge| ir.edges[edge.index()].source < head)
+                };
+                if !block.live && (head.index() + 1..at).any(entered) {
+                    continue;
+                }
                 work.barrier[at] = true;
                 work.barrier[head.index()] = true;
                 if step.code == LOP_JUMPBACK && ir.block(head).live {
