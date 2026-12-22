@@ -22,7 +22,7 @@ pub(super) enum Frame {
 /// An expression without a name stands in place up to this many nodes, in a
 /// statement of up to that many.
 const SHORT: u16 = 8;
-const STATEMENT: u16 = 24;
+const STATEMENT: u16 = 16;
 
 /// Deeper expressions are split.
 const DEEP: u8 = 100;
@@ -293,6 +293,10 @@ impl Walk<'_, '_> {
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
         }
+        // `a.b():C()` is long enough before something else is done with it.
+        if self.is_method_of_call(maker) && ir.op(reader).code == LOP_NAMECALL && ir.operands(reader)[0] == value {
+            return false;
+        }
         // An interpolated string shows values, it does not make them.
         if seen.holds & ACTS != 0 && self.is_text(reader) {
             return false;
@@ -377,6 +381,15 @@ impl Walk<'_, '_> {
             && op.builtin.is_none()
             && !op.consumes.known()
             && ir.operands(reader).last() == Some(&value)
+    }
+
+    /// `f():Name()`
+    fn is_method_of_call(&self, maker: OpId) -> bool {
+        let ir = self.ir;
+        ir.op(maker).code == LOP_NAMECALL
+            && ir.maker(ir.operands(maker)[0]).is_some_and(|object| {
+                ir.op(object).effect == Effect::Call && self.plan.acts[object.index()] == Act::Place
+            })
     }
 
     /// `` `a{b}` `` is a call of `format` on the text.

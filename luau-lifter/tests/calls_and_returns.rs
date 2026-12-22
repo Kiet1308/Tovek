@@ -194,3 +194,12 @@ fn arguments_of_a_copy_in_native_code_are_no_variables() {
         assert!(!source.contains("local char") && !source.contains("local depth"), "{source}");
     });
 }
+
+/// A variable that every arm stores once and only the `return` below reads.
+#[test]
+fn a_value_carried_to_the_return_is_returned_where_it_is_made() {
+    outputs(include_bytes!("fixtures/boolean_choice.luaubc"), |source| {
+        assert!(source.contains(" then\n\t\treturn value == value2\n\tend\n\treturn false\nend"), "{source}");
+        assert!(!source.contains("local v\n"), "{source}");
+    });
+}
