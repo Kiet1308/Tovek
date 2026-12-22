@@ -432,6 +432,7 @@ pub(in crate::engine) fn decide(
         if order.stuck {
             return Err(Pc(0).fault("an order no statements can have"));
         }
+        order.cuts.extend(plan.jumped_over(ir).filter(|block| !operands.cut[block.index()]));
         // A statement inside a condition or a chosen value ends it there, and
         // one inside a literal can end that. Each does so once.
         if order.cuts.is_empty() && order.closes.is_empty() {
@@ -474,6 +475,19 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
 }
 
 impl Plan {
+    /// The blocks of `until` conditions a `continue` goes to that hold a
+    /// statement: that is known only when the variables are.
+    fn jumped_over<'x>(&'x self, ir: &'x Ir<'_>) -> impl Iterator<Item = BlockId> + 'x {
+        self.loops.iter().filter_map(|lasting| {
+            let LoopKind::Repeat { from, .. } = lasting.kind else { return None };
+            let states = |at: usize| matches!(self.acts[at], Act::Store | Act::Statement | Act::Compound { .. } | Act::Multiple(_));
+            let goes_on = |end: &End| matches!(end, End::Leave { how: Leave::Continue, .. });
+            (ir.block(from).ops.range().any(states)
+                && self.ends[lasting.head.index()..lasting.latch.index()].iter().any(goes_on))
+            .then_some(from)
+        })
+    }
+
     /// The flags of the tails were only counted: make them variables.
     fn make_flags(&mut self) {
         let base = self.vars.len() as u32;

@@ -73,3 +73,13 @@ fn a_test_above_a_loop_does_not_jump_to_the_return_in_it() {
     assert!(source.contains("\t\t\tv:use()\n\t\t\treturn\n\t\tend\n\telseif "), "{source}");
     assert!(source.contains("\t\t\titem:drop()\n\t\t\treturn\n\t\tend\n\tend\nend\n"), "{source}");
 }
+
+/// Without lines the choice is statements, and one of them stores what `until`
+/// reads: a `continue` past it was refused, "a statement in the condition of a
+/// loop". Compiled with `luau-compile --binary -O1 -g0`.
+#[test]
+fn nothing_skips_the_store_that_until_reads() {
+    let source = decompile(include_bytes!("fixtures/until_reads_what_is_chosen_above.luaubc"));
+    assert!(!source.contains("continue"), "{source}");
+    assert!(source.contains("\t\tp = v\n\tuntil object2.closed or object == p\n"), "{source}");
+}
