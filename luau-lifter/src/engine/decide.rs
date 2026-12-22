@@ -14,7 +14,6 @@ mod assign;
 mod cells;
 pub(in crate::engine) mod flow;
 mod literals;
-mod named;
 mod operands;
 mod order;
 mod place;
