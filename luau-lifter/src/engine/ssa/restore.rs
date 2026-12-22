@@ -56,12 +56,6 @@ impl Builder<'_, '_> {
                     let value = op.writes.range().find(|&value| self.ir.values[value].reg == reg).ok_or_else(bad)?;
                     value as u32
                 }
-                Place::Restored { call: earlier, result } => {
-                    let earlier = self.ir.restored.get(earlier as usize).ok_or_else(bad)?;
-                    let op = made(&self.ir, earlier.start).ok_or_else(bad)?;
-                    let value = op.writes.start + u32::from(result);
-                    op.writes.contains(value as usize).then_some(value).ok_or_else(bad)?
-                }
                 Place::Entered { pc, reg } => {
                     let index = self.work.entered.binary_search_by_key(&(pc, reg), |place| (place.pc, place.reg));
                     self.work.entered[index.expect("noted at the start")].held
@@ -73,7 +67,7 @@ impl Builder<'_, '_> {
         // Whatever else the copy leaves in registers is its own.
         for &word in &self.ir.code[here.index()..call.end.index()] {
             let (first, count) = clobbered(Word::from(word));
-            for reg in first..first.saturating_add(count) {
+            for reg in (first..first.saturating_add(count)).filter(|&reg| !call.keeps.contains(&Reg(reg))) {
                 self.held[self.start + usize::from(reg)] = UNSET;
             }
         }

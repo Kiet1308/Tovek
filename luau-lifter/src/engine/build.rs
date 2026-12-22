@@ -103,7 +103,8 @@ const NO_LOCAL: Local = Local(u32::MAX);
 
 impl Workspace {
     /// Begins the tree of a chunk with the function that is the script.
-    pub fn begin(&mut self, program: &Program, tree: &mut Tree) {
+    pub fn begin(&mut self, program: &Program, no_nan: bool, tree: &mut Tree) {
+        self.shape.no_nan = no_nan;
         self.closed.clear();
         self.holds.clear();
         self.holder.clear();
@@ -245,11 +246,12 @@ impl Builder<'_, '_> {
             self.op = op;
             self.begin_statement(op);
             self.seen.include(self.lines(op));
+            if self.ir.op(op).code == LOP_SETLIST {
+                self.work.written.list(self.ir, op);
+            }
+            self.act(op);
             if at + 1 == block.ops.end {
-                self.act(op);
                 self.end(id, op);
-            } else {
-                self.act(op);
             }
             self.work.written.after(self.ir, op);
             self.close_scopes();

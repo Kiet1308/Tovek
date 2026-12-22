@@ -12,14 +12,13 @@ use super::{program::Program, ssa::*};
 
 mod assign;
 mod cells;
+pub(in crate::engine) mod flow;
 mod literals;
 mod operands;
 mod order;
 mod place;
 mod variables;
 mod webs;
-
-pub(in crate::engine) mod flow;
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -380,6 +379,16 @@ impl Workspace {
         self.spare.push(plan);
     }
 
+    /// Begin a function: no condition of it is cut yet.
+    pub fn uncut(&mut self, ir: &Ir<'_>) {
+        self.operands.cut.clear();
+        self.operands.cut.resize(ir.blocks.len(), false);
+    }
+
+    pub fn operands(&self) -> &Operands {
+        &self.operands
+    }
+
     /// Where the blocks of the function decided last stand.
     pub fn ranges(&self) -> &Ranges {
         &self.ranges
@@ -395,20 +404,10 @@ pub(in crate::engine) fn decide(
     work: &mut Workspace,
 ) -> Result<Plan, Fault> {
     let mut plan = work.spare.pop().unwrap_or_default();
-    let ops = program.proto(ir.proto()).ops;
-    let Workspace { operands, ranges, flow, webs, cells, tables, variables, order, .. } = work;
-    operands.cut.clear();
-    operands.cut.resize(ir.blocks.len(), false);
+    work.uncut(ir);
     loop {
-        plan.clear();
-        operands.reset(ir);
-        webs.reset(ir.values.len());
-        cells::find(ir, operands, webs, cells);
-        operands.find(ir, &mut plan);
-        if ops.any(literals::TABLES) {
-            tables.find(program, ir, operands, &mut plan);
-        }
-        flow::flow(ir, operands, flow, &mut plan, ranges)?;
+        control(program, ir, work, &mut plan)?;
+        let Workspace { operands, ranges, webs, variables, order, .. } = &mut *work;
         variables.find(program, ir, style, operands, webs, &mut plan, ranges);
         assign::find(ir, operands, variables, &mut plan);
         variables.stores(ir, &plan);
@@ -423,8 +422,22 @@ pub(in crate::engine) fn decide(
             }
         }
     }
-    variables.declare(ir, ranges, &mut plan);
+    work.variables.declare(ir, &work.ranges, &mut plan);
     Ok(plan)
+}
+
+/// The control flow alone, and what it needs to know about the values.
+pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut Workspace, plan: &mut Plan) -> Result<(), Fault> {
+    let Workspace { operands, ranges, flow, webs, cells, tables, .. } = work;
+    plan.clear();
+    operands.reset(ir);
+    webs.reset(ir.values.len());
+    cells::find(ir, operands, webs, cells);
+    operands.find(ir, plan);
+    if program.proto(ir.proto()).ops.any(literals::TABLES) {
+        tables.find(program, ir, operands, plan);
+    }
+    flow::flow(ir, operands, flow, plan, ranges)
 }
 
 impl Plan {

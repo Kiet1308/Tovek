@@ -12,7 +12,10 @@
 //! goes on from there. Every repair makes one more statement.
 
 use super::{operands::frame, variables::Variables, *};
-use crate::{engine::program::Ops, op_code::OpCode::*};
+use crate::{
+    engine::{names::own::MEANINGFUL, program::Ops},
+    op_code::OpCode::*,
+};
 
 /// What is known about an expression once it is there.
 #[derive(Clone, Copy, Debug)]
@@ -123,9 +126,23 @@ pub(super) struct Walk<'x, 'a> {
 
 /// What evaluates its operands and makes no value.
 const CONTROL: Ops = Ops::of(&[
-    LOP_JUMPIF, LOP_JUMPIFNOT, LOP_JUMPIFEQ, LOP_JUMPIFLE, LOP_JUMPIFLT, LOP_JUMPIFNOTEQ, LOP_JUMPIFNOTLE,
-    LOP_JUMPIFNOTLT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_RETURN, LOP_FORNPREP, LOP_FORGPREP,
-    LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT,
+    LOP_JUMPIF,
+    LOP_JUMPIFNOT,
+    LOP_JUMPIFEQ,
+    LOP_JUMPIFLE,
+    LOP_JUMPIFLT,
+    LOP_JUMPIFNOTEQ,
+    LOP_JUMPIFNOTLE,
+    LOP_JUMPIFNOTLT,
+    LOP_JUMPXEQKNIL,
+    LOP_JUMPXEQKB,
+    LOP_JUMPXEQKN,
+    LOP_JUMPXEQKS,
+    LOP_RETURN,
+    LOP_FORNPREP,
+    LOP_FORGPREP,
+    LOP_FORGPREP_NEXT,
+    LOP_FORGPREP_INEXT,
 ]);
 
 impl<'x, 'a> Walk<'x, 'a> {
@@ -238,6 +255,9 @@ impl<'x, 'a> Walk<'x, 'a> {
         match act {
             Act::Literal(literal) => {
                 let last = self.plan.literals[literal.index()].last;
+                if last == id {
+                    return self.value(id, id, &seen);
+                }
                 self.wait(From::Op(id), id, last, true);
                 return Ok(());
             }
@@ -258,6 +278,12 @@ impl<'x, 'a> Walk<'x, 'a> {
                 return Ok(());
             }
             Act::Place | Act::Forward => return self.value(id, id, &seen),
+            // A script that asks for one result and never looks at it had a
+            // variable for it, which is worth reading if it has a name of its own.
+            Act::Statement if op.writes.len() == 1 && self.named(ValueId(op.writes.start)) >= MEANINGFUL => {
+                self.keep(ValueId(op.writes.start));
+                self.plan.acts[id.index()] = Act::Store;
+            }
             _ => {}
         }
         for value in op.writes.range() {
@@ -282,11 +308,13 @@ impl<'x, 'a> Walk<'x, 'a> {
         let mut all = Seen { nodes: 1, start: id, ..Seen::NONE };
         let reads = op.reads.range();
         let mut from = 0;
+        let mut around = 0;
         match act {
             // The literal so far stands before it.
             Act::Entry(literal) => {
                 all = self.order.seen[self.before(literal, id).index()];
                 all.nodes = all.nodes.saturating_add(1);
+                around = std::mem::take(&mut all.depth);
                 from = 1;
             }
             // The table and the key were read with the old value.
@@ -304,7 +332,8 @@ impl<'x, 'a> Walk<'x, 'a> {
         let turned = self.plan.reversed[id.index()];
         // The function of a library call is read behind the arguments.
         let behind = usize::from(op.code == LOP_CALL && op.builtin.is_some());
-        let in_frame = frame(ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN;
+        let in_frame =
+            frame(ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN;
         // The first variable the operation reads in its register: it does that
         // itself, behind all the operands.
         let mut late = (u32::MAX, From::Op(id));
@@ -332,7 +361,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 (seen.first, seen.last) = (u32::MAX, 0);
             }
             if seen.first < all.last {
-                return Err(self.bind(made));
+                return Err(self.split(made, all.last));
             }
             // `AND` and `OR` have both operands there already. Written in its
             // place, the second would only run where the first asks for it.
@@ -362,7 +391,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => FUNCTION,
             _ => 0,
         };
-        all.depth = all.depth.saturating_add(1);
+        all.depth = around.max(all.depth.saturating_add(1));
         Ok(all)
     }
 
@@ -514,6 +543,11 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.statement(end, &all)
     }
 
+    /// How sure the name is that a value gives itself.
+    pub(super) fn named(&self, value: ValueId) -> u8 {
+        named::Named { program: self.program, ir: self.ir, plan: self.plan, variables: self.variables }.rank(value)
+    }
+
     // ---- statements
 
     /// What waits nearest to the top and is not read before `id`.
@@ -554,7 +588,9 @@ impl<'x, 'a> Walk<'x, 'a> {
             let breaks = |other: &Seen| other.first < seen.last || other.expires <= id;
             let open = match from {
                 From::Op(maker) => match self.plan.acts[maker.index()] {
-                    Act::Literal(literal) if end == maker => Some(literal),
+                    Act::Literal(literal) if end == maker && self.plan.literals[literal.index()].last != end => {
+                        Some(literal)
+                    }
                     _ => None,
                 },
                 From::Choice(_) => None,
@@ -604,6 +640,52 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
             }
         }
+    }
+
+    /// The same for the largest parts of an expression that were there before
+    /// an event which it would now come after.
+    fn split(&mut self, from: From, event: u32) -> Again {
+        let ir = self.ir;
+        let end = match from {
+            From::Op(maker) => match self.plan.acts[maker.index()] {
+                Act::Literal(literal) => self.plan.literals[literal.index()].last,
+                _ => maker,
+            },
+            From::Choice(choice) => ir.end(self.plan.choices[choice.index()].last),
+        };
+        if 2 * end.0 < event {
+            return self.bind(from);
+        }
+        let mut parts = Vec::new();
+        let reads = |op: OpId, first: usize, parts: &mut Vec<From>| {
+            parts.extend(ir.operands(op).iter().skip(first).filter_map(|&read| self.operand(read).1));
+            if ir.op(op).consumes.known() {
+                parts.push(From::Op(ir.packs[ir.op(op).consumes.index()].producer));
+            }
+        };
+        match from {
+            From::Op(maker) => match self.plan.acts[maker.index()] {
+                Act::Literal(literal) => {
+                    self.plan.literal(literal).iter().for_each(|&entry| reads(entry, 1, &mut parts))
+                }
+                _ => reads(maker, 0, &mut parts),
+            },
+            From::Choice(choice) => {
+                let mut todo = vec![self.plan.choices[choice.index()].tree];
+                while let Some(node) = todo.pop() {
+                    match self.plan.nodes[node.index()] {
+                        Node::Test(test) => reads(test, 0, &mut parts),
+                        Node::Value { value, .. } => parts.extend(self.operand(value).1),
+                        Node::Not(a) => todo.push(a),
+                        Node::And(a, b) | Node::Or(a, b) => todo.extend([a, b]),
+                        Node::Select(a, b, c) => todo.extend([a, b, c]),
+                    }
+                }
+            }
+        }
+        parts.retain(|&part| self.seen(part).first < event);
+        let first = parts.into_iter().map(|part| self.split(part, event).0).min();
+        first.map_or_else(|| self.bind(from), Again)
     }
 
     /// Give a value a variable of its own.

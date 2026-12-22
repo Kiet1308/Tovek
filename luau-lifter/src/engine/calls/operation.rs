@@ -1,0 +1,730 @@
+//! One operation of the function against the next one of the caller, and what
+//! the compiler may have done where the caller has none.
+
+use super::{
+    compare::*,
+    constant::{Const, Part, Pool, Rule, parts, unescaped},
+    side::{Ask, Held, Question},
+};
+use crate::{
+    deserializer::constant::Constant,
+    engine::ssa::*,
+    op_code::OpCode::{self, *},
+};
+
+/// How often a loop that the compiler wrote out may run.
+const ROUNDS: u32 = 32;
+
+impl<'x, 'a> Compare<'x, 'a> {
+    /// The operands of an operation of the function.
+    fn entries(&self, op: OpId) -> Vec<Entry<'a>> {
+        (0..operands(self.helper, op)).map(|index| self.resolve(self.operand(op, index))).collect()
+    }
+
+    /// Whether the compiler may know a value: it is a constant, or can be.
+    fn constant(&self, entry: Entry<'a>) -> bool {
+        matches!(entry, Entry::Own(_)) || self.open(entry) || matches!(entry, Entry::Given(_))
+    }
+
+    /// Whether it may, and the caller did not show yet.
+    fn open(&self, entry: Entry<'a>) -> bool {
+        match entry {
+            Entry::Folded(_) => true,
+            Entry::Parameter(at) => self.written >> at & 1 == 0,
+            _ => false,
+        }
+    }
+
+    fn known(&self, entry: Entry<'a>) -> Option<Const<'a>> {
+        match entry {
+            Entry::Own(constant) | Entry::Given(constant) => Some(constant),
+            _ => None,
+        }
+    }
+
+    /// Whether a value counts as true, where the compiler could tell.
+    fn truth(&self, entry: Entry<'a>) -> Option<bool> {
+        match entry {
+            Entry::Given(constant) => Some(constant.truth()),
+            // Numbers and strings do.
+            Entry::Folded(_) => Some(true),
+            Entry::Parameter(at) if self.now.truthy >> at & 1 != 0 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether the next operation of the caller has the operands of this one.
+    /// Takes nothing back if not.
+    fn matches(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        for index in 0..operands(self.helper, op) {
+            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, index));
+            self.unify(entry, seen)?;
+        }
+        Some(())
+    }
+
+    fn could_match(&mut self, op: OpId, spot: Spot) -> bool {
+        let mark = self.mark();
+        let matches = self.matches(op, spot).is_some();
+        self.undo(mark);
+        matches
+    }
+
+    /// Look at the operation again with each of these taken for granted.
+    fn fork(&mut self, op: OpId, spot: Spot, answers: &[(u32, Assume<'a>)]) -> Turn {
+        self.now.resume = Some((op, spot));
+        // Of answers as likely the first is tried first: it waits last.
+        for &(cost, assume) in answers.iter().rev() {
+            let mut try_ = self.spare.pop().unwrap_or_default();
+            try_.clone_from(&self.now);
+            try_.cost += cost;
+            try_.assumed |= cost > 0;
+            match assume {
+                Assume::Give(at, constant) => {
+                    let argument = &mut try_.arguments[usize::from(at)];
+                    (argument.entry, argument.unsaid) = (Entry::Given(constant), constant == Const::Nil);
+                }
+                Assume::Truthy(at) => {
+                    try_.truthy |= 1 << at;
+                    try_.constant |= 1 << at;
+                }
+                _ => try_.assume = Some(assume),
+            }
+            self.waiting.push(try_);
+        }
+        Turn::Forked
+    }
+
+    /// Nil, or something that counts as true.
+    fn either(at: u8) -> [(u32, Assume<'a>); 2] {
+        [(1, Assume::Give(at, Const::Nil)), (1, Assume::Truthy(at))]
+    }
+
+    /// Something the compiler worked out of arguments that are not known.
+    fn folded(&mut self, rule: Rule, operands: &[Entry<'a>]) -> Entry<'a> {
+        self.now.assumed = true;
+        operands.iter().for_each(|&entry| self.must_be_constant(entry));
+        let start = self.now.entries.len();
+        self.now.entries.extend_from_slice(operands);
+        self.now.folds.push(Folding { rule, operands: Span::between(start, self.now.entries.len()) });
+        Entry::Folded(self.now.folds.len() as u32 - 1)
+    }
+
+    fn must_be_constant(&mut self, entry: Entry<'a>) {
+        if let Entry::Parameter(at) = entry {
+            self.now.constant |= 1 << at;
+        }
+    }
+
+    // ---- tests
+
+    pub(super) fn test(&mut self, op: OpId, question: Question, spot: Spot) -> Option<Turn> {
+        let asks = question.asks;
+        let entries = self.entries(op);
+        let (a, b) = (entries[0], entries.get(1).copied().unwrap_or(Entry::Own(Const::Nil)));
+        let assume = self.now.assume.take();
+        let outcome = if let Some(Assume::Outcome(truth)) = assume {
+            entries.iter().for_each(|&entry| self.must_be_constant(entry));
+            self.now.tests.push(Tested { asks, operands: [a, b], truth });
+            Some(truth)
+        } else if asks == Ask::Truth {
+            self.truth(a)
+        } else {
+            let given = |entry| matches!(entry, Entry::Given(_));
+            match (self.known(a), self.known(b)) {
+                (Some(x), Some(y)) if given(a) || given(b) => x.compare(asks, y),
+                // What counts as true is neither nil nor false.
+                (Some(x), None) if asks == Ask::Equal && !x.truth() && self.truth(b) == Some(true) => Some(false),
+                (None, Some(x)) if asks == Ask::Equal && !x.truth() && self.truth(a) == Some(true) => Some(false),
+                _ => None,
+            }
+        };
+        let folds = entries.iter().any(|&entry| self.open(entry)) && entries.iter().all(|&entry| self.constant(entry));
+        let same = !matches!(assume, Some(Assume::Folded | Assume::Outcome(_)))
+            && key(self.caller, spot.next) == key(self.helper, op);
+        if same {
+            let mark = self.mark();
+            let matches = self.same_test(op, asks, spot).is_some();
+            if matches && folds && assume.is_none() {
+                // It may as well be another one, behind the copy.
+                self.undo(mark);
+                return Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)]));
+            }
+            if matches && question.value.is_none() {
+                return self.part(op, spot);
+            }
+            if matches {
+                let entry = self.made(spot.next, 0);
+                self.write(op, 0, entry);
+                return self.pass(op, spot).map(Turn::On);
+            }
+        }
+        if let Some(truth) = outcome {
+            return self.outcome(op, question, truth, spot);
+        }
+        if !folds {
+            return None;
+        }
+        Some(match (asks, a, b) {
+            (Ask::Truth, Entry::Parameter(at), _) => self.fork(op, spot, &Self::either(at)),
+            (Ask::Equal, Entry::Parameter(at), Entry::Own(constant) | Entry::Given(constant))
+            | (Ask::Equal, Entry::Own(constant) | Entry::Given(constant), Entry::Parameter(at)) => {
+                self.fork(op, spot, &[(1, Assume::Give(at, constant)), (1, Assume::Outcome(false))])
+            }
+            _ => self.fork(op, spot, &[(1, Assume::Outcome(false)), (2, Assume::Outcome(true))]),
+        })
+    }
+
+    /// The compiler puts the constant of `==` last, wherever the source has it.
+    fn same_test(&mut self, op: OpId, asks: Ask, spot: Spot) -> Option<()> {
+        let mark = self.mark();
+        if self.matches(op, spot).is_some() {
+            return Some(());
+        }
+        self.undo(mark);
+        if asks != Ask::Equal {
+            return None;
+        }
+        for index in 0..2 {
+            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, 1 - index));
+            if self.unify(entry, seen).is_none() {
+                self.undo(mark);
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Go on where the compiler did the test.
+    fn outcome(&mut self, op: OpId, question: Question, truth: bool, spot: Spot) -> Option<Turn> {
+        if let Some(negate) = question.value {
+            self.write(op, 0, Entry::Given(Const::Boolean(truth != negate)));
+            return Some(Turn::On(spot));
+        }
+        let out = self.helper.ir.block(self.helper.ir.op(op).block).out;
+        let edge = EdgeId(out.start + u32::from(truth != question.jumps_if));
+        self.arrive(edge, spot)?;
+        Some(Turn::Ended)
+    }
+
+    // ---- everything else
+
+    pub(super) fn act(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let code = plain(self.helper.ir.op(op).code);
+        let same = key(self.caller, spot.next) == key(self.helper, op);
+        match code {
+            _ if matches!(self.helper.ir.op(op).form, Form::Restored(_)) => {
+                return if same { self.restored(op, spot) } else { None };
+            }
+            LOP_FORNPREP if !same => return self.write_out(op, spot),
+            LOP_FORNLOOP if self.now.rounds.iter().any(|round| self.step_of(round.header) == op) => {
+                return self.next_round(op, spot);
+            }
+            LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORNLOOP | LOP_FORGLOOP => {
+                return if same { self.around(op, spot) } else { None };
+            }
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
+                if !same {
+                    return None;
+                }
+                self.closure(op, spot)?;
+                let entry = self.made(spot.next, 0);
+                self.write(op, 0, entry);
+                return self.pass(op, spot).map(Turn::On);
+            }
+            LOP_DUPTABLE => {
+                if !same {
+                    return None;
+                }
+                self.template(op, spot)?;
+                let entry = self.made(spot.next, 0);
+                self.write(op, 0, entry);
+                return self.pass(op, spot).map(Turn::On);
+            }
+            _ => {}
+        }
+        let entries = self.entries(op);
+        if let Some(turn) = self.fold(op, code, &entries, same, spot) {
+            return turn;
+        }
+        if code == LOP_SETTABLE && !self.now.missing.is_empty() && self.fills(&entries)? {
+            return Some(Turn::On(spot));
+        }
+        if !same {
+            return None;
+        }
+        self.matches(op, spot)?;
+        self.finish_operation(op, spot)
+    }
+
+    /// The operands are the same: so are the results.
+    fn finish_operation(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let (ours, theirs) = (self.helper.ir.op(op), self.caller.ir.op(spot.next));
+        if ours.consumes.known() {
+            let producer = |ir: &Ir, op: &Op| ir.packs[op.consumes.index()].producer;
+            let made = (producer(&self.helper.ir, ours), producer(&self.caller.ir, theirs));
+            if self.now.pairs.iter().rev().find(|pair| pair.0 == made.0) != Some(&made) {
+                return None;
+            }
+        }
+        let open = |ir: &Ir, op: &Op| ir.packs.get(op.produces.index()).is_some_and(|pack| pack.demand == Demand::Open);
+        let (our_open, their_open) = (open(&self.helper.ir, ours), open(&self.caller.ir, theirs));
+        if our_open {
+            // The function may hand all results on, and the caller take some.
+            let consumer = self.helper.ir.packs[ours.produces.index()].consumer;
+            if !their_open && self.helper.ir.op(consumer).code != LOP_RETURN {
+                return None;
+            }
+        } else if their_open || ours.writes.len() != theirs.writes.len() {
+            return None;
+        }
+        self.synchronize(spot)?;
+        for index in 0..ours.writes.len() {
+            let entry = self.made(spot.next, index);
+            self.write(op, index, entry);
+        }
+        let cells = self.after_noise(spot);
+        self.pass(op, Spot { cells, ..spot }).map(Turn::On)
+    }
+
+    /// Before other code runs, shared variables have to hold what the function
+    /// stored in them.
+    fn synchronize(&mut self, spot: Spot) -> Option<()> {
+        if self.cells.is_empty() || !self.caller.noisy(spot.next) {
+            return Some(());
+        }
+        self.stored(spot.cells, self.caller.before(spot.next), spot.reach)
+    }
+
+    /// Behind it they hold whatever that code left there.
+    fn after_noise(&mut self, spot: Spot) -> u32 {
+        if self.cells.is_empty() || !self.caller.noisy(spot.next) {
+            return spot.cells;
+        }
+        let mut at = self.caller.before(spot.next);
+        at.upto += 1;
+        self.contents(at, NOWHERE)
+    }
+
+    /// The header of a `for` or its step.
+    fn around(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        self.matches(op, spot)?;
+        self.synchronize(spot)?;
+        let writes = self.helper.ir.op(op).writes.len();
+        if writes != self.caller.ir.op(spot.next).writes.len() {
+            return None;
+        }
+        for index in 0..writes {
+            let entry = self.made(spot.next, index);
+            self.write(op, index, entry);
+        }
+        let cells = self.after_noise(spot);
+        self.part(op, Spot { cells, ..spot })
+    }
+
+    /// What the compiler may have worked out. None: nothing of the kind.
+    #[allow(clippy::option_option)]
+    fn fold(&mut self, op: OpId, code: OpCode, entries: &[Entry<'a>], same: bool, spot: Spot) -> Option<Option<Turn>> {
+        let first = *entries.first().unwrap_or(&Entry::Unknown);
+        let given = |entry: &Entry| matches!(entry, Entry::Given(_));
+        let done = |this: &mut Self, entry| {
+            this.write(op, 0, entry);
+            Some(Some(Turn::On(spot)))
+        };
+        // As the compiler has it: what comes of an argument is known to it.
+        let known = |entry| match entry {
+            Entry::Own(constant) => Entry::Given(constant),
+            entry => entry,
+        };
+        match code {
+            LOP_NAMECALL => return self.text(op, entries, same, spot),
+            LOP_GETIMPORT => {
+                let builtin = self.helper.ir.op(op).builtin.filter(|&builtin| self.folds(builtin, op))?;
+                return match self.now.assume.take() {
+                    Some(Assume::Same) => None,
+                    None if same => Some(Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)]))),
+                    _ => done(self, Entry::Library(builtin)),
+                };
+            }
+            LOP_CALL => {
+                let Entry::Library(builtin) = first else { return None };
+                if self.helper.ir.op(op).consumes.known() || self.helper.ir.op(op).writes.len() != 1 {
+                    return Some(None);
+                }
+                let result = self.work_out(Rule::Library(builtin), &entries[1..]);
+                return match result {
+                    Some(entry) => done(self, entry),
+                    None => Some(None),
+                };
+            }
+            LOP_AND | LOP_OR | LOP_NOT => {
+                let result = |truth: bool| match code {
+                    LOP_NOT => Entry::Given(Const::Boolean(!truth)),
+                    _ if truth == (code == LOP_AND) => known(entries[1]),
+                    _ => known(first),
+                };
+                if let Some(truth) = self.truth(first) {
+                    return if same && self.could_match(op, spot) { None } else { done(self, result(truth)) };
+                }
+                let assume = self.now.assume.take();
+                if let Entry::Parameter(at) = first
+                    && self.open(first)
+                    && assume != Some(Assume::Same)
+                {
+                    if assume.is_none() && same && self.could_match(op, spot) {
+                        return Some(Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)])));
+                    }
+                    return Some(Some(self.fork(op, spot, &Self::either(at))));
+                }
+                return None;
+            }
+            LOP_GETTABLE if !matches!(first, Entry::Given(Const::Other(_))) => return None,
+            LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_MINUS | LOP_LENGTH
+            | LOP_CONCAT | LOP_GETTABLE => {}
+            _ => return None,
+        }
+        let assume = self.now.assume.take();
+        if !entries.iter().any(|entry| given(entry) || self.open(*entry))
+            || !entries.iter().all(|&entry| self.constant(entry))
+            || assume == Some(Assume::Same)
+        {
+            return None;
+        }
+        if assume.is_none() && same && self.could_match(op, spot) {
+            if entries.iter().all(|&entry| self.known(entry).is_some()) {
+                return None;
+            }
+            return Some(Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)])));
+        }
+        match self.work_out(Rule::Code(code), entries) {
+            Some(entry) => done(self, entry),
+            None if same => None,
+            None => Some(None),
+        }
+    }
+
+    /// The result of an operation on constants, now or when they are known.
+    fn work_out(&mut self, rule: Rule, operands: &[Entry<'a>]) -> Option<Entry<'a>> {
+        if !operands.iter().all(|&entry| self.constant(entry)) {
+            return None;
+        }
+        let known: Option<Vec<Const>> = operands.iter().map(|&entry| self.known(entry)).collect();
+        match known {
+            Some(known) => self.pool.fold(rule, &known).map(Entry::Given),
+            None => Some(self.folded(rule, operands)),
+        }
+    }
+
+    /// Whether the compiler can do a library call whose function this loads.
+    fn folds(&self, builtin: u8, op: OpId) -> bool {
+        if !self.pool.standard() || !Pool::folds(builtin) {
+            return false;
+        }
+        let ir = &self.helper.ir;
+        let block = ir.block(ir.op(op).block).ops.end;
+        let call = (op.0 + 1..block).map(OpId).find(|&call| {
+            ir.op(call).code == LOP_CALL && ir.op(call).builtin == Some(builtin)
+        });
+        call.is_some_and(|call| {
+            let mut some = false;
+            let all = (1..operands(self.helper, call)).all(|index| {
+                let entry = self.resolve(self.operand(call, index));
+                some |= !matches!(entry, Entry::Own(_));
+                self.constant(entry)
+            });
+            some && all
+        })
+    }
+
+    // ---- interpolated strings
+
+    /// `` `{x}..` ``: constant strings are part of the text, with any other
+    /// value between them written `%*`.
+    #[allow(clippy::option_option)]
+    fn text(&mut self, op: OpId, entries: &[Entry<'a>], same: bool, spot: Spot) -> Option<Option<Turn>> {
+        let Entry::Own(Const::String(text)) = entries[0] else { return None };
+        let is_format = matches!(self.helper.ir.constant(op), Some(&Constant::String(name))
+            if self.pool.text(name as u32 - 1) == b"format");
+        if !is_format || self.helper.ir.op(op).consumes.known() || self.helper.ir.op(op).writes.len() != 1 {
+            return None;
+        }
+        if !parts(self.pool.text(text)).any(|part| matches!(part, Part::Hole)) {
+            return None;
+        }
+        Some(self.fill_text(op, text, &entries[1..], same, spot))
+    }
+
+    fn fill_text(&mut self, op: OpId, text: u32, holes: &[Entry<'a>], same: bool, spot: Spot) -> Option<Turn> {
+        let theirs = spot.next;
+        let format = matches!((self.helper.ir.constant(op), self.caller.ir.constant(theirs)),
+            (Some(Constant::String(a)), Some(Constant::String(b))) if a == b);
+        let target = if format && (same || self.caller.ir.op(theirs).code == LOP_NAMECALL) {
+            self.seen(theirs, 0).constant
+        } else {
+            None
+        };
+        let Some(Const::String(target)) = target else {
+            // Constant strings alone leave one constant.
+            let entry = self.work_out(Rule::Text(text), holes)?;
+            self.write(op, 0, entry);
+            return Some(Turn::On(spot));
+        };
+        if self.caller.ir.op(theirs).writes.len() != 1 || self.caller.ir.op(theirs).consumes.known() {
+            return None;
+        }
+        let ours: Vec<Option<Vec<u8>>> = parts(self.pool.text(text)).map(|part| match part {
+            Part::Text(text) => Some(text.to_vec()),
+            Part::Hole => None,
+        }).collect();
+        let whole = self.pool.text(target).to_vec();
+        let mut found = Vec::new();
+        let mut budget = 4096;
+        let count = operands(self.caller, theirs) - 1;
+        if self.align(&ours, &whole, holes, count, &mut found, &mut budget).is_none() {
+            // The next text of the caller is another one.
+            let entry = self.work_out(Rule::Text(text), holes)?;
+            self.write(op, 0, entry);
+            return Some(Turn::On(spot));
+        }
+        for (&hole, filled) in holes.iter().zip(&found) {
+            let seen = match filled {
+                Filled::Operand(index) => self.seen(theirs, 1 + index),
+                Filled::Text(text) => constant_seen(self.pool.intern(text)?),
+            };
+            self.unify(hole, seen)?;
+        }
+        self.finish_operation(op, spot)
+    }
+
+    /// Which operand or constant string of the caller stands in each hole.
+    fn align(
+        &self,
+        ours: &[Option<Vec<u8>>],
+        rest: &[u8],
+        holes: &[Entry<'a>],
+        operands: usize,
+        found: &mut Vec<Filled>,
+        budget: &mut u32,
+    ) -> Option<()> {
+        *budget = budget.checked_sub(1)?;
+        let Some((part, behind)) = ours.split_first() else {
+            let used = found.iter().filter(|filled| matches!(filled, Filled::Operand(_))).count();
+            return (rest.is_empty() && used == operands).then_some(());
+        };
+        if let Some(text) = part {
+            return self.align(behind, rest.strip_prefix(&text[..])?, holes, operands, found, budget);
+        }
+        let at = found.len();
+        if let Some(rest) = rest.strip_prefix(b"%*") {
+            let used = found.iter().filter(|filled| matches!(filled, Filled::Operand(_))).count();
+            if used < operands {
+                found.push(Filled::Operand(used));
+                if self.align(behind, rest, holes, operands, found, budget).is_some() {
+                    return Some(());
+                }
+                found.truncate(at);
+            }
+        }
+        let hole = *holes.get(at)?;
+        let given = match hole {
+            Entry::Given(Const::String(id)) => Some(self.pool.text(id)),
+            _ if self.open(hole) => None,
+            _ => return None,
+        };
+        // The longest one first: what follows it may be in it as well.
+        let end = rest.windows(2).position(|pair| pair == b"%*").unwrap_or(rest.len());
+        for end in (0..=end).rev() {
+            let text: Vec<u8> = unescaped(&rest[..end]).collect();
+            if given.is_some_and(|given| given != text) {
+                continue;
+            }
+            found.push(Filled::Text(text));
+            if self.align(behind, &rest[end..], holes, operands, found, budget).is_some() {
+                return Some(());
+            }
+            found.truncate(at);
+        }
+        None
+    }
+
+    // ---- tables
+
+    /// `{ x = a, y = 2 }`: the template of the caller has the constants that
+    /// arguments are.
+    fn template(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        let fields = |ir: &Ir<'a>, op: OpId| -> Option<Vec<(Const<'a>, Option<Const<'a>>)>> {
+            let at = |index: usize| ir.constants.get(index).map(Pool::constant);
+            match ir.constant(op)? {
+                Constant::Table(keys) => keys.iter().map(|&key| Some((at(key)?, None))).collect(),
+                Constant::TableWithConstants(pairs) => {
+                    let value = |index: i32| usize::try_from(index).ok().and_then(at);
+                    pairs.iter().map(|&(key, index)| Some((at(key)?, value(index)))).collect()
+                }
+                _ => None,
+            }
+        };
+        let (ours, theirs) = (fields(&self.helper.ir, op)?, fields(&self.caller.ir, spot.next)?);
+        let table = ValueId(self.caller.ir.op(spot.next).writes.start);
+        for (our, their) in ours.into_iter().zip(theirs) {
+            match (our, their) {
+                ((key, value), (other, given)) if key != other || value.is_some() && value != given => return None,
+                ((key, None), (_, Some(given))) => self.now.missing.push((table, key, given)),
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// Whether a store is of a field the table of the caller has from the start.
+    fn fills(&mut self, entries: &[Entry<'a>]) -> Option<bool> {
+        let (Entry::Same(Held { value: table, epoch: 0 }), Some(key)) = (entries[0], self.known(entries[1])) else {
+            return Some(false);
+        };
+        let Some(at) = self.now.missing.iter().position(|&(of, field, _)| of == table && field == key) else {
+            return Some(false);
+        };
+        let (.., value) = self.now.missing.remove(at);
+        self.unify(entries[2], constant_seen(value))?;
+        Some(true)
+    }
+
+    /// Whether an operation reads a table that lacks fields so far, for more
+    /// than to store in it.
+    pub(super) fn sees_unfinished(&self, op: OpId) -> bool {
+        let ir = &self.helper.ir;
+        let stores = plain(ir.op(op).code) == LOP_SETTABLE;
+        ir.operands(op).iter().skip(usize::from(stores)).any(|&value| {
+            let entry = self.entry(value, self.helper.before(op));
+            matches!(entry, Entry::Same(held) if self.now.missing.iter().any(|missing| missing.0 == held.value))
+        })
+    }
+
+    // ---- functions made in the copy
+
+    fn closure(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        let theirs = spot.next;
+        let (helper, caller) = (self.helper, self.caller);
+        let itself = (ValueId(helper.ir.op(op).writes.start), ValueId(caller.ir.op(theirs).writes.start));
+        let (ours, others) = (helper.captures(op), caller.captures(theirs));
+        if ours.len() != others.len() {
+            return None;
+        }
+        for (&our, &their) in ours.iter().zip(others) {
+            match (our, their) {
+                (Capture::Value(a), Capture::Value(b)) if (a, b) == itself => {}
+                (Capture::Value(a), Capture::Value(b)) => {
+                    self.unify(self.entry(a, helper.before(op)), self.look(b, caller.before(theirs)))?;
+                }
+                (Capture::Shared(a), Capture::Shared(b)) => {
+                    let regs = (helper.ir.value(a).reg, caller.ir.value(b).reg);
+                    if (a, b) != itself {
+                        self.unify(self.entry(a, helper.before(op)), self.look(b, caller.before(theirs)))?;
+                    }
+                    match self.now.opened.iter().find(|pair| pair.0 == regs.0 || pair.1 == regs.1) {
+                        Some(&known) if known != regs => return None,
+                        Some(_) => {}
+                        None => self.now.opened.push(regs),
+                    }
+                }
+                (Capture::Parent(slot), their) => match (self.places[usize::from(slot)], their) {
+                    (Variable::Slot(slot), Capture::Parent(other)) if slot == other => {}
+                    (Variable::Value(held), Capture::Value(value)) if caller.read(value, caller.before(theirs)) == held => {}
+                    (Variable::Cell(reg), Capture::Shared(value)) if caller.ir.value(value).reg == reg => {}
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    // ---- loops the compiler wrote out
+
+    fn step_of(&self, header: OpId) -> OpId {
+        match self.helper.ir.op(header).form {
+            Form::For { step, .. } => step,
+            _ => OpId::NONE,
+        }
+    }
+
+    fn write_out(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let entries = self.entries(op);
+        let number = |entry| self.known(entry)?.as_number();
+        let (index, step) = (number(entries[0])?, number(entries[2])?);
+        let limit = match entries[1] {
+            Entry::Parameter(at) if self.open(entries[1]) => {
+                let answers: Vec<_> = (1..=ROUNDS / 2)
+                    .map(|count| (1, Assume::Give(at, Const::number(index + step * f64::from(count - 1)))))
+                    .collect();
+                return Some(self.fork(op, spot, &answers));
+            }
+            limit => number(limit)?,
+        };
+        let out = self.helper.ir.block(self.helper.ir.op(op).block).out;
+        self.now.rounds.push(Round { header: op, index, limit, step, count: 0 });
+        self.start_round(EdgeId(out.start + 1), EdgeId(out.start), spot)
+    }
+
+    fn next_round(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let round = self.now.rounds.last_mut()?;
+        round.index += round.step;
+        round.count += 1;
+        if round.count > ROUNDS {
+            return None;
+        }
+        let out = self.helper.ir.block(self.helper.ir.op(op).block).out;
+        self.start_round(EdgeId(out.start), EdgeId(out.start + 1), spot)
+    }
+
+    /// Another round over one edge, or out of the loop over the other.
+    fn start_round(&mut self, body: EdgeId, end: EdgeId, spot: Spot) -> Option<Turn> {
+        let &Round { header, index, limit, step, .. } = self.now.rounds.last()?;
+        let goes = if step > 0.0 { index <= limit } else { limit <= index };
+        if !goes {
+            self.now.rounds.pop();
+            self.arrive(end, spot)?;
+            return Some(Turn::Ended);
+        }
+        self.write(header, 0, Entry::Given(Const::number(index)));
+        // Loops inside begin anew.
+        let blocks = self.helper.ir.op(header).block.index() + 1..=self.helper.ir.op(self.step_of(header)).block.index();
+        self.now.heads[blocks.clone()].fill(OpId::NONE);
+        self.now.last_taken[blocks].fill(NOWHERE);
+        self.arrive(body, spot)?;
+        Some(Turn::Ended)
+    }
+
+    // ---- calls that are back already
+
+    /// The same function on both sides, called with the same arguments.
+    fn restored(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let ours = self.helper.handed(op);
+        let theirs = self.caller.handed(spot.next);
+        for index in 0..ours.len().max(theirs.len()) {
+            let entry = match ours.get(index) {
+                Some(&Ok(value)) => self.entry(value, self.helper.before(op)),
+                Some(&Err(constant)) => Entry::Own(constant),
+                None => Entry::Own(Const::Nil),
+            };
+            let seen = match theirs.get(index) {
+                Some(&Ok(value)) => self.look(value, self.caller.before(spot.next)),
+                Some(&Err(constant)) => constant_seen(constant),
+                None => constant_seen(Const::Nil),
+            };
+            self.unify(entry, seen)?;
+        }
+        self.synchronize(spot)?;
+        let count = self.helper.ir.op(op).writes.len().min(self.caller.ir.op(spot.next).writes.len());
+        for index in 0..count {
+            let entry = self.made(spot.next, index);
+            self.write(op, index, entry);
+        }
+        let cells = self.after_noise(spot);
+        self.pass(op, Spot { cells, ..spot }).map(Turn::On)
+    }
+}
+
+enum Filled {
+    Operand(usize),
+    Text(Vec<u8>),
+}

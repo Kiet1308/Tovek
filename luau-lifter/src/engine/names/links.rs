@@ -5,7 +5,7 @@
 
 use super::{
     Agreed, Named, Namer, SETTLED, Word,
-    own::{self, Own, TYPE},
+    own::{self, Is, Own, TYPE, Values},
     uses::{Home, Kind, THROUGH, bare},
     words,
 };
@@ -163,7 +163,12 @@ impl Namer<'_> {
         if let Some(local) = self.local(value) {
             let named = self.named[local.index()];
             let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k");
-            return Some(named).filter(|named| named.rank != 0 && !anywhere);
+            if named.rank == 0 || anywhere {
+                return None;
+            }
+            // Only the head of a script spells `Humanoid` like that.
+            let name = if self.keeps_spelling(local) { words::camel(self.pool.str(named.name)) } else { None };
+            return Some(Named { name: name.map_or(named.name, |name| self.pool.word(name)), ..named });
         }
         let own = own::name(self, value)?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
@@ -190,8 +195,31 @@ impl Namer<'_> {
             return None;
         }
         let (function, false) = self.target(call)? else { return None };
+        if let Some(name) = self.looked_up(function, call) {
+            return own(name, 41);
+        }
         let (name, rank) = self.result_of(function, usize::from(store.slot))?;
         own(name, rank.min(40))
+    }
+
+    /// `drop` of `findChild(model, "Drop")`, a function that returns what it
+    /// finds by the name it is given.
+    fn looked_up(&self, function: FnId, call: Id) -> Option<String> {
+        let arguments = self.arguments(call);
+        if !arguments.iter().any(|&argument| matches!(self.tree.expr(argument), Expr::String(_))) {
+            return None;
+        }
+        let parameters = &self.tree.bindings[self.tree.functions[function.index()].parameters.range()];
+        let mut found = Agreed::Unseen;
+        for values in self.returns(function) {
+            let &[value] = self.tree.list(values) else { return None };
+            if self.bare(value) != Expr::Nil {
+                found.note(self.behind(value).unwrap_or(value));
+            }
+        }
+        let found = found.on()?;
+        let name = own::name(&Filled { namer: self, parameters, arguments }, found)?.name;
+        (own::name(self, found)?.name != name).then(|| name.into_owned())
     }
 
     fn returns(&self, function: FnId) -> impl Iterator<Item = List> {
@@ -229,5 +257,34 @@ impl Namer<'_> {
             (_, Some(name)) => Some((words::of_key(self.text(name)).ok()?, 60)),
             _ => None,
         }
+    }
+}
+
+/// The code of a function, read with the strings a call gives it.
+struct Filled<'n, 't> {
+    namer: &'n Namer<'t>,
+    parameters: &'n [Local],
+    arguments: &'n [Id],
+}
+
+impl<'t> Values<'t> for Filled<'_, 't> {
+    type Value = Id;
+
+    fn is(&self, value: Id) -> Is<'t, Id> {
+        let given = self.namer.local(value).and_then(|local| self.parameters.iter().position(|&parameter| parameter == local))
+            .and_then(|at| self.arguments.get(at)).map(|&argument| self.namer.is(argument));
+        given.filter(|given| matches!(given, Is::String(_))).unwrap_or_else(|| self.namer.is(value))
+    }
+
+    fn argument(&self, call: Id, index: usize) -> Option<Id> {
+        self.namer.argument(call, index)
+    }
+
+    fn called(&self, variable: Id) -> Option<(&str, u8)> {
+        self.namer.called(variable)
+    }
+
+    fn behind(&self, variable: Id) -> Option<Id> {
+        self.namer.behind(variable)
     }
 }

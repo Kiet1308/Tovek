@@ -1,26 +1,7 @@
 //! What an operation computes, as an expression over those built before it.
 
 use super::*;
-use crate::{deserializer::constant::Constant, instruction::Instruction};
-
-/// The fields of a word that say which registers and constants it takes.
-#[derive(Clone, Copy)]
-pub(super) struct Word {
-    pub b: u8,
-    pub c: u8,
-    pub d: i16,
-    pub aux: u32,
-}
-
-impl From<Instruction> for Word {
-    fn from(instruction: Instruction) -> Self {
-        match instruction {
-            Instruction::BC { b, c, aux, .. } => Self { b, c, d: 0, aux },
-            Instruction::AD { d, aux, .. } => Self { b: 0, c: 0, d, aux },
-            Instruction::E { .. } => Self { b: 0, c: 0, d: 0, aux: 0 },
-        }
-    }
-}
+use crate::deserializer::constant::Constant;
 
 impl Builder<'_, '_> {
     // ---- operands
@@ -165,10 +146,7 @@ impl Builder<'_, '_> {
             LOP_GETIMPORT => return self.import(id, word.aux, lines),
             LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => self.path(id, word),
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, lines),
-            LOP_NEWTABLE | LOP_DUPTABLE => {
-                self.fail(id, "a table without its entries");
-                Expr::Nil
-            }
+            LOP_NEWTABLE | LOP_DUPTABLE => Expr::Table { items: self.items(id, &[]) },
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_CONCAT => {
                 let base = self.work.list.len();
@@ -308,7 +286,6 @@ impl Builder<'_, '_> {
         };
         let (kind, left, right) = if self.stands_reversed(id, left, right) {
             match kind {
-                // `a > b` is `b < a` for Luau.
                 Binary::Less => (Binary::Greater, right, left),
                 Binary::LessEqual => (Binary::GreaterEqual, right, left),
                 _ => (kind, right, left),
@@ -319,8 +296,8 @@ impl Builder<'_, '_> {
         self.push(Expr::Binary { op: kind, left, right }, lines)
     }
 
-    /// Whether the right operand of a comparison was made before the left one,
-    /// or the left one is a constant and the right one is not.
+    /// Whether the right operand of a comparison stands first in the source:
+    /// `a > b` is `b < a` for Luau. A constant reads better as the second.
     fn stands_reversed(&self, id: OpId, left: Id, right: Id) -> bool {
         let constant = |id| {
             matches!(
@@ -331,11 +308,7 @@ impl Builder<'_, '_> {
         match (constant(left), constant(right)) {
             (true, second) => !second,
             (false, true) => false,
-            // Expressions are numbered as they are evaluated. A variable is
-            // read by the jump itself, so it may stand on either side.
-            (false, false) => {
-                right < left && self.plan.operands(self.ir.op(id)).iter().all(|value| !self.plan.variable[value.index()].known())
-            }
+            (false, false) => self.plan.reversed[id.index()],
         }
     }
 }

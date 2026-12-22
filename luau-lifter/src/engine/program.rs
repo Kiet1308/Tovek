@@ -3,7 +3,7 @@
 //! variables the compiler recorded and which globals are the libraries. One
 //! walk over the code gathers it.
 
-use super::ssa::{Pc, ProtoId, RangeId, Reg, Span};
+use super::ssa::{self, Capture, Pc, ProtoId, RangeId, Reg, Span};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -13,6 +13,7 @@ use crate::{
     instruction::Instruction,
     op_code::OpCode::{self, *},
 };
+use std::sync::OnceLock;
 
 /// A set of operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,6 +154,8 @@ pub(in crate::engine) struct Program<'a> {
     slots: Vec<Slot>,
     /// By string: what a global of this name is.
     globals: Vec<u8>,
+    /// By slot: see [`Self::holds`].
+    held: OnceLock<Vec<Option<ProtoId>>>,
 }
 
 /// Without optimizations a constant has a register, and a global no path.
@@ -198,6 +201,7 @@ impl<'a> Program<'a> {
             ranges: Vec::new(),
             slots: Vec::with_capacity(functions.iter().map(|f| usize::from(f.num_upvalues)).sum()),
             globals: vec![0; chunk.string_table.len()],
+            held: OnceLock::new(),
         };
         // By line: the first function with code there, counted from 1.
         let mut owners = Vec::new();
@@ -294,6 +298,40 @@ impl<'a> Program<'a> {
         })
     }
 
+    /// The one function an upvalue is wherever its function is made. Few ask, so
+    /// all are found when the first one does.
+    pub fn holds(&self, id: ProtoId, slot: u8) -> Option<ProtoId> {
+        self.held.get_or_init(|| self.find_held())[self.proto(id).slots.start as usize + usize::from(slot)]
+    }
+
+    fn find_held(&self) -> Vec<Option<ProtoId>> {
+        let mut held = vec![None; self.slots.len()];
+        let mut made = vec![false; self.protos.len()];
+        let mut work = ssa::Workspace::default();
+        // Outer functions first: their upvalues are known then.
+        for home in (0..self.protos.len() as u32).rev().map(ProtoId) {
+            if !self.proto(home).ops.has(LOP_CAPTURE) {
+                continue;
+            }
+            // What cannot be built is not printed either.
+            let Ok(ir) = ssa::build(self, home, &[], &mut work) else { continue };
+            for site in &ir.closures {
+                let first = !std::mem::replace(&mut made[site.child.index()], true);
+                let slots = self.proto(site.child).slots.range();
+                for (slot, capture) in slots.zip(&ir.captures[site.captures.range()]) {
+                    let function = match *capture {
+                        Capture::Value(value) => ir.function(value),
+                        Capture::Shared(_) => None,
+                        Capture::Parent(outer) => held[self.proto(home).slots.start as usize + usize::from(outer)],
+                    };
+                    held[slot] = function.filter(|_| first || held[slot] == function);
+                }
+            }
+            work.recycle(ir);
+        }
+        held
+    }
+
     /// Whether an import (the word behind GETIMPORT) or a global is a standard
     /// one nobody can change: reading it gives the same value at any time.
     pub fn fixed_import(&self, function: &Function, path: u32) -> bool {
@@ -313,6 +351,13 @@ impl<'a> Program<'a> {
     /// Whether every member of the global is fixed.
     pub fn fixed_library(&self, name: usize) -> bool {
         self.libraries && self.globals[name - 1] & (LIBRARY | WRITTEN) == LIBRARY
+    }
+
+    /// Whether a global is the library of that name, also where nothing names
+    /// it yet.
+    pub fn is_library(&self, name: &[u8]) -> bool {
+        self.libraries
+            && self.chunk.string_table.iter().zip(&self.globals).all(|(&global, bits)| bits & WRITTEN == 0 || global != name)
     }
 
     /// Library functions keep the signatures they have at load.

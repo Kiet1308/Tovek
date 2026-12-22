@@ -16,7 +16,7 @@ pub(super) struct Scope {
 /// A stretch of blocks whose statements are one list.
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
-    first: u32,
+    pub first: u32,
     pub end: u32,
     /// Where control goes on at the end.
     pub next: u32,
@@ -190,7 +190,7 @@ impl Flow<'_, '_> {
                 }
                 return Ok(part.last + 1);
             }
-            part = self.single(at, self.work.joins[at as usize]);
+            part = self.work.others[part.hope as usize];
         }
         if let Exit::Test { tree, yes, no } = part.exit {
             return self.branch(at, part.last, tree, [yes, no], &frame);
