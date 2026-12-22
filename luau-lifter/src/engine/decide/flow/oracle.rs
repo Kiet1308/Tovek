@@ -128,7 +128,7 @@ impl Oracle<'_, '_> {
             return self.statement(at, end, next, around);
         };
         let Tail { join, how, .. } = tails[index];
-        let How::Flag(flag) = how else { return Err("a tail of another kind".into()) };
+        let (How::Flag(flag) | How::Further(flag)) = how;
         let behind = self.onward(join.0, end, next);
         for past in self.past.iter_mut().filter(|past| past.0 == flag && past.1 == at) {
             past.1 = behind;
@@ -383,7 +383,7 @@ impl Oracle<'_, '_> {
     /// An exit sets its flag; in a loop that begins below the tail it breaks.
     fn flagged(&mut self, id: TailId, to: u32, around: Option<Around>, onward: u32) -> Checked {
         let tail = self.plan.tails.get(id.index()).ok_or("an exit past nothing")?;
-        let (How::Flag(flag) | How::Further(flag)) = tail.how else { return Err("a tail without a flag".into()) };
+        let (How::Flag(flag) | How::Further(flag)) = tail.how;
         let place = match around {
             Some(around) if around.first >= tail.body.0 && around.behind <= tail.tail.0 => around.exit,
             _ => onward,
