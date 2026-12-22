@@ -1,11 +1,12 @@
 //! `decide`: every function planned. `plan`: the operations with what is said
-//! of each. With `+plain`: in the plain style. `truth`: how often a chunk with
+//! of each; `plan+calls` with the calls put back. With `+plain`: in the plain style. `truth`: how often a chunk with
 //! recorded variables is planned the same without them.
 
 use super::Job;
 use crate::{
     deserializer::chunk::Chunk,
     engine::{
+        calls,
         decide::{self, *},
         program::Program,
         ssa::{self, *},
@@ -26,7 +27,7 @@ fn note(what: String, at: impl FnOnce() -> String) {
     let mut seen = SEEN.lock().expect("the counts");
     let (count, places) = seen.entry(what).or_default();
     *count += 1;
-    if places.len() < 3 {
+    if places.len() < 12 {
         places.push(at());
     }
 }
@@ -34,9 +35,10 @@ fn note(what: String, at: impl FnOnce() -> String) {
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let (mode, style) = mode.strip_suffix("+plain").map_or((mode, Style::Readable), |mode| (mode, Style::Plain));
     Some(match mode {
-        "decide" => job.chunk(|chunk, key| planned(chunk, key, style, |_, _| Ok(String::new()))),
+        "decide" => job.chunk(|chunk, key| planned(chunk, key, style, false, |_, _| Ok(String::new()))),
+        "plan+calls" => job.chunk(|chunk, key| planned(chunk, key, style, true, |ir, plan| Ok(told(ir, plan)))),
         "truth" => job.chunk(|chunk, key| Ok(truth(chunk, key, job.name.unwrap_or("?")))),
-        "plan" => job.chunk(|chunk, key| planned(chunk, key, style, |ir, plan| Ok(told(ir, plan)))),
+        "plan" => job.chunk(|chunk, key| planned(chunk, key, style, false, |ir, plan| Ok(told(ir, plan)))),
         _ => return None,
     })
 }
@@ -50,13 +52,16 @@ fn planned(
     chunk: &Chunk,
     key: u8,
     style: Style,
+    restore: bool,
     mut show: impl FnMut(&Ir, &Plan) -> Result<String, String>,
 ) -> Result<String, String> {
     let program = Program::new(chunk, key, false);
     let (mut values, mut work) = (ssa::Workspace::default(), decide::Workspace::default());
     let (mut out, mut failed) = (String::new(), None);
+    let recovered = if restore { calls::recover(&program, &mut values) } else { Default::default() };
     for id in 0..chunk.functions.len() as u32 {
-        let ir = ssa::build(&program, ProtoId(id), &[], &mut values).map_err(|fault| said(id, fault))?;
+        let ir = ssa::build(&program, ProtoId(id), recovered.calls(ProtoId(id)), &mut values)
+            .map_err(|fault| said(id, fault))?;
         match decide(&program, &ir, style, &mut work) {
             Ok(plan) => {
                 match show(&ir, &plan) {

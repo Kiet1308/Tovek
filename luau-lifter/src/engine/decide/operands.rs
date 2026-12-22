@@ -87,7 +87,8 @@ impl Operands {
         }
     }
 
-    /// Whether anything has to do with a value.
+    /// Whether anything has to do with a value. One that nothing reads is no
+    /// value of a variable that something reads.
     pub(super) fn used(&self, ir: &Ir<'_>, value: ValueId) -> bool {
         self.uses[value.index()] != 0 || self.shared[value.index()] || ir.value(value).joined != 0
     }
