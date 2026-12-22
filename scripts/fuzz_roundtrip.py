@@ -843,7 +843,12 @@ class Generator:
         declaration = f"local {captured} = {initial}" if initial else f"local function {captured}() return 3 end"
         loop = rng.choice(["for i = 1, 2 do", "for _, i in {1, 2} do" if shape == "chunk" else "for i in iterate(2) do"])
         returned = rng.choice(["5", "nil", '"free"'])
-        compared = f"record({made}[1] == {made}[2], {kept}[1] == {kept}[2], {free}[1] == {free}[2], " \
+        # Whether a literal over a constant or a function is shared depends on
+        # what Luau folds and inlines, also for the same source with a local
+        # more or less. So there only what they give is compared.
+        given = "" if shape in ("chunk", "computed") else "()"
+        compared = f"record({made}[1]{given} == {made}[2]{given}, {kept}[1]{given} == {kept}[2]{given}, " \
+                   f"{free}[1] == {free}[2], " \
                    f"{made}[1]() == {kept}[2]())"
         lines = [declaration, f"local function {bind}(p)", "    return function() return p end", "end", loop,
                  f"    {made}[i] = {bind}({captured})", f"    {kept}[i] = function() return {captured} end",
