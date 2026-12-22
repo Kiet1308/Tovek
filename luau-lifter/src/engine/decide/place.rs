@@ -9,9 +9,7 @@ use super::{
     order::*,
     *,
 };
-use crate::{
-    deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*,
-};
+use crate::{deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,11 +33,12 @@ impl Walk<'_, '_> {
     pub(super) fn stands(&mut self, end: OpId, from: From, value: ValueId, seen: &Seen) -> Option<bool> {
         let ir = self.ir;
         let reader = self.operands.reader[value.index()];
-        let (made, read) = (ir.op(end).block, ir.op(reader).block);
+        // A choice goes on the straight line of its first test.
         let maker = match from {
             From::Op(maker) => maker,
             From::Choice(choice) => self.plan.choices[choice.index()].head,
         };
+        let (made, read) = (ir.op(maker).block, ir.op(reader).block);
         let forwards = self.plan.acts[maker.index()] == Act::Forward;
         // A copy of a variable means the variable.
         if forwards && self.copies_variable(maker) {

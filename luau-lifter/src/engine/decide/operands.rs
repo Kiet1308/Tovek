@@ -81,6 +81,9 @@ impl Operands {
                 }
             };
         }
+        for join in ir.joins as usize..ir.values.len() {
+            self.force(ir, join);
+        }
     }
 
     /// Whether anything has to do with a value.

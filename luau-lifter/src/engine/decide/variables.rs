@@ -10,6 +10,8 @@ use super::{webs::Webs, *};
 
 #[derive(Default)]
 pub(super) struct Variables {
+    /// By value, if there are choices: only an operand of one of them.
+    inner: Vec<bool>,
     /// By recorded range: the first value of it.
     ranged: Vec<ValueId>,
     /// (join, first and last block) of the choices that make one of its inputs.
@@ -38,6 +40,7 @@ impl Variables {
         ranges: &Ranges,
     ) {
         self.joined(ir, webs, plan);
+        self.inside(ir, operands, plan);
         self.recorded(ir, operands, webs);
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
@@ -72,6 +75,32 @@ impl Variables {
         }
     }
 
+    /// No statement can stand inside a choice: what is made there is part of
+    /// it, and so is what its first test takes along.
+    fn inside(&mut self, ir: &Ir<'_>, operands: &Operands, plan: &Plan) {
+        self.inner.clear();
+        if plan.choices.is_empty() {
+            return;
+        }
+        self.inner.resize(ir.values.len(), false);
+        let mut done = 0;
+        for choice in &plan.choices {
+            for &read in ir.operands(choice.head) {
+                self.inner[read.index()] |=
+                    operands.reader[read.index()] == choice.head && !operands.forced[read.index()];
+            }
+            let first = ir.block(ir.op(choice.head).block).ops.end.max(done);
+            done = done.max(ir.block(choice.last).ops.end);
+            for op in ir.ops[first as usize..done.max(first) as usize].iter().filter(|op| !op.writes.is_empty()) {
+                self.inner[op.writes.range()].fill(true);
+            }
+        }
+    }
+
+    fn is_inner(&self, value: usize) -> bool {
+        self.inner.get(value) == Some(&true)
+    }
+
     /// All values of a recorded range.
     fn recorded(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs) {
         if ir.ranges.is_empty() {
@@ -99,7 +128,8 @@ impl Variables {
         self.held.clear();
         self.held.resize(256, (ValueId::NONE, 0));
         for (at, value) in ir.values.iter().enumerate() {
-            let own = operands.shared[at]
+            let own = self.is_inner(at)
+                || operands.shared[at]
                 || operands.captured[at]
                 || match value.definition {
                     Definition::Parameter => false,
@@ -144,6 +174,9 @@ impl Variables {
                     continue;
                 }
                 for value in op.writes.range() {
+                    if self.is_inner(value) {
+                        continue;
+                    }
                     let value = ValueId(value as u32);
                     let updates = op.writes.len() == 1 && self.updates(ir, operands, plan, op, value);
                     self.hold(ir, ranges, webs, value, range, updates);
