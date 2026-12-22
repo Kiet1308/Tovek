@@ -799,6 +799,10 @@ impl Builder<'_, '_> {
 
     /// The waiting arguments from `base` on as a list of the tree.
     pub(super) fn take_list(&mut self, base: usize) -> List {
+        if self.work.list.len() == base {
+            // `return` alone is told by it.
+            return List::EMPTY;
+        }
         let start = self.tree.args.len();
         self.tree.args.extend(self.work.list.drain(base..));
         List { start: start as u32, len: (self.tree.args.len() - start) as u32 }
