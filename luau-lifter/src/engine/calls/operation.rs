@@ -15,7 +15,7 @@ use crate::{
 /// How often a loop that the compiler wrote out may run.
 const ROUNDS: u32 = 32;
 
-impl<'x, 'a> Compare<'x, 'a> {
+impl<'a> Compare<'_, 'a, '_> {
     /// The operands of an operation of the function.
     fn entries(&self, op: OpId) -> Vec<Entry<'a>> {
         (0..operands(self.helper, op)).map(|index| self.resolve(self.operand(op, index))).collect()
@@ -688,8 +688,7 @@ impl<'x, 'a> Compare<'x, 'a> {
         self.write(header, 0, Entry::Given(Const::number(index)));
         // Loops inside begin anew.
         let blocks = self.helper.ir.op(header).block.index() + 1..=self.helper.ir.op(self.step_of(header)).block.index();
-        self.now.heads[blocks.clone()].fill(OpId::NONE);
-        self.now.last_taken[blocks].fill(NOWHERE);
+        self.now.heads[blocks].fill(NOWHERE);
         self.arrive(body, spot)?;
         Some(Turn::Ended)
     }
