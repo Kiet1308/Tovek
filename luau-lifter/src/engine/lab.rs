@@ -30,6 +30,7 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
         "old" => None,
         "bridge" => Some(bridged),
         "print" => Some(printed),
+        "print-spelled" => Some(spelled),
         "print-time" => Some(timed),
         "print-seen" => Some(seen_alike),
         _ => return Err(format!("no mode {mode}")),
@@ -42,6 +43,64 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
 fn printed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     let bridge::Bridged { tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
     print::print(&tree, &names, &chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
+}
+
+/// The new printer, which has to find the spellings again that the old passes
+/// gave the constants of the program.
+fn spelled(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
+    use super::tree::{Binary, Expr, Id, List, Unary};
+    use std::f64::consts::PI;
+    let bridge::Bridged { mut tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
+    let (mut math, mut vector) = (false, print::Constructor::Create);
+    for at in 0..tree.exprs.len() {
+        let number = |id: Id| if let Expr::Number(number) = tree.expr(id) { Some(number) } else { None };
+        let member = |id: Id, library: &[u8]| match tree.expr(id) {
+            Expr::Field { base, name } if matches!(tree.expr(base), Expr::Global(global) if tree.text(&chunk.string_table, global) == library) => {
+                Some(tree.text(&chunk.string_table, name))
+            }
+            _ => None,
+        };
+        let folded = match tree.exprs[at] {
+            Expr::Field { .. } if member(Id(at as u32), b"math") == Some(b"pi") => PI,
+            Expr::Field { .. } if member(Id(at as u32), b"math") == Some(b"huge") => f64::INFINITY,
+            Expr::Unary { op: Unary::Minus, value } => match (number(value), tree.expr(value)) {
+                (Some(value), _) => -value,
+                (_, Expr::Vector(vector)) => {
+                    tree.vectors[vector as usize][..3].iter_mut().for_each(|part| *part = -*part);
+                    tree.exprs[at] = Expr::Vector(vector);
+                    continue;
+                }
+                _ => continue,
+            },
+            Expr::Binary { op, left, right } => match (op, number(left), number(right)) {
+                (Binary::Div, Some(p), Some(q)) => p / q,
+                (Binary::Mul, Some(turns), Some(PI)) => turns * PI,
+                _ => continue,
+            },
+            Expr::Call { callee, args, count, .. } => {
+                let args: Option<Vec<f64>> = tree.list(List { start: args, len: count.into() }).iter().map(|&arg| number(arg)).collect();
+                match (args.as_deref(), member(callee, b"math"), member(callee, b"Vector3")) {
+                    (Some(&[degrees]), Some(b"rad"), _) => degrees * (PI / 180.0),
+                    (Some(&[x, y, z]), _, Some(b"new")) => {
+                        vector = print::Constructor::Vector3;
+                        tree.vectors.push([x, y, z, 0.0]);
+                        tree.exprs[at] = Expr::Vector(tree.vectors.len() as u32 - 1);
+                        continue;
+                    }
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        math |= !matches!(tree.exprs[at], Expr::Binary { op: Binary::Div, .. });
+        tree.exprs[at] = Expr::Number(folded);
+    }
+    let numbers = chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match constant {
+        crate::deserializer::constant::Constant::Number(number) => Some(*number),
+        _ => None,
+    });
+    let spelling = print::Spelling::new(math, vector, false, numbers);
+    print::print(&tree, &names, &chunk.string_table, &spelling, usize::MAX).ok_or("too long".into())
 }
 
 /// Both printers with an observer: the same functions, restored calls,
