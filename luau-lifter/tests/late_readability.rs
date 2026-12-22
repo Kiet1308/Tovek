@@ -761,7 +761,7 @@ fn a_clock_timestamp_starting_at_zero_is_named_for_the_time_it_holds() {
 #[test]
 fn a_guarded_argument_stands_in_its_call_and_a_function_keeps_its_blank_line() {
     let source = decompile(DECLARED_ARGUMENT);
-    assert!(source.contains("		if not isAlive(item and item.Humanoid) then -- inferred equivalent call"), "{source}");
+    assert!(source.contains("		if isAlive(item and item.Humanoid) and math.abs(item.X - x) <= 12 then -- inferred equivalent call"), "{source}");
     assert!(source.contains("if isAlive(item.Humanoid) and item.X > 0 then -- inferred equivalent call"), "{source}");
     assert!(source.contains("end
 
