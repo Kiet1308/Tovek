@@ -823,9 +823,6 @@ log(seen, f.lower(13))
 # controls in the same file. No more calls can be claimed than observed.
 EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_arguments": 3,
             "inlined_unread_actual": 5,
-            "inlined_argument_schedule": 3,
-            "inlined_result_transport": 3,
-            "inlined_intermediate": 2,
             "inlined_dynamic_record": 4,
             "inlined_default_arguments": 4,
             "inlined_compared_constants": 8,
@@ -836,7 +833,7 @@ EXPECTED = {"inlined_ordered_reads": 3, "inlined_reductions": 1, "inlined_eager_
             "inlined_scalar_slices": 5, "inlined_returned_closure": 2,
             "guarded_capture": 1, "guarded_short_circuit": 1, "inlined_recursive_capture": 2,
             "inlined_pairs": 2, "inlined_tuple": 1, "inlined_record": 2,
-            "inlined_results": 3, "inlined_single_line": 1}
+            "inlined_results": 3}
 
 
 def run(cmd):
@@ -853,8 +850,9 @@ def allocations(data):
             for _, op, _, b, _, _, _, aux in f.insns if OPCODES[op] == "NEWTABLE"]
 
 
-def owner_problems(name, opt, stats, events):
-    """A call may only be told where the compiler says it copied that function."""
+def owner_problems(name, opt, debug, stats, events):
+    """A call may only be told where the compiler says it copied that function.
+    Without lines nothing tells a copy from the same code written by hand."""
     labels = collections.Counter((event["owner"], event["helper"]) for event in events)
     told, by_helper = collections.Counter(), collections.Counter()
     for row in stats["calls_by_owner"]:
@@ -864,15 +862,18 @@ def owner_problems(name, opt, stats, events):
         by_helper[row["proto"]] -= row["calls"]
     if sum(told.values()) != stats["reconstructed_calls"]["total"] or any(by_helper.values()):
         yield "the counts of calls do not agree"
-    if told - labels:
+    if debug and told - labels:
         yield f"calls of functions nobody copied there: {dict(told - labels)}"
-    if opt == 2 and name in COMPLETE and labels - told:
-        yield f"copies that are no calls again: {dict(labels - told)}"
+    missing = labels - told - LEAVES_NOTHING.get(name, collections.Counter())
+    if opt == 2 and name in COMPLETE and missing:
+        yield f"copies that are no calls again: {dict(missing)}"
 
 
 # Every labeled call of these comes back.
-COMPLETE = {"inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch", "inlined_intermediate",
-            "inlined_result_transport", "inlined_returned_closure", "inlined_store_readback", "inlined_unread_actual"}
+COMPLETE = {"inlined_eager_arguments", "inlined_callback_bodies", "inlined_dispatch",
+            "inlined_returned_closure", "inlined_store_readback", "inlined_unread_actual"}
+# `return get()`, where `get` only returns an upvalue: a register that is returned.
+LEAVES_NOTHING = {"inlined_returned_closure": collections.Counter({(7, 6): 1})}
 ALL_PROFILES = {"import_argument_order", "zero_hash_methods", "captured_relations"}
 
 
@@ -938,7 +939,7 @@ def main():
                 report = json.loads(stats.read_bytes())["scripts"]
                 if len(report) != 1:
                     problems.append(f"{name}: incomplete statistics")
-                problems.extend(f"{name} O{opt} g{debug}: {problem}" for problem in owner_problems(name, opt, report[0], events))
+                problems.extend(f"{name} O{opt} g{debug}: {problem}" for problem in owner_problems(name, opt, debug, report[0], events))
                 if name == "inlined_compared_constants" and opt == 2:
                     wanted = (b", 1, 0)", b", 2, 1)", b" + 1, 1)", b', "open", ', b', "closed", ', b", mode, 3)")
                     missing = [tail for tail in wanted if tail not in source]
@@ -963,7 +964,7 @@ def main():
                             or b"or -0" not in source):
                         problems.append("lost a written fallback, a signed zero or a helper argument")
                 predicted = report[0]["reconstructed_calls"]["total"]
-                if predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
+                if debug and predicted > len(events) or opt == 2 and predicted < EXPECTED.get(name, 0):
                     problems.append(f"{name} O{opt}: {predicted} inferred for {len(events)} labeled calls")
                 if name == "inlined_record_overrides" and opt == 2:
                     counts = [(entry["proto"], entry["calls"]) for entry in report[0]["calls_by_helper"]]

@@ -208,6 +208,23 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
     }
 }
 
+/// `x or count` takes a jump in the function, where `count` is an upvalue, and
+/// is one operation in the copy, where it is a register.
+/// `luau-compile --binary -O2 -g1 restored_choices_of_registers.luau`
+#[test]
+fn a_choice_with_an_upvalue_is_one_with_a_register_in_the_copy() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_choices_of_registers.luaubc"), 1).execute().unwrap().source;
+    for call in [
+        "\tadd(list, text, i * 2).last = true -- inferred equivalent call\n",
+        "\nadd(list, \"c\") -- inferred equivalent call\n",
+        "\nprint(named(list[1].text), named(list[9]), list[3].order) -- inferred equivalent call\n",
+        "\nwhile waits(now) and #list < 9 do -- inferred equivalent call\n",
+        "\treturn named(order), add(list, text, order) -- inferred equivalent call\n",
+    ] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+}
+
 /// Native code records where a variable lives from above its initializer. That
 /// of a parameter of the copy was taken for one of the caller, and every
 /// argument got a variable. `luau-compile --binary -O2 -g1`.
