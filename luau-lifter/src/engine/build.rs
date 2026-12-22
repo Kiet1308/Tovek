@@ -394,9 +394,8 @@ impl Builder<'_, '_> {
             let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head == block && lasting.kind != LoopKind::For);
             let around = |tail: &&Tail| tail.body <= block && lasting.is_none_or(|lasting| tail.tail > lasting.latch);
             if let Some(tail) = self.plan.tails.get(self.next_tail).filter(around) {
-                let start = self.work.drafts.len();
                 if tail.join > block {
-                    self.work.open.push(Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
+                    self.open_tail(TailId(self.next_tail as u32), block);
                 }
                 self.next_tail += 1;
                 continue;
@@ -552,6 +551,33 @@ impl Builder<'_, '_> {
         }
     }
 
+    fn open_tail(&mut self, id: TailId, block: BlockId) {
+        let tails = &self.plan.tails;
+        let tail = tails[id.index()];
+        // The first tail with a flag declares it, above all its exits.
+        if let How::Flag(var) = tail.how
+            && !tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var))
+        {
+            let value = self.push(Expr::False, Lines::default());
+            let (names, values) = (self.names(&[self.work.locals[var.index()]]), self.list(&[value]));
+            let stmt = Stmt::Declare { names, values };
+            self.work.drafts.push(Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false });
+        }
+        // What another exit skips from here on may be all this one starts
+        // with: then it lies inside, and the declaration above it.
+        let start = self.work.drafts.len();
+        let mut at = self.work.open.len();
+        while at > 0
+            && let Open::Tail { id: inner, body: Some(body), .. } = &mut self.work.open[at - 1]
+            && tails[inner.index()].tail == block
+            && tails[inner.index()].join <= tail.tail
+        {
+            *body = start;
+            at -= 1;
+        }
+        self.work.open.insert(at, Open::Tail { id, start, body: None });
+    }
+
     /// `drafts[body..]` is what the exits skip.
     fn close_tail(&mut self, id: TailId, start: usize, body: usize) {
         match self.plan.tails[id.index()].how {
@@ -568,25 +594,7 @@ impl Builder<'_, '_> {
             }
             How::Repeat => self.fail(self.op, "a statement on several ways"),
             How::Flag(var) => {
-                let flag = self.work.locals[var.index()];
-                let mut body = body;
-                // The first tail with a flag declares it, above all its exits.
-                if !self.plan.tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var)) {
-                    let value = self.push(Expr::False, Lines::default());
-                    let (names, values) = (self.names(&[flag]), self.list(&[value]));
-                    let stmt = Stmt::Declare { names, values };
-                    self.work.drafts.insert(
-                        start,
-                        Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false },
-                    );
-                    body += 1;
-                    for open in &mut self.work.open {
-                        if let Open::Tail { body: Some(body), .. } = open {
-                            *body += usize::from(*body > start);
-                        }
-                    }
-                }
-                let value = self.local(flag);
+                let value = self.local(self.work.locals[var.index()]);
                 let test = self.negate(value);
                 self.enclose_if(test, body);
             }
