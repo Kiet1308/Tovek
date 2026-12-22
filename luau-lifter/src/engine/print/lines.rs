@@ -427,8 +427,9 @@ impl<'a> Source<'a> {
                     if at >= run.0 {
                         run = match (at..items.len()).find(|&known| items[known].line != 0) {
                             Some(known) => (known, items[known].line <= end + (known - at) as u32),
-                            // The bracket would stand below them.
-                            None => (items.len(), below != 0 && below <= end + 1),
+                            // The bracket would stand below them, or they go
+                            // on where all before them is.
+                            None => (items.len(), below != 0 && below <= end + 1 || at > 0 && !apart),
                         };
                     }
                     if run.1 { end } else { end + 1 }

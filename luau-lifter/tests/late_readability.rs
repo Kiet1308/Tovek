@@ -209,9 +209,9 @@ fn a_select_a_left_out_flag_folded_is_a_call() {
 #[test]
 fn a_helper_returning_a_parameter_it_writes_is_a_call() {
     let source = decompile(RETURNS_WRITTEN_PARAMETER);
-    for call in ["Mode\"] = safeLookup(v, data.Mode, \"none\"), -- inferred equivalent call\n",
-        "Speed = safeLookup(v, data.Speed, v.Slow), -- inferred equivalent call\n",
-        "Owner = getUserId(data.Owner), -- inferred equivalent call\n"]
+    for call in ["Mode = safeLookup(v, data.Mode, \"none\") -- inferred equivalent call\n",
+        "Speed = safeLookup(v, data.Speed, v.Slow) -- inferred equivalent call\n",
+        "Owner = getUserId(data.Owner) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -224,7 +224,7 @@ fn a_select_on_parameters_is_a_call_where_its_arguments_are_truthy() {
     // prefix the select folds into the store using it.
     for call in ["return clamp(value or 1, 0, 1) * 2 -- inferred equivalent call\n",
         "return 1 - clamp(value or 0, 0, 1) -- inferred equivalent call\n",
-        "Spin = clampUnit(p.Spin, 0, 2, 0.5), -- inferred equivalent call\n"]
+        "Spin = clampUnit(p.Spin, 0, 2, 0.5) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -633,7 +633,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
 fn a_select_kept_in_its_default_reads_as_and_or() {
     let source = decompile(VALUE_CHAIN_KEEPS_TARGET);
     for line in ["\treturn success and result or p2\n",
-        "safeEnum(v, data.Mode, v.Loop), -- inferred equivalent call\n",
+        "safeEnum(v, data.Mode, v.Loop) -- inferred equivalent call\n",
         "Mode = safeEnum(v, data.FlipbookMode), -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");

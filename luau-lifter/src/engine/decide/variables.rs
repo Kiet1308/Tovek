@@ -7,7 +7,7 @@
 //! that means two things.
 
 use super::{webs::Webs, *};
-use crate::op_code::OpCode::LOP_MOVE;
+use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
 
 /// What the opcodes of Roblox's bytecode are multiplied with.
 const ROBLOX: u8 = 203;
@@ -25,6 +25,8 @@ pub(super) struct Variables {
     partial: Vec<(ValueId, BlockId, BlockId)>,
     /// By register: what it held last, and the range that was written in.
     held: Vec<(ValueId, u32)>,
+    /// The same for what is read once, which may be no variable.
+    passing: Vec<(ValueId, u32)>,
     /// By first value: the variable of all that belong together.
     names: Vec<VarId>,
     /// By variable: how many values it takes.
@@ -266,6 +268,8 @@ impl Variables {
         for reg in 0..ir.parameters {
             self.held[usize::from(reg)] = (ValueId(u32::from(reg)), 0);
         }
+        self.passing.clear();
+        self.passing.resize(256, (ValueId::NONE, 0));
         // No register from here on holds anything.
         let mut top = usize::from(ir.parameters);
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
@@ -291,12 +295,23 @@ impl Variables {
                         && operands.reader[value].known()
                         && !self.is_inner(value)
                         && !self.part[at];
+                    if self.replaces(program, ir, operands, plan, ranges, OpId(id as u32), range, keeps) {
+                        operands.forced[value] = true;
+                        // So the one before was a variable.
+                        let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
+                        if !self.held[reg].0.known() {
+                            operands.forced[passing.0.index()] = true;
+                            self.held[reg] = passing;
+                        }
+                    }
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
                     let once = !operands.forced[value] && ir.values[value].joined == 0;
                     if self.is_inner(value) || once && !operands.seen_through(ValueId(value as u32)) {
                         self.held[reg.min(top)..top].fill((ValueId::NONE, 0));
                         top = top.min(reg);
+                        let statement = !self.is_inner(value) && !self.part[at] && op.writes.len() == 1;
+                        self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
                         continue;
                     }
                     let computed = (op.writes.len() == 1).then_some((op, plan));
@@ -305,6 +320,52 @@ impl Variables {
                 }
             }
         }
+    }
+
+    /// `x = f(x)`: whether a value read once is a store all the same. It lands
+    /// in the register of the variable it is made of, where no operand would be.
+    /// Where a register goes to the next variable at once, only the copy of a
+    /// result says so: a new variable would have it where the call left it.
+    fn replaces(
+        &self,
+        program: &Program<'_>,
+        ir: &Ir<'_>,
+        operands: &Operands,
+        plan: &Plan,
+        ranges: &Ranges,
+        id: OpId,
+        range: u32,
+        keeps: bool,
+    ) -> bool {
+        let op = ir.op(id);
+        let value = op.writes.start as usize;
+        if op.writes.len() != 1 || operands.uses[value] != 1 || ir.values[value].joined != 0 {
+            return false;
+        }
+        let reg = usize::from(ir.values[value].reg.0);
+        let held = self.held[reg];
+        // Only a call leaves its result above the variable it is for.
+        let copied = (op.code == LOP_MOVE).then(|| ir.operands(id)[0]);
+        let call = copied.and_then(|copied| ir.maker(copied)).filter(|&made| {
+            ir.op(made).effect == Effect::Call && ir.op(made).writes.len() == 1
+        });
+        let moved = call.is_some();
+        let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
+        let reader = operands.reader[value];
+        old.known()
+            && !self.is_inner(value)
+            && !self.part[op.block.index()]
+            && !operands.captured[value]
+            && !(operands.captured[old.index()] && !operands.shared[old.index()])
+            && ranges.encloses(around, range)
+            && ranges.around(around) == ranges.around(range)
+            // `return f(x)`, if that is all the same.
+            && !(ir.op(reader).code == LOP_RETURN
+                && ir.op(reader).reads.len() == 1
+                && call.is_none_or(|call| place::gives_one(program, ir, call)))
+            && ((keeps || moved) && self.reads(ir, operands, plan, op, old, 8)
+                // `x = f()`
+                || keeps && moved && held.0.known())
     }
 
     /// Put a value into its register, and join it with the variable there if
