@@ -10,6 +10,7 @@
 
 mod call;
 mod closure;
+mod hints;
 mod lines;
 mod select;
 mod shape;
@@ -98,7 +99,10 @@ pub(in crate::engine) struct Workspace {
     /// Arguments of what is being built, the innermost last.
     list: Vec<Id>,
     written: lines::Written,
+    /// The table made last if it was made with no room.
+    bare: Option<Id>,
     // ---- of the whole tree
+    hints: hints::Hints,
     /// Beside [`Tree::locals`]: the one function it ever holds.
     holds: Vec<FnId>,
     /// Beside [`Tree::functions`]: the variable that holds it.
@@ -115,6 +119,7 @@ impl Workspace {
         self.closed.clear();
         self.holds.clear();
         self.holder.clear();
+        self.hints.clear();
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
         // So that the lines are not empty where the chunk has some.
@@ -122,6 +127,11 @@ impl Workspace {
         if program.distinct_lines != 0 {
             tree.expr_lines.push(Lines::default());
         }
+    }
+
+    /// Ends the tree when all its functions are written.
+    pub fn finish(&mut self, tree: &mut Tree) {
+        self.hints.finish(tree);
     }
 }
 
@@ -188,6 +198,7 @@ impl Builder<'_, '_> {
         work.drafts.clear();
         work.open.clear();
         work.list.clear();
+        work.bare = None;
         work.built.clear();
         work.built.resize(ir.values.len(), NONE);
         work.packs.clear();

@@ -112,6 +112,9 @@ impl Builder<'_, '_> {
             // A nil that nothing reads only says that the variable is there.
             let silent = self.tree.expr(expr) == Expr::Nil && self.ir.value(value).reads == 0;
             let values = if silent { List::EMPTY } else { self.list(&[expr]) };
+            if self.work.bare.is_some() {
+                self.note_table(local, expr, values);
+            }
             return self.draft(Stmt::Declare { names, values }, lines, 1, false);
         }
         self.tree.locals[local.index()].assigned = true;
@@ -121,16 +124,36 @@ impl Builder<'_, '_> {
     /// `target = value`, or `target op= operand` where the value is made of
     /// what the target holds.
     fn assign(&mut self, target: Expr, value: Id, lines: Lines) {
-        if matches!(target, Expr::Local(_) | Expr::Global(_))
-            && let Expr::Binary { op, left, right } = self.tree.expr(value)
+        if let Expr::Binary { op, left, right } = self.tree.expr(value)
             && op >= Binary::Concat
-            && self.tree.expr(left) == target
+            && self.is_place(self.tree.expr(left), target, right)
         {
             return self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
         }
+        self.note_store(target);
         let target = self.push(target, Lines::default());
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
+    }
+
+    /// Whether `target` is where `read` got its value from, whatever computing
+    /// `operand` does in between.
+    fn is_place(&self, read: Expr, target: Expr, operand: Id) -> bool {
+        let same = |a: Id, b: Id| {
+            let constant = |expr| matches!(expr, Expr::Number(_) | Expr::Integer(_) | Expr::True | Expr::False);
+            let held = |expr| match expr {
+                // A register both name, or a variable nothing stores into meanwhile.
+                Expr::Local(local) => !self.tree.locals[local.index()].captured || self.is_quiet(operand),
+                _ => false,
+            };
+            self.tree.expr(a) == self.tree.expr(b) && (constant(self.tree.expr(a)) || held(self.tree.expr(a)))
+        };
+        match (read, target) {
+            (Expr::Field { base: a, name }, Expr::Field { base: b, name: other }) => name == other && same(a, b),
+            (Expr::Index { base: a, key }, Expr::Index { base: b, key: other }) => same(a, b) && same(key, other),
+            (Expr::Local(_) | Expr::Global(_), _) => read == target,
+            _ => false,
+        }
     }
 
     /// Something nothing takes: a call as it is, anything else for what
