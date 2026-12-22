@@ -72,8 +72,6 @@ pub(super) struct Functions<'x> {
     /// made. Empty until calls are back.
     pub ours: &'x [Option<(ProtoId, Pc)>],
     pub theirs: &'x [Option<(ProtoId, Pc)>],
-    /// The parameters a function never looks at.
-    pub ignored: &'x dyn Fn(ProtoId) -> u64,
 }
 
 /// An operand of the caller.
@@ -201,7 +199,7 @@ pub(super) enum Assume<'a> {
 }
 
 /// Everything one try knows.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct State<'a> {
     /// By value of the function.
     pub known: Vec<Entry<'a>>,
@@ -244,6 +242,24 @@ pub(super) struct State<'a> {
     pub assumed: bool,
 }
 
+impl State<'_> {
+    /// Everything another one knows, in the storage of this.
+    pub fn take_over(&mut self, other: &Self) {
+        macro_rules! take {
+            ($($list:ident),+; $($one:ident),+) => {
+                let Self { $($list),+, $($one),+ } = other;
+                $(self.$list.clone_from($list);)+
+                $(self.$one = *$one;)+
+            };
+        }
+        take!(
+            known, arguments, folds, entries, equations, tests, ways, arrivals, taken,
+            meets, joins, heads, pairs, exits, fields, rounds, opened, left;
+            constant, truthy, falsy, world, worlds, end, resume, assume, cost, assumed
+        );
+    }
+}
+
 /// What a try may take back.
 enum Change<'a> {
     Join(u32),
@@ -270,6 +286,8 @@ pub(super) struct Scratch<'a> {
     now: State<'a>,
     waiting: Vec<State<'a>>,
     spare: Vec<State<'a>>,
+    changes: Vec<Change<'a>>,
+    operands: Vec<Entry<'a>>,
 }
 
 pub(super) struct Compare<'x, 'a, 'p> {
@@ -297,6 +315,8 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub waiting: Vec<State<'a>>,
     pub spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
+    /// Storage for what an operation reads.
+    pub operands: Vec<Entry<'a>>,
     pub steps: u32,
 }
 
@@ -329,7 +349,8 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             now: std::mem::take(&mut scratch.now),
             waiting: std::mem::take(&mut scratch.waiting),
             spare: std::mem::take(&mut scratch.spare),
-            changes: Vec::new(),
+            changes: std::mem::take(&mut scratch.changes),
+            operands: std::mem::take(&mut scratch.operands),
             steps: STEPS,
         }
     }
@@ -337,6 +358,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
         self.spare.append(&mut self.waiting);
         (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
+        (scratch.changes, scratch.operands) = (self.changes, self.operands);
     }
 
     /// Try the arguments until `finish` takes one. Of tries that assume
@@ -464,11 +486,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             self.write(op, 0, Entry::Function(slot));
             return Some(Turn::On(spot));
         }
-        let shared = || !matches!(self.places[usize::from(word.b)], Variable::Slot(_));
-        if unwanted(&self.helper.ir, op)
-            && !(self.helper.ir.op(op).code == LOP_GETUPVAL && shared())
-            && !self.stands_at(op, spot.next)
-        {
+        if self.unwanted(op) && !self.stands_at(op, spot.next) {
             return Some(Turn::On(spot));
         }
         match self.helper.ir.op(op).code {
@@ -517,10 +535,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     _ => None,
                 }
             }
-            _ => match self.helper.question(op) {
-                Some(question) => self.test(op, question, spot),
-                None => self.act(op, spot),
-            },
+            _ => self.step(op, spot),
         }
     }
 
@@ -550,6 +565,23 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         match callee(self.caller, maker, self.functions.theirs) {
             Some(slot) => self.functions.theirs[usize::from(slot)],
             None => ir.op(maker).closure.known().then(|| (ir.proto(), ir.op(maker).pc)),
+        }
+    }
+
+    /// Whether an operation only makes what is returned, without any effect:
+    /// the compiler leaves it out where the caller takes no result.
+    fn unwanted(&self, op: OpId) -> bool {
+        let ir = &self.helper.ir;
+        let &Op { code, writes, .. } = ir.op(op);
+        let plain = match code {
+            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
+            LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
+            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+            _ => false,
+        };
+        plain && writes.len() == 1 && {
+            let value = ir.value(ValueId(writes.start));
+            value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
         }
     }
 
@@ -1153,32 +1185,6 @@ pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc
         && call.form == Form::Plain
         && ir.operands(reader)[0] == value)
         .then_some(slot)
-}
-
-/// Whether an operation only makes what is returned, without any effect: the
-/// compiler leaves it out where the caller takes no result.
-pub(super) fn unwanted(ir: &Ir<'_>, op: OpId) -> bool {
-    let &Op { code, writes, .. } = ir.op(op);
-    let plain = match code {
-        LOP_GETUPVAL | LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
-        LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
-        _ => false,
-    };
-    plain && writes.len() == 1 && {
-        let value = ir.value(ValueId(writes.start));
-        value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
-    }
-}
-
-/// Whether an operation calls a function that may be one of the chunk: the
-/// compiler can have copied it where it copied this one.
-pub(super) fn calls_other(side: &Side<'_>, op: OpId) -> bool {
-    let ir = &side.ir;
-    let call = ir.op(op);
-    call.code == LOP_CALL && call.form == Form::Plain && call.builtin.is_none() && {
-        let function = side.read(ir.operands(op)[0], side.before(op)).value;
-        ir.maker(function).is_none_or(|maker| ir.op(maker).code == LOP_GETUPVAL || ir.op(maker).closure.known())
-    }
 }
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {

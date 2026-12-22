@@ -18,9 +18,17 @@ const ROUNDS: u32 = 32;
 const COST: u32 = 1 << 12;
 
 impl<'a> Compare<'_, 'a, '_> {
-    /// The operands of an operation of the function.
-    fn entries(&self, op: OpId) -> Vec<Entry<'a>> {
-        (0..operands(self.helper, op)).map(|index| self.resolve(self.operand(op, index))).collect()
+    /// An operation of the function that reads or does more than its upvalues.
+    pub(super) fn step(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let mut entries = std::mem::take(&mut self.operands);
+        entries.clear();
+        entries.extend((0..operands(self.helper, op)).map(|index| self.resolve(self.operand(op, index))));
+        let turn = match self.helper.question(op) {
+            Some(question) => self.test(op, question, &entries, spot),
+            None => self.act(op, &entries, spot),
+        };
+        self.operands = entries;
+        turn
     }
 
     /// Whether the compiler may know a value: it is a constant, or can be.
@@ -78,7 +86,11 @@ impl<'a> Compare<'_, 'a, '_> {
         self.now.resume = Some((op, spot));
         for (at, &(cost, assume)) in answers.iter().enumerate() {
             let mut try_ = self.spare.pop().unwrap_or_default();
-            try_.clone_from(&self.now);
+            if at + 1 < answers.len() {
+                try_.take_over(&self.now);
+            } else {
+                std::mem::swap(&mut try_, &mut self.now);
+            }
             // Of answers as likely the first is tried first.
             try_.cost += cost * COST + at as u32;
             try_.assumed |= cost > 0;
@@ -124,9 +136,8 @@ impl<'a> Compare<'_, 'a, '_> {
 
     // ---- tests
 
-    pub(super) fn test(&mut self, op: OpId, question: Question, spot: Spot) -> Option<Turn> {
+    fn test(&mut self, op: OpId, question: Question, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
         let asks = question.asks;
-        let entries = self.entries(op);
         let (a, b) = (entries[0], entries.get(1).copied().unwrap_or(Entry::Own(Const::Nil)));
         let assume = self.now.assume.take();
         let outcome = if let Some(Assume::Outcome(truth)) = assume {
@@ -215,7 +226,7 @@ impl<'a> Compare<'_, 'a, '_> {
 
     // ---- everything else
 
-    pub(super) fn act(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+    fn act(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
         let code = plain(self.helper.ir.op(op).code);
         let same = key(self.caller, spot.next) == key(self.helper, op);
         let restored = |ir: &Ir, op: OpId| matches!(ir.op(op).form, Form::Restored(_));
@@ -226,7 +237,7 @@ impl<'a> Compare<'_, 'a, '_> {
             _ => {}
         }
         match code {
-            LOP_FORNPREP if !same => return self.write_out(op, spot),
+            LOP_FORNPREP if !same => return self.write_out(op, entries, spot),
             LOP_FORNLOOP if self.now.rounds.iter().any(|round| self.step_of(round.header) == op) => {
                 return self.next_round(op, spot);
             }
@@ -254,11 +265,10 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             _ => {}
         }
-        let entries = self.entries(op);
-        if let Some(turn) = self.fold(op, code, &entries, same, spot) {
+        if let Some(turn) = self.fold(op, code, entries, same, spot) {
             return turn;
         }
-        if code == LOP_SETTABLE && spot.missing != 0 && let Some(field) = self.fills(&entries, spot.missing) {
+        if code == LOP_SETTABLE && spot.missing != 0 && let Some(field) = self.fills(entries, spot.missing) {
             self.unify(entries[2], constant_seen(self.now.fields[field].2))?;
             return Some(Turn::On(Spot { missing: spot.missing & !(1 << field), ..spot }));
         }
@@ -667,8 +677,7 @@ impl<'a> Compare<'_, 'a, '_> {
         }
     }
 
-    fn write_out(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        let entries = self.entries(op);
+    fn write_out(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
         let number = |entry| self.known(entry)?.as_number();
         let (index, step) = (number(entries[0])?, number(entries[2])?);
         let limit = match entries[1] {
@@ -752,28 +761,18 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// The arguments of two calls of one function, put back or not.
     fn arguments_match(&mut self, op: OpId, spot: Spot) -> Option<()> {
-        let restored = |ir: &Ir, op: OpId| match ir.op(op).form {
-            Form::Restored(at) => Some(ir.restored[at as usize].helper),
-            _ => None,
-        };
+        // What a written call does not pass is nil, one put back does not say.
         let handed = |side: &Side<'a>, op: OpId| match side.ir.op(op).form {
-            Form::Restored(_) => side.handed(op),
-            _ => side.ir.operands(op)[1..].iter().map(|&value| Ok(value)).collect(),
+            Form::Restored(_) => (side.handed(op), None),
+            _ => (side.ir.operands(op)[1..].iter().map(|&value| Some(Ok(value))).collect(), Some(Err(Const::Nil))),
         };
-        let (ours, theirs) = (handed(self.helper, op), handed(self.caller, spot.next));
-        let function = restored(&self.helper.ir, op).or_else(|| restored(&self.caller.ir, spot.next))?;
-        let ignored = (self.functions.ignored)(function);
-        for index in (0..ours.len().max(theirs.len())).filter(|&index| index >= 64 || ignored >> index & 1 == 0) {
-            let entry = match ours.get(index) {
-                Some(&Ok(value)) => self.entry(value, self.helper.before(op)),
-                Some(&Err(constant)) => Entry::Own(constant),
-                None => Entry::Own(Const::Nil),
-            };
-            let seen = match theirs.get(index) {
-                Some(&Ok(value)) => self.look(value, self.caller.before(spot.next)),
-                Some(&Err(constant)) => constant_seen(constant),
-                None => constant_seen(Const::Nil),
-            };
+        let ((ours, no_more), (theirs, nor_there)) = (handed(self.helper, op), handed(self.caller, spot.next));
+        for index in 0..ours.len().max(theirs.len()) {
+            let our = ours.get(index).copied().unwrap_or(no_more);
+            let their = theirs.get(index).copied().unwrap_or(nor_there);
+            let Some((our, their)) = our.zip(their) else { continue };
+            let entry = our.map_or_else(Entry::Own, |value| self.entry(value, self.helper.before(op)));
+            let seen = their.map_or_else(constant_seen, |value| self.look(value, self.caller.before(spot.next)));
             self.unify(entry, seen)?;
         }
         Some(())

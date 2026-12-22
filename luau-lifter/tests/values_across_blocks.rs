@@ -236,7 +236,7 @@ fn a_jump_with_one_target_chooses_nothing() {
 #[test]
 fn the_call_of_a_method_is_no_copy_of_a_helper() {
     outputs(include_bytes!("fixtures/method_call_on_a_helper_line.luaubc"), |source| {
-        assert!(source.contains("\tbuild(p, p2) -- inferred equivalent call\n\tsignal.Touched:Connect(function(_) end)\n"), "{source}");
+        assert!(source.contains("\tbuild(key, value) -- inferred equivalent call\n\tsignal.Touched:Connect(function(_) end)\n"), "{source}");
     });
 }
 
@@ -288,7 +288,7 @@ fn a_value_a_loop_leaves_behind_is_declared_above_it() {
     let mut job = Request::new(include_bytes!("fixtures/value_between_loop_arms.luaubc"), 1);
     job.settings = DecompileOptions { no_deinline: true, ..Default::default() }.into();
     let source = job.execute().unwrap().source;
-    let copies = source.split("\t\tlocal foundItem\n\n\t\trepeat\n").skip(1).collect::<Vec<_>>();
+    let copies = source.split("\t\tlocal foundItem\n\t\trepeat\n").skip(1).collect::<Vec<_>>();
     assert_eq!(copies.len(), 2, "{source}");
     for copy in copies {
         assert!(copy.contains("\t\t\t\tfoundItem = item\n") && copy.contains("\n\t\tif foundItem then\n"), "{source}");
@@ -301,8 +301,8 @@ fn a_value_a_loop_leaves_behind_is_declared_above_it() {
 #[test]
 fn a_value_chosen_inside_another_is_no_value_of_its_variable() {
     outputs(include_bytes!("fixtures/chosen_in_native_code.luaubc"), |source| {
-        assert!(source.contains("return if v >= 1 then v .. \"d\" elseif v2 >= 1 then v2 .. \"h\" else p .. \"s\"\n"), "{source}");
-        assert!(source.contains("return v .. (v > 1 and \" days\" or \" day\")\n"), "{source}");
+        assert!(source.contains("return if days >= 1 then days .. \"d\" elseif hours >= 1 then hours .. \"h\" else seconds .. \"s\"\n"), "{source}");
+        assert!(source.contains("return days .. (days > 1 and \" days\" or \" day\")\n"), "{source}");
         assert_eq!(source.matches("local ").count(), 2, "{source}");
     });
 }

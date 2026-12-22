@@ -26,8 +26,9 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
                 oracle::check(&ir, &chunk.functions[id.index()]).map_err(|error| format!("prototype {}: {error}", id.0))?;
             }
             for call in recovered.calls(id) {
-                writeln!(out, "{} {} {}..{} {:?} -> {:?}", id.0, call.helper.0, call.start.0, call.end.0, call.arguments,
-                    call.results.iter().map(|reg| reg.0).collect::<Vec<_>>()).unwrap();
+                writeln!(out, "{} {} {}..{} {:?} -> {:?} keeps {:?}", id.0, call.helper.0, call.start.0, call.end.0, call.arguments,
+                    call.results.iter().map(|reg| reg.0).collect::<Vec<_>>(),
+                    call.keeps.iter().map(|reg| reg.0).collect::<Vec<_>>()).unwrap();
             }
         }
         Ok(out)

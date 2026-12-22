@@ -250,15 +250,16 @@ impl Flow<'_, '_> {
             }
             Definition::Result(maker) => {
                 let between = maker.0 + 1..test.0;
-                let near = match self.plan.acts[maker.index()] {
-                    Act::Literal(_) => self.only_operands(between, test),
-                    _ => between.into_iter().all(|at| self.plan.acts[at as usize] == Act::Nothing),
+                // A table ends with its last entry, lines below.
+                let (near, end) = match self.plan.acts[maker.index()] {
+                    Act::Literal(literal) => (self.only_operands(between, test), self.plan.literals[literal.index()].last),
+                    _ => (between.into_iter().all(|at| self.plan.acts[at as usize] == Act::Nothing), maker),
                 };
                 if ir.op(maker).block.0 != block || !near {
                     return None;
                 }
                 // `local x = f()` and below it `if not x then x = g() end`.
-                if self.line(maker) < self.line(test) && self.line(maker) != 0 {
+                if self.line(end) < self.line(test) && self.line(end) != 0 {
                     return None;
                 }
             }

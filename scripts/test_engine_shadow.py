@@ -131,7 +131,7 @@ class ReleaseControl(unittest.TestCase):
 
     def test_timeout_and_output_limit_never_return_partial_source(self):
         def invoke():
-            return shadow.run(self.args.lifter, self.data, "a", 203, general=False,
+            return shadow.run(self.args.lifter, self.data, "a", 203,
                               timeout=1, output_bytes=1, directory=self.root / "scratch")
         work = self.root / "scratch"
         work.mkdir()
@@ -148,7 +148,7 @@ class ReleaseControl(unittest.TestCase):
             (root / "a.luau").write_bytes(b"return 1")
             return subprocess.CompletedProcess(command, 0)
         with patch.object(shadow.subprocess, "run", side_effect=write):
-            outcome, data = shadow.run(self.args.lifter, self.data, "a", 203, general=False,
+            outcome, data = shadow.run(self.args.lifter, self.data, "a", 203,
                                        timeout=1, output_bytes=1, directory=work)
         self.assertEqual(outcome["status"], "output_limit")
         self.assertIsNone(data)

@@ -149,6 +149,7 @@ impl Builder<'_, '_> {
 }
 
 const IDLE_DEPTH: u32 = 8;
+const TAIL_DEPTH: u32 = 32;
 
 /// A closed block and what is known of it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -504,10 +505,40 @@ impl Shaper<'_> {
             self.todo.extend(drafts.iter().rev());
             self.settle(around);
             self.arms.truncate(arms);
+            if around == Around::Function
+                && let Some(&Draft { stmt: Stmt::If { arms, mut other }, .. }) = self.done.last()
+            {
+                self.ends_anyway(arms, &mut other, TAIL_DEPTH);
+                self.done.last_mut().expect("the `if`").stmt = Stmt::If { arms, other };
+            }
         } else {
             self.done.extend_from_slice(drafts);
         }
         self.write()
+    }
+
+    /// Takes the `return` off the arms of an `if` nothing stands behind; one
+    /// that is all of its arm says what the test is for.
+    fn ends_anyway(&mut self, arms: List, other: &mut List, deep: u32) {
+        for at in arms.range() {
+            let mut body = self.tree.arms[at].body;
+            self.returns_anyway(&mut body, deep);
+            self.tree.arms[at].body = body;
+        }
+        self.returns_anyway(other, deep);
+    }
+
+    fn returns_anyway(&mut self, body: &mut List, deep: u32) {
+        if body.len > 1 && self.tree.block(*body).last() == Some(&Stmt::Return(List::EMPTY)) {
+            body.len -= 1;
+        }
+        if deep != 0
+            && let Some(last) = body.last()
+            && let Stmt::If { arms, mut other } = self.tree.stmts[last]
+        {
+            self.ends_anyway(arms, &mut other, deep - 1);
+            self.tree.stmts[last] = Stmt::If { arms, other };
+        }
     }
 
     /// Writes down what is done.

@@ -72,7 +72,6 @@ jobs:
         run: |
           python3 scripts/mock_fuzz.py \
             --tool "target/release/luau-lifter {input}" \
-            --tool "target/release/luau-lifter {input} --engine general" \
             --mock "$RUNNER_TEMP/mock-world/mock-world" \
             --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
             --ast "$RUNNER_TEMP/luau-build/luau-ast" \

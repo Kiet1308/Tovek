@@ -17,7 +17,7 @@ def verify(proof, chunk):
         if proof["readonly_slots"] or proof["analyzed_slots"] is not None or not proof["refusal"]:
             raise ValueError("refusal carries a certificate")
         return dict(analysis_status="refused", readonly_slots=0, unknown_slots=None)
-    if proof["status"] != "complete" or proof["refusal"] is not None or chunk is None or chunk.version != 9:
+    if proof["status"] != "complete" or proof["refusal"] is not None or chunk is None or not 4 <= chunk.version <= 14:
         raise ValueError("invalid completed proof/profile")
     if len(chunk.protos) > 50_000 or sum(len(p.code) for p in chunk.protos) > 1_000_000:
         raise ValueError("proof exceeds input budget")

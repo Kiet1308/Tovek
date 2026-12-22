@@ -1,15 +1,5 @@
-use nom::{
-    IResult,
-    number::complete::{le_u8, le_u32},
-};
-use nom_leb128::{leb128_u64, leb128_usize};
-
-use super::{
-    constant::Constant,
-    list::{parse_list, parse_list_len},
-};
-
-use crate::{instruction::*, op_code::OpCode};
+use super::{Read, Reader, constant::Constant};
+use crate::instruction::Instruction;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugLocal {
@@ -157,233 +147,101 @@ pub struct Function {
 }
 
 impl Function {
-    fn parse_instructions(mut words: impl ExactSizeIterator<Item = u32>, encode_key: u8) -> Result<Vec<Instruction>, ()> {
-        let mut v: Vec<Instruction> = Vec::with_capacity(words.len());
-
+    fn parse_instructions(words: &[u8], encode_key: u8) -> Read<Vec<Instruction>> {
+        let mut words = words.chunks_exact(4).map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")));
+        let mut instructions = Vec::with_capacity(words.len());
         while let Some(word) = words.next() {
-            let ins = Instruction::parse(word, encode_key).map_err(|_| ())?;
-            let op = match ins {
-                Instruction::BC { op_code, .. } => op_code,
-                Instruction::AD { op_code, .. } => op_code,
-                Instruction::E { op_code, .. } => op_code,
-            };
-
-            if op.has_aux() {
-                    let aux = words.next().ok_or(())?;
-                    match ins {
-                        Instruction::BC {
-                            op_code, a, b, c, ..
-                        } => {
-                            v.push(Instruction::BC {
-                                op_code,
-                                a,
-                                b,
-                                c,
-                                aux,
-                            });
-                        }
-                        Instruction::AD { op_code, a, d, .. } => {
-                            v.push(Instruction::AD { op_code, a, d, aux });
-                        }
-                        _ => return Err(()),
-                    }
-                    v.push(Instruction::BC {
-                        op_code: OpCode::LOP_NOP,
-                        a: 0,
-                        b: 0,
-                        c: 0,
-                        aux: 0,
-                    });
-            } else {
-                v.push(ins);
+            let instruction = Instruction::parse(word, encode_key).ok_or("an unknown operation")?;
+            if !instruction.op_code().has_aux() {
+                instructions.push(instruction);
+                continue;
             }
-
+            let aux = words.next().ok_or("the second word of an operation is missing")?;
+            instructions.push(instruction.with_aux(aux));
+            instructions.push(Instruction::NOP);
         }
-
-        Ok(v)
+        Ok(instructions)
     }
 
-    pub(crate) fn parse(input: &[u8], encode_key: u8, version: u8) -> IResult<&[u8], Self> {
-        let (input, max_stack_size) = le_u8(input)?;
-        let (input, num_parameters) = le_u8(input)?;
-        let (input, num_upvalues) = le_u8(input)?;
-        let (input, is_vararg) = le_u8(input)?;
-
-        let (input, flags) = le_u8(input)?;
-        let (input, type_info_len) = nom_leb128::leb128_usize(input)?;
-        let (input, raw_type_info) = nom::bytes::complete::take(type_info_len)(input)?;
-        let type_info = FunctionTypeInfo::parse(raw_type_info);
-
-        let (input, instruction_count) = nom_leb128::leb128_usize(input)?;
-        if instruction_count == 0 {
-            return Err(nom::Err::Failure(nom::error::Error::new(
-                input,
-                nom::error::ErrorKind::Verify,
-            )));
+    pub(crate) fn parse(reader: &mut Reader<'_>, encode_key: u8, version: u8) -> Read<Self> {
+        let [max_stack_size, num_parameters, num_upvalues, is_vararg, flags] = reader.array()?;
+        let type_info = FunctionTypeInfo::parse(reader.string()?);
+        let words = reader.number()?;
+        if words == 0 {
+            return Err("a function without code");
         }
-        let byte_count = instruction_count.checked_mul(4).ok_or_else(|| {
-            nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Count))
-        })?;
-        let (input, raw_instructions) = nom::bytes::complete::take(byte_count)(input)?;
-        let words = raw_instructions.chunks_exact(4).map(|bytes| {
-            u32::from_le_bytes(bytes.try_into().unwrap())
-        });
-        let instructions =
-            Self::parse_instructions(words, encode_key).map_err(|_| {
-                nom::Err::Failure(nom::error::Error::new(input, nom::error::ErrorKind::Verify))
+        let code = reader.take(words.checked_mul(4).ok_or("a list is longer than the bytecode")?)?;
+        let instructions = Self::parse_instructions(code, encode_key)?;
+        let constants = reader.list(|reader| Constant::parse(reader, version))?;
+        let functions = reader.list(Reader::number)?;
+        let line_defined = reader.number()?;
+        let function_name = reader.number()?;
+        let (mut line_gap_log2, mut line_info_delta, mut abs_line_info_delta) = (None, None, None);
+        if reader.byte()? != 0 {
+            let gap = reader.byte()?;
+            // The VM shifts 32 bits.
+            if gap >= 32 {
+                return Err("lines too far apart");
+            }
+            line_gap_log2 = Some(gap);
+            line_info_delta = Some(reader.take(words)?.to_vec());
+            let lines = reader.take((((words - 1) >> gap) + 1) * 4)?.chunks_exact(4);
+            abs_line_info_delta =
+                Some(lines.map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes"))).collect());
+        }
+        let has_debug_info = reader.byte()? != 0;
+        let (mut debug_locals, mut debug_upvalue_name_indices) = (Vec::new(), Vec::new());
+        if has_debug_info {
+            debug_locals = reader.list(|reader| {
+                let (name_index, start_pc) = (reader.number()?, reader.number()?);
+                Ok(DebugLocal { name_index, start_pc, end_pc: reader.number()?, register: reader.byte()? })
             })?;
-        let (input, constants) = parse_list(input, |i| Constant::parse(i, version))?;
-        let (input, functions) = parse_list(input, leb128_usize)?;
-        let (input, line_defined) = leb128_usize(input)?;
-        let (input, function_name) = leb128_usize(input)?;
-        let (input, has_line_info) = le_u8(input)?;
-        let (input, line_gap_log2) = match has_line_info {
-            0 => (input, None),
-            _ => {
-                let (input, line_gap_log2) = le_u8(input)?;
-                // The VM shifts 32 bits.
-                if line_gap_log2 >= 32 {
-                    return Err(nom::Err::Failure(nom::error::Error::new(
-                        input,
-                        nom::error::ErrorKind::Verify,
-                    )));
-                }
-                (input, Some(line_gap_log2))
-            }
-        };
-        let (input, line_info_delta) = match has_line_info {
-            0 => (input, None),
-            _ => {
-                let Some((line_info_delta, input)) = input.split_at_checked(instruction_count) else {
-                    return Err(nom::Err::Failure(nom::error::Error::new(
-                        input,
-                        nom::error::ErrorKind::Count,
-                    )));
-                };
-                (input, Some(line_info_delta.to_vec()))
-            }
-        };
-        let (input, abs_line_info_delta) = match has_line_info {
-            0 => (input, None),
-            _ => {
-                let (input, abs_line_info_delta) = parse_list_len(
-                    input,
-                    le_u32,
-                    ((instruction_count - 1) >> line_gap_log2.unwrap()) + 1,
-                )?;
-                (input, Some(abs_line_info_delta))
-            }
-        };
-        let (input, has_debug_info_raw) = le_u8(input)?;
-        let has_debug_info = has_debug_info_raw != 0;
-        let (input, debug_locals, debug_upvalue_name_indices) = if !has_debug_info {
-            (input, Vec::new(), Vec::new())
-        } else {
-            let (mut input, num_locals) = leb128_usize(input)?;
-            if num_locals > input.len() {
-                return Err(nom::Err::Failure(nom::error::Error::new(
-                    input,
-                    nom::error::ErrorKind::Count,
-                )));
-            }
-            let mut debug_locals = Vec::with_capacity(num_locals);
-            for _ in 0..num_locals {
-                let (rest, name_index) = leb128_usize(input)?;
-                let (rest, start_pc) = leb128_usize(rest)?;
-                let (rest, end_pc) = leb128_usize(rest)?;
-                let (rest, register) = le_u8(rest)?;
-                input = rest;
-                debug_locals.push(DebugLocal {
-                    name_index,
-                    start_pc,
-                    end_pc,
-                    register,
-                });
-            }
-
-            let (mut input, num_debug_upvalues) = leb128_usize(input)?;
-            if num_debug_upvalues > input.len() {
-                return Err(nom::Err::Failure(nom::error::Error::new(
-                    input,
-                    nom::error::ErrorKind::Count,
-                )));
-            }
-            let mut debug_upvalue_name_indices = Vec::with_capacity(num_debug_upvalues);
-            for _ in 0..num_debug_upvalues {
-                let (rest, name_index) = leb128_usize(input)?;
-                input = rest;
-                debug_upvalue_name_indices.push(name_index);
-            }
-
-            (input, debug_locals, debug_upvalue_name_indices)
-        };
+            debug_upvalue_name_indices = reader.list(Reader::number)?;
+        }
         // Bytecode v11+ appends a per-proto "feedback vector" (runtime call-target
         // profiling) here, after debuginfo. It carries no source-level meaning, but the
         // bytes must be consumed or the next proto / the main-id varint will desync.
         // Layout (lvmload.cpp): varint count, then per slot a raw u8 slot type
         // (LFT_CALLTARGET == 0) followed by a varint pc. Only LFT_CALLTARGET exists today;
         // fail loudly on anything else rather than risk misreading an unknown slot layout.
-        let input = if version >= 11 {
-            let (mut input, feedback_count) = leb128_usize(input)?;
-            if feedback_count > input.len() {
-                return Err(nom::Err::Failure(nom::error::Error::new(
-                    input,
-                    nom::error::ErrorKind::Count,
-                )));
-            }
-            for _ in 0..feedback_count {
-                let (rest, slot_type) = le_u8(input)?;
-                if slot_type != 0 {
-                    return Err(nom::Err::Failure(nom::error::Error::new(
-                        input,
-                        nom::error::ErrorKind::Tag,
-                    )));
+        if version >= 11 {
+            for _ in 0..reader.count()? {
+                if reader.byte()? != 0 {
+                    return Err("feedback of an unknown kind");
                 }
-                let (rest, _call_target_pc) = leb128_usize(rest)?;
-                input = rest;
+                reader.number()?;
             }
-            input
-        } else {
-            input
-        };
+        }
         // v12+ stores a cost-model varint for inlinable prototypes. It has no
         // source-level meaning, but must be consumed before the next prototype.
-        let input = if version >= 12 && flags & LPF_INLINABLE != 0 {
-            // Upstream readVarInt64: metadata width is independent of the host
-            // pointer width (in particular the wasm32 worker).
-            let (input, _) = leb128_u64(input)?;
-            input
-        } else {
-            input
-        };
-        Ok((
-            input,
-            Self {
-                max_stack_size,
-                num_parameters,
-                num_upvalues,
-                is_vararg: is_vararg != 0u8,
-                flags,
-                instructions,
-                constants,
-                functions,
-                line_defined,
-                function_name,
-                line_gap_log2,
-                line_info_delta,
-                abs_line_info_delta,
-                has_debug_info,
-                debug_locals,
-                debug_upvalue_name_indices,
-                type_info,
-            },
-        ))
+        if version >= 12 && flags & LPF_INLINABLE != 0 {
+            reader.wide()?;
+        }
+        Ok(Self {
+            max_stack_size,
+            num_parameters,
+            num_upvalues,
+            is_vararg: is_vararg != 0,
+            flags,
+            instructions,
+            constants,
+            functions,
+            line_defined,
+            function_name,
+            line_gap_log2,
+            line_info_delta,
+            abs_line_info_delta,
+            has_debug_info,
+            debug_locals,
+            debug_upvalue_name_indices,
+            type_info,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Function, FunctionTypeInfo, TypedLocal};
+    use super::{Function, FunctionTypeInfo, Reader, TypedLocal};
 
     #[test]
     fn parses_type_info_block() {
@@ -466,8 +324,9 @@ mod tests {
         bytes.extend(leb128(3));
         bytes.extend(leb128(4));
 
-        let (rest, function) = Function::parse(&bytes, 1, 9).expect("function must parse");
-        assert!(rest.is_empty());
+        let mut reader = Reader::new(&bytes);
+        let function = Function::parse(&mut reader, 1, 9).expect("function must parse");
+        assert!(reader.rest().is_empty());
         assert_eq!(function.debug_locals.len(), 1);
         let local = &function.debug_locals[0];
         assert_eq!(local.name_index, 2);
@@ -483,18 +342,18 @@ mod tests {
         bytes.extend(leb128(0)); // type info
         bytes.extend(leb128(0)); // instruction count
 
-        assert!(Function::parse(&bytes, 1, 9).is_err());
+        assert!(Function::parse(&mut Reader::new(&bytes), 1, 9).is_err());
     }
 
     #[test]
     fn rejects_truncated_aux_instruction() {
         // GETGLOBAL has a two-word encoding, but only its opcode word is present.
-        assert!(Function::parse_instructions([7].into_iter(), 1).is_err());
+        assert!(Function::parse_instructions(&[7, 0, 0, 0], 1).is_err());
     }
 
     #[test]
     fn rejects_invalid_opcode_without_panicking() {
-        assert!(Function::parse_instructions([96].into_iter(), 1).is_err());
+        assert!(Function::parse_instructions(&[96, 0, 0, 0], 1).is_err());
     }
 
     #[test]
@@ -510,6 +369,6 @@ mod tests {
         bytes.push(1); // has line info
         bytes.push(u8::MAX); // invalid shift amount
 
-        assert!(Function::parse(&bytes, 1, 9).is_err());
+        assert!(Function::parse(&mut Reader::new(&bytes), 1, 9).is_err());
     }
 }

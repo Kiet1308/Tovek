@@ -1,4 +1,4 @@
-use std::convert::TryFrom;
+use std::sync::LazyLock;
 
 use crate::op_code::OpCode;
 
@@ -112,100 +112,90 @@ pub enum Instruction {
     },
 }
 
-impl Instruction {
-    pub fn parse(insn: u32, encode_key: u8) -> Result<Instruction, nom::error::ErrorKind> {
-        let op_code = (insn & 0xFF) as u8;
-        let op_code = op_code.wrapping_mul(encode_key);
-        match op_code {
-            0
-            | 1
-            | 2
-            | 3
-            | 6..=11
-            | 13..=18
-            | 20..=22
-            | 33..=53
-            | 55
-            | 60
-            | 63
-            | 65
-            | 66
-            | 68
-            | 70
-            | 71..=75
-            | 81
-            | 82
+/// How the fields lie in a word.
+#[derive(Clone, Copy)]
+enum Layout {
+    Bc,
+    Ad,
+    E,
+}
+
+/// By operation, as the bytes have it once decoded.
+static OPERATIONS: LazyLock<[Option<(OpCode, Layout)>; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|code| {
+        let layout = match code {
+            // 88 = CMPPROTO (AD-form: A register + D jump offset + AUX proto id).
+            4 | 5 | 12 | 19 | 23..=32 | 54 | 56..=59 | 61 | 64 | 76..=80 | 88 => Layout::Ad,
+            67 | 69 => Layout::E,
             // v9/v10/v11 ABC opcodes: GETUDATAKS(83) SETUDATAKS(84) NAMECALLUDATA(85)
-            // NEWCLASSMEMBER(86) CALLFB(87). CMPPROTO(88) is AD-form (handled below).
-            | 83
-            | 84
-            | 85
-            | 86
+            // NEWCLASSMEMBER(86) CALLFB(87).
             // NATIVECALL(62) is an ABC-form call (it mirrors CALL: A=func, B=nargs,
             // C=nresults), NOT AD-form. Decoding it as AD scrambled A/B/C (L5). It is
             // a runtime/JIT pseudo-op and does not appear in serialized v9 bytecode,
             // so this is correctness hardening (the v9 corpus is byte-identical).
-            | 62
-            | 87
             // FASTPCALL(89, v14): ABC-form like FASTCALL (A=pcall/xpcall id,
             // B=explicit argument count, C=skip to the following CALL).
-            | 89 => {
-                let (a, b, c) = Self::parse_abc(insn);
+            0..=89 => Layout::Bc,
+            97 => return Some((OpCode::LOP_NOP, Layout::Bc)),
+            _ => return None,
+        };
+        Some((OpCode::try_from(code as u8).ok()?, layout))
+    })
+});
 
-                Ok(Self::BC {
-                    op_code: OpCode::try_from(op_code).unwrap(),
-                    a,
-                    b,
-                    c,
-                    aux: 0,
-                })
-            }
-            // 88 = CMPPROTO (AD-form: A register + D jump offset + AUX proto id).
-            4 | 5 | 12 | 19 | 23..=32 | 54 | 56..=59 | 61 | 64 | 76..=80 | 88 => {
-                let (a, d) = Self::parse_ad(insn);
+impl Instruction {
+    /// What stands for the second word of an operation.
+    pub const NOP: Self = Self::BC { op_code: OpCode::LOP_NOP, a: 0, b: 0, c: 0, aux: 0 };
 
-                Ok(Self::AD {
-                    op_code: OpCode::try_from(op_code).unwrap(),
-                    a,
-                    d,
-                    aux: 0,
-                })
-            }
-            67 | 69 => {
-                let e = Self::parse_e(insn);
+    /// None: no operation has that code.
+    pub fn parse(insn: u32, encode_key: u8) -> Option<Self> {
+        let [code, a, b, c] = insn.to_le_bytes();
+        let (op_code, layout) = OPERATIONS[usize::from(code.wrapping_mul(encode_key))]?;
+        if op_code == OpCode::LOP_NOP && code.wrapping_mul(encode_key) != 0 {
+            return Some(Self::NOP);
+        }
+        Some(match layout {
+            Layout::Bc => Self::BC { op_code, a, b, c, aux: 0 },
+            Layout::Ad => Self::AD { op_code, a, d: i16::from_le_bytes([b, c]), aux: 0 },
+            Layout::E => Self::E { op_code, e: insn as i32 >> 8 },
+        })
+    }
 
-                Ok(Self::E {
-                    op_code: OpCode::try_from(op_code).unwrap(),
-                    e,
-                })
-            }
-            97 => Ok(Self::BC {
-                op_code: OpCode::try_from(0).unwrap(),
-                a: 0,
-                b: 0,
-                c: 0,
-                aux: 0,
-            }),
-            _ => Err(nom::error::ErrorKind::Tag),
+    pub fn op_code(self) -> OpCode {
+        match self {
+            Self::BC { op_code, .. } | Self::AD { op_code, .. } | Self::E { op_code, .. } => op_code,
         }
     }
 
-    fn parse_abc(insn: u32) -> (u8, u8, u8) {
-        let a = ((insn >> 8) & 0xFF) as u8;
-        let b = ((insn >> 16) & 0xFF) as u8;
-        let c = ((insn >> 24) & 0xFF) as u8;
-
-        (a, b, c)
+    /// With its second word. No operation of the third layout has one.
+    pub fn with_aux(self, aux: u32) -> Self {
+        match self {
+            Self::BC { op_code, a, b, c, .. } => Self::BC { op_code, a, b, c, aux },
+            Self::AD { op_code, a, d, .. } => Self::AD { op_code, a, d, aux },
+            Self::E { .. } => self,
+        }
     }
+}
 
-    fn parse_ad(insn: u32) -> (u8, i16) {
-        let a = ((insn >> 8) & 0xFF) as u8;
-        let d = ((insn >> 16) & 0xFFFF) as i16;
+/// The fields of a word, whatever its layout.
+#[derive(Clone, Copy)]
+pub(crate) struct Word {
+    pub code: OpCode,
+    pub a: u8,
+    pub b: u8,
+    pub c: u8,
+    /// The offset of a jump, or a small number.
+    pub d: i32,
+    pub aux: u32,
+}
 
-        (a, d)
-    }
-
-    fn parse_e(insn: u32) -> i32 {
-        (insn as i32) >> 8
+impl From<Instruction> for Word {
+    #[inline(always)]
+    fn from(instruction: Instruction) -> Self {
+        match instruction {
+            Instruction::BC { op_code, a, b, c, aux } => Self { code: op_code, a, b, c, d: 0, aux },
+            Instruction::AD { op_code, a, d, aux } => Self { code: op_code, a, b: 0, c: 0, d: i32::from(d), aux },
+            Instruction::E { op_code, e } => Self { code: op_code, a: 0, b: 0, c: 0, d: e, aux: 0 },
+        }
     }
 }

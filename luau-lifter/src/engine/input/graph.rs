@@ -3,24 +3,28 @@
 //! in a single scan there. Forward edges go through an iterative graph walk.
 
 use crate::{
+    bytecode_validate::{Seen, set},
     deserializer::{self, constant::Constant, function::Function},
     engine::budget::Expansion,
     instruction::Instruction,
     op_code::OpCode::{LOP_DUPCLOSURE, LOP_NEWCLOSURE},
 };
 
-pub(crate) fn validate_graph(functions: &[Function], main: usize) -> Result<Expansion, String> {
+const CLOSURES: u128 = set(&[LOP_NEWCLOSURE, LOP_DUPCLOSURE]);
+
+/// `seen`: what each of them has, if somebody looked.
+pub(crate) fn validate_graph(functions: &[Function], main: usize, seen: &[Seen]) -> Result<Expansion, String> {
     let mut sizes = Vec::with_capacity(functions.len());
     for (index, f) in functions.iter().enumerate() {
         if f.functions.iter().all(|&id| id < index)
-            && let Some(size) = measure(f, &sizes)
+            && let Some(size) = measure(f, &sizes, seen.get(index).is_none_or(|seen| seen.any(CLOSURES)))
         {
             sizes.push(size);
         } else {
             let order = postorder(functions, main)?;
             sizes.resize(functions.len(), Expansion::default());
             for id in order {
-                sizes[id] = measure(&functions[id], &sizes).ok_or_else(|| {
+                sizes[id] = measure(&functions[id], &sizes, true).ok_or_else(|| {
                     format!("malformed prototype graph: unresolved child of {id}")
                 })?;
             }
@@ -35,13 +39,13 @@ pub(crate) fn validate_graph(functions: &[Function], main: usize) -> Result<Expa
     })
 }
 
-fn measure(f: &Function, costs: &[Expansion]) -> Option<Expansion> {
+fn measure(f: &Function, costs: &[Expansion], closures: bool) -> Option<Expansion> {
     let mut accumulated = Expansion {
         words: f.instructions.len(),
         instances: 1,
         depth: 1,
     };
-    for instruction in &f.instructions {
+    for instruction in f.instructions.iter().take(if closures { usize::MAX } else { 0 }) {
         let child = match *instruction {
             Instruction::AD {
                 op_code: LOP_NEWCLOSURE,

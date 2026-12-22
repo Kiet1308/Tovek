@@ -128,6 +128,8 @@ mod numeric_loop_return;
 mod observer_capture;
 #[path = "options.rs"]
 mod options;
+#[path = "reads_well.rs"]
+mod reads_well;
 #[path = "record_layout.rs"]
 mod record_layout;
 #[path = "register_of_a_dead_local.rs"]

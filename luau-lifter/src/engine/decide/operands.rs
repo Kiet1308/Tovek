@@ -63,7 +63,7 @@ impl Operands {
             }
             plan.acts[at] = match op.writes.len() {
                 _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
-                _ if open => Act::Place,
+                0 if open => Act::Place,
                 0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,
                 1 => self.one_made(ir, op),
@@ -205,7 +205,7 @@ pub(super) fn frame(ir: &Ir<'_>, reader: OpId) -> Option<(u8, usize)> {
 }
 
 /// Whether a value stands in its place in the frame of its reader.
-pub(super) fn framed(ir: &Ir<'_>, reader: OpId, value: ValueId) -> bool {
+pub(in crate::engine) fn framed(ir: &Ir<'_>, reader: OpId, value: ValueId) -> bool {
     let reg = ir.value(value).reg.0;
     match ir.op(reader).form {
         Form::For { .. } => true,

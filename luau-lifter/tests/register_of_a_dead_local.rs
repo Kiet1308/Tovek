@@ -33,3 +33,16 @@ fn stock_bytecode_keeps_the_assignment_it_was() {
     assert!(!source.contains("local ReplicatedStorage"), "{source}");
     assert!(source.contains("\nv2 = script.Parent:FindFirstChild(\"SetLook\")\n"), "{source}");
 }
+
+/// Without a name on record a value goes with what its register held before,
+/// but the counter of a loop is gone behind it, and so is a variable that
+/// closures shared where its cell is closed. Taken for one variable with them,
+/// the plan failed its checks, and the function was one of a variable for each
+/// register. `registers_used_again.luau` is compiled with `-O1 -g0`.
+#[test]
+fn a_register_whose_variable_has_ended_begins_another() {
+    let source = decompile(include_bytes!("fixtures/registers_used_again.luaubc"), 1);
+    let loop_body = "\n\t\tlocal v = i * sum\n\t\tresult[i] = v\n\t\tcallback(p.name, callback(v, v))\n\tend\n";
+    let behind_the_cell = "\n\tlocal v2 = { p }\n\tcallback(p.name, callback(v2, v2))\nend";
+    assert!(source.contains(loop_body) && source.contains(behind_the_cell), "{source}");
+}

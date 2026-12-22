@@ -59,10 +59,15 @@ impl Walk<'_, '_> {
             return None;
         }
         if made != read && !self.plan.straight(made, read) {
-            // A constant says the same wherever it is written. `f(1, v)` has it
-            // in the frame while tests choose `v`.
-            let constant = matches!(from, From::Op(maker) if is_constant(ir, maker));
-            let framed = constant && framed(ir, reader, value);
+            // A constant says the same wherever it is written, and so does a
+            // function nobody can replace. `f(1, v)` has both in the frame
+            // while tests choose `v`.
+            let fixed = |maker: OpId| {
+                let op = ir.op(maker);
+                is_constant(ir, maker)
+                    || op.effect == Effect::Pure && matches!(op.code, LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL)
+            };
+            let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
             return framed.then_some(false);
         }
         if seen.depth >= DEEP
@@ -134,6 +139,8 @@ impl Walk<'_, '_> {
         let first = ir.operands(reader).first() == Some(&value);
         let table = self.is_table(maker);
         let used = match ir.op(reader).code {
+            // The function called is no operand, or no table.
+            _ if matches!(ir.op(reader).form, Form::Restored(_)) => false,
             LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_CALL | LOP_NAMECALL => first,
             // `({ Init = f }).Init()`
             LOP_GETTABLEKS if first => {
@@ -357,7 +364,7 @@ impl Walk<'_, '_> {
     /// would that of `for _ in (f()) do`.
     fn takes_parentheses(&self, maker: OpId, mut reader: OpId) -> bool {
         let ir = self.ir;
-        if !matches!(ir.op(maker).code, LOP_CALL | LOP_NAMECALL) || ir.op(maker).builtin.is_some() {
+        if ir.op(maker).builtin.is_some() || !self.gives_many(From::Op(maker)) {
             return false;
         }
         let mut value = ValueId(ir.op(maker).writes.start);
@@ -373,8 +380,15 @@ impl Walk<'_, '_> {
             let nil = |value: ValueId| ir.maker(value).is_some_and(|op| ir.op(op).code == LOP_LOADNIL);
             return matches!(*ir.operands(reader), [first, state, index] if first == value && nil(state) && nil(index));
         }
+        let takes_more = match op.form {
+            Form::Restored(at) => {
+                let call = &ir.restored[at as usize];
+                call.arguments.len() < usize::from(self.program.function(call.helper).num_parameters)
+            }
+            _ => op.reads.len() > 1,
+        };
         matches!(op.code, LOP_CALL | LOP_NAMECALL | LOP_SETLIST)
-            && op.reads.len() > 1
+            && takes_more
             && op.builtin.is_none()
             && !op.consumes.known()
             && ir.operands(reader).last() == Some(&value)

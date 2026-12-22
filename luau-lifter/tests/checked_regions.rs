@@ -406,3 +406,11 @@ fn decoded_windows_keep_every_slot_and_diagnostic_across_mixed_budgets() {
         }
     }
 }
+
+/// `luau-compile --binary --fflags=false -O1 -g2 compound_stores.luau`: what is
+/// evaluated once and what twice, and which side of an operator stands first.
+#[test]
+fn a_store_is_compound_where_its_place_is_evaluated_once() {
+    let (source, _, _) = traced(Request::new(include_bytes!("fixtures/compound_stores.luaubc"), 1));
+    assert_eq!(source, include_str!("fixtures/compound_stores.luau").replace("\r\n", "\n").trim_end());
+}
