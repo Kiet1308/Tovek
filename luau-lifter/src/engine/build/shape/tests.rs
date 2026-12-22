@@ -86,6 +86,8 @@ fn nested_tests_are_one() {
 #[test]
 fn the_positive_test_stands_first() {
     check("if not a then f() else g() end", "if a then g() else f() end");
+    check("if not a or not b then f() else g() end", "if a and b then g() else f() end");
+    stays("if not a or b then f() else g() end");
     // The short case would get lost below the long one.
     stays(
         "if not a then f() else
