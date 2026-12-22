@@ -1,0 +1,233 @@
+//! What a call says of the names on its two sides: a parameter is what is
+//! passed to it, a result what the function returns. Such a name is a guess
+//! about a guess, so it names only what is still without one, and never
+//! ranks above where it comes from.
+
+use super::{
+    Agreed, Named, Namer, SETTLED, Word,
+    own::{self, Own, TYPE},
+    uses::{Home, Kind, THROUGH, bare},
+    words,
+};
+use crate::engine::tree::{Expr, FnId, Id, List, Local, NONE};
+
+/// Notes which functions are connected to an event, and which parameters are
+/// passed text.
+pub(super) fn meet(namer: &mut Namer<'_>) {
+    for at in 0..namer.census.calls.len() {
+        let (call, _) = namer.census.calls[at];
+        let arguments = namer.arguments(call);
+        if let Expr::Method { name, .. } = namer.tree.expr(call)
+            && matches!(namer.text(name), "Connect" | "Once" | "ConnectParallel" | "connect")
+            && let Some(&handler) = arguments.first()
+            && let Some((function, _)) = namer.reached(handler)
+        {
+            namer.events[function.index()] = call;
+        }
+        if let Some((function, false)) = namer.target(call) {
+            let parameters = namer.tree.functions[function.index()].parameters;
+            for (parameter, &argument) in parameters.range().zip(arguments) {
+                if matches!(namer.tree.expr(argument), Expr::String(_)) {
+                    namer.told[namer.tree.bindings[parameter].index()] = true;
+                }
+            }
+        }
+    }
+}
+
+/// The best kind of call heard so far, and what those of that kind agree on.
+#[derive(Clone, Copy)]
+struct Vote {
+    kind: u8,
+    said: Agreed<Option<Word>>,
+    rank: u8,
+    noun: bool,
+}
+
+const NO_VOTE: Vote = Vote { kind: u8::MAX, said: Agreed::Unseen, rank: 0, noun: true };
+
+impl Vote {
+    /// A call of a stronger kind makes one of a weaker unheard.
+    fn hear(&mut self, kind: u8, said: Option<Named>) {
+        if kind > self.kind {
+            return;
+        }
+        if kind < self.kind {
+            *self = Self { kind, rank: u8::MAX, ..NO_VOTE };
+        }
+        self.said.note(said.map(|named| named.name));
+        if let Some(named) = said {
+            self.rank = self.rank.min(named.rank);
+            self.noun &= named.noun;
+        }
+    }
+}
+
+const WRITTEN: u8 = 0;
+const RESTORED: u8 = 1;
+/// From inside the function itself.
+const RECURSIVE: u8 = 2;
+
+/// One round over all calls. Whether anything got a name.
+pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
+    let mut votes = vec![NO_VOTE; namer.tree.locals.len()];
+    // Of calls whose function is only known by the name of a field.
+    let mut guesses = votes.clone();
+    // What the parameters a variable is passed to are called.
+    let mut filled = votes.clone();
+    for at in 0..namer.census.calls.len() {
+        let (call, within) = namer.census.calls[at];
+        let Some((function, guess)) = namer.target(call) else { continue };
+        let node = namer.tree.expr(call);
+        let kind = if namer.within(within, function) {
+            RECURSIVE
+        } else if matches!(node, Expr::Call { marks, .. } if marks.restored) {
+            RESTORED
+        } else {
+            WRITTEN
+        };
+        // `x:name(a)` passes `x` first.
+        let skipped = usize::from(matches!(node, Expr::Method { .. }));
+        let arguments = namer.arguments(call);
+        let tree = namer.tree;
+        let parameters = &tree.bindings[tree.functions[function.index()].parameters.range()];
+        for (index, &parameter) in parameters.iter().enumerate().skip(skipped) {
+            let argument = arguments.get(index - skipped).copied();
+            if kind == RESTORED && argument.is_some_and(|value| matches!(namer.bare(value), Expr::String(_) | Expr::Number(_)
+                | Expr::True | Expr::False | Expr::Nil)) {
+                continue;
+            }
+            let wanted = namer.named[parameter.index()].rank < SETTLED;
+            if wanted {
+                let said = argument.and_then(|value| namer.passed(value));
+                let votes = if guess { &mut guesses } else { &mut votes };
+                votes[parameter.index()].hear(kind, said);
+            }
+            if let Some(local) = argument.and_then(|value| namer.local(value))
+                && namer.named[local.index()].rank < SETTLED && namer.census.bindings[local.index()].stores <= 1
+                && !guess
+                && let named = namer.named[parameter.index()]
+                && named.rank > TYPE && namer.sure(named)
+            {
+                filled[local.index()].hear(WRITTEN, Some(named));
+            }
+        }
+    }
+    let mut changed = false;
+    for at in 0..namer.census.order.len() {
+        let local = namer.census.order[at];
+        let known = namer.named[local.index()];
+        if known.rank >= SETTLED {
+            continue;
+        }
+        let mut best = known;
+        for (vote, highest) in [(votes[local.index()], 49), (filled[local.index()], 30), (guesses[local.index()], 24)] {
+            // That two are of a kind says less than any name.
+            let held = if best.noun || best.rank == 0 { best.rank } else { TYPE };
+            if let Some(Some(name)) = vote.said.on() && vote.rank.min(highest) > held {
+                best = Named { name, rank: vote.rank.min(highest), noun: vote.noun };
+            }
+        }
+        if let Some(own) = namer.returned(local) && own.rank > best.rank {
+            best = Named { name: namer.pool.word(own.name), rank: own.rank, noun: own.noun };
+        }
+        if best != known {
+            namer.named[local.index()] = best;
+            changed = true;
+        }
+    }
+    changed
+}
+
+impl Namer<'_> {
+    /// Whether code of `function`, or of one in it, is in `outer`.
+    fn within(&self, function: u32, outer: FnId) -> bool {
+        let mut at = function;
+        while at != 0 {
+            if at == outer.0 {
+                return true;
+            }
+            at = self.census.functions[at as usize].parent;
+        }
+        false
+    }
+
+    /// Whether a name says what a thing is in the caller too: `self` and the
+    /// two sides of a comparison do not.
+    fn sure(&self, named: Named) -> bool {
+        !matches!(self.pool.str(named.name), "self" | "_" | "a" | "b") && named.noun
+    }
+
+    /// The name of an argument.
+    fn passed(&mut self, value: Id) -> Option<Named> {
+        if let Some(local) = self.local(value) {
+            let named = self.named[local.index()];
+            let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k");
+            return Some(named).filter(|named| named.rank != 0 && !anywhere);
+        }
+        let own = own::name(self, value)?;
+        let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
+        Some(Named { name: self.pool.word(own.name), rank, noun: own.noun })
+    }
+
+    /// The name a variable gets from what a function returns: as the one it
+    /// returns, or as the one that takes the result.
+    fn returned(&self, local: Local) -> Option<Own> {
+        let own = |name: String, rank| Some(Own { name: name.into(), rank, noun: true });
+        // `getScanRoots` returns `roots` on every path: they are scan roots.
+        let binding = &self.census.bindings[local.index()];
+        if let Home::Local { .. } = binding.home
+            && let Some(used) = self.census.uses(local).iter().find(|used| used.kind == Kind::Returned && used.other == Id(1))
+            && let Some(name) = self.function_name(FnId(used.function)).and_then(words::of_maker)
+            && self.always_returned(FnId(used.function), local)
+        {
+            return own(name, if binding.function == used.function && !used.has(THROUGH) { 40 } else { SETTLED });
+        }
+        // `local track = loadTrack(...)`.
+        let store = self.census.uses(local).iter().find(|used| used.kind == Kind::Set && used.node != NONE)?;
+        let call = bare(self.tree, store.node);
+        if binding.stores != 1 || !matches!(self.tree.expr(call), Expr::Call { .. }) {
+            return None;
+        }
+        let (function, false) = self.target(call)? else { return None };
+        let (name, rank) = self.result_of(function, usize::from(store.slot))?;
+        own(name, rank.min(40))
+    }
+
+    fn returns(&self, function: FnId) -> impl Iterator<Item = List> {
+        self.census.returns(function).iter().map(|&(_, values)| values)
+    }
+
+    fn always_returned(&self, function: FnId, local: Local) -> bool {
+        self.returns(function).all(|values| match *self.tree.list(values) {
+            [value] => match self.tree.expr(value) {
+                Expr::Or(list) => self.local(self.tree.list(list)[0]) == Some(local),
+                _ => self.local(value) == Some(local),
+            },
+            _ => false,
+        })
+    }
+
+    /// What every `return` of a function gives in one place, but for `nil`.
+    fn result_of(&self, function: FnId, slot: usize) -> Option<(String, u8)> {
+        let mut agreed = Agreed::Unseen;
+        for values in self.returns(function) {
+            let value = *self.tree.list(values).get(slot)?;
+            agreed.note(match self.bare(value) {
+                Expr::Nil => continue,
+                Expr::Local(local) => (Some(local), None),
+                Expr::Field { name, .. } => (None, Some(name)),
+                _ => return None,
+            });
+        }
+        let parameter = |local: Local| matches!(self.census.bindings[local.index()].home, Home::Parameter(_));
+        match agreed.on()? {
+            (Some(local), _) if !parameter(local) => {
+                let (name, rank) = self.name(local);
+                (rank > TYPE && !matches!(name, "self" | "_")).then(|| (name.to_owned(), rank))
+            }
+            (_, Some(name)) => Some((words::of_key(self.text(name)).ok()?, 60)),
+            _ => None,
+        }
+    }
+}

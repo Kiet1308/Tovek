@@ -32,6 +32,11 @@ impl Job<'_> {
     }
 }
 
+/// What a mode measured on all files so far.
+pub fn report() -> Option<String> {
+    tree::report().or_else(build::report)
+}
+
 /// One file through one part: its text, or why there is none.
 pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<String, String> {
     let job = Job { bytecode, key, name };
