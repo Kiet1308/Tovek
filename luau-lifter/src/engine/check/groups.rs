@@ -69,6 +69,7 @@ impl Checker<'_, '_> {
             let (node, yes, no) = match self.work.steps.pop().expect("a step") {
                 Step::Node(node, yes, no) => (node, yes, no),
                 Step::Begin(label) => {
+                    last = self.trail(last, NONE)?;
                     self.work.labels[label as usize] = self.work.alive[last as usize + 1];
                     continue;
                 }
@@ -164,8 +165,8 @@ impl Checker<'_, '_> {
             if self.work.reached[at as usize] != NONE {
                 return self.fault(self.ir.end(BlockId(at)), "a jump into an expression");
             }
-            self.cover(at);
             self.silent(at)?;
+            self.cover(at);
             if at == to {
                 return Ok(to);
             }
@@ -209,9 +210,32 @@ impl Checker<'_, '_> {
         Ok(next)
     }
 
+    /// The empty blocks behind an operand that are part of the expression still,
+    /// up to `end`: a condition can jump over a jump to where it goes on.
+    pub(super) fn trail(&mut self, mut last: u32, end: u32) -> Result<u32, Fault> {
+        loop {
+            let at = self.work.alive[last as usize + 1];
+            let Some(block) = self.ir.blocks.get(at as usize).filter(|_| at <= end) else { return Ok(last) };
+            if block.lands == at
+                || block.out.len() != 1
+                || self.plan.ends[at as usize] != End::Operand
+                || self.work.reached[at as usize] != NONE
+            {
+                return Ok(last);
+            }
+            self.silent(at)?;
+            self.led += 1;
+            last = at;
+        }
+    }
+
     /// The operations of a block inside an expression say nothing by
     /// themselves.
     fn silent(&mut self, at: u32) -> Result<(), Fault> {
+        // Those of a choice were looked at where the walk went past it.
+        if std::mem::replace(&mut self.work.turn[at as usize], self.turn) != 0 {
+            return Ok(());
+        }
         for op in self.ir.blocks[at as usize].ops.range() {
             let id = OpId(op as u32);
             let alone = match self.plan.acts[op] {
@@ -370,6 +394,7 @@ impl Checker<'_, '_> {
         }
         self.depth += 1;
         let ends = self.tree(tree, [Goal::Value; 2], block.0, value)?;
+        let ends = self.trail(ends, last.0)?;
         self.depth -= 1;
         if ends != last.0 {
             return self.fault(head, "a choice that ends elsewhere");
@@ -383,6 +408,7 @@ impl Checker<'_, '_> {
         self.at = test;
         self.depth = 0;
         let ends = self.tree(tree, [Goal::Value; 2], head, output)?;
+        let ends = self.trail(ends, last.0)?;
         if ends != last.0 {
             return self.fault(test, "a choice that ends elsewhere");
         }

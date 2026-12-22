@@ -35,7 +35,7 @@ impl Checker<'_, '_> {
             if site.captures.len() > UPVALUES {
                 return self.fault(site.op, "a function that takes more variables than it can have");
             }
-            if !self.ir.block(self.ir.op(site.op).block).live {
+            if !self.printed(site.op) {
                 continue;
             }
             for &capture in &self.ir.captures[site.captures.range()] {
@@ -49,14 +49,24 @@ impl Checker<'_, '_> {
                     continue;
                 }
                 let reg = self.ir.value(value).reg;
-                if known.shared != NONE && known.cell != reg || !self.plan.vars[var.index()].shared {
+                if known.shared != NONE && known.cell != reg {
                     return self.fault(site.op, "one variable for the cells of two registers");
+                }
+                // Calls are written another way where one is an argument.
+                if !self.plan.vars[var.index()].shared {
+                    return self.fault(site.op, "a variable closures share without a mark");
                 }
                 (known.shared, known.cell, known.plain) = (site.op.0, reg, false);
                 self.shares = true;
             }
         }
         Ok(())
+    }
+
+    /// Whether the program makes a closure. One that nothing reads is left out,
+    /// and nobody can tell what it took.
+    fn printed(&self, closure: OpId) -> bool {
+        self.plan.acts[closure.index()] != Act::Nothing && self.ir.block(self.ir.op(closure).block).live
     }
 
     /// The bytecode has run this operation. The program may run it later.
@@ -95,7 +105,7 @@ impl Checker<'_, '_> {
                 }
             }
         }
-        if op.closure.known() {
+        if op.closure.known() && self.printed(id) {
             let site = self.ir.closures[op.closure.index()];
             for &capture in &self.ir.captures[site.captures.range()] {
                 if let Capture::Shared(value) = capture {
@@ -223,6 +233,9 @@ impl Checker<'_, '_> {
     pub(super) fn ahead(&mut self, from: u32, to: u32) -> Result<(), Fault> {
         let first = self.ir.closures.partition_point(|site| site.op.0 < from);
         for site in self.ir.closures[first..].iter().take_while(|site| site.op.0 < to) {
+            if !self.printed(site.op) {
+                continue;
+            }
             for &capture in &self.ir.captures[site.captures.range()] {
                 let (Capture::Value(value) | Capture::Shared(value)) = capture else { continue };
                 let var = self.plan.variable[self.work.copies[value.index()].from.index()];
