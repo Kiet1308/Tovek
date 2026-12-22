@@ -1,0 +1,284 @@
+//! What the program will say, decided once per function: which values are
+//! variables and which stand where they are read, what the jumps were in the
+//! source, which stores belong to a table literal. Nothing is written yet. The
+//! checks in [`super::check`] prove a [`Plan`] against the [`Ir`] without looking
+//! at how it was made, and [`super::build`] only writes it down.
+//!
+//! The order of the statements is the order of the operations. A statement
+//! stands at one operation: a store, a call for nothing, the operation whose
+//! results it keeps, the last entry of a literal, the first test of a choice.
+
+use super::ssa::*;
+
+macro_rules! ids {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub(in crate::engine) struct $name(pub u32);
+
+        impl $name {
+            /// The place of one that is not there.
+            pub const NONE: Self = Self(u32::MAX);
+
+            pub fn index(self) -> usize {
+                self.0 as usize
+            }
+
+            pub fn known(self) -> bool {
+                self != Self::NONE
+            }
+        }
+    )+};
+}
+ids!(
+    /// A variable of the function.
+    VarId,
+    /// A node of a condition or of a chosen value.
+    NodeId,
+    ChoiceId,
+    LiteralId,
+    TailId,
+);
+
+/// A condition, or a value several tests choose, in evaluation order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Node {
+    /// What a conditional jump tests, as it is when true: an operand, or a
+    /// comparison.
+    Test(OpId),
+    /// The value that goes over an edge into the join of the choice.
+    Value { value: ValueId, edge: EdgeId },
+    Not(NodeId),
+    And(NodeId, NodeId),
+    Or(NodeId, NodeId),
+    /// `if a then b else c`.
+    Select(NodeId, NodeId, NodeId),
+}
+
+/// A joined value that one expression over several blocks computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Choice {
+    /// The first test.
+    pub head: OpId,
+    pub tree: NodeId,
+    /// The last block of it.
+    pub last: BlockId,
+    pub output: ValueId,
+    pub kind: ChoiceKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum ChoiceKind {
+    /// Nothing else reaches the join: the straight line goes on there.
+    Whole,
+    /// Control goes on to a join that other values reach as well.
+    Partial,
+    /// `x = a and b` and a test of `x`: one outcome takes the value to its
+    /// join, the other goes on to compute another.
+    Kept,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum LoopKind {
+    /// `while true`.
+    Forever,
+    /// The blocks before the body only compute the condition.
+    While { test: NodeId, body: BlockId },
+    /// The blocks from `test` to the step only compute the condition;
+    /// `continue` goes there.
+    Repeat { test: NodeId, from: BlockId },
+    /// The header is the last operation of the block above the body.
+    For,
+}
+
+/// A loop: the blocks `head..=latch`, the last one holding only its step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Loop {
+    /// First block of the body, or of the condition of a `while`.
+    pub head: BlockId,
+    pub latch: BlockId,
+    pub kind: LoopKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Leave {
+    Break,
+    Continue,
+    /// The `return` word the edge goes to.
+    Return(OpId),
+    /// Past code that follows, to the join of a tail.
+    Past(TailId),
+}
+
+/// What the last operation of a block does to control in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum End {
+    /// Goes on with the next statement. Nothing to write.
+    Next,
+    /// Part of a condition or choice that began above.
+    Operand,
+    /// The first test of a choice.
+    Choose(ChoiceId),
+    /// The arm is `arm..split`, the `else` `split..after`; empty if equal.
+    If { test: NodeId, arm: BlockId, split: BlockId, after: BlockId },
+    /// `if test then break end`; no test: always.
+    Leave { how: Leave, test: NodeId },
+    /// A test both ways of which lead to the same place: keep what it does.
+    Idle(NodeId),
+    /// The first test of the condition of a loop.
+    Header,
+    /// The header of a `for`, its loop is the next one to open.
+    For,
+    /// The step of a loop.
+    Step,
+    Return,
+}
+
+/// A jump past code: the blocks `body..tail` hold exits to `join` that skip
+/// `tail..join`. Only copies of helpers whose call cannot be put back need it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Tail {
+    pub body: BlockId,
+    pub tail: BlockId,
+    pub join: BlockId,
+    pub how: How,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum How {
+    /// The tail only loads constants: they are stored above the body.
+    Hoist,
+    /// `if v == nil then tail end`: every exit leaves a value that is not nil.
+    Unset(VarId),
+    /// The one statement of the tail is written on every way that gets there.
+    Repeat,
+    /// `if not found then tail end`, with a flag the exits set.
+    Flag(VarId),
+}
+
+/// Where a variable is declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Home {
+    Parameter,
+    /// With the statement that stands at this operation, which stores it.
+    At(OpId),
+    /// `local x` alone, above the statement that stands there.
+    Before(OpId),
+    /// By the header of a `for`.
+    Loop(OpId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Var {
+    pub home: Home,
+    pub reg: Reg,
+    /// Its recorded range, if one tells its name or its scope.
+    pub range: RangeId,
+    /// Closures share it (REF), so it is a cell of its own.
+    pub shared: bool,
+    /// Has no register in the bytecode: a flag, or a copy of a value.
+    pub invented: bool,
+}
+
+/// What an operation is in the printed program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Act {
+    /// Says nothing: it is part of another operation, only moves control, or
+    /// what it makes is not needed.
+    Nothing,
+    /// Its value stands at its one reader.
+    Place,
+    /// A MOVE its readers see through.
+    Forward,
+    /// Its results go to their variables.
+    Store,
+    /// The table of a literal: placed or stored where its last entry stands.
+    Literal(LiteralId),
+    /// A store that is an entry of a literal.
+    Entry(LiteralId),
+    /// A store, or a call for nothing.
+    Statement,
+    /// The store of `base[key] op= value`; the read of the old value is `read`.
+    Compound { read: OpId },
+    /// The last store of an assignment with several targets. The others say
+    /// nothing by themselves; an index into [`Plan::multiples`].
+    Multiple(u32),
+}
+
+/// A table constructor with its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Literal {
+    pub table: OpId,
+    /// The operation the finished literal stands at.
+    pub last: OpId,
+    /// A run of [`Plan::entries`]: keyed stores and SETLISTs in op order.
+    pub entries: Span,
+}
+
+/// `a, b = b, a`, `t.x, u = f()`: stores that are one statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Multiple {
+    /// The stores in order, a run of [`Plan::stores`]. A MOVE stores into the
+    /// variable of its result, a SET* into its table.
+    pub stores: Span,
+    /// The call whose results they take, or none if each has a value.
+    pub call: OpId,
+}
+
+/// `do ... end` around the statements that stand at `first..=last`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Scope {
+    pub first: OpId,
+    pub last: OpId,
+}
+
+#[derive(Debug, Default)]
+pub(in crate::engine) struct Plan {
+    // ---- values
+    /// Beside [`Ir::reads`]: the value each read means, copies seen through.
+    pub reads: Vec<ValueId>,
+    /// Beside [`Ir::values`]: the variable a value lives in. None: it stands
+    /// where it is read, or nothing needs it.
+    pub variable: Vec<VarId>,
+    pub vars: Vec<Var>,
+    /// Beside [`Ir::ops`].
+    pub acts: Vec<Act>,
+    pub literals: Vec<Literal>,
+    pub entries: Vec<OpId>,
+    pub multiples: Vec<Multiple>,
+    pub stores: Vec<OpId>,
+    pub scopes: Vec<Scope>,
+    // ---- control
+    pub nodes: Vec<Node>,
+    /// In the order of their first tests.
+    pub choices: Vec<Choice>,
+    /// Beside [`Ir::values`]: the choice that computes all of a joined value.
+    pub chosen: Vec<ChoiceId>,
+    /// In the order they open, outer ones first.
+    pub loops: Vec<Loop>,
+    pub tails: Vec<Tail>,
+    /// Beside [`Ir::blocks`].
+    pub ends: Vec<End>,
+    /// Beside [`Ir::blocks`]: the block whose straight line each continues:
+    /// both run whenever either does.
+    pub line: Vec<BlockId>,
+}
+
+impl Plan {
+    pub fn operands(&self, op: &Op) -> &[ValueId] {
+        &self.reads[op.reads.range()]
+    }
+
+    pub fn var(&self, value: ValueId) -> Option<&Var> {
+        self.vars.get(self.variable[value.index()].index())
+    }
+
+    /// Both blocks run whenever either does, one straight after the other.
+    pub fn straight(&self, a: BlockId, b: BlockId) -> bool {
+        self.line[a.index()] == self.line[b.index()]
+    }
+
+    pub fn literal(&self, id: LiteralId) -> &[OpId] {
+        &self.entries[self.literals[id.index()].entries.range()]
+    }
+}

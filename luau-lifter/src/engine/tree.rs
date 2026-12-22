@@ -1,0 +1,334 @@
+//! The program as it will be printed, in flat arrays. A node is a small value
+//! that names others by index, a list is a range of a side array, and an
+//! expression always stands after its operands. So a pass over all of them is
+//! a loop over an array, and nothing is freed one by one.
+//!
+//! The tree is written once, from checked plans. What it says is decided
+//! there; the passes behind it only name and print.
+
+/// A range of one of the side arrays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct List {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl List {
+    pub const EMPTY: Self = Self { start: 0, len: 0 };
+
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    pub fn range(self) -> std::ops::Range<usize> {
+        self.start as usize..(self.start + self.len) as usize
+    }
+
+    pub fn last(self) -> Option<usize> {
+        (self.len != 0).then(|| (self.start + self.len - 1) as usize)
+    }
+}
+
+macro_rules! ids {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub(in crate::engine) struct $name(pub u32);
+
+        impl $name {
+            pub fn index(self) -> usize {
+                self.0 as usize
+            }
+        }
+    )+};
+}
+ids!(
+    /// An expression.
+    Id,
+    /// A variable of the printed program.
+    Local,
+    /// A printed function: one use of a prototype.
+    FnId,
+    /// A string of the chunk's table, or one of [`Tree::texts`] behind them.
+    Text,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Unary {
+    Not,
+    Minus,
+    Length,
+}
+
+/// Without `and` and `or`, which take any number of operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::engine) enum Binary {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Concat,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    IDiv,
+    Mod,
+    Pow,
+}
+
+/// What the printer has to know about a call beyond its operands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct CallMarks {
+    /// Put back where the compiler had copied the function: a hook on it
+    /// does not see this place, and the comment beside it says so.
+    pub restored: bool,
+    /// `(math.abs)(x)`: compiled again it must stay a plain call.
+    pub grouped: bool,
+    /// Gives exactly one result, whatever it is asked for.
+    pub single: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) enum Expr {
+    Nil,
+    True,
+    False,
+    VarArg,
+    Number(f64),
+    Integer(i64),
+    String(Text),
+    /// Index into [`Tree::vectors`].
+    Vector(u32),
+    Local(Local),
+    Global(Text),
+    /// `base.name`, or `base["name"]` where it is no identifier.
+    Field { base: Id, name: Text },
+    /// With a string for a key: brackets it has to keep.
+    Index { base: Id, key: Id },
+    Call { callee: Id, args: u32, count: u16, marks: CallMarks },
+    Method { object: Id, name: Text, args: u32, count: u16 },
+    Function(FnId),
+    /// A range of [`Tree::items`].
+    Table { items: List },
+    Unary { op: Unary, value: Id },
+    Binary { op: Binary, left: Id, right: Id },
+    /// Two operands or more, in [`Tree::args`], none of them an `and` itself.
+    And(List),
+    Or(List),
+    /// `if a then b elseif c then d else e`: tests and values in turn in
+    /// [`Tree::args`], then the last value.
+    Select { arms: List, other: Id },
+    /// `(f())`: one result of several. Around a table: `({})`.
+    One(Id),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Key {
+    /// The next item of the list part.
+    Next,
+    Name(Text),
+    Value(Id),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Item {
+    pub key: Key,
+    pub value: Id,
+    /// The line its store carries, zero without one.
+    pub line: u32,
+}
+
+/// Block bodies are ranges of [`Tree::stmts`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) enum Stmt {
+    /// `local a, b = ...`; variables in [`Tree::bindings`], values in [`Tree::args`].
+    Declare { names: List, values: List },
+    /// Targets and values in [`Tree::args`].
+    Assign { targets: List, values: List },
+    Compound { op: Binary, target: Id, value: Id },
+    Call(Id),
+    /// `if` and every `elseif` in [`Tree::arms`], then what `else` holds.
+    If { arms: List, other: List },
+    While { test: Id, body: List },
+    Repeat { body: List, until: Id },
+    /// `for v = from, to, step`; no step is [`NONE`].
+    Count { local: Local, from: Id, to: Id, step: Id, body: List },
+    Each { names: List, values: List, body: List },
+    Return(List),
+    Break,
+    Continue,
+    Do(List),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Arm {
+    pub test: Id,
+    pub body: List,
+}
+
+/// The place of an operand that is not there.
+pub(in crate::engine) const NONE: Id = Id(u32::MAX);
+
+/// The source lines a node carries; zero for none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Lines {
+    pub first: u32,
+    pub last: u32,
+}
+
+impl Lines {
+    pub fn at(line: u32) -> Self {
+        Self { first: line, last: line }
+    }
+
+    pub fn known(self) -> bool {
+        self.first != 0
+    }
+
+    pub fn include(&mut self, other: Self) {
+        if !other.known() {
+        } else if !self.known() {
+            *self = other;
+        } else {
+            self.first = self.first.min(other.first);
+            self.last = self.last.max(other.last);
+        }
+    }
+}
+
+/// What the plan knows about a variable that its name or its declaration
+/// depend on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Variable {
+    /// Its name in the debug information, one above the string's index.
+    pub debug: u32,
+    /// The name of its recorded type, one above the string's index.
+    pub hint: u32,
+    pub parameter: bool,
+    /// Bound by a `for`.
+    pub loops: bool,
+    /// Held by a closure.
+    pub captured: bool,
+    /// Stored into after its declaration.
+    pub assigned: bool,
+    /// Made up by the plan: the flag of a jump, a copy of a value.
+    pub invented: bool,
+    /// The register it lives in, [`u8::MAX`] if none.
+    pub register: u8,
+    /// Its annotation, one above the text's index.
+    pub annotation: u32,
+    /// What its value calls itself, for the names, and how sure that is.
+    pub own: u32,
+    pub own_rank: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Function {
+    pub proto: u32,
+    /// The function it is written in and the word that makes it there.
+    pub parent: FnId,
+    pub pc: u32,
+    /// `function t:name()`: the first parameter is `self` and not written.
+    pub method: bool,
+    pub native: bool,
+    /// The script asks functions for their names and this one has none.
+    pub unnamed: bool,
+    pub parameters: List,
+    /// The variable behind each upvalue, in [`Tree::bindings`].
+    pub captures: List,
+    /// The annotation of its results, one above the text's index.
+    pub returns: u32,
+    pub vararg: bool,
+    pub body: List,
+    /// Its name in the bytecode, one above the string's index.
+    pub name: u32,
+    pub lines: Lines,
+    /// How many places call it where the compiler had copied it.
+    pub restored: u32,
+}
+
+pub(in crate::engine) const RECEIVER: u32 = u32::MAX;
+
+#[derive(Default)]
+pub(in crate::engine) struct Tree {
+    /// `--!native`.
+    pub native: bool,
+    pub exprs: Vec<Expr>,
+    /// Beside [`Self::exprs`]; empty where the chunk has no lines.
+    pub expr_lines: Vec<Lines>,
+    pub args: Vec<Id>,
+    pub items: Vec<Item>,
+    /// (call, argument, line) of the arguments that start a line of their own,
+    /// in the order of the calls. [`RECEIVER`] stands for the object of a
+    /// method that was made on a line above the method's name.
+    pub parts: Vec<(Id, u32, u32)>,
+    pub arms: Vec<Arm>,
+    pub stmts: Vec<Stmt>,
+    pub stmt_lines: Vec<Lines>,
+    pub bindings: Vec<Local>,
+    pub locals: Vec<Variable>,
+    /// The function each variable belongs to is the last one starting at or
+    /// before it.
+    pub functions: Vec<Function>,
+    pub vectors: Vec<[f64; 4]>,
+    /// Names no string of the chunk spells.
+    pub texts: Vec<Box<str>>,
+}
+
+impl Tree {
+    pub fn expr(&self, id: Id) -> Expr {
+        self.exprs[id.index()]
+    }
+
+    pub fn list(&self, list: List) -> &[Id] {
+        &self.args[list.range()]
+    }
+
+    pub fn block(&self, list: List) -> &[Stmt] {
+        &self.stmts[list.range()]
+    }
+
+    pub fn lines_of(&self, id: Id) -> Lines {
+        self.expr_lines.get(id.index()).copied().unwrap_or_default()
+    }
+
+    pub fn lines_at(&self, statement: usize) -> Lines {
+        self.stmt_lines.get(statement).copied().unwrap_or_default()
+    }
+
+    /// Calls `visit` with every operand of an expression, in the order they
+    /// are evaluated.
+    pub fn operands(&self, id: Id, visit: &mut impl FnMut(Id)) {
+        match self.expr(id) {
+            Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
+            | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) | Expr::Function(_) => {}
+            Expr::Field { base: value, .. } | Expr::Unary { value, .. } | Expr::One(value) => visit(value),
+            Expr::Index { base: left, key: right } | Expr::Binary { left, right, .. } => {
+                visit(left);
+                visit(right);
+            }
+            Expr::Call { callee: first, args, count, .. } | Expr::Method { object: first, args, count, .. } => {
+                visit(first);
+                self.args[args as usize..args as usize + usize::from(count)].iter().copied().for_each(visit);
+            }
+            Expr::Table { items } => {
+                for item in &self.items[items.range()] {
+                    if let Key::Value(key) = item.key {
+                        visit(key);
+                    }
+                    visit(item.value);
+                }
+            }
+            Expr::And(list) | Expr::Or(list) => self.list(list).iter().copied().for_each(visit),
+            Expr::Select { arms, other } => {
+                self.list(arms).iter().copied().for_each(&mut *visit);
+                visit(other);
+            }
+        }
+    }
+}
+
+const _: () = assert!(size_of::<Expr>() == 16 && size_of::<Item>() == 16);
