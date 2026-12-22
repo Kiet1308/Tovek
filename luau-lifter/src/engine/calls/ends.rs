@@ -8,7 +8,7 @@
 
 use super::{
     compare::*,
-    constant::Const,
+    constant::{Const, Pool},
     side::{Ask, Held},
 };
 use crate::{engine::{decide::framed, ssa::*}, op_code::OpCode::*};
@@ -460,7 +460,10 @@ impl<'a> Compare<'_, 'a, '_> {
                     }
                 } else if unknown.count_ones() == 1 {
                     let parameter = unknown.trailing_zeros() as u8;
-                    let constant = self.invert(Entry::Folded(fold), result, parameter)?;
+                    let constant = match self.from_bits(parameter) {
+                        Some(constant) => constant,
+                        None => self.invert(Entry::Folded(fold), result, parameter)?,
+                    };
                     self.unify(Entry::Parameter(parameter), constant_seen(constant))?;
                     found = true;
                 } else {
@@ -500,6 +503,39 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             _ => None,
         }
+    }
+
+    /// The argument whose bits the results show, several of them together.
+    fn from_bits(&mut self, parameter: u8) -> Option<Const<'a>> {
+        let of_it: Vec<(u32, Const)> = (self.now.equations.iter().copied()).filter(|&(fold, _)| {
+            let mut unknown = 0;
+            self.unknown(Entry::Folded(fold), &mut unknown);
+            unknown == 1 << parameter
+        }).collect();
+        let (mut shown, mut bits) = (0, 0);
+        for &(fold, result) in &of_it {
+            let Some(result) = result.as_number().filter(|result| *result == f64::from(*result as u32)) else { continue };
+            let mut part = (u32::MAX, result as u32);
+            let mut entry = Entry::Folded(fold);
+            while let Entry::Folded(fold) = entry {
+                let Folding { rule, operands } = self.now.folds[fold as usize];
+                let entries = self.now.entries[operands.range()].to_vec();
+                let known: Vec<Option<Const>> = entries.iter().map(|&entry| self.evaluate(entry, None)).collect();
+                let at = known.iter().position(Option::is_none)?;
+                let Some(under) = Pool::uncover(rule, &known, at, part) else {
+                    part = (0, 0);
+                    break;
+                };
+                (entry, part) = (self.resolve(entries[at]), under);
+            }
+            shown |= part.0;
+            bits |= part.0 & part.1;
+        }
+        let found = Const::number(f64::from(bits));
+        let holds = shown != 0 && of_it.iter().all(|&(fold, result)| {
+            self.evaluate(Entry::Folded(fold), Some((parameter, found))) == Some(result)
+        });
+        holds.then_some(found)
     }
 
     /// The argument that makes an entry this constant.
