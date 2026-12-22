@@ -327,7 +327,8 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             let from = block.ops.start.max(start.0);
             let to = block.ops.end.min(end.0);
-            if (from..to).any(|op| !compared[(op - start.0) as usize] && !self.caller.alone(OpId(op)) && !passed(OpId(op))) {
+            let more = |op: OpId| !self.caller.alone(op) && !passed(op) && !self.loads(op);
+            if (from..to).any(|op| !compared[(op - start.0) as usize] && more(OpId(op))) {
                 return None;
             }
             let entries = ir.entries(id);
@@ -624,7 +625,20 @@ impl<'a> Results<'a> {
             let reader = ir.ops.get(ir.value(value).reader.index());
             reader.is_some_and(|op| matches!(op.code, LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT))
         };
-        if (compare.fill || looped()) && seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
+        // On the line of the `return`, and not of what stands before, it is
+        // what that left. A function that gives nothing is nil where a value is
+        // asked for, and any statement behind it has a line of its own.
+        let returned = || seen.iter().zip(&compare.now.exits).all(|(seen, exit)| {
+            let Some(maker) = ir.maker(seen.held.value).filter(|maker| maker.0 > 0) else { return false };
+            let (line, helper) = (ir.line(maker), &compare.helper.ir);
+            line != 0
+                && if self.count == 0 {
+                    helper.lines.contains(&line)
+                } else {
+                    line != ir.line(OpId(maker.0 - 1)) && line == helper.line(exit.end)
+                }
+        });
+        if (compare.fill || looped() || returned()) && seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
             self.more.push((reg, value));
             return Some(());
         }

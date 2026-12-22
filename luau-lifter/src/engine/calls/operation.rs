@@ -4,7 +4,7 @@
 use super::{
     compare::*,
     constant::{Const, Part, Pool, Rule, parts, unescaped},
-    side::{Ask, Held, Question},
+    side::{Ask, Held, Question, Side},
 };
 use crate::{
     deserializer::constant::Constant,
@@ -218,10 +218,14 @@ impl<'a> Compare<'_, 'a, '_> {
     pub(super) fn act(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
         let code = plain(self.helper.ir.op(op).code);
         let same = key(self.caller, spot.next) == key(self.helper, op);
+        let restored = |ir: &Ir, op: OpId| matches!(ir.op(op).form, Form::Restored(_));
+        match (code, restored(&self.helper.ir, op), restored(&self.caller.ir, spot.next)) {
+            (LOP_CALL, true, true) => return if same { self.restored(op, spot) } else { None },
+            (LOP_CALL, true, false) if self.caller.ir.op(spot.next).code != LOP_CALL => return None,
+            (LOP_CALL, true, false) | (LOP_CALL, false, true) => return self.copied(op, spot),
+            _ => {}
+        }
         match code {
-            _ if matches!(self.helper.ir.op(op).form, Form::Restored(_)) => {
-                return if same { self.restored(op, spot) } else { None };
-            }
             LOP_FORNPREP if !same => return self.write_out(op, spot),
             LOP_FORNLOOP if self.now.rounds.iter().any(|round| self.step_of(round.header) == op) => {
                 return self.next_round(op, spot);
@@ -711,11 +715,55 @@ impl<'a> Compare<'_, 'a, '_> {
 
     // ---- calls that are back already
 
-    /// The same function on both sides, called with the same arguments.
-    fn restored(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        let ours = self.helper.handed(op);
-        let theirs = self.caller.handed(spot.next);
-        for index in 0..ours.len().max(theirs.len()) {
+    /// One side calls a function the compiler copied on the other.
+    fn copied(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let (ours, theirs) = (self.helper.ir.op(op), self.caller.ir.op(spot.next));
+        let place = self.called(spot.next)?;
+        let same = match ours.form {
+            Form::Restored(at) => match self.helper.ir.restored[at as usize].callee {
+                Callee::Outer { home, pc } => (home, pc) == place,
+                Callee::Made(_) => {
+                    let made = self.entry(self.helper.ir.operands(op)[0], self.helper.before(op));
+                    matches!(made, Entry::Same(held) if self.made_at(held.value) == Some(place))
+                }
+                Callee::Own => false,
+            },
+            _ => match self.operand(op, 0) {
+                Entry::Function(slot) => self.functions.ours[usize::from(slot)] == Some(place),
+                Entry::Same(held) => self.made_at(held.value) == Some(place),
+                // The caller handed the function over.
+                parameter @ Entry::Parameter(_) if place.0 == self.caller.ir.proto() => {
+                    let made = ValueId(self.caller.ir.op(self.caller.ir.by_pc[place.1.index()]).writes.start);
+                    self.unify(parameter, self.look(made, self.caller.before(spot.next)))?;
+                    true
+                }
+                _ => false,
+            },
+        };
+        let open = |ir: &Ir, op: &Op| {
+            op.consumes.known() || ir.packs.get(op.produces.index()).is_some_and(|pack| pack.demand == Demand::Open)
+        };
+        if !same || open(&self.caller.ir, theirs) || ours.consumes.known() {
+            return None;
+        }
+        self.arguments_match(op, spot)?;
+        self.behind_call(op, spot)
+    }
+
+    /// The arguments of two calls of one function, put back or not.
+    fn arguments_match(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        let restored = |ir: &Ir, op: OpId| match ir.op(op).form {
+            Form::Restored(at) => Some(ir.restored[at as usize].helper),
+            _ => None,
+        };
+        let handed = |side: &Side<'a>, op: OpId| match side.ir.op(op).form {
+            Form::Restored(_) => side.handed(op),
+            _ => side.ir.operands(op)[1..].iter().map(|&value| Ok(value)).collect(),
+        };
+        let (ours, theirs) = (handed(self.helper, op), handed(self.caller, spot.next));
+        let function = restored(&self.helper.ir, op).or_else(|| restored(&self.caller.ir, spot.next))?;
+        let ignored = (self.functions.ignored)(function);
+        for index in (0..ours.len().max(theirs.len())).filter(|&index| index >= 64 || ignored >> index & 1 == 0) {
             let entry = match ours.get(index) {
                 Some(&Ok(value)) => self.entry(value, self.helper.before(op)),
                 Some(&Err(constant)) => Entry::Own(constant),
@@ -728,6 +776,16 @@ impl<'a> Compare<'_, 'a, '_> {
             };
             self.unify(entry, seen)?;
         }
+        Some(())
+    }
+
+    /// The same function on both sides, called with the same arguments.
+    fn restored(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        self.arguments_match(op, spot)?;
+        self.behind_call(op, spot)
+    }
+
+    fn behind_call(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
         self.synchronize(op, spot)?;
         let count = self.helper.ir.op(op).writes.len().min(self.caller.ir.op(spot.next).writes.len());
         for index in 0..count {

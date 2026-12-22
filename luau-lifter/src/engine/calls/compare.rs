@@ -63,6 +63,19 @@ pub(super) enum Entry<'a> {
     Join(u32),
     /// A library function the caller does not even load.
     Library(u8),
+    /// The function in this upvalue, loaded for nothing but a call.
+    Function(u8),
+}
+
+/// What to know of functions that one side calls and the other has a copy of.
+#[derive(Clone, Copy)]
+pub(super) struct Functions<'x> {
+    /// By upvalue of the function and of the caller: where the function in it is
+    /// made. Empty until calls are back.
+    pub ours: &'x [Option<(ProtoId, Pc)>],
+    pub theirs: &'x [Option<(ProtoId, Pc)>],
+    /// The parameters a function never looks at.
+    pub ignored: &'x dyn Fn(ProtoId) -> u64,
 }
 
 /// An operand of the caller.
@@ -142,6 +155,8 @@ pub(super) struct Join<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Exit {
     pub spot: Spot,
+    /// The `return`.
+    pub end: OpId,
     /// What is returned, a run of [`State::entries`].
     pub values: Span,
     /// The function hands on all results of a call.
@@ -267,6 +282,7 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub places: &'x [Variable],
     /// By upvalue of the caller: the first that is the same variable.
     pub slots: &'x [u8],
+    pub functions: Functions<'x>,
     /// Those of them that are registers the closures of the caller share.
     pub cells: Vec<(u8, Reg)>,
     /// Parameters the function writes itself.
@@ -292,6 +308,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         pool: &'x mut Pool<'p>,
         (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
         (caller, slots, start): (&'x Side<'a>, &'x [u8], OpId),
+        functions: Functions<'x>,
         (looped, bare): (bool, bool),
         scratch: &mut Scratch<'a>,
     ) -> Self {
@@ -305,6 +322,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             caller,
             places,
             slots,
+            functions,
             cells: cells.collect(),
             written,
             start,
@@ -452,6 +470,12 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             return None;
         }
         let word = Word::from(self.helper.ir.word(op));
+        if let Some(slot) = callee(self.helper, op, self.functions.ours)
+            && matches!(self.places[usize::from(slot)], Variable::Slot(_) | Variable::Unknown)
+        {
+            self.write(op, 0, Entry::Function(slot));
+            return Some(Turn::On(spot));
+        }
         if self.unwanted(op) && !self.stands_at(op, spot.next) {
             return Some(Turn::On(spot));
         }
@@ -508,6 +532,35 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         }
     }
 
+    /// Whether the caller loads a function there only to call it.
+    pub fn loads(&self, op: OpId) -> bool {
+        callee(self.caller, op, self.functions.theirs).is_some()
+    }
+
+    /// Where the function an operation of the caller calls is made.
+    pub fn called(&self, call: OpId) -> Option<(ProtoId, Pc)> {
+        let ir = &self.caller.ir;
+        if let Form::Restored(at) = ir.op(call).form {
+            return match ir.restored[at as usize].callee {
+                Callee::Made(pc) => Some((ir.proto(), pc)),
+                Callee::Outer { home, pc } => Some((home, pc)),
+                Callee::Own => None,
+            };
+        }
+        let held = self.caller.read(ir.operands(call)[0], self.caller.before(call));
+        self.made_at(held.value)
+    }
+
+    /// Where a function the caller has is made.
+    pub fn made_at(&self, value: ValueId) -> Option<(ProtoId, Pc)> {
+        let ir = &self.caller.ir;
+        let maker = ir.maker(value)?;
+        match callee(self.caller, maker, self.functions.theirs) {
+            Some(slot) => self.functions.theirs[usize::from(slot)],
+            None => ir.op(maker).closure.known().then(|| (ir.proto(), ir.op(maker).pc)),
+        }
+    }
+
     /// Whether an operation only makes what is returned, without any effect:
     /// the compiler leaves it out where the caller takes no result.
     fn unwanted(&self, op: OpId) -> bool {
@@ -545,7 +598,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     fn settle(&mut self, place: OpId, way: u32, (cells, missing): (u32, u64)) -> Option<Spot> {
         let (mut next, mut reach) = (place, way);
         for _ in 0..QUIET {
-            if !self.caller.alone(next) {
+            if !self.caller.alone(next) && !self.loads(next) {
                 return Some(Spot { place, way, next, reach, cells, missing });
             }
             let (behind, edge) = self.caller.follow(next)?;
@@ -803,6 +856,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 }
                 Some(())
             }
+            Entry::Function(slot) => {
+                (self.made_at(seen.held.value) == self.functions.ours[usize::from(slot)]).then_some(())
+            }
             Entry::Unknown | Entry::Library(_) => None,
         }
     }
@@ -993,7 +1049,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             }
         }
         let values = Span::between(start, self.now.entries.len());
-        self.now.exits.push(Exit { spot, values, open: pack.known() });
+        self.now.exits.push(Exit { spot, end, values, open: pack.known() });
         Some(())
     }
 
@@ -1077,7 +1133,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// The first operation on the way from both places.
     fn meeting(&self, a: OpId, b: OpId) -> Option<OpId> {
         let caller = self.caller;
-        let on = move |&op: &OpId| if caller.alone(op) { Some(caller.follow(op)?.0) } else { None };
+        let on = move |&op: &OpId| if caller.alone(op) || self.loads(op) { Some(caller.follow(op)?.0) } else { None };
         let from = |op| std::iter::successors(Some(op), on).take(QUIET);
         from(a).find(|&op| from(b).any(|other| other == op))
     }
@@ -1095,6 +1151,27 @@ pub(super) struct Key {
 /// Of an operation that only moves a value: a copy may start there if the
 /// compiler can do all the function does.
 pub(super) const BARE: Key = Key { code: LOP_NOP as u8, small: 0, detail: [0; 3] };
+
+/// The upvalue an operation loads, if it is a function that is only called:
+/// where its code was copied, nothing loads it.
+fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc)>]) -> Option<u8> {
+    let ir = &side.ir;
+    if functions.is_empty() || ir.op(op).code != LOP_GETUPVAL {
+        return None;
+    }
+    let slot = Word::from(ir.word(op)).b;
+    let value = ValueId(ir.op(op).writes.start);
+    let Value { reads: 1, joined: 0, reader, .. } = *ir.value(value) else { return None };
+    let call = ir.op(reader);
+    (functions[usize::from(slot)].is_some()
+        && call.code == LOP_CALL
+        && call.form == Form::Plain
+        && ir.operands(reader)[0] == value)
+        .then_some(slot)
+}
+
+/// Of a call of any function of the chunk.
+pub(super) const ANY: Key = Key { code: LOP_CALLFB as u8, small: 1, detail: [0; 3] };
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
