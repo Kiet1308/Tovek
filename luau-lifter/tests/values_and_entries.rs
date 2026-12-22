@@ -24,11 +24,11 @@ fn keyed_entries_stay_between_the_items_they_were_written_between() {
     outputs(include_bytes!("fixtures/entries_between_items.luaubc"), |source| {
         let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
         for table in [
-            "{ 1, [1] = 10, { 5 }, v(0, 1), }",
-            "{ v2(), k = 1, [\"\"] = tostring(v2), [1] = 10, v(0.5), }",
-            "{ 1, 2, [10] = 5, 3, v(), }",
-            "{ [1] = v2(), { 3, \"x\" }, [2] = 1, v(1), v(2), }",
-            "{ v(1) + 1, { 0 }, [1] = v2(), v(2), }",
+            "{ 1, [1] = 10, { 5 }, v(0, 1) }",
+            "{ v2(), k = 1, [\"\"] = tostring(v2), [1] = 10, v(0.5) }",
+            "{ 1, 2, [10] = 5, 3, v() }",
+            "{ [1] = v2(), { 3, \"x\" }, [2] = 1, v(1), v(2) }",
+            "{ v(1) + 1, { 0 }, [1] = v2(), v(2) }",
         ] {
             assert!(flat.contains(table), "{table} missing:\n{source}");
         }
@@ -64,8 +64,9 @@ fn a_loop_left_at_once_is_still_a_loop() {
 #[test]
 fn a_power_the_vm_computed_keeps_its_last_bit() {
     outputs(include_bytes!("fixtures/computed_powers.luaubc"), |source| {
-        assert!(source.contains("= -0.5039302255187422\n"), "{source}");
-        assert!(source.contains("^= 0.5\n") && source.contains("^= 3\n"), "{source}");
+        assert!(source.contains("print(-0.5039302255187422, "), "{source}");
+        // `sqrt(-0)`, and a power both make the same of.
+        assert!(source.contains("print(-0, v3)\n") && source.contains("print(v3 ^ 3)"), "{source}");
     });
 }
 
@@ -95,7 +96,9 @@ fn a_variable_of_a_loop_body_is_new_on_every_turn() {
 #[test]
 fn a_constant_moved_up_is_not_replaced_by_the_copy_below_it() {
     outputs(include_bytes!("fixtures/constant_over_a_waiting_copy.luaubc"), |source| {
-        assert!(source.contains("shop, item, 1e300, owner)") && !source.contains("-- parallel"), "{source}");
+        // What the constants decide is not said.
+        assert!(source.contains("local v = \"ready\"\n") && source.contains("while count < 1 do\n"), "{source}");
+        assert!(source.contains("local v2 = 1e300\n") && source.contains("shop, item, v2, owner)"), "{source}");
     });
 }
 

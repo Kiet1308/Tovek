@@ -55,8 +55,14 @@ impl Walk<'_, '_> {
             let steady = made == read || self.plan.straight(made, read) || seen.expires == OpId::NONE && seen.last == 0;
             return steady.then_some(false);
         }
-        if made != read && !self.plan.straight(made, read)
-            || seen.depth >= DEEP
+        if made != read && !self.plan.straight(made, read) {
+            // A constant says the same wherever it is written. `f(1, v)` has it
+            // in the frame while tests choose `v`.
+            let constant = matches!(from, From::Op(maker) if is_constant(ir, maker));
+            let framed = constant && framed(ir, reader, value);
+            return framed.then_some(false);
+        }
+        if seen.depth >= DEEP
             || self.reads_badly(maker, reader, value)
         {
             return None;
@@ -242,7 +248,7 @@ impl Walk<'_, '_> {
         }
         // The key says what it is.
         if self.is_table(maker) && self.stored_by_name(reader, value) && self.is_next(end, reader) {
-            return true;
+            return !self.is_one_of_several(reader);
         }
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
@@ -260,6 +266,22 @@ impl Walk<'_, '_> {
             at = self.waiting(waiting.below).copied();
         }
         nodes <= STATEMENT
+    }
+
+    /// Whether a copy is one of several variables with new tables a call takes:
+    /// `f(a, b)` reads better than the two in a row.
+    fn is_one_of_several(&self, copy: OpId) -> bool {
+        let ir = self.ir;
+        let table = |made: OpId| matches!(ir.op(made).code, LOP_NEWTABLE | LOP_DUPTABLE);
+        let copied = |&value: &ValueId| {
+            let copy = ir.maker(value).filter(|&copy| ir.op(copy).code == LOP_MOVE);
+            copy.and_then(|copy| ir.maker(ir.operands(copy)[0])).is_some_and(table)
+        };
+        let Some(value) = ir.op(copy).writes.range().next() else { return false };
+        let reader = self.operands.reader[value];
+        reader.known()
+            && matches!(ir.op(reader).code, LOP_CALL | LOP_NAMECALL)
+            && ir.operands(reader).iter().filter(|value| copied(value)).count() > 1
     }
 
     /// Whether no statement stands between a value and its reader.
@@ -375,6 +397,10 @@ impl Walk<'_, '_> {
     }
 }
 
+fn is_constant(ir: &Ir<'_>, op: OpId) -> bool {
+    matches!(ir.op(op).code, LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+}
+
 /// Whether nothing that can be noticed stands between a value and its reader,
 /// so that nobody can tell where it is evaluated.
 pub(super) fn next(ir: &Ir<'_>, plan: &Plan, end: OpId, reader: OpId) -> bool {
@@ -389,9 +415,8 @@ pub(super) fn next(ir: &Ir<'_>, plan: &Plan, end: OpId, reader: OpId) -> bool {
             _ => false,
         }
     };
-    let constant = matches!(ir.op(end).code, LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL);
     let (made, read) = (ir.op(end).block, ir.op(reader).block);
-    constant && plan.straight(made, read) || made == read && (end.index() + 1..reader.index()).all(quiet)
+    is_constant(ir, end) && plan.straight(made, read) || made == read && (end.index() + 1..reader.index()).all(quiet)
 }
 
 /// F1: the register of a value against those of its reader.

@@ -310,7 +310,7 @@ impl<'a> Source<'a> {
     }
 
     fn end_of_table(&self, id: Id, items: List, start: u32, next: u32) -> u32 {
-        if let Some((end, apart)) = self.entries(id, items, |_| {}) {
+        if let Some((end, apart)) = self.entries(id, items, next, |_| {}) {
             let end = end + u32::from(apart);
             self.ends[id.index()].set(end + 2);
             return end;
@@ -397,7 +397,8 @@ impl<'a> Source<'a> {
 
     /// Tells how each entry of a table starts, where the lines of their stores
     /// do. The line the last one ends on, and whether any starts a line.
-    fn entries(&self, id: Id, items: List, mut each: impl FnMut(Start)) -> Option<(u32, bool)> {
+    /// `below`: the line of what follows the table.
+    fn entries(&self, id: Id, items: List, below: u32, mut each: impl FnMut(Start)) -> Option<(u32, bool)> {
         let items = &self.tree.items[items.range()];
         let mut end = self.tree.lines_of(id).first;
         if end == 0 || items.iter().all(|item| item.line == 0) {
@@ -411,18 +412,18 @@ impl<'a> Source<'a> {
         // Where the entries without a line end, and whether they share one.
         let mut run = (0, false);
         for (at, item) in items.iter().enumerate() {
-            let next = items.get(at + 1).map_or(0, |next| next.line);
+            let next = items.get(at + 1).map_or(below, |next| next.line);
             // An entry whose store carries no line has one of its own, where
             // the lines up to the next known one are enough for that.
             let line = match (item.line, self.of(item.value).first) {
                 (0, own) if own >= end => own,
                 (0, _) => {
                     if at >= run.0 {
-                        let known = (at..items.len()).find(|&known| items[known].line != 0);
-                        run = (
-                            known.unwrap_or(items.len()),
-                            known.is_some_and(|known| items[known].line <= end + (known - at) as u32),
-                        );
+                        run = match (at..items.len()).find(|&known| items[known].line != 0) {
+                            Some(known) => (known, items[known].line <= end + (known - at) as u32),
+                            // The bracket would stand below them.
+                            None => (items.len(), below != 0 && below <= end + 1),
+                        };
                     }
                     if run.1 { end } else { end + 1 }
                 }
@@ -453,11 +454,15 @@ impl<'a> Source<'a> {
         items.iter().take_while(pads).count()
     }
 
-    /// Adds how each entry starts, if the source has them on several lines.
-    pub fn rows(&self, id: Id, items: List, rows: &mut Vec<Start>) -> bool {
+    /// Whether the source has the entries on several lines, if that is known.
+    /// Then how each of them starts is added. `next`: the line of what follows.
+    pub fn rows(&self, id: Id, items: List, next: u32, rows: &mut Vec<Start>) -> Option<bool> {
+        if !self.known() {
+            return None;
+        }
         let base = rows.len();
-        let apart = self.known() && self.entries(id, items, |start| rows.push(start)).is_some_and(|(_, apart)| apart);
-        if apart {
+        let apart = self.entries(id, items, next, |start| rows.push(start)).map(|(_, apart)| apart);
+        if apart == Some(true) {
             // Entries on several lines stand apart from the brackets.
             rows[base + self.padding(&self.tree.items[items.range()])] = Start::Line;
         } else {

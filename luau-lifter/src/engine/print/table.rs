@@ -22,14 +22,23 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         let source = self.rows.len();
-        if self.source.rows(id, items, &mut self.rows) {
-            return self.open(items, Some(source));
-        }
-        let spread = self.source.spreads(id, items, self.at.next);
+        let spread = match self.source.rows(id, items, self.told(), &mut self.rows) {
+            Some(true) => return self.open(items, Some(source)),
+            None => self.source.spreads(id, items, self.at.next.line),
+            on_line => on_line,
+        };
         if spread == Some(true) {
             return self.open(items, None);
         }
-        let on_line = spread == Some(false);
+        let on_line = (spread == Some(false) || self.at.on_line) && !self.opens;
+        let outer = std::mem::replace(&mut self.at.on_line, on_line);
+        let done = self.laid_out(items, on_line);
+        self.at.on_line = outer;
+        done
+    }
+
+    /// `on_line`: as the source has it.
+    fn laid_out(&mut self, items: List, on_line: bool) -> Print {
         let entries = &self.tree.items[items.range()];
         let list = entries.iter().all(|item| item.key == Key::Next);
         let short = entries.len() <= if list { SHORT_LIST } else { SHORT_FIELDS }
@@ -46,14 +55,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         // One item always keeps its brackets: `{ f({`.
         let hugs = few && entries.len() == 1;
         if self.trying() {
-            if !(on_line || short || few) {
+            if self.opens || !(on_line || short || few) {
                 return self.open(items, None);
             }
             let mode = self.mode;
             if !hugs {
                 self.mode = Mode::Strict;
             }
-            let short_calls = self.flat(items)?;
+            let start = self.out.len();
+            let short_calls = match self.flat(items) {
+                // Too long for the line it had in the source: it opens here.
+                Err(Stop::Over) if on_line && mode == Mode::Loose && start < self.limit => return Err(Stop::Break),
+                done => done?,
+            };
             if self.trying() {
                 self.mode = mode;
                 let column = self.column();
@@ -81,8 +95,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// The table that ends a call and opens although the call does not.
     pub(super) fn open_table(&mut self, id: Id, items: List) -> Print {
         let source = self.rows.len();
-        let rows = self.source.rows(id, items, &mut self.rows);
-        self.open(items, rows.then_some(source))
+        let rows = self.source.rows(id, items, self.told(), &mut self.rows);
+        self.open(items, (rows == Some(true)).then_some(source))
+    }
+
+    /// The line of what follows, or zero.
+    fn told(&self) -> u32 {
+        if self.at.next.told { self.at.next.line } else { 0 }
     }
 
     /// A single word, or a call, index or field of such.
@@ -126,7 +145,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let items = &self.tree.items[items.range()];
         for (at, item) in items.iter().enumerate() {
             let last = at + 1 == items.len();
-            self.at.next = if last { outer } else { 0 };
+            self.at.next = if last { outer } else { Next::default() };
             self.key(item)?;
             let start = self.column();
             self.entry(item, last)?;
@@ -157,7 +176,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 (rows, told) = (Some(even), false);
             }
         }
-        let outer = self.at.next;
+        let (outer, on_line) = (self.at.next, std::mem::take(&mut self.at.on_line));
         self.byte(b'{');
         self.line_break()?;
         self.at.level += 1;
@@ -166,12 +185,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             let last = at + 1 == items.len();
             let line = self.at.line;
             self.at.next = if last {
-                outer.saturating_sub(1)
+                outer.inside(1)
             } else if told {
-                items[at + 1].line
+                Next::told(items[at + 1].line)
             } else {
-                0
+                Next::default()
             };
+            let start = self.out.len();
             self.key(item)?;
             // On a line of its own, a chain too long for it hangs.
             match self.tree.expr(item.value) {
@@ -190,8 +210,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             let ended = self.at.line != line && !matches!(self.tree.expr(item.value), Expr::Table { .. });
             match rows.map_or(Start::Line, |rows| self.rows[rows + at + 1]) {
                 Start::SameLine if ended => self.line_break()?,
-                // Rows may be longer in the source than reads well.
-                Start::SameLine if self.column() <= WIDTH + 20 => {
+                // Rows may be longer in the source than reads well, and a
+                // field behind a bracket is easy to miss.
+                Start::SameLine
+                    if self.column() <= WIDTH + 20 && (item.key == Key::Next || !self.out[start..].contains(&b'\n')) =>
+                {
                     self.byte(b' ');
                     continue;
                 }
@@ -204,6 +227,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.indent();
         }
         self.at.next = outer;
+        self.at.on_line = on_line;
         self.at.level -= 1;
         self.rows.truncate(base);
         self.line_break()?;

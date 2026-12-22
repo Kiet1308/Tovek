@@ -13,15 +13,16 @@ thread_local! { static WORK: RefCell<Workspace> = RefCell::default(); }
 
 static TIME: AtomicU64 = AtomicU64::new(0);
 
-/// What `NAME`, `NAME+unnamed` and `NAME+unique` ask for.
+/// What `NAME`, `NAME+unnamed`, `NAME+unique`, `NAME+raw` (no call put back) and
+/// `NAME+replaceable` ask for.
 pub(super) fn settings<'a>(mode: &str, name: &str, job: &Job<'a>) -> Option<Settings<'a>> {
-    let (script, unique) = match mode.strip_prefix(name)? {
-        "" => (job.name, false),
-        "+unnamed" => (None, false),
-        "+unique" => (job.name, true),
-        _ => return None,
-    };
-    Some(Settings { key: job.key, script, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique, compact: false, longest: usize::MAX })
+    let with = mode.strip_prefix(name)?;
+    if !matches!(with, "" | "+unnamed" | "+unique" | "+raw" | "+replaceable") {
+        return None;
+    }
+    let (script, unique) = (job.name.filter(|_| with != "+unnamed"), with == "+unique");
+    let (calls, replaceable) = (with != "+raw", with == "+replaceable");
+    Some(Settings { key: job.key, script, calls, frames: Default::default(), replaceable, no_nan: false, unique, compact: false, longest: usize::MAX })
 }
 
 pub(super) fn refusal(stop: Stop) -> String {

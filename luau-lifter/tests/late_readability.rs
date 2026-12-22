@@ -238,8 +238,8 @@ fn a_function_literal_writing_captured_parameters_is_its_factory_call() {
     let source = decompile(CLOSURE_FACTORY);
     // Each copy declared a local per captured parameter; the calls end in
     // no `nil`.
-    for call in ["Cutscene = makeCutscene(\"House\") }, -- inferred equivalent call\n",
-        "Cutscene = makeCutscene(\"Tree\", 2, nil, \"Pos2\"), -- inferred equivalent call\n"]
+    for call in ["Cutscene = makeCutscene(\"House\") } } }, -- inferred equivalent call\n",
+        "Cutscene = makeCutscene(\"Tree\", 2, nil, \"Pos2\") } } }, -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -610,7 +610,7 @@ fn locals_a_constant_argument_made_constant_are_folded_in_the_copy() {
 #[test]
 fn a_specialized_copy_of_the_returned_value_alone_is_a_call_in_place() {
     let source = decompile(HOSTED_SPECIALIZED_VALUE);
-    for call in ["\t\topenGifts(1), -- inferred equivalent call", "\t\topenGifts(2), -- inferred equivalent call", "\t\topenGifts(5), -- inferred equivalent call"] {
+    for call in [", openGifts(1) } }) -- inferred equivalent call", "Tasks = { openGifts(2), {", ", openGifts(5) } }) -- inferred equivalent call"] {
         assert!(source.contains(call), "{call}\n{source}");
     }
 }
@@ -721,7 +721,7 @@ fn rebuilt_lookups_take_the_constant_name_and_setters_keep_false() {
 fn an_inert_declaration_between_temps_and_copy_moves_with_the_call() {
     let source = decompile(INERT_DECLARATION_BETWEEN_TEMPS);
     for line in [
-        "report({ -- inferred equivalent call\n",
+        "report({ { \"Assets\", \"Effects\", \"Coin\" }, { \"Assets\", \"Sounds\" } }, { { 1, 2, 3 }, { 60, 70 } }) -- inferred equivalent call\n",
         "return { active = countActive(), loops = v3.loops, cycles = v3.cycles } -- inferred equivalent call\n",
         "local function summary() -- 1 equivalent call inferred from this helper\n\treturn { active = countActive(), loops = v3.loops } -- inferred equivalent call\n",
     ] {
