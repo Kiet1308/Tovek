@@ -99,12 +99,15 @@ pub(super) struct Order {
     ends: Vec<(BlockId, std::cmp::Reverse<OpId>, ChoiceId)>,
     /// By block: some choice goes on in it.
     inside: Vec<bool>,
+    /// By block: part of an expression that begins above it, or of the condition
+    /// of a loop. No statement can stand there.
+    part: Vec<bool>,
     todo: Vec<NodeId>,
-}
-
-pub(super) enum Stop {
-    /// A statement stands in a block that is part of an expression.
-    Cut(BlockId),
+    // ---- what the walk found that no order of statements can mend
+    /// Blocks that are part of an expression and hold a statement.
+    pub cuts: Vec<BlockId>,
+    /// Entries that have to run where they stand.
+    pub closes: Vec<OpId>,
 }
 
 /// Where the walk goes on after a repair: at what is a statement now.
@@ -164,14 +167,23 @@ impl<'x, 'a> Walk<'x, 'a> {
         order.chosen.clear();
         order.ends.clear();
         order.inside.clear();
+        order.cuts.clear();
+        order.closes.clear();
+        order.part.clear();
+        order.part.extend(plan.ends.iter().map(|end| *end == End::Operand));
+        for around in &plan.loops {
+            if let LoopKind::While { body, .. } = around.kind {
+                order.part[around.head.index()..body.index()].fill(true);
+            }
+        }
         if !plan.choices.is_empty() {
             order.chosen.resize(plan.choices.len(), Seen::NONE);
             order.inside.resize(ir.blocks.len(), false);
             for (at, choice) in plan.choices.iter().enumerate() {
                 order.ends.push((choice.last, std::cmp::Reverse(choice.head), ChoiceId(at as u32)));
-                for block in &mut order.inside[ir.op(choice.head).block.index()..=choice.last.index()] {
-                    *block = true;
-                }
+                let head = ir.op(choice.head).block.index();
+                order.inside[head..=choice.last.index()].fill(true);
+                order.part[head + 1..=choice.last.index()].fill(true);
             }
             order.ends.sort_unstable();
         }
@@ -181,36 +193,19 @@ impl<'x, 'a> Walk<'x, 'a> {
     }
 
     /// Decide for every value whether it stands at its reader.
-    pub(super) fn settle(&mut self) -> Result<(), Stop> {
+    pub(super) fn settle(&mut self) {
         let mut at = 0;
         while at < self.ir.ops.len() {
             let Err(Again(from)) = self.step(OpId(at as u32)) else {
                 at += 1;
                 continue;
             };
-            let block = self.ir.op(from).block;
-            if self.is_part(block) {
-                return Err(Stop::Cut(block));
-            }
             at = from.index();
             let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
             self.top = self.order.waiting[waited].below;
             self.order.waiting.truncate(waited);
             self.next = self.order.ends.partition_point(|end| self.ir.end(end.0) < from);
         }
-        Ok(())
-    }
-
-    /// Whether a block is part of an expression that begins above it, or of the
-    /// condition of a loop: no statement can stand there.
-    fn is_part(&self, block: BlockId) -> bool {
-        self.plan.ends[block.index()] == End::Operand
-            || self.order.inside.get(block.index()) == Some(&true)
-                && self.plan.choices.iter().any(|choice| self.ir.op(choice.head).block < block && block <= choice.last)
-            || self.plan.loops.iter().any(|around| match around.kind {
-                LoopKind::While { body, .. } => around.head <= block && block < body,
-                _ => false,
-            })
     }
 
     fn step(&mut self, id: OpId) -> Result<(), Again> {
@@ -281,7 +276,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             // A script that asks for one result and never looks at it had a
             // variable for it, which is worth reading if it has a name of its own.
             Act::Statement if op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
-                self.keep(ValueId(op.writes.start));
+                self.keep(ValueId(op.writes.start), id);
                 self.plan.acts[id.index()] = Act::Store;
             }
             _ => {}
@@ -372,7 +367,11 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
         if op.consumes.known() {
             let producer = ir.packs[op.consumes.index()].producer;
-            all.include(&self.order.seen[producer.index()]);
+            let seen = self.order.seen[producer.index()];
+            if seen.first < all.last {
+                return Err(self.split(From::Op(producer), all.last));
+            }
+            all.include(&seen);
         }
         if late.0 != u32::MAX {
             if late.0 < all.last {
@@ -485,7 +484,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.wait(From::Op(maker), end, reader, certain);
                 return Ok(());
             }
-            self.keep(value);
+            self.keep(value, maker);
             if !matches!(self.plan.acts[maker.index()], Act::Literal(_)) {
                 self.plan.acts[maker.index()] = Act::Store;
             }
@@ -527,17 +526,20 @@ impl<'x, 'a> Walk<'x, 'a> {
         all.depth = all.depth.saturating_add(1);
         self.order.chosen[id.index()] = all;
         if !self.plan.variable[output.index()].known() {
-            if self.operands.uses[output.index()] == 0 {
+            // It goes on over an edge, or nobody notices that it is left out.
+            let unread = self.operands.uses[output.index()] == 0;
+            if unread && (self.ir.value(output).joined != 0 || all.holds & ACTS == 0) {
                 return Ok(());
             }
-            if !self.order.bound[head.index()]
+            if !unread
+                && !self.order.bound[head.index()]
                 && kind == ChoiceKind::Whole
                 && let Some(certain) = self.stands(end, From::Choice(id), output, &all)
             {
                 self.wait(From::Choice(id), end, self.operands.reader[output.index()], certain);
                 return Ok(());
             }
-            self.keep(output);
+            self.keep(output, head);
         }
         self.stored(end, output, &mut all);
         self.statement(end, &all)
@@ -612,11 +614,14 @@ impl<'x, 'a> Walk<'x, 'a> {
                     break;
                 }
                 for index in 1..self.ir.op(entry).reads.len() {
-                    if let (_, Some(from)) = self.operand(self.ir.operands(entry)[index])
-                        && breaks(&self.seen(from))
-                    {
-                        let Again(first) = self.bind(from);
-                        again = again.min(first);
+                    match self.operand(self.ir.operands(entry)[index]) {
+                        (_, Some(from)) if breaks(&self.seen(from)) => {
+                            let Again(first) = self.bind(from);
+                            again = again.min(first);
+                        }
+                        // It has to be read there.
+                        (value, None) if breaks(&self.variable(value, entry)) => self.order.closes.push(entry),
+                        _ => {}
                     }
                 }
             }
@@ -688,8 +693,12 @@ impl<'x, 'a> Walk<'x, 'a> {
         first.map_or_else(|| self.bind(from), Again)
     }
 
-    /// Give a value a variable of its own.
-    fn keep(&mut self, value: ValueId) {
+    /// Give a value a variable of its own, with a statement at `at`.
+    fn keep(&mut self, value: ValueId, at: OpId) {
+        let block = self.ir.op(at).block;
+        if self.order.part[block.index()] {
+            self.order.cuts.push(block);
+        }
         let maker = self.ir.maker(value);
         self.plan.variable[value.index()] = VarId(self.plan.vars.len() as u32);
         self.plan.vars.push(Var {

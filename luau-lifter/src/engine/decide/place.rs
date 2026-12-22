@@ -40,9 +40,11 @@ impl Walk<'_, '_> {
         };
         let (made, read) = (ir.op(maker).block, ir.op(reader).block);
         let forwards = self.plan.acts[maker.index()] == Act::Forward;
-        // A copy of a variable means the variable.
+        // A copy of a variable means the variable, unless that may be stored
+        // before some turn of a loop reads it.
         if forwards && self.copies_variable(maker) {
-            return Some(false);
+            let steady = made == read || self.plan.straight(made, read) || seen.expires == OpId::NONE && seen.last == 0;
+            return steady.then_some(false);
         }
         if made != read && !self.plan.straight(made, read)
             || seen.depth >= DEEP

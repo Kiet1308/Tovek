@@ -12,12 +12,16 @@ pub(super) struct Cells {
     regs: Vec<Reg>,
     /// By block and place in `regs`: a value of the cell open at its end.
     open: Vec<ValueId>,
+    /// (a value of it, first block of the loop): all turns of the loop share
+    /// the cell, so the variable is declared above.
+    pub kept: Vec<(ValueId, BlockId)>,
 }
 
 /// Mark what is in a cell, and join the values of each.
 pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells: &mut Cells) {
-    let Cells { regs, open } = cells;
+    let Cells { regs, open, kept } = cells;
     regs.clear();
+    kept.clear();
     regs.extend(ir.captures.iter().filter_map(|capture| match *capture {
         Capture::Shared(value) => Some(ir.value(value).reg),
         _ => None,
@@ -91,8 +95,12 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
             open[start..start + width].copy_from_slice(now);
         }
         if !loops || known == last {
-            return;
+            break;
         }
         last = known;
+    }
+    for edge in ir.edges.iter().filter(|edge| edge.kind == EdgeKind::Back && ir.block(edge.source).live) {
+        let end = &open[edge.source.index() * width..][..width];
+        kept.extend(end.iter().filter(|value| value.known()).map(|&value| (value, edge.target)));
     }
 }
