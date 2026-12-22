@@ -107,7 +107,11 @@ impl Checker<'_, '_> {
                     return self.fault(id, "an operand that may not run");
                 }
             }
-            LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE if self.reversed(id) => {
+            _ if self.plan.reversed.get(id.index()) == Some(&true) => {
+                // `b > a` is `a < b` with the other operand first.
+                if !matches!(op.code, LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE) {
+                    return self.fault(id, "operands that cannot change places");
+                }
                 late |= self.operand(id, 1)?;
                 late |= self.operand(id, 0)?;
             }
@@ -157,25 +161,6 @@ impl Checker<'_, '_> {
             self.run(maker)?;
         }
         Ok(whole.then_some(operands.len()))
-    }
-
-    /// `b > a` for `a < b`: the operand that was made first is the left one.
-    fn reversed(&self, id: OpId) -> bool {
-        let made = |index: usize| {
-            let value = self.plan.operands(self.ir.op(id))[index];
-            if self.plan.variable[value.index()].known() || self.constant(value).is_some() {
-                return None;
-            }
-            match self.ir.value(value).definition {
-                Definition::Result(op) => Some(op),
-                Definition::Join { .. } => {
-                    let choice = self.plan.choices.get(self.plan.chosen[value.index()].index())?;
-                    Some(self.ir.end(choice.last))
-                }
-                Definition::Parameter => None,
-            }
-        };
-        matches!((made(0), made(1)), (Some(first), Some(second)) if second < first)
     }
 
     /// One operand where it stands. True: it is a variable that is read only

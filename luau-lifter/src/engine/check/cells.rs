@@ -125,6 +125,11 @@ impl Checker<'_, '_> {
             Some(cell) if self.work.cells[cell].var == var => Ok(()),
             Some(_) => self.fault(at, "two variables for one cell"),
             None => {
+                // The register had a cell for it before, and this is another.
+                let known = self.work.vars[var.index()];
+                if known.declared && self.work.now[known.slot as usize].done != 0 {
+                    return self.fault(at, "one variable for two cells of a register");
+                }
                 let place = self.work.cells.partition_point(|cell| cell.reg < reg);
                 self.work.cells.insert(place, Cell { reg, var, owed: 0 });
                 self.state = NONE;
@@ -206,7 +211,7 @@ impl Checker<'_, '_> {
             if copied {
                 self.look(var, wanted, id)?;
                 self.close(var, id);
-            } else if !known.declared || self.work.now[known.slot as usize].done != 0 {
+            } else if !known.declared {
                 return self.fault(id, "a function that shares a variable that is not there");
             }
         }
