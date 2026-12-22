@@ -449,7 +449,7 @@ const AUX: u128 = {
 
 impl OpCode {
     #[inline]
-    pub(crate) fn has_aux(self) -> bool {
+    pub(crate) const fn has_aux(self) -> bool {
         AUX >> self as u8 & 1 != 0
     }
 }

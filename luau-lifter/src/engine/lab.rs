@@ -27,6 +27,7 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
         "ssa-check" => functions(&chunk, key, |_, ir| {
             oracle::check(ir, &chunk.functions[ir.proto as usize]).map(|()| String::new())
         }),
+        "graph" => functions(&chunk, key, |_, ir| Ok(graph(ir))),
         "ir" => functions(&chunk, key, |_, ir| Ok(dump(ir))),
         _ => Err(format!("no mode {mode}")),
     }
@@ -57,4 +58,22 @@ fn functions<'a>(
         workspace.recycle(ir);
     }
     Ok(out)
+}
+
+/// The blocks of a function as JSON, for a planner outside: the first word, the
+/// last operation and its form, and the edges.
+fn graph(ir: &ssa::Ir) -> String {
+    let blocks = ir.blocks.iter().enumerate().map(|(at, block)| {
+        let id = ssa::BlockId(at as u32);
+        let last = ir.op(ir.end(id));
+        let form = match last.form {
+            ssa::Form::Boolean(_) => "boolean".into(),
+            ssa::Form::For { step, .. } => format!("for {}", ir.op(step).block.0),
+            ssa::Form::Step => "step".into(),
+            _ => format!("{:?}", last.code),
+        };
+        let edges: Vec<_> = ir.successors(id).iter().map(|edge| edge.target.0).collect();
+        format!("[{},{},{},\"{form}\",{edges:?}]", ir.ops[block.ops.start as usize].pc.0, block.live, last.pc.0)
+    });
+    format!("[{},[{}]]\n", ir.proto, blocks.collect::<Vec<_>>().join(","))
 }
