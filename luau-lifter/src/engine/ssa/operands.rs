@@ -8,6 +8,43 @@ pub(super) trait Frame {
     fn write(&mut self, reg: u8);
 }
 
+/// What most operations are: up to two registers read and one written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shape {
+    Other,
+    /// Writes `a`.
+    Load,
+    /// Reads `b`, writes `a`.
+    Unary,
+    /// Reads `b` and `c`, writes `a`.
+    Binary,
+    /// Reads `b` and `a`.
+    Store,
+}
+
+pub(super) const SHAPES: [Shape; 256] = {
+    const fn fill(mut shapes: [Shape; 256], codes: &[OpCode], shape: Shape) -> [Shape; 256] {
+        let mut at = 0;
+        while at < codes.len() {
+            shapes[codes[at] as usize] = shape;
+            at += 1;
+        }
+        shapes
+    }
+    let shapes = fill([Shape::Other; 256], &[
+        LOP_LOADNIL, LOP_LOADB, LOP_LOADN, LOP_LOADK, LOP_LOADKX, LOP_GETGLOBAL, LOP_GETUPVAL, LOP_GETIMPORT, LOP_NEWTABLE,
+        LOP_DUPTABLE,
+    ], Shape::Load);
+    let shapes = fill(shapes, &[
+        LOP_MOVE, LOP_GETTABLEKS, LOP_GETUDATAKS, LOP_GETTABLEN, LOP_NOT, LOP_MINUS, LOP_LENGTH, LOP_ADDK, LOP_SUBK,
+        LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK, LOP_ANDK, LOP_ORK,
+    ], Shape::Unary);
+    let shapes = fill(shapes, &[
+        LOP_GETTABLE, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_AND, LOP_OR,
+    ], Shape::Binary);
+    fill(shapes, &[LOP_SETTABLEKS, LOP_SETUDATAKS, LOP_SETTABLEN], Shape::Store)
+};
+
 /// Registers from `first`; an operand counts one more than it has.
 fn run(first: u8, count: u8) -> std::ops::Range<u8> {
     first..first.saturating_add(count.saturating_sub(1))
@@ -33,19 +70,24 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
         }
         Form::Step | Form::Restored(_) | Form::Dead => return,
     }
-    match word.code {
-        LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_GETIMPORT
-        | LOP_NEWTABLE | LOP_DUPTABLE => frame.write(a),
-        LOP_MOVE | LOP_GETTABLEKS | LOP_GETUDATAKS | LOP_GETTABLEN | LOP_NOT | LOP_MINUS | LOP_LENGTH | LOP_ADDK
-        | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK => {
+    match SHAPES[word.code as usize] {
+        Shape::Load => return frame.write(a),
+        Shape::Unary => {
             frame.read(b);
-            frame.write(a);
+            return frame.write(a);
         }
-        LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
+        Shape::Binary => {
             frame.read(b);
             frame.read(c);
-            frame.write(a);
+            return frame.write(a);
         }
+        Shape::Store => {
+            frame.read(b);
+            return frame.read(a);
+        }
+        Shape::Other => {}
+    }
+    match word.code {
         LOP_SUBRK | LOP_DIVRK => {
             frame.read(c);
             frame.write(a);
@@ -54,10 +96,6 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
         LOP_SETTABLE => {
             frame.read(b);
             frame.read(c);
-            frame.read(a);
-        }
-        LOP_SETTABLEKS | LOP_SETUDATAKS | LOP_SETTABLEN => {
-            frame.read(b);
             frame.read(a);
         }
         LOP_NEWCLASSMEMBER => {

@@ -3,25 +3,48 @@
 
 use super::{decode::Word, *};
 
-/// By opcode, before anything is known about the operands.
-fn effect(op: &Op, word: Word) -> Effect {
-    match op.code {
-        LOP_CLOSEUPVALS => Effect::Close(Reg(word.a)),
-        LOP_GETUPVAL => Effect::ReadUpvalue(word.b),
-        LOP_SETUPVAL => Effect::WriteUpvalue(word.b),
-        LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => Effect::Lookup,
-        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => Effect::Store,
-        LOP_CALL | LOP_NAMECALL => Effect::Call,
-        LOP_DUPCLOSURE | LOP_NEWCLOSURE | LOP_DUPTABLE | LOP_NEWTABLE => Effect::Allocate,
-        LOP_NOP | LOP_MOVE | LOP_LOADK | LOP_LOADB | LOP_LOADNIL | LOP_LOADN | LOP_GETVARARGS | LOP_AND | LOP_OR
-        | LOP_ANDK | LOP_ORK | LOP_NOT => Effect::Pure,
-        LOP_RETURN | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
-        | LOP_JUMPXEQKN | LOP_JUMPXEQKS | LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGPREP | LOP_FORGPREP_NEXT
-        | LOP_FORGPREP_INEXT | LOP_FORGLOOP => Effect::Control,
-        // Arithmetic, comparisons and `..`.
-        _ => Effect::Dynamic,
-    }
+/// What an operation does and gives as long as nothing is known about its
+/// operands, and whether more can be known.
+#[derive(Clone, Copy)]
+pub(super) struct Usual {
+    pub effect: Effect,
+    pub kind: Kind,
+    more: bool,
 }
+
+pub(super) const USUAL: [Usual; 256] = {
+    const fn fill(mut all: [Usual; 256], effect: Effect, kind: Kind, more: bool, codes: &[OpCode]) -> [Usual; 256] {
+        let mut at = 0;
+        while at < codes.len() {
+            all[codes[at] as usize] = Usual { effect, kind, more };
+            at += 1;
+        }
+        all
+    }
+    use Kind::*;
+    // Arithmetic, comparisons and `..`.
+    let all = [Usual { effect: Effect::Dynamic, kind: Unknown, more: true }; 256];
+    let all = fill(all, Effect::Pure, Nil, false, &[LOP_LOADNIL]);
+    let all = fill(all, Effect::Pure, Boolean, false, &[LOP_LOADB, LOP_NOT]);
+    let all = fill(all, Effect::Pure, Number, false, &[LOP_LOADN]);
+    let all = fill(all, Effect::Pure, Unknown, true, &[LOP_LOADK, LOP_MOVE, LOP_AND, LOP_OR]);
+    let all = fill(all, Effect::Pure, Unknown, false, &[LOP_NOP, LOP_PREPVARARGS, LOP_COVERAGE, LOP_GETVARARGS, LOP_ANDK, LOP_ORK]);
+    let all = fill(all, Effect::Allocate, Table, false, &[LOP_NEWTABLE, LOP_DUPTABLE]);
+    let all = fill(all, Effect::Allocate, Function, false, &[LOP_NEWCLOSURE, LOP_DUPCLOSURE]);
+    // `__len` must give a number.
+    let all = fill(all, Effect::Dynamic, Number, true, &[LOP_LENGTH]);
+    let all = fill(all, Effect::Lookup, Unknown, true, &[LOP_GETIMPORT, LOP_GETGLOBAL, LOP_GETTABLEKS]);
+    let all = fill(all, Effect::Lookup, Unknown, false, &[LOP_GETTABLE, LOP_GETTABLEN]);
+    let all = fill(all, Effect::Store, Unknown, false, &[
+        LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETGLOBAL, LOP_SETLIST, LOP_NEWCLASSMEMBER,
+    ]);
+    let all = fill(all, Effect::Call, Unknown, false, &[LOP_CALL, LOP_NAMECALL]);
+    let all = fill(all, Effect::Control, Number, false, &[LOP_FORNPREP]);
+    fill(all, Effect::Control, Unknown, false, &[
+        LOP_RETURN, LOP_JUMP, LOP_JUMPBACK, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_FORNLOOP, LOP_FORGPREP, LOP_FORGPREP_NEXT,
+        LOP_FORGPREP_INEXT, LOP_FORGLOOP,
+    ])
+};
 
 /// The result of a library function by its id, where it has one kind only.
 #[rustfmt::skip]
@@ -65,8 +88,11 @@ impl Builder<'_, '_> {
                     }
                     join += 1;
                 }
-                for op in block.ops.range() {
-                    self.kind(OpId(op as u32));
+                for at in block.ops.range() {
+                    let op = &self.ir.ops[at];
+                    if USUAL[op.code as usize].more || op.builtin.is_some() {
+                        self.kind(OpId(at as u32));
+                    }
                 }
             }
             let mut wrong = false;
@@ -101,12 +127,8 @@ impl Builder<'_, '_> {
         }
         let word = Word::from(ir.word(id));
         let of = |index: usize| ir.value(ir.operands(id)[index]).kind;
-        let mut effect = effect(&op, word);
-        let mut kind = Unknown;
+        let Usual { mut effect, mut kind, .. } = USUAL[op.code as usize];
         match op.code {
-            LOP_LOADNIL => kind = Nil,
-            LOP_LOADB | LOP_NOT => kind = Boolean,
-            LOP_LOADN => kind = Number,
             LOP_LOADK => {
                 kind = match ir.constant(id) {
                     Some(Constant::Number(_)) => Number,
@@ -117,16 +139,8 @@ impl Builder<'_, '_> {
                 }
             }
             LOP_MOVE => kind = of(0),
-            LOP_NEWTABLE | LOP_DUPTABLE => kind = Table,
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE => kind = Function,
             LOP_AND | LOP_OR if of(0) == of(1) => kind = of(0),
-            // `__len` must give a number.
-            LOP_LENGTH => {
-                kind = Number;
-                if of(0) == String {
-                    effect = Effect::Pure;
-                }
-            }
+            LOP_LENGTH if of(0) == String => effect = Effect::Pure,
             LOP_MINUS | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK
             | LOP_DIVRK | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV
                 if ir.operands(id).iter().all(|&value| ir.value(value).kind == Number)
@@ -148,7 +162,6 @@ impl Builder<'_, '_> {
                     effect = Effect::Control;
                 }
             }
-            LOP_FORNPREP => kind = Number,
             LOP_CALL => {
                 // Of two results the second is nil.
                 if let Some(builtin) = op.builtin
@@ -169,7 +182,13 @@ impl Builder<'_, '_> {
             // What an import of two names is, where the table of constants is
             // too long for one.
             LOP_GETTABLEKS if self.library(ir.operands(id)[0]) => effect = Effect::Pure,
-            LOP_GETUPVAL if self.program.slots(ir.proto())[usize::from(word.b)].readonly => effect = Effect::Pure,
+            LOP_GETUPVAL => {
+                let slot = self.program.slots(ir.proto())[usize::from(word.b)];
+                effect = if slot.readonly { Effect::Pure } else { Effect::ReadUpvalue(word.b) };
+            }
+            LOP_SETUPVAL => effect = Effect::WriteUpvalue(word.b),
+            LOP_CLOSEUPVALS => effect = Effect::Close(Reg(word.a)),
+            LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => effect = Effect::Control,
             _ => {}
         }
         if let Form::Boolean(_) = op.form {

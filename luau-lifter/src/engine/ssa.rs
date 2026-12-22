@@ -573,7 +573,10 @@ pub(in crate::engine) struct Workspace {
     held: Vec<values::Held>,
     // ---- values
     meetings: Vec<values::Meeting>,
+    /// Those of them something reads.
     wanted: Vec<u32>,
+    /// The reads of joins, and who reads.
+    loose: Vec<(u32, OpId)>,
     /// By register: the recorded variable in it.
     active: Vec<RangeId>,
     entered: Vec<restore::Entered>,
@@ -606,7 +609,10 @@ struct Builder<'x, 'a> {
     // ---- where the walk over the values is
     op: OpId,
     pc: Pc,
-    /// Where the registers of the block are in [`Workspace::held`].
+    /// Of what it makes, as far as the code alone tells.
+    kind: Kind,
+    /// [`Workspace::held`], and where the registers of the block are in it.
+    held: Vec<values::Held>,
     start: usize,
     /// The operation read a register that holds nothing.
     unset: bool,
@@ -632,7 +638,7 @@ pub(in crate::engine) fn build<'a>(
         restored,
         ..work.spare.pop().unwrap_or_default()
     };
-    let mut builder = Builder { program, function, ir, work, op: OpId::NONE, pc: Pc(0), start: 0, unset: false };
+    let mut builder = Builder { program, function, ir, work, op: OpId::NONE, pc: Pc(0), kind: Kind::Unknown, held: Vec::new(), start: 0, unset: false };
     builder.decode()?;
     builder.unthread()?;
     builder.graph()?;

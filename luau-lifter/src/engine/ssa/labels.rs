@@ -32,18 +32,29 @@ pub(super) struct Waiting {
     op: OpId,
     /// As [`Block::lands`].
     given: u32,
-    /// A `return`: how many operations before it act, and the jump that passes
-    /// it closest above, the test of its arm.
+    /// A `return`: how many operations before it act, the jump that passes it
+    /// closest above, the test of its arm, and where a `break` would go.
     acts: u32,
     test: OpId,
-    /// Something was sent through it, so it was a jump.
-    certain: bool,
+    exit: u32,
+    stood: Stood,
 }
 
-/// How large the rest of a function can be for an `else` around it, where no
-/// line tells: the sources write one around three statements, and return early
-/// before four.
+/// Whether a `return` stood for a jump.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stood {
+    No,
+    /// If another arm that goes to the same place did.
+    Perhaps,
+    Yes,
+}
+
+/// How much may stand in an `else` where no line tells whether the source had
+/// one. The sources write it around three statements more often than not, and
+/// around more if several arms end alike. Before a long rest they return.
 const SHORT: u32 = 3;
+const LONG: u32 = 20;
+const ARMS: u32 = 3;
 
 impl Builder<'_, '_> {
     /// What a `return` gives, as [`Block::lands`] has it.
@@ -82,55 +93,53 @@ impl Builder<'_, '_> {
         a == b || self.lands(a) == self.lands(b)
     }
 
-    /// Undo it all, then mark where blocks start.
     pub(super) fn unthread(&mut self) -> Result<(), Fault> {
-        self.leave_loops()?;
+        let mut moved = !self.work.loops.is_empty() && self.leave_loops()?;
         if self.program.threads && self.work.jumps.len() > 1 {
-            self.join_returns();
+            moved |= self.join_returns();
         }
-        let work = &mut *self.work;
-        work.lead.fill(false);
-        for jump in &work.jumps {
-            let op = self.ir.op(jump.op);
-            work.lead[op.end.index()] = true;
-            if work.exits[jump.op.index()] != NOWHERE {
-                work.lead[work.exits[jump.op.index()] as usize] = true;
-            }
-            if op.form == Form::Step {
-                work.lead[op.pc.index()] = true;
+        if moved {
+            // Blocks start at other places than the jumps said.
+            let work = &mut *self.work;
+            work.lead.fill(false);
+            for jump in &work.jumps {
+                let op = self.ir.op(jump.op);
+                work.lead[op.end.index()] = true;
+                work.lead[op.pc.index()] |= op.form == Form::Step;
+                if work.exits[jump.op.index()] != NOWHERE {
+                    work.lead[work.exits[jump.op.index()] as usize] = true;
+                }
             }
         }
         Ok(())
     }
 
+    /// Send a jump to another place that comes to the same. Whether it moved.
+    fn send(&mut self, id: OpId, target: u32) -> bool {
+        std::mem::replace(&mut self.work.exits[id.index()], target) != target
+    }
+
     /// A jump out of a loop goes behind it, if control gets from there to where
     /// it goes now.
-    fn leave_loops(&mut self) -> Result<(), Fault> {
-        if self.work.loops.is_empty() {
-            return Ok(());
-        }
+    fn leave_loops(&mut self) -> Result<bool, Fault> {
         self.work.loops.sort_unstable_by_key(|lasting| (lasting.head, std::cmp::Reverse(lasting.latch)));
         let mut around = std::mem::take(&mut self.work.around);
         around.clear();
         let mut next = 0;
+        let mut moved = false;
         for at in 0..self.work.jumps.len() {
             let id = self.work.jumps[at].op;
             let op = *self.ir.op(id);
             let target = self.work.exits[id.index()];
-            while let Some(lasting) = self.work.loops.get(next).filter(|lasting| lasting.head <= op.pc.0) {
-                around.push(*lasting);
-                next += 1;
-            }
-            while around.last().is_some_and(|lasting| lasting.latch < op.pc.0) {
-                around.pop();
-            }
+            self.go_on(&mut around, &mut next, op.pc.0);
             match op.form {
                 Form::For { step, numeric, .. } => {
                     let end = self.ir.op(step).end.0;
                     if numeric && !self.same(target, end) {
                         return Err(op.pc.fault("a loop that is skipped to another place"));
                     }
-                    self.work.exits[id.index()] = end;
+                    // A generic one jumps to its step, where a block starts too.
+                    moved |= self.send(id, end) && numeric;
                 }
                 Form::Step if op.code != LOP_JUMPBACK => {
                     // Its body is behind the header, which closed it.
@@ -138,7 +147,7 @@ impl Builder<'_, '_> {
                     if !self.same(target, head) {
                         return Err(op.pc.fault("a loop that goes on at another place"));
                     }
-                    self.work.exits[id.index()] = head;
+                    moved |= self.send(id, head);
                 }
                 Form::Plain if target != NOWHERE => {
                     for lasting in around.iter().rev() {
@@ -146,7 +155,7 @@ impl Builder<'_, '_> {
                             break;
                         }
                         if self.same(target, lasting.end) {
-                            self.work.exits[id.index()] = lasting.end;
+                            moved |= self.send(id, lasting.end);
                             break;
                         }
                     }
@@ -155,13 +164,24 @@ impl Builder<'_, '_> {
             }
         }
         self.work.around = around;
-        Ok(())
+        Ok(moved)
+    }
+
+    /// Keep the loops around a word on a stack, going down the code.
+    fn go_on(&self, around: &mut Vec<Loop>, next: &mut usize, pc: u32) {
+        while let Some(lasting) = self.work.loops.get(*next).filter(|lasting| lasting.head <= pc) {
+            around.push(*lasting);
+            *next += 1;
+        }
+        while around.last().is_some_and(|lasting| lasting.latch < pc) {
+            around.pop();
+        }
     }
 
     /// One walk over the jumps. A test at the end of an arm jumps to the
     /// `return` the arm ends with, and that `return` was a jump if the source
     /// did not write it.
-    fn join_returns(&mut self) {
+    fn join_returns(&mut self) -> bool {
         // Nothing to do unless two give the same.
         let mut given = std::mem::take(&mut self.work.todo);
         given.clear();
@@ -170,7 +190,7 @@ impl Builder<'_, '_> {
         let mut twice = given.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| pair[0]);
         let (some, values) = (twice.next(), twice.any(|given| given != END));
         self.work.todo = given;
-        let Some(some) = some else { return };
+        let Some(some) = some else { return false };
         self.work.variable.clear();
         if values || some != END {
             self.find_variables();
@@ -178,6 +198,10 @@ impl Builder<'_, '_> {
         let (mut over, mut waiting) = (std::mem::take(&mut self.work.over), std::mem::take(&mut self.work.waiting));
         over.clear();
         waiting.clear();
+        let mut around = std::mem::take(&mut self.work.around);
+        around.clear();
+        let mut next = 0;
+        let mut moved = false;
         for at in 0..self.work.jumps.len() {
             let Jump { op: id, acts } = self.work.jumps[at];
             let op = *self.ir.op(id);
@@ -194,7 +218,7 @@ impl Builder<'_, '_> {
                     // Behind a loop it was sent to on purpose.
                     if op.code != LOP_JUMP && !self.ends_loop(target) {
                         let given = self.given(landed);
-                        waiting.push(Waiting { op: id, given, acts, test: OpId::NONE, certain: false });
+                        waiting.push(Waiting { op: id, given, acts, test: OpId::NONE, exit: NOWHERE, stood: Stood::No });
                     }
                 } else {
                     over.push(Over { op: id, target });
@@ -202,50 +226,62 @@ impl Builder<'_, '_> {
                 continue;
             }
             let given = self.given(id);
-            if given & 0xff == 1 && given != END {
+            if given & 0xff == 1 {
                 // All values of a pack: no jump gets here with them.
                 continue;
             }
             // Those no jump passes from between.
             let passing = over.last().map_or(OpId::NONE, |jump| jump.op);
-            let closed = |waiting: &[Waiting], index: usize| {
-                index > 0 && (!passing.known() || waiting[index - 1].op > passing)
-            };
+            let start = if passing.known() { waiting.partition_point(|earlier| earlier.op <= passing) } else { 0 };
             // The first test that hands on the value it tests: from there on
             // it is one expression.
             let mut chained = OpId::NONE;
-            let mut index = waiting.len();
-            while given != END && closed(&waiting, index) {
-                index -= 1;
-                if waiting[index].given == given && self.hands_on(waiting[index].op, id) {
-                    chained = waiting[index].op;
+            let mut arms = 0;
+            let mut sure = false;
+            let mut written = false;
+            for earlier in waiting[start..].iter_mut().filter(|earlier| earlier.given == given) {
+                if self.ir.op(earlier.op).code == LOP_RETURN {
+                    if earlier.stood != Stood::Yes {
+                        earlier.stood = self.stood_for_jump(earlier, id, acts);
+                    }
+                    arms += u32::from(earlier.stood != Stood::No);
+                    sure |= earlier.stood == Stood::Yes;
+                } else {
+                    written |= self.raw_target(earlier.op) == op.pc.0;
+                    if !chained.known() && self.hands_on(earlier.op, id) {
+                        chained = earlier.op;
+                    }
                 }
             }
-            let mut certain = false;
-            let mut index = waiting.len();
-            while closed(&waiting, index) {
-                index -= 1;
-                if waiting[index].given != given {
+            sure |= arms >= ARMS;
+            let mut stood = if written { Stood::No } else { Stood::Perhaps };
+            let mut index = start;
+            while let Some(&earlier) = waiting.get(index) {
+                if earlier.given != given {
+                    index += 1;
                     continue;
                 }
-                let earlier = waiting.remove(index);
+                waiting.remove(index);
                 if self.ir.op(earlier.op).code != LOP_RETURN {
                     // One above is the whole `else` of the test.
                     let landed = self.first(self.work.exits[earlier.op.index()]);
                     if landed > id && landed != self.first(op.end.0) {
-                        self.work.exits[earlier.op.index()] = op.pc.0;
-                        certain = true;
+                        moved |= self.send(earlier.op, op.pc.0);
+                        stood = Stood::Yes;
                     }
-                } else if chained < earlier.op || self.stood_for_jump(earlier, id, acts) {
+                } else if chained < earlier.op || earlier.stood == Stood::Yes || sure && earlier.stood == Stood::Perhaps {
                     self.ir.ops[earlier.op.index()].code = LOP_JUMP;
-                    self.work.exits[earlier.op.index()] = op.pc.0;
+                    moved |= self.send(earlier.op, op.pc.0);
                 }
             }
             if op.end.index() < self.ir.code.len() {
-                waiting.push(Waiting { op: id, given, acts, test: passing, certain });
+                self.go_on(&mut around, &mut next, op.pc.0);
+                let exit = around.last().map_or(NOWHERE, |lasting| lasting.end);
+                waiting.push(Waiting { op: id, given, acts, test: passing, exit, stood });
             }
         }
-        (self.work.over, self.work.waiting) = (over, waiting);
+        (self.work.over, self.work.waiting, self.work.around) = (over, waiting, around);
+        moved
     }
 
     /// Whether a test jumps right to a `return` of the value it tests, or of
@@ -268,44 +304,73 @@ impl Builder<'_, '_> {
         pc != 0 && self.ir.op(self.ir.by_pc[pc as usize - 1]).form == Form::Step
     }
 
+    /// The word a test jumps to in the bytecode.
+    fn raw_target(&self, id: OpId) -> u32 {
+        let op = self.ir.op(id);
+        let word = Word::from(self.ir.word(id));
+        let offset = if op.code == LOP_LOADB { i32::from(word.c) } else { word.d };
+        (op.pc.0 + 1).wrapping_add_signed(offset)
+    }
+
     /// Whether the compiler wrote the `return` instead of a jump to `last`, the
     /// next one that gives the same and that nothing between them passes.
-    fn stood_for_jump(&self, Waiting { op: id, given, acts, test, certain }: Waiting, last: OpId, reached: u32) -> bool {
-        if certain {
-            return true;
-        }
-        // Behind a `return` at the end of its block nothing is left to skip.
-        if !test.known() {
-            return false;
+    fn stood_for_jump(&self, &Waiting { op: id, given, acts, test, exit, stood }: &Waiting, last: OpId, reached: u32) -> Stood {
+        // With a label at it, it was a `return` before jumps were sent on. And
+        // at the end of the outermost block nothing is left to skip.
+        if stood == Stood::No || !test.known() {
+            return Stood::No;
         }
         let ir = &self.ir;
         let line = |id: OpId| ir.line(id);
-        let mut before = OpId(id.0 - 1);
-        while ir.op(before).form == Form::Dead && before.0 > 0 {
-            before.0 -= 1;
+        let above = |mut id: OpId| {
+            id.0 -= 1;
+            while ir.op(id).form == Form::Dead && id.0 > 0 {
+                id.0 -= 1;
+            }
+            id
+        };
+        let before = above(id);
+        let alone = self.work.exits[before.index()] != NOWHERE && ir.op(before).form != Form::Step;
+        // Behind the loop around it nothing is left but `last`. Who stores a
+        // variable and leaves says `break`, and who does nothing else too:
+        // `else break end`.
+        if (given != END && self.work.variable[id.index()] || given == END && alone) && exit != NOWHERE && self.first(exit) == last {
+            return Stood::Yes;
         }
         // Alone in its arm: `if c then return end`.
-        let alone = self.work.exits[before.index()] != NOWHERE && ir.op(before).form != Form::Step;
-        let after = self.first(ir.op(id).end.0);
+        if alone {
+            return Stood::No;
+        }
         if given != END {
-            // `return a and x or b`: the operands meet at the `return`.
-            let together = line(id) != 0 && line(id) == line(last) && line(test) == line(id);
-            if together && !alone {
-                return true;
+            // `return a and x or b`, or `local v = a and x or b` and a `return`
+            // below: the operands meet at it.
+            let made = above(last);
+            let meets = line(id) == line(last) || made > id && line(id) == line(made);
+            if line(id) != 0 && line(id) == line(test) && meets && Word::from(ir.word(id)).b == 2 {
+                return Stood::Yes;
             }
             // Else it takes a variable that was there before.
             if !self.work.variable[id.index()] {
-                return false;
+                return Stood::No;
             }
         }
-        if alone || ir.op(before).code == LOP_CLOSEUPVALS {
-            return false;
-        }
-        if line(id) != 0 {
+        let rest = reached - acts;
+        if ir.op(before).code == LOP_CLOSEUPVALS {
+            Stood::No
+        } else if line(id) == 0 {
+            match rest {
+                ..=SHORT => Stood::Yes,
+                ..=LONG => Stood::Perhaps,
+                _ => Stood::No,
+            }
+        } else if line(id) != line(before) {
             // A jump has the line of the statement before it.
-            line(id) == line(before) && (line(test) != line(id) || line(after) == line(id))
+            Stood::No
+        } else if line(test) == line(id) && line(self.first(ir.op(id).end.0)) != line(id) {
+            // An arm on the line of its test may end in a `return`.
+            Stood::Perhaps
         } else {
-            reached - acts <= SHORT
+            Stood::Yes
         }
     }
 
@@ -371,12 +436,15 @@ impl Touch {
     }
 
     fn leave(&mut self, first: u8, count: u8) {
-        let mut new = (first..first + count).filter(|&reg| !self.registers[usize::from(reg)].variable);
+        let returned = &mut self.registers[usize::from(first)..][..usize::from(count)];
+        let mut new = returned.iter_mut().filter(|register| !register.variable);
         match (new.next(), new.next()) {
             (None, _) => self.found[self.at.index()] = true,
-            (Some(reg), None) => self.registers[usize::from(reg)].waits = Some(self.at),
+            (Some(register), None) => register.waits = Some(self.at),
             _ => {}
         }
+        // What follows comes from above this line.
+        returned.iter_mut().for_each(|register| register.written = register.variable);
     }
 }
 
