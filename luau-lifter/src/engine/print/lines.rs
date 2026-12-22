@@ -513,7 +513,7 @@ impl Tree {
         )
     }
 
-    fn is_leaf(&self, id: Id) -> bool {
+    pub(super) fn is_leaf(&self, id: Id) -> bool {
         self.is_literal(id) || matches!(self.expr(id), Expr::Local(_) | Expr::Global(_) | Expr::VarArg)
     }
 
