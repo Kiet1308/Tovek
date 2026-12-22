@@ -120,6 +120,13 @@ impl<'a> Compare<'_, 'a, '_> {
                 caller.shared(reg, caller.before(trail.ops[0].0)) && !own.any(|op| ends(op, reg))
             })
         });
+        // Until then the closures see what the function left in them.
+        for at in 0..self.now.left.len() {
+            let (exit, reg, entry) = self.now.left[at];
+            let &(op, way) = trails[exit].ops.iter().find(|&&(op, _)| ends(op, reg))?;
+            let seen = self.content(reg, caller.before(op), way)?;
+            self.unify(entry, seen)?;
+        }
         let mut best: Option<(usize, usize)> = None;
         for (at, &(op, _)) in ops.iter().enumerate().skip(first) {
             let moves = match caller.ir.op(op).code {
