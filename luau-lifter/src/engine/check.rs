@@ -340,7 +340,7 @@ impl Checker<'_, '_> {
                 *there = ChoiceId(at as u32);
             }
         }
-        if !ir.captures.is_empty() {
+        if !ir.captures.is_empty() || !ir.called.is_empty() {
             self.captures()?;
         }
         Ok(())
