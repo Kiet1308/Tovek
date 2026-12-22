@@ -1,5 +1,6 @@
 //! `decide`: every function planned. `plan`: the operations with what is said
-//! of each. With `+plain`: in the plain style.
+//! of each. With `+plain`: in the plain style. `truth`: how often a chunk with
+//! recorded variables is planned the same without them.
 
 use super::Job;
 use crate::{
@@ -10,12 +11,31 @@ use crate::{
         ssa::{self, *},
     },
 };
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write, sync::Mutex};
+
+/// What `truth` found: how often, and the first places.
+static SEEN: Mutex<BTreeMap<String, (usize, Vec<String>)>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn report() -> Option<String> {
+    let seen = std::mem::take(&mut *SEEN.lock().expect("the counts"));
+    let rows = seen.iter().map(|(what, (count, at))| format!("  {count:7}  {what}   {}\n", at.join("; ")));
+    (!seen.is_empty()).then(|| rows.collect())
+}
+
+fn note(what: String, at: impl FnOnce() -> String) {
+    let mut seen = SEEN.lock().expect("the counts");
+    let (count, places) = seen.entry(what).or_default();
+    *count += 1;
+    if places.len() < 3 {
+        places.push(at());
+    }
+}
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let (mode, style) = mode.strip_suffix("+plain").map_or((mode, Style::Readable), |mode| (mode, Style::Plain));
     Some(match mode {
         "decide" => job.chunk(|chunk, key| planned(chunk, key, style, |_, _| Ok(String::new()))),
+        "truth" => job.chunk(|chunk, key| Ok(truth(chunk, key, job.name.unwrap_or("?")))),
         "plan" => job.chunk(|chunk, key| planned(chunk, key, style, |ir, plan| Ok(told(ir, plan)))),
         _ => return None,
     })
@@ -95,4 +115,80 @@ fn told(ir: &Ir, plan: &Plan) -> String {
         }
     }
     out
+}
+
+/// Plan every function as if nothing was recorded, and compare what is a
+/// variable, and which values share one, with the records.
+fn truth(chunk: &Chunk, key: u8, name: &str) -> String {
+    let real = Program::new(chunk, key, false);
+    if !real.exact {
+        return String::new();
+    }
+    let mut blind = Program::new(chunk, key, false);
+    blind.exact = false;
+    let (mut values, mut work) = (ssa::Workspace::default(), decide::Workspace::default());
+    for id in 0..chunk.functions.len() as u32 {
+        let Ok(mut ir) = ssa::build(&real, ProtoId(id), &[], &mut values) else { continue };
+        let ranges: Vec<RangeId> = ir.values.iter().map(|value| value.range).collect();
+        let known = std::mem::take(&mut ir.ranges);
+        ir.values.iter_mut().for_each(|value| value.range = RangeId::NONE);
+        let Ok(plan) = decide(&blind, &ir, Style::Readable, &mut work) else { continue };
+        // By register: the value it was given last, of those in variables.
+        let mut last = [ValueId::NONE; 256];
+        for (at, value) in ir.values.iter().enumerate() {
+            let Definition::Result(maker) = value.definition else { continue };
+            let op = ir.op(maker);
+            if matches!(op.form, Form::For { .. }) || value.reads == 0 && value.joined == 0 {
+                continue;
+            }
+            let place = || format!("{name} p{id} pc{} r{}", op.pc.0, value.reg.0);
+            let (range, var) = (ranges[at], plan.variable[at]);
+            // Native code records more than the variable: its initializer too.
+            let inside = range.known()
+                && known[range.index()].native
+                && value.joined == 0
+                && value.reads == 1
+                && ir
+                    .op(value.reader)
+                    .writes
+                    .range()
+                    .next()
+                    .is_some_and(|made| ir.values[made].reg == value.reg && ranges[made] == range);
+            let code = format!("{:?}", op.code);
+            let code = code.trim_start_matches("LOP_");
+            if value.joined == 0 {
+                let what = match (range.known() && !inside, var.known()) {
+                    (true, true) => "local right".into(),
+                    (false, false) => "temporary right".into(),
+                    (true, false) => format!("local missed: {code} for {:?}", ir.op(value.reader).code),
+                    (false, true) => format!(
+                        "temporary kept: {code} for {:?} reads {}",
+                        ir.op(value.reader).code,
+                        value.reads.min(2)
+                    ),
+                };
+                note(what, place);
+            }
+            let old = std::mem::replace(&mut last[usize::from(value.reg.0)], ValueId(at as u32));
+            if old.known()
+                && range.known()
+                && ranges[old.index()].known()
+                && var.known()
+                && plan.variable[old.index()].known()
+                && !inside
+            {
+                let together = plan.variable[old.index()] == var;
+                let what = match (ranges[old.index()] == range, together) {
+                    (true, true) => "same right",
+                    (false, false) => "apart right",
+                    (true, false) => "one variable taken for two",
+                    (false, true) => "two variables taken for one",
+                };
+                note(what.into(), place);
+            }
+        }
+        work.recycle(plan);
+        values.recycle(ir);
+    }
+    String::new()
 }
