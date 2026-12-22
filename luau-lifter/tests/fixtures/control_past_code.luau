@@ -64,4 +64,31 @@ local function two_ways_out(a, b)
 	end
 end
 
-return { found_in_a_loop, nested, out_of_two_loops, two_ways_out }
+local function step(a, b)
+	if a then
+		if up(b) then
+			w(a)
+			return
+		end
+		w(b)
+	end
+	up(b)
+end
+
+local function to_the_end_of_a_repeat(a, b)
+	repeat
+		step(a, b)
+		w(a, b)
+	until up(a)
+end
+
+local function name_of(v)
+	return v.n
+end
+
+local function call_in_a_choice(a, b)
+	local name = a and name_of(a) or b
+	up(name, name)
+end
+
+return { to_the_end_of_a_repeat, call_in_a_choice, found_in_a_loop, nested, out_of_two_loops, two_ways_out }

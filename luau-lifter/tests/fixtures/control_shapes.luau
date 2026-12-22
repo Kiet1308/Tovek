@@ -41,7 +41,7 @@ local function joined_before(a, b)
 		w(b)
 	end
 	if x then
-		x = w(x)
+		x = w(b)
 	end
 	return x, up
 end
@@ -137,7 +137,7 @@ local function choice_on_several_lines(a, b)
 			x = 2
 		end
 		if x == a then
-			w(x)
+			w(a)
 		end
 	end
 end
@@ -146,6 +146,82 @@ local function loop_condition(t)
 	while (t.a or t.b) == 1 and not up(t) do
 		w(t)
 	end
+end
+
+local function stored_above_the_test(a, b)
+	local x = up(a)
+	if not x then
+		x = w(b)
+	end
+	return x, up
+end
+
+-- One line each: nothing but the operations tells these.
+local function used_between(a, b) local x = up(a) w(a) if not x then x = w(b) end return x, up end
+local function tested_both_ways(a, b) local x = up(a) if x then x = up(b) if not x then w(a) x = w(b) end end w(b) return x end
+local function stored_on_one_way(a, b) local x = b if a then x = up(a) if x then return w(a) end end return w(x) end
+local function loaded_on_one_way(a, b) local x = b if a then x = true if b then return w(a) end end return w(x) end
+local function read_in_the_arm(a, b) if a then local v = b.c if up(a) then w(v) end end return a, w end
+local function read_behind_the_loop(a) local x while true do x = up(a) if not x then break end w(a) end return x, w end
+local function not_or(a, b) if not a or b then w(a) end return a, w end
+local function choice_below_a_boolean(a, b, c) return up(a and ((b or 1) == c and w(a))) end
+
+local function out_of_loops_that_begin_together(t)
+	while true do
+		while up(t) do
+			w(t)
+		end
+		break
+	end
+	w(t)
+	return t
+end
+
+local function continue_behind_a_way_out(list, a)
+	for _, v in list do
+		if a then
+			if up(v) then
+				if w(v) then
+					up(a)
+				else
+					w(a)
+					continue
+				end
+			else
+				up(a, v)
+				continue
+			end
+		else
+			w(a, v)
+		end
+		up(list)
+	end
+	return a
+end
+
+local function arms_behind_a_statement(a, b)
+	local x
+	if a then
+		w(a)
+		x = 1
+	elseif b then
+		x = 2
+	else
+		x = 3
+	end
+	return x, w
+end
+
+local function arm_before_a_return(a, b)
+	local r
+	if a then
+		r = up(a)
+		w(r)
+	else
+		r = up(b)
+		w(b)
+	end
+	return r
 end
 
 local function chain_with_an_empty_arm(a)
@@ -169,5 +245,8 @@ return {
 	leaves_inside, tested_before, declared_above, joined_before, skipped_test, until_reached_by_continue,
 	loops_that_begin_together, goes_round_never, breaks_behind_a_choice, rest_of_a_choice,
 	table_that_holds_a_choice, condition_of_a_choice, choice_on_several_lines, loop_condition,
-	chain_with_an_empty_arm, both_ways,
+	stored_above_the_test, used_between, tested_both_ways, stored_on_one_way, loaded_on_one_way, read_in_the_arm,
+	read_behind_the_loop, not_or, choice_below_a_boolean, out_of_loops_that_begin_together, continue_behind_a_way_out,
+	arms_behind_a_statement,
+	arm_before_a_return, chain_with_an_empty_arm, both_ways,
 }
