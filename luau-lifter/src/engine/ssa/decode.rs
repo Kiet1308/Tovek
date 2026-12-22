@@ -2,29 +2,7 @@
 //! where a jump goes is written down beside it, as the word it lands on.
 
 use super::{kinds::USUAL, labels::Loop, *};
-
-/// The fields of a word, whatever its layout.
-#[derive(Clone, Copy)]
-pub(in crate::engine) struct Word {
-    pub code: OpCode,
-    pub a: u8,
-    pub b: u8,
-    pub c: u8,
-    /// The offset of a jump, or a small number.
-    pub d: i32,
-    pub aux: u32,
-}
-
-impl From<Instruction> for Word {
-    #[inline]
-    fn from(instruction: Instruction) -> Self {
-        match instruction {
-            Instruction::BC { op_code, a, b, c, aux } => Self { code: op_code, a, b, c, d: 0, aux },
-            Instruction::AD { op_code, a, d, aux } => Self { code: op_code, a, b: 0, c: 0, d: i32::from(d), aux },
-            Instruction::E { op_code, e } => Self { code: op_code, a: 0, b: 0, c: 0, d: e, aux: 0 },
-        }
-    }
-}
+pub(in crate::engine) use crate::instruction::Word;
 
 /// What the compiler can put a longer jump in front of.
 const JUMPS: Ops = Ops::of(&[
