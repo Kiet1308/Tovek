@@ -460,7 +460,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.comma(at != 0);
             let last = at + 1 == shown;
             if last && shown == all.len() {
-                self.filling_value(value)?;
+                self.last_value(value)?;
             } else {
                 let many = matches!(
                     self.tree.expr(self.tree.bare(value)),
@@ -578,7 +578,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if matches!(self.tree.expr(value), Expr::Function(_)) && at < targets {
                 self.function(value, Kind::Assigned, spans.get(at).cloned().unwrap_or_default())?;
             } else if at + 1 == values.len() && targets > values.len() {
-                self.filling_value(value)?;
+                self.last_value(value)?;
             } else if targets == 1 && values.len() == 1 {
                 self.hanging(value)?;
             } else {

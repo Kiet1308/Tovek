@@ -302,23 +302,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         Ok(())
     }
 
-    /// The last argument, list entry or returned value, where a call gives all
-    /// its results. A hooked `string.format` may give several there, which a
-    /// backtick string would not.
+    /// The last argument, list entry, returned value or value for more targets
+    /// than there are values: where a call gives all its results. A hooked
+    /// `string.format` may give several there, which a backtick string would
+    /// not.
     pub(super) fn last_value(&mut self, id: Id) -> Print {
         match self.tree.expr(id) {
             Expr::Method { .. } => self.method(id, false),
             Expr::One(value) => self.grouped(!self.gives_many(value) || !self.is_backtick(value), value),
-            _ => self.value(id),
-        }
-    }
-
-    /// The last value for more targets than there are values: a call fills
-    /// them all.
-    pub(super) fn filling_value(&mut self, id: Id) -> Print {
-        match self.tree.expr(id) {
-            Expr::One(value) if matches!(self.tree.expr(value), Expr::Method { .. }) => self.method(value, false),
-            Expr::Method { .. } => self.method(id, false),
             _ => self.value(id),
         }
     }
