@@ -66,9 +66,10 @@ enum Open {
     Loop { kind: LoopKind, latch: BlockId, start: usize },
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
-    /// `then`: what the test of the value itself does behind it, and the first
-    /// jump of that.
-    Choice { id: ChoiceId, last: BlockId, then: Option<(End, OpId)> },
+    Choice { id: ChoiceId, last: BlockId },
+    /// A statement that stands behind the last block of its test, and the first
+    /// jump of that. `choice`: the value tested is kept as well.
+    Test { end: End, head: OpId, last: BlockId, choice: ChoiceId },
     Scope { last: OpId, start: usize },
     /// Between the exits and the place they go to.
     Tail { id: TailId, start: usize, body: Option<usize> },
@@ -349,7 +350,7 @@ impl Builder<'_, '_> {
                     self.work.open.pop();
                     self.close_for(header, start, values);
                 }
-                Open::Choice { last, .. } => {
+                Open::Choice { last, .. } | Open::Test { last, .. } => {
                     if block <= last {
                         break;
                     }
@@ -410,24 +411,37 @@ impl Builder<'_, '_> {
 
     /// What the last operation of a block does to control.
     fn end(&mut self, block: BlockId, op: OpId) {
-        let mut end = (self.plan.ends[block.index()], op);
-        if let Some(&Open::Choice { id, last, then }) = self.work.open.last()
-            && last == block
-        {
-            self.work.open.pop();
-            self.finish_choice(id);
-            end = then.unwrap_or(end);
-        } else if let End::If { .. } | End::Leave { .. } | End::Idle(_) = end.0
-            && let Ok(id) = self.plan.choices.binary_search_by_key(&op, |choice| choice.head)
-            && let Choice { last, kind: ChoiceKind::Kept, .. } = self.plan.choices[id]
-        {
-            let id = ChoiceId(id as u32);
-            if last != block {
-                return self.work.open.push(Open::Choice { id, last, then: Some(end) });
+        let mut end = self.plan.ends[block.index()];
+        let mut op = op;
+        match self.work.open.last() {
+            Some(&Open::Choice { id, last }) if last == block => {
+                self.work.open.pop();
+                self.finish_choice(id);
             }
-            self.finish_choice(id);
+            Some(&Open::Test { end: then, head, last, choice }) if last == block => {
+                self.work.open.pop();
+                if choice.known() {
+                    self.finish_choice(choice);
+                }
+                (end, op) = (then, head);
+            }
+            _ => {
+                if let End::If { test, .. } | End::Leave { test, .. } | End::Idle(test) = end
+                    && test.known()
+                {
+                    let kept = self.plan.choices.binary_search_by_key(&op, |choice| choice.head).ok();
+                    let kept = kept.filter(|&id| self.plan.choices[id].kind == ChoiceKind::Kept);
+                    let last = self.last_of(test);
+                    let choice = kept.map_or(ChoiceId::NONE, |id| ChoiceId(id as u32));
+                    if last != block && (choice.known() || !matches!(end, End::If { .. })) {
+                        return self.work.open.push(Open::Test { end, head: op, last, choice });
+                    }
+                    if choice.known() {
+                        self.finish_choice(choice);
+                    }
+                }
+            }
         }
-        let (end, op) = end;
         match end {
             End::Next | End::Operand | End::Step => {}
             // The lines of a test are none of the first statement below it.
@@ -437,7 +451,7 @@ impl Builder<'_, '_> {
                 if choice.last == block {
                     self.finish_choice(id);
                 } else {
-                    self.work.open.push(Open::Choice { id, last: choice.last, then: None });
+                    self.work.open.push(Open::Choice { id, last: choice.last });
                 }
             }
             End::If { test, arm, split, after } => {
@@ -461,6 +475,17 @@ impl Builder<'_, '_> {
                     self.draft(Stmt::Return(list), self.lines(op), 1, true);
                 }
             }
+        }
+    }
+
+    /// The last block of a condition: its tests stand in the order of the code.
+    fn last_of(&self, mut node: NodeId) -> BlockId {
+        loop {
+            node = match self.plan.nodes[node.index()] {
+                Node::Test(op) => return self.ir.op(op).block,
+                Node::Value { edge, .. } => return self.ir.edges[edge.index()].source,
+                Node::Not(node) | Node::And(_, node) | Node::Or(_, node) | Node::Select(_, _, node) => node,
+            };
         }
     }
 
