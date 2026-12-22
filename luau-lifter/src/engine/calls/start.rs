@@ -20,9 +20,9 @@ use crate::{
 };
 
 /// How far behind the first operation to look.
-const AHEAD: usize = 6;
-/// How many operations of a function to look at for one of the caller.
-const LOOKS: usize = 64;
+const AHEAD: usize = 8;
+/// How many operations of a function to look at for that.
+const LOOKS: usize = 256;
 
 /// One number for each different thing. Two may share one by chance: then they
 /// are compared.
@@ -300,9 +300,20 @@ impl Shape {
         self.gone.iter().zip(&ir.ops).all(|(&gone, op)| gone != Gone::Never || op.code == LOP_RETURN)
     }
 
-    /// Whether the function can go on behind one of its operations as the
-    /// caller does: `ahead` has the prints of the operations there.
-    pub fn goes_on(&self, side: &Side<'_>, from: OpId, home: bool, ahead: &[[u64; 3]], walk: &mut Walk) -> bool {
+    /// Whether the function can go on from one of its operations as the caller
+    /// does: `places` has the operations there, from the one that is as this.
+    pub fn goes_on(&self, side: &Side<'_>, from: OpId, home: bool, places: &[Place], walk: &mut Walk) -> bool {
+        walk.looks = LOOKS;
+        walk.path.clear();
+        walk.todo.clear();
+        walk.bound.clear();
+        self.fits(side, from, places, walk) && {
+            walk.path.push(from);
+            self.step(side, home, places, walk)
+        }
+    }
+
+    fn step(&self, side: &Side<'_>, home: bool, places: &[Place], walk: &mut Walk) -> bool {
         let ir = &side.ir;
         // Whether there are any.
         let ways = |op: OpId, todo: &mut Vec<OpId>| {
@@ -314,48 +325,108 @@ impl Shape {
             todo.extend(block.out.range().map(|edge| side.enter(EdgeId(edge as u32))));
             !block.out.is_empty()
         };
-        let Walk { now, next, todo } = walk;
-        now.clear();
-        now.push(from);
-        for theirs in ahead {
-            todo.clear();
-            next.clear();
-            if !now.iter().all(|&op| ways(op, todo)) {
+        let Some(theirs) = places.get(walk.path.len()) else { return true };
+        let (waiting, bound) = (walk.todo.len(), walk.bound.len());
+        if !ways(walk.path[walk.path.len() - 1], &mut walk.todo) {
+            return true;
+        }
+        while walk.todo.len() > waiting {
+            let op = walk.todo.pop().expect("one waits");
+            let Some(looks) = walk.looks.checked_sub(1) else { return true };
+            walk.looks = looks;
+            let (stays, goes) = match self.gone[op.index()] {
+                // The rest is code of the caller alone.
+                Gone::Never if ir.op(op).code == LOP_RETURN => return true,
+                Gone::Never => (true, false),
+                Gone::Maybe => (true, true),
+                Gone::AtHome => (!home, home),
+                Gone::Always => (false, true),
+            };
+            if stays && theirs.prints.contains(&self.prints[op.index()]) {
+                if self.fits(side, op, places, walk) {
+                    walk.path.push(op);
+                    if self.step(side, home, places, walk) {
+                        return true;
+                    }
+                    walk.path.pop();
+                }
+                walk.bound.truncate(bound);
+            }
+            if goes && !ways(op, &mut walk.todo) {
                 return true;
             }
-            let mut looks = LOOKS;
-            while let Some(op) = todo.pop() {
-                looks -= 1;
-                let (stays, goes) = match self.gone[op.index()] {
-                    // The rest is code of the caller alone.
-                    Gone::Never if ir.op(op).code == LOP_RETURN => return true,
-                    Gone::Never => (true, false),
-                    Gone::Maybe => (true, true),
-                    Gone::AtHome => (!home, home),
-                    Gone::Always => (false, true),
-                };
-                if stays && theirs.contains(&self.prints[op.index()]) && !next.contains(&op) {
-                    next.push(op);
-                }
-                if looks == 0 || goes && !ways(op, todo) {
+        }
+        false
+    }
+
+    /// Whether the operands of the next operation come from where those of the
+    /// caller do: from the same earlier one, or from before the copy.
+    fn fits(&self, side: &Side<'_>, op: OpId, places: &[Place], walk: &mut Walk) -> bool {
+        let theirs = &places[walk.path.len()];
+        // The compiler puts the constant of `==` last.
+        let orders: &[[usize; 2]] = match side.question(op) {
+            Some(question) if question.asks == Ask::Equal => &[[0, 1], [1, 0]],
+            _ => &[[0, 1]],
+        };
+        let bound = walk.bound.len();
+        orders.iter().any(|order| {
+            walk.bound.truncate(bound);
+            (0..operands(side, op).min(OPERANDS)).all(|index| {
+                let of = theirs.operands[order.get(index).copied().unwrap_or(index)];
+                let Ok(value) = operand(side, op, index) else { return true };
+                let held = side.read(value, side.before(op));
+                if held.epoch != 0 || of == Operand::Any {
                     return true;
                 }
-            }
-            if next.is_empty() {
-                return false;
-            }
-            std::mem::swap(now, next);
-        }
-        true
+                match side.ir.value(held.value).definition {
+                    Definition::Parameter => {
+                        let earlier = walk.bound.iter().find(|bound| bound.0 == held.value);
+                        let same = earlier.is_none_or(|bound| bound.1 == of);
+                        walk.bound.push((held.value, of));
+                        same && of != Operand::Within
+                    }
+                    Definition::Result(maker) if self.gone[maker.index()] == Gone::Never => {
+                        let Some(at) = walk.path.iter().rposition(|&op| op == maker) else { return true };
+                        let result = held.value.0 - side.ir.op(maker).writes.start;
+                        of == Operand::Result(at as u32, result)
+                    }
+                    _ => true,
+                }
+            })
+        })
     }
+}
+
+/// How many operands to look at.
+const OPERANDS: usize = 3;
+
+/// An operation of the caller, and where its operands come from.
+pub(super) struct Place {
+    prints: [u64; 3],
+    operands: [Operand; OPERANDS],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operand {
+    Any,
+    Constant,
+    /// Made before.
+    Before(ValueId),
+    /// Of the operation at an index into the places.
+    Result(u32, u32),
+    /// Made since, by something else.
+    Within,
 }
 
 /// Storage of [`Shape::goes_on`].
 #[derive(Default)]
 pub(super) struct Walk {
-    now: Vec<OpId>,
-    next: Vec<OpId>,
+    /// The operations of the function so far, one for each place.
+    path: Vec<OpId>,
     todo: Vec<OpId>,
+    /// Arguments that were seen.
+    bound: Vec<(ValueId, Operand)>,
+    looks: usize,
 }
 
 /// How copies can start: by line, or by print where lines tell nothing.
@@ -462,6 +533,45 @@ fn written(ir: &Ir<'_>) -> u64 {
     })
 }
 
+/// What the caller does from an operation on: that one and those behind it,
+/// over what only moves values, as long as there is one way.
+pub(super) fn places(side: &Side<'_>, first: OpId, marks: &[u64], into: &mut Vec<Place>) {
+    into.clear();
+    let ir = &side.ir;
+    let mut ops = [first; AHEAD];
+    let mut op = first;
+    for at in 0..AHEAD {
+        // What a function captures is no operand of the one it is in where
+        // it was compiled alone, but may be in a copy.
+        let varies = matches!(ir.op(op).form, Form::Restored(_)) || ir.op(op).closure.known() || formats(side, op);
+        let of = |index: usize| {
+            if varies || index >= operands(side, op) {
+                return Operand::Any;
+            }
+            let Ok(value) = operand(side, op, index) else { return Operand::Constant };
+            let held = side.read(value, side.before(op));
+            if held.epoch != 0 {
+                return Operand::Any;
+            }
+            if load(side, held.value).is_some() {
+                return Operand::Constant;
+            }
+            match ir.value(held.value).definition {
+                Definition::Result(maker) if maker >= first => match ops[..at].iter().rposition(|&op| op == maker) {
+                    Some(place) => Operand::Result(place as u32, held.value.0 - ir.op(maker).writes.start),
+                    None => Operand::Within,
+                },
+                Definition::Join { block, .. } if ir.block(block).ops.start > first.0 => Operand::Within,
+                _ => Operand::Before(held.value),
+            }
+        };
+        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2)] });
+        ops[at] = op;
+        let Some(next) = behind(side, op) else { return };
+        op = next;
+    }
+}
+
 /// The operation behind one, over what only moves values, if there is one way.
 fn behind(side: &Side<'_>, mut op: OpId) -> Option<OpId> {
     for _ in 0..LOOKS {
@@ -475,10 +585,4 @@ fn behind(side: &Side<'_>, mut op: OpId) -> Option<OpId> {
         }
     }
     None
-}
-
-/// The prints of what the caller does behind an operation.
-pub(super) fn ahead(side: &Side<'_>, op: OpId, marks: &[u64], into: &mut Vec<[u64; 3]>) {
-    into.clear();
-    into.extend(std::iter::successors(behind(side, op), |&op| behind(side, op)).take(AHEAD).map(|op| prints(side, op, marks)));
 }

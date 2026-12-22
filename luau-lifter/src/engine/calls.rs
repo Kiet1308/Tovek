@@ -31,7 +31,7 @@ use compare::{Compare, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
-use start::{Shape, Start, Starts, Walk, Within, ahead, mark, prints};
+use start::{Shape, Start, Starts, Walk, Within, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -220,8 +220,8 @@ struct Finder<'r, 's, 'a, 'w> {
     /// How those with calls can start.
     outer: Starts,
     walk: Walk,
-    /// What the caller does behind the place that is looked at.
-    ahead: Vec<[u64; 3]>,
+    /// What the caller does from the place on that is looked at.
+    ahead: Vec<start::Place>,
     pool: Pool<'a>,
     unsaid: Vec<Unsaid>,
 }
@@ -583,7 +583,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             return None;
         }
         let own = if bare { [0; 3] } else { prints(side, here, self.marks(id)) };
-        let mut behind = false;
+        let mut known = false;
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             if start.helper == tried || start.within == if home { Within::Inner } else { Within::Home } {
@@ -593,10 +593,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 if again { self.again[start.helper.index()].get().and_then(Option::as_ref) } else { self.raw(start.helper) };
             let Some(helper) = helper else { continue };
             if !bare {
-                if !std::mem::replace(&mut behind, true) {
-                    let mut prints = std::mem::take(&mut self.ahead);
-                    ahead(side, here, self.marks(id), &mut prints);
-                    self.ahead = prints;
+                if !std::mem::replace(&mut known, true) {
+                    let mut ahead = std::mem::take(&mut self.ahead);
+                    places(side, here, self.marks(id), &mut ahead);
+                    self.ahead = ahead;
                 }
                 let shape = self.shapes[start.helper.index()][usize::from(again)].get().expect("it has starts");
                 if !shape.goes_on(helper, start.op, home, &self.ahead, &mut self.walk) {
