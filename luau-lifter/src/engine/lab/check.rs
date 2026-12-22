@@ -1,13 +1,16 @@
 //! `check`: every function planned and its plan proved. With `+plain`: in the
 //! plain style. Counts functions, not files. `refused`: the functions whose
-//! plan was refused, with their operations and the plan.
+//! plan was refused, with their operations and the plan. `mutants`: wrong plans
+//! and what the checks say to them.
+
+mod mutants;
 
 use super::Job;
 use crate::engine::{
     check,
-    decide::{self, Act, End, Plan, Style, decide},
+    decide::{self, *},
     program::Program,
-    ssa::{self, Fault, OpId, ProtoId, Span, dump::dump},
+    ssa::{self, dump::dump, *},
 };
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -28,6 +31,9 @@ pub(super) fn report() -> Option<String> {
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let (mode, plain) = mode.strip_suffix("+plain").map_or((mode, false), |mode| (mode, true));
+    if mode == "mutants" {
+        return Some(job.chunk(|chunk, key| mutants::run(chunk, key, job.name.unwrap_or("?"), job.bytecode)));
+    }
     if !matches!(mode, "check" | "refused") {
         return None;
     }

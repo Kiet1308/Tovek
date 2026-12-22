@@ -155,6 +155,7 @@ impl Checker<'_, '_> {
         let Some(maker) = self.ir.maker(operands[at]) else { return Ok(None) };
         let writes = self.ir.op(maker).writes;
         let whole = writes.len() > 1
+            && operands[at..].iter().all(|value| !self.plan.variable[value.index()].known())
             && self.plan.acts[maker.index()] == Act::Place
             && operands[at..].iter().map(|value| value.0).eq(writes.start..writes.end);
         if whole {
@@ -247,6 +248,9 @@ impl Checker<'_, '_> {
                 self.store(made, id)?;
             }
             Act::Store => {
+                if op.writes.is_empty() {
+                    return self.fault(id, "a store of nothing");
+                }
                 self.run(id)?;
                 self.names(id)?;
                 for value in op.writes.range() {
