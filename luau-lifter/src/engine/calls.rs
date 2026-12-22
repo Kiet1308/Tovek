@@ -21,7 +21,7 @@ mod side;
 
 use super::{
     CallFrames,
-    program::Program,
+    program::{Creation, Program},
     ssa::{self, *},
 };
 use crate::{deserializer::constant::Constant, op_code::OpCode::*};
@@ -132,6 +132,7 @@ fn find<'a>(
             calls: &calls,
             raw,
             again: &again,
+            sites: sites(program),
             variables: raw.iter().map(|_| OnceCell::new()).collect(),
             slots: raw.iter().map(|_| OnceCell::new()).collect(),
             outer: Starts { lines, all: Vec::new() },
@@ -223,6 +224,16 @@ impl<'l> Starts<'l> {
     }
 }
 
+fn sites(program: &Program<'_>) -> Vec<Option<Creation>> {
+    let mut sites: Vec<Option<Creation>> = vec![None; program.protos.len()];
+    // Luau writes a function behind those inside it.
+    for id in (0..program.protos.len() as u32).rev().map(ProtoId) {
+        let printed = |home: ProtoId| home > id && (home == program.main() || sites[home.index()].is_some());
+        sites[id.index()] = program.creations(id).find(|creation| printed(creation.home)).copied();
+    }
+    sites
+}
+
 struct Finder<'r, 's, 'a, 'w> {
     program: &'a Program<'a>,
     /// Whether lines tell the code of one function from that of another.
@@ -233,6 +244,9 @@ struct Finder<'r, 's, 'a, 'w> {
     raw: &'s [OnceCell<Option<Side<'a>>>],
     /// Functions with their calls put back.
     again: &'r [OnceCell<Option<Side<'s>>>],
+    /// By function: the place that makes it in the code it was written in, or
+    /// in a copy of that if every call of the function around it was copied.
+    sites: Vec<Option<Creation>>,
     variables: Vec<OnceCell<Vec<Option<Identity>>>>,
     /// By upvalue of each function: the first that is the same variable.
     slots: Vec<OnceCell<Vec<u8>>>,
@@ -254,6 +268,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let ir = ssa::build(self.program, id, &[], &mut self.work.borrow_mut()).ok()?;
             Some(Side::new(self.program, ir))
         }).as_ref()
+    }
+
+    fn site(&self, id: ProtoId) -> Option<&Creation> {
+        self.sites[id.index()].as_ref()
     }
 
     /// Find the calls of all functions but `banned` ones.
@@ -385,7 +403,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 let open = ir.packs.get(call.produces.index()).is_some_and(|pack| pack.demand == Demand::Open);
                 let mut around = Some(id);
                 while around.is_some_and(|around| around != helper) {
-                    around = program.parent(around.expect("some"));
+                    around = around.and_then(|around| self.site(around)).map(|site| site.home);
                 }
                 if around.is_none() && (!open || program.proto(helper).returns_one) && self.small(helper) {
                     left[helper.index()] += 1;
@@ -400,7 +418,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let made = |side: &Side<'_>, home: ProtoId, value: ValueId| {
             let op = side.ir.op(side.ir.maker(value)?);
             let child = side.ir.closures.get(op.closure.index())?.child;
-            self.program.creation(child).filter(|at| at.home == home && at.pc == op.pc).map(|_| child)
+            self.site(child).filter(|at| at.home == home && at.pc == op.pc).map(|_| child)
         };
         made(side, id, value).or_else(|| {
             let load = side.ir.maker(value).filter(|&load| side.ir.op(load).code == LOP_GETUPVAL)?;
@@ -447,7 +465,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             };
         }
         count >= 2 && {
-            let Some(creation) = self.program.creation(id) else { return false };
+            let Some(creation) = self.site(id) else { return false };
             let Some(home) = self.raw(creation.home) else { return false };
             let made = home.ir.by_pc[creation.pc.index()];
             let reg = home.ir.value(ValueId(home.ir.op(made).writes.start)).reg;
@@ -591,7 +609,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 // the nearer scope, and the first.
                 let better = |best: &Copy<'_>| {
                     best.found.end < found.end || best.found.end == found.end && {
-                        let home = |id: ProtoId| self.program.parent(id);
+                        let home = |id: ProtoId| self.site(id).map(|site| site.home);
                         self.lines || home(start.helper) < home(best.helper)
                     }
                 };
@@ -640,7 +658,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// there. A function that is never stored in anything but its variable
     /// stays what it is.
     fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
-        let Some(&creation) = self.program.creation(helper) else { return false };
+        let Some(&creation) = self.site(helper) else { return false };
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.op(op).closure.known());
         if creation.home == caller {
@@ -648,10 +666,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
         let mut inner = caller;
         loop {
-            let Some(&site) = self.program.creation(inner) else { return false };
-            if site.home <= inner {
-                return false;
-            }
+            let Some(&site) = self.site(inner) else { return false };
             if site.home == creation.home {
                 let Some(home) = self.raw(site.home) else { return false };
                 return made(home, creation.pc).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
@@ -673,7 +688,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
 
     /// Where the caller has each variable the helper captures.
     fn places(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId) -> Option<Vec<Variable>> {
-        let creation = self.program.creation(helper)?;
+        let creation = self.site(helper)?;
         if creation.home == caller {
             let made = side.ir.by_pc[creation.pc.index()];
             return Some(side.captures(made).iter().map(|&capture| match capture {
@@ -694,17 +709,23 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
 
     fn variables(&self, id: ProtoId) -> &[Option<Identity>] {
         self.variables[id.index()].get_or_init(|| {
-            self.program.slots(id).iter().map(|slot| {
-                let root = slot.root?;
-                let home = self.raw(root.home)?;
-                let made = home.ir.by_pc[root.pc.index()];
-                let index = root.pc.0 - home.ir.op(made).pc.0 - 1;
-                Some(match *home.captures(made).get(index as usize)? {
-                    Capture::Value(value) => Identity::Value(root.home, home.read(value, home.before(made))),
-                    Capture::Shared(_) => Identity::Cell(root.home, root.reg, home.opening(root.reg, home.before(made))),
-                    Capture::Parent(_) => return None,
-                })
-            }).collect()
+            let count = self.program.slots(id).len();
+            let Some((site, home)) = self.site(id).and_then(|site| Some((site, self.raw(site.home)?))) else {
+                return vec![None; count];
+            };
+            let made = home.ir.by_pc[site.pc.index()];
+            let at = home.before(made);
+            let captures = home.captures(made).iter();
+            let variables = captures.map(|&capture| match capture {
+                Capture::Value(value) => Some(Identity::Value(site.home, home.read(value, at))),
+                Capture::Shared(value) => {
+                    let reg = home.ir.value(value).reg;
+                    Some(Identity::Cell(site.home, reg, home.opening(reg, at)))
+                }
+                Capture::Parent(slot) => self.variables(site.home)[usize::from(slot)],
+            });
+            // Code nothing leads to captures nothing.
+            variables.chain(std::iter::repeat(None)).take(count).collect()
         })
     }
 
@@ -716,7 +737,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let ir = &side.ir;
         let mut all = Vec::with_capacity(calls.len() + copies.len());
         for (at, copy) in copies.iter().enumerate() {
-            let creation = self.program.creation(copy.helper)?;
+            let creation = self.site(copy.helper)?;
             let callee = if creation.home == ir.proto() {
                 Callee::Made(creation.pc)
             } else {

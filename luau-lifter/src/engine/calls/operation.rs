@@ -280,7 +280,7 @@ impl<'a> Compare<'_, 'a, '_> {
         } else if their_open || ours.writes.len() != theirs.writes.len() {
             return None;
         }
-        self.synchronize(spot)?;
+        self.synchronize(op, spot)?;
         for index in 0..ours.writes.len() {
             let entry = self.made(spot.next, index);
             self.write(op, index, entry);
@@ -291,10 +291,11 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// Before other code runs, shared variables have to hold what the function
     /// stored in them.
-    fn synchronize(&mut self, spot: Spot) -> Option<()> {
-        if self.cells.is_empty() || !self.caller.noisy(spot.next) {
+    fn synchronize(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        if self.cells.is_empty() && self.now.opened.is_empty() || !self.caller.noisy(spot.next) {
             return Some(());
         }
+        self.own_variables_match(op, spot)?;
         self.stored(spot.cells, self.caller.before(spot.next), spot.reach)
     }
 
@@ -311,7 +312,7 @@ impl<'a> Compare<'_, 'a, '_> {
     /// The header of a `for` or its step.
     fn around(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
         self.matches(op, spot)?;
-        self.synchronize(spot)?;
+        self.synchronize(op, spot)?;
         let writes = self.helper.ir.op(op).writes.len();
         if writes != self.caller.ir.op(spot.next).writes.len() {
             return None;
@@ -716,7 +717,7 @@ impl<'a> Compare<'_, 'a, '_> {
             };
             self.unify(entry, seen)?;
         }
-        self.synchronize(spot)?;
+        self.synchronize(op, spot)?;
         let count = self.helper.ir.op(op).writes.len().min(self.caller.ir.op(spot.next).writes.len());
         for index in 0..count {
             let entry = self.made(spot.next, index);
