@@ -303,6 +303,18 @@ fn lines_tell_a_guard_from_a_nested_rest() {
 }
 
 #[test]
+fn a_deep_nest_at_the_end_of_a_loop_is_a_row_of_guards() {
+    lined(
+        "for i = 1, 2 do if a then f(1) if b then f(2) if c then f(3) if d then f(4) end end end end end",
+        "for i = 1, 2 do if not a then continue end f(1) if not b then continue end f(2) if c then f(3) if d then f(4) end end end",
+    );
+    lined(
+        "for i = 1, 2 do if a then f(1) if b then f(2) if c then f(3) end end end end",
+        "for i = 1, 2 do if a then f(1) if b then f(2) if c then f(3) end end end end",
+    );
+}
+
+#[test]
 fn guards_that_go_the_same_way_are_one() {
     unlined(
         "for i = 1, 2 do if a then continue end if b then continue end f() end",
