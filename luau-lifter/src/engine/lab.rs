@@ -36,7 +36,7 @@ impl Job<'_> {
 
 /// What a mode measured on all files so far.
 pub fn report() -> Option<String> {
-    names::report().or_else(build::report).or_else(check::report).or_else(values::report)
+    build::report().or_else(check::report).or_else(values::report)
 }
 
 /// One file through one part: its text, or why there is none.
