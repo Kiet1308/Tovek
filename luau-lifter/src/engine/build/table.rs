@@ -2,7 +2,7 @@
 //! is written where the last entry stands.
 
 use super::*;
-use crate::deserializer::constant::Constant;
+use crate::{deserializer::constant::Constant, instruction::Instruction};
 
 /// How many `nil` a list may have between its items before nobody can have
 /// written it.
@@ -32,6 +32,7 @@ impl Builder<'_, '_> {
             return self.record(table, entries);
         }
         let items = self.sized(table, entries);
+        self.number_away(table, items);
         if let Some(at) = self.bracketed(&self.tree.items[items.range()], entries) {
             let item = &mut self.tree.items[items.start as usize + at];
             let Key::Name(name) = item.key else { unreachable!("all are names") };
@@ -39,6 +40,22 @@ impl Builder<'_, '_> {
             self.push(Expr::String(name), Lines::default());
         }
         items
+    }
+
+    /// `{ [1] = a, [2] = b }` is the table `{ a, b }` is, if the array has room
+    /// for them. The numbers say something only beside entries of many lines.
+    fn number_away(&mut self, table: OpId, items: List) {
+        let Instruction::BC { op_code: LOP_NEWTABLE, b: 0, aux: room, .. } = self.ir.word(table) else { return };
+        let plain = |(at, item): (usize, &Item)| {
+            matches!(item.key, Key::Value(key) if self.tree.expr(key) == Expr::Number(at as f64 + 1.0))
+                && matches!(
+                    self.tree.expr(item.value),
+                    Expr::Number(_) | Expr::String(_) | Expr::Local(_) | Expr::Field { .. } | Expr::Vector(_) | Expr::True
+                )
+        };
+        if room == items.len && self.tree.items[items.range()].iter().enumerate().all(plain) {
+            self.tree.items[items.range()].iter_mut().for_each(|item| item.key = Key::Next);
+        }
     }
 
     /// A table copied from a template: its keys in the order of the template,

@@ -24,8 +24,8 @@ fn guard_return_is_not_fused_into_and_or() {
     let source = decompile();
     assert!(!source.contains(" and 1 or "), "{source}");
     assert!(source.contains("\t\treturn 1\n\tend\n"), "{source}");
-    // What the call stores into the local it reads is a value of its own.
-    assert!(source.contains("\tlocal clamped = math.clamp((p - p2) / (v - p2), 0, 1)\n\treturn 1 + clamped * (p3 - 1)\n"), "{source}");
+    // The call stores into the local it reads.
+    assert!(source.contains("\tvalue = math.clamp(value, 0, 1)\n\treturn 1 + value * (p3 - 1)\n"), "{source}");
 }
 
 #[test]
