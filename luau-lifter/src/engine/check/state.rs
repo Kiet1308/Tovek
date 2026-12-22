@@ -404,7 +404,6 @@ impl Checker<'_, '_> {
         if !known.declared {
             return bad();
         }
-        self.places(block);
         let mut way = first;
         while let Some(&Way { next, state, by, given }) = self.work.ways.get(way as usize) {
             way = next;
@@ -423,12 +422,12 @@ impl Checker<'_, '_> {
                     self.holds(holds, wanted)
                 }
                 By::Blocks(from, to) => {
-                    let inputs = self.ir.inputs(join).iter().zip(self.ir.entries(BlockId(block)));
+                    // They stand in the order of the blocks they come from.
+                    let entries = self.ir.entries(BlockId(block));
+                    let above = |last: u32| entries.partition_point(|edge| self.ir.edges[edge.index()].source.0 < last);
                     let mut all = true;
-                    for (&input, edge) in inputs {
-                        if (from..=to).contains(&self.ir.edges[edge.index()].source.0) {
-                            all &= self.holds(holds, self.work.copies[input.index()].from);
-                        }
+                    for &input in &self.ir.inputs(join)[above(from)..above(to + 1)] {
+                        all &= self.holds(holds, self.work.copies[input.index()].from);
                     }
                     all
                 }
@@ -442,17 +441,6 @@ impl Checker<'_, '_> {
             self.state = NONE;
         }
         Ok(())
-    }
-
-    /// Number the ways into a block, for [`Self::input`].
-    fn places(&mut self, block: u32) {
-        let work = &mut *self.work;
-        if work.place.is_empty() {
-            work.place.resize(self.ir.edges.len(), 0);
-        }
-        for (at, edge) in self.ir.entries(BlockId(block)).iter().enumerate() {
-            work.place[edge.index()] = at as u32;
-        }
     }
 
     fn input(&self, join: ValueId, edge: EdgeId) -> ValueId {
@@ -484,7 +472,6 @@ impl Checker<'_, '_> {
         let mut step = |checker: &mut Self, over: EdgeId| {
             let at = checker.ir.edges[over.index()].target;
             if value != given && matches!(checker.ir.value(value).definition, Definition::Join { block, .. } if block == at) {
-                checker.places(at.0);
                 value = checker.input(value, over);
             }
         };
@@ -529,7 +516,6 @@ impl Checker<'_, '_> {
     pub(super) fn go_round(&mut self, edge: EdgeId, carried: u32, start: u32) -> Result<(), Fault> {
         let end = self.ir.edges[edge.index()].source;
         let bad = |checker: &Self| checker.fault(checker.ir.end(end), "a variable that a turn of a loop leaves with another value");
-        let mut placed = false;
         for at in carried as usize..self.work.carried.len() {
             let (slot, head) = self.work.carried[at];
             let holds = self.settled(self.work.now[slot as usize].holds);
@@ -542,9 +528,6 @@ impl Checker<'_, '_> {
                     }
                 }
                 continue;
-            }
-            if !std::mem::replace(&mut placed, true) {
-                self.places(self.ir.edges[edge.index()].target.0);
             }
             let input = self.input(ValueId(head), edge);
             if !self.holds(holds, self.work.copies[input.index()].from) {
