@@ -2206,6 +2206,59 @@ fn collect_colon_method_call(method_call: &MethodCall, calls: &mut MethodReceive
     }
 }
 
+/// What this printer decides while it prints, for the bridge to the tree of
+/// the new core. Goes with the bridge.
+pub struct Decisions(OutputPlan);
+
+impl Decisions {
+    pub fn of(main: &Block) -> Self {
+        Self(OutputPlan::count(main))
+    }
+
+    /// Whether the initializer of a declaration prints in parentheses.
+    pub fn groups(&self, assign: &Assign) -> bool {
+        self.0.group_initializer(assign)
+    }
+
+    /// How many inferred calls name the helper.
+    pub fn calls(&self, helper: u64) -> usize {
+        self.0.calls(helper)
+    }
+
+    /// Whether a store prints as `target op= value`.
+    pub fn compound(assign: &Assign) -> bool {
+        prints_as_compound(assign)
+    }
+}
+
+/// The method calls of one function body, which tell `function a:b()`.
+pub struct Methods(ColonMethodCalls);
+
+impl Methods {
+    pub fn of(body: &Block) -> Self {
+        Self(collect_colon_method_calls(body))
+    }
+
+    /// Whether `name = closure` prints as `function a:b()`.
+    pub fn define(&self, name: &LValue, closure: &Closure) -> bool {
+        let formatter = Formatter {
+            indentation_level: 0,
+            indentation_mode: Default::default(),
+            output: &mut String::new(),
+            colon_method_calls: self.0.clone(),
+            position_query: None,
+            closure_observer: None,
+            emission_map: None,
+            layout_budget: None,
+            compact_annotations: false,
+            output_plan: Default::default(),
+            next_line: None,
+        };
+        Formatter::<String>::colon_method_target(name)
+            .is_some_and(|(receiver, method)| formatter.can_format_colon_method(receiver, method, closure))
+    }
+}
+
 impl<'a, W: fmt::Write> Formatter<'a, W> {
     pub fn format(
         main: &Block,

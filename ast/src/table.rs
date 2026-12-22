@@ -28,7 +28,7 @@ impl Table {
     /// can, both forms fill a table of one size in one order and `pairs`
     /// walks them alike: the keys print plain, however the source spelled
     /// them. Each set bit requests bracket spelling at that position.
-    pub(crate) fn bracketed_record_keys(&self) -> u32 {
+    pub fn bracketed_record_keys(&self) -> u32 {
         if !matches!(self.2, TableShape::NewTable { .. }) || self.0.is_empty()
             || self.0.len() > 32 || !self.0.iter().all(|(key, _)| {
                 matches!(key, Some(RValue::Literal(Literal::String(name))) if Formatter::<String>::is_valid_name(name))
@@ -112,7 +112,7 @@ impl Table {
 
     /// Extra keyed syntax needed to preserve the original hash allocation.
     /// None as the key means array slot 1, which already exists and is nil.
-    pub(crate) fn hash_padding(&self) -> Result<(usize, Option<&RValue>), &'static str> {
+    pub fn hash_padding(&self) -> Result<(usize, Option<&RValue>), &'static str> {
         let TableShape::NewTable { hash, array } = self.2 else { return Ok((0, None)); };
         // shortcut: preserve legacy empty-table output across compiler allocation
         // prediction; upgrade when empty hash hints have an exact source encoding.

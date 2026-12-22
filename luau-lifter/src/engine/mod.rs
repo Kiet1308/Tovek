@@ -4,6 +4,7 @@
 //! lives here so existing exhaustive struct literals continue to compile.
 
 mod analysis;
+mod bridge;
 #[allow(dead_code)]
 mod decide;
 #[doc(hidden)]
@@ -12,6 +13,7 @@ pub mod lab;
 mod ssa;
 #[allow(dead_code)]
 mod tree;
+mod names;
 mod budget;
 mod driver;
 mod facts;
