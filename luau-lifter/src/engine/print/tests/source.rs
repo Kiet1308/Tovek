@@ -39,6 +39,24 @@ fn a_block_ends_a_line_below_its_last_statement() {
     assert_eq!(function(5), "local function h()\n\tf()\nend\n\ng()");
 }
 
+/// So does a closing bracket below what stands on lines of its own.
+#[test]
+fn a_bracket_closes_a_line_below_the_last_entry() {
+    let gap = |value: &dyn Fn(&Build) -> Id, line: u32| {
+        let text = program(|b| vec![(b.declare(&["x"], &[b.on(1, value(b))]).0, 1), (b.step("g").0, line)]);
+        text.ends_with("\n\ng()")
+    };
+    let table = |b: &Build| b.items(&[Item { key: Key::Next, value: b.number(1.0), line: 2 }]);
+    assert!(!gap(&table, 4) && gap(&table, 5));
+    let call = |b: &Build| b.parts(b.call(b.global("f"), &[b.global("x")]), &[(0, 2)]);
+    assert!(!gap(&call, 4) && gap(&call, 5));
+    let returns = |b: &Build| b.function_as(&[], &[(b.give(&[]).0, 2)], |f| f.lines = Lines { first: 1, last: 2 });
+    assert!(!gap(&returns, 4) && gap(&returns, 5));
+    // Two entries without lines take one each if just that many are there.
+    let plain = |b: &Build| b.array(&[b.number(1.0), b.number(2.0)]);
+    assert!(gap(&plain, 4) && !gap(&plain, 5) && gap(&plain, 6));
+}
+
 #[test]
 fn variables_declared_on_one_line_stay_together() {
     let text = program(|b| {
@@ -97,6 +115,13 @@ fn padding_has_lines_of_its_own() {
         b.on(1, b.items(&[pad, pad, entry("a", 2), entry("b", 2), entry("c", 3)]))
     });
     assert_eq!(text, "{\n\t[\"a\"] = nil,\n\t[\"a\"] = nil,\n\ta = 1, b = 1,\n\tc = 1,\n}");
+    // Also where the source has the first entry beside the bracket.
+    let text = value(|b| {
+        let pad = Item { key: Key::Value(b.number(1.0)), value: b.add(Expr::Nil), line: 0 };
+        let entry = |line| Item { key: Key::Next, value: b.number(1.0), line };
+        b.on(1, b.items(&[pad, entry(1), entry(2)]))
+    });
+    assert_eq!(text, "{\n\t[1] = nil,\n\t1,\n\t1,\n}");
 }
 
 /// The template of a table of constants has one line. What follows it tells
@@ -135,6 +160,12 @@ fn arguments_keep_their_lines() {
     let one = |width: usize| value(|b| b.parts(b.on(1, b.call(b.global("f"), &[b.string("y".repeat(width))])), &[(0, 2)]));
     assert_eq!(one(5), "f(\"yyyyy\")");
     assert!(one(120).starts_with("f(\n\t\"yyy"));
+    // Also in a call that is tried first.
+    let inner = value(|b| {
+        let one = b.parts(b.on(1, b.call(b.global("f"), &[b.string("y")])), &[(0, 2)]);
+        b.call(b.global("g"), &[b.global("x"), one])
+    });
+    assert_eq!(inner, "g(x, f(\"y\"))");
     // Where the one before ends is what counts, not where it starts.
     let after_function = |line: u32| {
         program(|b| {
@@ -143,6 +174,16 @@ fn arguments_keep_their_lines() {
             vec![(b.run(b.parts(b.on(1, call), &[(0, 1), (1, line)])).0, 1)]
         })
     };
+    // The bracket below takes one of the lines up to the next statement.
+    let table = |after: u32| {
+        program(|b| {
+            let table = b.on(3, b.array(&[b.number(1.0), b.number(2.0)]));
+            let call = b.parts(b.on(1, b.call(b.global("f"), &[b.global("x"), table])), &[(0, 2), (1, 3)]);
+            vec![(b.run(call).0, 1), (b.step("g").0, after)]
+        })
+    };
+    assert!(table(7).starts_with("f(\n\tx,\n\t{ 1, 2 }\n)"));
+    assert!(table(8).starts_with("f(\n\tx,\n\t{\n\t\t1,"));
     assert_eq!(after_function(3), "f(function()\n\tg()\nend, x)");
     assert!(after_function(4).starts_with("f(\n\tfunction()\n"));
 }
@@ -160,6 +201,12 @@ fn a_method_keeps_its_line_below_a_call() {
     assert_eq!(text(1, 2), "make(x)\n\t:Name()");
     assert_eq!(text(1, 1), "make(x):Name()");
     assert_eq!(text(0, 2), "make(x):Name()");
+    // Entries without lines hide where the table ends.
+    let table = value(|b| {
+        let made = b.on(1, b.call(b.global("make"), &[b.array(&[b.number(1.0)])]));
+        b.parts(b.on(3, b.method(b.one(made), "Name", &[])), &[(RECEIVER, 1)])
+    });
+    assert_eq!(table, "make({ 1 }):Name()");
 }
 
 #[test]

@@ -74,6 +74,13 @@ fn a_call_in_a_string_says_it_at_the_end() {
         vec![b.run(b.call(b.global("print"), &[string])), b.step("f")]
     });
     assert_eq!(text, format!("print(`a{{helper()}}`){SITE}\nf()"));
+    // A function in the string has lines, and what follows it has none.
+    let text = program(|b| {
+        let body = [b.step("f"), b.run(b.restored("helper", &[]))];
+        let call = b.one(b.call(b.restored("helper", &[]), &[b.function(&[], &body)]));
+        vec![b.assign(&[b.global("x")], &[b.one(b.method(b.string("a%*"), "format", &[call]))])]
+    });
+    assert_eq!(text, format!("x = `a{{(helper())(function()\n\tf()\n\thelper(){SITE}\nend)}}`{SITE}"));
     let long = "first line\nsecond line\nend";
     let text = program(|b| vec![b.run(b.restored("helper", &[b.string(long)])), b.step("f")]);
     assert_eq!(text, format!("helper([[\n{long}]]){SITE}\nf()"));

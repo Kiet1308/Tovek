@@ -64,15 +64,12 @@ enum Tried {
     Over,
 }
 
-/// The restored calls of a statement and its comments.
+/// The restored calls of a statement.
 #[derive(Clone, Copy, Default)]
 struct Site {
-    /// One starts on this line and nothing says so yet.
+    /// One started, and no comment says so yet.
     due: bool,
-    /// One stands in a backtick string, where no comment can.
-    hidden: bool,
-    told: bool,
-    /// Inside a backtick string.
+    /// Inside a backtick string, where no comment can stand.
     quoted: bool,
 }
 
@@ -338,14 +335,12 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
     fn site_comment(&mut self) {
         self.at.site.due = false;
-        self.at.site.told = true;
         self.comment(0);
     }
 
     /// The comment of a statement or header that ends here, if one is owed.
     fn end_site(&mut self) {
-        let site = self.at.site;
-        if site.due || site.hidden && !site.told {
+        if self.at.site.due {
             self.site_comment();
         }
     }

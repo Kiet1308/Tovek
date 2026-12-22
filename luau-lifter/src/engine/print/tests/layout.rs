@@ -99,6 +99,9 @@ fn long_lists_of_numbers_go_in_even_rows() {
     };
     assert_eq!(rows(32, 1.0), [0, 16, 16, 0]);
     assert_eq!(rows(31, 1.0).len(), 33);
+    // Sixteen of seven columns take 112 of the 117 there are.
+    assert_eq!(rows(32, 12345.0), [0, 16, 16, 0]);
+    assert_eq!(rows(32, 123456.0), [0, 12, 12, 8, 0]);
     assert_eq!(rows(40, 123456789.0), [0, 8, 8, 8, 8, 8, 0]);
     assert_eq!(rows(33, 1.2345678901234567e-300), [0, 4, 4, 4, 4, 4, 4, 4, 4, 1, 0]);
     let mixed = returned(|b| b.array(&[vec![b.number(1.0); 40], vec![b.add(Expr::True)]].concat()));
@@ -129,6 +132,15 @@ fn arguments_break_when_the_call_is_too_long() {
     assert!(table.ends_with(",\n})"), "{table}");
     let far = returned(|b| b.call(b.global("new"), &[b.string("n".repeat(120)), entries(b)]));
     assert!(far.starts_with("new(\n") && far.contains(",\n\t{\n\t\ta = "), "{far}");
+    // What fits the line of the call has to be right in itself: this table
+    // ends past column 100, and this list does not end on its line.
+    let wide = returned(|b| b.call(b.global("new"), &[b.global("name"), b.record(&[("a", b.string("x".repeat(80)))])]));
+    assert_eq!(wide, format!("new(name, {{\n\ta = \"{}\",\n}})", "x".repeat(80)));
+    let broken = returned(|b| {
+        let list = b.array(&[b.global("x"), b.function(&[], &[b.step("f")])]);
+        b.call(b.global("new"), &[b.global("name"), list])
+    });
+    assert_eq!(broken, "new(name, {\n\tx,\n\tfunction()\n\t\tf()\n\tend,\n})");
     // Room after an argument that ends below is taken as it comes.
     let after = returned(|b| b.call(b.global("on"), &[b.function(&[], &[b.step("f")]), b.string("x".repeat(110)), b.number(1.0)]));
     assert_eq!(after, format!("on(function()\n\tf()\nend, \"{}\", 1)", "x".repeat(110)));
@@ -238,6 +250,9 @@ fn a_value_too_long_for_its_line_hangs_from_its_operators() {
         returned(|b| b.record(&[("Total", sum(b)), ("Count", b.number(1.0))])),
         format!("{{\n\tTotal = first(\"{v}\")\n\t\t+ second(\"{v}\")\n\t\t- third(\"{v}\"),\n\tCount = 1,\n}}")
     );
+    // The last item of a list does not, as it gives all its results there.
+    let list = returned(|b| b.array(&[sum(b), sum(b)]));
+    assert_eq!(list.lines().count(), 6, "{list}");
     assert_eq!(returned(|b| b.binary(b.global("a"), Binary::Add, b.global("b"))), "a + b");
     // A function in it has broken it already.
     let broken = returned(|b| b.or(&[b.global("f"), b.function(&[], &[b.step(&"x".repeat(120))])]));
