@@ -1177,22 +1177,37 @@ impl<'a> Destructor<'a> {
                 continue;
             }
             // A copy the preparation of a loop entering here must run first
-            // (it touches a cell `__iter` code may see) would follow that
+            // (it reads a preparation output, overwrites one, or touches a
+            // captured cell `__iter` code may see) would follow that
             // preparation, which no source spells: the copies stay.
+            // When the only conflict is a plain local read by the preparation
+            // marker and overwritten by a sunk copy, snapshot that local into
+            // a fresh temporary before the sunk copies and point the marker's
+            // reads at the temporary so the loop step still opens its block.
             let head = &self.function.block(node).unwrap().0[..step];
-            let after_preparation = self.function.graph()
-                .neighbors_directed(node, petgraph::Direction::Incoming)
-                .filter(|&pred| self.function.edges(pred).count() == 1)
-                .any(|pred| {
-                    let block = self.function.block(pred).unwrap();
-                    matches!(block.last(), Some(ast::Statement::GenericForInit(_) | ast::Statement::NumForInit(_)))
-                        && head.iter().filter_map(ast::Statement::as_assign).any(|copy| {
-                            Self::split_edge_transfer_around_for_prep(block, copy.clone(), &self.upvalue_to_group)
-                                .1
-                                .is_some()
-                        })
-                });
-            if after_preparation {
+            let mut pred_snapshots = FxHashMap::<NodeIndex, Vec<RcLocal>>::default();
+            let mut blocked = false;
+            for pred in self.function.graph().neighbors_directed(node, petgraph::Direction::Incoming) {
+                if self.function.edges(pred).count() != 1 {
+                    continue;
+                }
+                let block = self.function.block(pred).unwrap();
+                if !matches!(block.last(), Some(ast::Statement::GenericForInit(_) | ast::Statement::NumForInit(_))) {
+                    continue;
+                }
+                match Self::for_prep_snapshot_locals(block, head, &self.upvalue_to_group) {
+                    Some(locals) => {
+                        if !locals.is_empty() {
+                            pred_snapshots.insert(pred, locals);
+                        }
+                    }
+                    None => {
+                        blocked = true;
+                        break;
+                    }
+                }
+            }
+            if blocked {
                 continue;
             }
             let copies = self.function.block_mut(node).unwrap().0.drain(..step)
@@ -1220,6 +1235,39 @@ impl<'a> Destructor<'a> {
                     self.function.graph_mut().add_edge(pred, split, BlockEdge::new(weight.branch_type));
                     split
                 };
+                if let Some(to_save) = pred_snapshots.get(&target) {
+                    let block = self.function.block_mut(target).unwrap();
+                    let saved: Vec<(RcLocal, RcLocal)> = to_save
+                        .iter()
+                        .map(|local| (local.clone(), RcLocal::default()))
+                        .collect();
+                    if let Some(marker) = block.0.last_mut() {
+                        match marker {
+                            ast::Statement::GenericForInit(init) => {
+                                for read in init.values_read_mut() {
+                                    if let Some((_, replacement)) = saved.iter().find(|(orig, _)| *orig == *read) {
+                                        *read = replacement.clone();
+                                    }
+                                }
+                            }
+                            ast::Statement::NumForInit(init) => {
+                                for read in init.values_read_mut() {
+                                    if let Some((_, replacement)) = saved.iter().find(|(orig, _)| *orig == *read) {
+                                        *read = replacement.clone();
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for (orig, replacement) in saved {
+                        let marker_index = block.len() - 1;
+                        block.insert(
+                            marker_index,
+                            ast::Assign::new(vec![replacement.into()], vec![orig.into()]).into(),
+                        );
+                    }
+                }
                 for copy in &copies {
                     let block = self.function.block_mut(target).unwrap();
                     let (before_prep, after_prep) =
@@ -3010,6 +3058,57 @@ impl<'a> Destructor<'a> {
     /// the same values.  Splitting the parallel copy is sound because every
     /// destination is a fresh temporary that no element reads.
     ///
+    /// Check whether every copy in `head` can be placed before the trailing
+    /// `GenericForInit` / `NumForInit` marker of `block`, snapshotting plain
+    /// (non-upvalue) local inputs of the marker when a sunk copy overwrites
+    /// them. Returns `None` if any copy reads or overwrites a marker output or
+    /// touches a captured cell read by the marker.
+    fn for_prep_snapshot_locals(
+        block: &ast::Block,
+        head: &[ast::Statement],
+        upvalue_to_group: &IndexMap<RcLocal, RcLocal>,
+    ) -> Option<Vec<RcLocal>> {
+        let marker = block.last()?;
+        let marker_outputs = marker.values_written();
+        let marker_inputs = marker.values_read();
+        let marker_cells = marker_inputs
+            .iter()
+            .filter_map(|read| upvalue_to_group.get(*read))
+            .collect::<Vec<_>>();
+        let mut snapshots = Vec::new();
+        for copy in head.iter().filter_map(ast::Statement::as_assign) {
+            for (left, right) in copy.left.iter().zip(copy.right.iter()) {
+                if right
+                    .values_read()
+                    .into_iter()
+                    .any(|read| marker_outputs.contains(&read))
+                {
+                    return None;
+                }
+                for written in left.values_written() {
+                    if marker_outputs.contains(&written) {
+                        return None;
+                    }
+                    if upvalue_to_group
+                        .get(written)
+                        .is_some_and(|cell| marker_cells.contains(&cell))
+                    {
+                        return None;
+                    }
+                    if marker_inputs.contains(&written) {
+                        if upvalue_to_group.contains_key(written) {
+                            return None;
+                        }
+                        if !snapshots.contains(written) {
+                            snapshots.push(written.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Some(snapshots)
+    }
+
     /// Returns `(before_marker, after_marker)`; for a block that does not end
     /// in a prep marker everything is returned in `after_marker`.
     fn split_edge_transfer_around_for_prep(
@@ -3667,6 +3766,138 @@ mod copy_sharing_regressions {
         let (then_edge, else_edge) = f.conditional_edges(entry).unwrap();
         assert_eq!(then_edge.target(), target_a);
         assert_eq!(else_edge.target(), kept_split);
+    }
+
+    #[test]
+    fn sink_for_step_copies_snapshots_plain_local_read_by_for_init() {
+        let list_or_best = RcLocal::default();
+        let next_best = RcLocal::default();
+        let generator = RcLocal::default();
+        let state = RcLocal::default();
+        let control = RcLocal::default();
+        let key = RcLocal::default();
+
+        let mut f = Function::default();
+        let prep = f.new_block();
+        let step = f.new_block();
+        let body = f.new_block();
+        let exit = f.new_block();
+        f.set_entry(prep);
+
+        let mut init = ast::GenericForInit::new(generator.clone(), state.clone(), control.clone());
+        init.0.right = vec![ast::RValue::Call(ast::Call::new(
+            ast::RValue::Global(ast::Global::from("ipairs")),
+            vec![list_or_best.clone().into()],
+        ))];
+        f.block_mut(prep).unwrap().push(
+            ast::Assign::new(
+                vec![next_best.clone().into()],
+                vec![ast::RValue::Literal(ast::Literal::Number(-1e9))],
+            )
+            .into(),
+        );
+        f.block_mut(prep).unwrap().push(init.into());
+
+        f.block_mut(step).unwrap().push(
+            ast::Assign::new(
+                vec![list_or_best.clone().into()],
+                vec![next_best.clone().into()],
+            )
+            .into(),
+        );
+        f.block_mut(step).unwrap().push(
+            ast::GenericForNext::new(
+                vec![key, next_best.clone()],
+                generator.into(),
+                state,
+                control,
+            )
+            .into(),
+        );
+        f.block_mut(exit)
+            .unwrap()
+            .push(ast::Return::new(vec![list_or_best.clone().into()]).into());
+
+        f.set_edges(prep, vec![(step, BlockEdge::new(BranchType::Unconditional))]);
+        f.set_edges(
+            step,
+            vec![
+                (body, BlockEdge::new(BranchType::Then)),
+                (exit, BlockEdge::new(BranchType::Else)),
+            ],
+        );
+        f.set_edges(body, vec![(step, BlockEdge::new(BranchType::Unconditional))]);
+
+        let mut d = Destructor::new(&mut f, IndexMap::default(), FxHashSet::default());
+        d.sink_for_step_copies();
+
+        let step_block = f.block(step).unwrap();
+        assert_eq!(
+            step_block.len(),
+            1,
+            "GenericForNext must open its block after sinking copies"
+        );
+        assert!(matches!(step_block.0[0], ast::Statement::GenericForNext(_)));
+
+        let prep_block = f.block(prep).unwrap();
+        assert!(matches!(prep_block.last(), Some(ast::Statement::GenericForInit(_))));
+        let init_reads = prep_block.last().unwrap().values_read();
+        assert!(
+            !init_reads.contains(&&list_or_best),
+            "GenericForInit must read the saved snapshot instead of the overwritten local"
+        );
+        assert_eq!(init_reads.len(), 1);
+        let saved = init_reads[0].clone();
+        assert_eq!(prep_block.len(), 4);
+        let snap_assign = prep_block.0[1].as_assign().expect("snapshot assignment");
+        assert_eq!(snap_assign.left[0].as_local(), Some(&saved));
+        assert_eq!(snap_assign.right[0].as_local(), Some(&list_or_best));
+        let sunk_assign = prep_block.0[2].as_assign().expect("sunk copy");
+        assert_eq!(sunk_assign.left[0].as_local(), Some(&list_or_best));
+        assert_eq!(sunk_assign.right[0].as_local(), Some(&next_best));
+    }
+
+    #[test]
+    fn sink_for_step_copies_keeps_captured_cell_read_by_for_init() {
+        let cell = RcLocal::default();
+        let next_val = RcLocal::default();
+        let generator = RcLocal::default();
+        let state = RcLocal::default();
+        let control = RcLocal::default();
+        let key = RcLocal::default();
+
+        let mut f = Function::default();
+        let prep = f.new_block();
+        let step = f.new_block();
+        let exit = f.new_block();
+        f.set_entry(prep);
+
+        let mut init = ast::GenericForInit::new(generator.clone(), state.clone(), control.clone());
+        init.0.right = vec![ast::RValue::Call(ast::Call::new(
+            ast::RValue::Global(ast::Global::from("pairs")),
+            vec![cell.clone().into()],
+        ))];
+        f.block_mut(prep).unwrap().push(init.into());
+        f.block_mut(step).unwrap().push(
+            ast::Assign::new(vec![cell.clone().into()], vec![next_val.clone().into()]).into(),
+        );
+        f.block_mut(step).unwrap().push(
+            ast::GenericForNext::new(vec![key, next_val], generator.into(), state, control).into(),
+        );
+        f.block_mut(exit).unwrap().push(ast::Return::new(vec![]).into());
+        f.set_edges(prep, vec![(step, BlockEdge::new(BranchType::Unconditional))]);
+        f.set_edges(step, vec![(exit, BlockEdge::new(BranchType::Else))]);
+
+        let mut upvalues = IndexMap::default();
+        upvalues.insert(cell.clone(), cell.clone());
+        let mut d = Destructor::new(&mut f, upvalues, FxHashSet::default());
+        d.sink_for_step_copies();
+
+        assert_eq!(
+            f.block(step).unwrap().len(),
+            2,
+            "captured cell read by GenericForInit must not be overwritten before preparation"
+        );
     }
 }
 
