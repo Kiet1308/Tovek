@@ -170,8 +170,8 @@ fn copied(
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = Program::new(chunk, settings.key, settings.replaceable);
-    let mut tree = tree(&program, settings, work, None)?;
-    let (names, spelling) = named(&program, settings, &mut tree);
+    let (tree, names) = named(&program, settings, work, None)?;
+    let spelling = spelling(&program, settings, &tree, &names);
     print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
 }
 
@@ -180,20 +180,24 @@ pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut W
 pub(in crate::engine) fn seen(chunk: &Chunk, settings: &Settings, brief: bool, work: &mut Workspace) -> Result<Seen, Stop> {
     let program = Program::new(chunk, settings.key, settings.replaceable);
     let mut origins = Origins::default();
-    let mut tree = tree(&program, settings, work, Some(&mut origins))?;
-    let (names, spelling) = named(&program, settings, &mut tree);
+    let (tree, names) = named(&program, settings, work, Some(&mut origins))?;
+    let spelling = spelling(&program, settings, &tree, &names);
     let printed = print::print_seen(&tree, &names, &chunk.string_table, &spelling, settings.longest, brief);
     let (text, events) = printed.ok_or(Stop::TooLong)?;
     Ok(Seen { tree, names, text, events, origins, by_lines: program.lines_tell() })
 }
 
-fn named(program: &Program, settings: &Settings, tree: &mut Tree) -> (names::Names, print::Spelling) {
-    let chunk = program.chunk;
-    let names = names::assign(tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
-    let math = !names.of.iter().any(|&name| tree.text(&chunk.string_table, name) == b"math");
-    let mut spelling = spelling(program, math);
-    spelling.compact = settings.compact;
-    (names, spelling)
+/// The finished program, and what everything in it is called.
+pub(in crate::engine) fn named(
+    program: &Program,
+    settings: &Settings,
+    work: &mut Workspace,
+    origins: Option<&mut Origins>,
+) -> Result<(Tree, names::Names), Stop> {
+    let mut tree = tree(program, settings, work, origins)?;
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
+    let names = names::assign(&mut tree, &input);
+    Ok((tree, names))
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
@@ -272,14 +276,19 @@ fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
     }
 }
 
-/// How the constants of a chunk are written. `math`: no variable has that name.
-fn spelling(program: &Program, math: bool) -> print::Spelling {
+/// How the constants of a chunk are written.
+fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::Names) -> print::Spelling {
     let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
         // A whole number is written as it is.
         Constant::Number(number) if number.fract() != 0.0 => Some(number),
         _ => None,
     });
+    // No variable has that name.
+    let math = program.is_library(b"math")
+        && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
     let game = program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    print::Spelling::new(math && program.is_library(b"math"), vector, true, numbers)
+    let mut spelling = print::Spelling::new(math, vector, true, numbers);
+    spelling.compact = settings.compact;
+    spelling
 }
