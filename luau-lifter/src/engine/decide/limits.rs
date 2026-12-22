@@ -35,14 +35,16 @@ pub(super) fn scopes(
     // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range));
     let mut held = vec![0usize; ranges.ranges.len()];
+    let mut by_range = lives.clone();
+    by_range.sort_by_key(|life| life.range);
     for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
         plan.scopes.clear();
         let over = crowded(&lives, ranges, &plan.scopes, &mut held);
         if over + flags <= ROOM {
             return Ok(());
         }
-        for range in 0..ranges.ranges.len() as u32 {
-            stretches(&lives, range, longest, &mut plan.scopes);
+        for own in by_range.chunk_by(|a, b| a.range == b.range) {
+            stretches(own, longest, &mut plan.scopes);
         }
         plan.scopes.sort_unstable_by_key(|scope| (scope.first, std::cmp::Reverse(scope.last)));
         if crowded(&lives, ranges, &plan.scopes, &mut held) + flags <= ROOM {
@@ -87,20 +89,19 @@ fn crowded(lives: &[Life], ranges: &Ranges, scopes: &[Scope], held: &mut [usize]
 
 /// Blocks for the variables of one range whose life is short: up to `longest`
 /// others begin before it ends.
-fn stretches(lives: &[Life], range: u32, longest: usize, scopes: &mut Vec<Scope>) {
-    let own: Vec<&Life> = lives.iter().filter(|life| life.range == range).collect();
+fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
     let end = own.iter().map(|life| life.end).max().unwrap_or(OpId(0));
     let mut at = 0;
     while at < own.len() {
-        let first = own[at];
+        let first = &own[at];
         let (mut last, mut next) = (first.end, at + 1);
         let short = |life: &Life| {
             let from = own.partition_point(|other| other.start <= life.start);
             own.partition_point(|other| other.start <= life.end) - from < longest
         };
         let mut fits = first.movable && short(first);
-        while let Some(life) = own.get(next).filter(|life| life.start <= last) {
-            fits &= short(life);
+        while fits && let Some(life) = own.get(next).filter(|life| life.start <= last) {
+            fits = short(life);
             last = last.max(life.end);
             next += 1;
         }

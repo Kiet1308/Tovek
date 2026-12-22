@@ -18,7 +18,7 @@ use crate::{
 };
 use std::cell::RefCell;
 
-thread_local! { static WORK: RefCell<Workspace> = RefCell::default(); }
+thread_local! { static WORK: RefCell<Option<Box<Workspace>>> = RefCell::default(); }
 
 pub(super) fn run<'a>(
     request: Request<'a>,
@@ -60,14 +60,14 @@ pub(super) fn run<'a>(
         report.attempts = 1;
     }
     // Taken, not borrowed: what a panic leaves behind is no good for the next.
-    let mut work = WORK.take();
+    let mut work = WORK.take().unwrap_or_default();
     if !request.analysis && report.is_none() && !stats::enabled() {
         let done = run::source(&chunk, &settings, &mut work);
-        WORK.set(work);
+        WORK.set(Some(work));
         return done.map(|source| DecompileArtifact { source, upvalue_analysis: None }).map_err(refusal);
     }
     let done = run::seen(&chunk, &settings, options.compact_annotations, &mut work);
-    WORK.set(work);
+    WORK.set(Some(work));
     let seen = done.map_err(|stop| {
         if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
             report.functions = vec![Route::refused(&chunk, proto, fault.pc, fault.reason)];

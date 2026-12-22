@@ -290,6 +290,19 @@ pub(in crate::engine) struct Tree {
 }
 
 impl Tree {
+    /// Its storage, for the next one.
+    pub fn emptied(self) -> Self {
+        macro_rules! emptied {
+            ($($name:ident),+) => {
+                Self { $($name: { let mut all = self.$name; all.clear(); all },)+ ..Self::default() }
+            };
+        }
+        emptied!(
+            exprs, expr_lines, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
+            functions, vectors
+        )
+    }
+
     /// The bytes of a name: a string of the chunk, or a text of the tree.
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {

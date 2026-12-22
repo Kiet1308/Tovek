@@ -173,6 +173,14 @@ impl<'t> Pool<'t> {
         slot
     }
 
+    /// One that may well be there already.
+    fn word_of(&mut self, name: &str) -> Word {
+        match self.slots[self.slot(name)].checked_sub(1) {
+            Some(known) => Word(known),
+            None => self.word(name.to_owned()),
+        }
+    }
+
     fn word(&mut self, name: impl Into<Cow<'t, str>>) -> Word {
         let name = name.into();
         let slot = self.slot(&name);

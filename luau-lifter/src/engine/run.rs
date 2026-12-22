@@ -46,6 +46,7 @@ pub(in crate::engine) enum Stop {
 pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
+    tree: Tree,
 }
 
 #[derive(Default)]
@@ -181,10 +182,12 @@ fn copied(
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = timed(Stage::Facts, || Program::new(chunk, settings.key, settings.replaceable));
     let (tree, names) = named(&program, settings, work, None)?;
-    timed(Stage::Print, || {
+    let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
         print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
-    })
+    });
+    work.tree = tree.emptied();
+    text
 }
 
 /// The same source, and all that [`super::report`] tells of it. `brief`:
@@ -218,14 +221,14 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build } = work;
+    let Workspace { planner, build, tree } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {
         Default::default()
     };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
-    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
+    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();

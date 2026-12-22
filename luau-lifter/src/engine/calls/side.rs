@@ -141,8 +141,11 @@ pub(super) struct Side<'a> {
     /// By block: the start of the loop around it, or of the next one out if it
     /// starts one itself.
     around: OnceCell<Vec<u32>>,
-    /// By block: the last one all ways to it pass, its own number for the first.
-    above: OnceCell<Vec<u32>>,
+    /// By block: its place in an order where all blocks that every way to them
+    /// passes it for stand right behind it, and the end of those.
+    below: OnceCell<Vec<(u32, u32)>>,
+    /// By value: see [`Self::captured`].
+    captured: OnceCell<Vec<bool>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
 }
@@ -162,7 +165,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), above: OnceCell::new(), uses: OnceCell::new() }
+        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -396,40 +399,26 @@ impl<'a> Side<'a> {
 
     /// Whether every way to an operation passes another one.
     pub fn dominates(&self, first: OpId, then: OpId) -> bool {
-        let (first_block, mut block) = (self.ir.op(first).block, self.ir.op(then).block);
-        if first_block == block {
+        let (first_block, then_block) = (self.ir.op(first).block, self.ir.op(then).block);
+        if first_block == then_block {
             return first < then;
         }
-        // Every edge but the jump back of a loop goes forwards.
-        let above = self.above.get_or_init(|| {
-            let ir = &self.ir;
-            let mut above: Vec<u32> = (0..ir.blocks.len() as u32).collect();
-            for at in 1..ir.blocks.len() {
-                let mut last = None;
-                for &edge in ir.entries(BlockId(at as u32)) {
-                    let mut from = ir.edges[edge.index()].source.0;
-                    if from as usize >= at {
-                        continue;
-                    }
-                    if let Some(mut other) = last {
-                        while from != other {
-                            if from > other {
-                                from = above[from as usize];
-                            } else {
-                                other = above[other as usize];
-                            }
-                        }
-                    }
-                    last = Some(from);
+        let below = self.below.get_or_init(|| below(&self.ir));
+        let (start, end) = below[first_block.index()];
+        (start..end).contains(&below[then_block.index()].0)
+    }
+
+    /// Whether some closure of the function has a value.
+    pub fn captured(&self, value: ValueId) -> bool {
+        self.captured.get_or_init(|| {
+            let mut captured = vec![false; self.ir.values.len()];
+            for capture in &self.ir.captures {
+                if let Capture::Value(value) | Capture::Shared(value) = *capture {
+                    captured[value.index()] = true;
                 }
-                above[at] = last.unwrap_or(at as u32);
             }
-            above
-        });
-        while block > first_block && above[block.index()] != block.0 {
-            block = BlockId(above[block.index()]);
-        }
-        block == first_block
+            captured
+        })[value.index()]
     }
 
     /// The joins a value is an input of.
@@ -526,6 +515,51 @@ impl<'a> Side<'a> {
         };
         Some(Question { asks, jumps_if: holds, value })
     }
+}
+
+/// See [`Side::below`].
+fn below(ir: &Ir<'_>) -> Vec<(u32, u32)> {
+    let count = ir.blocks.len();
+    // By block: the last one all ways to it pass, its own number for the first.
+    // Every edge but the jump back of a loop goes forwards.
+    let mut above: Vec<u32> = (0..count as u32).collect();
+    for at in 1..count {
+        let mut last = None;
+        for &edge in ir.entries(BlockId(at as u32)) {
+            let mut from = ir.edges[edge.index()].source.0;
+            if from as usize >= at {
+                continue;
+            }
+            if let Some(mut other) = last {
+                while from != other {
+                    if from > other {
+                        from = above[from as usize];
+                    } else {
+                        other = above[other as usize];
+                    }
+                }
+            }
+            last = Some(from);
+        }
+        above[at] = last.unwrap_or(at as u32);
+    }
+    // How many stand below each, and then the places, outer blocks first.
+    let mut size = vec![1; count];
+    for at in (0..count).rev().filter(|&at| above[at] as usize != at) {
+        size[above[at] as usize] += size[at];
+    }
+    let mut places = vec![(0, 0); count];
+    // Where the next one below each goes.
+    let mut free = vec![0; count];
+    let mut next = 0;
+    for at in 0..count {
+        let from = if above[at] as usize == at { &mut next } else { &mut free[above[at] as usize] };
+        let start = *from;
+        *from += size[at];
+        places[at] = (start, start + size[at]);
+        free[at] = start + 1;
+    }
+    places
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

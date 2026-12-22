@@ -225,14 +225,18 @@ impl Speller<'_, '_> {
         if self.free(base, local, recorded) {
             return self.take(local, base, None);
         }
-        let text = self.namer.pool.str(base).to_owned();
-        let between = if text.ends_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
+        let mut counted = self.namer.pool.str(base).to_owned();
+        if counted.ends_with(|c: char| c.is_ascii_digit()) {
+            counted.push('_');
+        }
+        let length = counted.len();
         let mut number = self.name(base).next;
         loop {
-            let counted = format!("{text}{between}{}", number + 2);
+            counted.truncate(length);
+            counted.push_str(itoa::Buffer::new().format(number + 2));
             // `Color`, `Color2`, and not `Color3`.
             let builtin = words::builtin(&counted);
-            let word = self.namer.pool.word(counted);
+            let word = self.namer.pool.word_of(&counted);
             if !builtin && self.free(word, local, false) {
                 self.name(base).next = number + 1;
                 return self.take(local, word, Some((base, number)));

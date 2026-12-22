@@ -610,6 +610,11 @@ pub fn configure_thread_pool(threads: usize) -> Result<(), rayon::ThreadPoolBuil
     builder.build_global()
 }
 
+/// Decompile on the calling thread alone from now on, without a pool.
+pub fn stay_on_one_thread() {
+    engine::schedule::alone();
+}
+
 /// The instructions from which a script's functions are decompiled in parallel.
 const PARALLEL_INSTRUCTIONS: usize = 1024;
 
