@@ -84,21 +84,25 @@ fn rows(lines: &[u32], value: impl Fn(&Build, usize) -> Id) -> String {
     text.strip_prefix("return ").unwrap().to_owned()
 }
 
-fn number(b: &Build, at: usize) -> Id {
-    b.number(at as f64)
+fn word(b: &Build, at: usize) -> Id {
+    b.global(["a", "b", "c", "d"][at % 4])
 }
 
 #[test]
 fn entries_keep_their_rows() {
+    assert_eq!(rows(&[2, 2, 3, 3], word), "{\n\ta, b,\n\tc, d,\n}");
+    assert_eq!(rows(&[2, 3, 5], word), "{\n\ta,\n\tb,\n\n\tc,\n}");
+    // Nobody reads down a column of numbers.
+    let number = |b: &Build, at: usize| b.number(at as f64);
+    assert_eq!(rows(&[2, 3, 5], number), "{ 0, 1, 2 }");
     assert_eq!(rows(&[2, 2, 3, 3], number), "{\n\t0, 1,\n\t2, 3,\n}");
-    assert_eq!(rows(&[2, 3, 5], number), "{\n\t0,\n\t1,\n\n\t2,\n}");
     // All beside the bracket: nothing says that it was open.
-    assert_eq!(rows(&[1, 1], number), "{ 0, 1 }");
+    assert_eq!(rows(&[1, 1], word), "{ a, b }");
     // One without a line has one of its own, if there are enough for all.
-    assert_eq!(rows(&[0, 0, 2, 2], number), "{\n\t0, 1,\n\t2, 3,\n}");
-    assert_eq!(rows(&[0, 0, 0, 4], number), "{\n\t0, 1, 2,\n\n\t3,\n}");
-    assert_eq!(rows(&[0, 0, 4, 4], number), "{\n\t0,\n\t1,\n\t2, 3,\n}");
-    assert_eq!(rows(&[2, 0, 0, 3], number), "{\n\t0, 1, 2,\n\t3,\n}");
+    assert_eq!(rows(&[0, 0, 2, 2], word), "{\n\ta, b,\n\tc, d,\n}");
+    assert_eq!(rows(&[0, 0, 0, 4], word), "{\n\ta, b, c,\n\n\td,\n}");
+    assert_eq!(rows(&[0, 0, 4, 4], word), "{\n\ta,\n\tb,\n\tc, d,\n}");
+    assert_eq!(rows(&[2, 0, 0, 3], word), "{\n\ta, b, c,\n\td,\n}");
     // Above an entry behind a variable stood the code that computes that.
     assert_eq!(rows(&[2, 6], |b, _| b.local("x")), "{\n\tx,\n\tx,\n}");
     // A value made further up says nothing about where the entry ends.
@@ -140,17 +144,17 @@ fn constants_are_measured_to_what_follows() {
             vec![branch, (b.step("after").0, 40)]
         })
     };
-    assert!(text(|b| b.array(&[b.number(1.0), b.number(2.0)]), 6).contains("\treturn { 1, 2 }\n"));
-    assert!(text(|b| b.array(&[b.number(1.0), b.number(2.0)]), 7).contains("\treturn {\n\t\t1,\n"));
+    assert!(text(|b| b.array(&[b.string("a"), b.string("b")]), 6).contains("\treturn { \"a\", \"b\" }\n"));
+    assert!(text(|b| b.array(&[b.string("a"), b.string("b")]), 7).contains("\treturn {\n\t\t\"a\",\n"));
     // No `end` stands between a body and the `elseif` below it.
     let chain = |line: u32| {
         program(|b| {
-            let last = (b.give(&[b.on(2, b.array(&[b.number(1.0), b.number(2.0)]))]).0, 2);
+            let last = (b.give(&[b.on(2, b.array(&[b.string("a"), b.string("b")]))]).0, 2);
             let branch = b.branch(&[(b.global("c"), &[last]), (b.on(line, b.not(b.global("d"))), &[])], &[]);
             vec![branch]
         })
     };
-    assert!(chain(5).contains("\treturn { 1, 2 }\n") && chain(6).contains("\treturn {\n\t\t1,\n"));
+    assert!(chain(5).contains("\treturn { \"a\", \"b\" }\n") && chain(6).contains("\treturn {\n\t\t\"a\",\n"));
     // One entry may have a comment, and a table inside takes lines as well.
     assert!(text(|b| b.array(&[b.number(1.0)]), 20).contains("\treturn { 1 }\n"));
     let tables = |b: &Build| b.array(&[b.array(&[b.number(1.0)]), b.array(&[b.number(2.0)])]);
@@ -158,7 +162,7 @@ fn constants_are_measured_to_what_follows() {
     assert!(text(tables, 9).contains("\treturn {\n\t\t{ 1 },\n"));
     // An entry that is no constant is stored on its own line, and has none.
     assert!(
-        text(|b| b.array(&[b.local("x"), b.array(&[]), b.number(1.0), b.number(2.0)]), 30).contains("{ x, {}, 1, 2 }")
+        text(|b| b.array(&[b.local("x"), b.array(&[]), b.string("a"), b.string("b")]), 30).contains("{ x, {}, \"a\", \"b\" }")
     );
 }
 
@@ -206,13 +210,13 @@ fn arguments_keep_their_lines() {
     // The bracket below takes one of the lines up to the next statement.
     let table = |after: u32| {
         program(|b| {
-            let table = b.on(3, b.array(&[b.number(1.0), b.number(2.0)]));
+            let table = b.on(3, b.array(&[b.string("a"), b.string("b")]));
             let call = b.parts(b.on(1, b.call(b.global("f"), &[b.global("x"), table])), &[(0, 2), (1, 3)]);
             vec![(b.run(call).0, 1), (b.step("g").0, after)]
         })
     };
-    assert!(table(7).starts_with("f(\n\tx,\n\t{ 1, 2 }\n)"));
-    assert!(table(8).starts_with("f(\n\tx,\n\t{\n\t\t1,"));
+    assert!(table(7).starts_with("f(\n\tx,\n\t{ \"a\", \"b\" }\n)"));
+    assert!(table(8).starts_with("f(\n\tx,\n\t{\n\t\t\"a\","));
     assert_eq!(after_function(3), "f(function()\n\tg()\nend, x)");
     assert!(after_function(4).starts_with("f(\n\tfunction()\n"));
 }

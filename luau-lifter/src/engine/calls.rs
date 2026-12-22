@@ -139,6 +139,7 @@ fn find<'a>(
             slots: raw.iter().map(|_| OnceCell::new()).collect(),
             marks: raw.iter().map(|_| OnceCell::new()).collect(),
             likenesses: raw.iter().map(|_| OnceCell::new()).collect(),
+            named: raw.iter().map(|_| OnceCell::new()).collect(),
             functions: raw.iter().map(|_| OnceCell::new()).collect(),
             shapes: raw.iter().map(|_| Default::default()).collect(),
             outer: Starts::new(lines),
@@ -263,6 +264,8 @@ struct Finder<'r, 's, 'a, 'w> {
     marks: Vec<OnceCell<Vec<u64>>>,
     /// See [`Self::likeness`].
     likenesses: Vec<OnceCell<u64>>,
+    /// See [`Self::has_name`].
+    named: Vec<OnceCell<bool>>,
     /// By upvalue: where the function in it is made, if it is one.
     functions: Vec<OnceCell<Vec<Option<(ProtoId, Pc)>>>>,
     /// How each function goes on, as it is and with its calls put back.
@@ -496,14 +499,13 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// call or stored right away was in a register that is free again behind
     /// that.
     fn has_name(&self, id: ProtoId) -> bool {
-        let Some(creation) = self.site(id) else { return false };
-        let Some(home) = self.raw(creation.home) else { return false };
-        let ir = &home.ir;
-        let made = ir.by_pc[creation.pc.index()];
-        if !ir.op(made).closure.known() {
-            return false;
-        }
-        self.stays(home, ValueId(ir.op(made).writes.start), made)
+        *self.named[id.index()].get_or_init(|| {
+            let Some(creation) = self.site(id) else { return false };
+            let Some(home) = self.raw(creation.home) else { return false };
+            let ir = &home.ir;
+            let made = ir.by_pc[creation.pc.index()];
+            ir.op(made).closure.known() && self.stays(home, ValueId(ir.op(made).writes.start), made)
+        })
     }
 
     /// The table a function is written in, and the name there. Luau copies those
@@ -627,10 +629,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         if bare {
             let count = copies.len();
             self.bare((id, side), starts, &mut copies, scratch);
-            if copies.iter().any(|copy| self.handed(side, &copies, copy).is_none()) {
-                copies.truncate(count);
-            }
+            let bare: Vec<OpId> = copies[count..].iter().map(|copy| copy.found.start).collect();
             copies.sort_by_key(|copy| copy.found.start);
+            if !bare.is_empty() && copies.iter().any(|copy| self.handed(side, &copies, copy).is_none()) {
+                copies.retain(|copy| bare.binary_search(&copy.found.start).is_err());
+            }
         }
         copies
     }
@@ -1035,7 +1038,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             self.unsaid.extend(unsaid);
         }
         for call in calls {
-            if all[..copies.len()].iter().any(|outer| (outer.start..outer.end).contains(&call.start)) {
+            let outer = all[..copies.len()].partition_point(|outer| outer.end <= call.start);
+            if all[..copies.len()].get(outer).is_some_and(|outer| outer.start <= call.start) {
                 continue;
             }
             let reader = ir.by_pc[call.start.index()];
@@ -1086,9 +1090,9 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId, reader: OpId)
         };
         // Behind a loop that starts with the copy, its variable is a result.
         let result = |found: &Found<'_>| found.start < reader && found.results.iter().any(|result| result.1 == value);
-        let of = copies.iter().map(|copy| &copy.found).find(|found| {
-            op < found.end && (op > found.start || op == found.start && (made || result(found)))
-        });
+        // They stand in order.
+        let next = copies.get(copies.partition_point(|copy| copy.found.end <= op)).map(|copy| &copy.found);
+        let of = next.filter(|found| op > found.start || op == found.start && (made || result(found)));
         let Some(found) = of else {
             let pc = ir.op(op).pc;
             return Some(if made { ssa::Place::Made { pc, reg } } else { ssa::Place::Entered { pc, reg } });

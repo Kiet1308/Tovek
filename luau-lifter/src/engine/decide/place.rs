@@ -380,8 +380,11 @@ impl Walk<'_, '_> {
     }
 
     /// `` `a{b}` `` is a call of `format` on the text.
-    fn is_text(&self, reader: OpId) -> bool {
+    fn is_text(&self, mut reader: OpId) -> bool {
         let ir = self.ir;
+        while self.plan.acts[reader.index()] == Act::Forward {
+            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+        }
         ir.op(reader).code == LOP_NAMECALL
             && matches!(ir.constant(reader), Some(&Constant::String(name)) if self.program.string(name) == Some(b"format"))
             && ir.maker(ir.operands(reader)[0]).is_some_and(|object| ir.op(object).code == LOP_LOADK)
