@@ -339,12 +339,12 @@ impl<'a> Program<'a> {
 
     /// By the number of its name, which counts from 1.
     pub fn fixed_global(&self, name: usize) -> bool {
-        self.libraries && self.globals[name - 1] & (BUILTIN | WRITTEN) == BUILTIN
+        self.libraries && self.globals.get(name.wrapping_sub(1)).is_some_and(|known| known & (BUILTIN | WRITTEN) == BUILTIN)
     }
 
     /// Whether every member of the global is fixed.
     pub fn fixed_library(&self, name: usize) -> bool {
-        self.libraries && self.globals[name - 1] & (LIBRARY | WRITTEN) == LIBRARY
+        self.libraries && self.globals.get(name.wrapping_sub(1)).is_some_and(|known| known & (LIBRARY | WRITTEN) == LIBRARY)
     }
 
     /// Library functions keep the signatures they have at load.
@@ -663,8 +663,26 @@ mod tests {
             assert_eq!((program.holds(library, 0), program.holds(library, 1)), (None, Some(step)));
             assert_eq!(program.parent(library), Some(main));
             assert!(program.made_once(library) && program.creation(main).is_none());
+            // Through a function that only hands it on.
+            assert!(program.slots(id("resetter"))[0].written);
             assert!(program.proto(id("operands")).returns_one && !program.proto(id("written")).returns_one);
         });
+    }
+
+    /// Luau never writes a copied value. If a chunk does, nothing is known.
+    #[test]
+    fn a_copy_that_is_written_is_not_constant() {
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        let named = |function: &Function| chunk.string_table[function.function_name - 1] == b"spin";
+        let spin = chunk.functions.iter().position(|function| function.function_name != 0 && named(function)).unwrap();
+        assert!(Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
+        for word in &mut chunk.functions[spin].instructions {
+            if let Instruction::BC { op_code: code @ LOP_GETUPVAL, .. } = word {
+                *code = LOP_SETUPVAL;
+            }
+        }
+        assert!(!Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
     }
 
     #[test]
@@ -684,7 +702,7 @@ mod tests {
         let math = chunk.string_table.iter().position(|text| *text == b"math").unwrap() + 1;
         assert!(Program::new(&chunk, 1, false).fixed_library(math));
         // One store makes this one anybody's, and no other.
-        let main = &mut chunk.functions[12];
+        let main = &mut chunk.functions[chunk.main];
         main.constants.push(Constant::String(math));
         let store = Instruction::BC { op_code: LOP_SETGLOBAL, a: 0, b: 0, c: 0, aux: main.constants.len() as u32 - 1 };
         main.instructions.extend([store, Instruction::BC { op_code: LOP_NOP, a: 0, b: 0, c: 0, aux: 0 }]);

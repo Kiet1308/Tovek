@@ -175,7 +175,12 @@ fn place(ir: &Ir<'_>, id: ValueId) -> Place {
 /// every register they write, or none if control enters or leaves elsewhere.
 pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<Restored> {
     let (first, last) = (ir.op(start).pc, ir.op(end).pc);
-    if first == last {
+    // It has words, and control gets behind it.
+    if first == last || !ir.block(ir.op(end).block).live {
+        return None;
+    }
+    let across = |pack: &Pack| pack.producer < start && pack.consumer.known() && pack.consumer >= end;
+    if ir.packs.iter().any(across) {
         return None;
     }
     let inside = |pc: usize| (first.index()..last.index()).contains(&pc);

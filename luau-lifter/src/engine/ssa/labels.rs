@@ -100,14 +100,17 @@ impl Builder<'_, '_> {
         }
         if moved {
             // Blocks start at other places than the jumps said.
-            let work = &mut *self.work;
-            work.lead.fill(false);
-            for jump in &work.jumps {
-                let op = self.ir.op(jump.op);
-                work.lead[op.end.index()] = true;
-                work.lead[op.pc.index()] |= op.form == Form::Step;
-                if work.exits[jump.op.index()] != NOWHERE {
-                    work.lead[work.exits[jump.op.index()] as usize] = true;
+            self.work.lead.fill(false);
+            for at in 0..self.work.jumps.len() {
+                let id = self.work.jumps[at].op;
+                let op = *self.ir.op(id);
+                self.work.lead[op.end.index()] = true;
+                if op.form == Form::Step {
+                    let start = self.step_start(id);
+                    self.work.lead[start] = true;
+                }
+                if self.work.exits[id.index()] != NOWHERE {
+                    self.work.lead[self.work.exits[id.index()] as usize] = true;
                 }
             }
         }

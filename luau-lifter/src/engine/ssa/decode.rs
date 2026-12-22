@@ -171,8 +171,8 @@ impl Builder<'_, '_> {
                         && let [Instruction::E { op_code: LOP_JUMPX, e }, over, ..] = code[pc + 1..]
                         && matches!(over, Instruction::AD { op_code, d: -2, .. } if JUMPS.has(op_code))
                     {
-                        (form, end) = (Form::Dead, pc + 2);
-                        self.push(pc, end, op, form, NOWHERE);
+                        end = pc + 2;
+                        self.push(pc, end, LOP_NOP, Form::Dead, NOWHERE);
                         (far, pc) = (Some((pc + 2).wrapping_add_signed(e as isize) as u32), end);
                         continue;
                     }
@@ -222,9 +222,12 @@ impl Builder<'_, '_> {
                     }
                 }
                 self.work.lead[target as usize] = true;
-                self.work.lead[pc] |= form == Form::Step;
             }
             let id = self.push(pc, end, op, form, target);
+            if form == Form::Step {
+                let start = self.step_start(id);
+                self.work.lead[start] = true;
+            }
             self.ir.ops[id.index()].builtin = builtin;
             match op {
                 LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => self.work.headers.push(id),
@@ -244,6 +247,18 @@ impl Builder<'_, '_> {
         match self.work.headers.pop() {
             Some(open) => Err(self.ir.op(open).pc.fault("a loop without an end")),
             None => Ok(()),
+        }
+    }
+
+    /// Where the block of a step begins: at the longer jump it was given, which
+    /// is where a `continue` goes.
+    pub(super) fn step_start(&self, step: OpId) -> usize {
+        let ir = &self.ir;
+        let pc = ir.op(step).pc.index();
+        match step.0.checked_sub(1).map(|before| ir.op(OpId(before))) {
+            // It is the only one that has a JUMPX in it.
+            Some(before) if before.end.0 == before.pc.0 + 2 && opcode(ir.code[pc - 1]) == LOP_JUMPX => before.pc.index(),
+            _ => pc,
         }
     }
 
