@@ -4,7 +4,7 @@
 //! nothing, and so reads nothing either.
 
 use super::{Act, LiteralId, Operands, Plan};
-use crate::{engine::ssa::*, instruction::Instruction, op_code::OpCode::*};
+use crate::{deserializer::constant::Constant, engine::ssa::*, instruction::Instruction, op_code::OpCode::*};
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
@@ -47,8 +47,12 @@ impl Operands {
             let id = OpId(at as u32);
             let needed = op.writes.range().any(|value| self.used(ir, ValueId(value as u32)));
             let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
-            // A function nobody calls is still something to read.
-            if !needed && !open && !op.effect.acts() && !op.closure.known() {
+            // A function nobody calls is still something to read, and so are the
+            // names and constants of a table.
+            let tells = op.closure.known()
+                || op.code == LOP_DUPTABLE
+                    && matches!(ir.constant(id), Some(Constant::TableWithConstants(pairs)) if pairs.iter().any(|pair| pair.1 >= 0));
+            if !needed && !open && !op.effect.acts() && !tells {
                 continue;
             }
             for &read in &ir.reads[op.reads.range()] {
