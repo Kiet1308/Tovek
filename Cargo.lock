@@ -107,12 +107,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f8cb5d814eb646a863c4f24978cff2880c4be96ad8cde2c0f0678732902e271"
 
 [[package]]
-name = "arrayvec"
-version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50"
-
-[[package]]
 name = "ast"
 version = "3.0.0-beta.1"
 dependencies = [
@@ -955,8 +949,6 @@ dependencies = [
  "itoa",
  "lazy_static",
  "mimalloc",
- "nom",
- "nom-leb128",
  "num_enum",
  "parking_lot",
  "petgraph",
@@ -1058,17 +1050,6 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
-]
-
-[[package]]
-name = "nom-leb128"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52a73b6c3a9ecfff12ad50dedba051ef838d2f478d938bb3e6b3842431028e62"
-dependencies = [
- "arrayvec",
- "nom",
- "num-traits",
 ]
 
 [[package]]
