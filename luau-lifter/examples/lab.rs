@@ -1,7 +1,8 @@
 //! lab MODE LIST.tsv [OUT]          run one part of the new core on every file of a list; OUT is a folder, or a file NAME.txt
 //! lab MODE=OTHER LIST.tsv          run two and compare their texts
 //! lab MODE,OTHER,.. LIST.tsv       the least time of each over 12 turns; with LAB_THREADS=1
-//! LIST: tab separated, `_ name path key`. Errors are counted by text without digits; LAB_THREADS=1 to time.
+//! LIST: tab separated, `_ name path key`. Errors are counted by text without digits; LAB_THREADS=1 to time,
+//! LAB_STACK=bytes for each thread.
 use luau_lifter::engine::lab;
 use rayon::prelude::*;
 use std::{collections::BTreeMap, fs, time::Instant};
@@ -22,7 +23,8 @@ fn main() {
         })
         .collect();
     let threads = std::env::var("LAB_THREADS").ok().and_then(|n| n.parse().ok()).unwrap_or(20);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(luau_lifter::DECOMPILE_STACK_BYTES).build().unwrap();
+    let stack = std::env::var("LAB_STACK").ok().and_then(|n| n.parse().ok()).unwrap_or(luau_lifter::DECOMPILE_STACK_BYTES);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(stack).build().unwrap();
     if std::env::var_os("LAB_PANIC").is_none() {
         std::panic::set_hook(Box::new(|_| {}));
     }

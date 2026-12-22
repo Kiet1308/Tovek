@@ -34,6 +34,9 @@ pub(in crate::engine) struct Settings<'a> {
     pub longest: usize,
 }
 
+/// So many blocks one in the other are the most Luau's parser takes.
+const DEEPEST: u32 = 1000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) enum Stop {
     /// A function that has no source form, or none that is proven right.
@@ -264,6 +267,10 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         at += 1;
     }
     build.finish(program, &mut tree);
+    // Names and text are found by recursion.
+    if tree.stmts.len() > DEEPEST as usize && tree.depth() > DEEPEST {
+        return Err(Stop::Refused(program.main(), Pc(0).fault("statements nested deeper than Luau reads")));
+    }
     Ok(tree)
 }
 

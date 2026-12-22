@@ -23,6 +23,10 @@ pub(super) struct Meeting {
     value: ValueId,
 }
 
+/// By block and register: a gigabyte for what follows from it. The largest
+/// real functions have a hundredth of that.
+const MOST_HELD: usize = 1 << 26;
+
 /// An open pack and the register it starts at.
 #[derive(Clone, Copy)]
 struct Open {
@@ -93,6 +97,9 @@ impl Builder<'_, '_> {
     pub(super) fn values(&mut self) -> Result<(), Fault> {
         let width = usize::from(self.function.max_stack_size);
         let size = width * self.ir.blocks.len();
+        if size > MOST_HELD {
+            return Err(Pc(0).fault("a function too large to follow its registers"));
+        }
         self.held = std::mem::take(&mut self.work.held);
         if self.held.len() < size {
             self.held.resize(size, UNSET);

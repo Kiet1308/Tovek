@@ -15,6 +15,10 @@
 
 use super::{region::Frame, *};
 
+/// A thousand real scripts have thirty flags together. Forged code with a jump
+/// over the next one in every line would take hours.
+const MOST: usize = 1000;
+
 /// A stretch the exits skip, until the walk gets there.
 #[derive(Clone, Copy)]
 pub(super) struct Skipped {
@@ -54,6 +58,7 @@ impl Flow<'_, '_> {
         };
         let flag = match self.work.flags.iter().position(|&flag| flag == (list, behind, to)) {
             Some(flag) => flag,
+            None if self.work.flags.len() == MOST => return Err(self.fault(last, "more jumps past code than any source has")),
             None => {
                 self.work.flags.push((list, behind, to));
                 self.work.flags.len() - 1

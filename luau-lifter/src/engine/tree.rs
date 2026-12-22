@@ -318,6 +318,27 @@ impl Tree {
         self.stmt_lines.get(statement).copied().unwrap_or_default()
     }
 
+    /// How deep statements stand one in the other. Those of a body come before
+    /// the one it belongs to.
+    pub fn depth(&self) -> u32 {
+        let mut deep = vec![0u32; self.stmts.len()];
+        for at in 0..self.stmts.len() {
+            let inside = |body: List| body.range().filter(|&inner| inner < at).map(|inner| deep[inner] + 1).max().unwrap_or(0);
+            deep[at] = match self.stmts[at] {
+                Stmt::If { arms, other } => {
+                    self.arms[arms.range()].iter().map(|arm| inside(arm.body)).fold(inside(other), u32::max)
+                }
+                Stmt::While { body, .. }
+                | Stmt::Repeat { body, .. }
+                | Stmt::Count { body, .. }
+                | Stmt::Each { body, .. }
+                | Stmt::Do(body) => inside(body),
+                _ => 0,
+            };
+        }
+        deep.into_iter().max().unwrap_or(0)
+    }
+
     /// Calls `visit` with every operand of an expression, in the order they
     /// are evaluated.
     pub fn operands(&self, id: Id, visit: &mut impl FnMut(Id)) {
