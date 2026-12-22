@@ -167,6 +167,13 @@ fn a_lone_leaving_else_is_a_guard() {
 fn what_happens_anyway_is_not_said() {
     check("f() return", "f()");
     check("if a then f() g() else return end", "if a then f() g() end");
+    check(
+        "if a then k() end if b then f() if c then g() return end return end",
+        "if a then k() end if b then f() if c then g() end end",
+    );
+    stays("if a then f() return end if b then return end g()");
+    stays("f() if a then return end");
+    stays("while a do if b then f() return end end");
     check("for i = 1, 2 do if a then f() else continue end end", "for i = 1, 2 do if a then f() end end");
     stays("if a then return end f()");
     stays("repeat if a then f() else continue end until b");
