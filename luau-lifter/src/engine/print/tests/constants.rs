@@ -93,6 +93,21 @@ fn strings_are_escaped_as_little_as_possible() {
     }
 }
 
+/// A text that looks like another one, or that shows the code behind it in
+/// another order than it runs.
+#[test]
+fn what_nobody_sees_is_escaped() {
+    assert_eq!(value(|b| b.string("ad\u{200b}min")), "\"ad\\226\\128\\139min\"");
+    assert_eq!(value(|b| b.string("\u{202e}1 é \u{2066}\u{feff}")), r#""\226\128\1741 é \226\129\166\239\187\191""#);
+    let format = value(|b| b.one(b.method(b.string("\u{202e}%*"), "format", &[b.global("x")])));
+    assert_eq!(format, r#"(("\226\128\174%*"):format(x))"#);
+    let prose = "first line\nsecond line\n\u{202e}end";
+    assert!(value(|b| b.string(prose)).starts_with("\"first line\\n"));
+    // What joins and colors the parts of a picture stays.
+    let family = "👨\u{200d}👩 ❤\u{fe0f}";
+    assert_eq!(value(|b| b.string(family)), format!("\"{family}\""));
+}
+
 #[test]
 fn prose_stands_between_long_brackets() {
     let long = |text: &str| value(|b| b.string(text));

@@ -266,8 +266,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let Expr::Call { callee, args, count, marks } = self.tree.expr(id) else { unreachable!("a call") };
         if marks.restored {
             self.restored += 1;
-            let site = &mut self.at.site;
-            if site.quoted { site.hidden = true } else { site.due = true }
+            self.at.site.due = true;
         }
         let start = self.out.len();
         self.grouped(marks.grouped || self.prefix_groups(callee), callee)?;
@@ -805,7 +804,7 @@ pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> 
                 _ => return false,
             },
             '\n' | '\r' | '\t' | '\x0C' => {}
-            c if c.is_control() => return false,
+            c if super::literal::hides(c) => return false,
             _ => {}
         }
     }
