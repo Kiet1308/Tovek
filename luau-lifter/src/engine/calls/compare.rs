@@ -37,6 +37,7 @@ pub(super) enum Variable {
     Value(Held),
     /// A register that closures share.
     Cell(Reg),
+    /// The first of its upvalues that is this variable.
     Slot(u8),
     Unknown,
 }
@@ -258,6 +259,8 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub caller: &'x Side<'a>,
     /// By upvalue of the function.
     pub places: &'x [Variable],
+    /// By upvalue of the caller: the first that is the same variable.
+    pub slots: &'x [u8],
     /// Those of them that are registers the closures of the caller share.
     pub cells: Vec<(u8, Reg)>,
     /// Parameters the function writes itself.
@@ -280,7 +283,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn new(
         pool: &'x mut Pool<'p>,
         (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
-        (caller, start): (&'x Side<'a>, OpId),
+        (caller, slots, start): (&'x Side<'a>, &'x [u8], OpId),
         (looped, bare): (bool, bool),
         scratch: &mut Scratch<'a>,
     ) -> Self {
@@ -293,6 +296,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             helper,
             caller,
             places,
+            slots,
             cells: cells.collect(),
             written,
             start,
@@ -450,7 +454,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     Variable::Cell(reg) => self.now.entries[spot.cells as usize + self.cell(reg)],
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
-                        if ir.op(spot.next).code != LOP_GETUPVAL || Word::from(ir.word(spot.next)).b != slot {
+                        if ir.op(spot.next).code != LOP_GETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
                             return None;
                         }
                         let entry = self.made(spot.next, 0);
@@ -474,7 +478,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     }
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
-                        if ir.op(spot.next).code != LOP_SETUPVAL || Word::from(ir.word(spot.next)).b != slot {
+                        if ir.op(spot.next).code != LOP_SETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
                             return None;
                         }
                         let seen = self.seen(spot.next, 0);
@@ -489,6 +493,10 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 None => self.act(op, spot),
             },
         }
+    }
+
+    pub fn slot(&self, slot: u8) -> u8 {
+        self.slots[usize::from(slot)]
     }
 
     /// The place of a shared register among [`Self::cells`].
@@ -605,6 +613,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 Some(seen) => seen.constant.map_or(Entry::Same(seen.held), Entry::Own),
                 None => Entry::Unknown,
             };
+            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   HOLDS r{} at {at:?} {entry:?}", self.cells[index].1.0); }
             self.now.entries.push(entry);
         }
         start
@@ -711,6 +720,11 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// Whether a value of the function is what the caller has. Notes what
     /// follows of it; [`Self::undo`] takes that back.
     pub fn unify(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
+        let r = self.unify_(entry, seen);
+        if r.is_none() && std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   DIFFERS {entry:?} = {:?} / {seen:?}", self.resolve(entry)); }
+        r
+    }
+    pub fn unify_(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
         self.steps = self.steps.checked_sub(1)?;
         match self.resolve(entry) {
             Entry::Same(held) => (held == seen.held && seen.held.value.known()).then_some(()),
