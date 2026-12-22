@@ -90,6 +90,9 @@ pub(in crate::engine) struct Workspace {
     /// By variable: what it is in the tree, and how many values it takes.
     locals: Vec<Local>,
     stores: Vec<u32>,
+    /// By variable, in a function that has powers: the number it always is, or
+    /// NaN.
+    numbers: Vec<f64>,
     /// `local x` alone, by the operation of the statement below; above a loop
     /// without a header by its step.
     before: Vec<(OpId, VarId)>,
@@ -193,7 +196,7 @@ pub(in crate::engine) fn function<'a>(
 
 impl Builder<'_, '_> {
     fn start(&mut self) {
-        let (ir, plan) = (self.ir, self.plan);
+        let (program, ir, plan) = (self.program, self.ir, self.plan);
         let work = &mut *self.work;
         work.drafts.clear();
         work.open.clear();
@@ -209,6 +212,10 @@ impl Builder<'_, '_> {
             if variable.known() {
                 work.stores[variable.index()] += 1;
             }
+        }
+        work.numbers.clear();
+        if program.proto(ir.proto()).ops.has(LOP_POWK) {
+            work.numbers.resize(plan.vars.len(), f64::NAN);
         }
         work.locals.clear();
         work.before.clear();
