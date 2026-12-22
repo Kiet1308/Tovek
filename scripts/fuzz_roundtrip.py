@@ -1128,6 +1128,12 @@ def run_seed(args, seed):
             again = check(args, units, case, opt, debug, 1, profile[3])
             if again[0] == "passed":
                 (status, detail), profile, level_dependent = again, (opt, debug, 1, profile[3]), True
+        if status == "failed" and out_opt == 0 != opt and source_differs(args, units, case, opt, debug):
+            # -O0 makes every `{}` empty, -O1 as large as its stores ask for:
+            # `#` of a list with holes tells.
+            again = check(args, units, case, opt, debug, opt, profile[3])
+            if again[0] == "passed":
+                (status, detail), profile, level_dependent = again, (opt, debug, opt, profile[3]), True
         row = {"seed": seed, "families": families, "opt": opt, "debug": debug, "out_opt": profile[2],
                "mutation": profile[3] is not None, "status": status, "detail": detail}
         if level_dependent:
