@@ -95,7 +95,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if self.source.known()
             && bare(at)
             && at + 1 < end
-            && !bare(at + 1)
             && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
         {
             return blank;
@@ -280,7 +279,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 Some(last) => self.tree.args[last],
                 None => return false,
             },
-            Stmt::Compound { op, target, value } if self.groups(op, target, value).1 => return true,
             Stmt::Compound { value, .. } => value,
             _ => return false,
         };
@@ -296,7 +294,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 | Expr::Table { .. }
                 | Expr::Function(_)
                 | Expr::VarArg => return false,
-                Expr::Unary { op, value } if !self.unary_groups(op, value) => value,
+                Expr::Unary { op, value } if !self.unary_groups(op, value) => {
+                    place = Place::Alone;
+                    value
+                }
                 Expr::Binary { op, left, right } if !self.groups(op, left, right).1 => {
                     place = Place::of(op);
                     right
@@ -306,6 +307,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     if self.strength_of(last, Place::Alone) <= self.strength_of(id, Place::Alone) {
                         return true;
                     }
+                    place = Place::Alone;
                     last
                 }
                 _ => return true,

@@ -83,6 +83,13 @@ fn a_call_in_a_string_says_it_at_the_end() {
         vec![b.assign(&[b.global("x")], &[b.one(b.method(b.string("a%*"), "format", &[call]))])]
     });
     assert_eq!(text, format!("x = `a{{(helper())(function()\n\tf()\n\thelper(){SITE}\nend)}}`{SITE}"));
+    // Nor before one, where it would hide the rest of the line.
+    let text = program(|b| {
+        let call = b.one(b.call(b.global("f"), &[b.function(&[], &[b.step("f")])]));
+        let string = b.one(b.method(b.string("%*"), "format", &[call]));
+        vec![b.assign(&[b.global("x")], &[b.binary(b.one(b.restored("helper", &[])), Binary::Concat, string)])]
+    });
+    assert_eq!(text, format!("x = helper() .. `{{f(function()\n\tf()\nend)}}`{SITE}"));
     let long = "first line\nsecond line\nend";
     let text = program(|b| vec![b.run(b.restored("helper", &[b.string(long)])), b.step("f")]);
     assert_eq!(text, format!("helper([[\n{long}]]){SITE}\nf()"));
@@ -122,7 +129,7 @@ fn an_observer_learns_how_every_function_is_written() {
                 b.assign(&[named("b")], &[method]),
                 b.assign(&[named("OnClientInvoke")], &[b.function(&[], &[])]),
                 // Tried on one line first, which must leave nothing behind.
-                b.run(b.call(b.global("run"), &[b.string("é".repeat(118)), anonymous])),
+                b.run(b.call(b.global("run"), &[b.string("é".repeat(100)), anonymous])),
             ]
         },
         false,

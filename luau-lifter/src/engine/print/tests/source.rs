@@ -100,6 +100,9 @@ fn entries_keep_their_rows() {
     assert_eq!(rows(&[2, 0, 0, 3], number), "{\n\t0, 1, 2,\n\t3,\n}");
     // Above an entry behind a variable stood the code that computes that.
     assert_eq!(rows(&[2, 6], |b, _| b.local("x")), "{\n\tx,\n\tx,\n}");
+    // A value made further up says nothing about where the entry ends.
+    let above = |b: &Build, at: usize| if at == 1 { b.one(b.on(1, b.call(b.global("f"), &[]))) } else { b.number(0.0) };
+    assert_eq!(rows(&[2, 4, 5], above), "{\n\t0,\n\n\t(f()),\n\n\t0,\n}".replace("(f())", "f()"));
     // A row the reader would have to scroll for goes on below.
     let long = rows(&[2; 8], |b, _| b.string("x".repeat(30)));
     assert_eq!(long.lines().map(|line| line.matches(',').count()).collect::<Vec<_>>(), [0, 5, 3, 0]);
@@ -138,6 +141,15 @@ fn constants_are_measured_to_what_follows() {
     };
     assert!(text(|b| b.array(&[b.number(1.0), b.number(2.0)]), 6).contains("\treturn { 1, 2 }\n"));
     assert!(text(|b| b.array(&[b.number(1.0), b.number(2.0)]), 7).contains("\treturn {\n\t\t1,\n"));
+    // No `end` stands between a body and the `elseif` below it.
+    let chain = |line: u32| {
+        program(|b| {
+            let last = (b.give(&[b.on(2, b.array(&[b.number(1.0), b.number(2.0)]))]).0, 2);
+            let branch = b.branch(&[(b.global("c"), &[last]), (b.on(line, b.not(b.global("d"))), &[])], &[]);
+            vec![branch]
+        })
+    };
+    assert!(chain(5).contains("\treturn { 1, 2 }\n") && chain(6).contains("\treturn {\n\t\t1,\n"));
     // One entry may have a comment, and a table inside takes lines as well.
     assert!(text(|b| b.array(&[b.number(1.0)]), 20).contains("\treturn { 1 }\n"));
     let tables = |b: &Build| b.array(&[b.array(&[b.number(1.0)]), b.array(&[b.number(2.0)])]);

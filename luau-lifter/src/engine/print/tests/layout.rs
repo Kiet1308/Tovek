@@ -59,6 +59,34 @@ fn short_tables_of_single_words_stay_on_one_line() {
     assert!(message(101 - "return { Message = \"\" }".len()).contains('\n'));
 }
 
+/// What was tried in the sixty columns of a call may stand past column 120,
+/// where a function has no room for its parameters.
+#[test]
+fn a_try_that_leaves_the_line_is_not_what_stays() {
+    let deep = |body: fn(&Build) -> Vec<Line>| {
+        program(|b| {
+            let function = b.function(&["a", "b"], &body(b));
+            nested(b, b.run(b.call(b.global("call"), &[b.string("x".repeat(30)), function])), 25)
+        })
+    };
+    assert!(deep(|_| vec![]).contains("\", function(\n"));
+    assert!(deep(|b| vec![b.step("f")]).contains("\", function(\n"));
+}
+
+#[test]
+fn a_character_is_one_column() {
+    let call = |count: usize| returned(|b| b.call(b.global("f"), &[b.string("é".repeat(count)), b.number(1.0)]));
+    assert!(!call(120 - "return f(\"\", 1)".len()).contains('\n'));
+    assert!(call(121 - "return f(\"\", 1)".len()).contains('\n'));
+    // The room of a value counts from what stands before it, here thirty
+    // characters of two bytes, or the last line of a long string.
+    let call = |b: &Build| b.call(b.global("g"), &[b.global("x"), b.string("y".repeat(70))]);
+    let target = |b: &Build| b.index(b.global("t"), b.string("é".repeat(30)));
+    assert_eq!(program(|b| vec![b.assign(&[target(b)], &[call(b)])]).lines().count(), 1);
+    let long = format!("{}\nsecond line\nend", "first line ".repeat(9));
+    assert_eq!(returned(|b| b.call(b.global("f"), &[b.string(&long), call(b)])).lines().count(), 4);
+}
+
 /// A tab counts four. In a try the three it adds count once more for the
 /// level the entries of a table are on, though it opens no line.
 #[test]

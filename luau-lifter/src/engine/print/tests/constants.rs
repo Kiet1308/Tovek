@@ -150,6 +150,10 @@ fn binary_data_goes_over_several_lines() {
     // Tried on the line of the call, where it cannot stay.
     let call = value(|b| b.call(b.global("f"), &[b.string([0; 300]), b.number(1.0)]));
     assert!(call.starts_with("f(\n\t\"\\0\\0") && call.ends_with("\",\n\t1\n)"));
+    // It would fit there as text, but does not read as such.
+    let leaves = format!("\0{}", "🌿".repeat(64));
+    let call = value(|b| b.call(b.global("f"), &[b.string(&leaves), b.number(1.0)]));
+    assert!(call.starts_with("f(\"\\0\\240\\159"), "{call}");
 }
 
 fn old_program(value: impl Into<RValue>) -> String {
@@ -277,6 +281,14 @@ fn spellings_get_the_parentheses_they_need() {
     };
     assert!(ends(PI) && ends(2.0 * PI) && ends(f64::INFINITY) && ends(PI / 6.0) && ends(180.0 / PI));
     assert!(!ends(8.0 / 11.0) && !ends(1.5));
+    // `x / (math.pi / 2)`, but `x * -math.rad(90)`.
+    let b = Build::default();
+    let product = b.binary(b.global("x"), Binary::Mul, b.unary(Unary::Minus, b.number(PI / 2.0)));
+    let body = [
+        b.assign(&[b.global("x")], &[product]),
+        b.run(b.marked(b.global("f"), &[], CallMarks { grouped: true, ..Default::default() })),
+    ];
+    assert_eq!(b.spelled(&body, &spelling), "x = x * -math.rad(90);\n(f)()");
 }
 
 #[test]
