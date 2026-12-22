@@ -45,7 +45,7 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         }};
     }
     let done = |name: &'static str, what: String| Some((name, what));
-    match dice.below(38) {
+    match dice.below(39) {
         0 => {
             let (a, b) = (dice.below(acting.len()), dice.below(acting.len()));
             let (a, b) = (*acting.get(a)?, *acting.get(b)?);
@@ -301,6 +301,15 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             plan.variable[made.index()] = VarId::NONE;
             plan.reads.iter_mut().filter(|read| **read == made).for_each(|read| *read = of);
             done("no snapshot", format!("{at}"))
+        }
+        37 => {
+            // The second result goes where the first one does.
+            let ops: Vec<_> = ir.ops.iter().filter(|op| op.writes.len() > 1).collect();
+            let writes = ops.get(dice.below(ops.len()))?.writes;
+            let (a, b) = (writes.start as usize + dice.below(writes.len()), writes.start as usize + dice.below(writes.len()));
+            if a == b || !plan.variable[a].known() { return None; }
+            plan.variable[b] = plan.variable[a];
+            done("two results", format!("v{a} v{b}"))
         }
         _ => {
             let (a, b) = (dice.below(plan.vars.len()), dice.below(plan.vars.len()));

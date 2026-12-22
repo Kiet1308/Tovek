@@ -69,6 +69,11 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
+    /// Whether a question in front of a block guards nothing from `end` on.
+    pub(super) fn holds_guard(&self, block: u32, end: u32) -> bool {
+        self.work.guards.iter().any(|guard| !guard.begun && guard.at == block && guard.join <= end)
+    }
+
     /// The statements under the question that stands in front of a block.
     pub(super) fn begin_guard(&mut self, block: u32) -> Result<(), Fault> {
         for index in (0..self.work.guards.len()).rev() {

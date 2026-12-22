@@ -1,5 +1,5 @@
-//! `check`: every function planned and its plan proved. With `+plain`: in the
-//! plain style. Counts functions, not files. `refused`: the functions whose
+//! `check`: every function planned and its plan proved. With `+calls`: with
+//! calls put back; `+plain`: in the plain style. Counts functions, not files. `refused`: the functions whose
 //! plan was refused, with their operations and the plan; `plans`: all of them.
 //! Both go into the one file `SHOWN` names. `mutants`: wrong plans and what the
 //! checks say to them.
@@ -8,9 +8,10 @@ mod mutants;
 
 use super::Job;
 use crate::engine::{
-    check,
+    calls, check,
     decide::{self, *},
     program::Program,
+    run,
     ssa::{self, dump::dump, *},
 };
 use std::{
@@ -48,6 +49,7 @@ pub(super) fn report() -> Option<String> {
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let (mode, plain) = mode.strip_suffix("+plain").map_or((mode, false), |mode| (mode, true));
+    let (mode, calls) = mode.strip_suffix("+calls").map_or((mode, false), |mode| (mode, true));
     if mode == "mutants" {
         return Some(job.chunk(|chunk, key| mutants::run(chunk, key, job.name.unwrap_or("?"), job.bytecode)));
     }
@@ -60,10 +62,18 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let program = Program::new(chunk, key, false);
         let mut values = ssa::Workspace::default();
         let (mut plans, mut checks) = (decide::Workspace::default(), check::Workspace::default());
+        let mut recovered = if calls { calls::recover(&program, &mut values) } else { Default::default() };
+        let mut raw: Vec<_> = (0..chunk.functions.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+        let restored = run::Calls::new(&program, recovered);
         for id in 0..chunk.functions.len() as u32 {
             let place = |fault: Fault| format!("{} p{id} pc{}", job.name.unwrap_or("?"), fault.pc.0);
-            let ir = match ssa::build(&program, ProtoId(id), &[], &mut values) {
-                Ok(ir) => ir,
+            let of = restored.recovered.calls(ProtoId(id));
+            let built = match raw[id as usize].take().filter(|_| of.is_empty()) {
+                Some(ir) => Ok(ir),
+                None => ssa::build(&program, ProtoId(id), of, &mut values),
+            };
+            let ir = match built {
+                Ok(ir) => Ir { called: restored.made_in(ProtoId(id)), ..ir },
                 Err(fault) => {
                     note(format!("ssa: {}", fault.reason), || place(fault));
                     continue;
