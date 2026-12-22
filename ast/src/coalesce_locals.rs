@@ -499,6 +499,72 @@ pub fn declared_locals_exceed_limit(block: &Block) -> bool {
     exceeded && scope(&block.0, 0)
 }
 
+/// Turns the declarations of a function's locals back into stores, for
+/// [`crate::local_declarations::LocalDeclarer`] to declare them anew. A bare
+/// `local v` goes where every path stores into `v` first. Elsewhere it stays,
+/// as `v = nil`: some path reads that nil, a loop below hands `v` from one
+/// turn to the next, or closures share this one variable.
+pub fn strip_own_declarations(body: &mut Block, clear_synthetic_names: bool) {
+    let mut captured = FxHashSet::default();
+    crate::functions::captured(body, &mut captured);
+    strip_declarations(body, clear_synthetic_names, &|local, below|
+        captured.contains(local) || reads_first(below, local) == Some(true));
+}
+
+/// `keeps_nil`: whether a bare declaration of the local, above the
+/// statements, is a store of nil.
+fn strip_declarations(block: &mut Block, clear_synthetic_names: bool, keeps_nil: &dyn Fn(&RcLocal, &[Statement]) -> bool) {
+    let mut index = 0;
+    while let Some((statement, below)) = block.0.get_mut(index..).and_then(<[Statement]>::split_first_mut) {
+        index += 1;
+        for_each_nested_block(statement, &mut |nested| strip_declarations(nested, clear_synthetic_names, keeps_nil));
+        let Statement::Assign(assign) = statement else { continue };
+        if !assign.prefix { continue; }
+        assign.prefix = false;
+        if clear_synthetic_names {
+            for local in assign.left.iter().filter_map(|left| left.as_local()).filter(|local| !local.preserve_binding()) {
+                let mut inner = local.0.lock();
+                if inner.source_name().is_none() {
+                    inner.0 = None;
+                }
+            }
+        }
+        if assign.right.is_empty() {
+            assign.left.retain(|left| left.as_local().is_some_and(|local| keeps_nil(local, below)));
+            assign.right = vec![crate::Literal::Nil.into(); assign.left.len()];
+            if assign.left.is_empty() {
+                index -= 1;
+                block.0.remove(index);
+            }
+        }
+    }
+}
+
+/// Whether some path through `statements` reads `local` before it stores
+/// into it; `None` where no path does and some store nothing.
+fn reads_first(statements: &[Statement], local: &RcLocal) -> Option<bool> {
+    for statement in statements {
+        if statement.any_local_read(&mut |read| read == local) { return Some(true); }
+        let inner = |block: &triomphe::Arc<parking_lot::Mutex<Block>>| reads_first(&block.lock().0, local);
+        match statement {
+            Statement::Assign(assign) if assign.left.iter().any(|left| left.as_local() == Some(local)) => return Some(false),
+            Statement::Return(_) => return Some(false),
+            Statement::If(node) => match (inner(&node.then_block), inner(&node.else_block)) {
+                (Some(true), _) | (_, Some(true)) => return Some(true),
+                (Some(false), Some(false)) => return Some(false),
+                _ => {}
+            },
+            // A loop may run no turn, or leave one before it stores.
+            _ => {
+                let mut reads = false;
+                crate::functions::child_blocks(statement, &mut |body| reads |= reads_first(&body.0, local) == Some(true));
+                if reads { return Some(true); }
+            }
+        }
+    }
+    None
+}
+
 /// Re-coalesces any function still exceeding Luau's local limit after late AST
 /// passes (such as `final_guards`) have collapsed duplicated branches whose
 /// shared SSA locals originally forced `LocalDeclarer` to hoist hundreds of
@@ -531,55 +597,6 @@ pub fn recoalesce_over_limit_functions(block: &mut Block, sharing: Sharing) {
                 _ => {}
             }
         }
-    }
-
-    fn strip_own_declarations(block: &mut Block, clear_synthetic_names: bool) {
-        fn clear_if_synthetic(local: &RcLocal) {
-            if !local.preserve_binding() {
-                let mut inner = local.0.lock();
-                if inner.source_name().is_none() {
-                    inner.0 = None;
-                }
-            }
-        }
-        block.0.retain_mut(|statement| match statement {
-            Statement::Assign(assign) if assign.prefix => {
-                if clear_synthetic_names {
-                    for left in &assign.left {
-                        if let Some(local) = left.as_local() {
-                            clear_if_synthetic(local);
-                        }
-                    }
-                }
-                if assign.right.is_empty() {
-                    return false;
-                }
-                assign.prefix = false;
-                true
-            }
-            Statement::If(node) => {
-                strip_own_declarations(&mut node.then_block.lock(), clear_synthetic_names);
-                strip_own_declarations(&mut node.else_block.lock(), clear_synthetic_names);
-                true
-            }
-            Statement::While(node) => {
-                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
-                true
-            }
-            Statement::Repeat(node) => {
-                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
-                true
-            }
-            Statement::NumericFor(node) => {
-                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
-                true
-            }
-            Statement::GenericFor(node) => {
-                strip_own_declarations(&mut node.block.lock(), clear_synthetic_names);
-                true
-            }
-            _ => true,
-        });
     }
 
     fn collect_own_locals_ordered(
@@ -1319,7 +1336,6 @@ fn color_over_limit_function_cfg(
     let mut color_of = vec![usize::MAX; nvars];
     let mut color_palette: Vec<Option<String>> = Vec::new();
     let mut color_rep: Vec<RcLocal> = Vec::new();
-    let mut color_size: Vec<usize> = Vec::new();
     let mut used_colors = Vec::new();
     for u in order {
         used_colors.clear();
@@ -1337,54 +1353,43 @@ fn color_over_limit_function_cfg(
         }
         let wanted = &palette_keys[u];
         let chosen = (0..color_rep.len()).find(|c| &color_palette[*c] == wanted && !used_colors.contains(c));
-        let c = match chosen {
-            Some(c) => {
-                color_size[c] += 1;
-                c
-            }
-            None => {
-                let c = color_rep.len();
-                color_palette.push(wanted.clone());
-                color_rep.push(vars[u].clone());
-                color_size.push(1);
-                c
-            }
-        };
-        color_of[u] = c;
+        color_of[u] = chosen.unwrap_or_else(|| {
+            color_palette.push(wanted.clone());
+            color_rep.push(vars[u].clone());
+            color_rep.len() - 1
+        });
     }
     if color_rep.len() >= nvars {
         return false;
     }
 
-    // Preserve explicit `v = nil` resets for any empty `local v` that is
-    // live-out and now shares storage with another variable.
+    // An empty `local v` some path reads is a store of nil: it may share its
+    // slot now, or be all that stands above a loop its value goes round.
     let mut cursor = 0usize;
     fn materialize_live_empty_decls(
         block: &mut Block,
         cursor: &mut usize,
         empty_decl_live: &FxHashMap<usize, Vec<u16>>,
         var_index: &FxHashMap<RcLocal, usize>,
-        color_of: &[usize],
-        color_size: &[usize],
     ) {
         for stmt in block.0.iter_mut().rev() {
             match stmt {
                 Statement::Empty(_) | Statement::Comment(_) | Statement::Break(_) | Statement::Continue(_) | Statement::Return(_) => {}
                 Statement::If(node) => {
-                    materialize_live_empty_decls(&mut node.then_block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
-                    materialize_live_empty_decls(&mut node.else_block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.then_block.lock(), cursor, empty_decl_live, var_index);
+                    materialize_live_empty_decls(&mut node.else_block.lock(), cursor, empty_decl_live, var_index);
                 }
                 Statement::While(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index);
                 }
                 Statement::Repeat(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index);
                 }
                 Statement::NumericFor(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index);
                 }
                 Statement::GenericFor(node) => {
-                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index, color_of, color_size);
+                    materialize_live_empty_decls(&mut node.block.lock(), cursor, empty_decl_live, var_index);
                 }
                 Statement::Assign(assign) if assign.prefix && assign.right.is_empty() => {
                     let did = *cursor;
@@ -1394,7 +1399,6 @@ fn color_over_limit_function_cfg(
                         for left in &assign.left {
                             if let Some(local) = left.as_local()
                                 && let Some(&vi) = var_index.get(local)
-                                && color_size[color_of[vi]] > 1
                                 && live.contains(&(vi as u16))
                             {
                                 keep_left.push(left.clone());
@@ -1413,7 +1417,7 @@ fn color_over_limit_function_cfg(
         }
     }
     if !empty_decl_live.is_empty() {
-        materialize_live_empty_decls(body, &mut cursor, &empty_decl_live, &var_index, &color_of, &color_size);
+        materialize_live_empty_decls(body, &mut cursor, &empty_decl_live, &var_index);
     }
 
     let mut replacements = FxHashMap::default();
@@ -1430,33 +1434,7 @@ fn color_over_limit_function_cfg(
     if replacements.is_empty() {
         return false;
     }
-    let strip_and_clear = |b: &mut Block| {
-        fn walk(block: &mut Block) {
-            block.0.retain_mut(|statement| match statement {
-                Statement::Assign(assign) if assign.prefix => {
-                    for left in &assign.left {
-                        if let Some(local) = left.as_local() && !local.preserve_binding() {
-                            let mut inner = local.0.lock();
-                            if inner.source_name().is_none() {
-                                inner.0 = None;
-                            }
-                        }
-                    }
-                    if assign.right.is_empty() {
-                        return false;
-                    }
-                    assign.prefix = false;
-                    true
-                }
-                _ => {
-                    for_each_nested_block(statement, &mut walk);
-                    true
-                }
-            });
-        }
-        walk(b);
-    };
-    strip_and_clear(body);
+    strip_declarations(body, true, &|local, _| captured.contains(local));
     crate::replace_locals::replace_locals(body, &replacements);
     for local in mixed {
         local.0.lock().0 = None;
@@ -3124,6 +3102,60 @@ mod tests {
         // The bare declaration is gone, the stores stay stores, and a value
         // with a variable of its own keeps its declaration.
         assert_eq!(stores, [(shared.clone(), 1, false), (shared, 1, false), (other, 1, true)]);
+    }
+
+    /// A bare `local v` says nil. Dropped and declared anew where its uses
+    /// are, `v` was a new variable each turn of the loop below it, or read
+    /// what the slot it came to share held before.
+    #[test]
+    fn redeclaring_keeps_the_nil_of_a_bare_declaration() {
+        let call = |f: &str, args: Vec<RValue>| crate::Call::new(Global::from(f).into(), args);
+        let declare = |local: &RcLocal, values| -> Statement {
+            Assign { prefix: true, ..Assign::new(vec![local.clone().into()], values) }.into()
+        };
+        // Each value outlives the next one's store: no `do` block parts them.
+        let crowd = || {
+            let locals = (0..215).map(|_| RcLocal::default()).collect::<Vec<_>>();
+            let mut body = vec![declare(&locals[0], vec![call("make", vec![]).into()])];
+            for pair in locals.windows(2) {
+                body.push(declare(&pair[1], vec![call("make", vec![]).into()]));
+                body.push(call("use", vec![pair[0].clone().into(), pair[1].clone().into()]).into());
+            }
+            body
+        };
+        for kind in ["read later", "goes round", "shared by closures"] {
+            let value = RcLocal::default();
+            let read = || -> Statement { call("print", vec![value.clone().into(), value.clone().into()]).into() };
+            let store = || -> Statement { Assign::new(vec![value.clone().into()], vec![call("make", vec![]).into()]).into() };
+            let holds = || -> Statement {
+                let function = by_address::ByAddress(triomphe::Arc::new(parking_lot::Mutex::new(crate::Function::default())));
+                call("keep", vec![crate::Closure { node_origin: Default::default(), function, upvalues: vec![crate::Upvalue::Ref(value.clone())] }.into()]).into()
+            };
+            let turn = |body| -> Statement { crate::While::new(call("more", vec![]).into(), Block(body)).into() };
+            let tail = match kind {
+                "read later" => vec![If::new(call("more", vec![]).into(), Block(vec![store()]), Block::default()).into(), read()],
+                "goes round" => vec![turn(vec![read(), store()])],
+                _ => vec![turn(vec![store(), holds()])],
+            };
+            let mut block = Block(crowd());
+            block.0.push(declare(&value, vec![]));
+            let above = block.0.len();
+            block.0.extend(tail);
+            recoalesce_over_limit_functions(&mut block, Sharing::Deferred);
+            assert!(!declared_locals_exceed_limit(&block), "{kind}");
+            assert_eq!(block.0.len(), above + 1 + usize::from(kind == "read later"), "{kind}");
+            // The statement above still gives nil to the variable used below.
+            let Statement::Assign(nil) = &block.0[above - 1] else { panic!("{kind}: {block}") };
+            assert!(nil.right.iter().all(|value| matches!(value, RValue::Literal(Literal::Nil))), "{kind}: {block}");
+            let used = nil.left[0].as_local().unwrap();
+            let Statement::While(node) = &block.0[above] else {
+                assert!(block.0[above + 1].any_local_read(&mut |read| read == used), "{kind}: {block}");
+                continue;
+            };
+            let body = node.block.lock();
+            assert!(body.0.iter().all(|statement| statement.any_local_read(&mut |read| read == used)
+                || matches!(statement, Statement::Assign(assign) if !assign.prefix && assign.left[0].as_local() == Some(used))), "{kind}: {}", *body);
+        }
     }
 
     #[test]

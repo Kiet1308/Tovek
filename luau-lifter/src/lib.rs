@@ -2006,42 +2006,9 @@ fn decompile_function(
             ast::simplify_gotos::function_tree_has_residual_control(&body)
         };
         if !has_residual && want_coalesce {
-            fn strip_own_declarations(block: &mut ast::Block) {
-                block.0.retain_mut(|stmt| match stmt {
-                    ast::Statement::Assign(assign) if assign.prefix => {
-                        if assign.right.is_empty() {
-                            return false;
-                        }
-                        assign.prefix = false;
-                        true
-                    }
-                    ast::Statement::If(node) => {
-                        strip_own_declarations(&mut node.then_block.lock());
-                        strip_own_declarations(&mut node.else_block.lock());
-                        true
-                    }
-                    ast::Statement::While(node) => {
-                        strip_own_declarations(&mut node.block.lock());
-                        true
-                    }
-                    ast::Statement::Repeat(node) => {
-                        strip_own_declarations(&mut node.block.lock());
-                        true
-                    }
-                    ast::Statement::NumericFor(node) => {
-                        strip_own_declarations(&mut node.block.lock());
-                        true
-                    }
-                    ast::Statement::GenericFor(node) => {
-                        strip_own_declarations(&mut node.block.lock());
-                        true
-                    }
-                    _ => true,
-                });
-            }
             {
                 let mut body = block.lock();
-                strip_own_declarations(&mut body);
+                ast::coalesce_locals::strip_own_declarations(&mut body, false);
                 ast::coalesce_locals::coalesce_generated_locals_in_function(
                     &mut body,
                     &source_like_protected_locals,
