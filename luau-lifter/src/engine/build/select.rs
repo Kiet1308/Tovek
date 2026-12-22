@@ -103,7 +103,11 @@ impl Builder<'_, '_> {
                             let id = self.test(op);
                             ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
                         }
-                        Node::Value { value, .. } => ready.push(self.chosen(value)),
+                        Node::Value { value, .. } => {
+                            let id = self.chosen(value);
+                            self.mark_single(id);
+                            ready.push(id);
+                        }
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
                             steps.push(Step::Visit { node, wanted: Use::Test, within: None });

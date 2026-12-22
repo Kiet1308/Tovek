@@ -68,7 +68,7 @@ fn inlined_returns_out_of_loops_meet_other_paths() {
 #[test]
 fn list_items_with_loops_stay_constructors() {
     let source = decompile(include_bytes!("fixtures/list_item_loops.luaubc"));
-    for list in ["{ \"type\", p, table.unpack(names(items)) }", "{ total(list), math.max(total(list2), 1) }", "{ tostring(check(p2)) }"] {
+    for list in ["{ \"type\", p, table.unpack(names(items)) }", "{ total(a), math.max(total(b), 1) }", "{ tostring(check(p2)) }"] {
         assert!(source.contains(list), "{list} missing:\n{source}");
     }
 }
