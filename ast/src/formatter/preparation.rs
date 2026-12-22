@@ -77,6 +77,10 @@ impl OutputPlan {
         self.census.as_ref().is_some_and(|c| c.tables.grouped(assign))
     }
 
+    pub(crate) fn calls(&self, helper: u64) -> usize {
+        self.census.as_ref().and_then(|census| census.helpers.get(&helper)).map_or(0, |helper| helper.calls)
+    }
+
     /// The comment on the definition line of the helper bound to `helper`,
     /// when some inferred call names it.
     pub(crate) fn definition_comment(&self, helper: u64) -> Option<String> {

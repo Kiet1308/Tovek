@@ -30,6 +30,8 @@ base64 = "0.22.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+itoa = "1"
+ryu = "1"
 
 # mimalloc (the binary's global allocator) builds C source and has no wasm32
 # target, so it must NOT be pulled into the `luau-worker` wasm cdylib build that

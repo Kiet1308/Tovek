@@ -254,6 +254,9 @@ fn attempt(
     let presentation = finalize::prepare(ctx, &mut body, freshness, local_producers)?;
     drop(functions);
 
+    if let Some(done) = super::lab::tap(&ctx.facts.chunk, &body) {
+        return done.map_err(Stop::Failure);
+    }
     let printed = output::write(ctx, &body, output_limit)?;
     if stats::enabled() {
         stats::record(
