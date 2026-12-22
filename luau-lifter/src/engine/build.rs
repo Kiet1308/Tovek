@@ -473,7 +473,7 @@ impl Builder<'_, '_> {
     fn leave_past(&mut self, id: TailId, test: NodeId, op: OpId) {
         let start = self.work.drafts.len();
         let tail = self.plan.tails[id.index()];
-        if let How::Flag(var) = tail.how {
+        if let How::Flag(var) | How::Further(var) = tail.how {
             let flag = self.work.locals[var.index()];
             self.tree.locals[flag.index()].assigned = true;
             let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
@@ -512,16 +512,32 @@ impl Builder<'_, '_> {
             How::Repeat => self.fail(self.op, "a statement on several ways"),
             How::Flag(var) => {
                 let flag = self.work.locals[var.index()];
-                let value = self.push(Expr::False, Lines::default());
-                let (names, values) = (self.names(&[flag]), self.list(&[value]));
-                let stmt = Stmt::Declare { names, values };
-                self.work.drafts.insert(
-                    start,
-                    Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false },
-                );
+                let mut body = body;
+                // The first tail with a flag declares it, above all its exits.
+                if !self.plan.tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var)) {
+                    let value = self.push(Expr::False, Lines::default());
+                    let (names, values) = (self.names(&[flag]), self.list(&[value]));
+                    let stmt = Stmt::Declare { names, values };
+                    self.work.drafts.insert(
+                        start,
+                        Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false },
+                    );
+                    body += 1;
+                    for open in &mut self.work.open {
+                        if let Open::Tail { body: Some(body), .. } = open {
+                            *body += usize::from(*body > start);
+                        }
+                    }
+                }
                 let value = self.local(flag);
                 let test = self.negate(value);
-                self.enclose_if(test, body + 1);
+                self.enclose_if(test, body);
+            }
+            How::Further(var) => {
+                let test = self.local(self.work.locals[var.index()]);
+                let start = self.work.drafts.len();
+                self.draft(Stmt::Break, Lines::default(), 1, true);
+                self.enclose_if(test, start);
             }
         }
     }

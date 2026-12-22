@@ -166,7 +166,7 @@ pub(in crate::engine) enum How {
     Repeat,
     /// `if not found then tail end`, with a flag the exits set. Several tails
     /// can have one: an exit out of more than one statement skips the rest of
-    /// each.
+    /// each. The first of them declares it, `false`, above its body.
     Flag(VarId),
     /// `if found then break end`: the exits of the loop `body..tail` go on out
     /// of the loop around it. Skips nothing by itself: `join` is `tail`.
@@ -428,6 +428,7 @@ pub(in crate::engine) fn decide(
         }
     }
     work.variables.declare(ir, &work.ranges, &mut plan);
+    plan.make_flags();
     Ok(plan)
 }
 
@@ -446,6 +447,18 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
 }
 
 impl Plan {
+    /// The flags of the tails were only counted: make them variables.
+    fn make_flags(&mut self) {
+        let base = self.vars.len() as u32;
+        for tail in &mut self.tails {
+            let (How::Flag(var) | How::Further(var)) = &mut tail.how else { continue };
+            var.0 += base;
+            // Their tail declares them.
+            let flag = Var { home: Home::At(OpId::NONE), reg: Reg(u8::MAX), range: RangeId::NONE, shared: false, invented: true };
+            self.vars.resize(self.vars.len().max(var.index() + 1), flag);
+        }
+    }
+
     fn clear(&mut self) {
         macro_rules! emptied {
             ($($name:ident),+) => {{ $(self.$name.clear();)+ }};
