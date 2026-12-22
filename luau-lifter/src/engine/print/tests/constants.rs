@@ -287,9 +287,9 @@ fn spellings_get_the_parentheses_they_need() {
     // No part of a turn beside a comparison.
     assert_eq!(shown(|b| b.binary(b.global("x"), Binary::Less, b.number(PI / 2.0))), "x < math.rad(90)");
     assert_eq!(shown(|b| b.binary(b.number(2.0 * PI), Binary::Pow, b.number(PI))), "(2 * math.pi) ^ math.pi");
-    // A list of single words, and one of divisions.
+    // Numbers share the line however they are spelled.
     assert_eq!(shown(|b| b.array(&vec![b.number(PI); 4])), "{ math.pi, math.pi, math.pi, math.pi }");
-    assert!(shown(|b| b.array(&vec![b.number(1.0 / 3.0); 4])).starts_with("{\n\t1 / 3,\n"));
+    assert_eq!(shown(|b| b.array(&vec![b.number(1.0 / 3.0); 4])), "{ 1 / 3, 1 / 3, 1 / 3, 1 / 3 }");
     // The spelling of a key is no name.
     assert_eq!(shown(|b| b.index(b.global("t"), b.number(1.0 / 3.0))), "t[1 / 3]");
     let ends = |number: f64| {
