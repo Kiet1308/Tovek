@@ -67,11 +67,7 @@ impl<'a> Compare<'_, 'a, '_> {
         let fit = match meeting(&trails) {
             Some(at) => self.fit_from(&trails, at, lines),
             None => self.fit_returns(&trails),
-        };
-        if *TRACE && fit.is_none() {
-            eprintln!("  NO FIT meeting {:?} trails {:?}", meeting(&trails), trails.iter().map(|t| t.ops.iter().map(|op| self.caller.ir.op(op.0).pc.0).collect::<Vec<_>>()).collect::<Vec<_>>());
-        }
-        let fit = fit?;
+        }?;
         if self.now.pairs.is_empty() && fit.results.is_empty() && fit.keeps.is_empty() {
             return None;
         }
@@ -181,11 +177,6 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// Whether the copy can end at a place all ways pass.
     fn fit(&mut self, trails: &[Trail], at: usize) -> Option<Fit> {
-        let r = self.fit_(trails, at);
-        if *TRACE { eprintln!("   FIT {at} {}", r.is_some()); }
-        r
-    }
-    fn fit_(&mut self, trails: &[Trail], at: usize) -> Option<Fit> {
         let caller = self.caller;
         let ir = &caller.ir;
         let meet = trails[0].ops[at].0;
@@ -193,7 +184,6 @@ impl<'a> Compare<'_, 'a, '_> {
             trail.ops.iter().find(|op| op.0 == meet).expect("all ways pass it").1
         }).collect();
         let end = self.last_of(trails, |op| op == meet)?;
-        if *TRACE { eprintln!("   end {end:?} closed {:?}", self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))); }
         self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))?;
 
         let block = ir.op(meet).block;
@@ -235,7 +225,6 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             let seen = self.look(value, caller.before(meet));
             let seen: Vec<Seen> = ways.iter().map(|&way| self.along(seen, way)).collect();
-            if *TRACE { eprintln!("   LIVE r{} v{} raws {raws:?} seen {seen:?} given {:?}", reg.0, value.0, results.given); }
             results.place(self, reg, value, &seen)?;
         }
         let keeps = self.changed_cells(end, meet, &ways, &results)?;
@@ -400,7 +389,6 @@ impl<'a> Compare<'_, 'a, '_> {
                     && caller.shared(reg, caller.before(meet))
             });
             if foreign {
-            if *TRACE { eprintln!("   FOREIGN"); }
                 return None;
             }
         }

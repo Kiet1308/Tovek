@@ -23,8 +23,6 @@ use crate::{
     op_code::OpCode::{self, *},
 };
 
-pub(super) static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("CALLS_TRACE").is_some());
-
 /// How many ways to choose the arguments one comparison may try, and how many
 /// operations all of them may look at.
 const TRIES: usize = 96;
@@ -300,7 +298,6 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
     pub steps: u32,
-    at: (OpId, OpId),
 }
 
 impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
@@ -334,7 +331,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             spare: std::mem::take(&mut scratch.spare),
             changes: Vec::new(),
             steps: STEPS,
-            at: (OpId(0), OpId(0)),
         }
     }
 
@@ -350,13 +346,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let mut best: Option<(T, usize)> = None;
         for _ in 0..TRIES {
             let gone = self.go();
-            if *TRACE && gone != Some(false) {
-                let ir = &self.helper.ir;
-                let (a, b) = (self.at.0, self.at.1);
-                eprintln!("TRY p{} at {} as p{}: {gone:?} cost {} pairs {} at H {} {:?} / C {} {:?} args {:?}", self.caller.ir.proto,
-                    self.caller.ir.op(self.start).pc.0, ir.proto, self.now.cost, self.now.pairs.len(), ir.op(a).pc.0, ir.op(a).code,
-                    self.caller.ir.op(b).pc.0, self.caller.ir.op(b).code, self.now.arguments.iter().map(|a| a.entry).collect::<Vec<_>>());
-            }
             if gone == Some(true) {
                 let size = self.now.pairs.len();
                 if best.as_ref().is_none_or(|best| best.1 < size)
@@ -450,7 +439,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     self.now.known[helper.ir.op(op).writes.start as usize] = entry;
                 }
             } else {
-                self.at = (op, spot.next);
                 spot = match self.operation(op, spot)? {
                     Turn::On(spot) => spot,
                     turn => return Some(turn),
@@ -476,7 +464,11 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             self.write(op, 0, Entry::Function(slot));
             return Some(Turn::On(spot));
         }
-        if self.unwanted(op) && !self.stands_at(op, spot.next) {
+        let shared = || !matches!(self.places[usize::from(word.b)], Variable::Slot(_));
+        if unwanted(&self.helper.ir, op)
+            && !(self.helper.ir.op(op).code == LOP_GETUPVAL && shared())
+            && !self.stands_at(op, spot.next)
+        {
             return Some(Turn::On(spot));
         }
         match self.helper.ir.op(op).code {
@@ -558,23 +550,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         match callee(self.caller, maker, self.functions.theirs) {
             Some(slot) => self.functions.theirs[usize::from(slot)],
             None => ir.op(maker).closure.known().then(|| (ir.proto(), ir.op(maker).pc)),
-        }
-    }
-
-    /// Whether an operation only makes what is returned, without any effect:
-    /// the compiler leaves it out where the caller takes no result.
-    fn unwanted(&self, op: OpId) -> bool {
-        let ir = &self.helper.ir;
-        let &Op { code, writes, .. } = ir.op(op);
-        let plain = match code {
-            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
-            LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
-            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
-            _ => false,
-        };
-        plain && writes.len() == 1 && {
-            let value = ir.value(ValueId(writes.start));
-            value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
         }
     }
 
@@ -701,7 +676,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 Some(seen) => seen.constant.map_or(Entry::Same(seen.held), Entry::Own),
                 None => Entry::Unknown,
             };
-            if *TRACE { eprintln!("   HOLDS r{} at {at:?} {entry:?}", self.cells[index].1.0); }
             self.now.entries.push(entry);
         }
         start
@@ -711,7 +685,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn stored(&mut self, cells: u32, at: At, way: u32) -> Option<()> {
         for index in 0..self.cells.len() {
             let seen = self.content(self.cells[index].1, at, way);
-            if *TRACE { eprintln!("   CELL r{} at {at:?} seen {seen:?} expected {:?}", self.cells[index].1.0, self.resolve(self.now.entries[cells as usize + index])); }
             self.unify(self.now.entries[cells as usize + index], seen?)?;
         }
         Some(())
@@ -829,11 +802,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// Whether a value of the function is what the caller has. Notes what
     /// follows of it; [`Self::undo`] takes that back.
     pub fn unify(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
-        let r = self.unify_(entry, seen);
-        if r.is_none() && *TRACE { eprintln!("   DIFFERS {entry:?} = {:?} / {seen:?}", self.resolve(entry)); }
-        r
-    }
-    pub fn unify_(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
         self.steps = self.steps.checked_sub(1)?;
         match self.resolve(entry) {
             Entry::Same(held) => (held == seen.held && seen.held.value.known()).then_some(()),
@@ -1160,18 +1128,14 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 /// but the operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
-    code: u8,
-    small: u8,
-    detail: [u32; 3],
+    pub code: u8,
+    pub small: u8,
+    pub detail: [u32; 3],
 }
-
-/// Of an operation that only moves a value: a copy may start there if the
-/// compiler can do all the function does.
-pub(super) const BARE: Key = Key { code: LOP_NOP as u8, small: 0, detail: [0; 3] };
 
 /// The upvalue an operation loads, if it is a function that is only called:
 /// where its code was copied, nothing loads it.
-fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc)>]) -> Option<u8> {
+pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc)>]) -> Option<u8> {
     let ir = &side.ir;
     if functions.is_empty() || ir.op(op).code != LOP_GETUPVAL {
         return None;
@@ -1187,8 +1151,31 @@ fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc)>]) -> Opt
         .then_some(slot)
 }
 
-/// Of a call of any function of the chunk.
-pub(super) const ANY: Key = Key { code: LOP_CALLFB as u8, small: 1, detail: [0; 3] };
+/// Whether an operation only makes what is returned, without any effect: the
+/// compiler leaves it out where the caller takes no result.
+pub(super) fn unwanted(ir: &Ir<'_>, op: OpId) -> bool {
+    let &Op { code, writes, .. } = ir.op(op);
+    let plain = match code {
+        LOP_GETUPVAL | LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
+        LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+        _ => false,
+    };
+    plain && writes.len() == 1 && {
+        let value = ir.value(ValueId(writes.start));
+        value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
+    }
+}
+
+/// Whether an operation calls a function that may be one of the chunk: the
+/// compiler can have copied it where it copied this one.
+pub(super) fn calls_other(side: &Side<'_>, op: OpId) -> bool {
+    let ir = &side.ir;
+    let call = ir.op(op);
+    call.code == LOP_CALL && call.form == Form::Plain && call.builtin.is_none() && {
+        let function = side.read(ir.operands(op)[0], side.before(op)).value;
+        ir.maker(function).is_none_or(|maker| ir.op(maker).code == LOP_GETUPVAL || ir.op(maker).closure.known())
+    }
+}
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
