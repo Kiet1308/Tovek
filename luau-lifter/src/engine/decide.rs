@@ -12,14 +12,13 @@ use super::{program::Program, ssa::*};
 
 mod assign;
 mod cells;
+pub(in crate::engine) mod flow;
 mod literals;
 mod operands;
 mod order;
 mod place;
 mod variables;
 mod webs;
-
-pub(in crate::engine) mod flow;
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -145,8 +144,9 @@ pub(in crate::engine) enum End {
     Return,
 }
 
-/// A jump past code: the blocks `body..tail` hold exits to `join` that skip
-/// `tail..join`. Only copies of helpers whose call cannot be put back need it.
+/// A jump past code: the statement `body..tail` holds exits that skip
+/// `tail..join`, a list of statements. Only copies of helpers whose call cannot
+/// be put back need it. By where they begin, outer ones first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Tail {
     pub body: BlockId,
@@ -164,9 +164,13 @@ pub(in crate::engine) enum How {
     Unset(ValueId),
     /// The one statement of the tail is written on every way that gets there.
     Repeat,
-    /// `if not found then tail end`, with a flag the exits set. The variable is
-    /// made after the control flow is known.
+    /// `if not found then tail end`, with a flag the exits set. Several tails
+    /// can have one: an exit out of more than one statement skips the rest of
+    /// each. The first of them declares it, `false`, above its body.
     Flag(VarId),
+    /// `if found then break end`: the exits of the loop `body..tail` go on out
+    /// of the loop around it. Skips nothing by itself: `join` is `tail`.
+    Further(VarId),
 }
 
 /// Where a variable is declared.
@@ -314,6 +318,8 @@ pub(in crate::engine) struct Operands {
     pub entry: Vec<LiteralId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
+    /// Stores into tables that are no entries, nor is what follows them.
+    pub closes: Vec<OpId>,
 }
 
 /// A stretch of the program in which a variable can be declared: the function,
@@ -380,6 +386,17 @@ impl Workspace {
         self.spare.push(plan);
     }
 
+    /// Begin a function: no condition of it is cut yet.
+    pub fn uncut(&mut self, ir: &Ir<'_>) {
+        self.operands.cut.clear();
+        self.operands.cut.resize(ir.blocks.len(), false);
+        self.operands.closes.clear();
+    }
+
+    pub fn operands(&self) -> &Operands {
+        &self.operands
+    }
+
     /// Where the blocks of the function decided last stand.
     pub fn ranges(&self) -> &Ranges {
         &self.ranges
@@ -395,39 +412,68 @@ pub(in crate::engine) fn decide(
     work: &mut Workspace,
 ) -> Result<Plan, Fault> {
     let mut plan = work.spare.pop().unwrap_or_default();
-    let ops = program.proto(ir.proto()).ops;
-    let Workspace { operands, ranges, flow, webs, cells, tables, variables, order, .. } = work;
-    operands.cut.clear();
-    operands.cut.resize(ir.blocks.len(), false);
+    work.uncut(ir);
     loop {
-        plan.clear();
-        operands.reset(ir);
-        webs.reset(ir.values.len());
-        cells::find(ir, operands, webs, cells);
-        operands.find(ir, &mut plan);
-        if ops.any(literals::TABLES) {
-            tables.find(program, ir, operands, &mut plan);
-        }
-        flow::flow(ir, operands, flow, &mut plan, ranges)?;
+        control(program, ir, work, &mut plan)?;
+        let Workspace { operands, ranges, webs, variables, order, .. } = &mut *work;
         variables.find(program, ir, style, operands, webs, &mut plan, ranges);
         assign::find(ir, operands, variables, &mut plan);
         variables.stores(ir, &plan);
         let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
-        // A statement inside a condition or a chosen value ends it there. Each
-        // block is cut once at most.
-        match walk.settle() {
-            Ok(()) => break,
-            Err(order::Stop::Cut(block)) if !operands.cut[block.index()] => operands.cut[block.index()] = true,
-            Err(order::Stop::Cut(block)) => {
+        walk.settle();
+        // A statement inside a condition or a chosen value ends it there, and
+        // one inside a literal can end that. Each does so once.
+        if order.cuts.is_empty() && order.closes.is_empty() {
+            break;
+        }
+        order.cuts.sort_unstable();
+        order.cuts.dedup();
+        for &block in &order.cuts {
+            if std::mem::replace(&mut operands.cut[block.index()], true) {
                 return Err(ir.op(OpId(ir.block(block).ops.start)).pc.fault("an order no source has"));
             }
         }
+        order.closes.sort_unstable();
+        order.closes.dedup();
+        for &entry in &order.closes {
+            match operands.closes.binary_search(&entry) {
+                Ok(_) => return Err(ir.op(entry).pc.fault("an order no literal has")),
+                Err(at) => operands.closes.insert(at, entry),
+            }
+        }
     }
-    variables.declare(ir, ranges, &mut plan);
+    work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
+    plan.make_flags();
     Ok(plan)
 }
 
+/// The control flow alone, and what it needs to know about the values.
+pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut Workspace, plan: &mut Plan) -> Result<(), Fault> {
+    let Workspace { operands, ranges, flow, webs, cells, tables, .. } = work;
+    plan.clear();
+    operands.reset(ir);
+    webs.reset(ir.values.len());
+    cells::find(ir, operands, webs, cells);
+    operands.find(ir, plan);
+    if program.proto(ir.proto()).ops.any(literals::TABLES) {
+        tables.find(program, ir, operands, plan);
+    }
+    flow::flow(ir, operands, flow, plan, ranges)
+}
+
 impl Plan {
+    /// The flags of the tails were only counted: make them variables.
+    fn make_flags(&mut self) {
+        let base = self.vars.len() as u32;
+        for tail in &mut self.tails {
+            let (How::Flag(var) | How::Further(var)) = &mut tail.how else { continue };
+            var.0 += base;
+            // Their tail declares them.
+            let flag = Var { home: Home::At(OpId::NONE), reg: Reg(u8::MAX), range: RangeId::NONE, shared: false, invented: true };
+            self.vars.resize(self.vars.len().max(var.index() + 1), flag);
+        }
+    }
+
     fn clear(&mut self) {
         macro_rules! emptied {
             ($($name:ident),+) => {{ $(self.$name.clear();)+ }};

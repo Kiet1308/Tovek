@@ -21,6 +21,7 @@ enum To {
 
 #[derive(Clone, Copy)]
 struct Around {
+    first: u32,
     exit: u32,
     behind: u32,
     again: u32,
@@ -35,6 +36,9 @@ struct Oracle<'x, 'a> {
     used: Vec<bool>,
     seen: Vec<bool>,
     loops: usize,
+    /// Exits on their way past code: the flag that is set, where the text goes
+    /// on, where they have to get to.
+    past: Vec<(VarId, u32, u32)>,
 }
 
 pub(in crate::engine) fn check(ir: &Ir<'_>, plan: &Plan) -> Checked {
@@ -48,7 +52,7 @@ pub(in crate::engine) fn check(ir: &Ir<'_>, plan: &Plan) -> Checked {
     if !plan.choices.is_sorted_by_key(|choice| choice.head) {
         return Err("choices out of order".into());
     }
-    let mut oracle = Oracle { ir, plan, choices, used: vec![false; count + 1], seen: vec![false; count], loops: 0 };
+    let mut oracle = Oracle { ir, plan, choices, used: vec![false; count + 1], seen: vec![false; count], loops: 0, past: Vec::new() };
     oracle.used[0] = true;
     oracle.list(0, count as u32, count as u32, None)?;
     if let Some(at) = (0..count).find(|&at| ir.blocks[at].live && !oracle.seen[at]) {
@@ -56,6 +60,9 @@ pub(in crate::engine) fn check(ir: &Ir<'_>, plan: &Plan) -> Checked {
     }
     if oracle.loops != plan.loops.len() {
         return Err("a loop that is nowhere".into());
+    }
+    if let Some(&(_, at, to)) = oracle.past.iter().find(|&&(_, at, to)| !oracle.meets(at, to)) {
+        return Err(format!("an exit to {to} ends at {at}"));
     }
     Ok(())
 }
@@ -106,9 +113,47 @@ impl Oracle<'_, '_> {
 
     fn list(&mut self, mut at: u32, end: u32, next: u32, around: Option<Around>) -> Checked {
         while at < end {
-            at = self.statement(at, end, next, around)?;
+            at = self.skipped(at, end, next, around, 0)?;
         }
         if at != end { Err(format!("a statement leaves its list at {end}")) } else { Ok(()) }
+    }
+
+    /// The code under a flag that begins at a block, or the statement there.
+    /// `from`: the tails before are open.
+    fn skipped(&mut self, at: u32, end: u32, next: u32, around: Option<Around>, from: usize) -> Checked<u32> {
+        self.further(at, around);
+        let tails = &self.plan.tails;
+        let here = |tail: &Tail| tail.tail.0 == at && tail.join.0 <= end && !matches!(tail.how, How::Further(_));
+        let Some(index) = (from..tails.len()).find(|&index| here(&tails[index])) else {
+            return self.statement(at, end, next, around);
+        };
+        let Tail { join, how, .. } = tails[index];
+        let How::Flag(flag) = how else { return Err("a tail of another kind".into()) };
+        let behind = self.onward(join.0, end, next);
+        for past in self.past.iter_mut().filter(|past| past.0 == flag && past.1 == at) {
+            past.1 = behind;
+        }
+        // Whatever does not have the flag falls into it.
+        let mut here = at;
+        let mut inner = index + 1;
+        while here < join.0 {
+            here = self.skipped(here, join.0, behind, around, inner)?;
+            inner = 0;
+        }
+        self.used[behind as usize] = true;
+        if here == join.0 { Ok(here) } else { Err(format!("the tail at {at} has another end")) }
+    }
+
+    /// `if found then break end`.
+    fn further(&mut self, at: u32, around: Option<Around>) {
+        let Some(Around { exit, .. }) = around else { return };
+        for tail in self.plan.tails.iter().filter(|tail| tail.tail.0 == at) {
+            let How::Further(flag) = tail.how else { continue };
+            for past in self.past.iter_mut().filter(|past| past.0 == flag && past.1 == at) {
+                past.1 = exit;
+                self.used[exit as usize] = true;
+            }
+        }
     }
 
     fn statement(&mut self, at: u32, end: u32, next: u32, around: Option<Around>) -> Checked<u32> {
@@ -116,6 +161,9 @@ impl Oracle<'_, '_> {
         if let Some(lasting) = plan.loops.get(self.loops).filter(|lasting| lasting.head.0 == at && lasting.kind != LoopKind::For) {
             self.loops += 1;
             return self.lasting(at, end, next, *lasting);
+        }
+        if let Some(past) = self.past.iter().find(|past| past.1 == at && !self.meets(at, past.2)) {
+            return Err(format!("an exit to {} ends at {at}", past.2));
         }
         if self.silent(at) {
             self.see(at, at + 1)?;
@@ -146,7 +194,8 @@ impl Oracle<'_, '_> {
                     let End::Leave { how, test: NodeId::NONE } = plan.ends[last as usize] else {
                         return Err(format!("the choice at {at} ends as something else"));
                     };
-                    self.leave(how, EdgeId(ir.blocks[last as usize].out.start), around)?;
+                    let onward = self.onward(last + 1, end, next);
+                    self.leave(how, EdgeId(ir.blocks[last as usize].out.start), around, onward)?;
                 }
                 Ok(last + 1)
             }
@@ -171,15 +220,22 @@ impl Oracle<'_, '_> {
                     if out.len() != 1 {
                         return Err(format!("block {at} cannot leave"));
                     }
-                    self.leave(how, EdgeId(out.start), around)?;
+                    let onward = self.onward(at + 1, end, next);
+                    self.leave(how, EdgeId(out.start), around, onward)?;
                     return Ok(at + 1);
                 }
                 let last = self.extent(test);
                 self.see(at, last + 1)?;
-                let to = self.leaves(how, around)?;
-                self.kept(at, test, to)?;
                 let onward = self.onward(last + 1, end, next);
-                let yes = if let Leave::Return(_) = how { To::Return(to) } else { To::Label(to) };
+                let yes = if let Leave::Past(id) = how {
+                    let to = self.exit(last)?;
+                    self.flagged(id, to, around, onward)?;
+                    To::Return(to)
+                } else {
+                    let to = self.leaves(how, around)?;
+                    self.kept(at, test, to)?;
+                    if let Leave::Return(_) = how { To::Return(to) } else { To::Label(to) }
+                };
                 self.condition(test, at, yes, To::Label(onward))?;
                 Ok(last + 1)
             }
@@ -228,7 +284,8 @@ impl Oracle<'_, '_> {
         if let Some(edge) = done {
             self.leads(edge, exit)?;
         }
-        self.list(first, latch, latch, Some(Around { exit, behind: latch + 1, again }))?;
+        self.list(first, latch, latch, Some(Around { first, exit, behind: latch + 1, again }))?;
+        self.further(latch, Some(Around { first, exit, behind: latch + 1, again }));
         self.see(latch, latch + 1)?;
         let edges = self.ir.blocks[latch as usize].out.range();
         for edge in edges.map(|edge| EdgeId(edge as u32)) {
@@ -259,7 +316,7 @@ impl Oracle<'_, '_> {
             }
             LoopKind::Repeat { test, from } => {
                 let exit = self.onward(latch + 1, end, next);
-                let around = Around { exit, behind: latch + 1, again: from.0 };
+                let around = Around { first: at, exit, behind: latch + 1, again: from.0 };
                 let mut here = at;
                 let first = self.first(test);
                 loop {
@@ -270,8 +327,9 @@ impl Oracle<'_, '_> {
                         return Err(format!("the test of the loop at {at} is nowhere"));
                     }
                     // A loop in this one can begin where it does itself.
-                    here = self.statement(here, latch, latch, Some(around))?;
+                    here = self.skipped(here, latch, latch, Some(around), 0)?;
                 }
+                self.further(here, Some(around));
                 if here < from.0 || !self.used[here as usize] || self.extent(test) + 1 != latch {
                     return Err(format!("the test of the loop at {at} stands elsewhere"));
                 }
@@ -297,9 +355,12 @@ impl Oracle<'_, '_> {
         }
     }
 
-    fn leave(&mut self, how: Leave, edge: EdgeId, around: Option<Around>) -> Checked {
-        let to = self.leaves(how, around)?;
+    fn leave(&mut self, how: Leave, edge: EdgeId, around: Option<Around>, onward: u32) -> Checked {
         let here = self.ir.edges[edge.index()].target.0;
+        if let Leave::Past(id) = how {
+            return self.flagged(id, here, around, onward);
+        }
+        let to = self.leaves(how, around)?;
         if let (Leave::Break, Some(around)) = (how, around)
             && here == around.behind
         {
@@ -311,6 +372,25 @@ impl Oracle<'_, '_> {
             return if self.lands_at(here, to) { Ok(()) } else { Err(format!("another `return` than {to}")) };
         }
         self.leads(edge, to)
+    }
+
+    /// Where a test goes that does not go on to `last + 1`.
+    fn exit(&self, last: u32) -> Checked<u32> {
+        let mut to = self.ir.blocks[last as usize].out.range().map(|edge| self.ir.edges[edge].target.0).filter(|&to| to != last + 1);
+        to.next().ok_or_else(|| format!("the test in {last} does not leave"))
+    }
+
+    /// An exit sets its flag; in a loop that begins below the tail it breaks.
+    fn flagged(&mut self, id: TailId, to: u32, around: Option<Around>, onward: u32) -> Checked {
+        let tail = self.plan.tails.get(id.index()).ok_or("an exit past nothing")?;
+        let (How::Flag(flag) | How::Further(flag)) = tail.how else { return Err("a tail without a flag".into()) };
+        let place = match around {
+            Some(around) if around.first >= tail.body.0 && around.behind <= tail.tail.0 => around.exit,
+            _ => onward,
+        };
+        self.used[place as usize] = true;
+        self.past.push((flag, place, to));
+        Ok(())
     }
 
     fn lands_at(&self, mut at: u32, to: u32) -> bool {
