@@ -240,6 +240,8 @@ pub(super) struct State<'a> {
     pub assume: Option<Assume<'a>>,
     pub cost: u32,
     pub assumed: bool,
+    /// An argument was made up: nothing shows it.
+    pub invented: bool,
 }
 
 impl State<'_> {
@@ -255,7 +257,7 @@ impl State<'_> {
         take!(
             known, arguments, folds, entries, equations, tests, ways, arrivals, taken,
             meets, joins, heads, pairs, exits, fields, rounds, opened, left;
-            constant, truthy, falsy, world, worlds, end, resume, assume, cost, assumed
+            constant, truthy, falsy, world, worlds, end, resume, assume, cost, assumed, invented
         );
     }
 }
@@ -362,18 +364,22 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     }
 
     /// Try the arguments until `finish` takes one. Of tries that assume
-    /// something, the one with the most operations is kept.
+    /// something, the one with the most operations is kept, and of those one
+    /// that makes no argument up.
     pub fn run<T>(&mut self, mut finish: impl FnMut(&mut Self) -> Option<T>) -> Option<(T, usize)> {
         self.begin();
-        let mut best: Option<(T, usize)> = None;
+        let mut best: Option<(T, (usize, bool))> = None;
         for _ in 0..TRIES {
             let gone = self.go();
             if gone == Some(true) {
                 let size = self.now.pairs.len();
-                if best.as_ref().is_none_or(|best| best.1 < size)
+                if best.as_ref().is_none_or(|best| best.1 < (size, true))
                     && let Some(done) = finish(self)
                 {
-                    best = Some((done, size));
+                    let rank = (size, !self.now.invented);
+                    if best.as_ref().is_none_or(|best| best.1 < rank) {
+                        best = Some((done, rank));
+                    }
                     if !self.now.assumed {
                         break;
                     }
@@ -384,7 +390,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             let next = self.waiting.swap_remove(next);
             self.spare.push(std::mem::replace(&mut self.now, next));
         }
-        best
+        best.map(|(done, (size, _))| (done, size))
     }
 
     fn begin(&mut self) {
@@ -401,7 +407,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         now.heads.resize(blocks, NOWHERE);
         (now.world, now.worlds) = (0, 0);
         (now.constant, now.truthy, now.falsy) = (0, 0, 0);
-        (now.cost, now.assumed, now.assume) = (0, false, None);
+        (now.cost, now.assumed, now.invented, now.assume) = (0, false, false, None);
         now.folds.clear();
         now.entries.clear();
         now.equations.clear();

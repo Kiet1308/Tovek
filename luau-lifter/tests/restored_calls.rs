@@ -203,6 +203,8 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
         // `300 + i` is `i + 300` where the compiler knows both for numbers.
         "\nplace(300, tostring(v)) -- inferred equivalent call\n",
         "\nplace(#entries, \"a longer name\")\n",
+        // What shows says it, before anything made up.
+        "\nshow(\"\") -- inferred equivalent call\nshow(nil) -- inferred equivalent call\nshow(\"done\")",
     ] {
         assert!(source.contains(call), "{call}\n{source}");
     }

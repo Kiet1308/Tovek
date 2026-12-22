@@ -617,6 +617,7 @@ impl<'a> Compare<'_, 'a, '_> {
             })?;
             let either = found == Const::Nil && falsy && self.tests_hold(Some((at, Const::Boolean(false))));
             unsaid |= u64::from(either) << at;
+            self.now.invented |= found != Const::Nil;
             self.unify(Entry::Parameter(at), constant_seen(found))?;
         }
         if !self.tests_hold(None) {
