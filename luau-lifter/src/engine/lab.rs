@@ -23,13 +23,15 @@ pub(super) fn tap(chunk: &Chunk, body: &ast::Block) -> Option<Result<DecompileAr
 /// in the compact style.
 pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<String, String> {
     let (mode, compact) = mode.strip_suffix("+compact").map_or((mode, false), |mode| (mode, true));
-    let options = crate::DecompileOptions { compact_style: compact, ..Default::default() };
-    let request = Request { script_name: name, settings: options.into(), ..Request::new(bytecode, key) };
+    let seen = mode == "print-seen";
+    let options = crate::DecompileOptions { compact_style: compact, emit_binding_provenance: seen, ..Default::default() };
+    let request = Request { script_name: name, settings: options.into(), analysis: seen, ..Request::new(bytecode, key) };
     TAP.set(match mode {
         "old" => None,
         "bridge" => Some(bridged),
         "print" => Some(printed),
         "print-time" => Some(timed),
+        "print-seen" => Some(seen_alike),
         _ => return Err(format!("no mode {mode}")),
     });
     // The one comment of the old printer that has no place in the tree.
@@ -40,6 +42,82 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
 fn printed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     let bridge::Bridged { tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
     print::print(&tree, &names, &chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
+}
+
+/// Both printers with an observer: the same functions, restored calls,
+/// variables and comments at the same places, and the text of a print without.
+fn seen_alike(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
+    use ast::formatter::{ClosureSyntaxKind as Old, SourcePosition, SourceSpan};
+    use print::{Kind, Position, Role, What};
+    let bridge::Bridged { tree, names, ids, bindings } = bridge::bridge(body, &chunk.string_table)?;
+    let spelling = print::Spelling::default();
+    let plain = print::print(&tree, &names, &chunk.string_table, &spelling, usize::MAX).ok_or("too long")?;
+    let (text, events) =
+        print::print_seen(&tree, &names, &chunk.string_table, &spelling, usize::MAX, false).ok_or("too long")?;
+    let (old, occurrences, map) =
+        ast::formatter::format_with_emission_map(body, Default::default(), true).map_err(|_| "the old printer fails")?;
+    if text != plain {
+        return Err("an observer changes the text".into());
+    }
+    if text != old.replace(" -- parallel", "") {
+        return Err("another text than the old one".into());
+    }
+    let position = |at: SourcePosition| Position { byte: at.byte_offset, line: at.line_one_based, column: at.column_one_based };
+    let ends = |span: SourceSpan| (position(span.start), position(span.end));
+    let (mut functions, mut calls, mut variables, mut comments) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for event in events {
+        let ends = (event.start, event.end);
+        match event.what {
+            What::Function { function, kind, name } => {
+                let Some(id) = ids[function.index()].clone() else { continue };
+                let captures = &tree.bindings[tree.functions[function.index()].captures.range()];
+                let captures: Vec<u64> = captures.iter().map(|local| bindings[local.index()]).collect();
+                functions.push((id, kind, text[name].to_owned(), captures, ends));
+            }
+            What::Call(_) => calls.push(ends),
+            What::Variable { local, role } => variables.push((bindings[local.index()], role, ends)),
+            What::Comment(calls) => comments.push((print::comment(calls), ends)),
+        }
+    }
+    let old_functions: Vec<_> = occurrences
+        .iter()
+        .map(|old| {
+            let kind = match old.syntax_kind {
+                Old::Anonymous => Kind::Anonymous,
+                Old::AssignedClosure => Kind::Assigned,
+                Old::LocalFunction => Kind::Local,
+                Old::NamedFunction => Kind::Named,
+                Old::MethodFunction => Kind::Method,
+            };
+            let captures: Vec<u64> = old.upvalue_bindings.iter().map(ast::RcLocal::stable_id).collect();
+            (old.function_id.clone(), kind, old.display_name.clone().unwrap_or_default(), captures, ends(old.span))
+        })
+        .collect();
+    if functions != old_functions {
+        let at = functions.iter().zip(&old_functions).position(|(a, b)| a != b);
+        return Err(format!("functions: {:?}", at.map(|at| (&functions[at], &old_functions[at]))));
+    }
+    if map.omitted_occurrences + map.omitted_reconstructed_calls != 0 {
+        return Err("more than the old observer takes".into());
+    }
+    let role = |role| match role {
+        "declaration" => Role::Declaration,
+        "function_declaration" => Role::FunctionDeclaration,
+        "parameter" => Role::Parameter,
+        "iteration_binding" => Role::Iteration,
+        "read" => Role::Read,
+        _ => Role::Target,
+    };
+    if !variables.iter().copied().eq(map.bindings.iter().map(|old| (old.binding_id, role(old.role), ends(old.span)))) {
+        return Err("variables".into());
+    }
+    if !comments.iter().cloned().eq(map.annotations.iter().map(|old| (old.text.clone(), ends(old.span)))) {
+        return Err("comments".into());
+    }
+    if !map.reconstructed_calls.iter().all(|old| calls.contains(&ends(old.span))) {
+        return Err("restored calls".into());
+    }
+    Ok(text)
 }
 
 static TIMES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
