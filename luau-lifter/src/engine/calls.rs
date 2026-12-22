@@ -62,7 +62,7 @@ impl<'a> Recovered<'a> {
 }
 
 /// Larger functions are never copied.
-const MOST_WORDS: usize = 4096;
+const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
 const MOST_UPVALUES: usize = 200;
 /// How deep calls in calls are put back.
@@ -91,6 +91,9 @@ pub(in crate::engine) fn recover<'a>(
     let banned: Vec<bool> = found.iter().zip(&survivors).map(|(&found, &left)| 0 < found && found <= left).collect();
     if banned.contains(&true) {
         (calls, texts, unsaid, _) = find(program, (frames, lines), work, &raw, &banned);
+    }
+    for (id, calls) in calls.iter_mut().enumerate().filter(|(id, _)| program.chunk.functions[*id].is_vararg) {
+        calls.iter_mut().for_each(|call| hand_on(program, ProtoId(id as u32), call));
     }
     say(&mut calls, unsaid, |helper| raw[helper.index()].get().and_then(Option::as_ref).is_some_and(is_flag));
     let mut counts = vec![0; count];
@@ -142,6 +145,33 @@ fn find<'a>(
     (calls, texts, unsaid, survivors)
 }
 
+/// `f(a, ...)`: Luau loads as many of the extra arguments as the function has
+/// parameters left, right in front of the copy.
+fn hand_on(program: &Program<'_>, caller: ProtoId, call: &mut Restored) {
+    let code = &program.function(caller).instructions;
+    let quiet = |word: &Word| matches!(word.code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL);
+    let Some(load) = (0..call.start.index()).rev().find(|&pc| !quiet(&Word::from(code[pc]))) else { return };
+    let word = Word::from(code[load]);
+    let parameters = usize::from(program.function(call.helper).num_parameters);
+    if word.code != LOP_GETVARARGS || word.b < 2 || usize::from(word.b - 1) > parameters {
+        return;
+    }
+    let first = parameters - usize::from(word.b - 1);
+    let pc = Pc(load as u32);
+    // Variables with a name of their own are worth more.
+    let named = program.ranges(caller).iter().any(|range| range.reg.0 == word.a && range.start.0 == pc.0 + 1);
+    let rest = call.arguments.get(first..).unwrap_or(&[]);
+    let mut regs = word.a..;
+    let mut same = |argument: &ssa::Place| {
+        let reg = Reg(regs.next().expect("as many as parameters"));
+        matches!(*argument, ssa::Place::Nothing) || *argument == ssa::Place::Made { pc, reg }
+    };
+    if !named && rest.iter().all(&mut same) && rest.iter().any(|argument| *argument != ssa::Place::Nothing) {
+        call.arguments.truncate(first);
+        call.arguments.push(ssa::Place::Rest);
+    }
+}
+
 /// Arguments that are nil, or `false` where a test for truth is all that tells:
 /// `setVisible(false)` goes with `setVisible(true)`, and with a function whose
 /// first parameter is nothing but tested. An option that is seldom given is
@@ -165,17 +195,13 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>, flag: impl Fn(Proto
         }
     }
     for call in calls.iter_mut().flatten() {
-        // The first stays: it says that the function takes something.
-        while call.arguments.len() > 1 && call.arguments.last() == Some(&ssa::Place::Nil) {
+        // The first stays if it is known: it says that the function takes
+        // something.
+        while match call.arguments.last() {
+            Some(ssa::Place::Nil) => call.arguments.len() > 1,
+            last => last == Some(&ssa::Place::Nothing),
+        } {
             call.arguments.pop();
-        }
-    }
-    // Unless nothing says it was there.
-    for place in unsaid.iter().filter(|place| place.index == 0) {
-        let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
-        let arguments = &mut call.expect("it is there").arguments;
-        if arguments[..] == [ssa::Place::Nil] {
-            arguments.clear();
         }
     }
 }
@@ -477,7 +503,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
         let reg = ir.value(value).reg.0;
         for op in &ir.ops[made.index() + 1..] {
-            if op.code == LOP_CALL && op.form != Form::Dead && Word::from(ir.code[op.pc.index()]).a <= reg {
+            // A call clears its frame, and variables stand below.
+            if matches!(op.code, LOP_CALL | LOP_NAMECALL)
+                && op.form != Form::Dead
+                && Word::from(ir.code[op.pc.index()]).a <= reg
+            {
                 return false;
             }
             let writes = ir.values[op.writes.range()].iter().map(|value| value.reg.0);
@@ -572,12 +602,20 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             spans.get(at).filter(|span| span.0 <= op).map(|span| span.1)
         };
         let begins = |op: OpId| op.0 == 0 || ir.recorded(OpId(op.0 - 1)) != ir.recorded(op);
+        // What a function of one line does may stand right behind the word that
+        // makes it, on the same line.
+        let code = |op: OpId| {
+            !side.alone(op) && !ir.closures.get(ir.op(op).closure.index()).is_some_and(|site| {
+                self.program.function(site.child).line_defined as u32 == ir.recorded(op)
+            })
+        };
         let ops = (0..ir.ops.len() as u32).map(OpId);
-        let own = ops.filter(|&op| begins(op) && !side.alone(op) && copied(op).is_none()).map(|op| ir.recorded(op));
+        let own = ops.filter(|&op| begins(op) && code(op) && copied(op).is_none()).map(|op| ir.recorded(op));
         let mut own: Vec<u32> = own.chain([self.program.function(id).line_defined as u32]).collect();
         own.sort_unstable();
         // Whether an operation of the caller has the line by now.
         let mut passed = false;
+        let others: Vec<bool> = (0..ir.ops.len() as u32).map(|op| code(OpId(op))).collect();
         let mut op = OpId(0);
         while op.index() < ir.ops.len() {
             let here = op;
@@ -588,8 +626,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 continue;
             }
             let there = ir.op(here);
-            passed |= !side.alone(here);
+            passed |= others[here.index()];
             if passed
+                || !side.alone(here)
                 || there.form != Form::Plain
                 || there.writes.len() != 1
                 || fallback(side, here)
@@ -694,16 +733,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let written = self.shapes[helper.index()][usize::from(again)].get().expect("it has starts").written;
         let functions = |id| if again { self.functions(id) } else { Vec::new() };
         let (our, their) = (functions(helper), functions(caller));
-        let raw = self.raw;
-        let ignored = move |id: ProtoId| {
-            let Some(Some(side)) = raw[id.index()].get() else { return 0 };
-            let unread = |at: &u8| {
-                let value = side.ir.value(ValueId(u32::from(*at)));
-                value.reads == 0 && value.joined == 0
-            };
-            (0..side.ir.parameters.min(64)).filter(unread).fold(0, |all, at| all | 1 << at)
-        };
-        let functions = Functions { ours: &our, theirs: &their, ignored: &ignored };
+        let functions = Functions { ours: &our, theirs: &their };
         let mut compare =
             Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), functions, kind, scratch);
         let lines = &ours.ir.lines;
@@ -872,8 +902,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             let arguments = side.handed(ir.by_pc[call.start.index()]).into_iter().zip(&call.arguments);
             let arguments = arguments.map(|(argument, &before)| match argument {
-                Ok(value) => place(side, copies, value),
-                Err(_) => Some(before),
+                Some(Ok(value)) => place(side, copies, value),
+                _ => Some(before),
             });
             all.push(Restored { arguments: arguments.collect::<Option<_>>()?, ..call.clone() });
         }
@@ -899,7 +929,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     of(side.ir.proto()).or_else(|| of(copy.helper))?
                 }
             }),
-            Handed::Unsaid | Handed::Nothing => Some(ssa::Place::Nil),
+            Handed::Unsaid | Handed::Nothing => Some(ssa::Place::Nothing),
         }).collect()
     }
 }
