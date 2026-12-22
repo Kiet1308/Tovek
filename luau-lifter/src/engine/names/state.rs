@@ -426,26 +426,42 @@ impl<'t> Namer<'t> {
         said.on().flatten().filter(|event| event.ends_with("ed")).and_then(words::camel)
     }
 
-    /// A variable that keeps what another one held.
+    /// A variable that keeps what another one held: the smallest one a loop
+    /// has seen, the last one, or what the loop looked for.
     fn copies(&self, local: Local, source: Local, searched: bool, best: &mut Best) {
-        let compared = self.census.uses(local).iter().any(|used| used.kind == Kind::Operand
-            && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right }
-                if self.local(left) == Some(source) || self.local(right) == Some(source)));
-        if !searched && !compared {
-            return;
+        let (mut compared, mut least, mut most) = (false, false, false);
+        for used in self.census.uses(local).iter().filter(|used| used.kind == Kind::Operand) {
+            let Expr::Binary { op, left, right } = self.tree.expr(used.node) else { continue };
+            if self.local(if used.slot == 0 { right } else { left }) != Some(source) {
+                continue;
+            }
+            match op {
+                Binary::Equal | Binary::NotEqual => compared = true,
+                // `if size < smallest then smallest = size`.
+                Binary::Less | Binary::LessEqual => (least, most) = (least || used.slot == 1, most || used.slot == 0),
+                Binary::Greater | Binary::GreaterEqual => (least, most) = (least || used.slot == 0, most || used.slot == 1),
+                _ => {}
+            }
         }
+        // Made in a turn of a loop and kept behind it.
+        let outlives = self.census.bindings[source.index()].visible > self.census.bindings[local.index()].visible;
+        let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
         let (name, rank) = self.name(source);
         let noun = Some(name).filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n"))
             .map(|name| {
                 let noun = ["new", "last", "current"].iter().find_map(|word| name.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
                 if name == "now" { "Time".to_owned() } else { words::capitalized(noun.unwrap_or(name)) }
             });
-        if searched {
-            best.offer("found".to_owned() + &noun.unwrap_or_default(), 35);
-        } else {
+        // Without a noun it waits for one.
+        let sure = if noun.is_some() { 45 } else { 44 };
+        let noun = noun.as_deref();
+        if least != most {
+            best.offer(if least { "min" } else { "max" }.to_owned() + noun.unwrap_or("Value"), sure);
+        } else if compared && !searched {
             let kept = if self.census.bindings[local.index()].stores == 1 { "previous" } else { "last" };
-            // Without a noun it waits for one.
-            best.offer(kept.to_owned() + noun.as_deref().unwrap_or("Value"), if noun.is_some() { 45 } else { 44 });
+            best.offer(kept.to_owned() + noun.unwrap_or("Value"), sure);
+        } else if searched || outlives && kept && noun.is_some() {
+            best.offer("found".to_owned() + noun.unwrap_or_default(), 35);
         }
     }
 

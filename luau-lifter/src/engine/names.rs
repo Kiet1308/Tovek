@@ -268,8 +268,9 @@ impl<'t> Namer<'t> {
         own::text(self.tree.text(self.strings, text))
     }
 
+    /// An expression without its parentheses; what is not there is `nil`.
     fn bare(&self, id: Id) -> Expr {
-        self.tree.expr(bare(self.tree, id))
+        if id == NONE { Expr::Nil } else { self.tree.expr(bare(self.tree, id)) }
     }
 
     fn local(&self, id: Id) -> Option<Local> {
