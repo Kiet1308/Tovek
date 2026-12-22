@@ -63,7 +63,7 @@ fn a_statement_that_goes_on_below_says_it_above() {
     assert_eq!(
         text,
         format!(
-            "helper(3, function(){SITE}\n\tf()\n\thelper(2){SITE}\nend)\nrun(function()\n\tf()\n\thelper(2){SITE}\nend)"
+            "helper(3, function(){SITE}\n\tf()\n\thelper(2){SITE}\nend)\n\nrun(function()\n\tf()\n\thelper(2){SITE}\nend)"
         )
     );
     let entries = |b: &Build| b.record(&["a", "b", "c", "d", "e"].map(|name| (name, b.restored("helper", &[]))));

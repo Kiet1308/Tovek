@@ -309,7 +309,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, arguments, results, exact: true, keeps: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new() }]
 }
 
 #[test]
@@ -431,6 +431,18 @@ fn the_registers_of_a_loop_are_its_own() {
     };
     assert_eq!(generic(5), Ok(()));
     assert_eq!(generic(3), Err("a register nothing has written"));
+}
+
+/// The finder of calls keeps all functions of a chunk side by side. With room
+/// for the longest in each, thousands of them took gigabytes.
+#[test]
+fn a_function_kept_beside_others_has_room_for_itself_alone() {
+    let chunk = read(SHAPES);
+    let program = Program::new(&chunk, 1, false);
+    let (id, function) = chunk.functions.iter().enumerate().min_by_key(|(_, function)| function.instructions.len()).unwrap();
+    let ir = build(&program, ProtoId(id as u32), &[], &mut Workspace::default()).unwrap();
+    assert!(function.instructions.len() * 4 < program.longest);
+    assert!(ir.ops.capacity() < program.longest && ir.values.capacity() < program.longest);
 }
 
 #[test]

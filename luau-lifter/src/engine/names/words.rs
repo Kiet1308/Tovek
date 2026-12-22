@@ -68,6 +68,20 @@ pub(super) fn capitalized(name: &str) -> String {
     name
 }
 
+/// Two names as one, spelled as the second is: `maxSize`, `rootCFrame`,
+/// `last_tick_rate`.
+pub(super) fn joined(first: &str, second: &str) -> String {
+    if second.contains('_') && !second.contains(upper) {
+        return format!("{first}_{second}");
+    }
+    for (lower, spelled) in [("cframe", "CFrame"), ("udim", "UDim")] {
+        if let Some(rest) = second.strip_prefix(lower) {
+            return format!("{first}{spelled}{rest}");
+        }
+    }
+    first.to_owned() + &capitalized(second)
+}
+
 pub(super) fn uncapitalized(name: &str) -> String {
     let mut name = name.to_owned();
     if let Some(first) = name.get_mut(..1) {
@@ -102,7 +116,7 @@ pub(super) fn taken(name: &str) -> bool {
 
 /// The variable that holds the `Player`.
 pub(super) fn one_of(name: &str) -> Option<String> {
-    Some(uncapitalized(name)).filter(|name| !taken(name))
+    camel(name)
 }
 
 /// The letters of a string as they are spelled.
@@ -174,6 +188,10 @@ pub(super) fn type_like(name: &str) -> bool {
 
 /// Words that say nothing about a thing but that it is there.
 const VAGUE_KEYS: [&str; 9] = ["value", "val", "data", "item", "key", "index", "type", "result", "arg"];
+
+pub(super) fn vague_key(key: &str) -> bool {
+    VAGUE_KEYS.iter().any(|vague| key.eq_ignore_ascii_case(vague))
+}
 
 /// What a value stored under `key` is called: without the private `_` and the
 /// number of a type or a place (`BackgroundColor3`, `icon_0`). `Err` for a key
@@ -276,9 +294,14 @@ pub(super) fn of_hook(name: &str) -> Option<&str> {
 /// tools, whose name says nothing of what it creates.
 pub(super) fn of_factory(name: &str) -> Option<String> {
     let made = name.strip_suffix("Factory").or_else(|| name.strip_suffix("Builder")).unwrap_or(name);
-    let tools = ["Util", "Utils", "Utility", "Helper", "Helpers", "Service", "Manager", "Controller", "Handler", "Library",
-        "Lib", "Module", "Functions", "System", "Client", "Server", "Shared"];
-    if !type_like(made) || tools.iter().any(|end| made.ends_with(end)) { None } else { camel(made) }
+    if !type_like(made) || of_tools(made) { None } else { camel(made) }
+}
+
+/// Whether a name is that of a box of functions, not of a kind of thing.
+pub(super) fn of_tools(name: &str) -> bool {
+    ["Util", "Utils", "Utility", "Helper", "Helpers", "Service", "Manager", "Controller", "Handler", "Library", "Lib",
+        "Module", "Functions", "System", "Client", "Server", "Shared", "Cmds", "Commands", "Constants"]
+        .iter().any(|end| name.ends_with(end))
 }
 
 /// Verbs whose object is what the call gives: `getOwnPlot`, `createButton`.
@@ -347,6 +370,11 @@ pub(super) fn of_maker(callee: &str) -> Option<String> {
 /// The same, and whether the verb is one of those that always give it.
 pub(super) fn maker(callee: &str) -> Option<(String, bool)> {
     let callee = uncapitalized(public(callee));
+    // `tryGetPlayer` gives one or none.
+    let callee = match callee.strip_prefix("try").filter(|rest| rest.starts_with(upper)) {
+        Some(rest) => uncapitalized(rest),
+        None => callee,
+    };
     // `get_weight_table`.
     let callee = if callee.contains('_') && !callee.contains(upper) { of_title(&callee)? } else { callee };
     let made = made_by(&callee);
@@ -363,6 +391,9 @@ pub(super) fn of_type_call(callee: &str) -> Option<String> {
         return None;
     }
     let callee = uncapitalized(callee);
+    if acts(words(&callee).next()?) {
+        return None;
+    }
     let noun = made_by(&callee).or_else(|| of_predicate(&callee)).unwrap_or(&callee);
     let cut = ["New", "Of"].iter().find_map(|end| noun.strip_suffix(end).filter(|rest| rest.len() > 1));
     camel(cut.unwrap_or(noun))
@@ -375,6 +406,7 @@ pub(super) fn result_of(verb: &str) -> Option<&'static str> {
         "clone" | "deepClone" | "shallowClone" => "clone",
         "copy" | "deepCopy" | "shallowCopy" => "copy",
         "sort" => "sorted",
+        "format" => "formatted",
         "filter" => "filtered",
         "map" => "mapped",
         "parse" => "parsed",
@@ -435,6 +467,24 @@ pub(super) fn result_of(verb: &str) -> Option<&'static str> {
     })
 }
 
+/// What a function gives that is named for a change and what it changes:
+/// `sortedItems` of `sortItems`, `formattedTime` of `format_time`.
+pub(super) fn of_change(callee: &str) -> Option<String> {
+    let mut parts = words(public(callee));
+    let done = result_of(parts.next()?).filter(|done| participle(done))?;
+    // `snapPointToPlane` gives a point, `mergeDeep` says how.
+    let what = |word: &&str| {
+        noun(&capitalized(word)).is_some() && !matches!(uncapitalized(word).as_str(), "deep" | "shallow" | "async" | "all"
+            | "recursive" | "down" | "up")
+    };
+    let rest: Vec<_> = parts.take_while(what).collect();
+    if rest.is_empty() || rest.len() > 2 {
+        return None;
+    }
+    let snake = !callee.contains(upper);
+    Some(rest.into_iter().fold(done.to_owned(), |name, word| if snake { name + "_" + word } else { name + &capitalized(word) }))
+}
+
 /// Whether a result of [`result_of`] tells what was done, not what it is: a
 /// list of them is no `mergeds`.
 pub(super) fn participle(name: &str) -> bool {
@@ -481,7 +531,8 @@ pub(super) fn of_callee(name: &str) -> Option<String> {
     if let Some(noun) = of_maker(name) {
         return Some(noun);
     }
-    if let Some(result) = result_of(name) {
+    // `mergeDeep` gives something merged, whatever else it says.
+    if let Some(result) = result_of(name).or_else(|| result_of(words(name).next()?).filter(|done| participle(done))) {
         return Some(result.to_owned());
     }
     let verb = &lowered[..lowered.find(upper).unwrap_or(lowered.len())];
@@ -492,6 +543,32 @@ pub(super) fn of_callee(name: &str) -> Option<String> {
         return None;
     }
     camel(name.strip_suffix("Of").or_else(|| name.strip_suffix("By")).filter(|rest| !rest.is_empty()).unwrap_or(name))
+}
+
+/// Whether a function is one that is called again for every frame.
+pub(super) fn steps(function: &str) -> bool {
+    let mut words = words(function).map(uncapitalized).skip_while(|word| word == "on");
+    words.next().is_some_and(|verb| {
+        matches!(verb.as_str(), "update" | "step" | "stepped" | "tick" | "heartbeat" | "render" | "animate" | "simulate")
+    })
+}
+
+/// Whether a function says how far something is after a share of its time.
+pub(super) fn eases(function: &str) -> bool {
+    let mut words = words(function).map(uncapitalized).peekable();
+    // `toQuart` measures.
+    words.peek().is_some_and(|word| word != "to") && words.any(|word| {
+        matches!(word.as_str(), "ease" | "easing" | "bezier" | "lerp" | "quad" | "cubic" | "quart" | "quint" | "sine"
+            | "expo" | "circ" | "elastic" | "bounce" | "back" | "linear" | "quadratic" | "quartic" | "quintic"
+            | "exponential" | "circular")
+    })
+}
+
+/// A field that adds up time.
+pub(super) fn timer(field: &str) -> bool {
+    words(field).last().is_some_and(|word| {
+        matches!(uncapitalized(word).as_str(), "time" | "elapsed" | "timer" | "clock" | "accumulator" | "accumulated" | "age")
+    })
 }
 
 /// What a setter sets: `color` of `SetColor`.
@@ -642,7 +719,7 @@ pub(super) fn plural(name: &str) -> Option<String> {
     if !name.is_ascii() || name.is_empty() {
         return None;
     }
-    if matches!(name, "children" | "people" | "data") || singular(name).is_some() {
+    if matches!(name, "children" | "people" | "data") || name.ends_with("Data") || singular(name).is_some() {
         return Some(name.to_owned());
     }
     if let Some((many, _)) = IRREGULAR.iter().find(|(_, one)| *one == name) {
@@ -672,6 +749,12 @@ pub(super) fn shared_end(a: &str, b: &str) -> Option<String> {
         .last()?
         .0;
     camel(&a[start..]).filter(|end| end.len() > 1)
+}
+
+/// What many of a thing are called; nobody says `enableds` or `vector2s`.
+pub(super) fn many(name: &str) -> Option<String> {
+    let name = uncounted(name);
+    if name.len() < 3 || participle(name) { None } else { plural(name) }
 }
 
 /// A collection named for being one alone: `list`, `array2`.

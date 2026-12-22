@@ -115,8 +115,9 @@ pub(in crate::engine) struct Workspace {
     holds: Vec<FnId>,
     /// Beside [`Tree::functions`]: the variable that holds it.
     holder: Vec<Local>,
-    /// The functions the restored calls of this function name.
-    called: Vec<FnId>,
+    /// Tables whose functions calls put back name: the function that makes it,
+    /// the word there, and the variable.
+    tables: Vec<(FnId, Pc, Local)>,
     lost: lost::Lost,
 }
 
@@ -129,6 +130,10 @@ impl Mark {
             tree.exprs.len(), tree.args.len(), tree.items.len(), tree.parts.len(), tree.arms.len(), tree.stmts.len(),
             tree.bindings.len(), tree.locals.len(), tree.functions.len(), tree.vectors.len(), tree.texts.len(),
         ])
+    }
+
+    fn exprs(&self) -> usize {
+        self.0[0]
     }
 
     /// Takes everything out again that was written since.
@@ -147,9 +152,11 @@ impl Mark {
         tree.functions.truncate(functions);
         tree.vectors.truncate(vectors);
         tree.texts.truncate(texts);
+        tree.restored.truncate(tree.restored.partition_point(|&(call, _)| (call.0 as usize) < exprs));
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
         work.holder.truncate(functions);
+        work.tables.retain(|table| (table.2.0 as usize) < locals);
         work.hints.forget(Local(locals as u32));
     }
 }
@@ -164,6 +171,7 @@ impl Workspace {
         self.closed.clear();
         self.holds.clear();
         self.holder.clear();
+        self.tables.clear();
         self.hints.clear();
         self.folded.clear();
         self.lost.clear(program.protos.len());
@@ -239,7 +247,8 @@ pub(in crate::engine) fn function<'a>(
         return Err(fault);
     }
     tree.functions[function.index()].body = body;
-    for called in work.called.drain(..) {
+    let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
+    for &(_, called) in &tree.restored[calls..] {
         tree.functions[called.index()].restored += 1;
     }
     Ok(())
@@ -253,7 +262,6 @@ impl Builder<'_, '_> {
         work.open.clear();
         work.list.clear();
         work.bare = None;
-        work.called.clear();
         work.built.clear();
         work.built.resize(ir.values.len(), NONE);
         work.packs.clear();
@@ -290,6 +298,14 @@ impl Builder<'_, '_> {
             if let Home::Before(op) = var.home {
                 let steps = ir.op(op).form == Form::Step;
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
+            }
+        }
+        for &(_, pc) in ir.called {
+            let made = ir.op(ir.by_pc[pc.index()]);
+            if !made.closure.known()
+                && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())
+            {
+                work.tables.push((self.function, pc, work.locals[var.index()]));
             }
         }
         work.kept.clear();
@@ -770,9 +786,15 @@ impl Builder<'_, '_> {
         self.fault.get_or_insert(pc.fault(reason));
     }
 
-    pub(super) fn draft(&mut self, stmt: Stmt, lines: Lines, size: u32, leaves: bool) {
+    pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
         let mut span = std::mem::take(&mut self.seen);
         span.include(lines);
+        // A call put back stands somewhere below the statement before it.
+        let above = self.work.drafts.last().map_or(0, |above| above.span.last);
+        if (lines.first..lines.last).contains(&above) {
+            lines.first = above + 1;
+            span.first = span.first.max(above + 1);
+        }
         self.work.drafts.push(Draft { stmt, lines, span, size, leaves });
     }
 
@@ -793,6 +815,10 @@ impl Builder<'_, '_> {
 
     /// The waiting arguments from `base` on as a list of the tree.
     pub(super) fn take_list(&mut self, base: usize) -> List {
+        if self.work.list.len() == base {
+            // `return` alone is told by it.
+            return List::EMPTY;
+        }
         let start = self.tree.args.len();
         self.tree.args.extend(self.work.list.drain(base..));
         List { start: start as u32, len: (self.tree.args.len() - start) as u32 }

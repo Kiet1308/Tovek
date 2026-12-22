@@ -6,7 +6,7 @@
 //! the table treat theirs.
 
 use super::{
-    Namer,
+    Namer, api,
     own::{Is, Values},
     uses::{Kind, Place, Use},
     words,
@@ -327,6 +327,7 @@ impl Script {
         names.sort_unstable();
         let mut proven = false;
         let mut shared: Vec<Text> = Vec::new();
+        let mut kept: Vec<Text> = Vec::new();
         for definition in group {
             let name = namer.text(definition.name);
             let receiver = namer.receiver(definition.function);
@@ -344,7 +345,8 @@ impl Script {
                     uses.iter().any(|&used| namer.member(used).is_some_and(|name| namer.text(name).starts_with('_')));
                 let kept = uses.iter().any(|used| matches!(used.kind, Kind::FieldSet | Kind::IndexSet));
                 let other = self.on_others.binary_search(&joined(owner, definition.name.0)).is_ok();
-                let by_colon = called == COLON;
+                // `emitter:Emit(5)` says nothing of an `Emit` of the script.
+                let by_colon = called == COLON && (class || !api::of_roblox(name));
                 match name {
                     "__index" | "__newindex" | "__call" | "__tostring" | "__len" | "__iter" | "__unm" | "__close" => {
                         Some(true)
@@ -356,7 +358,12 @@ impl Script {
                         proven = true;
                         Some(true)
                     }
-                    _ if (kept || private) && !other && !definition.entry => {
+                    // A function that places a frame is no method of the frame.
+                    _ if (kept || private)
+                        && !other
+                        && !definition.entry
+                        && (class || !namer.like_an_instance(receiver)) =>
+                    {
                         proven |= class;
                         Some(true)
                     }
@@ -374,11 +381,24 @@ impl Script {
                 && let Some(receiver) = receiver
             {
                 namer.members(receiver, &mut shared);
+                kept.extend(namer.census.uses(receiver).iter().filter(|used| used.kind == Kind::FieldSet).filter_map(|&used| namer.member(used)));
             }
             takes.push(answer);
         }
-        if takes.iter().all(Option::is_some) || !(class || proven && !group.iter().all(|definition| definition.entry)) {
+        if takes.iter().all(Option::is_some) {
             return takes.into_iter().map(|takes| takes == Some(true)).collect();
+        }
+        if !(class || proven && !group.iter().all(|definition| definition.entry)) {
+            // Nothing shows that the table has objects. What reads a field the
+            // methods keep up to date is one of them all the same.
+            kept.sort_unstable();
+            let reads = |definition: &Definition| {
+                namer.receiver(definition.function).is_some_and(|receiver| {
+                    let uses = namer.census.uses(receiver);
+                    uses.iter().any(|&used| namer.member(used).is_some_and(|field| kept.binary_search(&field).is_ok()))
+                })
+            };
+            return group.iter().zip(takes).map(|(definition, takes)| takes.unwrap_or_else(|| reads(definition))).collect();
         }
         let made_with = &self.made_with[self.made_with.partition_point(|&(class, _)| class < owner)..];
         shared.extend(made_with.iter().take_while(|&&(class, _)| class == owner).map(|&(_, field)| field));

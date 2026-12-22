@@ -7,7 +7,7 @@ use super::api;
 use super::{
     Agreed, Best, Namer, SETTLED,
     own::{self, Is, Own, TYPE, Values},
-    uses::{Home, Kind, LEAVES, Place, THROUGH, Use},
+    uses::{self, Home, Kind, LEAVES, Place, THROUGH, Use},
     words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
@@ -54,11 +54,12 @@ fn field(name: &str) -> u32 {
         | "AssemblyLinearVelocity"
         | "AssemblyAngularVelocity"
         | "Humanoid" => ONLY_INSTANCE,
+        name if api::on_screen(name) => SCREEN | if matches!(name, "Visible" | "Text") { PROPERTY } else { 0 },
         "ClassName" => ONLY_INSTANCE | PROPERTY,
         "Parent" => PARENT,
         "CFrame" => PROPERTY | CFRAME,
         "Position" | "Size" => PROPERTY | PLACED,
-        "Name" | "Anchored" | "Transparency" | "Visible" | "Enabled" | "Color" | "Material" | "CanCollide" | "Text"
+        "Name" | "Anchored" | "Transparency" | "Enabled" | "Color" | "Material" | "CanCollide"
         | "Adornee" | "Orientation" | "Rotation" | "Velocity" | "Massless" | "CanQuery" | "CanTouch" => PROPERTY,
         "UserInputType" => INPUT,
         "UserInputState" | "KeyCode" => INPUT_MORE,
@@ -69,6 +70,12 @@ fn field(name: &str) -> u32 {
         "EasingDirection" => DIRECTION,
         "state" => STATE,
         "data" => DATA,
+        "R" => RED,
+        "G" => GREEN,
+        "B" => BLUE,
+        "X" | "x" => AXIS_X,
+        "Y" | "y" => AXIS_Y,
+        "Z" | "z" => AXIS_Z,
         _ => 0,
     }
 }
@@ -92,6 +99,14 @@ const STYLE: u32 = 1 << 14;
 const DIRECTION: u32 = 1 << 15;
 const STATE: u32 = 1 << 16;
 const DATA: u32 = 1 << 17;
+/// Things drawn on a screen alone have it.
+const SCREEN: u32 = 1 << 18;
+const RED: u32 = 1 << 19;
+const GREEN: u32 = 1 << 20;
+const BLUE: u32 = 1 << 21;
+const AXIS_X: u32 = 1 << 22;
+const AXIS_Y: u32 = 1 << 23;
+const AXIS_Z: u32 = 1 << 24;
 
 /// Everything the uses of one variable say of the kind of thing it is.
 #[derive(Default)]
@@ -112,6 +127,21 @@ struct Shape {
     iterated: bool,
     measured: bool,
     key: bool,
+    /// Asked for its type, whatever that may be.
+    probed: bool,
+    /// What its fields are, of [`uses::SCREEN`] and so on.
+    inner: u8,
+    /// It has no fields but axes.
+    axes: bool,
+    /// All its fields have names like those of an Instance.
+    titled: bool,
+    /// Most of what is read of it need not be there.
+    optional: bool,
+    /// Added to a field, and whether that counts time.
+    added: bool,
+    timed: bool,
+    /// Used in some other way than as a number.
+    more: bool,
 }
 
 impl Shape {
@@ -178,6 +208,14 @@ fn fields(shape: &Shape, best: &mut Best) {
         // Parts of both: none of them.
         (true, true) => best.offer("data", 61),
     }
+    // Nothing else has these three, and little else only the others.
+    if shape.has(RED | GREEN | BLUE) {
+        best.offer("color", 45);
+    }
+    let axes = (shape.fields & (AXIS_X | AXIS_Y | AXIS_Z)).count_ones();
+    if axes > 1 && shape.axes && !shape.written && !shape.scalar() {
+        best.offer("vector", 23);
+    }
 }
 
 impl<'t> Namer<'t> {
@@ -192,19 +230,39 @@ impl<'t> Namer<'t> {
     pub(super) fn used(&self, local: Local, best: &mut Best) {
         let binding = &self.census.bindings[local.index()];
         let parameter = matches!(binding.home, Home::Parameter(_));
-        let mut shape = Shape::default();
+        let mut shape = Shape { titled: true, axes: true, ..Shape::default() };
         let mut said = Said::default();
         let mut argument = Agreed::Unseen;
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
+        let (mut optional, mut read) = (0, 0);
+        let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
+            shape.more |= !self.reckons(used);
+            if let Some(member) = self.member_text(used)
+                && let Some(owner) = api::owner(member)
+            {
+                owners.note(owner);
+            }
             match used.kind {
+                Kind::Inner => {
+                    shape.inner |= used.slot;
+                    optional += u32::from(usize::from(used.slot) == uses::OPTIONAL);
+                }
+                Kind::Added => {
+                    shape.added = true;
+                    shape.timed |= words::timer(self.text(used.text()));
+                }
                 Kind::Field | Kind::FieldSet => {
                     if let Expr::Field { name, .. } = self.tree.expr(used.node) {
-                        shape.fields |= field(self.text(name));
+                        shape.titled &= self.text(name).starts_with(words::upper);
+                        let field = field(self.text(name));
+                        shape.fields |= field;
+                        shape.axes &= field & (AXIS_X | AXIS_Y | AXIS_Z) != 0;
                         shape.note(name);
                     }
                     shape.written |= used.kind == Kind::FieldSet;
+                    read += 1;
                 }
                 Kind::Index | Kind::IndexSet => {
                     shape.indexed = true;
@@ -217,6 +275,19 @@ impl<'t> Namer<'t> {
                     }
                 }
                 Kind::Key => shape.key = true,
+                Kind::Operand if self.meets_a_vector(used) => {
+                    shape.more = true;
+                    best.offer("vector", 22);
+                }
+                // Whose hours are asked for.
+                Kind::Operand
+                    if matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Div | Binary::IDiv, right, .. }
+                        if used.slot == 0 && matches!(self.bare(right), Expr::Number(3600.0 | 86400.0))) =>
+                {
+                    best.offer("seconds", 35);
+                }
+                // `now - lastTime < x`.
+                Kind::Operand if self.bounds_a_time(used) => best.offer("duration", 42),
                 Kind::Callee => shape.called = true,
                 Kind::Length => shape.measured = true,
                 // `in next, x` goes over the second.
@@ -258,7 +329,11 @@ impl<'t> Namer<'t> {
                     if callback_key(key) && !used.has(THROUGH) {
                         said.callback.note(key.to_owned());
                     }
-                    if key != "__index" {
+                    // What a thing is the parent of says little of a variable
+                    // that holds it.
+                    if key == "Parent" && !parameter {
+                        best.offer("parent", 21);
+                    } else if key != "__index" {
                         said.stored_under(key);
                     }
                 }
@@ -286,6 +361,16 @@ impl<'t> Namer<'t> {
                 _ => {}
             }
         }
+        if let Some(owner) = owners.on()
+            && !shape.object
+            && !matches!(self.is(binding.only), Is::Table)
+        {
+            // The parent of a script is its tool, if tools alone have what is
+            // used of it.
+            let place = best.0.as_ref().is_some_and(|own| matches!(&*own.name, "parent" | "child" | "descendant"));
+            best.offer(owner, if place { own::PARENT + 1 } else { 35 });
+        }
+        shape.optional = optional > 1 && optional * 2 >= read;
         if let Some((name, rank)) = checked.on()
             && parameter
         {
@@ -301,7 +386,7 @@ impl<'t> Namer<'t> {
         if said.stored == Agreed::Unseen
             && let Some(name) = said.vague.on()
         {
-            best.offer(name, 31);
+            best.offer(name, if parameter { SETTLED - 1 } else { 31 });
         }
         if let Some(name) = said.stored.on() {
             best.offer(name, 48);
@@ -326,13 +411,34 @@ impl<'t> Namer<'t> {
         fields(&shape, best);
         if parameter {
             self.kind(local, &shape, best);
-        } else if shape.instance && !shape.string {
-            best.offer("instance", 34);
+        } else {
+            if shape.any(SCREEN) && self.like_an_instance(local) {
+                best.offer("guiObject", 34);
+            }
+            if shape.instance && !shape.string {
+                best.offer("instance", 34);
+            }
+            if shape.called {
+                best.offer("fn", 18);
+            }
+            if shape.key && self.only_looks_up(local) {
+                best.offer(if self.is_number(self.census.bindings[local.index()].only) { "index" } else { "key" }, 18);
+            }
         }
         if best.rank() < TYPE
             && let Some(word) = self.type_word(local)
         {
             best.offer(word, TYPE);
+        }
+    }
+
+    /// The field or the method of a variable a use is of.
+    fn member_text(&self, used: Use) -> Option<&'t str> {
+        match (used.kind, self.done(used)) {
+            (Kind::Field | Kind::FieldSet, Expr::Field { name, .. }) | (Kind::Receiver, Expr::Method { name, .. }) => {
+                Some(self.text(name))
+            }
+            _ => None,
         }
     }
 
@@ -357,11 +463,29 @@ impl<'t> Namer<'t> {
                     &[]
                 }
                 "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
-                name => api::method_arguments(name, count.into()),
+                name => {
+                    // `label:SetColor(x)`.
+                    if count == 1
+                        && let Some(set) = words::of_setter(name)
+                    {
+                        said.stored_under(&set);
+                    }
+                    api::method_arguments(name, count.into())
+                }
             },
             Expr::Call { callee, count, .. } => {
                 let Some((library, name)) = own::member(self, callee) else { return "" };
                 let global = library.is_empty();
+                shape.probed |= global && matches!(name, "typeof" | "type");
+                if count == 1
+                    && !global
+                    && let Some(set) = words::of_setter(name)
+                {
+                    said.stored_under(&set);
+                }
+                if matches!(name, "error" | "warn" | "Error" | "Warn") && count == 1 {
+                    return "message";
+                }
                 shape.iterated |= slot == 0 && global && matches!(name, "pairs" | "next" | "ipairs");
                 shape.string |= slot == 0 && library == "string" && api::of_string(name);
                 // Loaded by what some call passes as text, it is a name.
@@ -404,8 +528,81 @@ impl<'t> Namer<'t> {
         }
     }
 
+    /// Whether a use takes a variable for a number.
+    pub(super) fn reckons(&self, used: Use) -> bool {
+        match used.kind {
+            Kind::Operand => !matches!(
+                self.tree.expr(used.node),
+                Expr::Binary { op: Binary::Equal | Binary::NotEqual | Binary::Concat, .. }
+            ),
+            Kind::Update | Kind::Added | Kind::Limit => true,
+            Kind::Argument => matches!(self.callee(used.node), Some(("math", _))),
+            _ => false,
+        }
+    }
+
+    /// Whether a variable has nothing but what every Instance or thing on a
+    /// screen has.
+    pub(super) fn like_an_instance(&self, local: Local) -> bool {
+        let mut members = self.census.uses(local).iter().filter_map(|used| match self.done(*used) {
+            Expr::Field { name, .. } => {
+                Some(field(self.text(name)) & (ONLY_INSTANCE | PARENT | PROPERTY | CFRAME | PLACED | SCREEN) != 0)
+            }
+            Expr::Method { name, .. } if used.kind == Kind::Receiver => Some(api::of_instance(self.text(name))),
+            _ => None,
+        });
+        members.next() == Some(true) && members.all(|of_instance| of_instance)
+    }
+
+    /// `x + Vector3.new(...)`.
+    fn meets_a_vector(&self, used: Use) -> bool {
+        let Expr::Binary { op: Binary::Add | Binary::Sub, left, right } = self.tree.expr(used.node) else {
+            return false;
+        };
+        let other = if used.slot == 0 { right } else { left };
+        match self.bare(other) {
+            Expr::Vector(_) => true,
+            Expr::Call { .. } => {
+                matches!(self.callee(other), Some(("Vector3" | "Vector2", "new") | ("vector", "create")))
+            }
+            _ => false,
+        }
+    }
+
+    fn bounds_a_time(&self, used: Use) -> bool {
+        let Expr::Binary { op: Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual, left, right } =
+            self.tree.expr(used.node)
+        else {
+            return false;
+        };
+        let other = if used.slot == 0 { right } else { left };
+        match self.bare(other) {
+            Expr::Binary { op: Binary::Sub, left, right } => {
+                self.clock(left, 0).is_some_and(|clock| self.clock(right, 0) == Some(clock))
+            }
+            Expr::Local(other) => self.name(other).0 == "elapsed",
+            _ => false,
+        }
+    }
+
+    fn is_number(&self, value: Id) -> bool {
+        match self.is(value) {
+            Is::Binary(op, ..) => op > Binary::Concat,
+            Is::Length(_) => true,
+            Is::Call { .. } => matches!(self.callee(value), Some(("math", _))),
+            _ => false,
+        }
+    }
+
+    fn only_looks_up(&self, local: Local) -> bool {
+        self.census.uses(local).iter().all(|used| matches!(used.kind, Kind::Set | Kind::Key | Kind::Tested))
+    }
+
     /// The kind of thing a parameter is that nothing names.
     fn kind(&self, local: Local, shape: &Shape, best: &mut Best) {
+        if !shape.more {
+            self.number(local, shape, best);
+        }
         let typed = shape.types & (STRING | NUMBER);
         if shape.types.count_ones() > 1 {
             let callable = shape.called && shape.types & !(FUNCTION | TABLE) == 0 && !shape.instance;
@@ -413,6 +610,9 @@ impl<'t> Namer<'t> {
         }
         if shape.any(CHARACTER) || shape.has(USER_ID | DISPLAY_NAME) {
             return best.offer("player", 44);
+        }
+        if shape.probed && shape.types == 0 {
+            return best.offer("value", 34);
         }
         if shape.instance {
             if typed == 0 {
@@ -429,8 +629,16 @@ impl<'t> Namer<'t> {
         if shape.any(KEYPOINTS) {
             best.offer("sequence", 40);
         }
-        if shape.defaults == TABLE {
+        if shape.defaults == TABLE || shape.optional && !shape.written && !shape.object {
             best.offer("options", 33);
+        }
+        if shape.any(SCREEN) && self.like_an_instance(local) {
+            best.offer("guiObject", 34);
+        }
+        // A thing on a screen, or a table of its parts, which have names like
+        // `Title`.
+        if shape.inner & uses::SCREEN as u8 != 0 && !shape.object && !shape.written && shape.titled {
+            best.offer("gui", 33);
         }
         let sequence = shape.measured || shape.counted;
         if !shape.scalar()
@@ -455,7 +663,7 @@ impl<'t> Namer<'t> {
             if shape.object {
                 best.offer("object", 28);
             }
-            if shape.count() >= if shape.written { 2 } else { 3 } {
+            if !shape.axes && shape.count() >= if shape.written { 2 } else { 3 } {
                 let (word, own) = if shape.written { ("state", STATE) } else { ("data", DATA) };
                 best.offer(if shape.any(own) { "object" } else { word }, 27);
             }
@@ -463,6 +671,38 @@ impl<'t> Namer<'t> {
         if shape.key && shape.count() == 0 && !shape.indexed {
             best.offer("key", 18);
         }
+    }
+
+    /// A parameter that is only reckoned with.
+    fn number(&self, local: Local, shape: &Shape, best: &mut Best) {
+        let function = FnId(self.census.bindings[local.index()].function);
+        let name = self.function_name(function).unwrap_or_default();
+        let parameters = &self.tree.bindings[self.tree.functions[function.index()].parameters.range()];
+        let alone = parameters.len() == 1;
+        if shape.timed {
+            best.offer("dt", 42);
+        } else if words::steps(name) && parameters.last() == Some(&local) && (shape.added || self.scales(local)) {
+            best.offer("dt", 36);
+        } else if words::eases(name) && (alone || self.is_share(local)) {
+            best.offer("t", 36);
+        } else if shape.added {
+            best.offer("amount", 30);
+        } else if alone {
+            // What the calls pass is no `x`.
+            best.own(Some(Own { name: "x".into(), rank: 17, noun: false }));
+        }
+    }
+
+    fn scales(&self, local: Local) -> bool {
+        self.census.uses(local).iter().any(|&used| matches!(self.done(used), Expr::Binary { op: Binary::Mul, .. }))
+    }
+
+    /// `1 - x`: a share of something, and the rest of it.
+    fn is_share(&self, local: Local) -> bool {
+        self.census.uses(local).iter().any(|&used| {
+            matches!(self.done(used), Expr::Binary { op: Binary::Sub, left, .. }
+                if used.slot == 1 && self.bare(left) == Expr::Number(1.0))
+        })
     }
 
     /// What the function says of its parameter: the event it is connected to,

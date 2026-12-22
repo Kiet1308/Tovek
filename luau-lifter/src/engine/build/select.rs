@@ -99,8 +99,15 @@ impl Builder<'_, '_> {
                         Some(chain)
                     };
                     match self.plan.nodes[node.index()] {
-                        Node::Test(op) => ready.push(self.test(op)),
-                        Node::Value { value, .. } => ready.push(self.chosen(value)),
+                        Node::Test(op) => {
+                            let id = self.test(op);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
+                        }
+                        Node::Value { value, .. } => {
+                            let id = self.chosen(value);
+                            self.mark_single(id);
+                            ready.push(id);
+                        }
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
                             steps.push(Step::Visit { node, wanted: Use::Test, within: None });
@@ -209,6 +216,18 @@ fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
     {
         ready.pop();
     }
+}
+
+/// What only its truth counts of: `a` of `a or false`.
+fn tested(tree: &mut Tree, id: Id) -> Id {
+    let (and, operands) = match tree.expr(id) {
+        Expr::And(operands) => (true, operands),
+        Expr::Or(operands) => (false, operands),
+        _ => return id,
+    };
+    let mut kept = tree.list(operands).to_vec();
+    without_words(tree, &mut kept, 0, and);
+    if kept.len() == operands.len as usize { id } else { join(tree, and, &kept) }
 }
 
 /// Takes the operands off a test that decide nothing: `a or false`.
@@ -510,7 +529,11 @@ fn without_if(tree: &mut Tree, test: Id, value: Id, other: Id, wanted: Use, oper
         Expr::Unary { op: Unary::Not, value } => Some(value),
         _ => None,
     };
-    let same = |tree: &Tree, a: Id, b: Id| is_plain(tree, a) && tree.expr(a) == tree.expr(b);
+    let same = |tree: &Tree, a: Id, b: Id| match (tree.expr(a), tree.expr(b)) {
+        // `0` and `-0` are equal and not the same.
+        (Expr::Number(a), Expr::Number(b)) => a.to_bits() == b.to_bits(),
+        (first, second) => is_plain(tree, a) && first == second,
+    };
     match (then, or) {
         // `not a or nil` hides that there are two of them.
         (Expr::False | Expr::True, Expr::Nil) | (Expr::Nil, Expr::True) => return None,

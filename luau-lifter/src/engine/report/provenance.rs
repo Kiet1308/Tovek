@@ -32,6 +32,7 @@ impl Seen {
         }
         let ranges: BTreeMap<Local, Range> = self.origins.ranges.iter().copied().collect();
 
+        let holds = self.holds();
         let mut introduced = Vec::new();
         let mut bindings = Vec::new();
         for &local in &printed {
@@ -51,9 +52,11 @@ impl Seen {
             // No other variable is made without a value of the bytecode.
             if variable.register == u8::MAX {
                 let role = match variable {
+                    Variable { loops: true, .. } => "counter_of_a_loop_written_out",
                     Variable { invented: true, .. } => "exit_flag",
                     Variable { captured: true, .. } => "capture_from_code_that_is_gone",
-                    _ => "function_nothing_creates",
+                    _ if holds.contains_key(&local) => "function_nothing_creates",
+                    _ => "result_nothing_reads",
                 };
                 row["introduced"] = json!(role);
                 introduced.push(json!({"binding_id": id(local), "role": role}));
@@ -65,7 +68,6 @@ impl Seen {
         // A call may be printed at several places.
         let mut calls: BTreeMap<Id, usize> = BTreeMap::new();
         let (mut events, mut occurrences) = (Vec::new(), Vec::new());
-        let holds = self.holds();
         for event in &self.events {
             match event.what {
                 What::Variable { local, role } => tokens.push(json!({
@@ -90,18 +92,20 @@ impl Seen {
                     comments.push(row);
                 }
                 What::Call(call) => {
-                    let Expr::Call { callee, .. } = tree.expr(call) else { continue };
-                    let callee = match tree.expr(callee) {
-                        Expr::Local(local) => Some(local),
+                    // None: it is called through the table that has it.
+                    let callee = match tree.expr(call) {
+                        Expr::Call { callee, .. } => match tree.expr(callee) {
+                            Expr::Local(local) => Some(local),
+                            _ => None,
+                        },
                         _ => None,
                     };
                     let next = calls.len();
                     let event_id = *calls.entry(call).or_insert(next);
                     if event_id == next {
-                        let helper = callee.and_then(|local| holds.get(&local));
                         events.push(json!({
                             "event_id": event_id,
-                            "callee_prototype": helper.map(|helper| tree.functions[helper.index()].proto),
+                            "callee_prototype": tree.functions[self.called(call).0.index()].proto,
                         }));
                     }
                     occurrences.push(json!({
@@ -137,6 +141,33 @@ impl Seen {
         analysis.introduced_locals = Some(Value::Array(introduced));
         analysis.name_inference = Some(self.reasons(strings, &printed));
         analysis.source_recovery = Some(self.recorded(chunk, &printed, &ranges, &holds));
+    }
+
+    /// The function each variable is given where one is.
+    fn holds(&self) -> BTreeMap<Local, FnId> {
+        let mut holds = BTreeMap::new();
+        for stmt in &self.tree.stmts {
+            let mut hold = |local: Local, value: Id| {
+                if let Expr::Function(function) = self.tree.expr(value) {
+                    holds.insert(local, function);
+                }
+            };
+            match *stmt {
+                Stmt::Declare { names, values } => {
+                    let names = &self.tree.bindings[names.range()];
+                    names.iter().zip(self.tree.list(values)).for_each(|(&name, &value)| hold(name, value));
+                }
+                Stmt::Assign { targets, values } => {
+                    for (&target, &value) in self.tree.list(targets).iter().zip(self.tree.list(values)) {
+                        if let Expr::Local(local) = self.tree.expr(target) {
+                            hold(local, value);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        holds
     }
 
     /// The function a variable is declared in.

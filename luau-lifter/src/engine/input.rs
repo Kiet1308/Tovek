@@ -44,12 +44,15 @@ impl<'a> Input<'a> {
             Bytecode::Chunk(chunk) => chunk,
         };
         timed(Stage::Validate, || {
-            let expansion = validate_graph(&chunk.functions, chunk.main)
-                .map_err(|err| rejected("prototype_graph", err))?;
+            let graph = |seen| validate_graph(&chunk.functions, chunk.main, seen).map_err(|err| rejected("prototype_graph", err));
+            if chunk.main >= chunk.functions.len() {
+                graph(&[])?;
+            }
+            let seen = bytecode_validate::validate(&chunk).map_err(|err| rejected("instruction", err))?;
+            let expansion = graph(&seen)?;
             expansion.admit(limits)?;
-            validate_source_spellings(&chunk).map_err(|err| rejected("unspellable", err))?;
-            bytecode_validate::validate(&chunk).map_err(|err| rejected("instruction", err))?;
-            bytecode_validate::admit_open_call_order(&chunk)
+            validate_source_spellings(&chunk, &seen).map_err(|err| rejected("unspellable", err))?;
+            bytecode_validate::admit_open_call_order(&chunk, &seen)
                 .map_err(|err| rejected("open_call_order", err))?;
             Ok(Self::Program(VerifiedChunk(chunk, expansion)))
         })

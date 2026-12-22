@@ -154,13 +154,102 @@ fn neutral(name: &str) -> bool {
     )
 }
 
+fn numeric(name: &str) -> bool {
+    matches!(
+        name,
+        "alpha"
+            | "amount"
+            | "angle"
+            | "count"
+            | "currentTime"
+            | "delta"
+            | "depth"
+            | "dt"
+            | "duration"
+            | "from"
+            | "hi"
+            | "high"
+            | "i"
+            | "id"
+            | "index"
+            | "len"
+            | "length"
+            | "level"
+            | "lo"
+            | "low"
+            | "max"
+            | "min"
+            | "ms"
+            | "number"
+            | "offset"
+            | "position"
+            | "radius"
+            | "p1"
+            | "p2"
+            | "px"
+            | "s1"
+            | "s2"
+            | "scale"
+            | "seconds"
+            | "seed"
+            | "sign"
+            | "size"
+            | "speed"
+            | "start"
+            | "sx"
+            | "targetSpeed"
+            | "timeout"
+            | "to"
+            | "transitionTime"
+            | "value"
+            | "velocity"
+            | "weight"
+            | "width"
+            | "x"
+            | "y"
+    )
+}
+
 /// What different fields and methods of a variable must reach together. Many
 /// kinds of things have a `Position`: that alone never says `input`.
 const AGREED: u16 = 40;
 
+fn textual(name: &str) -> bool {
+    matches!(
+        name,
+        "alias"
+            | "className"
+            | "code"
+            | "contents"
+            | "content"
+            | "key"
+            | "kind"
+            | "message"
+            | "name"
+            | "path"
+            | "pattern"
+            | "separator"
+            | "str"
+            | "tag"
+            | "text"
+            | "typeName"
+            | "url"
+            | "word"
+    )
+}
+
+/// What the uses of a variable prove it to be, whatever its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Known {
+    Nothing,
+    Number,
+    Instance,
+}
+
 /// The best name so far, and what the fields and methods say.
 struct Poll {
     start: Usage,
+    kind: Known,
     best: Option<(u8, &'static str)>,
     shapes: Vec<(u64, &'static str, u8)>,
 }
@@ -177,6 +266,15 @@ impl Poll {
     }
 
     fn count(&mut self, name: &'static str, percent: u8) {
+        let numeric = numeric(name);
+        let fits = match self.kind {
+            Known::Nothing => true,
+            Known::Number => numeric,
+            Known::Instance => !numeric && !textual(name),
+        };
+        if !fits {
+            return;
+        }
         // Of equals the first in the alphabet.
         if self.best.is_none_or(|(most, best)| percent > most || percent == most && name < best) {
             self.best = Some((percent, name));
@@ -208,7 +306,9 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         let named = namer.named[local.index()];
         let name = namer.pool.str(named.name);
         let weak = named.rank != 0 && named.rank < own::MEANINGFUL && super::weak(name);
-        if named.rank != 0 && !weak || namer.unread(local) {
+        // The word for an operation, or for any number, is no better than none.
+        let free = named.rank == 0 || !named.noun && (weak || named.rank < own::TYPE);
+        if !free && !weak || namer.unread(local) {
             continue;
         }
         let what = match namer.census.bindings[local.index()].home {
@@ -217,10 +317,16 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             Home::Local { .. } => b'l',
             Home::Counter(_) | Home::Each(..) => b'i',
         };
-        // The word for an operation is no better than none.
-        let what = if weak && named.noun { what.to_ascii_uppercase() } else { what };
+        let what = if free { what } else { what.to_ascii_uppercase() };
         let mut poll = Poll {
             start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(),
+            kind: if name == "instance" {
+                Known::Instance
+            } else if namer.census.uses(local).iter().any(|&used| namer.reckons(used)) {
+                Known::Number
+            } else {
+                Known::Nothing
+            },
             best: None,
             shapes: Vec::new(),
         };

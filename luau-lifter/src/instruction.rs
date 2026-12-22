@@ -209,3 +209,26 @@ impl Instruction {
         (insn as i32) >> 8
     }
 }
+
+/// The fields of a word, whatever its layout.
+#[derive(Clone, Copy)]
+pub(crate) struct Word {
+    pub code: OpCode,
+    pub a: u8,
+    pub b: u8,
+    pub c: u8,
+    /// The offset of a jump, or a small number.
+    pub d: i32,
+    pub aux: u32,
+}
+
+impl From<Instruction> for Word {
+    #[inline(always)]
+    fn from(instruction: Instruction) -> Self {
+        match instruction {
+            Instruction::BC { op_code, a, b, c, aux } => Self { code: op_code, a, b, c, d: 0, aux },
+            Instruction::AD { op_code, a, d, aux } => Self { code: op_code, a, b: 0, c: 0, d: i32::from(d), aux },
+            Instruction::E { op_code, e } => Self { code: op_code, a: 0, b: 0, c: 0, d: e, aux: 0 },
+        }
+    }
+}

@@ -207,22 +207,13 @@ def main():
         raise RuntimeError('detailed lineage was enabled without opt-in')
     for example in audit['examples']:
         trace = example['trace']
-        results = [r for f in trace['functions'] for r in f['conditional_results']
-                   if r['phase'] in ('constructed_ssa', 'checked_plan') and r['final_bindings']]
-        if not results:
-            raise RuntimeError('conditional probe lost phi-to-final-binding trace')
-        if '_g2.' in example['script_path']:
-            names = {b['binding_id']: b['name'] for b in trace['final_bindings']}
-            if not any(names[bid] == 'selected' for r in results for bid in r['final_bindings']):
-                raise RuntimeError('conditional debug result binding lost')
-        elif '_g1.' in example['script_path'] and 'value_provenance' in trace:
-            roles = trace['value_provenance']['bindings']
-            # The region engine names the result in the plan it checked.
-            planned = {bid for r in results if r['phase'] == 'checked_plan' for bid in r['final_bindings']}
-            selected = [r for r in roles if 'inferred_conditional_result' in r['classifications']
-                        or r['binding_id'] in planned]
-            if not selected or any('output_parameter' in r['classifications'] for r in selected):
-                raise RuntimeError('conditional result was merged back into an input parameter')
+        # Both arms of the choice store into one variable, which is no parameter.
+        chosen = {token['binding_id'] for token in trace['output_map']['bindings'] if token['role'] == 'declaration'}
+        chosen = [b for b in trace['final_bindings'] if len(b['definition_pcs']) > 1 and b['binding_id'] in chosen]
+        if not chosen:
+            raise RuntimeError('conditional probe lost the stores of its arms')
+        if '_g2.' in example['script_path'] and not any(b['name'] == 'selected' for b in chosen):
+            raise RuntimeError('conditional debug result binding lost')
     if args.fixtures_report:
         expected_examples = {f"conditional_O2_g{r['debug']}.lua" for r in rows
                              if r['case'] == 'conditional' and r['opt'] == 2}

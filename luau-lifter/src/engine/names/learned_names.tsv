@@ -269,7 +269,7 @@ l a event 0	state	35
 l a fail 0	message	36
 l a formatValue 0	value	32
 l a frexp 0	value	33
-l a fromMatrix 0	pos	32
+l a fromMatrix 0	position	32
 l a init 0	cx	44
 l a isDir 0	path	26
 l a key 2	cx	42
@@ -291,7 +291,7 @@ l a unpack 2	length	28
 l a untrack 0	items	25
 l a values 0	items	25
 l a writefile 0	path	35
-l ap CFrame.fromMatrix 0	pos	35
+l ap CFrame.fromMatrix 0	position	35
 l ap CFrame.new 1	y	33
 l ap CFrame.new 2	z	46
 l ap ColorSequenceKeypoint.new 1	color	53
@@ -453,7 +453,7 @@ l r passed 	results	27
 l r prefix 	options	25
 l r results 	result	38
 l r row 	record	36
-l r seed 	opts	28
+l r seed 	options	28
 l r stderr 	result	42
 l r stdin 	child	28
 l r stdout 	result	49
@@ -501,7 +501,7 @@ p a atan2 1	x	57
 p a bor 1	flag	27
 p a byte 1	i	30
 p a codes 0	text	33
-p a concat 1	sep	35
+p a concat 1	separator	35
 p a copy 2	value	35
 p a cos 0	angle	33
 p a deepEqual 1	expected	61
@@ -523,7 +523,7 @@ p a isFile 0	path	48
 p a isInteger 0	value	34
 p a key 1	key	46
 p a len 0	value	26
-p a listDirectory 0	dir	30
+p a listDirectory 0	direction	30
 p a loadstring 0	source	28
 p a lookAt 0	from	57
 p a lookAt 1	to	53
@@ -533,7 +533,7 @@ p a open 0	path	30
 p a rawget 1	key	36
 p a rawset 1	key	29
 p a rawset 2	value	37
-p a readDir 0	dir	41
+p a readDir 0	direction	41
 p a readFile 0	path	50
 p a register 0	name	39
 p a reject 0	err	34
@@ -588,10 +588,10 @@ p ap expect().toBe 0	expected	35
 p ap fs.exists 0	path	35
 p ap fs.isDir 0	path	37
 p ap fs.isFile 0	path	47
-p ap fs.listDirectory 0	dir	30
+p ap fs.listDirectory 0	direction	30
 p ap fs.metadata 0	path	55
 p ap fs.open 0	path	60
-p ap fs.readDir 0	dir	42
+p ap fs.readDir 0	direction	42
 p ap fs.readFile 0	path	50
 p ap fs.removeDir 0	path	32
 p ap fs.type 0	path	32
@@ -605,15 +605,15 @@ p ap math.frexp 0	value	56
 p ap math.sin 0	angle	34
 p ap net.request 0	url	42
 p ap os.date 1	at	29
-p ap path.join 0	dir	34
+p ap path.join 0	direction	34
 p ap process.exit 0	code	62
-p ap process.run 1	opts	45
+p ap process.run 1	options	45
 p ap process.spawn 0	command	53
 p ap serde.decode 1	text	28
 p ap serde.encode 1	value	55
-p ap string.find 2	pos	31
+p ap string.find 2	position	31
 p ap string.sub 1	i	25
-p ap table.concat 1	sep	29
+p ap table.concat 1	separator	29
 p ap table.create 0	count	25
 p ap table.move 1	start	26
 p ap table.remove 1	index	59
@@ -647,7 +647,7 @@ p cb pcall#3 0	result	45
 p cb reduce#1 1	value	37
 p cb timer#1 0	cx	56
 p cb xpcall#1 0	err	51
-p cbp Chatted:Connect#0 0	msg	36
+p cbp Chatted:Connect#0 0	message	36
 p cbp Completed:Connect#0 0	state	43
 p cbp Completed:Once#0 0	state	36
 p cbp ContextActionService:BindActionAtPriority#1 1	state	46
@@ -723,12 +723,14 @@ p fn advance 0	seconds	39
 p fn age 0	seconds	36
 p fn alloc 0	len	43
 p fn bench 0	name	34
+p fn blend2D 0	targetVelo	90
+p fn blend2D 1	targetSpeed	90
 p fn boolean 0	value	43
 p fn clamp 0	value	29
 p fn clamp 1	low	26
 p fn clamp 2	high	29
 p fn clip 1	max	59
-p fn concat 1	sep	41
+p fn concat 1	separator	41
 p fn configure 0	options	43
 p fn connect 1	callback	39
 p fn contains 1	value	31
@@ -748,15 +750,23 @@ p fn exhaustiveMatch 0	value	75
 p fn exists 0	path	88
 p fn exit 0	code	29
 p fn fail 0	message	53
+p fn findExistingAnimationInSet 0	set	90
+p fn findExistingAnimationInSet 1	anim	90
 p fn flatten 1	depth	41
 p fn format 0	value	38
 p fn formatTime 0	seconds	37
 p fn fullName 0	name	42
-p fn handler 0	req	36
+p fn get2DWeight 0	px	90
+p fn get2DWeight 1	p1	90
+p fn get2DWeight 2	p2	90
+p fn get2DWeight 3	sx	90
+p fn get2DWeight 4	s1	90
+p fn get2DWeight 5	s2	90
+p fn handler 0	request	36
 p fn hash 0	x	48
 p fn hash 1	y	65
 p fn indexOf 1	id	34
-p fn info 0	msg	31
+p fn info 0	message	31
 p fn init 1	args	29
 p fn init 2	saved	47
 p fn insert 1	value	35
@@ -781,6 +791,13 @@ p fn on 1	fn	54
 p fn onInputBegan 0	input	41
 p fn onPlayerAdded 0	player	37
 p fn onPlayerRemoving 0	player	80
+p fn playAnimation 0	animName	90
+p fn playAnimation 1	transitionTime	90
+p fn playEmote 0	emoteAnim	90
+p fn playEmote 1	transitionTime	90
+p fn playToolAnimation 0	animName	90
+p fn playToolAnimation 1	transitionTime	90
+p fn playToolAnimation 3	priority	90
 p fn plural 1	word	65
 p fn poll 0	cx	26
 p fn post 0	state	37
@@ -797,11 +814,17 @@ p fn section 1	children	32
 p fn set 0	value	25
 p fn set 1	value	46
 p fn set 2	value	49
+p fn setAnimationSpeed 0	speed	90
 p fn setProperty 2	value	67
+p fn setRunSpeed 0	speed	90
 p fn slice 2	to	28
-p fn split 1	sep	37
+p fn split 1	separator	37
 p fn step 0	dt	28
+p fn stepAnimate 0	currentTime	90
 p fn story 0	props	49
+p fn switchToAnim 0	anim	90
+p fn switchToAnim 1	animName	90
+p fn switchToAnim 2	transitionTime	90
 p fn take 2	amount	29
 p fn test 0	name	47
 p fn text 3	color	31
@@ -817,6 +840,7 @@ p fn toast 1	level	41
 p fn toast 2	text	44
 p fn typeof 0	value	48
 p fn updateAsync 0	key	50
+p fn updateVelocity 0	currentTime	90
 p fn visit 1	depth	38
 p fn wait 0	seconds	45
 p fn waitFor 1	seconds	47
@@ -837,7 +861,7 @@ p fnl ancestor 1/2	name	62
 p fnl apply 1/4	scope	41
 p fnl apply 2/4	value	41
 p fnl assert 0/2	condition	34
-p fnl assert 1/2	msg	28
+p fnl assert 1/2	message	28
 p fnl async 0/4	key	27
 p fnl async 1/4	value	29
 p fnl async 3/4	options	25
@@ -905,7 +929,7 @@ p fnl fail 0/3	state	42
 p fnl failed 1/2	err	25
 p fnl file 0/1	path	45
 p fnl file 0/2	path	33
-p fnl files 0/2	dir	25
+p fnl files 0/2	direction	25
 p fnl find 0/2	node	28
 p fnl finish 1/2	err	25
 p fnl finite 0/1	value	25
@@ -998,7 +1022,7 @@ p fnl radius 1/2	radius	36
 p fnl range 0/1	value	25
 p fnl raycast 0/3	origin	37
 p fnl raycast 1/3	direction	33
-p fnl rect 0/3	pos	35
+p fnl rect 0/3	position	35
 p fnl rect 0/4	x	34
 p fnl rect 1/4	y	33
 p fnl reduce 2/3	initialValue	25
@@ -1025,7 +1049,7 @@ p fnl shade 1/2	amount	37
 p fnl side 0/1	side	47
 p fnl skip 0/1	delta	33
 p fnl sphere 2/4	color	25
-p fnl split 1/2	sep	38
+p fnl split 1/2	separator	38
 p fnl step 0/1	dt	30
 p fnl store 0/2	name	35
 p fnl story 0/1	props	45
@@ -1178,7 +1202,7 @@ p fnw plane 0	x	28
 p fnw player 0	player	39
 p fnw plural 1	word	56
 p fnw pointer 0	input	27
-p fnw pos 0	pos	30
+p fnw pos 0	position	30
 p fnw positions 0	size	37
 p fnw positive 0	value	40
 p fnw precision 0	value	37
@@ -1329,8 +1353,8 @@ p r cols 	cx	43
 p r condition 	node	25
 p r controls 	props	75
 p r cx 	state	33
-p r env 	ctx	28
-p r force 	opts	42
+p r env 	context	28
+p r force 	options	42
 p r func 	node	34
 p r head 	queue	30
 p r headers 	request	33

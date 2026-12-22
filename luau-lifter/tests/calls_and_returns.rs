@@ -52,7 +52,7 @@ fn a_return_copied_into_an_arm_is_written_once() {
         assert!(source.contains("\t\tself.signal = p.signal\n\t\treturn self\n\tend\n\tself.direct = true\n\treturn self\n"), "{source}");
         assert!(source.contains("\telseif p == 2 then\n\t\tself.second = 2\n\tend\n\treturn self\n"), "{source}");
         assert_eq!(source.matches("return self\n").count(), 4, "{source}");
-        assert!(source.contains("\treturn p, if p == nil then \"missing\" else \"present\"\n"), "{source}");
+        assert!(source.contains("\treturn p, p == nil and \"missing\" or \"present\"\n"), "{source}");
     });
 }
 
@@ -69,8 +69,8 @@ fn a_variable_read_after_a_call_is_not_read_before_it() {
 #[test]
 fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
     outputs(include_bytes!("fixtures/key_read_before_a_call.luaubc"), |source| {
-        assert_eq!(source.matches("local v3 = v\n").count(), 1, "{source}");
-        assert_eq!(source.matches("v2[v3] = invoke(change)\n").count(), 1, "{source}");
+        assert_eq!(source.matches("local key = v\n").count(), 1, "{source}");
+        assert_eq!(source.matches("v2[key] = callback(change)\n").count(), 1, "{source}");
         assert!(source.contains("\tinner() -- inferred equivalent call\n"), "{source}");
     });
 }
@@ -154,7 +154,7 @@ fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
         .unwrap_or_else(|failure| panic!("{}", failure.message))
         .source;
     assert!(source.contains(" = {\n\t0,\n\t1,\n\t2,\n"), "{source}");
-    assert!(source.contains("\tv(7, 8, 9),\n}\n"), "{source}");
+    assert!(source.contains("\tfn(7, 8, 9),\n}\n"), "{source}");
 }
 
 /// Luau builds a table in a register of its own and moves it to a variable a

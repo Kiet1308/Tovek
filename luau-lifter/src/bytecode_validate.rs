@@ -1,9 +1,9 @@
 //! Validate bytecode indices before any analysis follows them. Parser success
 //! only proves serialization, not that register/constant/branch operands exist.
 use crate::{
-    deserializer::{chunk::Chunk, constant::Constant},
-    instruction::Instruction,
-    op_code::OpCode::*,
+    deserializer::{chunk::Chunk, constant::Constant, function::Function},
+    instruction::{Instruction, Word},
+    op_code::OpCode::{self, *},
 };
 
 /// The constant a DUPTABLE copies must be a table template whose keys are
@@ -12,34 +12,35 @@ use crate::{
 /// one: a nested table or a closure would be shared by every copy, which no
 /// constructor spells, so such a chunk is refused here rather than by a panic
 /// in the lifter.
-fn template(id: usize, pc: usize, constants: &[Constant], index: usize) -> Result<(), String> {
+fn template(constants: &[Constant], index: usize, names: &mut Vec<usize>) -> Result<(), &'static str> {
     let scalar = |at: usize| matches!(constants.get(at), Some(Constant::Boolean(_)
         | Constant::Number(_) | Constant::Integer(_) | Constant::String(_)
         | Constant::Vector(..) | Constant::VectorD(..)));
-    let error = |what: &str| format!("prototype {id}, pc {pc}: DUPTABLE {what}");
-    let keys: Vec<(usize, Option<i32>)> = match constants.get(index) {
-        Some(Constant::Table(keys)) => keys.iter().map(|&key| (key, None)).collect(),
-        Some(Constant::TableWithConstants(pairs)) => pairs.iter().map(|&(key, value)| (key, Some(value))).collect(),
-        Some(_) => return Err(error("constant is not a table template")),
-        None => return Err(error("constant index")),
+    let (keys, pairs) = match constants.get(index) {
+        Some(Constant::Table(keys)) => (&keys[..], &[][..]),
+        Some(Constant::TableWithConstants(pairs)) => (&[][..], &pairs[..]),
+        Some(_) => return Err("constant is not a table template"),
+        None => return Err("constant index"),
     };
+    let entries = || keys.iter().map(|&key| (key, None)).chain(pairs.iter().map(|&(key, value)| (key, Some(value))));
     // The last of two with one name gives the value, but the entry is one.
-    let mut names: Vec<usize> = keys.iter().filter_map(|&(key, _)| match constants.get(key) {
+    names.clear();
+    names.extend(entries().filter_map(|(key, _)| match constants.get(key) {
         Some(&Constant::String(name)) => Some(name),
         _ => None,
-    }).collect();
+    }));
     names.sort_unstable();
     if names.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(error("template has a name twice"));
+        return Err("template has a name twice");
     }
-    for (key, value) in keys {
+    for (key, value) in entries() {
         if key >= index || !scalar(key) {
-            return Err(error("template key is not an earlier scalar constant"));
+            return Err("template key is not an earlier scalar constant");
         }
         if let Some(Ok(value)) = value.map(usize::try_from)
             && (value >= index || !matches!(constants[value], Constant::Nil) && !scalar(value))
         {
-            return Err(error("template value is not an earlier scalar constant"));
+            return Err("template value is not an earlier scalar constant");
         }
     }
     Ok(())
@@ -82,7 +83,7 @@ mod tests {
     }
 
     fn check(instructions: Vec<Instruction>, constants: Vec<Constant>) -> Result<(), String> {
-        validate(&chunk(instructions, constants))
+        validate(&chunk(instructions, constants)).map(drop)
     }
 
     #[test]
@@ -98,7 +99,7 @@ mod tests {
     fn refuses_what_the_vm_takes_for_granted() {
         let ret = || bc(LOP_RETURN, 0, 1, 0);
         let refused = |chunk: &Chunk, what: &str| {
-            let error = validate(chunk).unwrap_err();
+            let error = validate(chunk).err().expect("refused");
             assert!(error.contains(what), "{error}");
         };
         let mut forged = chunk(vec![ret()], vec![]);
@@ -164,8 +165,8 @@ mod tests {
     fn open_calls_cannot_cross_operations_without_a_tuple_order_proof() {
         let check = |code, constants| {
             let chunk = chunk(code, constants);
-            validate(&chunk).expect("structurally valid bytecode");
-            admit_open_call_order(&chunk)
+            let seen = validate(&chunk).expect("structurally valid bytecode");
+            admit_open_call_order(&chunk, &seen)
         };
         let nop = || bc(LOP_NOP, 0, 0, 0);
         let ret = || bc(LOP_RETURN, 0, 0, 0);
@@ -215,35 +216,154 @@ mod tests {
     }
 }
 
-pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
+/// What to look at in an operation: which of its fields are registers, as
+/// masks, and whether there is more than that.
+#[derive(Clone, Copy)]
+struct Look {
+    a: u16,
+    b: u16,
+    c: u16,
+    words: u8,
+    more: bool,
+}
+
+const LOOK: [Look; 256] = {
+    let mut all = [Look { a: 0, b: 0, c: 0, words: 1, more: true }; 256];
+    // With one register, with more to look at or not.
+    let one = [
+        LOP_LOADK, LOP_DUPCLOSURE, LOP_DUPTABLE, LOP_LOADKX, LOP_GETIMPORT, LOP_NEWCLOSURE, LOP_JUMPIFEQ, LOP_JUMPIFLE,
+        LOP_JUMPIFLT, LOP_JUMPIFNOTEQ, LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_JUMPIF,
+        LOP_JUMPIFNOT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_CMPPROTO, LOP_NEWTABLE, LOP_LOADB, LOP_GETUPVAL, LOP_SETUPVAL,
+        LOP_GETGLOBAL, LOP_SETGLOBAL, LOP_CALL, LOP_CALLFB, LOP_NATIVECALL, LOP_SETLIST, LOP_LOADN, LOP_LOADNIL,
+    ];
+    let two = [
+        LOP_GETTABLEKS, LOP_SETTABLEKS, LOP_GETUDATAKS, LOP_SETUDATAKS, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK,
+        LOP_POWK, LOP_IDIVK, LOP_ANDK, LOP_ORK, LOP_MOVE, LOP_NOT, LOP_MINUS, LOP_LENGTH, LOP_GETTABLEN, LOP_SETTABLEN,
+    ];
+    let three = [
+        LOP_CONCAT, LOP_GETTABLE, LOP_SETTABLE, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_AND, LOP_OR,
+        LOP_IDIV,
+    ];
+    let nothing_more = [
+        LOP_LOADN, LOP_LOADNIL, LOP_MOVE, LOP_NOT, LOP_MINUS, LOP_LENGTH, LOP_GETTABLEN, LOP_SETTABLEN, LOP_GETTABLE,
+        LOP_SETTABLE, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_AND, LOP_OR, LOP_IDIV, LOP_NOP, LOP_COVERAGE,
+        LOP_FASTCALL, LOP_FASTCALL1, LOP_FASTCALL2, LOP_FASTCALL2K, LOP_FASTCALL3, LOP_FASTPCALL,
+    ];
+    let mut at = 0;
+    while at < one.len() {
+        all[one[at] as usize].a = u16::MAX;
+        at += 1;
+    }
+    at = 0;
+    while at < two.len() {
+        all[two[at] as usize].a = u16::MAX;
+        all[two[at] as usize].b = u16::MAX;
+        at += 1;
+    }
+    at = 0;
+    while at < three.len() {
+        all[three[at] as usize].a = u16::MAX;
+        all[three[at] as usize].b = u16::MAX;
+        all[three[at] as usize].c = u16::MAX;
+        at += 1;
+    }
+    at = 0;
+    while at < nothing_more.len() {
+        all[nothing_more[at] as usize].more = false;
+        at += 1;
+    }
+    at = 0;
+    while at < 128 {
+        all[at].words = 1 + (crate::op_code::AUX >> at & 1) as u8;
+        at += 1;
+    }
+    all
+};
+
+/// What a function has, for the checks that few need.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen {
+    /// The set of its operations.
+    pub ops: u128,
+    /// An operation takes or gives as many values as there are.
+    opens: bool,
+    /// A method has a name no source calls it by.
+    pub odd_method: bool,
+}
+
+impl Seen {
+    pub fn any(self, of: u128) -> bool {
+        self.ops & of != 0
+    }
+}
+
+/// A set of operations, for [`Seen::any`].
+pub(crate) const fn set(codes: &[OpCode]) -> u128 {
+    let (mut set, mut at) = (0, 0);
+    while at < codes.len() {
+        set |= 1 << codes[at] as u8;
+        at += 1;
+    }
+    set
+}
+
+const GENERIC: u128 = set(&[LOP_FORGPREP, LOP_FORGPREP_INEXT, LOP_FORGPREP_NEXT, LOP_FORGLOOP]);
+
+/// The words the operations start at.
+pub(crate) fn starts(code: &[Instruction]) -> impl Iterator<Item = usize> {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let pc = next;
+        next += usize::from(LOOK[Word::from(*code.get(pc)?).code as usize].words);
+        Some(pc)
+    })
+}
+
+/// Words that belong to the one at `pc`: nothing may jump there.
+struct Whole {
+    pc: usize,
+    words: std::ops::Range<usize>,
+}
+
+/// One function, and storage that goes from one to the next.
+struct Checker<'c> {
+    chunk: &'c Chunk<'c>,
+    id: usize,
+    function: &'c Function,
+    /// How many registers it has.
+    size: usize,
+    /// By word, a bit: something jumps there.
+    targets: Vec<u64>,
+    whole: Vec<Whole>,
+    /// Behind the captures of the last closure.
+    captured: usize,
+    names: Vec<usize>,
+}
+
+pub(crate) fn validate(chunk: &Chunk) -> Result<Vec<Seen>, String> {
+    let Some(first) = chunk.functions.first() else { return Ok(Vec::new()) };
     if chunk.functions[chunk.main].num_upvalues != 0 {
         return Err("the main function has upvalues, which nothing gives it".into());
     }
-    for (id, function) in chunk.functions.iter().enumerate() {
-        let code = &function.instructions;
+    let (targets, whole, names) = (Vec::new(), Vec::new(), Vec::new());
+    let mut checker = Checker { chunk, id: 0, function: first, size: 0, targets, whole, captured: 0, names };
+    chunk.functions.iter().enumerate().map(|(id, function)| {
+        (checker.id, checker.function, checker.size) = (id, function, usize::from(function.max_stack_size));
+        checker.check()
+    }).collect()
+}
+
+impl<'c> Checker<'c> {
+    #[cold]
+    fn error(&self, pc: usize, what: &str) -> String {
+        format!("prototype {}, pc {pc}: invalid {what}", self.id)
+    }
+
+    fn check(&mut self) -> Result<Seen, String> {
+        let (id, function) = (self.id, self.function);
+        let code = &function.instructions[..];
         if code.is_empty() {
             return Err(format!("prototype {id}: empty instruction stream"));
-        }
-        let mut starts = vec![true; code.len()];
-        let (mut generic_loops, mut units) = (false, false);
-        let mut pc = 0;
-        while pc < code.len() {
-            let op = match code[pc] {
-                Instruction::BC { op_code, .. }
-                | Instruction::AD { op_code, .. }
-                | Instruction::E { op_code, .. } => op_code,
-            };
-            generic_loops |= matches!(op, LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORGLOOP);
-            units |= matches!(op, LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_CAPTURE | LOP_NAMECALL | LOP_NAMECALLUDATA);
-            if op.has_aux() {
-                let slot = starts
-                    .get_mut(pc + 1)
-                    .ok_or_else(|| format!("prototype {id}: missing AUX at {pc}"))?;
-                *slot = false;
-                pc += 2;
-            } else {
-                pc += 1;
-            }
         }
         if function.num_parameters > function.max_stack_size {
             return Err(format!("prototype {id}: parameters exceed register stack"));
@@ -252,304 +372,340 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         if function.is_vararg != prepared {
             return Err(format!("prototype {id}: a `...` that is not put aside"));
         }
-        // Branch destinations, for instruction groups that must not be entered midway.
-        let mut targets = vec![false; code.len()];
-        for (pc, instruction) in code.iter().enumerate().filter(|(pc, _)| starts[*pc]) {
-            let error = |what: &str| format!("prototype {id}, pc {pc}: invalid {what}");
-            let reg = |index: usize| {
-                if index < usize::from(function.max_stack_size) {
-                    Ok(())
-                } else {
-                    Err(error("register"))
-                }
-            };
-            let constant = |index: usize| {
-                function
-                    .constants
-                    .get(index)
-                    .ok_or_else(|| error("constant index"))
-            };
-            let string = |index: usize| match constant(index)? {
-                Constant::String(_) => Ok(()),
-                _ => Err(error("string constant")),
-            };
-            let literal = |index: usize| match constant(index)? {
-                Constant::Nil | Constant::Boolean(_) | Constant::Number(_)
-                | Constant::Integer(_) | Constant::String(_) | Constant::Vector(..)
-                | Constant::VectorD(..) => Ok(()),
-                _ => Err(error("literal constant")),
-            };
-            // Arithmetic takes the bits of its constant for a number.
-            let number = |index: usize| match constant(index)? {
-                Constant::Number(_) => Ok(()),
-                _ => Err(error("number constant")),
-            };
-            let mut target = |offset: isize| match (pc + 1).checked_add_signed(offset) {
-                Some(to) if starts.get(to) == Some(&true) => {
-                    targets[to] = true;
-                    Ok(())
-                }
-                _ => Err(error("jump target")),
-            };
-            match *instruction {
-                Instruction::E {
-                    op_code: LOP_JUMPX,
-                    e,
-                } => target(e as isize)?,
-                Instruction::E { .. } => {}
-                Instruction::AD { op_code, a, d, aux } => {
-                    let a = usize::from(a);
-                    match op_code {
-                        LOP_JUMP | LOP_JUMPBACK => target(d as isize)?,
-                        LOP_LOADN => reg(a)?,
-                        LOP_LOADK => {
-                            reg(a)?;
-                            literal(d as usize)?;
-                        }
-                        LOP_DUPCLOSURE => {
-                            reg(a)?;
-                            constant(d as usize)?;
-                        }
-                        LOP_DUPTABLE => {
-                            reg(a)?;
-                            template(id, pc, &function.constants, d as usize)?;
-                        }
-                        LOP_LOADKX => {
-                            reg(a)?;
-                            literal(aux as usize)?;
-                        }
-                        LOP_GETIMPORT => {
-                            reg(a)?;
-                            constant(d as usize)?;
-                            let count = aux >> 30;
-                            if count == 0 {
-                                return Err(error("import path"));
-                            }
-                            for index in 0..count {
-                                string(((aux >> (20 - index * 10)) & 1023) as usize)?;
-                            }
-                        }
-                        LOP_NEWCLOSURE => {
-                            reg(a)?;
-                            function
-                                .functions
-                                .get(d as usize)
-                                .ok_or_else(|| error("child prototype"))?;
-                        }
-                        LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGPREP | LOP_FORGPREP_INEXT
-                        | LOP_FORGPREP_NEXT => {
-                            reg(a + 2)?;
-                            target(d as isize)?;
-                        }
-                        LOP_FORGLOOP => {
-                            let count = (aux & 255) as usize;
-                            if count == 0 {
-                                return Err(error("generic-for result count"));
-                            }
-                            reg(a + 2 + count)?;
-                            target(d as isize)?;
-                        }
-                        LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ
-                        | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT => {
-                            reg(a)?;
-                            reg(aux as usize)?;
-                            target(d as isize)?;
-                        }
-                        LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                            reg(a)?;
-                            match (op_code, constant((aux & 0xffffff) as usize)?) {
-                                (LOP_JUMPXEQKN, Constant::Number(_))
-                                | (LOP_JUMPXEQKS, Constant::String(_)) => {}
-                                _ => return Err(error("comparison constant")),
-                            }
-                            target(d as isize)?;
-                        }
-                        LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
-                        | LOP_CMPPROTO => {
-                            reg(a)?;
-                            target(d as isize)?;
-                        }
-                        _ => {}
-                    }
-                }
-                Instruction::BC {
-                    op_code,
-                    a,
-                    b,
-                    c,
-                    aux,
-                } => {
-                    let (a, b, c) = (usize::from(a), usize::from(b), usize::from(c));
-                    match op_code {
-                        LOP_BREAK => return Err(error("debugger BREAK (original instruction unavailable)")),
-                        LOP_PREPVARARGS if pc != 0 => return Err(error("PREPVARARGS")),
-                        LOP_NOP | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1
-                        | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {}
-                        LOP_NEWCLASSMEMBER => {
-                            reg(a)?;
-                            reg(c)?;
-                            string(aux as usize)?;
-                        }
-                        LOP_LOADNIL => reg(a)?,
-                        LOP_NEWTABLE => {
-                            reg(a)?;
-                            // The VM raises an error instead of making a larger one.
-                            if b > 27 || aux > 1 << 26 {
-                                return Err(error("table size"));
-                            }
-                        }
-                        LOP_LOADKX => {
-                            reg(a)?;
-                            literal(aux as usize)?;
-                        }
-                        LOP_LOADB => {
-                            reg(a)?;
-                            if c != 0 {
-                                target(c as isize)?;
-                            }
-                        }
-                        LOP_CLOSEUPVALS => {
-                            if a > usize::from(function.max_stack_size) {
-                                return Err(error("close register"));
-                            }
-                        }
-                        LOP_GETUPVAL | LOP_SETUPVAL => {
-                            reg(a)?;
-                            if b >= usize::from(function.num_upvalues) {
-                                return Err(error("upvalue"));
-                            }
-                        }
-                        LOP_CAPTURE => match a {
-                            0 | 1 => reg(b)?,
-                            2 if b < usize::from(function.num_upvalues) => {}
-                            _ => return Err(error("capture operand")),
-                        },
-                        LOP_GETGLOBAL | LOP_SETGLOBAL => {
-                            reg(a)?;
-                            string(aux as usize)?;
-                        }
-                        LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_GETUDATAKS | LOP_SETUDATAKS => {
-                            reg(a)?;
-                            reg(b)?;
-                            string(
-                                (aux & if matches!(op_code, LOP_GETUDATAKS | LOP_SETUDATAKS) {
-                                    0xffff
-                                } else {
-                                    u32::MAX
-                                }) as usize,
-                            )?;
-                        }
-                        LOP_NAMECALL | LOP_NAMECALLUDATA => {
-                            reg(a + 1)?;
-                            reg(b)?;
-                            string(
-                                (aux & if op_code == LOP_NAMECALLUDATA {
-                                    0xffff
-                                } else {
-                                    u32::MAX
-                                }) as usize,
-                            )?;
-                        }
-                        LOP_MOVE | LOP_NOT | LOP_MINUS | LOP_LENGTH | LOP_GETTABLEN
-                        | LOP_SETTABLEN => {
-                            reg(a)?;
-                            reg(b)?;
-                        }
-                        LOP_CALL | LOP_CALLFB | LOP_NATIVECALL => {
-                            reg(a)?;
-                            if b > 1 {
-                                reg(a + b - 1)?;
-                            }
-                            if c > 1 {
-                                reg(a + c - 2)?;
-                            }
-                        }
-                        LOP_RETURN | LOP_GETVARARGS => {
-                            // An open list may start above the last register.
-                            if b == 0 && a > usize::from(function.max_stack_size) {
-                                return Err(error("register"));
-                            }
-                            if b > 1 {
-                                reg(a + b - 2)?;
-                            }
-                        }
-                        LOP_SETLIST => {
-                            reg(a)?;
-                            if aux == 0 {
-                                return Err(error("SETLIST index (must be positive)"));
-                            }
-                            if c > 1 {
-                                reg(b + c - 2)?;
-                            }
-                        }
-                        LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK => {
-                            reg(a)?;
-                            reg(b)?;
-                            number(c)?;
-                        }
-                        LOP_ANDK | LOP_ORK => {
-                            reg(a)?;
-                            reg(b)?;
-                            literal(c)?;
-                        }
-                        LOP_SUBRK | LOP_DIVRK => {
-                            reg(a)?;
-                            number(b)?;
-                            reg(c)?;
-                        }
-                        LOP_GETTABLE | LOP_SETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV
-                        | LOP_MOD | LOP_POW | LOP_AND | LOP_OR | LOP_IDIV | LOP_CONCAT => {
-                            reg(a)?;
-                            reg(b)?;
-                            reg(c)?;
-                            if op_code == LOP_CONCAT && b >= c {
-                                return Err(error("CONCAT register range (requires at least two values)"));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+        self.targets.clear();
+        self.targets.resize(code.len() / 64 + 1, 0);
+        self.whole.clear();
+        self.captured = 0;
+        let size = u16::from(function.max_stack_size);
+        let mut seen = Seen::default();
+        let mut pc = 0;
+        while pc < code.len() {
+            let word = Word::from(code[pc]);
+            let look = LOOK[word.code as usize];
+            seen.ops |= 1 << word.code as u8;
+            // Counted from one, so that none is 0.
+            let highest = ((u16::from(word.a) + 1) & look.a).max((u16::from(word.b) + 1) & look.b).max((u16::from(word.c) + 1) & look.c);
+            if highest > size {
+                return Err(self.error(pc, "register"));
+            }
+            if look.more {
+                seen.opens |= self.more(code, pc, word)?;
+                seen.odd_method |= matches!(word.code, LOP_NAMECALL | LOP_NAMECALLUDATA) && !self.spells_method(word);
+            }
+            pc += usize::from(look.words);
+        }
+        if pc != code.len() {
+            return Err(format!("prototype {id}: missing AUX at {}", pc - 2));
+        }
+        for whole in &self.whole {
+            if whole.words.clone().any(|at| self.is_target(at)) {
+                let method = matches!(code[whole.pc], Instruction::BC { .. });
+                return Err(self.error(whole.pc, if method { "method call" } else { "closure capture list" }));
             }
         }
-        // Use the same long-jump trampoline rule as lifting before it builds
-        // the generic-for provenance map, which requires one prep per step.
-        let mut paired = vec![false; if generic_loops { code.len() } else { 0 }];
-        for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
+        if seen.any(GENERIC) {
+            self.generic_loops(code)?;
+        }
+        if seen.opens {
+            self.open_lists(code)?;
+        }
+        for value in &function.constants {
+            match value {
+                Constant::String(index) if *index > self.chunk.string_table.len() => {
+                    return Err(format!("prototype {id}: invalid string index"));
+                }
+                Constant::Closure(index) if *index >= self.chunk.functions.len() => {
+                    return Err(format!("prototype {id}: invalid closure index"));
+                }
+                _ => {}
+            }
+        }
+        Ok(seen)
+    }
+
+    /// NAMECALLUDATA keeps a userdata atom in the high half of its key.
+    fn spells_method(&self, word: Word) -> bool {
+        let key = if word.code == LOP_NAMECALLUDATA { word.aux & 0xffff } else { word.aux };
+        match self.function.constants[key as usize] {
+            Constant::String(name) => {
+                let name = name.checked_sub(1).and_then(|name| self.chunk.string_table.get(name));
+                name.is_some_and(|name| crate::engine::is_name(name))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_target(&self, pc: usize) -> bool {
+        self.targets[pc / 64] >> (pc % 64) & 1 != 0
+    }
+
+    /// Something jumps from `pc` by `offset`: not into the second word of an
+    /// operation. Such a word is a NOP, so what is in front of it tells.
+    fn target(&mut self, code: &[Instruction], pc: usize, offset: i32) -> Result<(), String> {
+        match (pc + 1).checked_add_signed(offset as isize) {
+            Some(to) if to < code.len() && (to == 0 || !Word::from(code[to - 1]).code.has_aux()) => {
+                self.targets[to / 64] |= 1 << (to % 64);
+                Ok(())
+            }
+            _ => Err(self.error(pc, "jump target")),
+        }
+    }
+
+    fn register(&self, pc: usize, index: usize) -> Result<(), String> {
+        if index < self.size { Ok(()) } else { Err(self.error(pc, "register")) }
+    }
+
+    fn constant(&self, pc: usize, index: usize) -> Result<&'c Constant, String> {
+        self.function.constants.get(index).ok_or_else(|| self.error(pc, "constant index"))
+    }
+
+    fn string(&self, pc: usize, index: usize) -> Result<(), String> {
+        match self.constant(pc, index)? {
+            Constant::String(_) => Ok(()),
+            _ => Err(self.error(pc, "string constant")),
+        }
+    }
+
+    fn literal(&self, pc: usize, index: usize) -> Result<(), String> {
+        match self.constant(pc, index)? {
+            Constant::Nil | Constant::Boolean(_) | Constant::Number(_) | Constant::Integer(_) | Constant::String(_)
+            | Constant::Vector(..) | Constant::VectorD(..) => Ok(()),
+            _ => Err(self.error(pc, "literal constant")),
+        }
+    }
+
+    /// Arithmetic takes the bits of its constant for a number.
+    fn number(&self, pc: usize, index: usize) -> Result<(), String> {
+        match self.constant(pc, index)? {
+            Constant::Number(_) => Ok(()),
+            _ => Err(self.error(pc, "number constant")),
+        }
+    }
+
+    /// All but the plain registers. Tells whether it takes or gives a list
+    /// without an end.
+    fn more(&mut self, code: &[Instruction], pc: usize, word: Word) -> Result<bool, String> {
+        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d);
+        let aux = word.aux as usize;
+        match word.code {
+            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPX | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
+            | LOP_CMPPROTO => self.target(code, pc, d)?,
+            LOP_LOADK => self.literal(pc, d as usize)?,
+            LOP_LOADKX => self.literal(pc, aux)?,
+            LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_GETGLOBAL | LOP_SETGLOBAL => self.string(pc, aux)?,
+            LOP_GETUDATAKS | LOP_SETUDATAKS => self.string(pc, aux & 0xffff)?,
+            LOP_CALL | LOP_CALLFB | LOP_NATIVECALL => {
+                if b > 1 {
+                    self.register(pc, a + b - 1)?;
+                }
+                if c > 1 {
+                    self.register(pc, a + c - 2)?;
+                }
+                return Ok(b == 0 || c == 0);
+            }
+            LOP_NAMECALL | LOP_NAMECALLUDATA => {
+                self.register(pc, a + 1)?;
+                self.register(pc, b)?;
+                self.string(pc, if word.code == LOP_NAMECALLUDATA { aux & 0xffff } else { aux })?;
+                // The lifter reads it with the CALL that uses it, and a closure
+                // with its captures, as one. Compilers always emit them intact.
+                match code.get(pc + 2) {
+                    Some(Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, a, .. }) if *a == word.a => {}
+                    _ => return Err(self.error(pc, "method call")),
+                }
+                self.whole.push(Whole { pc, words: pc + 2..pc + 3 });
+            }
+            LOP_GETIMPORT => {
+                self.constant(pc, d as usize)?;
+                let count = word.aux >> 30;
+                if count == 0 {
+                    return Err(self.error(pc, "import path"));
+                }
+                for index in 0..count {
+                    self.string(pc, (word.aux >> (20 - index * 10) & 1023) as usize)?;
+                }
+            }
+            LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT => {
+                self.register(pc, aux)?;
+                self.target(code, pc, d)?;
+            }
+            LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
+                match (word.code, self.constant(pc, aux & 0xff_ffff)?) {
+                    (LOP_JUMPXEQKN, Constant::Number(_)) | (LOP_JUMPXEQKS, Constant::String(_)) => {}
+                    _ => return Err(self.error(pc, "comparison constant")),
+                }
+                self.target(code, pc, d)?;
+            }
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
+                let child = if word.code == LOP_NEWCLOSURE {
+                    Some(*self.function.functions.get(d as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
+                } else {
+                    match self.constant(pc, d as usize)? {
+                        &Constant::Closure(child) => Some(child),
+                        _ => None,
+                    }
+                };
+                let child = child.and_then(|child| self.chunk.functions.get(child));
+                let child = child.ok_or_else(|| self.error(pc, "closure prototype"))?;
+                let captures = pc + 1..pc + 1 + usize::from(child.num_upvalues);
+                let intact = code.get(captures.clone()).is_some_and(|words| {
+                    words.iter().all(|word| matches!(word, Instruction::BC { op_code: LOP_CAPTURE, .. }))
+                });
+                if !intact {
+                    return Err(self.error(pc, "closure capture list"));
+                }
+                self.captured = captures.end;
+                self.whole.push(Whole { pc, words: captures });
+            }
+            LOP_CAPTURE => {
+                match a {
+                    0 | 1 => self.register(pc, b)?,
+                    2 if b < usize::from(self.function.num_upvalues) => {}
+                    _ => return Err(self.error(pc, "capture operand")),
+                }
+                if pc >= self.captured {
+                    return Err(self.error(pc, "capture outside a closure"));
+                }
+            }
+            LOP_LOADB => {
+                if c != 0 {
+                    self.target(code, pc, c as i32)?;
+                }
+            }
+            LOP_RETURN | LOP_GETVARARGS => {
+                // An open list may start above the last register.
+                if b == 0 && a > self.size {
+                    return Err(self.error(pc, "register"));
+                }
+                if b > 1 {
+                    self.register(pc, a + b - 2)?;
+                }
+                return Ok(b == 0 || word.code == LOP_GETVARARGS);
+            }
+            LOP_SETLIST => {
+                if aux == 0 {
+                    return Err(self.error(pc, "SETLIST index (must be positive)"));
+                }
+                if c > 1 {
+                    self.register(pc, b + c - 2)?;
+                }
+                return Ok(c == 0);
+            }
+            LOP_GETUPVAL | LOP_SETUPVAL => {
+                if b >= usize::from(self.function.num_upvalues) {
+                    return Err(self.error(pc, "upvalue"));
+                }
+            }
+            LOP_CLOSEUPVALS => {
+                if a > self.size {
+                    return Err(self.error(pc, "close register"));
+                }
+            }
+            // The VM raises an error instead of making a larger one.
+            LOP_NEWTABLE => {
+                if b > 27 || aux > 1 << 26 {
+                    return Err(self.error(pc, "table size"));
+                }
+            }
+            LOP_DUPTABLE => {
+                template(&self.function.constants, d as usize, &mut self.names)
+                    .map_err(|what| format!("prototype {}, pc {pc}: DUPTABLE {what}", self.id))?;
+            }
+            LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK => self.number(pc, c)?,
+            LOP_SUBRK | LOP_DIVRK => {
+                self.register(pc, a)?;
+                self.number(pc, b)?;
+                self.register(pc, c)?;
+            }
+            LOP_ANDK | LOP_ORK => self.literal(pc, c)?,
+            LOP_CONCAT => {
+                if b >= c {
+                    return Err(self.error(pc, "CONCAT register range (requires at least two values)"));
+                }
+            }
+            LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT => {
+                self.register(pc, a + 2)?;
+                self.target(code, pc, d)?;
+            }
+            LOP_FORGLOOP => {
+                if aux & 255 == 0 {
+                    return Err(self.error(pc, "generic-for result count"));
+                }
+                self.register(pc, a + 2 + (aux & 255))?;
+                self.target(code, pc, d)?;
+            }
+            LOP_NEWCLASSMEMBER => {
+                self.register(pc, a)?;
+                self.register(pc, c)?;
+                self.string(pc, aux)?;
+            }
+            LOP_PREPVARARGS if pc != 0 => return Err(self.error(pc, "PREPVARARGS")),
+            LOP_BREAK => return Err(self.error(pc, "debugger BREAK (original instruction unavailable)")),
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    /// One header for each step of a generic loop, by the rule for longer jumps
+    /// that the lifter has.
+    fn generic_loops(&self, code: &[Instruction]) -> Result<(), String> {
+        let mut paired = vec![false; code.len()];
+        for pc in starts(code) {
             if let Instruction::AD { op_code: LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, d, .. } = code[pc] {
                 let step = loop_jump_target(code, pc, d);
+                let of = |base: u8| {
+                    base == a && !paired[step] && (step == 0 || !Word::from(code[step - 1]).code.has_aux())
+                };
                 match code.get(step) {
-                    Some(Instruction::AD { op_code: LOP_FORGLOOP, a: base, .. })
-                        if *base == a && starts[step] && !paired[step] => paired[step] = true,
-                    _ => return Err(format!("prototype {id}, pc {pc}: invalid FORGPREP/FORGLOOP pair")),
+                    Some(&Instruction::AD { op_code: LOP_FORGLOOP, a: base, .. }) if of(base) => paired[step] = true,
+                    _ => return Err(self.error(pc, "FORGPREP/FORGLOOP pair")),
                 }
             }
         }
-        for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
+        for pc in starts(code) {
             if matches!(code[pc], Instruction::AD { op_code: LOP_FORGLOOP, .. }) && !paired[pc] {
-                return Err(format!("prototype {id}, pc {pc}: FORGLOOP without FORGPREP"));
+                return Err(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id));
             }
         }
-        // An open result list belongs to one basic block. Lifting consumes it
-        // as a single expression; a branch cannot supply it from another path.
+        Ok(())
+    }
+
+    /// An open result list belongs to one basic block. Lifting consumes it as a
+    /// single expression; a branch cannot supply it from another path.
+    fn open_lists(&self, code: &[Instruction]) -> Result<(), String> {
         let mut top = None;
-        for pc in (0..code.len()).filter(|pc| starts[*pc]) {
-            if targets[pc] { top = None; }
-            let error = || format!("prototype {id}, pc {pc}: invalid open result list");
+        for pc in starts(code) {
+            if self.is_target(pc) {
+                top = None;
+            }
+            let error = || self.error(pc, "open result list");
             match code[pc] {
                 Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, a, b, c, .. } => {
-                    if b == 0 && !top.take().is_some_and(|base| base > a) { return Err(error()); }
-                    if c == 0 { top = Some(a); }
+                    if b == 0 && !top.take().is_some_and(|base| base > a) {
+                        return Err(error());
+                    }
+                    if c == 0 {
+                        top = Some(a);
+                    }
                 }
                 Instruction::BC { op_code: LOP_GETVARARGS, a, b, .. } => {
-                    if !function.is_vararg { return Err(error()); }
-                    if b == 0 { top = Some(a); }
+                    if !self.function.is_vararg {
+                        return Err(error());
+                    }
+                    if b == 0 {
+                        top = Some(a);
+                    }
                 }
                 Instruction::BC { op_code: LOP_RETURN, a, b, .. } => {
-                    if b == 0 && !top.take().is_some_and(|base| base >= a) { return Err(error()); }
+                    if b == 0 && !top.take().is_some_and(|base| base >= a) {
+                        return Err(error());
+                    }
                     top = None;
                 }
                 Instruction::BC { op_code: LOP_SETLIST, b, c: 0, .. } => {
-                    if !top.take().is_some_and(|base| base >= b) { return Err(error()); }
+                    if !top.take().is_some_and(|base| base >= b) {
+                        return Err(error());
+                    }
                 }
                 Instruction::BC { op_code: LOP_LOADB, c, .. } if c != 0 => top = None,
                 Instruction::AD { op_code: LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT
@@ -560,68 +716,8 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                 _ => {}
             }
         }
-        // The lifter reads a closure with its CAPTURE list, and NAMECALL with the
-        // CALL that uses it, as single units. Compilers always emit them intact.
-        let mut captured = vec![false; if units { code.len() } else { 0 }];
-        for pc in (0..captured.len()).filter(|pc| starts[*pc]) {
-            let error = |what: &str| format!("prototype {id}, pc {pc}: invalid {what}");
-            match code[pc] {
-                Instruction::AD {
-                    op_code: op_code @ (LOP_NEWCLOSURE | LOP_DUPCLOSURE),
-                    d,
-                    ..
-                } => {
-                    let child = if op_code == LOP_NEWCLOSURE {
-                        function.functions.get(d as usize).copied()
-                    } else {
-                        match function.constants.get(d as usize) {
-                            Some(&Constant::Closure(child)) => Some(child),
-                            _ => None,
-                        }
-                    };
-                    let child = child
-                        .and_then(|child| chunk.functions.get(child))
-                        .ok_or_else(|| error("closure prototype"))?;
-                    for at in pc + 1..=pc + usize::from(child.num_upvalues) {
-                        match code.get(at) {
-                            Some(Instruction::BC { op_code: LOP_CAPTURE, .. }) if !targets[at] => {
-                                captured[at] = true;
-                            }
-                            _ => return Err(error("closure capture list")),
-                        }
-                    }
-                }
-                Instruction::BC {
-                    op_code: LOP_NAMECALL | LOP_NAMECALLUDATA,
-                    a,
-                    ..
-                } => match code.get(pc + 2) {
-                    Some(&Instruction::BC {
-                        op_code: LOP_CALL | LOP_CALLFB,
-                        a: call_base,
-                        ..
-                    }) if call_base == a && !targets[pc + 2] => {}
-                    _ => return Err(error("method call")),
-                },
-                Instruction::BC { op_code: LOP_CAPTURE, .. } if !captured[pc] => {
-                    return Err(error("capture outside a closure"));
-                }
-                _ => {}
-            }
-        }
-        for value in &function.constants {
-            match value {
-                Constant::String(index) if *index > chunk.string_table.len() => {
-                    return Err(format!("prototype {id}: invalid string index"));
-                }
-                Constant::Closure(index) if *index >= chunk.functions.len() => {
-                    return Err(format!("prototype {id}: invalid closure index"));
-                }
-                _ => {}
-            }
-        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// The open-argument CALL of a `FASTCALL` or `FASTPCALL` at `pc` whose
@@ -648,9 +744,9 @@ fn fastcall_fallback_consumer(code: &[Instruction], pc: usize) -> Option<usize> 
 }
 
 /// Reject valid instruction sequences whose deferred open tuple has no proved
-/// source spelling. Structural validation must run first.
-pub(crate) fn admit_open_call_order(chunk: &Chunk) -> Result<(), String> {
-    for (id, function) in chunk.functions.iter().enumerate() {
+/// source spelling. `seen` is what [`validate`] saw, which must run first.
+pub(crate) fn admit_open_call_order(chunk: &Chunk, seen: &[Seen]) -> Result<(), String> {
+    for (id, function) in chunk.functions.iter().enumerate().filter(|&(id, _)| seen[id].opens) {
         let code = &function.instructions;
         let mut open_call = false;
         let mut pc = 0;

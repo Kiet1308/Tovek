@@ -85,6 +85,7 @@ pub(super) fn method_arguments(method: &str, count: usize) -> &'static [&'static
         ("BulkMoveTo", _) => &["parts", "cframes"],
         ("Lerp" | "lerp", 2) => &["", "alpha"],
         ("TakeDamage", 1) => &["amount"],
+        ("rep", 1) => &["count"],
         ("Kick", 1) => &["message"],
         ("AdjustSpeed", 1) => &["speed"],
         ("AdjustWeight", _) => &["weight", "fadeTime"],
@@ -258,6 +259,34 @@ pub(super) fn library_results(library: &str, member: &str) -> &'static [&'static
     }
 }
 
+/// What only one class of Roblox has: what everybody calls one of these.
+pub(super) fn owner(member: &str) -> Option<&'static str> {
+    Some(match member {
+        "Equipped" | "Unequipped" | "RequiresHandle" | "GripPos" | "ToolTip" => "tool",
+        "Triggered" | "TriggerEnded" | "PromptShown" | "PromptHidden" | "ActionText" | "HoldDuration"
+        | "MaxActivationDistance" => "prompt",
+        "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "AutoButtonColor" => "button",
+        "FocusLost" | "PlaceholderText" | "CaptureFocus" | "ReleaseFocus" | "ClearTextOnFocus" => "textBox",
+        "WalkSpeed" | "HipHeight" | "JumpPower" | "JumpHeight" | "MoveDirection" | "FloorMaterial" | "MoveToFinished"
+        | "ChangeState" | "SetStateEnabled" | "EquipTool" | "UnequipTools" => "humanoid",
+        "HumanoidRootPart" => "character",
+        "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "AssemblyMass" | "TouchEnded" | "CanCollide" | "Anchored"
+        | "SetNetworkOwner" | "ApplyImpulse" | "BrickColor" => "part",
+        "PrimaryPart" | "SetPrimaryPartCFrame" | "GetExtentsSize" => "model",
+        "SoundId" | "PlaybackSpeed" | "TimeLength" | "PlaybackLoudness" => "sound",
+        "AnimationId" => "animation",
+        "KeyframeReached" | "AdjustSpeed" | "AdjustWeight" | "GetMarkerReachedSignal" | "GetTimeOfKeyframe" => "track",
+        "CanvasPosition" | "CanvasSize" | "AbsoluteCanvasSize" | "ScrollingEnabled" => "scrollingFrame",
+        "SpreadAngle" | "LockedToPart" | "FlipbookLayout" => "emitter",
+        "WorldPosition" | "WorldCFrame" | "WorldAxis" => "attachment",
+        "FilterType" | "FilterDescendantsInstances" => "raycastParams",
+        "FireServer" | "OnClientEvent" | "FireAllClients" | "FireClient" => "remoteEvent",
+        "InvokeServer" | "InvokeClient" => "remoteFunction",
+        "StudsOffset" | "StudsOffsetWorldSpace" | "Adornee" | "AlwaysOnTop" => "billboardGui",
+        _ => return None,
+    })
+}
+
 /// What only one kind of thing has a method for: its name, and how sure.
 pub(super) fn receiver(method: &str) -> Option<(&'static str, u8)> {
     Some(match method {
@@ -277,6 +306,15 @@ pub(super) fn receiver(method: &str) -> Option<(&'static str, u8)> {
     })
 }
 
+/// Methods Roblox has on some class or other.
+pub(super) fn of_roblox(method: &str) -> bool {
+    of_instance(method)
+        || matches!(method, "Emit" | "Play" | "Stop" | "Pause" | "Cancel" | "Resume" | "Connect" | "Once" | "Wait"
+            | "Disconnect" | "Fire" | "FireServer" | "FireClient" | "FireAllClients" | "InvokeServer" | "Invoke"
+            | "MoveTo" | "TakeDamage" | "LoadAnimation" | "Create" | "Raycast" | "Kick" | "Remove" | "GetMass"
+            | "ClearAllChildren" | "Lerp" | "Dot" | "Cross" | "Inverse" | "GetPlayers" | "GetTagged")
+}
+
 /// Methods every Instance has.
 pub(super) fn of_instance(method: &str) -> bool {
     matches!(method, "FindFirstChild" | "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "FindFirstAncestor"
@@ -284,6 +322,15 @@ pub(super) fn of_instance(method: &str) -> bool {
         | "GetAttribute" | "SetAttribute" | "GetFullName" | "IsDescendantOf" | "ScaleTo" | "GetBoundingBox" | "IsA"
         | "HasTag" | "AddTag" | "RemoveTag" | "GetTags" | "IsAncestorOf" | "GetPropertyChangedSignal"
         | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA")
+}
+
+/// Properties and events only things drawn on a screen have.
+pub(super) fn on_screen(field: &str) -> bool {
+    matches!(field, "Text" | "Image" | "TextColor3" | "ImageColor3" | "BackgroundColor3" | "BackgroundTransparency"
+        | "TextTransparency" | "ImageTransparency" | "ImageRectOffset" | "Visible" | "LayoutOrder" | "AbsoluteSize"
+        | "AbsolutePosition" | "CanvasPosition" | "CanvasSize" | "AutoButtonColor" | "GroupTransparency" | "AnchorPoint"
+        | "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "Activated" | "ZIndex" | "PlaceholderText"
+        | "TextSize" | "TextStrokeTransparency" | "BorderSizePixel")
 }
 
 pub(super) fn of_string(method: &str) -> bool {

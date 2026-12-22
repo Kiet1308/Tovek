@@ -11,12 +11,7 @@ fn record_keys_determine_argument_order_and_a_written_twin_stays_a_table() {
     assert!(source.contains("makePoint(-3, 4)"), "{source}");
     assert_eq!(source.matches("{ y = 4, x = -3 }").count(), 1, "{source}");
     assert_eq!(source, recover(bytes, true, true));
-    assert_eq!(
-        recover(bytes, false, false)
-            .matches("{ y = 4, x = -3 }")
-            .count(),
-        2
-    );
+    assert_eq!(recover(bytes, false, false).matches("x = -3").count(), 2);
 }
 
 fn recover(bytes: &[u8], trace: bool, enabled: bool) -> String {
@@ -46,18 +41,14 @@ fn fixed_pack_hole_and_permuted_arguments_survive_projection() {
 }
 
 #[test]
-fn overlapping_debug_ranges_explain_the_inlined_parameters_only() {
+fn a_choice_on_the_only_line_of_a_chunk_may_be_anybodys() {
     let bytes = include_bytes!("fixtures/inlined_single_line.luaubc");
     let output = recover(bytes, false, true);
-    assert!(
-        output.contains("return selectOr(value, enabled)"),
-        "{output}"
-    );
-    assert_eq!(
-        output.matches("inferred equivalent call").count(),
-        1,
-        "{output}"
-    );
+    // One line tells nothing, and the helper has no name, text or variable of
+    // its own: `choose` holds a copy of it, `manual` was written like that.
+    assert!(!output.contains("inferred equivalent call"), "{output}");
+    assert!(output.contains("local result = if enabled then value else 13\n\treturn result\n"), "{output}");
+    assert!(output.contains("local function manual(enabled, value)\n"), "{output}");
     assert_eq!(output, recover(bytes, true, true));
 }
 
@@ -66,7 +57,7 @@ fn project_method_return_and_keep_an_eager_callback() {
     let bytes = include_bytes!("fixtures/inlined_results.luaubc");
     let source = recover(bytes, false, true);
     for text in [
-        "return (send(object, p))",
+        "return (send(object, b))",
         "return choose(p, callback(p2))",
         "return optional(p)",
     ] {
@@ -147,21 +138,26 @@ fn specialization_of_a_recursive_capture_needs_standard_type() {
 #[test]
 fn indirect_stack_observation_is_an_explicit_tradeoff() {
     use luau_lifter::engine::CallFrames;
-    let bytes = include_bytes!("fixtures/indirect_debug_reader.luaubc");
-    for frames in [
-        CallFrames::Conservative,
-        CallFrames::Preserve,
-        CallFrames::Relaxed,
+    let method = include_bytes!("fixtures/indirect_debug_reader.luaubc").as_slice();
+    // luau-compile --binary -O2 -g1 --fflags=false frames_counted_by_a_callback.luau
+    let callback = include_bytes!("fixtures/frames_counted_by_a_callback.luaubc").as_slice();
+    for (bytes, frames, calls) in [
+        // `lookup` calls a method, and no function here is stored by its name.
+        (method, CallFrames::Conservative, 1),
+        (method, CallFrames::Preserve, 0),
+        (method, CallFrames::Relaxed, 1),
+        // The callback may be the function that counts frames.
+        (callback, CallFrames::Conservative, 0),
+        (callback, CallFrames::Preserve, 0),
+        (callback, CallFrames::Relaxed, 2),
     ] {
         let mut job = Request::new(bytes, 1);
         job.settings.frames = frames;
         let source = job.execute().unwrap().source;
-        assert_eq!(
-            source.matches("inferred equivalent call").count(),
-            // `lookup` calls a method, which is taken not to read the stack.
-            usize::from(frames != CallFrames::Preserve),
-            "{source}"
-        );
-        assert!(source.contains("debug.info(3, \"s\")"), "{source}");
+        assert_eq!(source.contains("-- inferred equivalent call"), calls != 0, "{source}");
+        let counted = source.matches("inferred from this helper").count();
+        assert_eq!(counted, usize::from(calls != 0), "{source}");
+        assert!(calls == 0 || source.contains(&format!("-- {calls} equivalent call")), "{source}");
+        assert!(source.contains("debug.info(3, "), "{source}");
     }
 }

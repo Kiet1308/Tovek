@@ -74,7 +74,7 @@ pub(super) fn run<'a>(
         }
         refusal(stop)
     })?;
-    let told = EngineReport { attempts: 1, functions: seen.routes(&chunk), calls: seen.calls(&chunk.string_table) };
+    let told = EngineReport { attempts: 1, functions: seen.routes(&chunk), calls: seen.calls() };
     if stats::enabled() {
         stats::record(request.script_name, told.clone());
     }
