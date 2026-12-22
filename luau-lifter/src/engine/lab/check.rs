@@ -62,7 +62,8 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let program = Program::new(chunk, key, false);
         let mut values = ssa::Workspace::default();
         let (mut plans, mut checks) = (decide::Workspace::default(), check::Workspace::default());
-        let mut recovered = if calls { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
+        let mut recovered =
+            if calls { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
         let mut raw: Vec<_> = (0..chunk.functions.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
         let restored = run::Calls::new(&program, recovered);
         for id in 0..chunk.functions.len() as u32 {
@@ -94,7 +95,13 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
                         Err(fault) => {
                             note(format!("check: {}", fault.reason), || place(fault));
                             if mode != "check" {
-                                out += &format!("---- {}: {}\n{}{}\n", place(fault), fault.reason, dump(&ir), said(&ir, &plan));
+                                out += &format!(
+                                    "---- {}: {}\n{}{}\n",
+                                    place(fault),
+                                    fault.reason,
+                                    dump(&ir),
+                                    said(&ir, &plan)
+                                );
                             }
                         }
                     }
@@ -129,10 +136,20 @@ fn said(ir: &Ir, plan: &Plan) -> String {
             Home::Before(op) => format!("before {}", pc(op)),
             Home::Loop(op) => format!("loop {}", pc(op)),
         };
-        out += &format!("\nx{at} r{} {home}{}{}", var.reg.0, if var.shared { " shared" } else { "" }, if var.invented { " invented" } else { "" });
+        out += &format!(
+            "\nx{at} r{} {home}{}{}",
+            var.reg.0,
+            if var.shared { " shared" } else { "" },
+            if var.invented { " invented" } else { "" }
+        );
     }
     for (at, literal) in plan.literals.iter().enumerate() {
-        out += &format!("\nliteral {at}: op {} to {} {:?}", literal.table.0, literal.last.0, ids(literal.entries, &plan.entries));
+        out += &format!(
+            "\nliteral {at}: op {} to {} {:?}",
+            literal.table.0,
+            literal.last.0,
+            ids(literal.entries, &plan.entries)
+        );
     }
     for (at, multiple) in plan.multiples.iter().enumerate() {
         out += &format!("\nmultiple {at}: call {} {:?}", id(multiple.call.0), ids(multiple.stores, &plan.stores));
@@ -143,11 +160,18 @@ fn said(ir: &Ir, plan: &Plan) -> String {
     for (at, node) in plan.nodes.iter().enumerate() {
         out += &format!("\nn{at}: {node:?}");
     }
-    for part in [format!("{:?}", plan.choices), format!("{:?}", plan.loops), format!("{:?}", plan.tails), format!("{:?}", plan.scopes)] {
+    for part in [
+        format!("{:?}", plan.choices),
+        format!("{:?}", plan.loops),
+        format!("{:?}", plan.tails),
+        format!("{:?}", plan.scopes),
+    ] {
         if part != "[]" {
             out += &format!("\n{part}");
         }
     }
     let short = |name: &str, text: String| text.replace(&format!("{name}(4294967295)"), "-");
-    ["VarId", "NodeId", "OpId", "ValueId", "EdgeId", "BlockId", "ChoiceId"].iter().fold(out, |text, name| short(name, text))
+    ["VarId", "NodeId", "OpId", "ValueId", "EdgeId", "BlockId", "ChoiceId"]
+        .iter()
+        .fold(out, |text, name| short(name, text))
 }

@@ -195,9 +195,7 @@ impl Checker<'_, '_> {
         for at in from.0 + 1..self.ir.ops.len() as u32 {
             let op = self.ir.op(OpId(at));
             if op.code == LOP_MOVE
-                && op.writes.range().any(|made| {
-                    self.work.copies[made].from == value && self.ir.values[made].reg == reg
-                })
+                && op.writes.range().any(|made| self.work.copies[made].from == value && self.ir.values[made].reg == reg)
             {
                 return Ok(OpId(at));
             }

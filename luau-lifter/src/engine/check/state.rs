@@ -125,7 +125,9 @@ impl Checker<'_, '_> {
             return true;
         }
         let (first, second) = (origin(a), origin(b));
-        let changes = |value: ValueId| self.work.vars.get(self.plan.variable[value.index()].index()).is_some_and(|var| var.shared != NONE);
+        let changes = |value: ValueId| {
+            self.work.vars.get(self.plan.variable[value.index()].index()).is_some_and(|var| var.shared != NONE)
+        };
         first == second && !changes(first) || self.constant(first).is_some_and(|a| self.constant(second) == Some(a))
     }
 
@@ -166,11 +168,7 @@ impl Checker<'_, '_> {
             return a;
         }
         let (a, b) = (self.settled(a), self.settled(b));
-        if a == b || a < TOKEN && b < TOKEN && self.alike(ValueId(a), ValueId(b)) {
-            a
-        } else {
-            LOST
-        }
+        if a == b || a < TOKEN && b < TOKEN && self.alike(ValueId(a), ValueId(b)) { a } else { LOST }
     }
 
     // ---- declare, read, store
@@ -336,7 +334,10 @@ impl Checker<'_, '_> {
             }
             for join in self.ir.joins(at) {
                 let var = self.plan.variable[join.index()];
-                let Some(&known) = self.work.vars.get(var.index()).filter(|known| known.declared && !known.plain) else { continue };
+                let Some(&known) = self.work.vars.get(var.index()).filter(|known| known.declared && !known.plain)
+                else {
+                    continue;
+                };
                 let input = self.work.copies[self.input(join, edge).index()].from;
                 if self.holds(self.work.now[known.slot as usize].holds, input, known.shared != NONE) {
                     self.work.now[known.slot as usize].holds = join.0;
@@ -379,7 +380,8 @@ impl Checker<'_, '_> {
                 let now = self.work.now[at];
                 let other = self.arriving(slots, at);
                 if now != other {
-                    let done = if now.done == 0 || other.done == 0 { now.done | other.done } else { now.done.min(other.done) };
+                    let done =
+                        if now.done == 0 || other.done == 0 { now.done | other.done } else { now.done.min(other.done) };
                     self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done, ..now };
                 }
             }
@@ -503,7 +505,9 @@ impl Checker<'_, '_> {
         let mut value = value;
         let mut step = |checker: &mut Self, over: EdgeId| {
             let at = checker.ir.edges[over.index()].target;
-            if value != given && matches!(checker.ir.value(value).definition, Definition::Join { block, .. } if block == at) {
+            if value != given
+                && matches!(checker.ir.value(value).definition, Definition::Join { block, .. } if block == at)
+            {
                 value = checker.input(value, over);
             }
         };
@@ -546,7 +550,9 @@ impl Checker<'_, '_> {
     /// was assumed there, `start` what was known.
     pub(super) fn go_round(&mut self, edge: EdgeId, carried: u32, start: u32) -> Result<(), Fault> {
         let end = self.ir.edges[edge.index()].source;
-        let bad = |checker: &Self| checker.fault(checker.ir.end(end), "a variable that a turn of a loop leaves with another value");
+        let bad = |checker: &Self| {
+            checker.fault(checker.ir.end(end), "a variable that a turn of a loop leaves with another value")
+        };
         for at in carried as usize..self.work.carried.len() {
             let (slot, head) = self.work.carried[at];
             let holds = self.settled(self.work.now[slot as usize].holds);
