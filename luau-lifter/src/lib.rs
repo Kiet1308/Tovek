@@ -321,7 +321,7 @@ fn jump_targets(instructions: &[instruction::Instruction]) -> Vec<bool> {
 /// import or global survives the CALL in its own register, whose results are
 /// the loop's generator triple (`pairs(t)` calls `pairs`); every other write
 /// forgets what the register held. Writes this cannot bound forget all.
-fn track_generators(generators: &mut [Generator; 256], instruction: &instruction::Instruction) {
+fn track_generators(generators: &mut [Generator], instruction: &instruction::Instruction) {
     use crate::{instruction::Instruction, op_code::OpCode::*};
     let mut forget = |from: usize, to: usize| {
         for generator in generators.iter_mut().take(to).skip(from) {
@@ -647,7 +647,7 @@ pub fn analyze_upvalues_raw(
         Bytecode::Chunk(chunk) => {
             // The raw analyzer can describe malformed references. For a
             // valid graph, enforce the same instance bound before expanding.
-            if let Ok(expansion) = engine::validate_graph(&chunk.functions, chunk.main) {
+            if let Ok(expansion) = engine::validate_graph(&chunk.functions, chunk.main, &[]) {
                 expansion.admit(Default::default()).map_err(|err| err.message)?;
             }
             Ok(upvalue_analysis::RawUpvalueAnalysis::build(&chunk))
@@ -838,31 +838,33 @@ fn compile_error_source(message: &str, output: &mut impl std::fmt::Write) -> std
 /// whose fallback call names another function than its builtin, a loop
 /// prepared for `next` or `ipairs` over another generator. Only the first
 /// comes from a compiler; the others from patched bytecode.
-fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), String> {
+/// `seen`: what [`bytecode_validate::validate`] saw.
+fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecode_validate::Seen]) -> Result<(), String> {
     use crate::{instruction::Instruction, op_code::OpCode};
     use deserializer::constant::Constant;
+    const PREPARES: u128 = bytecode_validate::set(&[OpCode::LOP_FORGPREP_NEXT, OpCode::LOP_FORGPREP_INEXT]);
+    const CHECKED: u128 = bytecode_validate::set(&[
+        OpCode::LOP_FASTCALL, OpCode::LOP_FASTCALL1, OpCode::LOP_FASTCALL2, OpCode::LOP_FASTCALL2K, OpCode::LOP_FASTCALL3,
+        OpCode::LOP_FASTPCALL, OpCode::LOP_CMPPROTO,
+    ]);
     let spelled_nan = |value: f64| !value.is_nan() || value.to_bits() << 1 == 0x7ff8_0000_0000_0000 << 1;
     let spelled_component = |value: f32| !value.is_nan() || value.to_bits() << 1 == 0x7fc0_0000 << 1;
-    for (prototype, function) in chunk.functions.iter().enumerate() {
+    for (prototype, (function, seen)) in chunk.functions.iter().zip(seen).enumerate() {
         let string = |constant: u32| match function.constants.get(constant as usize) {
             Some(Constant::String(index)) => index.checked_sub(1).and_then(|index| chunk.string_table.get(index)).copied(),
             _ => None,
         };
         // The function each register was last loaded with in straight-line
         // code: the generator a generic loop is prepared over.
-        let mut generators = [Generator::Unknown; 256];
-        let prepares = function.instructions.iter().any(|instruction| matches!(instruction,
-            Instruction::AD { op_code: OpCode::LOP_FORGPREP_NEXT | OpCode::LOP_FORGPREP_INEXT, .. }));
+        let prepares = seen.any(PREPARES);
+        let mut generators = vec![Generator::Unknown; if prepares { 256 } else { 0 }];
         let targets = if prepares { jump_targets(&function.instructions) } else { Vec::new() };
-        let mut pc = 0;
-        while let Some(instruction) = function.instructions.get(pc) {
-            let (Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. }) =
-                *instruction;
-            let at = pc;
-            pc += if op_code.has_aux() { 2 } else { 1 };
-            let pc = at;
+        let some = prepares || seen.odd_method || seen.any(CHECKED);
+        let code = if some { &function.instructions[..] } else { &[] };
+        for pc in bytecode_validate::starts(code) {
+            let instruction = &code[pc];
             if prepares && targets[pc] {
-                generators = [Generator::Unknown; 256];
+                generators.fill(Generator::Unknown);
             }
             match *instruction {
                 // With the standard environment a loop prepared for `next` or
@@ -967,7 +969,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
 fn validate_prototype_graph(
     functions: &[deserializer::function::Function], main: usize,
 ) -> Result<(), String> {
-    engine::validate_graph(functions, main).map(|_| ())
+    engine::validate_graph(functions, main, &[]).map(|_| ())
 }
 
 /// One script to decompile as part of a [`decompile_batch`] call.

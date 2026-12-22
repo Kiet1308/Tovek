@@ -1,7 +1,4 @@
-use super::{function::Function, list::parse_list, parse_string};
-use nom::{IResult, bytes::complete::take};
-use nom::number::complete::le_u8;
-use nom_leb128::leb128_usize;
+use super::{Read, Reader, function::Function};
 
 #[derive(Debug)]
 pub struct Chunk<'a> {
@@ -18,75 +15,32 @@ pub struct Chunk<'a> {
 }
 
 impl<'a> Chunk<'a> {
-    pub(crate) fn parse(input: &'a [u8], encode_key: u8, version: u8) -> IResult<&'a [u8], Self> {
-        let (input, types_version) = if version >= 4 {
-            le_u8(input)?
-        } else {
-            (input, 0)
-        };
+    pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
+        let types_version = reader.byte()?;
         if types_version > 3 {
-            return Err(nom::Err::Failure(nom::error::Error::new(
-                input,
-                nom::error::ErrorKind::Verify,
-            )));
+            return Err("no version of type information that is known");
         }
-        let (input, string_table) = parse_list(input, parse_string)?;
-        let (input, userdata_type_names) = if types_version == 3 {
-            let mut names = Vec::new();
-            let mut input = input;
-            loop {
-                let (rest, index) = le_u8(input)?;
-                input = rest;
-                if index == 0 {
-                    break;
-                }
-                let (rest, string_index) = leb128_usize(input)?;
-                input = rest;
-                if let Some(name) = string_index
-                    .checked_sub(1)
-                    .and_then(|string_index| string_table.get(string_index))
-                {
-                    names.push((index - 1, *name));
-                }
+        let string_table = reader.list(Reader::string)?;
+        let mut userdata_type_names = Vec::new();
+        while types_version == 3 {
+            let index = reader.byte()?;
+            if index == 0 {
+                break;
             }
-            (input, names)
-        } else {
-            (input, Vec::new())
-        };
-        let (input, functions) = parse_list(input, |i| {
+            let name = reader.number()?.checked_sub(1).and_then(|name| string_table.get(name));
+            userdata_type_names.extend(name.map(|&name| (index - 1, name)));
+        }
+        let functions = reader.list(|reader| {
             if version < 12 {
-                return Function::parse(i, encode_key, version);
+                return Function::parse(reader, encode_key, version);
             }
-
             // v12+ prefixes every prototype with its exact encoded size. Parse
             // only within that slice, then resume at the declared boundary so
             // unknown trailing fields remain forward-compatible.
-            let (input, proto_size) = leb128_usize(i)?;
-            if proto_size > input.len() {
-                return Err(nom::Err::Failure(nom::error::Error::new(
-                    input,
-                    nom::error::ErrorKind::LengthValue,
-                )));
-            }
-            let (rest, proto) = take(proto_size)(input)?;
-            let (unconsumed, function) = Function::parse(proto, encode_key, version)?;
-            // A declared size smaller than the known proto body is rejected by
-            // Function::parse above. Any remaining bytes are unknown extension
-            // fields and are intentionally skipped at the proto boundary.
-            let _extension = unconsumed;
-            Ok((rest, function))
+            let size = reader.number()?;
+            Function::parse(&mut Reader::new(reader.take(size)?), encode_key, version)
         })?;
-        let (input, main) = leb128_usize(input)?;
-
-        Ok((
-            input,
-            Self {
-                version,
-                string_table,
-                functions,
-                main,
-                userdata_type_names,
-            },
-        ))
+        let main = reader.number()?;
+        Ok(Self { version, string_table, functions, main, userdata_type_names })
     }
 }
