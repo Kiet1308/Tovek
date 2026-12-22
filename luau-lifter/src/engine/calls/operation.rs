@@ -631,7 +631,7 @@ impl<'a> Compare<'_, 'a, '_> {
                     }
                 }
                 (Capture::Parent(slot), their) => match (self.places[usize::from(slot)], their) {
-                    (Variable::Slot(slot), Capture::Parent(other)) if slot == other => {}
+                    (Variable::Slot(slot), Capture::Parent(other)) if slot == self.slot(other) => {}
                     (Variable::Value(held), Capture::Value(value)) if caller.read(value, caller.before(theirs)) == held => {}
                     (Variable::Cell(reg), Capture::Shared(value)) if caller.ir.value(value).reg == reg => {}
                     _ => return None,
