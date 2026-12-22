@@ -6,6 +6,9 @@
 //! The tree is written once, from checked plans. What it says is decided
 //! there; the passes behind it only name and print.
 
+#[cfg(test)]
+pub(in crate::engine) mod read;
+
 /// A range of one of the side arrays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::engine) struct List {

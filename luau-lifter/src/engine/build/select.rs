@@ -213,12 +213,15 @@ pub(super) fn is_literal(tree: &Tree, id: Id) -> bool {
 }
 
 /// The lines an expression and all of it carries. Of one with more than
-/// [`WALKED`] parts those of the first.
+/// [`WALKED`] parts those of the first. A call put back has the lines of the
+/// function called.
 pub(super) fn lines_in(tree: &Tree, id: Id) -> Lines {
     let mut lines = Lines::default();
     if !tree.expr_lines.is_empty() {
         walk(tree, id, WALKED, |id| {
-            lines.include(tree.lines_of(id));
+            if !matches!(tree.expr(id), Expr::Call { marks, .. } if marks.restored) {
+                lines.include(tree.lines_of(id));
+            }
             true
         });
     }
