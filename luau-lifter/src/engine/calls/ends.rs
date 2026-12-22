@@ -40,6 +40,8 @@ pub(super) struct Found<'a> {
     pub exact: bool,
     /// An argument was worked out, not seen.
     pub assumed: bool,
+    /// How many operations both have.
+    pub size: usize,
 }
 
 /// What a way out passes before the caller does something else.
@@ -85,6 +87,7 @@ impl<'a> Compare<'_, 'a, '_> {
             keeps: fit.keeps,
             exact: self.now.exits.iter().all(|exit| !exit.open && exit.values.len() == count),
             assumed: self.now.assumed,
+            size: 0,
         })
     }
 
