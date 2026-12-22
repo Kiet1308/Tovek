@@ -1,0 +1,799 @@
+//! How statements look: which arm of an `if` stands first, what is a guard and
+//! what nests, `elseif`, the kind of a loop, and what does not have to be
+//! said. The plan has the control flow; here it only gets the form that reads
+//! best among those that mean the same.
+//!
+//! A block is looked at once, when it closes. By then the blocks in it are
+//! done, and a rule only looks at them and at the neighbours of a statement.
+//! Where a rule moves statements out of an inner block, those are looked at
+//! again in their new place, one after the other. So nothing walks a finished
+//! function, and what is moved gets less nested each time.
+
+mod alike;
+
+use super::{select::*, *};
+use alike::{Alike, find_repeats};
+
+#[derive(Default)]
+pub(super) struct Scratch {
+    /// Numbers are taken to be no NaN: `not (a < b)` is `a >= b`.
+    pub no_nan: bool,
+    pub select: select::Scratch,
+    /// The arms of the `if`s among the drafts. Those of one are a run, the last
+    /// one first: a chain of `elseif` grows at its front.
+    arms: Vec<Arm>,
+    /// The statements of the block that closes: still to look at, the next one
+    /// last; and done.
+    todo: Vec<Draft>,
+    done: Vec<Draft>,
+    /// Blocks still to walk.
+    lists: Vec<List>,
+}
+
+/// With more variables than this in a function nothing leaves a scope for a
+/// wider one: Luau takes 200 at a time.
+const ROOMY: usize = 150;
+/// What a guard is worth in a loop when no line tells what the source had.
+const GUARDED: u32 = 4;
+/// So many tests of one thing in a row are a chain even where a line lies
+/// between them.
+const ROW: u32 = 4;
+/// Guards join up to so many tests, and up to that many nodes.
+const JOINED: usize = 4;
+const JOINED_NODES: u32 = 48;
+
+impl Builder<'_, '_> {
+    fn shaper(&mut self) -> Shaper<'_> {
+        let Workspace { drafts, closed, shape, .. } = &mut *self.work;
+        Shaper {
+            tree: self.tree,
+            drafts,
+            closed,
+            arms: &mut shape.arms,
+            todo: &mut shape.todo,
+            done: &mut shape.done,
+            lists: &mut shape.lists,
+            no_nan: shape.no_nan,
+            roomy: self.plan.vars.len() <= ROOMY,
+        }
+    }
+
+    /// `if test then drafts[arm..other] else drafts[other..] end`.
+    pub(super) fn close_if(&mut self, test: NodeId, head: OpId, arm: usize, other: usize) {
+        let empty = arm == other;
+        if empty && other == self.work.drafts.len() {
+            return self.close_idle(test, head);
+        }
+        let test = self.condition(test, !empty);
+        let line = self.arm_line(head);
+        let other = if empty { self.work.drafts.len() } else { other };
+        self.shaper().branch(test, line, arm, other);
+    }
+
+    /// `if test then drafts[start..] end`, for a test no jump makes.
+    pub(super) fn enclose_if(&mut self, test: Id, start: usize) {
+        let end = self.work.drafts.len();
+        self.shaper().branch(test, 0, start, end);
+    }
+
+    /// `if test then stmt end` for a statement that leaves.
+    pub(super) fn close_leave(&mut self, stmt: Stmt, test: NodeId, head: OpId) {
+        let test = self.condition(test, true);
+        let line = self.arm_line(head);
+        let lines = if matches!(stmt, Stmt::Return(_)) { self.lines(head) } else { Lines::default() };
+        self.seen = Lines::default();
+        let mut shaper = self.shaper();
+        let start = shaper.drafts.len();
+        shaper.drafts.push(Draft { stmt, lines, span: lines, size: 1, leaves: true });
+        shaper.branch(test, line, start, start + 1);
+    }
+
+    /// A test both ways of which lead to the same place.
+    pub(super) fn close_idle(&mut self, test: NodeId, head: OpId) {
+        let test = self.condition(test, true);
+        let line = self.arm_line(head);
+        self.seen = Lines::default();
+        self.shaper().idle(test, line, IDLE_DEPTH);
+    }
+
+    /// A loop that is no `for`, around `drafts[start..]`.
+    pub(super) fn close_loop(&mut self, kind: LoopKind, start: usize) {
+        let test = match kind {
+            LoopKind::While { test, .. } | LoopKind::Repeat { test, .. } => self.condition(test, true),
+            LoopKind::Forever => NONE,
+            LoopKind::For => unreachable!("closed where its header is known"),
+        };
+        self.seen = Lines::default();
+        let mut shaper = self.shaper();
+        match kind {
+            LoopKind::While { .. } => shaper.enclose(start, Around::Loop, test, |body| Stmt::While { test, body }),
+            LoopKind::Repeat { .. } => shaper.enclose(start, Around::Repeat, test, |body| Stmt::Repeat { body, until: test }),
+            _ => shaper.forever(start),
+        }
+    }
+
+    /// Moves `drafts[start..]` into the tree.
+    pub(super) fn close_block(&mut self, start: usize, around: Around) -> List {
+        let mut shaper = self.shaper();
+        let end = shaper.drafts.len();
+        let body = shaper.close(start, end, around).list;
+        shaper.drafts.truncate(start);
+        if around == Around::Function {
+            shaper.arms.clear();
+            // The counters of loops that came back.
+            self.work.holds.resize(self.tree.locals.len(), NO_FUNCTION);
+        }
+        body
+    }
+}
+
+const IDLE_DEPTH: u32 = 8;
+
+/// A closed block and what is known of it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Body {
+    list: List,
+    span: Lines,
+    size: u32,
+    leaves: bool,
+}
+
+/// What the rules work on: the tree so far and the statements of the blocks
+/// that are open.
+struct Shaper<'x> {
+    tree: &'x mut Tree,
+    drafts: &'x mut Vec<Draft>,
+    /// Beside [`Tree::stmts`].
+    closed: &'x mut Vec<Closed>,
+    arms: &'x mut Vec<Arm>,
+    todo: &'x mut Vec<Draft>,
+    done: &'x mut Vec<Draft>,
+    lists: &'x mut Vec<List>,
+    no_nan: bool,
+    roomy: bool,
+}
+
+impl Shaper<'_> {
+    // ---- an `if`
+
+    /// `if test then drafts[arm..other] else drafts[other..] end`; the arm is
+    /// not empty.
+    fn branch(&mut self, mut test: Id, line: u32, arm: usize, mut other: usize) {
+        let mut header = lines_in(self.tree, test);
+        header.include(Lines::at(line));
+        if other == self.drafts.len() && self.joins_inner(test, header, line, arm) {
+            return;
+        }
+        if other < self.drafts.len() && !self.drafts[other - 1].leaves {
+            // The positive test first, unless that puts a short arm below a
+            // long one.
+            if let Expr::Unary { op: Unary::Not, value } = self.tree.expr(test)
+                && !self.is_one_if(other)
+                && {
+                    let (own, alternative) = (self.size(arm..other), self.size(other..self.drafts.len()));
+                    alternative <= 8 || alternative <= 2 * own
+                }
+            {
+                test = value;
+                self.drafts[arm..].rotate_left(other - arm);
+                other = arm + self.drafts.len() - other;
+            }
+        }
+        if other < self.drafts.len() && self.drafts[other - 1].leaves && self.roomy {
+            // What follows an arm that leaves needs no `else`.
+            let then = self.close(arm, other, Around::Arm);
+            self.drafts[arm] = self.one_arm(test, line, header, then);
+            self.drafts.drain(arm + 1..other);
+            return;
+        }
+        // The arms behind this one: the `if`s the `else` begins with.
+        let end = self.drafts.len();
+        let mut taken = other;
+        let mut alternative = List::EMPTY;
+        let mut last = self.drafts[other - 1].span.last;
+        while taken < end {
+            let Draft { stmt: Stmt::If { other: behind, .. }, span, .. } = self.drafts[taken] else { break };
+            if taken + 1 == end {
+                alternative = behind;
+                taken = end;
+                break;
+            }
+            // `else if a then return end` stands apart from `elseif a then
+            // return else` by a line.
+            let below = span.known() && last != 0 && span.first > last + 1;
+            if !behind.is_empty() || below || !self.arms_leave(self.drafts[taken].stmt) {
+                break;
+            }
+            last = span.last;
+            taken += 1;
+        }
+        let rest = if taken < end { Some(self.close(taken, end, Around::Arm)) } else { None };
+        let then = self.close(arm, other, Around::Arm);
+        let mut span = self.with_end(header, then);
+        let mut size = 1 + then.size;
+        let mut leaves = then.leaves;
+        for draft in &self.drafts[other..taken] {
+            span.include(draft.span);
+            size += draft.size;
+            leaves &= draft.leaves;
+        }
+        if let Some(rest) = rest {
+            alternative = rest.list;
+            span.include(self.with_end(header, rest));
+            size += rest.size;
+            leaves &= rest.leaves;
+        }
+        let run = self.run(other, taken);
+        self.arms.push(Arm { test, body: then.list, line });
+        let arms = List { start: run as u32, len: (self.arms.len() - run) as u32 };
+        self.drafts.truncate(arm);
+        self.drafts.push(Draft {
+            stmt: Stmt::If { arms, other: alternative },
+            lines: Lines::default(),
+            span,
+            size,
+            leaves: leaves && !alternative.is_empty(),
+        });
+    }
+
+    /// `if a then if b then .. end end` is `if a and b then .. end`.
+    fn joins_inner(&mut self, test: Id, header: Lines, line: u32, arm: usize) -> bool {
+        let &[Draft { stmt: Stmt::If { arms, other: List::EMPTY }, .. }] = &self.drafts[arm..] else { return false };
+        if arms.len != 1 {
+            return false;
+        }
+        let inner = self.arms[arms.start as usize].test;
+        let first = match self.tree.expr(inner) {
+            Expr::And(list) => self.tree.list(list)[0],
+            _ => inner,
+        };
+        // What was tested a moment ago need not be tested again.
+        let known = is_plain(self.tree, test) && self.tree.expr(first) == self.tree.expr(test);
+        let test = if known { inner } else { join(self.tree, true, &[test, inner]) };
+        let arm_of_both = &mut self.arms[arms.start as usize];
+        arm_of_both.test = test;
+        arm_of_both.line = line;
+        let draft = &mut self.drafts[arm];
+        draft.span.include(header);
+        true
+    }
+
+    fn is_one_if(&self, at: usize) -> bool {
+        at + 1 == self.drafts.len() && matches!(self.drafts[at].stmt, Stmt::If { .. })
+    }
+
+    fn size(&self, range: std::ops::Range<usize>) -> u32 {
+        self.drafts[range].iter().map(|draft| draft.size).sum()
+    }
+
+    /// The arms of the `if`s `drafts[from..to]` as one run on top of the
+    /// others, where it starts.
+    fn run(&mut self, from: usize, to: usize) -> usize {
+        if to == from + 1
+            && let Stmt::If { arms, .. } = self.drafts[from].stmt
+            && arms.range().end == self.arms.len()
+        {
+            return arms.start as usize;
+        }
+        let start = self.arms.len();
+        for at in (from..to).rev() {
+            let Stmt::If { arms, .. } = self.drafts[at].stmt else { unreachable!("only an `if` has arms") };
+            self.arms.extend_from_within(arms.range());
+        }
+        start
+    }
+
+    /// Control never goes on behind any arm of an `if`.
+    fn arms_leave(&self, stmt: Stmt) -> bool {
+        let Stmt::If { arms, .. } = stmt else { return false };
+        self.arms[arms.range()].iter().all(|arm| self.leaves(arm.body))
+    }
+
+    fn leaves(&self, body: List) -> bool {
+        body.last().is_some_and(|last| self.closed[last].leaves)
+    }
+
+    fn one_arm(&mut self, test: Id, line: u32, header: Lines, then: Body) -> Draft {
+        let span = self.with_end(header, then);
+        self.arms.push(Arm { test, body: then.list, line });
+        let arms = List { start: self.arms.len() as u32 - 1, len: 1 };
+        Draft { stmt: Stmt::If { arms, other: List::EMPTY }, lines: Lines::default(), span, size: then.size + 1, leaves: false }
+    }
+
+    /// The lines from a header to the `end` below its body, which has one of
+    /// its own unless all stands on the line of the header.
+    fn with_end(&self, header: Lines, body: Body) -> Lines {
+        let mut span = header;
+        span.include(body.span);
+        if body.span.last > header.last {
+            // Nothing tells the line of a jump at the end either.
+            let last = self.tree.stmts[body.list.range().end - 1];
+            span.last += 1 + u32::from(body.list.len > 1 && matches!(last, Stmt::Break | Stmt::Continue));
+        }
+        span
+    }
+
+    /// Runs `test` for what it does alone.
+    fn idle(&mut self, test: Id, line: u32, deep: u32) {
+        let mut test = test;
+        loop {
+            test = match self.tree.expr(test) {
+                Expr::Unary { op: Unary::Not, value } => value,
+                Expr::One(value) => value,
+                // Comparing with a literal runs nothing.
+                Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right } if is_literal(self.tree, right) => left,
+                _ => break,
+            };
+        }
+        let lines = Lines::at(line);
+        match self.tree.expr(test) {
+            _ if is_plain(self.tree, test) => {}
+            Expr::Call { .. } | Expr::Method { .. } => {
+                self.drafts.push(Draft { stmt: Stmt::Call(test), lines, span: lines, size: 1, leaves: false });
+            }
+            // `a and f()` calls it `if a`.
+            Expr::And(list) | Expr::Or(list) if deep != 0 => {
+                let and = matches!(self.tree.expr(test), Expr::And(_));
+                let last = self.tree.args[list.range().end - 1];
+                let first = if list.len == 2 {
+                    self.tree.args[list.start as usize]
+                } else {
+                    let rest = List { start: list.start, len: list.len - 1 };
+                    add(self.tree, if and { Expr::And(rest) } else { Expr::Or(rest) })
+                };
+                let start = self.drafts.len();
+                self.idle(last, line, deep - 1);
+                if self.drafts.len() == start {
+                    return self.idle(first, line, deep - 1);
+                }
+                let first = if and { first } else { negate(self.tree, first, Use::Test, self.no_nan) };
+                self.branch(first, line, start, start + 1);
+            }
+            _ => {
+                let draft = self.one_arm(test, line, lines, Body::default());
+                self.drafts.push(draft);
+            }
+        }
+    }
+
+    // ---- loops
+
+    /// A loop around `drafts[start..]`; `test` is its condition.
+    fn enclose(&mut self, start: usize, around: Around, test: Id, stmt: impl FnOnce(List) -> Stmt) {
+        let end = self.drafts.len();
+        let body = self.close(start, end, around);
+        self.drafts.truncate(start);
+        let header = if test == NONE { Lines::default() } else { lines_in(self.tree, test) };
+        let mut span = header;
+        span.include(if around == Around::Loop { self.with_end(header, body) } else { body.span });
+        self.drafts.push(Draft { stmt: stmt(body.list), lines: Lines::default(), span, size: body.size + 1, leaves: false });
+    }
+
+    /// `while true do drafts[start..] end`, or the loop it is with a test at
+    /// its start or its end.
+    fn forever(&mut self, start: usize) {
+        if let Some(test) = self.breaks(start) {
+            self.drafts.remove(start);
+            let test = negate(self.tree, test, Use::Test, self.no_nan);
+            return self.enclose(start, Around::Loop, test, |body| Stmt::While { test, body });
+        }
+        let last = self.drafts.len().max(start + 1) - 1;
+        if last > start
+            && let Some(until) = self.breaks(last)
+            && self.goes_round_once(start, last)
+        {
+            self.drafts.pop();
+            return self.enclose(start, Around::Repeat, until, |body| Stmt::Repeat { body, until });
+        }
+        let test = add(self.tree, Expr::True);
+        self.enclose(start, Around::Loop, NONE, |body| Stmt::While { test, body });
+    }
+
+    /// The test of `if test then break end`.
+    fn breaks(&self, at: usize) -> Option<Id> {
+        let Stmt::If { arms, other: List::EMPTY } = self.drafts.get(at)?.stmt else { return None };
+        let &[Arm { test, body, .. }] = &self.arms[arms.range()] else { return None };
+        (self.tree.block(body) == [Stmt::Break]).then_some(test)
+    }
+
+    /// No `break` and no `continue` of this loop stands in `drafts[from..to]`:
+    /// a `continue` in a `repeat` would run its test.
+    fn goes_round_once(&mut self, from: usize, to: usize) -> bool {
+        self.lists.clear();
+        let visit = |stmt: Stmt, arms: &[Arm], lists: &mut Vec<List>| {
+            match stmt {
+                Stmt::Break | Stmt::Continue => return false,
+                Stmt::Do(body) => lists.push(body),
+                Stmt::If { other, .. } => {
+                    lists.push(other);
+                    lists.extend(arms.iter().map(|arm| arm.body));
+                }
+                _ => {}
+            }
+            true
+        };
+        for draft in &self.drafts[from..to] {
+            let arms = if let Stmt::If { arms, .. } = draft.stmt { &self.arms[arms.range()] } else { &[] };
+            if !visit(draft.stmt, arms, self.lists) {
+                return false;
+            }
+        }
+        while let Some(list) = self.lists.pop() {
+            for &stmt in self.tree.block(list) {
+                let arms = if let Stmt::If { arms, .. } = stmt { &self.tree.arms[arms.range()] } else { &[] };
+                if !visit(stmt, arms, self.lists) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    // ---- a block
+
+    /// Moves `drafts[start..end]` into the tree; they stay on the stack for the
+    /// caller to take off.
+    fn close(&mut self, start: usize, end: usize, around: Around) -> Body {
+        let mut drafts = &self.drafts[start..end];
+        // Nothing runs behind a statement that leaves.
+        if let Some(last) = drafts.iter().position(|draft| draft.leaves) {
+            drafts = &drafts[..=last];
+        }
+        if around == Around::Function
+            && let [before @ .., Draft { stmt: Stmt::Return(List::EMPTY), .. }] = drafts
+        {
+            drafts = before;
+        }
+        let arms = self.arms.len();
+        self.done.clear();
+        if drafts.iter().any(|draft| matches!(draft.stmt, Stmt::If { .. })) {
+            self.todo.clear();
+            self.todo.extend(drafts.iter().rev());
+            self.settle(around);
+            self.arms.truncate(arms);
+        } else {
+            self.done.extend_from_slice(drafts);
+        }
+        self.write()
+    }
+
+    /// Writes down what is done.
+    fn write(&mut self) -> Body {
+        let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: self.done.len() as u32 }, ..Body::default() };
+        let mut again = false;
+        for &Draft { stmt, lines, span, size, leaves } in &*self.done {
+            // A line that comes back is one of a loop Luau wrote out.
+            again |= span.known() && span.first <= body.span.last;
+            body.span.include(span);
+            body.size += size;
+            body.leaves = leaves;
+            self.tree.stmts.push(stmt);
+            self.tree.stmt_lines.push(lines);
+            self.closed.push(Closed { span, size, leaves });
+        }
+        if again && let Some(list) = find_repeats(self.tree, self.closed, body.list) {
+            body.list = list;
+            body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
+        }
+        body
+    }
+
+    /// Looks at every statement of [`Self::todo`] in order. The arms of those
+    /// that are done lie in the tree, the way the printer reads them.
+    fn settle(&mut self, around: Around) {
+        // The last one done is an `if` without `else`, all arms of which leave.
+        let mut open = false;
+        while let Some(draft) = self.todo.pop() {
+            let Stmt::If { arms, other } = draft.stmt else {
+                self.done.push(draft);
+                open = false;
+                continue;
+            };
+            if !other.is_empty() && (self.shares_end(draft, arms, other) || self.leaves_else(draft, arms, other, around)) {
+                continue;
+            }
+            if arms.len == 1 && other.is_empty() {
+                if self.keeps_itself(draft, arms) || open && self.joins_guard(draft, arms) {
+                    continue;
+                }
+                if around == Around::Loop && self.todo.is_empty() && self.guards_rest(draft, arms) {
+                    continue;
+                }
+            }
+            let leaves = self.arms_leave(draft.stmt);
+            if open && self.is_elseif(draft, arms) {
+                self.write_arms(arms);
+                let last = self.done.last_mut().expect("the `if` above");
+                let Stmt::If { arms: all, other: rest } = &mut last.stmt else { unreachable!("an open one is an `if`") };
+                all.len += arms.len;
+                *rest = other;
+                last.span.include(draft.span);
+                last.size += draft.size;
+                last.leaves = draft.leaves;
+            } else {
+                let start = self.tree.arms.len() as u32;
+                self.write_arms(arms);
+                self.done.push(Draft { stmt: Stmt::If { arms: List { start, len: arms.len }, other }, ..draft });
+            }
+            open = leaves && other.is_empty();
+        }
+    }
+
+    fn write_arms(&mut self, arms: List) {
+        self.tree.arms.extend(self.arms[arms.range()].iter().rev());
+    }
+
+    /// Puts the statements of a closed block back to be looked at.
+    fn reopen(&mut self, body: List) {
+        for at in body.range().rev() {
+            let Closed { span, size, leaves } = self.closed[at];
+            let mut stmt = self.tree.stmts[at];
+            if let Stmt::If { arms, .. } = &mut stmt {
+                let start = self.arms.len() as u32;
+                self.arms.extend(self.tree.arms[arms.range()].iter().rev());
+                arms.start = start;
+            }
+            self.todo.push(Draft { stmt, lines: self.tree.lines_at(at), span, size, leaves });
+        }
+    }
+
+    /// The statements all arms end with stand once behind the `if`.
+    fn shares_end(&mut self, draft: Draft, arms: List, other: List) -> bool {
+        let run = &self.arms[arms.range()];
+        let shortest = run.iter().map(|arm| arm.body.len).min().unwrap_or(0).min(other.len);
+        let longest = run.iter().map(|arm| arm.body.len).max().unwrap_or(0).max(other.len);
+        // Of two arms one may be left without anything, of a chain none.
+        let most = if arms.len == 1 { shortest.min(longest - 1) } else { shortest.saturating_sub(1) };
+        let mut alike = Alike::new(self.tree);
+        let mut count = 0;
+        while count < most {
+            let at = other.range().end - 1 - count as usize;
+            if self.closed[at].leaves
+                || !run.iter().all(|arm| alike.statements(at, arm.body.range().end - 1 - count as usize))
+            {
+                break;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return false;
+        }
+        let shared = List { start: other.start + other.len - count, len: count };
+        self.reopen(shared);
+        let moved: u32 = self.closed[shared.range()].iter().map(|closed| closed.size).sum();
+        let mut other = List { len: other.len - count, ..other };
+        for arm in &mut self.arms[arms.range()] {
+            arm.body.len -= count;
+        }
+        if let first = &mut self.arms[arms.start as usize]
+            && first.body.is_empty()
+        {
+            first.test = negate(self.tree, first.test, Use::Test, self.no_nan);
+            std::mem::swap(&mut first.body, &mut other);
+        }
+        let size = draft.size - moved * (arms.len + 1);
+        self.todo.push(Draft { stmt: Stmt::If { arms, other }, size, leaves: false, ..draft });
+        true
+    }
+
+    /// `if c then .. else return end` is `if not c then return end` and the arm
+    /// behind it.
+    fn leaves_else(&mut self, draft: Draft, arms: List, other: List, around: Around) -> bool {
+        if other.len != 1 || !self.leaves(other) {
+            return false;
+        }
+        let way = self.tree.stmts[other.start as usize];
+        let last = self.todo.is_empty();
+        // Control goes there anyway.
+        if last && (around == Around::Function && way == Stmt::Return(List::EMPTY) || around == Around::Loop && way == Stmt::Continue) {
+            self.todo.push(Draft { stmt: Stmt::If { arms, other: List::EMPTY }, size: draft.size - 1, leaves: false, ..draft });
+            return true;
+        }
+        let Arm { test, body, line } = self.arms[arms.start as usize];
+        if arms.len != 1
+            || draft.size < 4
+            || !self.roomy
+            || self.leaves(body)
+            || !negates_well(self.tree, test, self.no_nan)
+            || !matches!(way, Stmt::Return(_) | Stmt::Break | Stmt::Continue)
+        {
+            return false;
+        }
+        self.reopen(body);
+        self.guard(test, line, other);
+        true
+    }
+
+    /// Puts `if not test then way end` before what is still to look at.
+    fn guard(&mut self, test: Id, line: u32, way: List) {
+        let header = lines_in(self.tree, test);
+        let test = negate(self.tree, test, Use::Test, self.no_nan);
+        let draft = self.one_arm(test, line, header, Body { list: way, span: Lines::default(), size: 1, leaves: true });
+        self.todo.push(draft);
+    }
+
+    /// `x = a` and `if x then x = b end` are `x = a and b`, `if not x` makes it
+    /// `a or b`, unless the source has them on lines of their own.
+    fn keeps_itself(&mut self, draft: Draft, arms: List) -> bool {
+        let Some(&Draft { stmt: above, span, .. }) = self.done.last() else { return false };
+        if span.known() && draft.span.known() && draft.span.first != span.last {
+            return false;
+        }
+        let Arm { test, body, .. } = self.arms[arms.start as usize];
+        let (and, tested) = match self.tree.expr(test) {
+            Expr::Unary { op: Unary::Not, value } => (false, value),
+            _ => (true, test),
+        };
+        let Expr::Local(local) = self.tree.expr(tested) else { return false };
+        let &[Stmt::Assign { targets, values }] = self.tree.block(body) else { return false };
+        let (&[target], &[value]) = (self.tree.list(targets), self.tree.list(values)) else { return false };
+        if self.tree.expr(target) != Expr::Local(local) {
+            return false;
+        }
+        let first = match above {
+            Stmt::Declare { names, values } if self.tree.bindings[names.range()] == [local] => values,
+            // A closure may read the variable while the second value is made.
+            Stmt::Assign { targets, values }
+                if is_plain(self.tree, value)
+                    && matches!(self.tree.list(targets), &[target] if self.tree.expr(target) == Expr::Local(local)) =>
+            {
+                values
+            }
+            _ => return false,
+        };
+        let &[first] = self.tree.list(first) else { return false };
+        if may_read(self.tree, value, local) {
+            return false;
+        }
+        let value = join(self.tree, and, &[first, value]);
+        let values = List { start: self.tree.args.len() as u32, len: 1 };
+        self.tree.args.push(value);
+        let above = self.done.last_mut().expect("the store above");
+        match &mut above.stmt {
+            Stmt::Declare { values: own, .. } | Stmt::Assign { values: own, .. } => *own = values,
+            _ => unreachable!("one of the two stores"),
+        }
+        true
+    }
+
+    /// Two tests that go the same way are one, where no line tells that the
+    /// source had two.
+    fn joins_guard(&mut self, draft: Draft, arms: List) -> bool {
+        let Some(&Draft { stmt: Stmt::If { arms: above, .. }, span, .. }) = self.done.last() else { return false };
+        if span.known() || draft.span.known() || above.len != 1 {
+            return false;
+        }
+        let above = above.start as usize;
+        let (first, second) = (self.tree.arms[above], self.arms[arms.start as usize]);
+        let (&[way], &[same]) = (self.tree.block(first.body), self.tree.block(second.body)) else { return false };
+        if way != same || !matches!(way, Stmt::Break | Stmt::Continue) {
+            return false;
+        }
+        let count = |id| if let Expr::Or(list) = self.tree.expr(id) { list.len as usize } else { 1 };
+        if count(first.test) + count(second.test) > JOINED
+            || nodes(self.tree, first.test, JOINED_NODES) + nodes(self.tree, second.test, JOINED_NODES) > JOINED_NODES
+        {
+            return false;
+        }
+        self.tree.arms[above].test = join(self.tree, false, &[first.test, second.test]);
+        true
+    }
+
+    /// Whether an `if` behind one all arms of which leave is its `elseif`.
+    fn is_elseif(&self, draft: Draft, arms: List) -> bool {
+        let Some(&Draft { stmt: Stmt::If { arms: above, .. }, span, .. }) = self.done.last() else { return false };
+        let known = span.known() && draft.span.known();
+        // No room for an `end` between them.
+        if known && draft.span.first <= span.last {
+            return true;
+        }
+        let first = self.arms[arms.range().end - 1].test;
+        let Some(tested) = scrutinee(self.tree, first) else { return false };
+        let same = |test| scrutinee(self.tree, test).is_some_and(|other| Alike::new(self.tree).values(tested, other));
+        if !same(self.tree.arms[above.range().end - 1].test) {
+            return false;
+        }
+        if !known {
+            return true;
+        }
+        if draft.span.first != span.last + 1 {
+            return false;
+        }
+        let mut row = above.len + arms.len;
+        let mut last = draft;
+        for &next in self.todo.iter().rev() {
+            let Stmt::If { arms, .. } = next.stmt else { break };
+            if row >= ROW || !self.arms_leave(last.stmt) || next.span.first > last.span.last + 1 || !same(self.arms[arms.range().end - 1].test) {
+                break;
+            }
+            row += arms.len;
+            last = next;
+        }
+        row >= ROW
+    }
+
+    /// The last `if` of the body of a loop: its test, or the first parts of it,
+    /// as guards, and what they guard behind them.
+    fn guards_rest(&mut self, draft: Draft, arms: List) -> bool {
+        let Arm { test, body, line } = self.arms[arms.start as usize];
+        if body.is_empty() || self.leaves(body) {
+            return false;
+        }
+        let known = draft.span.known();
+        let one = [test];
+        let mut guards = Vec::new();
+        let mut from = 0;
+        let count;
+        {
+            let operands = match self.tree.expr(test) {
+                Expr::And(list) if known => self.tree.list(list),
+                _ => &one,
+            };
+            count = operands.len();
+            if known {
+                // `continue` and `end` take two lines between a test and what
+                // follows it.
+                for (at, &operand) in operands.iter().enumerate() {
+                    let next = match operands.get(at + 1) {
+                        Some(&next) => lines_in(self.tree, next).first,
+                        None => self.closed[body.start as usize].span.first,
+                    };
+                    let last = lines_in(self.tree, operand).last;
+                    if last != 0 && next > last + 2 {
+                        guards.push(from..at + 1);
+                        from = at + 1;
+                    }
+                }
+            } else if draft.size > GUARDED && negates_well(self.tree, test, self.no_nan) {
+                guards.push(0..1);
+                from = 1;
+            }
+        }
+        if guards.is_empty() {
+            return false;
+        }
+        let operands = |tree: &Tree, range: std::ops::Range<usize>| match tree.expr(test) {
+            Expr::And(list) if known => tree.list(list)[range].to_vec(),
+            _ => vec![test],
+        };
+        let part = |tree: &mut Tree, range: std::ops::Range<usize>| {
+            let all = operands(tree, range);
+            if let [one] = all[..] { one } else { join(tree, true, &all) }
+        };
+        if from == count {
+            self.reopen(body);
+        } else {
+            let test = part(self.tree, from..count);
+            let header = lines_in(self.tree, test);
+            let body = Body { list: body, span: draft.span, size: draft.size - 1, leaves: false };
+            let rest = self.one_arm(test, line, header, body);
+            self.todo.push(rest);
+        }
+        let way = List { start: self.tree.stmts.len() as u32, len: 1 };
+        self.tree.stmts.push(Stmt::Continue);
+        self.tree.stmt_lines.push(Lines::default());
+        self.closed.push(Closed { span: Lines::default(), size: 1, leaves: true });
+        for range in guards.into_iter().rev() {
+            let test = part(self.tree, range);
+            self.guard(test, line, way);
+        }
+        true
+    }
+}
+
+/// `x.kind` of `x.kind == 1 or ..`.
+fn scrutinee(tree: &Tree, test: Id) -> Option<Id> {
+    let test = match tree.expr(test) {
+        Expr::Or(list) => tree.list(list)[0],
+        _ => test,
+    };
+    match tree.expr(test) {
+        Expr::Binary { op: Binary::Equal, left, right }
+            if is_literal(tree, right)
+                && matches!(tree.expr(left), Expr::Local(_) | Expr::Global(_) | Expr::Field { .. } | Expr::Index { .. }) =>
+        {
+            Some(left)
+        }
+        _ => None,
+    }
+}
