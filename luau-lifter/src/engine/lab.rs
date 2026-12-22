@@ -9,6 +9,7 @@ mod build;
 mod calls;
 mod check;
 mod flow;
+mod names;
 mod shape;
 mod ssa;
 mod tree;
@@ -34,12 +35,12 @@ impl Job<'_> {
 
 /// What a mode measured on all files so far.
 pub fn report() -> Option<String> {
-    tree::report().or_else(build::report).or_else(check::report)
+    names::report().or_else(build::report).or_else(check::report)
 }
 
 /// One file through one part: its text, or why there is none.
 pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<String, String> {
     let job = Job { bytecode, key, name };
-    let parts = [tree::run, ssa::run, flow::run, values::run, check::run, build::run, shape::run, calls::run];
+    let parts = [tree::run, names::run, ssa::run, flow::run, values::run, check::run, build::run, shape::run, calls::run];
     parts.iter().find_map(|run| run(mode, &job)).unwrap_or_else(|| Err(format!("no mode {mode}")))
 }

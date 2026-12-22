@@ -40,7 +40,7 @@ impl Builder<'_, '_> {
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
         for argument in &call.arguments {
             let expr = match *argument {
-                Place::Made { .. } | Place::Entered { .. } | Place::Restored { .. } => {
+                Place::Made { .. } | Place::Entered { .. } => {
                     let id = self.read(id, read);
                     read += 1;
                     self.work.list.push(id);

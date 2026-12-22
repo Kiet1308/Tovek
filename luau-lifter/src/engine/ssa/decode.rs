@@ -5,7 +5,7 @@ use super::{kinds::USUAL, labels::Loop, *};
 
 /// The fields of a word, whatever its layout.
 #[derive(Clone, Copy)]
-pub(super) struct Word {
+pub(in crate::engine) struct Word {
     pub code: OpCode,
     pub a: u8,
     pub b: u8,

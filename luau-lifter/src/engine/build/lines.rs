@@ -65,7 +65,7 @@ impl Written {
         for pc in op.pc.index()..op.end.index() {
             let next = pc as u32 + 1;
             match ir.code[pc] {
-                Instruction::BC { op_code, a, b, c, aux } => match op_code {
+                Instruction::BC { op_code, a, b, c, .. } => match op_code {
                     LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
                     | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_CAPTURE | LOP_SETGLOBAL
                     | LOP_SETUPVAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS | LOP_NEWCLASSMEMBER
@@ -82,12 +82,7 @@ impl Written {
                         self.ends[usize::from(a)] = next;
                         self.ends[(usize::from(a) + 1) & 255] = next;
                     }
-                    LOP_SETLIST => {
-                        self.list(ir, id, a, b, c);
-                        self.ends[usize::from(a)] = next;
-                    }
                     _ => {
-                        let _ = aux;
                         self.ends[usize::from(a)] = next;
                         if op_code == LOP_NEWTABLE {
                             self.constructed[usize::from(a)] = ir.lines[pc];
@@ -104,7 +99,12 @@ impl Written {
         }
     }
 
-    fn list(&mut self, ir: &Ir, id: OpId, table: u8, first: u8, count: u8) {
+    /// Notes the lines of the items a SETLIST takes, before it is done.
+    pub fn list(&mut self, ir: &Ir, id: OpId) {
+        let Instruction::BC { a: table, b: first, c: count, .. } = ir.word(id) else { return };
+        if !self.on {
+            return;
+        }
         let end = if count == 0 { usize::from(self.open) + 1 } else { usize::from(first) + usize::from(count) - 1 };
         // The constructor, or its SETLIST before this one.
         let begin = self.ends[usize::from(table)];

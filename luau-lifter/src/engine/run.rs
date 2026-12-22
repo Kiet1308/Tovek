@@ -1,0 +1,155 @@
+//! One chunk from its functions to its text. Every function goes through the
+//! same stages once: values, plan, checks, statements. A plan that is not
+//! proven right is made again in the plain style, and a function that has
+//! none either is refused: nothing guesses, and no part of the output is
+//! ever taken back.
+
+use super::{
+    build, calls, check, decide, names, print,
+    program::Program,
+    ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
+    tree::{FnId, Tree},
+};
+use crate::deserializer::{chunk::Chunk, constant::Constant};
+
+pub(in crate::engine) struct Settings<'a> {
+    pub key: u8,
+    pub script: Option<&'a str>,
+    /// Calls that Luau copied a function to are put back.
+    pub calls: bool,
+    /// Any library function may be another one.
+    pub replaceable: bool,
+    /// Numbers are taken to be no NaN.
+    pub no_nan: bool,
+    /// No name comes twice in the file.
+    pub unique: bool,
+    /// How many bytes the text may have.
+    pub longest: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Stop {
+    /// A function that has no source form, or none that is proven right.
+    Refused(ProtoId, Fault),
+    TooLong,
+}
+
+/// Storage that goes from chunk to chunk.
+#[derive(Default)]
+pub(in crate::engine) struct Workspace {
+    planner: Planner,
+    build: build::Workspace,
+}
+
+#[derive(Default)]
+struct Planner {
+    values: ssa::Workspace,
+    plans: decide::Workspace,
+    proofs: check::Workspace,
+}
+
+/// A function as far as it goes without the ones around it.
+type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
+
+impl Planner {
+    /// `raw`: the function without any call put back, if it is there already.
+    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, raw: Option<Ir<'a>>) -> Planned<'a> {
+        let restored = calls.recovered.calls(proto);
+        let mut ir = match raw {
+            Some(ir) if restored.is_empty() => ir,
+            _ => ssa::build(program, proto, restored, &mut self.values)?,
+        };
+        ir.called = calls.made_in(proto);
+        let readable = self.checked(program, &ir, decide::Style::Readable);
+        let plan = readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault))?;
+        Ok((ir, plan))
+    }
+
+    fn checked(&mut self, program: &Program, ir: &Ir, style: decide::Style) -> Result<decide::Plan, Fault> {
+        let plan = decide::decide(program, ir, style, &mut self.plans)?;
+        match check::check(program, ir, &plan, &mut self.proofs) {
+            Ok(()) => Ok(plan),
+            Err(fault) => {
+                self.plans.recycle(plan);
+                Err(fault)
+            }
+        }
+    }
+
+    fn recycle(&mut self, (ir, plan): (Ir<'_>, decide::Plan)) {
+        self.values.recycle(ir);
+        self.plans.recycle(plan);
+    }
+}
+
+/// The calls that are put back.
+struct Calls<'a> {
+    recovered: calls::Recovered<'a>,
+    /// The functions they name from inside another one, by the function that
+    /// makes them and the word.
+    outer: Vec<(ProtoId, Pc)>,
+}
+
+impl<'a> Calls<'a> {
+    fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
+        let mut outer = Vec::new();
+        for id in (0..program.protos.len() as u32).map(ProtoId) {
+            for call in recovered.calls(id) {
+                match call.callee {
+                    Callee::Made(_) => {}
+                    Callee::Outer { home, pc } => outer.push((home, pc)),
+                    Callee::Own => outer.extend(program.creation(id).map(|made| (made.home, made.pc))),
+                }
+            }
+        }
+        outer.sort_unstable();
+        outer.dedup();
+        Self { recovered, outer }
+    }
+
+    fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
+        let start = self.outer.partition_point(|made| made.0 < home);
+        let end = self.outer.partition_point(|made| made.0 <= home);
+        &self.outer[start..end]
+    }
+}
+
+/// The source of a chunk.
+pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
+    let program = Program::new(chunk, settings.key, settings.replaceable);
+    let mut tree = tree(&program, settings, work)?;
+    let strings = &chunk.string_table[..];
+    let names = names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
+    print::print(&tree, &names, strings, &spelling(&program), settings.longest).ok_or(Stop::TooLong)
+}
+
+fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
+    let Workspace { planner, build } = work;
+    let mut recovered = if settings.calls { calls::recover(program, &mut planner.values) } else { Default::default() };
+    let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
+    let calls = Calls::new(program, recovered);
+    build.begin(program, settings.no_nan, &mut tree);
+    let mut at = 0;
+    while at < tree.functions.len() {
+        let proto = ProtoId(tree.functions[at].proto);
+        let refused = |fault| Stop::Refused(proto, fault);
+        let (ir, plan) = planner.plan(program, proto, &calls, raw[proto.index()].take()).map_err(refused)?;
+        build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
+        planner.recycle((ir, plan));
+        at += 1;
+    }
+    Ok(tree)
+}
+
+/// How the constants of a chunk are written.
+fn spelling(program: &Program) -> print::Spelling {
+    let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
+        // A whole number is written as it is.
+        Constant::Number(number) if number.fract() != 0.0 => Some(number),
+        _ => None,
+    });
+    let game = program.key == 203 && program.is_library(b"Vector3");
+    let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
+    print::Spelling::new(program.is_library(b"math"), vector, true, numbers)
+}

@@ -1,6 +1,6 @@
 //! Operations that are statements, and values that go to variables.
 
-use super::{value::Word, *};
+use super::*;
 
 impl Builder<'_, '_> {
     /// Says what an operation says in the program.
