@@ -2,7 +2,7 @@
 //! reports.
 
 use super::{
-    CallFrames, EngineReport, Libraries, Limits, Request, budget,
+    EngineReport, Libraries, Limits, Request, budget,
     input::Input,
     run::{self, Settings, Stop, Workspace},
 };
@@ -39,7 +39,8 @@ pub(super) fn run<'a>(
     let settings = Settings {
         key: request.encode_key,
         script: request.script_name,
-        calls: !options.no_deinline && request.settings.frames != CallFrames::Preserve,
+        calls: !options.no_deinline,
+        frames: request.settings.frames,
         replaceable: request.settings.libraries() == Libraries::Replaceable,
         no_nan: options.assume_no_nan,
         unique: options.dont_reuse_var,
