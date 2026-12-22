@@ -99,7 +99,10 @@ impl Builder<'_, '_> {
                         Some(chain)
                     };
                     match self.plan.nodes[node.index()] {
-                        Node::Test(op) => ready.push(self.test(op)),
+                        Node::Test(op) => {
+                            let id = self.test(op);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
+                        }
                         Node::Value { value, .. } => ready.push(self.chosen(value)),
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
@@ -209,6 +212,18 @@ fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
     {
         ready.pop();
     }
+}
+
+/// What only its truth counts of: `a` of `a or false`.
+fn tested(tree: &mut Tree, id: Id) -> Id {
+    let (and, operands) = match tree.expr(id) {
+        Expr::And(operands) => (true, operands),
+        Expr::Or(operands) => (false, operands),
+        _ => return id,
+    };
+    let mut kept = tree.list(operands).to_vec();
+    without_words(tree, &mut kept, 0, and);
+    if kept.len() == operands.len as usize { id } else { join(tree, and, &kept) }
 }
 
 /// Takes the operands off a test that decide nothing: `a or false`.
