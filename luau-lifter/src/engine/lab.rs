@@ -1,7 +1,7 @@
 //! Ways to run parts of the new core on files while it is being built. Goes
 //! with the old engine. `cargo run --example lab -- MODE LIST`.
 
-use super::{Request, bridge};
+use super::{Request, bridge, print};
 use crate::{DecompileArtifact, DecompileFailure, deserializer::chunk::Chunk};
 use std::cell::Cell;
 
@@ -24,10 +24,17 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
     TAP.set(match mode {
         "old" => None,
         "bridge" => Some(bridged),
+        "print" => Some(printed),
         _ => return Err(format!("no mode {mode}")),
     });
     // The one comment of the old printer that has no place in the tree.
     request.execute().map(|done| done.source.replace(" -- parallel", "")).map_err(|failure| failure.message)
+}
+
+/// The new printer behind the bridge.
+fn printed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
+    let bridge::Bridged { tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
+    print::print(&tree, &names, &chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
 }
 
 /// What the bridge makes, checked for what every user of a tree relies on.

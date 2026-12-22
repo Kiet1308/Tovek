@@ -5,7 +5,7 @@
 
 use super::{names::Names, tree::*};
 use ast::{
-    Assign, Block, Call, Closure, Index, LValue, Literal, MethodCall, RValue, RcLocal, Select, Statement, TableShape,
+    Assign, Block, Call, Closure, Index, LValue, Literal, MethodCall, RValue, RcLocal, Select, Statement, Table, TableShape,
     formatter::{Decisions, Methods},
     node_origins, source_lines,
 };
@@ -414,7 +414,7 @@ impl Bridge {
         Ok(id)
     }
 
-    fn table(&mut self, table: &ast::Table) -> Done<Id> {
+    fn table(&mut self, table: &Table) -> Done<Id> {
         let mut own = lines(table.1.1);
         let positional = table.0.iter().all(|(key, _)| key.is_none())
             || !matches!(table.2, TableShape::NewTable { .. })
@@ -435,10 +435,10 @@ impl Bridge {
         let mut listed = 0;
         for (at, (key, value)) in table.0.iter().enumerate() {
             let tag = match key {
-                Some(key) => ast::Table::key_tag(key),
+                Some(key) => Table::key_tag(key),
                 None => {
                     listed += 1;
-                    Some(ast::Table::item_tag(listed - 1))
+                    Some(Table::item_tag(listed - 1))
                 }
             };
             let line = tag.and_then(|tag| stored.get_mut(&tag)).map_or(0, |(line, used)| {
@@ -460,6 +460,16 @@ impl Bridge {
                 id = self.push(Expr::One(id), Lines::default());
             }
             items.push(Item { key: new, value: id, line });
+        }
+        // Where the keys have changed since their stores, the old printer took
+        // every entry to have a line of its own.
+        if own.known() && !stored.is_empty() && items.iter().all(|item| item.line == 0) {
+            let mut end = own.first;
+            for (item, (_, value)) in items[padding..].iter_mut().zip(&table.0) {
+                let held = lines(source_lines::value(value));
+                item.line = if held.first >= end { held.first } else { end + 1 };
+                end = item.line.max(held.last);
+            }
         }
         // Lines of stores whose entries are gone still belong to the table.
         stored.values().filter(|(_, used)| !used).for_each(|&(line, _)| own.include(Lines::at(line)));
