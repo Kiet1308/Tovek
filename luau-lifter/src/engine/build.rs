@@ -115,6 +115,9 @@ pub(in crate::engine) struct Workspace {
     holds: Vec<FnId>,
     /// Beside [`Tree::functions`]: the variable that holds it.
     holder: Vec<Local>,
+    /// Tables whose functions calls put back name: the function that makes it,
+    /// the word there, and the variable.
+    tables: Vec<(FnId, Pc, Local)>,
     /// The functions the restored calls of this function name.
     called: Vec<FnId>,
     lost: lost::Lost,
@@ -150,6 +153,7 @@ impl Mark {
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
         work.holder.truncate(functions);
+        work.tables.retain(|table| (table.2.0 as usize) < locals);
         work.hints.forget(Local(locals as u32));
     }
 }
@@ -164,6 +168,7 @@ impl Workspace {
         self.closed.clear();
         self.holds.clear();
         self.holder.clear();
+        self.tables.clear();
         self.hints.clear();
         self.folded.clear();
         self.lost.clear(program.protos.len());
@@ -290,6 +295,14 @@ impl Builder<'_, '_> {
             if let Home::Before(op) = var.home {
                 let steps = ir.op(op).form == Form::Step;
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
+            }
+        }
+        for &(_, pc) in ir.called {
+            let made = ir.op(ir.by_pc[pc.index()]);
+            if !made.closure.known()
+                && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())
+            {
+                work.tables.push((self.function, pc, work.locals[var.index()]));
             }
         }
         work.kept.clear();

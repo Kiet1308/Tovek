@@ -26,8 +26,9 @@ fn a_return_from_a_loop_skips_the_code_after_it() {
     assert!(!source.contains("controlFlowState"), "{source}");
     let body = source.split("local function useWhile(").nth(1).expect("useWhile").split("\nend").next().unwrap();
     let found = body.split("print(\"while\", ").nth(1).expect("the result is printed").split('.').next().unwrap();
-    let region = body.split("\n\tif not found then\n").nth(1).expect("the rest of the helper runs under a flag");
-    assert!(region.contains(&format!("\t\t{found} = v4\n")), "the second loop's result is lost:\n{source}");
+    let region = body.split("\n\tif not found then\n").nth(1).expect("the rest of the helper runs where the first loop found nothing");
+    let second = region.split("in v2 do\n").nth(1).expect("its second loop");
+    assert!(second.contains(&format!("\t{found} = v4\n")), "the second loop's result is lost:\n{source}");
 }
 
 /// "an open SETLIST without a proved native constructor" (#11).
@@ -68,7 +69,7 @@ fn inlined_returns_out_of_loops_meet_other_paths() {
 #[test]
 fn list_items_with_loops_stay_constructors() {
     let source = decompile(include_bytes!("fixtures/list_item_loops.luaubc"));
-    for list in ["{ \"type\", p, table.unpack(names(items)) }", "{ total(list), math.max(total(list2), 1) }", "{ tostring(check(p2)) }"] {
+    for list in ["{ \"type\", p, table.unpack(names(items)) }", "{ total(a), math.max(total(b), 1) }", "{ tostring(check(p2)) }"] {
         assert!(source.contains(list), "{list} missing:\n{source}");
     }
 }

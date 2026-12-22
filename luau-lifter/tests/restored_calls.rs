@@ -42,10 +42,10 @@ fn ways_that_meet_with_different_values_are_followed() {
 fn joined_strings_and_fields_of_a_template_are_taken_apart() {
     assert_eq!(
         function(&decompile(), "checks"),
-        "function v.checks(p, p2)\n\
-         \tcheck(p2 < p, \"order\") -- inferred equivalent call\n\
+        "function v.checks(p, x)\n\
+         \tcheck(x < p, \"order\") -- inferred equivalent call\n\
          \tcheck(p ~= 0, \"divisor\") -- inferred equivalent call\n\
-         \treturn vector(0, 1), vector(p, 0), vector(p2, p) -- inferred equivalent call\n\
+         \treturn vector(0, 1), vector(p, 0), vector(x, p) -- inferred equivalent call\n\
          end\n"
     );
 }
@@ -54,8 +54,8 @@ fn joined_strings_and_fields_of_a_template_are_taken_apart() {
 fn a_loop_the_compiler_wrote_out_counts_again() {
     assert_eq!(
         function(&decompile(), "lists"),
-        "function v.lists(count, p)\n\
-         \treturn fill(3, p), fill(count, 0) -- inferred equivalent call\n\
+        "function v.lists(count, b)\n\
+         \treturn fill(3, b), fill(count, 0) -- inferred equivalent call\n\
          end\n"
     );
 }
@@ -85,8 +85,8 @@ fn a_result_goes_into_the_local_the_caller_has() {
     let source = decompile();
     let either = function(&source, "either");
     for line in [
-        "\t\t\tv2 = joined(\"good\", p, p3, p4) -- inferred equivalent call\n",
-        "\t\t\tv3 = joined(\"bad\", p2, p3, p4) -- inferred equivalent call\n",
+        "\t\t\tv2 = joined(\"good\", a, p, p2) -- inferred equivalent call\n",
+        "\t\t\tv3 = joined(\"bad\", b, p, p2) -- inferred equivalent call\n",
     ] {
         assert!(either.contains(line), "{either}");
     }
@@ -143,10 +143,10 @@ fn a_call_leaves_the_functions_beside_it_where_they_are() {
         .expect("fixture decompiles");
     let calls: Vec<&str> = source.lines().filter(|line| line.ends_with("-- inferred equivalent call"))
         .map(|line| line.trim().split(" -- ").next().unwrap()).collect();
-    let mixed = "buffer.writeu32(buf, mix(v, v2, 1, alpha(pixel)) * 4, pixel)";
-    assert_eq!(calls, ["fill()", "choose(1)", "fill()", "choose(2)", "fill()", "return choose(...)", mixed], "{source}");
+    let mixed = "buffer.writeu32(buf, mix(bit32.extract(pixel, 0, 8), bit32.extract(pixel, 8, 8), 1, alpha(pixel)) * 4, pixel)";
+    assert_eq!(calls, ["fill()", "choose(1)", "fill()", "choose(2)", "fill()", "return choose()", mixed], "{source}");
     // No call of what is being made: `set(box, "set", set)`.
-    assert!(source.contains("function box:set(key, value)\n"), "{source}");
+    assert!(source.contains("\tset = function("), "{source}");
 }
 
 /// `luau-compile --binary -O2 -g1 --fflags=false restored_results.luau`
@@ -157,15 +157,8 @@ fn results_and_arguments_keep_their_values_on_the_way() {
         .expect("fixture decompiles");
     // The argument moved into the call without `many`, whose values it takes.
     assert!(source.contains("show(math.max(many())) -- inferred equivalent call\n"), "{source}");
-    // `c, nil, d, d`: one result went where another was still to be taken from.
-    assert!(
-        source.contains(
-            "local v, v2, v3 = project(p, nil, p2) -- inferred equivalent call\n\
-             \tlocal v4, _, v5 = project(v, nil, p2) -- inferred equivalent call\n\
-             \treturn v3, v2, v4, v5\n"
-        ),
-        "{source}"
-    );
+    // `c, nil, d, d`: all it gives, in order.
+    assert!(source.contains("local function read(_, _, p, p2)\n\treturn project(p2, nil, p) -- inferred equivalent call\n"), "{source}");
 }
 
 /// `put` compares with 0, and that is loaded first. `once` leaves nothing where

@@ -327,6 +327,9 @@ pub(in crate::engine) struct Restored {
     pub start: Pc,
     pub end: Pc,
     pub callee: Callee,
+    /// The function is this field of a table nothing else is stored into, and
+    /// `callee` tells where that is made. An index as [`Place::String`] has.
+    pub member: Option<u32>,
     pub arguments: Vec<Place>,
     /// The register each result is in at `end`; [`u8::MAX`] if nothing reads it.
     pub results: Vec<Reg>,
@@ -381,7 +384,7 @@ pub(in crate::engine) struct Ir<'a> {
     pub captures: Vec<Capture>,
     pub restored: &'a [Restored],
     /// The functions made here that restored calls name, here or inside, by the
-    /// word that makes them. Each needs a variable, read here or not.
+    /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
     /// A restored call names this function: Luau copies it there again, and what
     /// is an upvalue here is a register then.
@@ -495,17 +498,32 @@ impl<'a> Ir<'a> {
 
     /// A call put back stands on the line of what its arguments are made of, or
     /// below the statement before it.
-    fn place_calls(&mut self) {
-        for (at, call) in self.restored.iter().enumerate().filter(|_| !self.lines.is_empty()) {
-            let (start, mut end) = (call.start.0, call.end.0);
+    fn place_calls(&mut self, defined: u32) {
+        if self.lines.is_empty() {
+            return;
+        }
+        for call in self.restored {
+            // What loads its constants has the line of the function already.
+            let mut start = call.start.index();
+            let line = self.lines[start];
+            let loads = |word: Instruction| {
+                matches!(decode::Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+            };
+            while start > 0 && self.lines[start - 1] == line && loads(self.code[start - 1]) {
+                start -= 1;
+            }
+            self.foreign.push(Foreign { start: start as u32, end: call.end.0, lines: (0, 0) });
+        }
+        for at in 0..self.foreign.len() {
+            let Foreign { start, mut end, .. } = self.foreign[at];
             let last = self.lines[end as usize - 1];
             while self.lines.get(end as usize) == Some(&last) {
                 end += 1;
             }
-            let id = self.by_pc[start as usize];
-            let next = self.restored.get(at + 1).map_or(u32::MAX, |next| next.start.0);
+            let next = self.foreign.get(at + 1).map_or(u32::MAX, |next| next.start);
             end = end.min(next);
-            let (mut line, mut waits) = (1, false);
+            let id = self.by_pc[start as usize];
+            let (mut line, mut waits) = (defined + 1, false);
             if id.0 > 0 {
                 let before = OpId(id.0 - 1);
                 let op = self.op(before);
@@ -521,7 +539,7 @@ impl<'a> Ir<'a> {
                 _ if below > line && !waits => (line, below - 1),
                 _ => (line, line),
             };
-            self.foreign.push(Foreign { start, end, lines });
+            self.foreign[at] = Foreign { start, end, lines };
         }
     }
 
@@ -776,7 +794,7 @@ pub(in crate::engine) fn build<'a>(
     builder.graph()?;
     builder.values()?;
     builder.trim_ranges();
-    builder.ir.place_calls();
+    builder.ir.place_calls(function.line_defined as u32);
     Ok(builder.ir)
 }
 
