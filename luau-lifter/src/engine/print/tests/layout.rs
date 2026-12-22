@@ -78,6 +78,12 @@ fn a_character_is_one_column() {
     let call = |count: usize| returned(|b| b.call(b.global("f"), &[b.string("é".repeat(count)), b.number(1.0)]));
     assert!(!call(120 - "return f(\"\", 1)".len()).contains('\n'));
     assert!(call(121 - "return f(\"\", 1)".len()).contains('\n'));
+    // Escaped it is as many as are written.
+    let call = |count: usize| {
+        returned(|b| b.call(b.global("f"), &[b.string(format!("{}\u{85}", "x".repeat(count))), b.number(1.0)]))
+    };
+    assert!(!call(120 - "return f(\"\\194\\133\", 1)".len()).contains('\n'));
+    assert!(call(121 - "return f(\"\\194\\133\", 1)".len()).contains('\n'));
     // The room of a value counts from what stands before it, here thirty
     // characters of two bytes, or the last line of a long string.
     let call = |b: &Build| b.call(b.global("g"), &[b.global("x"), b.string("y".repeat(70))]);

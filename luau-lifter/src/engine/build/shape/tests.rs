@@ -340,6 +340,16 @@ fn the_same_end_of_both_arms_stands_behind() {
 }
 
 #[test]
+fn neighbours_that_do_the_same_are_one_arm() {
+    check(
+        "if a then f() elseif b == 1 then g() elseif c then g() elseif d then h() else g() end",
+        "if a then f() elseif b == 1 or c then g() elseif d then h() else g() end",
+    );
+    check("if a then f() elseif b then f() else g() end", "if a or b then f() else g() end");
+    stays("if a then f() elseif b then f(1) elseif c then f() end");
+}
+
+#[test]
 fn a_test_for_nothing_keeps_what_it_runs() {
     check("local a if a then end f()", "local a f()");
     check("local a if not a or a == 1 then end f()", "local a f()");

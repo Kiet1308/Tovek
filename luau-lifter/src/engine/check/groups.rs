@@ -361,7 +361,7 @@ impl Checker<'_, '_> {
 
     /// The way leads to the join, and what it takes there is this value.
     fn brings(&mut self, edge: EdgeId, output: ValueId, given: Given) -> Result<(), Fault> {
-        let there = self.arriving(edge, output)?;
+        let there = self.taken(edge, output)?;
         let right = match given {
             Given::Value(value) => self.alike(there, value),
             Given::Truth(truth) => self.constant(there) == Some(Plain::Boolean(truth)),
@@ -372,7 +372,7 @@ impl Checker<'_, '_> {
         self.fault(self.ir.end(self.ir.edges[edge.index()].source), "a chosen value that is another one")
     }
 
-    fn arriving(&mut self, edge: EdgeId, output: ValueId) -> Result<ValueId, Fault> {
+    fn taken(&mut self, edge: EdgeId, output: ValueId) -> Result<ValueId, Fault> {
         match self.ir.values.get(output.index()).map(|output| output.definition) {
             Some(Definition::Join { block, .. }) => self.over(output, edge, block.0, ValueId::NONE),
             _ => self.fault(self.ir.end(self.ir.edges[edge.index()].source), "a value for no join"),
