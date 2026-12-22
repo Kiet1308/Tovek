@@ -65,6 +65,9 @@ impl<'a> Recovered<'a> {
 const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
 const MOST_UPVALUES: usize = 200;
+/// How many functions to compare with a place before looking for ones that do
+/// the same, and how many of those to remember.
+const SOME: usize = 8;
 /// How deep calls in calls are put back.
 const DEPTH: usize = 6;
 
@@ -135,6 +138,7 @@ fn find<'a>(
             variables: raw.iter().map(|_| OnceCell::new()).collect(),
             slots: raw.iter().map(|_| OnceCell::new()).collect(),
             marks: raw.iter().map(|_| OnceCell::new()).collect(),
+            likenesses: raw.iter().map(|_| OnceCell::new()).collect(),
             functions: raw.iter().map(|_| OnceCell::new()).collect(),
             shapes: raw.iter().map(|_| Default::default()).collect(),
             outer: Starts::new(lines),
@@ -257,6 +261,8 @@ struct Finder<'r, 's, 'a, 'w> {
     slots: Vec<OnceCell<Vec<u8>>>,
     /// By upvalue of each function: one number for each variable.
     marks: Vec<OnceCell<Vec<u64>>>,
+    /// See [`Self::likeness`].
+    likenesses: Vec<OnceCell<u64>>,
     /// By upvalue: where the function in it is made, if it is one.
     functions: Vec<OnceCell<Vec<Option<(ProtoId, Pc)>>>>,
     /// How each function goes on, as it is and with its calls put back.
@@ -535,8 +541,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn stays(&self, home: &Side<'_>, value: ValueId, behind: OpId) -> bool {
         let ir = &home.ir;
         // Closures capture variables, and what nothing reads was one.
-        let captured = |capture: &Capture| matches!(*capture, Capture::Value(of) | Capture::Shared(of) if of == value);
-        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || ir.captures.iter().any(captured) {
+        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || home.captured(value) {
             return true;
         }
         let reg = ir.value(value).reg.0;
@@ -730,12 +735,24 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let line = side.ir.recorded(here);
         let own = if bare { [0; 3] } else { prints(side, here, self.marks(id)) };
         let mut known = false;
+        let (mut turns, mut alike) = (0, Vec::new());
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
             if start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
+            // Of many functions that do the same the first from each scope is
+            // enough: a script may have thousands.
+            turns += 1;
+            let like = (turns > SOME && !self.lines && !again).then(|| {
+                let site = self.site(start.helper).map(|site| site.home);
+                (self.likeness(start.helper), start.op, site, self.has_name(start.helper))
+            });
+            if like.is_some_and(|like| alike.contains(&like)) {
+                continue;
+            }
+            let note = |alike: &mut Vec<_>| alike.extend(like.filter(|_| alike.len() < SOME));
             let helper =
                 match self.again[start.helper.index()].get().filter(|_| again) {
                     Some(side) => side.as_ref(),
@@ -751,6 +768,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 let has = Needs { home, vectors, ..Needs::default() };
                 let shape = self.shapes[start.helper.index()][usize::from(again)].get().expect("it has starts");
                 if !shape.goes_on(helper, start, has, &self.ahead, &mut self.walk) {
+                    note(&mut alike);
                     continue;
                 }
             }
@@ -764,6 +782,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 continue;
             }
             tried = start.helper;
+            note(&mut alike);
             let Some(first) = begin(side, here, start.loops, after) else { continue };
             let kind = (start.loops != 0, bare);
             let Some(found) = self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch) else { continue };
@@ -879,6 +898,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             inner = site.home;
         }
+    }
+
+    /// One number for all functions with the same code on the same variables.
+    fn likeness(&self, id: ProtoId) -> u64 {
+        *self.likenesses[id.index()].get_or_init(|| start::likeness(self.program.function(id), self.marks(id)))
     }
 
     fn slots(&self, id: ProtoId) -> &[u8] {
