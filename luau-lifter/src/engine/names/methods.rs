@@ -194,6 +194,22 @@ impl Script {
         // Objects: what `setmetatable` gave a class.
         let mut objects = Vec::new();
         let mut fields = Vec::new();
+        for &local in &namer.census.order {
+            let only = namer.census.bindings[local.index()].only;
+            if only == NONE {
+                continue;
+            }
+            match namer.is(only) {
+                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(b"setmetatable") => {
+                    objects.push((local, namer.path(namer.arguments(super::bare(tree, only))[1])));
+                }
+                Is::Method { name: b"extend", .. } => script.components.push(local_path(local)),
+                Is::Call { callee, .. } if matches!(namer.is(callee), Is::Field { key: b"extend", .. }) => {
+                    script.components.push(local_path(local));
+                }
+                _ => {}
+            }
+        }
         for &(call, _) in &namer.census.calls {
             if let Expr::Call { callee, .. } = tree.expr(call)
                 && let &[object, meta] = namer.arguments(call)
@@ -203,39 +219,23 @@ impl Script {
                 script.classes.push(class);
                 fields.clear();
                 namer.entries(object, &mut fields);
-                if let Some(object) = namer.local(object) {
-                    objects.push(object);
-                    let only = namer.census.bindings[object.index()].only;
-                    if only != NONE {
-                        namer.entries(only, &mut fields);
-                    }
-                    namer.members(object, &mut fields);
-                }
                 script.made_with.extend(fields.iter().map(|&field| (class, field)));
+                objects.extend(namer.local(object).map(|object| (object, Some(class))));
             }
         }
-        for &local in &namer.census.order {
-            let only = namer.census.bindings[local.index()].only;
-            if only == NONE {
-                continue;
+        // It is of the first class it got, however often it gets one.
+        objects.sort_by_key(|&(object, _)| object);
+        objects.dedup_by_key(|&mut (object, _)| object);
+        for &(object, class) in &objects {
+            let Some(class) = class else { continue };
+            fields.clear();
+            let only = namer.census.bindings[object.index()].only;
+            if only != NONE {
+                namer.entries(only, &mut fields);
             }
-            match namer.is(only) {
-                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(b"setmetatable") => {
-                    objects.push(local);
-                    if let Some(class) = namer.path(namer.arguments(super::bare(tree, only))[1]) {
-                        fields.clear();
-                        namer.members(local, &mut fields);
-                        script.made_with.extend(fields.iter().map(|&field| (class, field)));
-                    }
-                }
-                Is::Method { name: b"extend", .. } => script.components.push(local_path(local)),
-                Is::Call { callee, .. } if matches!(namer.is(callee), Is::Field { key: b"extend", .. }) => {
-                    script.components.push(local_path(local));
-                }
-                _ => {}
-            }
+            namer.members(object, &mut fields);
+            script.made_with.extend(fields.iter().map(|&field| (class, field)));
         }
-        objects.sort_unstable();
         for &(call, _) in &namer.census.calls {
             match tree.expr(call) {
                 Expr::Method { name, .. } => script.called[name.index()] |= COLON,
@@ -246,7 +246,7 @@ impl Script {
                     let own = match namer.local(first) {
                         Some(local) => {
                             namer.census.bindings[local.index()].home.is_parameter()
-                                || objects.binary_search(&local).is_ok()
+                                || objects.binary_search_by_key(&local, |&(object, _)| object).is_ok()
                         }
                         None => false,
                     };

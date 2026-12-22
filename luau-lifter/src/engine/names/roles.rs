@@ -14,7 +14,8 @@ use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
 fn callback_key(key: &str) -> bool {
-    ["on", "set"].iter().any(|verb| key.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper)))
+    words::legal(key.as_bytes())
+        && ["on", "set"].iter().any(|verb| key.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper)))
 }
 
 /// The things a type test can tell apart.
@@ -574,7 +575,7 @@ impl<'t> Namer<'t> {
         let uses = |local| {
             let mut uses = Vec::new();
             for used in self.census.uses(local) {
-                let what = match (used.kind, if used.node == NONE { Expr::Nil } else { self.done(*used) }) {
+                let what = match (used.kind, self.done(*used)) {
                     (Kind::Set | Kind::Update | Kind::Callee, _) => return None,
                     (Kind::Operand, Expr::Binary { op, .. }) => op as u32,
                     (Kind::Field | Kind::FieldSet, Expr::Field { name, .. })
@@ -611,7 +612,9 @@ impl<'t> Namer<'t> {
         })
     }
 
-    fn done(&self, used: Use) -> Expr {
+    /// The expression a variable is an operand of. Other uses have a statement,
+    /// a variable or a text for a node.
+    pub(super) fn done(&self, used: Use) -> Expr {
         match used.kind {
             Kind::Operand | Kind::Field | Kind::FieldSet | Kind::Receiver | Kind::Argument => self.tree.expr(used.node),
             _ => Expr::Nil,

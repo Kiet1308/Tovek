@@ -30,7 +30,8 @@ pub(super) enum Kind {
     Callee,
     /// `x:name(...)`, `node` the call.
     Receiver,
-    /// Argument `slot` of the call `node`.
+    /// Argument `slot` of the call `node`; [`THROUGH`] if that is all a
+    /// `return` gives.
     Argument,
     /// An operand of `node`, `slot` which.
     Operand,
@@ -184,6 +185,8 @@ pub(super) struct Census<'t> {
     pub counters: Vec<u32>,
     pub vectors: bool,
     open: Vec<Local>,
+    /// What the `return` at hand gives, if it is one value.
+    returned: Id,
     stack: Vec<Id>,
     base: usize,
     function: u32,
@@ -270,6 +273,7 @@ impl<'t> Census<'t> {
             counters: Vec::new(),
             vectors: false,
             open: Vec::with_capacity(tree.locals.len().min(64)),
+            returned: NONE,
             stack: Vec::with_capacity(32),
             base: 0,
             function: 0,
@@ -503,6 +507,10 @@ impl<'t> Census<'t> {
             Stmt::Return(values) => {
                 self.returns.push((self.function, values));
                 let count = Id(values.len);
+                self.returned = match *tree.list(values) {
+                    [value] => bare(tree, value),
+                    _ => NONE,
+                };
                 for (slot, &value) in tree.list(values).iter().enumerate() {
                     if let Expr::Or(list) = tree.expr(value)
                         && let Expr::Local(local) = tree.expr(tree.list(list)[0])
@@ -734,12 +742,13 @@ impl<'t> Census<'t> {
     }
 
     fn arguments(&mut self, call: Id, args: u32, count: u16) {
+        let flags = if call == self.returned { THROUGH } else { 0 };
         for slot in 0..usize::from(count) {
             let value = self.tree.args[args as usize + slot];
             if let Expr::Function(function) = self.tree.expr(value) {
                 self.functions[function.index()].place = Place::Argument(call, slot.min(255) as u8);
             }
-            self.operand(value, Kind::Argument, call, NONE, slot, 0);
+            self.operand(value, Kind::Argument, call, NONE, slot, flags);
         }
     }
 

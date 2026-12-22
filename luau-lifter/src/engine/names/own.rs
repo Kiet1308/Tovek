@@ -368,7 +368,7 @@ fn constructed<'a, S: Values<'a>>(of: &S, class: S::Value) -> Option<Own> {
         return own(name, 60);
     }
     let stem = words::uncounted(&name);
-    own(if stem.is_empty() { name } else { stem.to_owned() }, 60)
+    own(if stem.is_empty() || words::taken(stem) { name } else { stem.to_owned() }, 60)
 }
 
 /// Whether a value is only named by the type that made it: `Vector2.new(x, y)`.
@@ -394,7 +394,8 @@ fn import<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: u
     }
     let mut path = of.argument(value, count - 1)?;
     // A package is `TS.getModule(script, "@rbxts", "react").out`.
-    while let Is::Field { base, .. } = of.is(path) {
+    for _ in 0..DEEPEST {
+        let Is::Field { base, .. } = of.is(path) else { break };
         path = base;
     }
     let name = match of.is(path) {
@@ -636,7 +637,7 @@ fn is_item<'a, S: Values<'a>>(of: &S, left: S::Value, right: S::Value) -> Option
 /// `rootPart.Position` and of `rootPart:Clone()`, the frame of a tween.
 pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<String> {
     let from = match of.is(value) {
-        Is::And(last) => return source(of, last),
+        Is::And(last) if !matches!(of.is(last), Is::And(_)) => return source(of, last),
         Is::Or(first, _) if !matches!(of.is(first), Is::Or(..)) => return source(of, first),
         Is::Field { base, .. } => base,
         Is::Method { name: b"Create", object, .. } if tweens(of, object) => of.argument(value, 0)?,

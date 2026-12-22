@@ -122,22 +122,13 @@ impl Speller<'_, '_> {
 
     /// Sorts the uses of globals and the recorded names by name and time.
     fn gather(&mut self) {
-        const UNSEEN: Word = Word(u32::MAX);
-        const NO_NAME: Word = Word(u32::MAX - 1);
-        let mut words = vec![UNSEEN; self.namer.strings.len() + self.namer.tree.texts.len()];
         let mut missing = false;
         let mut globals = Vec::with_capacity(self.namer.census.globals.len());
         for at in 0..self.namer.census.globals.len() {
             let (text, time) = self.namer.census.globals[at];
-            let word = &mut words[text.index()];
-            if *word == UNSEEN {
-                *word =
-                    self.namer.pool.spelled(text, self.namer.tree.text(self.namer.strings, text)).unwrap_or(NO_NAME);
-            }
-            if *word == NO_NAME {
-                missing = true;
-            } else {
-                globals.push((*word, time));
+            match self.namer.pool.spelled(text, self.namer.tree.text(self.namer.strings, text)) {
+                Some(word) => globals.push((word, time)),
+                None => missing = true,
             }
         }
         // `getfenv(1)["not a name"]`.

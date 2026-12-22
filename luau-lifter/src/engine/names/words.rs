@@ -105,6 +105,16 @@ pub(super) fn public(name: &str) -> &str {
     }
 }
 
+/// A name no guess may have.
+pub(super) fn taken(name: &str) -> bool {
+    matches!(name, "_" | "self") || keyword(name)
+}
+
+/// The variable that holds the `Player`.
+pub(super) fn one_of(name: &str) -> Option<String> {
+    Some(uncapitalized(name)).filter(|name| !taken(name))
+}
+
 /// The letters of a string as they are spelled.
 pub(super) fn kept(raw: &str) -> Option<String> {
     let mut letters = raw.bytes().take(LONGEST).filter(|b| b.is_ascii_alphanumeric() || *b == b'_').peekable();
@@ -113,7 +123,7 @@ pub(super) fn kept(raw: &str) -> Option<String> {
         name.push('_');
     }
     name.extend(letters.map(char::from));
-    (!matches!(name.as_str(), "_" | "self") && !keyword(&name)).then_some(name)
+    (!taken(&name)).then_some(name)
 }
 
 pub(super) fn pascal(raw: &str) -> Option<String> {
@@ -125,7 +135,7 @@ pub(super) fn pascal(raw: &str) -> Option<String> {
 pub(super) fn camel(raw: &str) -> Option<String> {
     let mut name = kept(public(raw))?;
     lower_first_word(&mut name);
-    (name != "self" && !keyword(&name)).then_some(name)
+    (!taken(&name)).then_some(name)
 }
 
 /// A run of capitals is one word (`UIListLayout` -> `uiListLayout`, `IDs` ->
@@ -181,7 +191,7 @@ const VAGUE_KEYS: [&str; 9] = ["value", "val", "data", "item", "key", "index", "
 pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
     let name = camel(key.trim_start_matches('_')).ok_or(None)?;
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-    let name = if stem.len() >= 2 && !keyword(stem) { stem.to_owned() } else { name };
+    let name = if stem.len() >= 2 && !taken(stem) { stem.to_owned() } else { name };
     if VAGUE_KEYS.contains(&name.as_str()) {
         Err(Some(name))
     } else if name.len() < 2 && !part(&name) || shouts(key) {
@@ -289,10 +299,10 @@ fn given_by(name: &str) -> Option<&str> {
 /// `cloneFromNode`, `andThen`: a rest that starts with a connective qualifies
 /// something else, it names nothing.
 fn noun(rest: &str) -> Option<&str> {
-    let end = rest[rest.len().min(1)..].find(upper).map_or(rest.len(), |at| at + 1);
+    let end = rest.strip_prefix(upper)?.find(upper).map_or(rest.len(), |at| at + 1);
     let connective = matches!(rest[..end].to_ascii_lowercase().as_str(), "and" | "or" | "from" | "to" | "with" | "by"
         | "of" | "in" | "for" | "on" | "into" | "out" | "off" | "via" | "at" | "as" | "the" | "a");
-    (rest.starts_with(upper) && !connective).then_some(rest)
+    (!connective).then_some(rest)
 }
 
 /// `PlayerFromCharacter`, `ItemByName` without what they are looked up by. A
@@ -458,7 +468,7 @@ pub(super) fn of_callee(name: &str) -> Option<String> {
 /// What a setter sets: `color` of `SetColor`.
 pub(super) fn of_setter(function: &str) -> Option<String> {
     let name = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"))?;
-    (name.starts_with(upper) && legal(name.as_bytes())).then(|| uncapitalized(name))
+    if name.starts_with(upper) && legal(name.as_bytes()) { one_of(name) } else { None }
 }
 
 /// What a check says it checks: `player` of "Bad player", or the word in
@@ -467,11 +477,11 @@ pub(super) fn of_message(message: &str) -> Option<(String, u8)> {
     if let Some((complaint, name)) = message.split_once(' ')
         && matches!(complaint, "Bad" | "No" | "Missing" | "Invalid") && legal(name.as_bytes())
     {
-        return Some((uncapitalized(name), 49));
+        return Some((one_of(name)?, 49));
     }
     let mut parts = message.split('`').skip(1);
     let name = parts.next()?;
-    (parts.next().is_some() && parts.next().is_none() && legal(name.as_bytes()) && name.len() <= 64)
+    (parts.next().is_some() && parts.next().is_none() && legal(name.as_bytes()) && !taken(name) && name.len() <= 64)
         .then(|| (name.to_owned(), 93))
 }
 

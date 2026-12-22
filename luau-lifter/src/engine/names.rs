@@ -110,13 +110,24 @@ struct Pool<'t> {
     /// Beside `names`: the text a name was taken from as it stands, or
     /// [`u32::MAX`].
     texts: Vec<u32>,
+    /// By [`Text`]: the word it is, [`NO_NAME`], or [`UNSEEN`].
+    of_text: Vec<Word>,
     /// Open addressing over `names`, one above the index, zero for free.
     slots: Vec<u32>,
 }
 
+const UNSEEN: Word = Word(u32::MAX);
+const NO_NAME: Word = Word(u32::MAX - 1);
+
 impl<'t> Pool<'t> {
-    fn new() -> Self {
-        Self { names: Vec::with_capacity(64), texts: Vec::with_capacity(64), slots: vec![0; 256] }
+    /// For an input with so many texts.
+    fn new(texts: usize) -> Self {
+        Self {
+            names: Vec::with_capacity(64),
+            texts: Vec::with_capacity(64),
+            of_text: vec![UNSEEN; texts],
+            slots: vec![0; 256],
+        }
     }
 
     fn slot(&self, name: &str) -> usize {
@@ -152,9 +163,18 @@ impl<'t> Pool<'t> {
 
     /// A legal name of the input as it stands.
     fn spelled(&mut self, text: Text, bytes: &'t [u8]) -> Option<Word> {
-        let word = self.word(std::str::from_utf8(bytes).ok().filter(|_| words::legal(bytes))?);
-        self.texts[word.0 as usize] = text.0;
-        Some(word)
+        // A name of a megabyte is read once, not for every variable that has it.
+        if self.of_text[text.index()] == UNSEEN {
+            self.of_text[text.index()] = match std::str::from_utf8(bytes) {
+                Ok(name) if words::legal(bytes) => {
+                    let word = self.word(name);
+                    self.texts[word.0 as usize] = text.0;
+                    word
+                }
+                _ => NO_NAME,
+            };
+        }
+        Some(self.of_text[text.index()]).filter(|&word| word != NO_NAME)
     }
 
     fn str(&self, word: Word) -> &str {
@@ -237,6 +257,8 @@ struct Namer<'t> {
     /// Functions stored once in a global, and those stored once under a name.
     globals: Vec<(Text, FnId)>,
     fields: Vec<(Text, FnId)>,
+    /// Beside [`Tree::locals`]: the clock its times are read from, if asked for.
+    clocks: Vec<Cell<Option<Option<state::Clock>>>>,
     /// Beside [`Tree::functions`]: the call that connects each to an event.
     events: Vec<Id>,
     /// The module the script is.
@@ -253,7 +275,7 @@ struct Namer<'t> {
 impl<'t> Namer<'t> {
     fn new(tree: &'t Tree, chunk: &'t Chunk<'t>) -> Self {
         let strings = &chunk.string_table[..];
-        let mut pool = Pool::new();
+        let mut pool = Pool::new(strings.len() + tree.texts.len());
         let nothing = Named { name: pool.word("v"), rank: 0, noun: false };
         let census = Census::of(tree, strings);
         let mut namer = Self {
@@ -266,6 +288,7 @@ impl<'t> Namer<'t> {
             asked: Cell::new(false),
             globals: Vec::new(),
             fields: Vec::new(),
+            clocks: vec![Cell::new(None); tree.locals.len()],
             events: vec![NONE; tree.functions.len()],
             script: None,
             classes: Vec::new(),

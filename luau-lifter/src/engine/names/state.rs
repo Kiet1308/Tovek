@@ -9,11 +9,11 @@ use super::{
     uses::{BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use},
     words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Unary};
+use crate::engine::tree::{Binary, Expr, Id, Key, Local, NONE, Stmt, Text, Unary};
 
 /// Only the same source of time can tell how long something took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Clock {
+pub(super) enum Clock {
     Tick,
     Time,
     Process,
@@ -145,7 +145,9 @@ impl<'t> Namer<'t> {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
             Expr::Call { .. } => match self.callee(value) {
                 Some(("", "setmetatable")) => {
-                    if self.is_built(local, value) {
+                    if self.census.bindings[local.index()].function != 0
+                        && uses.iter().any(|used| used.kind == Kind::Returned)
+                    {
                         best.offer("self", 59);
                     }
                 }
@@ -223,15 +225,6 @@ impl<'t> Namer<'t> {
         }) {
             best.offer("message", 62);
         }
-    }
-
-    /// `setmetatable({}, Class)` that its function returns: the `self` of a
-    /// constructor. `by` is the call that gives it the metatable.
-    fn is_built(&self, local: Local, by: Id) -> bool {
-        let function = self.census.bindings[local.index()].function;
-        function != 0
-            && (self.census.uses(local).iter().any(|used| used.kind == Kind::Returned)
-                || self.census.returns(FnId(function)).iter().any(|(_, values)| self.tree.list(*values) == [by]))
     }
 
     // ---- roles of variables that change
@@ -532,7 +525,7 @@ impl<'t> Namer<'t> {
                 ("os", "time") => Some(Clock::Calendar),
                 _ => None,
             },
-            Expr::Local(local) if depth < 4 => self.clock_in(local, depth + 1),
+            Expr::Local(local) if depth < 64 => self.clock_in(local, depth + 1),
             _ => None,
         }
     }
@@ -540,6 +533,18 @@ impl<'t> Namer<'t> {
     /// The clock all times in a variable are read from. A number or `false` in
     /// it stands for never.
     fn clock_in(&self, local: Local, depth: u32) -> Option<Clock> {
+        let known = &self.clocks[local.index()];
+        if let Some(clock) = known.get() {
+            return clock;
+        }
+        // One that is asked for on the way to itself has none.
+        known.set(Some(None));
+        let clock = self.clock_of_stores(local, depth);
+        known.set(Some(clock));
+        clock
+    }
+
+    fn clock_of_stores(&self, local: Local, depth: u32) -> Option<Clock> {
         if !matches!(self.census.bindings[local.index()].home, Home::Local { .. }) {
             return None;
         }
@@ -590,19 +595,25 @@ impl<'t> Namer<'t> {
             || uses.iter().any(|used| used.kind == Kind::FieldSet && function(used.other));
         if let Some(Some(class)) = class.on() {
             // Without functions it is a record of one, not the class.
-            best.offer(if functions { class.to_owned() } else { words::uncapitalized(class) }, 92);
+            if let Some(name) = if functions { Some(class.to_owned()) } else { words::one_of(class) } {
+                best.offer(name, 92);
+            }
         }
         if let Some(Some(name)) = name.on()
             && !dynamic
         {
             best.offer(name, 75);
         }
-        if uses.iter().any(|used| {
-            used.kind == Kind::Argument
-                && used.slot == 0
-                && self.callee(used.node) == Some(("", "setmetatable"))
-                && self.is_built(local, used.node)
-        }) {
+        // The object of a constructor: it gets its class and is returned.
+        let returned = uses.iter().any(|used| used.kind == Kind::Returned);
+        if self.census.bindings[local.index()].function != 0
+            && uses.iter().any(|used| {
+                used.kind == Kind::Argument
+                    && used.slot == 0
+                    && (returned || used.has(THROUGH))
+                    && self.callee(used.node) == Some(("", "setmetatable"))
+            })
+        {
             best.offer("self", 59);
         }
         // `{ __mode = "k" }` is a metatable and no class.

@@ -242,7 +242,9 @@ impl<'t> Namer<'t> {
                 (rank != 0 && name != "_" && !words::generated(name)).then_some((name, false))
             }
             Is::Global(name) | Is::Field { key: name, .. } => Some((own::text(name), false)),
-            Is::Call { callee, .. } => self.leaf(callee).filter(|leaf| !leaf.1).map(|leaf| (leaf.0, true)),
+            Is::Call { callee, .. } if !matches!(self.is(callee), Is::Call { .. }) => {
+                self.leaf(callee).filter(|leaf| !leaf.1).map(|leaf| (leaf.0, true))
+            }
             Is::Method { name, count, .. } => match (count, self.argument(value, 0).map(|first| self.is(first))) {
                 (1, Some(Is::String(name))) => Some((own::text(name), false)),
                 _ => Some((own::text(name), true)),
@@ -273,7 +275,7 @@ impl<'t> Namer<'t> {
             _ => {}
         }
         for &used in self.census.uses(local) {
-            match (used.kind, if used.node == NONE { Expr::Nil } else { self.at(used) }) {
+            match (used.kind, self.done(used)) {
                 (Kind::Field, Expr::Field { name, .. }) => poll.shape("r", self.text(name)),
                 (Kind::FieldSet, Expr::Field { name, .. }) => poll.shape("w", self.text(name)),
                 (Kind::Receiver, Expr::Method { name, .. }) => poll.shape("m", self.text(name)),
@@ -303,13 +305,6 @@ impl<'t> Namer<'t> {
                 }
                 _ => {}
             }
-        }
-    }
-
-    fn at(&self, used: super::uses::Use) -> Expr {
-        match used.kind {
-            Kind::Stored => Expr::Nil,
-            _ => self.tree.expr(used.node),
         }
     }
 
