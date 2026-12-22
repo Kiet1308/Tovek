@@ -334,7 +334,9 @@ impl Builder<'_, '_> {
             return;
         }
         let first = self.program.chunk.string_table.len();
-        for typed in crate::typed_local_hints_from_bytecode(types, &self.program.chunk.userdata_type_names) {
+        for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
+            let name = crate::type_hint_from_bytecode(typed.type_tag, &self.program.chunk.userdata_type_names);
+            let Some(name) = name else { continue };
             // It begins at its initializer, or right behind it.
             let made = |pc: usize| {
                 let op = self.ir.op(*self.ir.by_pc.get(pc)?);
@@ -347,7 +349,7 @@ impl Builder<'_, '_> {
                 let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(typed.name.into());
+                    self.tree.texts.push(name.into());
                 }
             }
         }

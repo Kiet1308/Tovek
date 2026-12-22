@@ -11,7 +11,6 @@ mod incoming_cells;
 mod bytecode_validate;
 mod builtins;
 mod reconstruction_candidates;
-pub mod profile;
 pub mod stats;
 pub mod upvalue_analysis;
 
@@ -587,7 +586,7 @@ fn pristine_libraries(globals: &ast::ChunkGlobals) -> ast::library_constants::Li
 pub fn install_quiet_panic_hook() {
     static QUIET_HOOK: Once = Once::new();
     QUIET_HOOK.call_once(|| {
-        let trace = ast::env_flag!("MEDAL_TRACE_PANIC");
+        let trace = std::env::var_os("MEDAL_TRACE_PANIC").is_some();
         std::panic::set_hook(Box::new(move |info| if trace { eprintln!("PANIC {info}") }))
     });
 }
@@ -902,7 +901,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
                 // userdata atom in the high half of its key.
                 Instruction::BC { op_code: op_code @ (OpCode::LOP_NAMECALL | OpCode::LOP_NAMECALLUDATA), aux, .. } => {
                     let key = if op_code == OpCode::LOP_NAMECALLUDATA { aux & 0xFFFF } else { aux };
-                    if !string(key).is_some_and(|name| std::str::from_utf8(name).is_ok_and(ast::valid_source_name)) {
+                    if !string(key).is_some_and(|name| engine::is_name(name)) {
                         return Err(format!(
                             "a method name no identifier spells (NAMECALL) at prototype {prototype}, pc {pc}"
                         ));
@@ -937,7 +936,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk) -> Result<(), S
                             .collect::<Option<Vec<_>>>()
                         && let names = names.as_slice()
                         && !paths.map_or_else(
-                            || names.iter().all(|name| std::str::from_utf8(name).is_ok_and(ast::valid_source_name)),
+                            || names.iter().all(|name| engine::is_name(name)),
                             |paths| paths.iter().any(|path| names_path(names, path)),
                         )
                     {
@@ -1064,8 +1063,7 @@ pub fn requires_fresh_decompilation() -> bool {
     {
         std::env::vars_os().any(|(name, _)| {
             let name = name.to_string_lossy().to_ascii_uppercase();
-            (name.starts_with("MEDAL_") && name != "MEDAL_NO_SHARED_TAIL")
-                || name == "DEINLINE_ANCHOR_TRACE"
+            name.starts_with("MEDAL_") || name == "DEINLINE_ANCHOR_TRACE"
         })
     }
 }
@@ -1079,7 +1077,7 @@ fn batch_layout(items: &[BatchInput<'_>]) -> (Vec<usize>, Vec<usize>, Vec<usize>
     let mut remaining = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let context = (item.bytecode, item.encode_key,
-            item.script_name.and_then(ast::name_locals::script_module_hint));
+            item.script_name.and_then(engine::script_module_hint));
         let slot = *contexts.entry(context).or_insert_with(|| {
             representatives.push(index);
             remaining.push(0);

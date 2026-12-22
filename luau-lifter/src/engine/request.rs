@@ -4,12 +4,17 @@
 use super::{
     EngineReport, Libraries, Limits, Request, budget,
     input::Input,
+    program::is_name,
     report::Route,
     run::{self, Settings, Stop, Workspace},
 };
 use crate::{
-    DecompileArtifact, DecompileDiagnostic, DecompileFailure, chunk_globals, code_names_environment_function,
-    compile_error_source, stats, upvalue_analysis::RawUpvalueAnalysis,
+    DecompileArtifact, DecompileDiagnostic, DecompileFailure, code_names_environment_function, compile_error_source,
+    deserializer::{chunk::Chunk, constant::Constant},
+    instruction::Instruction,
+    op_code::OpCode::*,
+    stats,
+    upvalue_analysis::RawUpvalueAnalysis,
 };
 use std::cell::RefCell;
 
@@ -37,7 +42,7 @@ pub(super) fn run<'a>(
         return Err(budget::exceeded("attempts"));
     }
     let chunk = input.into_chunk();
-    if chunk_globals(&chunk).unspellable && code_names_environment_function(&chunk) {
+    if hides_a_global(&chunk) {
         return Err(DecompileFailure::message("a global name no identifier spells, in a chunk that names getfenv or setfenv"));
     }
     let settings = Settings {
@@ -79,6 +84,28 @@ pub(super) fn run<'a>(
     let raw = request.analysis.then(|| RawUpvalueAnalysis::build(&chunk));
     let upvalue_analysis = raw.map(|raw| seen.analysis(&chunk, raw, options.emit_binding_provenance));
     Ok(DecompileArtifact { source: seen.text, upvalue_analysis })
+}
+
+/// Whether a global that no name spells stands where environments can be
+/// replaced: `getfenv(1)["a b"]` reads another one then.
+fn hides_a_global(chunk: &Chunk) -> bool {
+    // Few chunks have the word at all.
+    if !chunk.string_table.iter().any(|text| matches!(*text, b"getfenv" | b"setfenv")) || !code_names_environment_function(chunk) {
+        return false;
+    }
+    chunk.functions.iter().any(|function| {
+        let hidden = |at: u32| match function.constants.get(at as usize) {
+            Some(Constant::String(index)) => {
+                index.checked_sub(1).and_then(|at| chunk.string_table.get(at)).is_some_and(|name| !is_name(name))
+            }
+            _ => false,
+        };
+        function.instructions.iter().any(|&word| match word {
+            Instruction::BC { op_code: LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => hidden(aux),
+            Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => hidden(aux >> 20 & 1023),
+            _ => false,
+        })
+    })
 }
 
 fn refusal(stop: Stop) -> DecompileFailure {

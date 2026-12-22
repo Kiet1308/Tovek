@@ -28,7 +28,6 @@ struct Key {
     option_bits: u32,
     module_hint: Option<String>,
     analysis: bool,
-    no_shared_tail: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,7 +69,6 @@ pub(crate) struct Cache {
     root: PathBuf,
     _lock: File,
     executable_sha256: String,
-    no_shared_tail: bool,
     max_bytes: u64,
     inventory: Mutex<Inventory>,
     // Only publication holds this lock. Never hold a lock across decompilation:
@@ -185,7 +183,6 @@ impl Cache {
             root,
             _lock: lock,
             executable_sha256,
-            no_shared_tail: std::env::var_os("MEDAL_NO_SHARED_TAIL").is_some(),
             max_bytes,
             inventory: Mutex::new(inventory),
             stripes: std::array::from_fn(|_| Mutex::new(())),
@@ -212,14 +209,13 @@ impl Cache {
         Key {
             // v2 verifies the exact embedded payload bytes before parsing it,
             // so a warm hit never needs to reserialize an owned artifact.
-            schema_version: 2,
+            schema_version: 3,
             executable_sha256: self.executable_sha256.clone(),
             bytecode_sha256: sha256_hex(bytecode),
             decode_key,
             option_bits: options.into().bits(),
-            module_hint: ast::name_locals::script_module_hint(script),
+            module_hint: luau_lifter::engine::script_module_hint(script),
             analysis,
-            no_shared_tail: self.no_shared_tail,
         }
     }
 
@@ -540,12 +536,6 @@ mod tests {
                 cache.key(b"input", 203, "A/Widget/init.lua", options, false)
             );
         }
-        cache.no_shared_tail = !cache.no_shared_tail;
-        assert_ne!(
-            a,
-            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false)
-        );
-        cache.no_shared_tail = !cache.no_shared_tail;
         cache.executable_sha256.push('1');
         assert_ne!(
             a,
@@ -624,7 +614,7 @@ mod tests {
         let path = cache.root.join(name);
         let bytes = fs::read(&path).unwrap();
         let entry: Entry = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(entry.key.schema_version, 2);
+        assert_eq!(entry.key.schema_version, 3);
         assert_eq!(entry.artifact_sha256, sha256_hex(entry.artifact.get().as_bytes()));
         // Valid JSON and the same semantic artifact, but different exact payload
         // bytes. A payload checksum must detect this before accepting the hit.

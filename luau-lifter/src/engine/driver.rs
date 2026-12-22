@@ -13,7 +13,7 @@ mod trace;
 
 use super::{Request, facts::Facts, input::Input, observe::EngineReport};
 use crate::{
-    DecompileArtifact, DecompileFailure, DecompileOptions, compile_error_source, prof, profile,
+    DecompileArtifact, DecompileFailure, DecompileOptions, compile_error_source, prof,
     vector_spelling,
 };
 use ast::coalesce_locals::Sharing;
@@ -35,7 +35,7 @@ pub(super) fn run<'a>(
         ));
     }
     let _total_timer = prof::Timer::new(&prof::TOTAL);
-    let profile_context = profile::context(request.script_name, request.bytecode);
+    let profile_context = None;
     let _profile_context = ast::telemetry::enter(profile_context.clone());
     let _profile_file = ast::telemetry::Span::new("DECOMPILE");
     let libraries = request.settings.libraries();

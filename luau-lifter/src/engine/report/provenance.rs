@@ -2,7 +2,7 @@
 //! in the bytecode, and what the recorded names became.
 
 use super::*;
-use crate::engine::{names::{self, Reason}, print::{self, Role}};
+use crate::engine::{names::Reason, program::is_name, print::{self, Role}};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -202,7 +202,7 @@ impl Seen {
         let (mut records, mut mapped) = (Vec::new(), 0);
         let mut record = |proto: usize, name: usize, origin: Value, found: &[Local], places: &[&Event]| {
             let Some(text) = name.checked_sub(1).and_then(|at| strings.get(at)) else { return };
-            let spelled = std::str::from_utf8(text).ok().filter(|name| names::legal(name.as_bytes()));
+            let spelled = std::str::from_utf8(text).ok().filter(|name| is_name(name.as_bytes()));
             let mut emitted = Vec::new();
             if let Some(name) = spelled {
                 for &local in found {

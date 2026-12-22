@@ -45,6 +45,9 @@ pub use schedule::BatchLimits;
 mod verify;
 
 pub use budget::Limits;
+#[doc(hidden)]
+pub use names::script_module_hint;
+pub(crate) use program::is_name;
 pub(crate) use input::validate_graph;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
 

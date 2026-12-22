@@ -572,7 +572,7 @@ impl<'a> Lifter<'a> {
             else {
                 continue;
             };
-            let step_pc = loop_jump_target(instructions, prep_pc, *d);
+            let step_pc = crate::bytecode_validate::loop_jump_target(instructions, prep_pc, *d);
             let (step_a, step_d, step_aux) = match instructions.get(step_pc) {
                 Some(Instruction::AD {
                     op_code: OpCode::LOP_FORGLOOP,
@@ -590,7 +590,7 @@ impl<'a> Lifter<'a> {
             let origin = ast::ForOrigin {
                 prep_pc,
                 step_pc,
-                body_pc: loop_jump_target(instructions, step_pc, step_d),
+                body_pc: crate::bytecode_validate::loop_jump_target(instructions, step_pc, step_d),
                 follow_pc: step_pc + 1,
                 prep_kind: match prep_op_code {
                     OpCode::LOP_FORGPREP => ast::ForPrepKind::Generic,
@@ -1680,7 +1680,7 @@ impl<'a> Lifter<'a> {
                         // only known to follow the FORNLOOP.
                         let body_node = self.block_to_node(pc + 1);
                         let instructions = &self.function_list[self.function.id].instructions;
-                        let exit = loop_jump_target(instructions, pc, d);
+                        let exit = crate::bytecode_validate::loop_jump_target(instructions, pc, d);
                         let loop_node = (pc + 1..exit.min(instructions.len()))
                             .find(|&at| matches!(instructions[at],
                                 Instruction::AD { op_code: OpCode::LOP_FORNLOOP, a: loop_a, .. } if loop_a == a))
@@ -1713,7 +1713,7 @@ impl<'a> Lifter<'a> {
                         statements
                             .push(ast::NumForNext::new(counter, limit.into(), step.into()).into());
                         let instructions = &self.function_list[self.function.id].instructions;
-                        let body = loop_jump_target(instructions, block_start + index, d);
+                        let body = crate::bytecode_validate::loop_jump_target(instructions, block_start + index, d);
                         edges.push((self.block_to_node(body), BlockEdge::new(BranchType::Then)));
                         edges.push((
                             self.block_to_node(block_start + index + 1),
@@ -1728,7 +1728,7 @@ impl<'a> Lifter<'a> {
                         let state = self.register((a + 1) as _);
                         let counter = self.register((a + 2) as _);
                         let instructions = &self.function_list[self.function.id].instructions;
-                        let loop_index = loop_jump_target(instructions, prep_pc, d);
+                        let loop_index = crate::bytecode_validate::loop_jump_target(instructions, prep_pc, d);
                         let origin = *self
                             .for_origins_by_step
                             .get(&loop_index)
@@ -1771,7 +1771,7 @@ impl<'a> Lifter<'a> {
                         next.origin = origin;
                         statements.push(next.into());
                         let instructions = &self.function_list[self.function.id].instructions;
-                        let body_pc = loop_jump_target(instructions, block_start + index, d);
+                        let body_pc = crate::bytecode_validate::loop_jump_target(instructions, block_start + index, d);
                         let mut body = self.block_to_node(body_pc);
                         // The compiler threads the backedge of a loop whose body
                         // only breaks through that `break` to the instruction
@@ -2270,20 +2270,6 @@ impl<'a> Lifter<'a> {
             ),
             Instruction::E { op_code, .. } => matches!(op_code, OpCode::LOP_JUMPX),
         }
-    }
-}
-
-/// Where the loop instruction at `pc` jumping by `offset` lands. A target
-/// too far for the 16-bit offset is reached through a trampoline Luau emits
-/// right before the instruction: `JUMP +1; JUMPX target; <instruction>`.
-pub(crate) fn loop_jump_target(instructions: &[Instruction], pc: usize, offset: i16) -> usize {
-    let target = ((pc + 1) as isize + offset as isize) as usize;
-    let trampoline = target + 1 == pc
-        && target.checked_sub(1).and_then(|skip| instructions.get(skip))
-            .is_some_and(|skip| matches!(skip, Instruction::AD { op_code: OpCode::LOP_JUMP, d: 1, .. }));
-    match instructions.get(target) {
-        Some(&Instruction::E { op_code: OpCode::LOP_JUMPX, e }) if trampoline => ((target + 1) as isize + e as isize) as usize,
-        _ => target,
     }
 }
 
