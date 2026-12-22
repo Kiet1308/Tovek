@@ -363,7 +363,10 @@ impl<'t> Namer<'t> {
                 shape.string |= slot == 0 && library == "string" && api::of_string(name);
                 // Loaded by what some call passes as text, it is a name.
                 let loads = global && name == "require"
-                    || global && name == "pcall" && slot == 1 && self.is(self.arguments(used.node)[0]) == Is::Global(b"require");
+                    || global
+                        && name == "pcall"
+                        && slot == 1
+                        && self.is(self.arguments(used.node)[0]) == Is::Global(b"require");
                 if loads && self.told[local.index()] {
                     best.offer("name", 43);
                 }

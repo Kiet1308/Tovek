@@ -448,9 +448,8 @@ impl<'t> Namer<'t> {
         // Tested to leave, then set, and cleared later: only one at a time.
         let guard = uses.iter().find(|used| self.guards(**used)).is_some_and(|guard| {
             let later = |truth: Expr| {
-                uses.iter().filter(move |used| {
-                    used.kind == Kind::Set && used.at > guard.at && self.bare(used.node) == truth
-                })
+                uses.iter()
+                    .filter(move |used| used.kind == Kind::Set && used.at > guard.at && self.bare(used.node) == truth)
             };
             later(Expr::True).any(|store| store.function == guard.function) && later(Expr::False).next().is_some()
         });

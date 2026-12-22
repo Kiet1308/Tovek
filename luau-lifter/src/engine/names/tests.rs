@@ -310,6 +310,7 @@ fn a_parameter_is_what_it_is_stored_as() {
         ("function f(a) x.id = tonumber(a) end", "id"),
         ("function f(a) x.left = a x.right = a end", "p"),
         ("function f(a) x.Value = a end", "value"),
+        ("function f(a, b, c) return { x = a, y = b, q = c } end", "x y p"),
         ("function f(a) x:SetAttribute(\"Level\", a) end", "level"),
         ("function f(a) assert(a, \"No serviceBag\") end", "serviceBag"),
         ("function f(a) return { onClose = a } end", "onClose"),

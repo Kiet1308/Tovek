@@ -344,7 +344,8 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         // does not.
         return made(words::of_maker(name), 40).or_else(|| made(words::of_type_call(name), 41));
     }
-    described(words::result_of(name)).or_else(|| if library.is_empty() { None } else { made(words::of_callee(name), 24) })
+    described(words::result_of(name))
+        .or_else(|| if library.is_empty() { None } else { made(words::of_callee(name), 24) })
 }
 
 fn described(result: Option<&'static str>) -> Option<Own> {
