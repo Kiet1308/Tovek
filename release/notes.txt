@@ -1,49 +1,47 @@
-Tovek V3 Beta has a new core. It reads the whole function first, decides how the
-source should look, checks that plan against the bytecode, and only then writes
-the code down. The result is faster, more exact and easier to read.
+[![Tovek V3 Beta](https://raw.githubusercontent.com/Kiet1308/Tovek/v3-beta/docs/changelog/v3-beta/og.jpg)](https://kiet1308.github.io/Tovek/changelog/v3-beta/)
 
-Speed, against V2.7 on the same PC (Core Ultra 9 285K)
-- 1,500 random game scripts, one thread: 4.66 s -> 2.84 s, 1.6 times faster.
-- The 330 largest scripts, one thread each: 34.2 s -> 12.3 s, 2.8 times faster.
-- The slowest script we found (351 KB): 3,690 ms -> 73 ms, 50 times faster.
-- 46,504 scripts from 13 games (270 MB) on 24 threads: 14.9 s with the files
-  already in memory, about 24 s for the very first run. None failed. V2.7 cannot
-  decompile 75 of them.
+Tovek V3 Beta has a new core. It reads the whole function first, decides how the source should look, checks that plan against the bytecode, and only then writes the code down. The result is faster, more exact and easier to read.
 
-De-inlining
-- 74,843 calls that the Luau compiler had copied into their callers come back in
-  those 13 games. V2.7 brings back 56,263.
-- Loops that the compiler had unrolled roll back up.
-- Every call brought back still has a comment beside it: the game does not really
-  call the function there, so a hook will not see that place.
+**[Watch the film and see what is new](https://kiet1308.github.io/Tovek/changelog/v3-beta/)** · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [Discord](https://discord.gg/phY6VUDSF7)
 
-Reading
-- Line numbers in the bytecode decide where tables, conditions and long calls
-  break, so the code keeps the shape its author gave it.
-- Better names from how a value is made and used, a module named after its file,
-  swaps on one line, early returns that stay early.
+| | Tovek V2.7 | Tovek V3 Beta | |
+|---|--:|--:|---|
+| 1,500 random game scripts, one thread | 4.66 s | **2.84 s** | 1.6 times faster |
+| The 330 largest scripts, one thread each | 34.2 s | **12.3 s** | 2.8 times faster |
+| The slowest script we found (351 KB) | 3,690 ms | **73 ms** | 50 times faster |
+| Scripts it cannot decompile, of 46,504 from 13 games | 75 | **0** | |
+| Calls brought back in those scripts | 56,263 | **74,843** | 33% more |
+| Test programs that still do the same thing, of 1,555 | 1,527 | **1,555** | |
+| [DIX](https://kiet1308.github.io/Tovek/dix/), out of 100 | 77.4 | **89.4** | |
 
-Being right
-- 1,555 test programs, decompiled, compiled again and run: all 1,555 still do the
-  same thing (V2.7: 1,527).
-- 2,368 tests run on every change. Where Tovek cannot be sure, it says so and
-  prints no code instead of code that might be wrong.
-- DIX, our open index for Luau decompilers: 89.4 out of 100, from 77.4.
+Measured on a Core Ultra 9 285K with Windows 11. On 24 threads all 46,504 scripts (270 MB) take 14.9 s with the files already in memory, and about 24 s on the very first run.
 
-Command line
-- -o and --threads for a single file, --no-deinline to leave the copies in place.
+## What is new
 
-Why it is a beta
-- The new core builds about 90% of the functions. The older engine still does the
-  rest, and scripts that were compiled with full debug info. The official V3 will
-  use the new core for everything.
+- **Calls come back.** The Luau compiler copies small functions into the code that calls them. V3 Beta turns more of those copies back into calls, and rolls unrolled loops back up. Each call it brings back has a comment beside it, because the game does not really call the function there and a hook will not see that place.
+- **Code keeps its shape.** Line numbers in the bytecode decide where tables, conditions and long calls break, so the code looks the way its author laid it out.
+- **Better names.** Values are named after how they are made and used, and a module after its file. Swaps fit on one line, and early returns stay early.
+- **It would rather say no.** 2,368 tests run on every change. Where Tovek cannot be sure, it says so and prints no code instead of code that might be wrong.
+- **New options.** `-o` and `--threads` work for a single file, and `--no-deinline` leaves the copies in place.
 
-Downloads: Windows x86_64, Linux x86_64, Linux aarch64 and macOS (Apple silicon).
-Each package contains luau-lifter (CLI), web-server (local HTTP server), and the
-MIT licence. SHA256SUMS.txt lists the checksums.
+## Why it is a beta
 
-Try it in your browser: https://kiet1308.github.io/Tovek/
-Release notes: https://kiet1308.github.io/Tovek/changelog/v3-beta/
-DIX: https://kiet1308.github.io/Tovek/dix/
-Usage: https://github.com/Kiet1308/Tovek/blob/main/README.md
-Source: https://github.com/Kiet1308/Tovek/tree/v3-beta
+The new core builds about 90% of the functions. The older engine still does the rest, and scripts that were compiled with full debug info. The official V3 will use the new core for everything.
+
+## Download
+
+| System | File |
+|---|---|
+| Windows (x86_64) | [Tovek-V3-Beta-windows-x86_64.zip](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-windows-x86_64.zip) |
+| Linux (x86_64) | [Tovek-V3-Beta-linux-x86_64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-linux-x86_64.tar.gz) |
+| Linux (aarch64) | [Tovek-V3-Beta-linux-aarch64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-linux-aarch64.tar.gz) |
+| macOS (Apple silicon) | [Tovek-V3-Beta-macos-aarch64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-macos-aarch64.tar.gz) |
+
+Each package holds `luau-lifter` (the command line tool), `web-server` (a local HTTP server) and the MIT licence. `SHA256SUMS.txt` lists the checksums.
+
+```sh
+luau-lifter script.luac -e -o script.luau     # one script, raw bytecode from the Roblox client
+luau-lifter decompile-folder ./dump ./out     # a whole folder of saved scripts
+```
+
+[How to use it](https://github.com/Kiet1308/Tovek#usage)

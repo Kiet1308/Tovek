@@ -5,6 +5,8 @@
 
 **A high-readability, high-performance Luau decompiler.** **Tovek V3 Beta**
 
+[![Tovek V3 Beta: watch the film](docs/changelog/v3-beta/og.jpg)](https://kiet1308.github.io/Tovek/changelog/v3-beta/)
+
 [**Download V3 Beta for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v3-beta) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [What’s new in V3 Beta](https://kiet1308.github.io/Tovek/changelog/v3-beta/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
 
 Builds are published for Windows x86_64, Linux x86_64, Linux aarch64 and macOS on Apple silicon. Each package holds the two programs, `luau-lifter` (CLI) and `web-server` (local HTTP server), plus the licence; the executor client scripts live in this repository. The release tag is `v3-beta`; Rust package versions are `3.0.0-beta.1`.
