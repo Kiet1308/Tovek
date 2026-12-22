@@ -13,6 +13,7 @@ mod names;
 mod print;
 mod shape;
 mod ssa;
+pub(super) mod stages;
 mod tree;
 mod values;
 

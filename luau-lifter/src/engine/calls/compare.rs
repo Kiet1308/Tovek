@@ -281,7 +281,6 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
     pub steps: u32,
-    at: (OpId, OpId),
 }
 
 impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
@@ -313,7 +312,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             spare: std::mem::take(&mut scratch.spare),
             changes: Vec::new(),
             steps: STEPS,
-            at: (OpId(0), OpId(0)),
         }
     }
 
@@ -329,13 +327,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let mut best: Option<(T, usize)> = None;
         for _ in 0..TRIES {
             let gone = self.go();
-            if std::env::var_os("CALLS_TRACE").is_some() && gone != Some(false) {
-                let ir = &self.helper.ir;
-                let (a, b) = (self.at.0, self.at.1);
-                eprintln!("TRY p{} at {} as p{}: {gone:?} cost {} pairs {} at H {} {:?} / C {} {:?} args {:?}", self.caller.ir.proto,
-                    self.caller.ir.op(self.start).pc.0, ir.proto, self.now.cost, self.now.pairs.len(), ir.op(a).pc.0, ir.op(a).code,
-                    self.caller.ir.op(b).pc.0, self.caller.ir.op(b).code, self.now.arguments.iter().map(|a| a.entry).collect::<Vec<_>>());
-            }
             if gone == Some(true) {
                 let size = self.now.pairs.len();
                 if best.as_ref().is_none_or(|best| best.1 < size)
@@ -433,7 +424,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     self.now.known[helper.ir.op(op).writes.start as usize] = entry;
                 }
             } else {
-                self.at = (op, spot.next);
                 spot = match self.operation(op, spot)? {
                     Turn::On(spot) => spot,
                     turn => return Some(turn),
@@ -624,7 +614,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 Some(seen) => seen.constant.map_or(Entry::Same(seen.held), Entry::Own),
                 None => Entry::Unknown,
             };
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   HOLDS r{} at {at:?} {entry:?}", self.cells[index].1.0); }
             self.now.entries.push(entry);
         }
         start
@@ -634,7 +623,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn stored(&mut self, cells: u32, at: At, way: u32) -> Option<()> {
         for index in 0..self.cells.len() {
             let seen = self.content(self.cells[index].1, at, way);
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   CELL r{} at {at:?} seen {seen:?} expected {:?}", self.cells[index].1.0, self.resolve(self.now.entries[cells as usize + index])); }
             self.unify(self.now.entries[cells as usize + index], seen?)?;
         }
         Some(())
@@ -752,11 +740,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// Whether a value of the function is what the caller has. Notes what
     /// follows of it; [`Self::undo`] takes that back.
     pub fn unify(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
-        let r = self.unify_(entry, seen);
-        if r.is_none() && std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   DIFFERS {entry:?} = {:?} / {seen:?}", self.resolve(entry)); }
-        r
-    }
-    pub fn unify_(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
         self.steps = self.steps.checked_sub(1)?;
         match self.resolve(entry) {
             Entry::Same(held) => (held == seen.held && seen.held.value.known()).then_some(()),
@@ -1063,14 +1046,10 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 /// but the operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
-    code: u8,
-    small: u8,
-    detail: [u32; 3],
+    pub code: u8,
+    pub small: u8,
+    pub detail: [u32; 3],
 }
-
-/// Of an operation that only moves a value: a copy may start there if the
-/// compiler can do all the function does.
-pub(super) const BARE: Key = Key { code: LOP_NOP as u8, small: 0, detail: [0; 3] };
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
