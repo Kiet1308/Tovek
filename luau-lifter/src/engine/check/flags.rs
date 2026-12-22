@@ -75,14 +75,16 @@ impl Checker<'_, '_> {
         self.work.guards.iter().any(|guard| !guard.begun && guard.at == block && guard.join <= end)
     }
 
-    /// The statements under the question that stands in front of a block.
+    /// The statements under the question that stands in front of a block. If
+    /// there are several, each has the next one inside.
     pub(super) fn begin_guard(&mut self, block: u32) -> Result<(), Fault> {
-        for index in (0..self.work.guards.len()).rev() {
+        let around = self.work.frames.len();
+        for index in 0..self.work.guards.len() {
             let Guard { at, join, frames, begun, .. } = self.work.guards[index];
             if begun || at > block {
                 continue;
             }
-            if at < block || frames != self.work.frames.len() {
+            if at < block || frames != around || join > self.top().end {
                 let first = OpId(self.ir.blocks[at as usize].ops.start);
                 return self.fault(first, "a stretch that is skipped begins in another statement");
             }
@@ -108,17 +110,17 @@ impl Checker<'_, '_> {
 
     /// Where control goes on in front of a block, over all questions there.
     pub(super) fn past_guards(&mut self, mut to: u32, from: OpId) -> Result<u32, Fault> {
-        let mut index = self.work.guards.len();
-        while index > 0 {
-            index -= 1;
-            let Guard { flag, at, behind, .. } = self.work.guards[index];
+        let mut index = 0;
+        while let Some(&Guard { flag, at, behind, .. }) = self.work.guards.get(index) {
+            index += 1;
             // One that is out of scope was asked before.
             if at != to || !self.work.vars[flag.index()].declared {
                 continue;
             }
             match self.flag(flag) {
                 Some(false) => {}
-                Some(true) => (to, index) = (behind, self.work.guards.len()),
+                // The next question stands further down.
+                Some(true) => (to, index) = (behind, 0),
                 None => return self.fault(from, "a flag that may be set or not"),
             }
         }

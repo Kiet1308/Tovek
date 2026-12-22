@@ -74,7 +74,6 @@ pub(super) struct Way {
 
 #[derive(Clone, Copy)]
 pub(super) enum By {
-    /// One edge. If it leads to an empty block, all those behind it as well.
     Edge(EdgeId),
     /// All edges from the blocks of a choice.
     Blocks(u32, u32),
@@ -328,6 +327,34 @@ impl Checker<'_, '_> {
         *first = self.work.ways.len() as u32 - 1;
     }
 
+    /// The program goes from here to the start of a block, where the bytecode
+    /// takes an edge to an empty one before it. What is joined on the way there
+    /// is joined for the variables too.
+    pub(super) fn lead_over(&mut self, mut edge: EdgeId, block: u32, given: ValueId) {
+        let before = self.work.now.clone();
+        loop {
+            let at = self.ir.edges[edge.index()].target;
+            if at.0 == block {
+                break;
+            }
+            for join in self.ir.joins(at) {
+                let var = self.plan.variable[join.index()];
+                let Some(&known) = self.work.vars.get(var.index()).filter(|known| known.declared && !known.plain) else { continue };
+                let input = self.work.copies[self.input(join, edge).index()].from;
+                if self.holds(self.work.now[known.slot as usize].holds, input, known.shared != NONE) {
+                    self.work.now[known.slot as usize].holds = join.0;
+                    self.state = NONE;
+                }
+            }
+            edge = EdgeId(self.ir.block(at).out.start);
+        }
+        self.lead(block, By::Edge(edge), given);
+        if self.work.now != before {
+            self.work.now = before;
+            self.state = NONE;
+        }
+    }
+
     /// The program is at the start of a block: put together what is known from
     /// all the ways that lead there. False if none does.
     pub(super) fn arrive(&mut self, block: u32) -> Result<bool, Fault> {
@@ -424,7 +451,7 @@ impl Checker<'_, '_> {
             let right = match by {
                 _ if given == join => holds == join.0,
                 By::Edge(edge) => {
-                    let wanted = self.over(join, edge, block, given)?;
+                    let wanted = self.work.copies[self.input(join, edge).index()].from;
                     self.holds(holds, wanted, known.shared != NONE)
                 }
                 By::Blocks(from, to) => {

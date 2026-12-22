@@ -149,22 +149,26 @@ impl Checker<'_, '_> {
         let Edge { source, target, .. } = self.ir.edges[edge.index()];
         self.led += 1;
         let to = if self.work.guards.is_empty() { to } else { self.past_guards(to, self.ir.end(source))? };
+        if target.0 == to {
+            self.lead(to, By::Edge(edge), given);
+            return Ok(());
+        }
         let mut at = target.0;
         while at != to && self.ir.lands(BlockId(at)) != at && self.ir.block(BlockId(at)).out.len() == 1 {
             at = self.ir.successors(BlockId(at))[0].target.0;
         }
         if at == to {
-            self.lead(to, By::Edge(edge), given);
+            self.lead_over(edge, to, given);
             return Ok(());
         }
-        // Both are, or lead over, empty blocks on the way to one place. Where that is a
-        // `return`, only the empty one is the same whatever comes there.
+        // Both are, or lead over, empty blocks on the way to one place. Where
+        // that is a `return`, only the empty one is the same whatever comes.
         let lands = self.ir.lands(target);
         if lands != self.ir.lands(BlockId(to)) || lands > END {
             return self.fault(self.ir.end(source), "a jump to another place");
         }
         if lands < END {
-            self.lead(lands, By::Edge(edge), given);
+            self.lead_over(edge, lands, given);
         }
         self.work.through.push(to);
         Ok(())
@@ -320,6 +324,7 @@ impl Checker<'_, '_> {
         if let Some(&Round { at: lasting, state: NONE, .. }) = self.work.rounds.last() {
             self.begin_loop(lasting)?;
         }
+        self.stand_at(at);
         // What begins here, the outer first.
         loop {
             let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head.0 <= at);
@@ -420,7 +425,7 @@ impl Checker<'_, '_> {
             let Some(&(_, var)) = self.work.before.get(index).filter(|before| before.0 == step) else { break };
             self.declare(var, step)?;
         }
-        let (stage, end, again) = match kind {
+        let (stage, end, on) = match kind {
             LoopKind::While { body, .. } => {
                 if !(head < body && body <= latch) {
                     return self.fault(step, "a loop without its condition");
@@ -432,21 +437,33 @@ impl Checker<'_, '_> {
                 if !(head <= from && from < latch) {
                     return self.fault(step, "a loop without its condition");
                 }
-                let again = self.work.alive[from.index()];
-                if from == head { (Stage::Until, latch.0, again) } else { (Stage::Body, from.0, again) }
+                let on = self.work.alive[from.index()];
+                if from == head { (Stage::Until, latch.0, on) } else { (Stage::Body, from.0, on) }
             }
             _ => (Stage::Body, latch.0, latch.0),
         };
         let exit = self.onward(latch.0 + 1);
-        self.turns += 1;
-        self.open_list(Kind::Loop, end, if end == latch.0 { end } else { again });
+        // If nothing goes round there is one turn, and no other to think of.
+        let again = self.ir.block(latch).live;
+        let line = self.top().line;
+        let turn = if again {
+            self.turns += 1;
+            self.turns
+        } else {
+            self.work.rounds.last().map_or(1, |round| round.turn)
+        };
+        self.open_list(Kind::Loop, end, if end == latch.0 { end } else { on });
+        if !again && matches!(kind, LoopKind::Forever | LoopKind::Repeat { .. }) {
+            let top = self.top();
+            (top.base, top.line) = (line, line);
+        }
         self.work.rounds.push(Round {
             at,
             stage,
             exit,
-            again,
+            again: on,
             step,
-            turn: self.turns,
+            turn,
             slots: self.work.now.len() as u32,
             carried: 0,
             state: NONE,
@@ -459,7 +476,6 @@ impl Checker<'_, '_> {
     fn begin_loop(&mut self, Loop { head, latch, .. }: Loop) -> Result<(), Fault> {
         let carried = self.work.carried.len() as u32;
         let slots = self.round().slots;
-        // If nothing goes round there is one turn, and no other to think of.
         if self.ir.block(latch).live {
             self.enter_loop(head.0, latch.0, slots)?;
         }
