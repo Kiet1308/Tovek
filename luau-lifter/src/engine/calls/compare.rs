@@ -1046,14 +1046,10 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 /// but the operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
-    code: u8,
-    small: u8,
-    detail: [u32; 3],
+    pub code: u8,
+    pub small: u8,
+    pub detail: [u32; 3],
 }
-
-/// Of an operation that only moves a value: a copy may start there if the
-/// compiler can do all the function does.
-pub(super) const BARE: Key = Key { code: LOP_NOP as u8, small: 0, detail: [0; 3] };
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
