@@ -7,7 +7,8 @@
 //!
 //! `copies_of_variables.luau` was compiled with `luau-compile --binary
 //! --fflags=false`, `-O2 -g1` and, as `copies_of_variables_named`, `-O2 -g2`;
-//! `copies_in_native_code.luau` with `-O2 -g1 -t1`.
+//! `copies_in_native_code.luau` with `-O2 -g1 -t1`,
+//! `another_name_of_an_upvalue.luau` with `-O1 -g1`.
 
 fn decompile(bytecode: &[u8]) -> String {
     luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default())
@@ -47,4 +48,12 @@ fn arguments_stand_in_the_call_in_native_code_as_well() {
     let source = decompile(include_bytes!("fixtures/copies_in_native_code.luaubc"));
     assert!(source.contains("\tfit(p.Frame, data.width, { Color = data.color }) -- inferred equivalent call\n"), "{source}");
     assert!(source.contains("\tfit(p.Button, data.height, { Color = 1 }) -- inferred equivalent call\n"), "{source}");
+}
+
+/// An upvalue has one name as well, if nothing stores into it any more.
+#[test]
+fn an_upvalue_nothing_writes_is_read_where_it_is_used() {
+    let source = decompile(include_bytes!("fixtures/another_name_of_an_upvalue.luaubc"));
+    assert!(source.contains("\t\tcallback(p.first, p.second)\n"), "{source}");
+    assert!(source.contains("\t\tlocal v = count\n\t\tcount += 1\n\t\tcallback(v, v)\n"), "{source}");
 }
