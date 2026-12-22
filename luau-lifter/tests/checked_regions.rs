@@ -2,68 +2,38 @@
 //! The returned function reads a mutable upvalue and consumes a vararg
 //! pack before returning the callback's two fixed results in reverse order.
 
+use crate::reports::traced;
 use luau_lifter::{
     DecompileOptions, EngineOptions, Request,
     engine::{Engine, EngineReport},
 };
+
+/// The binding of a name, in the only function that has it.
+fn binding<'a>(trace: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    let mut found = trace["final_bindings"].as_array().unwrap().iter().filter(|row| row["name"] == name);
+    let first = found.next().expect("a variable of that name");
+    assert!(found.next().is_none(), "{name} is not the only one");
+    first
+}
 
 #[test]
 fn a_checked_function_links_into_its_parent_and_keeps_the_shared_counter() {
     let mut job = Request::new(include_bytes!("fixtures/guarded_results.luaubc"), 1);
     job.settings.engine = Engine::General;
     let old = job.execute().unwrap().source;
-    let mut report = EngineReport::default();
     job.settings.engine = Engine::Adaptive;
-    let source = job.execute_with_report(&mut report).unwrap().source;
+    let (source, trace, report) = traced(job);
     assert_eq!(source, old);
     assert!(source.contains("count += 1"), "{source}");
     assert!(source.contains("local v, v2 = callback(...)"), "{source}");
     assert!(source.contains("return v2, v, count"), "{source}");
-    assert_eq!(report.attempts, 1);
     assert_eq!(report.functions.len(), 3);
-    assert!(
-        report
-            .functions
-            .iter()
-            .any(|row| row.prototype == 0 && row.path == "region")
-    );
-    assert!(
-        report
-            .functions
-            .iter()
-            .any(|row| row.prototype == 1 && row.path == "region")
-    );
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    job.settings.engine = Engine::Adaptive;
-    let traced = job.execute().unwrap();
-    assert_eq!(traced.source, source);
-    let provenance = traced.upvalue_analysis.unwrap().binding_provenance.unwrap();
-    let functions = provenance["functions"].as_array().unwrap();
-    assert_eq!(functions.len(), 3);
-    let child = functions
-        .iter()
-        .find(|f| f["function_id"].as_str().unwrap().ends_with(":p0"))
-        .unwrap();
-    let call = child["lifted_statements"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| {
-            s["source_lines"] == serde_json::json!([8])
-                && s["written_registers"].as_array().unwrap().len() == 2
-        })
-        .expect("two call outputs at line 8");
-    let results = child["definitions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|d| d["block"] == call["block"] && d["statement_index"] == call["statement_index"])
-        .count();
-    assert_eq!(results, 2);
+    // One call stores both.
+    let (first, second) = (binding(&trace, "v"), binding(&trace, "v2"));
+    assert_eq!(first["definition_pcs"].as_array().unwrap().len(), 1);
+    assert_eq!(first["definition_pcs"], second["definition_pcs"]);
+    assert_eq!(first["function_id"], second["function_id"]);
+    assert_ne!(first["function_id"], binding(&trace, "count")["function_id"]);
 }
 
 #[test]
@@ -169,99 +139,33 @@ fn a_limited_batch_retains_order_and_isolates_refusals() {
 
 #[test]
 fn checked_diamonds_record_both_incoming_definitions_without_replacing_older_writes() {
-    let mut job = Request::new(include_bytes!("fixtures/checked_branches.luaubc"), 1);
-    let original = job.execute().unwrap();
-    let mut report = EngineReport::default();
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let observed = job.execute_with_report(&mut report).unwrap();
-    assert_eq!(observed.source, original.source);
-    assert_eq!(
-        report
-            .functions
-            .iter()
-            .filter(|r| r.prototype < 5 && r.path == "region")
-            .count(),
-        5
-    );
-    assert!(observed.source.contains("if not ("), "{}", observed.source);
-    let data = observed
-        .upvalue_analysis
-        .unwrap()
-        .binding_provenance
-        .unwrap();
-    for prototype in [2, 4] {
-        let f = data["functions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["prototype"] == prototype)
-            .unwrap();
-        let selects = f["conditional_results"].as_array().unwrap();
-        assert_eq!(selects.len(), 1);
-        let join = &selects[0];
-        assert_ne!(join["then_value"], join["else_value"]);
-        let definitions = f["definitions"].as_array().unwrap();
-        let output = definitions
-            .iter()
-            .find(|d| d["id"] == join["binding_id"])
-            .unwrap();
-        assert_eq!(output["kind"], "ssa_block_parameter");
-        let inputs = output["dependencies"].as_array().unwrap();
-        assert_eq!(inputs.len(), 2);
-        for key in ["then_value", "else_value"] {
-            assert!(inputs.contains(&join[key]));
-            assert!(
-                definitions.iter().any(|d| d["id"] == join[key])
-                    || f["registers"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|r| r["id"] == join[key])
-            );
-        }
-        assert!(!join["final_bindings"].as_array().unwrap().is_empty());
-    }
+    let (source, trace, report) = traced(Request::new(include_bytes!("fixtures/checked_branches.luaubc"), 1));
+    assert_eq!(report.functions.len(), 7);
+    assert!(source.contains("if not ("), "{source}");
+    let chosen = binding(&trace, "v");
+    assert!(source.contains("local v = if p then callback() else callback2()\n"), "{source}");
+    assert_eq!(chosen["definition_pcs"].as_array().unwrap().len(), 2, "{chosen}");
+    // The parameter keeps what it was given where the test fails.
+    let value = binding(&trace, "value");
+    assert!(source.contains("if p then\n\t\t\tvalue = callback()\n"), "{source}");
+    assert_eq!(value["definition_pcs"].as_array().unwrap().len(), 1, "{value}");
 }
 
 #[test]
 fn checked_and_general_parents_keep_the_same_closure_identities() {
     let mut job = Request::new(include_bytes!("fixtures/checked_captures.luaubc"), 1);
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let mut report = EngineReport::default();
-    let checked = job.execute_with_report(&mut report).unwrap();
-    assert!(
-        report
-            .functions
-            .iter()
-            .filter(|row| row.prototype < 10)
-            .all(|row| row.path == "region")
-    );
-    assert_eq!(report.functions.len(), 11);
-    job.settings.engine = Engine::General;
-    let general = job.execute().unwrap();
-    assert_eq!(checked.source, general.source);
-    let identities = |output: luau_lifter::DecompileArtifact| {
-        let analysis = output.upvalue_analysis.unwrap().binding_provenance.unwrap();
-        let mut ids = analysis["functions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["function_id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
+    let identities = |job| {
+        let (source, trace, _) = traced(job);
+        let rows = trace["functions"].as_array().unwrap();
+        let mut ids: Vec<_> = rows.iter().map(|row| row["function_id"].as_str().unwrap().to_owned()).collect();
         ids.sort();
-        ids
+        (source, ids)
     };
-    let ids = identities(checked);
+    let checked = identities(job);
+    job.settings.engine = Engine::General;
+    assert_eq!(checked, identities(job));
+    let ids = checked.1;
     assert_eq!(ids.len(), 11);
-    assert_eq!(ids, identities(general));
     assert!(ids.iter().any(|s| s.ends_with("/p9@pc2:p7")));
     assert!(ids.iter().any(|s| s.ends_with("/p9@pc6:p8")));
 }
@@ -306,7 +210,7 @@ fn verified_for_protocols_preserve_explicit_single_results_and_zero_trip_values(
     assert!(source.contains(" in next, "), "{source}");
     assert!(source.contains(" in ipairs("), "{source}");
     assert!(source.contains(" in pairs("), "{source}");
-    assert!(source.contains("total +="), "{source}");
+    assert!(source.contains("\t\t\tsum += item\n"), "{source}");
 }
 
 #[test]
@@ -320,252 +224,96 @@ fn a_discarded_call_and_an_unread_one_result_binding_keep_distinct_spelling() {
 
 #[test]
 fn ordinary_imports_survive_constructor_stores_without_stealing_the_return_register() {
-    let mut job = Request::new(include_bytes!("fixtures/import_constructor.luaubc"), 1);
-    let mut report = EngineReport::default();
-    let plain = job.execute_with_report(&mut report).unwrap();
+    let (output, _, report) = traced(Request::new(include_bytes!("fixtures/import_constructor.luaubc"), 1));
     assert_eq!(report.functions.len(), 2);
-    assert!(
-        report.functions.iter().all(|f| f.path == "region"),
-        "{report:?}"
-    );
-    let output = plain.source;
-    assert!(output.contains("class.kind = \"Clock\""), "{output}");
-    assert!(
-        output.contains("table.freeze({ __index = class })"),
-        "{output}"
-    );
-    assert!(output.contains("local frozen = table.freeze({"), "{output}");
+    assert!(output.starts_with("local METATABLE = table.freeze({\n\t__index = {\n\t\tkind = \"Clock\",\n"), "{output}");
+    assert!(output.contains("\tlocal v = table.freeze({\n\t\tname = callback(\"first\"),\n"), "{output}");
     assert_eq!(output.matches("callback(").count(), 2);
-    assert!(output.contains("return frozen, METATABLE"));
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let traced = job.execute().unwrap();
-    assert_eq!(traced.source, output);
-    let summary = &traced.upvalue_analysis.unwrap().binding_provenance.unwrap()["summary"];
-    assert_eq!(summary["incomplete_lineages"], 0);
+    assert!(output.contains("return v, METATABLE"));
 }
 
 #[test]
 fn loop_updates_do_not_rebind_a_snapshot_read_after_the_guard() {
-    let mut job = Request::new(include_bytes!("fixtures/checked_reductions.luaubc"), 1);
-    let mut report = EngineReport::default();
-    let plain = job.execute_with_report(&mut report).unwrap().source;
-    for prototype in 0..4 {
-        let row = report
-            .functions
-            .iter()
-            .find(|r| r.prototype == prototype)
-            .unwrap();
-        assert_eq!(row.path, "region", "{row:?}");
-    }
-    let body = plain.split("local function previous(").nth(1).unwrap();
-    assert!(body.contains("local v2 = v"), "{body}");
-    assert!(body.contains("callback(v2, v)"), "{body}");
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let traced = job.execute().unwrap();
-    assert_eq!(plain, traced.source);
-    let bindings = traced.upvalue_analysis.unwrap().binding_provenance.unwrap();
-    assert_eq!(bindings["summary"]["incomplete_lineages"], 0);
+    let (plain, _, _) = traced(Request::new(include_bytes!("fixtures/checked_reductions.luaubc"), 1));
+    let body = plain.split("previous = function(").nth(1).unwrap();
+    assert!(
+        body.contains("local v = foundItem\n\t\t\tif item then\n\t\t\t\tfoundItem = item\n\t\t\tend\n\t\t\tcallback(v, foundItem)\n"),
+        "{body}"
+    );
 }
 
 #[test]
 fn while_headers_have_distinct_entry_and_back_edges_without_synthetic_instructions() {
-    let mut job = Request::new(include_bytes!("fixtures/checked_while.luaubc"), 1);
-    let mut report = EngineReport::default();
-    let output = job.execute_with_report(&mut report).unwrap().source;
+    let (output, trace, _) = traced(Request::new(include_bytes!("fixtures/checked_while.luaubc"), 1));
     assert_eq!(output.matches("while ").count(), 4, "{output}");
     assert!(output.contains("while callback() do"), "{output}");
     assert!(output.contains("p = p.child"), "{output}");
-    assert_eq!(
-        report
-            .functions
-            .iter()
-            .filter(|f| f.prototype < 4 && f.path == "region")
-            .count(),
-        4
-    );
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let artifact = job.execute().unwrap();
-    assert_eq!(artifact.source, output);
-    let trace = artifact
-        .upvalue_analysis
-        .unwrap()
-        .binding_provenance
-        .unwrap();
-    assert_eq!(trace["summary"]["incomplete_lineages"], 0);
-    let statements = trace["functions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["prototype"] == 0)
-        .unwrap()["lifted_statements"]
-        .as_array()
-        .unwrap();
-    assert_eq!(
-        statements
-            .iter()
-            .flat_map(|s| s["instruction_pcs"].as_array().unwrap())
-            .filter(|pc| **pc == 0)
-            .count(),
-        1
-    );
+    // The walking variable starts as the parameter and is stored once a turn.
+    let node = binding(&trace, "v");
+    assert!(output.contains("local v = p\n") && output.contains("v = v.next\n"), "{output}");
+    assert_eq!(node["definition_pcs"].as_array().unwrap().len(), 2, "{node}");
 }
 
 #[test]
 fn early_exits_are_explicit_and_keep_inner_and_outer_steps_separate() {
-    let mut job = Request::new(include_bytes!("fixtures/checked_exits.luaubc"), 1);
-    let mut report = EngineReport::default();
-    let output = job.execute_with_report(&mut report).unwrap().source;
-    assert_eq!(
-        report
-            .functions
-            .iter()
-            .filter(|r| r.prototype < 5 && r.path == "region")
-            .count(),
-        5
-    );
-    assert_eq!(
-        output.lines().filter(|l| l.trim() == "break").count(),
-        5,
-        "{output}"
-    );
-    assert_eq!(
-        output.lines().filter(|l| l.trim() == "continue").count(),
-        2,
-        "{output}"
-    );
-    let inner = output
-        .split("local function nested")
-        .nth(1)
-        .unwrap()
-        .split("local function skip")
-        .next()
-        .unwrap();
-    assert!(
-        inner.contains("\n\t\tend\n\t\tcallback(\"next\")"),
-        "{inner}"
-    );
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    assert_eq!(job.execute().unwrap().source, output);
+    let (output, _, report) = traced(Request::new(include_bytes!("fixtures/checked_exits.luaubc"), 1));
+    assert_eq!(report.functions.len(), 6);
+    // What an exit skips stands behind it or in the arm it does not take.
+    for body in [
+        "if callback2(i) then\n\t\t\t\tbreak\n\t\t\tend\n\t\t\tif i % 2 ~= 0 then\n\t\t\t\tcallback(i)\n\t\t\tend\n\t\tend\n",
+        "if item then\n\t\t\t\tcallback(i, item)\n\t\t\t\tif item == \"end\" then\n\t\t\t\t\tbreak\n",
+        "if callback(item) then\n\t\t\t\t\tbreak\n\t\t\t\tend\n\t\t\tend\n\t\t\tcallback(\"next\")\n",
+        "if item ~= 0 then\n\t\t\t\tif item < 0 then\n\t\t\t\t\tbreak\n\t\t\t\tend\n\t\t\t\tcallback(i, item)\n",
+        "while callback() and not callback2() do\n\t\t\tif not callback3() then\n\t\t\t\tcallback4()\n",
+    ] {
+        assert!(output.contains(body), "{body} in {output}");
+    }
 }
 
 /// luau-compile --binary --fflags=false -O0 -g1 unused_nil.luau
 #[test]
 fn unused_nil_preserves_the_result_contract_of_neighboring_imports() {
-    let mut job = Request::new(include_bytes!("fixtures/unused_nil_O0g1.luaubc"), 1);
-    let mut report = EngineReport::default();
-    let output = job.execute_with_report(&mut report).unwrap().source;
-    assert!(report.functions.iter().all(|r| r.path == "region"));
+    let (output, _, _) = traced(Request::new(include_bytes!("fixtures/unused_nil_O0g1.luaubc"), 1));
     assert!(output.starts_with("local TweenService = game:GetService(\"TweenService\")\nlocal Types = require(script.Types)"),"{output}");
     assert_eq!(output.matches("callback()").count(), 1);
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let trace = job.execute().unwrap();
-    assert_eq!(output, trace.source);
-    let binding = trace.upvalue_analysis.unwrap().binding_provenance.unwrap();
-    assert_eq!(binding["summary"]["incomplete_lineages"], 0);
 }
 
 /// luau-compile --binary --fflags=false -O2 -g2 module_imports.luau
 #[test]
-fn cfg_keeps_a_module_import_result_only_when_the_bytecode_requests_it() {
-    let mut job = Request::new(include_bytes!("fixtures/module_imports.luaubc"), 1);
-    let mut report = EngineReport::default();
-    let output = job.execute_with_report(&mut report).unwrap().source;
-    assert_eq!(report.functions[0].reason, "debug_ranges");
-    assert_eq!(
-        output.trim(),
-        include_str!("fixtures/module_imports.luau")
-            .replace("\r\n", "\n")
-            .trim()
-    );
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let artifact = job.execute().unwrap();
-    assert_eq!(artifact.source, output);
-    let trace = artifact
-        .upvalue_analysis
-        .unwrap()
-        .binding_provenance
-        .unwrap();
-    assert_eq!(trace["summary"]["unlocated_final_bindings"], 0);
-    assert_eq!(trace["summary"]["incomplete_lineages"], 0);
+fn a_module_import_keeps_its_result_only_when_the_bytecode_requests_it() {
+    let (output, trace, _) = traced(Request::new(include_bytes!("fixtures/module_imports.luaubc"), 1));
+    assert_eq!(output.trim(), include_str!("fixtures/module_imports.luau").replace("\r\n", "\n").trim());
+    for name in ["Library", "Storage"] {
+        assert_eq!(binding(&trace, name)["source"]["name"], name);
+    }
 }
 
+/// A key that is a name is written as one, whatever the size the table had.
 #[test]
-fn a_zero_hash_allocation_preserves_bracketed_data_stores() {
-    let mut job = Request::new(include_bytes!("fixtures/store_hash.luaubc"), 1);
-    let source = job.execute().unwrap().source;
-    assert_eq!(
-        source.matches("[\"default\"] = \"last\"").count(),
-        1,
-        "{source}"
-    );
-    assert_eq!(source.matches(".default = \"last\"").count(), 1, "{source}");
-    job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    assert_eq!(source, job.execute().unwrap().source);
+fn a_name_in_brackets_is_a_field_among_computed_keys() {
+    let (source, _, _) = traced(Request::new(include_bytes!("fixtures/store_hash.luaubc"), 1));
+    let stores = "\t\tlocal v = {}\n\t\tv[p.a] = \"first\"\n\t\tv[p.b] = \"second\"\n\t\tv.default = \"last\"\n";
+    assert_eq!(source.matches(stores).count(), 2, "{source}");
 }
 
 #[test]
 fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() {
-    let bytes = include_bytes!("fixtures/guarded_fields.luaubc");
-    let mut job = Request::new(bytes, 1);
-    let plain = job.execute().unwrap().source;
-    assert!(
-        plain.contains("function new(initial, rate, limit)"),
-        "{plain}"
-    );
-    assert!(
-        plain.contains("Limit = if limit ~= nil then limit else"),
-        "{plain}"
-    );
-    assert!(plain.contains("local object = setmetatable({\n"), "{plain}");
-    let different = plain.split("function changed(").nth(1).unwrap();
+    let mut job = Request::new(include_bytes!("fixtures/guarded_fields.luaubc"), 1);
+    let (plain, _, _) = traced(job);
+    assert!(plain.contains("new = function(value, rate, limit)"), "{plain}");
+    assert!(plain.contains("Limit = if limit ~= nil then limit else"), "{plain}");
+    assert!(plain.contains("local self = setmetatable({\n"), "{plain}");
+    let different = plain.split("changed = function(").nth(1).unwrap();
     assert!(different.starts_with("current, target,"), "{different}");
-    assert!(
-        !different.lines().next().unwrap().contains("limit"),
-        "{different}"
-    );
+    assert!(!different.lines().next().unwrap().contains("limit"), "{different}");
     job.analysis = true;
-    job.settings = EngineOptions::from(DecompileOptions {
-        emit_binding_provenance: true,
-        ..Default::default()
-    });
-    let artifact = job.execute().unwrap();
-    assert_eq!(artifact.source, plain);
-    let report = artifact.upvalue_analysis.unwrap().name_inference.unwrap();
-    let trace = report.to_string();
-    for reason in [
-        "defaulted_record_parameter",
-        "initial_state_and_target",
-    ] {
-        assert!(trace.contains(reason), "{reason} missing");
-    }
+    job.settings = EngineOptions::from(DecompileOptions { emit_binding_provenance: true, ..Default::default() });
+    let told = job.execute().unwrap().upvalue_analysis.unwrap().name_inference.unwrap();
+    let reason = |name: &str| {
+        let mut rows = told["bindings"].as_array().unwrap().iter().filter(|row| row["name"] == name);
+        rows.next().expect("a variable of that name")["reason"].clone()
+    };
+    assert_eq!((reason("limit"), reason("p2")), ("its_uses".into(), "generated".into()));
 }
 
 #[test]

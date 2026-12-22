@@ -12,7 +12,7 @@ use crate::engine::{
 };
 
 pub(in crate::engine::build) fn text(mut program: Parsed) -> String {
-    let mut names = Names { of: program.names };
+    let mut names = Names { of: program.names, ..Names::default() };
     let counter = Text(program.strings.len() as u32);
     program.tree.texts.push("i".into());
     names.of.resize(program.tree.locals.len(), counter);

@@ -4,7 +4,7 @@
 //! ranks above where it comes from.
 
 use super::{
-    Agreed, Named, Namer, SETTLED, Word,
+    Agreed, Named, Namer, Reason, SETTLED, Word,
     own::{self, Is, Own, TYPE, Values},
     uses::{Home, Kind, THROUGH, bare},
     words,
@@ -145,13 +145,13 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             if let Some(Some(name)) = vote.said.on()
                 && vote.rank.min(highest) > held
             {
-                best = Named { name, rank: vote.rank.min(highest), noun: vote.noun };
+                best = Named { name, rank: vote.rank.min(highest), noun: vote.noun, why: Reason::Call };
             }
         }
         if let Some(own) = namer.returned(local)
             && own.rank > best.rank
         {
-            best = Named { name: namer.pool.word(own.name), rank: own.rank, noun: own.noun };
+            best = Named { name: namer.pool.word(own.name), rank: own.rank, noun: own.noun, why: Reason::Call };
         }
         if best != known {
             namer.named[local.index()] = best;
@@ -194,7 +194,7 @@ impl Namer<'_> {
         }
         let own = own::name(self, value)?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
-        Some(Named { name: self.pool.word(own.name), rank, noun: own.noun })
+        Some(Named { name: self.pool.word(own.name), rank, noun: own.noun, why: Reason::Call })
     }
 
     /// The name a variable gets from what a function returns: as the one it

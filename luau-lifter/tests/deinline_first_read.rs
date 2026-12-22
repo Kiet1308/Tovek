@@ -24,31 +24,14 @@ fn a_first_read_argument_rebuilds_its_call() {
 }
 
 #[test]
-fn helper_trace_uses_exactly_the_body_published_for_each_occurrence() {
-    use luau_lifter::{DecompileOptions, EngineOptions, Request, engine::Engine};
-    use std::collections::BTreeSet;
+fn a_trace_has_every_function_once_and_every_call_that_came_back() {
+    use luau_lifter::{Request, engine::Engine};
     for engine in [Engine::Adaptive, Engine::General] {
         let mut job = Request::new(BYTECODE, 1);
         job.settings.engine = engine;
-        let plain = job.execute().unwrap();
-        job.analysis = true;
-        job.settings = EngineOptions::from(DecompileOptions {
-            emit_binding_provenance: true,
-            ..Default::default()
-        });
-        job.settings.engine = engine;
-        let artifact = job.execute().unwrap();
-        assert_eq!(plain.source, artifact.source);
-        let metadata = artifact.upvalue_analysis.unwrap();
-        let trace = metadata.binding_provenance.unwrap();
-        let functions = trace["functions"].as_array().unwrap();
-        let identities = functions.iter().map(|f| f["function_id"].as_str().unwrap()).collect::<BTreeSet<_>>();
-        assert_eq!(identities.len(), functions.len());
-        assert_eq!(identities.len(), metadata.functions.len());
-        assert_eq!(trace["summary"]["unlocated_final_bindings"], 0);
-        assert_eq!(trace["summary"]["incomplete_lineages"], 0);
-        for binding in trace["final_bindings"].as_array().unwrap() {
-            assert!(!binding["lineage"].as_array().unwrap().is_empty(), "{binding}");
-        }
+        let (source, trace, report) = crate::reports::traced(job);
+        let calls = source.matches("-- inferred equivalent call").count();
+        assert_eq!(trace["call_reconstruction"]["events"].as_array().unwrap().len(), calls);
+        assert!(report.calls.by_lines && report.calls.total() == calls, "{report:?}");
     }
 }

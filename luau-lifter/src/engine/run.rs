@@ -7,9 +7,10 @@
 use super::{
     CallFrames, build, calls, check, decide, names, print,
     program::Program,
+    report::{Origins, Seen},
     schedule,
-    ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
-    tree::{FnId, Tree},
+    ssa::{self, Callee, Definition, Fault, Ir, Pc, ProtoId},
+    tree::{FnId, Local, Tree},
 };
 use crate::deserializer::{chunk::Chunk, constant::Constant};
 
@@ -25,6 +26,8 @@ pub(in crate::engine) struct Settings<'a> {
     pub no_nan: bool,
     /// No name comes twice in the file.
     pub unique: bool,
+    /// Values that tests choose are always `if` expressions.
+    pub compact: bool,
     /// How many bytes the text may have.
     pub longest: usize,
 }
@@ -167,14 +170,33 @@ fn copied(
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = Program::new(chunk, settings.key, settings.replaceable);
-    let mut tree = tree(&program, settings, work)?;
-    let strings = &chunk.string_table[..];
-    let names = names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
-    let math = !names.of.iter().any(|&name| tree.text(strings, name) == b"math");
-    print::print(&tree, &names, strings, &spelling(&program, math), settings.longest).ok_or(Stop::TooLong)
+    let mut tree = tree(&program, settings, work, None)?;
+    let (names, spelling) = named(&program, settings, &mut tree);
+    print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
 }
 
-fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
+/// The same source, and all that [`super::report`] tells of it. `brief`:
+/// with short comments.
+pub(in crate::engine) fn seen(chunk: &Chunk, settings: &Settings, brief: bool, work: &mut Workspace) -> Result<Seen, Stop> {
+    let program = Program::new(chunk, settings.key, settings.replaceable);
+    let mut origins = Origins::default();
+    let mut tree = tree(&program, settings, work, Some(&mut origins))?;
+    let (names, spelling) = named(&program, settings, &mut tree);
+    let printed = print::print_seen(&tree, &names, &chunk.string_table, &spelling, settings.longest, brief);
+    let (text, events) = printed.ok_or(Stop::TooLong)?;
+    Ok(Seen { tree, names, text, events, origins, by_lines: program.lines_tell() })
+}
+
+fn named(program: &Program, settings: &Settings, tree: &mut Tree) -> (names::Names, print::Spelling) {
+    let chunk = program.chunk;
+    let names = names::assign(tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
+    let math = !names.of.iter().any(|&name| tree.text(&chunk.string_table, name) == b"math");
+    let mut spelling = spelling(program, math);
+    spelling.compact = settings.compact;
+    (names, spelling)
+}
+
+fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
     let Workspace { planner, build } = work;
     let mut recovered = if settings.calls { calls::recover(program, settings.frames, &mut planner.values) } else { Default::default() };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
@@ -200,6 +222,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, raw.get_mut(proto.index()).and_then(Option::take)));
         let (mut ir, mut plan) = planned.map_err(refused)?;
+        let first = Local(tree.locals.len() as u32);
         if let Err(fault) = build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build) {
             if ir.restored.is_empty() {
                 return Err(refused(fault));
@@ -208,11 +231,45 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
             (ir, plan) = planner.plain(program, proto, &calls).map_err(refused)?;
             build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
         }
+        if let Some(origins) = origins.as_deref_mut() {
+            trace(&ir, &plan, first, origins);
+        }
         planner.recycle((ir, plan));
         at += 1;
     }
     build.finish(&mut tree);
     Ok(tree)
+}
+
+/// Notes where the variables of a function come from. In the tree they stand as
+/// in the plan, from `first` on.
+fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
+    origins.first.push(first);
+    let local = |var: decide::VarId| Local(first.0 + var.0);
+    // A choice stores what each of its arms leaves in the register.
+    let mut open = Vec::new();
+    let mut reached = vec![decide::VarId::NONE; ir.values.len()];
+    for (value, &var) in plan.variable.iter().enumerate().filter(|(_, var)| var.known()) {
+        open.push(value);
+        while let Some(value) = open.pop() {
+            if std::mem::replace(&mut reached[value], var) == var {
+                continue;
+            }
+            match ir.values[value].definition {
+                Definition::Parameter => {}
+                Definition::Result(op) => origins.stores.push((local(var), ir.op(op).pc)),
+                Definition::Join { block, inputs } => {
+                    let inputs = &ir.inputs[inputs as usize..][..ir.block(block).into.range().len()];
+                    open.extend(inputs.iter().map(|input| input.index()).filter(|&input| !plan.variable[input].known()));
+                }
+            }
+        }
+    }
+    for (at, var) in plan.vars.iter().enumerate() {
+        if let Some(&range) = ir.ranges.get(var.range.index()) {
+            origins.ranges.push((local(decide::VarId(at as u32)), range));
+        }
+    }
 }
 
 /// How the constants of a chunk are written. `math`: no variable has that name.

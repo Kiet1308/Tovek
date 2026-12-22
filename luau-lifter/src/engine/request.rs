@@ -4,9 +4,13 @@
 use super::{
     EngineReport, Libraries, Limits, Request, budget,
     input::Input,
+    report::Route,
     run::{self, Settings, Stop, Workspace},
 };
-use crate::{DecompileArtifact, DecompileDiagnostic, DecompileFailure, chunk_globals, code_names_environment_function, compile_error_source};
+use crate::{
+    DecompileArtifact, DecompileDiagnostic, DecompileFailure, chunk_globals, code_names_environment_function,
+    compile_error_source, stats, upvalue_analysis::RawUpvalueAnalysis,
+};
 use std::cell::RefCell;
 
 thread_local! { static WORK: RefCell<Workspace> = RefCell::default(); }
@@ -44,6 +48,7 @@ pub(super) fn run<'a>(
         replaceable: request.settings.libraries() == Libraries::Replaceable,
         no_nan: options.assume_no_nan,
         unique: options.dont_reuse_var,
+        compact: options.compact_style,
         longest: limits.output_bytes,
     };
     if let Some(report) = report.as_deref_mut() {
@@ -51,9 +56,29 @@ pub(super) fn run<'a>(
     }
     // Taken, not borrowed: what a panic leaves behind is no good for the next.
     let mut work = WORK.take();
-    let done = run::source(&chunk, &settings, &mut work);
+    if !request.analysis && report.is_none() && !stats::enabled() {
+        let done = run::source(&chunk, &settings, &mut work);
+        WORK.set(work);
+        return done.map(|source| DecompileArtifact { source, upvalue_analysis: None }).map_err(refusal);
+    }
+    let done = run::seen(&chunk, &settings, options.compact_annotations, &mut work);
     WORK.set(work);
-    done.map(|source| DecompileArtifact { source, upvalue_analysis: None }).map_err(refusal)
+    let seen = done.map_err(|stop| {
+        if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
+            report.functions = vec![Route::refused(&chunk, proto, fault.pc, fault.reason)];
+        }
+        refusal(stop)
+    })?;
+    let told = EngineReport { attempts: 1, functions: seen.routes(&chunk), calls: seen.calls(&chunk.string_table) };
+    if stats::enabled() {
+        stats::record(request.script_name, told.clone());
+    }
+    if let Some(report) = report {
+        *report = told;
+    }
+    let raw = request.analysis.then(|| RawUpvalueAnalysis::build(&chunk));
+    let upvalue_analysis = raw.map(|raw| seen.analysis(&chunk, raw, options.emit_binding_provenance));
+    Ok(DecompileArtifact { source: seen.text, upvalue_analysis })
 }
 
 fn refusal(stop: Stop) -> DecompileFailure {

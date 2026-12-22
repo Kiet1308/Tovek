@@ -35,6 +35,7 @@ mod observe;
 mod plan;
 mod present;
 mod recover;
+mod report;
 mod request;
 #[allow(dead_code)]
 mod run;
@@ -45,7 +46,7 @@ mod verify;
 
 pub use budget::Limits;
 pub(crate) use input::validate_graph;
-pub use observe::{EngineReport, HelperArgument, HelperDecision, HelperMatch, Route};
+pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
 
 use crate::{DecompileArtifact, DecompileFailure, DecompileOptions};
 

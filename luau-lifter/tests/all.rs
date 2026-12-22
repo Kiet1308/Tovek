@@ -130,6 +130,8 @@ mod record_layout;
 mod register_of_a_dead_local;
 #[path = "register_phi_webs.rs"]
 mod register_phi_webs;
+#[path = "reports.rs"]
+mod reports;
 #[path = "restored_calls.rs"]
 mod restored_calls;
 #[path = "return_guard.rs"]

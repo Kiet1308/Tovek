@@ -16,7 +16,7 @@ static TIME: AtomicU64 = AtomicU64::new(0);
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     (mode == "new").then(|| {
         job.chunk(|chunk, key| {
-            let settings = Settings { key, script: job.name, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique: false, longest: usize::MAX };
+            let settings = Settings { key, script: job.name, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique: false, compact: false, longest: usize::MAX };
             let start = Instant::now();
             // What a panic leaves behind is no good for the next file.
             let mut work = WORK.take();

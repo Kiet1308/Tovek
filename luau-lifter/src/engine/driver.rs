@@ -11,10 +11,10 @@ mod route;
 mod simplify;
 mod trace;
 
-use super::{EngineReport, Request, facts::Facts, input::Input};
+use super::{Request, facts::Facts, input::Input, observe::EngineReport};
 use crate::{
     DecompileArtifact, DecompileFailure, DecompileOptions, compile_error_source, prof, profile,
-    stats, upvalue_analysis, vector_spelling,
+    vector_spelling,
 };
 use ast::coalesce_locals::Sharing;
 
@@ -44,7 +44,7 @@ pub(super) fn run<'a>(
         standard: libraries == super::Libraries::Standard || request.encode_key == 203 && libraries != super::Libraries::Replaceable,
     };
     ast::telemetry::count("input_bytes", request.bytecode.len() as u64);
-    let (mut facts, mut raw) = {
+    let mut facts = {
         let _span = ast::telemetry::Span::new("DESER_LIFT");
         let _timer = prof::Timer::new(&prof::DESER_LIFT);
         match prepared
@@ -60,18 +60,17 @@ pub(super) fn run<'a>(
             }
             Input::Program(input) => {
                 let calls = (!options.no_deinline).then_some((assumed, &[][..]));
-                Facts::build(input, request.analysis, calls)?
+                Facts::build(input, calls)?
             },
         }
     };
     let mut sharing = Default::default();
     let mut calls = Default::default();
     let mut loops_apart = false;
-    let mut stats_report = EngineReport::default();
     let mut remaining = limits.attempts;
     // Functions that failed with calls put back in them.
     let mut kept = Vec::new();
-    let mut report = report.or_else(|| stats::enabled().then_some(&mut stats_report));
+    let mut report = report;
     loop {
         remaining = remaining
             .checked_sub(1)
@@ -83,7 +82,6 @@ pub(super) fn run<'a>(
         let ctx = Context::new(request, &facts, options, sharing, loops_apart);
         match attempt(
             &ctx,
-            &mut raw,
             &profile_context,
             limits.output_bytes,
             report.as_deref_mut(),
@@ -115,7 +113,7 @@ pub(super) fn run<'a>(
                     kept = failed;
                     (assumed, &kept[..])
                 });
-                (facts, _) = Facts::build(input, false, calls)?;
+                facts = Facts::build(input, calls)?;
                 sharing = Default::default();
             }
             Err(Stop::List(next)) => calls = next,
@@ -211,14 +209,12 @@ impl<'a, 'input> Context<'a, 'input> {
 
 fn attempt(
     ctx: &Context<'_, '_>,
-    raw: &mut Option<upvalue_analysis::RawUpvalueAnalysis>,
     profile: &Option<ast::telemetry::Context>,
     output_limit: usize,
     mut report: Option<&mut EngineReport>,
 ) -> Result<DecompileArtifact, Stop> {
     ast::reset_local_ids();
-    let stats_scope = ast::reconstruction_stats::enter(stats::enabled());
-    let call_origins =
+    let _call_origins =
         ast::call_origins::enter(ctx.request.analysis && ctx.options.emit_binding_provenance);
     let _search = ctx.facts.search();
     let _evidence = ast::deinline::evidence::enter_shared(ctx.facts.copies.clone());
@@ -249,32 +245,15 @@ fn attempt(
     let kept = functions_in_variables(&ctx.facts.chunk);
     let named = ast::called_literals::name_called_literals(&mut body, &|prototype| kept.contains(&prototype));
     local_producers.extend(named.filter(|_| ctx.request.analysis));
-    let (functions, names) = simplify::run(ctx, &mut body, functions, &mut local_producers);
+    let (functions, _) = simplify::run(ctx, &mut body, functions, &mut local_producers);
     finalize::check_control(&body, ctx.facts.chunk.main, diagnostics)?;
-    let presentation = finalize::prepare(ctx, &mut body, freshness, local_producers)?;
+    finalize::prepare(ctx, &mut body, freshness, local_producers)?;
     drop(functions);
 
     if let Some(done) = super::lab::tap(&ctx.facts.chunk, &body) {
         return done.map_err(Stop::Failure);
     }
-    let printed = output::write(ctx, &body, output_limit)?;
-    if stats::enabled() {
-        stats::record(
-            ctx.request.script_name,
-            stats_scope.finish_with_owner(&body, Some(ctx.facts.chunk.main)),
-            report.as_deref().cloned().unwrap_or_default(),
-        );
-    }
-    Ok(output::assemble(
-        ctx,
-        body,
-        printed,
-        raw.take(),
-        lineage,
-        names,
-        presentation,
-        call_origins,
-    ))
+    Ok(DecompileArtifact { source: output::write(ctx, &body, output_limit)?, upvalue_analysis: None })
 }
 
 /// The prototypes whose closure the bytecode copies out of the register it was

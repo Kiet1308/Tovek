@@ -116,7 +116,8 @@ struct Printer<'a, const SEEN: bool> {
     steady: bool,
     /// Counts the restored calls printed.
     restored: u32,
-    compact: bool,
+    /// Comments in few words.
+    brief: bool,
     events: Vec<(What, Range<usize>)>,
     // ---- scratch, used from the end
     work: Vec<Operand>,
@@ -138,7 +139,7 @@ pub(in crate::engine) fn print(
     Some(printer.text())
 }
 
-/// [`print`], and where its parts stand, in the order they start. `compact`:
+/// [`print`], and where its parts stand, in the order they start. `brief`:
 /// with short comments, whose full text is in the events.
 pub(in crate::engine) fn print_seen(
     tree: &Tree,
@@ -146,10 +147,10 @@ pub(in crate::engine) fn print_seen(
     strings: &[&[u8]],
     spelling: &Spelling,
     limit: usize,
-    compact: bool,
+    brief: bool,
 ) -> Option<(String, Vec<Event>)> {
     let mut printer = Printer::<true>::new(tree, names, strings, spelling, limit);
-    printer.compact = compact;
+    printer.brief = brief;
     printer.program().ok()?;
     let events = std::mem::take(&mut printer.events);
     let text = printer.text();
@@ -275,7 +276,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             budget: limit,
             steady: true,
             restored: 0,
-            compact: false,
+            brief: false,
             events: Vec::new(),
             work: Vec::new(),
             chain: Vec::new(),
@@ -362,7 +363,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         self.byte(b' ');
         let start = self.out.len();
         self.put("-- ");
-        match (self.compact, calls) {
+        match (self.brief, calls) {
             (true, 0) => self.put("inferred call"),
             (true, _) => self.put("inferred helper"),
             (false, 0) => self.put("inferred equivalent call"),
