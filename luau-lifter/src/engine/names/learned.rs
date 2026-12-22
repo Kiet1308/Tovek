@@ -217,7 +217,8 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             Home::Local { .. } => b'l',
             Home::Counter(_) | Home::Each(..) => b'i',
         };
-        let what = if weak { what.to_ascii_uppercase() } else { what };
+        // The word for an operation is no better than none.
+        let what = if weak && named.noun { what.to_ascii_uppercase() } else { what };
         let mut poll = Poll {
             start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(),
             best: None,

@@ -180,6 +180,15 @@ impl<'a> Values<'a> for Registers<'_, 'a> {
         self.ir.operands(op).get(index + 1).map(|&value| Part::Value(value))
     }
 
+    /// A value chosen by a branch has no operation.
+    fn choice(&self, _: Part, _: usize) -> Option<Part> {
+        None
+    }
+
+    fn last_item(&self, _: Part) -> Option<Part> {
+        None
+    }
+
     fn called(&self, variable: Part) -> Option<(&str, u8)> {
         match variable {
             Part::Value(value) => (self.known)(value).map(|name| (name, 60)),

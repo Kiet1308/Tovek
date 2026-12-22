@@ -212,8 +212,13 @@ fn shouts(key: &str) -> bool {
 }
 
 /// A string something is looked up by: `"EmitDelay"`, `"Transparency_Duration"`,
-/// but not `"rbxassetid://1"`.
-pub(super) fn of_lookup(key: &str) -> Option<String> {
+/// the end of `"Settings.Volume"`, but not `"rbxassetid://1"`.
+pub(super) fn of_lookup(path: &str) -> Option<String> {
+    let mut parts = path.split(['.', '/']).rev();
+    let key = parts.next()?;
+    if !parts.all(|part| legal(part.as_bytes())) {
+        return None;
+    }
     if !key.starts_with(|c: char| c.is_ascii_alphabetic()) || !legal(key.as_bytes()) {
         return None;
     }
@@ -225,11 +230,16 @@ pub(super) fn of_lookup(key: &str) -> Option<String> {
     of_key(&parts.fold(first, |name, part| name + &capitalized(part))).ok()
 }
 
-/// Words that stand apart as one name: `"Left Arm"`, `"iris_Text"`.
+/// Words that stand apart as one name: `"Left Arm"`, `"iris_Text"`. Two
+/// numbers stay two (`"Hit_01 (2)"`).
 pub(super) fn of_title(title: &str) -> Option<String> {
     let mut parts = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty());
     let first = parts.next()?.to_owned();
-    camel(&parts.fold(first, |name, part| name + &capitalized(part)))
+    let digit = |c: char| c.is_ascii_digit();
+    camel(&parts.fold(first, |name, part| {
+        let between = if name.ends_with(digit) && part.starts_with(digit) { "_" } else { "" };
+        name + between + &capitalized(part)
+    }))
         .filter(|name| name.len() > 1 && name.len() <= 32 && !name.starts_with('_'))
 }
 
@@ -263,13 +273,31 @@ pub(super) fn of_predicate(name: &str) -> Option<&str> {
     ["is", "has"].iter().find_map(|verb| name.strip_prefix(verb)).filter(|rest| rest.starts_with(upper))
 }
 
+/// `useFavorites` of React gives the favorites. What the hooks of React itself
+/// give is named by what they are given.
+pub(super) fn of_hook(name: &str) -> Option<&str> {
+    name.strip_prefix("use").filter(|rest| {
+        rest.starts_with(upper)
+            && !matches!(*rest, "Memo" | "Effect" | "LayoutEffect" | "Selector" | "Reducer" | "State" | "Callback")
+    })
+}
+
+/// `button` of `ButtonFactory.create()`. The verb is as common in a box of
+/// tools, whose name says nothing of what it creates.
+pub(super) fn of_factory(name: &str) -> Option<String> {
+    let made = name.strip_suffix("Factory").or_else(|| name.strip_suffix("Builder")).unwrap_or(name);
+    let tools = ["Util", "Utils", "Utility", "Helper", "Helpers", "Service", "Manager", "Controller", "Handler", "Library",
+        "Lib", "Module", "Functions", "System", "Client", "Server", "Shared"];
+    if !type_like(made) || tools.iter().any(|end| made.ends_with(end)) { None } else { camel(made) }
+}
+
 /// Verbs whose object is what the call gives: `getOwnPlot`, `createButton`.
 /// Not `summarize` (a summary of a status is no status), nor verbs that act
 /// (`apply`, `update`). `getOrCreateFXPart` is one phrase.
-pub(super) fn made_by(name: &str) -> Option<&str> {
+fn made_by(name: &str) -> Option<&str> {
     for phrase in ["getOr", "findOr", "getAnd", "findAnd"] {
         if let Some(rest) = name.strip_prefix(phrase).filter(|rest| rest.starts_with(upper)) {
-            let verbs = ["Create", "Make", "Build", "Get", "Find", "Spawn"];
+            let verbs = ["Create", "Make", "Build", "Get", "Find", "Spawn", "WaitFor"];
             return noun(verbs.iter().find_map(|verb| rest.strip_prefix(verb)).unwrap_or(rest));
         }
     }
@@ -281,14 +309,16 @@ pub(super) fn made_by(name: &str) -> Option<&str> {
     }
 }
 
-/// Verbs of methods whose object is what they give: `NextNumber`, `ToObjectSpace`.
+/// Verbs of methods whose object is what they give: `NextNumber`,
+/// `ToObjectSpace`. The value of an expression or the size of a text is
+/// something else.
 fn given_by(name: &str) -> Option<&str> {
     let (verb, rest) = name.split_at(name.find(upper)?);
     if matches!(verb, "next" | "to" | "compute" | "calculate" | "load" | "fetch" | "read" | "parse" | "render" | "spawn"
         | "generate" | "request" | "query" | "select" | "pick" | "choose" | "derive" | "extract" | "collect" | "gather"
         | "lookup" | "search" | "detect" | "determine" | "evaluate" | "measure" | "sample" | "allocate" | "register"
-        | "compose" | "new" | "open" | "acquire" | "obtain" | "retrieve" | "wrap" | "as" | "eval" | "decode" | "encode"
-        | "tokenize" | "sign" | "expect" | "convert" | "calc")
+        | "compose" | "new" | "open" | "acquire" | "obtain" | "retrieve" | "wrap" | "as" | "decode" | "encode"
+        | "expect" | "convert" | "calc") && !matches!(rest, "Text" | "Expr" | "Expression" | "Node")
     {
         noun(rest)
     } else {
@@ -305,29 +335,36 @@ fn noun(rest: &str) -> Option<&str> {
     (!connective).then_some(rest)
 }
 
-/// `PlayerFromCharacter`, `ItemByName` without what they are looked up by. A
+/// `PlayerFromCharacter`, `TrackForAnimator` without what they are looked up by. A
 /// place alone says something (`ClosestPointOnPath`).
 pub(super) fn unqualified(name: &str) -> &str {
     let word = |at: usize, word: &str| {
-        name[at..].strip_prefix(word).is_some_and(|rest| rest.starts_with(upper))
+        name[at..].strip_prefix(word).is_some_and(|rest| rest.starts_with(upper)) && !name[..at].ends_with("Wait")
     };
     (3..name.len())
         .filter(|&at| name.as_bytes()[at].is_ascii_uppercase())
-        .find(|&at| ["From", "With", "By"].iter().any(|by| word(at, by))
+        .find(|&at| ["From", "With", "By", "For"].iter().any(|by| word(at, by))
             || word(at, "On") && (at..name.len()).any(|at| name.is_char_boundary(at) && word(at, "With")))
-        .map_or(name, |at| &name[..at])
+        .map_or_else(|| name.strip_suffix("For").filter(|rest| rest.len() > 2).unwrap_or(name), |at| &name[..at])
 }
 
 /// What a function named for what it gets or makes gives back: `ownPlot` of
 /// `getOwnPlot`, `track` of `loadTrack`, `item` of `findItemByName`.
 pub(super) fn of_maker(callee: &str) -> Option<String> {
+    Some(maker(callee)?.0)
+}
+
+/// The same, and whether the verb is one of those that always give it.
+pub(super) fn maker(callee: &str) -> Option<(String, bool)> {
     let callee = uncapitalized(public(callee));
     // `get_weight_table`.
     let callee = if callee.contains('_') && !callee.contains(upper) { of_title(&callee)? } else { callee };
-    let rest = made_by(&callee).or_else(|| given_by(&callee))?;
+    let made = made_by(&callee);
+    let rest = made.or_else(|| given_by(&callee))?;
     let noun = if callee.starts_with("get") || callee.starts_with("find") { unqualified(rest) } else { rest };
     // An acronym alone (`toCF`) would read as a constant.
-    if noun.bytes().any(|b| b.is_ascii_lowercase()) { camel(noun) } else { camel(&noun.to_ascii_lowercase()) }
+    let name = if noun.bytes().any(|b| b.is_ascii_lowercase()) { camel(noun) } else { camel(&noun.to_ascii_lowercase()) };
+    Some((name?, made.is_some()))
 }
 
 /// What a function named like a type builds: `FrameClock()`, `PropertyOf()`.
@@ -363,6 +400,8 @@ pub(super) fn result_of(verb: &str) -> Option<&'static str> {
         "shuffle" => "shuffled",
         "flatten" => "flattened",
         "encode" => "encoded",
+        "jSONEncode" => "json",
+        "jSONDecode" => "decoded",
         "decode" => "decoded",
         "serialize" => "serialized",
         "deserialize" => "deserialized",
@@ -435,7 +474,7 @@ fn acts(verb: &str) -> bool {
         | "give" | "take" | "drop" | "pick" | "equip" | "unequip" | "cast" | "reject" | "fulfill" | "finish"
         | "complete" | "begin" | "end" | "peek" | "seed" | "activate" | "deactivate" | "trace" | "debug" | "prepare"
         | "compose" | "invalidate" | "mark" | "unmark" | "tag" | "untag" | "swap" | "exchange" | "replace" | "assign"
-        | "reconcile" | "render" | "consume" | "produce" | "collect" | "gather" | "dump" | "eval" | "expect"
+        | "reconcile" | "render" | "consume" | "produce" | "collect" | "gather" | "dump" | "eval" | "expect" | "tokenize" | "sign"
         | "band" | "bor" | "bxor" | "bnot" | "btest" | "shl" | "shr" | "lshift" | "rshift" | "arshift" | "lrotate"
         | "rrotate" | "extract" | "mul" | "div" | "idiv" | "mod" | "pow" | "neg" | "eq" | "ne" | "lt" | "le" | "gt"
         | "ge" | "cmp" | "ctz" | "clz")
@@ -626,6 +665,23 @@ pub(super) fn plural(name: &str) -> Option<String> {
     }
     let end = if ["s", "x", "z", "ch", "sh"].iter().any(|end| name.ends_with(end)) { "es" } else { "s" };
     Some(format!("{name}{end}"))
+}
+
+/// The words two names have in common at their end: `animationTrack` of
+/// `playingAnimationTrack` and `animationTrack`. Things that are called so are
+/// all one of these.
+pub(super) fn shared_end(a: &str, b: &str) -> Option<String> {
+    let (a, b) = (uncounted(a), uncounted(b));
+    let starts = |name: &str| {
+        let words: Vec<_> = words(name).map(|word| word.as_ptr() as usize - name.as_ptr() as usize).collect();
+        words.into_iter().rev()
+    };
+    let start = starts(a)
+        .zip(starts(b))
+        .take_while(|&(at, other)| a[at..].eq_ignore_ascii_case(&b[other..]))
+        .last()?
+        .0;
+    camel(&a[start..]).filter(|end| end.len() > 1)
 }
 
 /// A collection named for being one alone: `list`, `array2`.

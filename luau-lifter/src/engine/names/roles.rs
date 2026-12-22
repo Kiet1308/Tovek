@@ -5,7 +5,7 @@
 
 use super::api;
 use super::{
-    Agreed, Best, Namer,
+    Agreed, Best, Namer, SETTLED,
     own::{self, Is, Own, TYPE, Values},
     uses::{Home, Kind, LEAVES, Place, THROUGH, Use},
     words,
@@ -317,6 +317,8 @@ impl<'t> Namer<'t> {
                 match binding.home {
                     Home::Each(..) | Home::Counter(_) => 50,
                     Home::Local { .. } if kind => 32,
+                    // What the calls pass says which one.
+                    _ if kind => SETTLED - 1,
                     _ => 43,
                 },
             );
