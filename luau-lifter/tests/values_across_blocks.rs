@@ -17,7 +17,8 @@
 //! with `-O1 -g1`, `method_call_on_a_helper_line` with `-O2 -g1`,
 //! `open_list_after_inlined_items` with `-O2 -g0`,
 //! `choice_of_two_lines_among_keys` with `-O0 -g1`,
-//! `second_name_of_a_loop_variable` with `-O1 -g2`.
+//! `second_name_of_a_loop_variable` with `-O1 -g2`,
+//! `value_between_loop_arms` with `-O2 -g1`.
 
 use luau_lifter::{
     Request,
@@ -272,5 +273,19 @@ fn a_second_name_of_a_loop_variable_is_the_same_variable() {
     outputs(include_bytes!("fixtures/second_name_of_a_loop_variable.luaubc"), |source| {
         assert!(source.contains("\tfor index = 3, 1 do\n\t\twhile ready() do\n\t\tend\n"), "{source}");
         assert!(source.contains("\t\trepeat\n\t\t\tcount += 1\n\t\tuntil limit <= count\n"), "{source}");
+    });
+}
+
+/// `if on and first(list)`, with `first` inlined and returning from a loop in
+/// a loop, becomes a loop that runs one arm a turn: one arm calls, the next
+/// tests the value. That value was declared in the loop, so it was nil again
+/// by the time it was tested.
+#[test]
+fn a_value_one_turn_leaves_for_the_next_is_declared_above_the_loop() {
+    outputs(include_bytes!("fixtures/value_between_loop_arms.luaubc"), |source| {
+        let loops = source.split("\twhile v >= 1 and v <= 3 do\n").skip(1).collect::<Vec<_>>();
+        assert_eq!(loops.len(), 2, "{source}");
+        assert!(loops.iter().all(|body| body.starts_with("\t\tif v == 1 then\n")), "{source}");
+        assert_eq!(source.matches("\tlocal v2\n").count(), 2, "{source}");
     });
 }

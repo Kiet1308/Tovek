@@ -4225,6 +4225,15 @@ fn fill_deferred(block: &mut Block, take: &mut impl FnMut(NodeIndex) -> Block) {
     });
 }
 
+/// Every local `block` reads or writes, nested blocks included.
+fn collect_locals(block: &Block, found: &mut FxHashSet<RcLocal>) {
+    for statement in &block.0 {
+        statement.visit_local_reads(&mut |local| { found.insert(local.clone()); true });
+        statement.visit_local_writes(&mut |local| { found.insert(local.clone()); true });
+        ast::functions::child_blocks(statement, &mut |child| collect_locals(child, found));
+    }
+}
+
 /// The `if` ending a block. Its builder copies the condition once, keeping
 /// nested block/closure identities shallow, as required by the normal AST
 /// Clone contract.
@@ -9476,9 +9485,16 @@ impl<'a> Builder<'a> {
             })
         };
         let entry_nodes = collect_segment(&[then_target, else_target], None);
+        let mut written_in_region = FxHashSet::<RcLocal>::default();
+        let max_internal = shared_ordered.len();
+        let escapes = |local: &RcLocal| {
+            let liveness = self.analysis.liveness(self.function);
+            std::iter::once(join)
+                .chain(all_dispatch[max_internal..].iter().map(|&(port, _)| port))
+                .any(|port| port != sentinel && liveness.live_in(port, local))
+        };
         if is_cyclic {
             let mut ref_caps = FxHashSet::<RcLocal>::default();
-            let mut written_in_region = FxHashSet::<RcLocal>::default();
             let collect_rval_caps = |value: &RValue, out: &mut FxHashSet<RcLocal>| {
                 if let RValue::Closure(closure) = value {
                     for upv in &closure.upvalues {
@@ -9540,17 +9556,12 @@ impl<'a> Builder<'a> {
                             })
                     })
                 };
-                let max_internal = shared_ordered.len();
                 for local in &ref_caps {
                     if !written_in_region.contains(local) || liveness.live_in(source, local) {
                         continue;
                     }
                     let hits = seg_sets.iter().filter(|s| seg_touches(s, local)).count();
-                    let escapes = (join != sentinel && liveness.live_in(join, local))
-                        || all_dispatch[max_internal..]
-                            .iter()
-                            .any(|&(port, _)| port != sentinel && liveness.live_in(port, local));
-                    if hits > 1 || escapes {
+                    if hits > 1 || escapes(local) {
                         return None;
                     }
                 }
@@ -9725,6 +9736,29 @@ impl<'a> Builder<'a> {
                 }
             }
             if !mid_arms.is_empty() {
+                // One turn runs one arm, so what an arm leaves for another
+                // outlives the turn. Passes behind this one declare a local
+                // where its uses are: with all of them in the loop, a new one
+                // each turn. A store above the loop keeps it one variable.
+                let mut outside = FxHashSet::default();
+                for block in std::iter::once(&output).chain(post_arms.iter().map(|(_, arm)| arm)) {
+                    collect_locals(block, &mut outside);
+                }
+                let liveness = self.analysis.liveness(self.function);
+                let carried = written_in_region
+                    .iter()
+                    .filter(|local| {
+                        !outside.contains(*local)
+                            && !self.protected_locals.contains(*local)
+                            && !self.rewrite.contains_key(*local)
+                            && !escapes(local)
+                            && !liveness.live_in(source, local)
+                            && shared_ordered[first_cyc..=last_cyc].iter().any(|&arm| liveness.live_in(arm, local))
+                    })
+                    .sorted_by_key(|local| local.stable_id());
+                for local in carried {
+                    output.push(Assign::new(vec![LValue::Local(local.clone())], vec![Literal::Nil.into()]).into());
+                }
                 let mut body_chain = Block::default();
                 for (code, arm_block) in mid_arms.into_iter().rev() {
                     let test = ast::Binary::new(
