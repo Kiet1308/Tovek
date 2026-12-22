@@ -75,7 +75,7 @@ pub(super) fn assemble(
         table_open_list_snapshots,
     } = presentation;
     let options = ctx.options;
-    let capture_effects = &ctx.facts.captures;
+    let capture_effects = ctx.facts.input_captures.as_ref().unwrap_or(&ctx.facts.captures);
     let chunk = &ctx.facts.chunk;
     let upvalue_analysis = raw_upvalue_analysis.map(|raw| {
         let mut analysis = upvalue_analysis::reconcile_bindings(
@@ -102,16 +102,16 @@ pub(super) fn assemble(
         analysis.evaluation_order = evaluation_order;
         analysis.materialize_vectors = materialize_vectors;
         analysis.table_open_list_snapshots = table_open_list_snapshots;
-        if let Some(pass) = local_producers
-            .iter()
-            .find(|pass| pass.pass == "call_receivers")
-        {
-            analysis.call_receivers = Some(serde_json::json!({
+        let introduced = |name: &str| {
+            let pass = local_producers.iter().find(|pass| pass.pass == name)?;
+            Some(serde_json::json!({
                 "model": pass.rewrite_model,
                 "introduced_locals": pass.introduced_locals,
                 "introduced_bindings": pass.ledger,
-            }));
-        }
+            }))
+        };
+        analysis.call_receivers = introduced("call_receivers");
+        analysis.called_literals = introduced("called_literals");
         if options.emit_binding_provenance {
             let (provenance, conditions) = source_recovery::provenance_report(
                 traces
@@ -128,6 +128,7 @@ pub(super) fn assemble(
                 emission_map,
                 local_producers,
                 call_origins.take_report(),
+                &|prototype, pc| ctx.facts.restored.origin(prototype, pc),
             );
             analysis.binding_provenance = Some(provenance);
             analysis.condition_evaluations = conditions;

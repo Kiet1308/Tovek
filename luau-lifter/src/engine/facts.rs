@@ -23,6 +23,9 @@ pub(super) struct Facts<'a> {
     pub chunk: Chunk<'a>,
     pub pc_count: usize,
     pub captures: CaptureEffects,
+    /// Those of the input, before calls were put back in it: what a report of
+    /// them is checked against.
+    pub input_captures: Option<CaptureEffects>,
     pub globals: Arc<ast::ChunkGlobals>,
     pub inlined: Vec<bool>,
     pub contains_copies: Vec<bool>,
@@ -41,7 +44,7 @@ impl<'a> Facts<'a> {
     pub fn build(
         input: VerifiedChunk<'a>,
         analysis: bool,
-        calls: Option<(bool, &[usize])>,
+        calls: Option<(copies::Assumed, &[usize])>,
     ) -> Result<(Self, Option<RawUpvalueAnalysis>), DecompileFailure> {
         let mut chunk = input.into_chunk();
         if ast::env_flag!("MEDAL_DUMP_TYPES") {
@@ -49,6 +52,8 @@ impl<'a> Facts<'a> {
         }
         // Observe the original VM instructions, before return normalization.
         let raw = analysis.then(|| RawUpvalueAnalysis::build(&chunk));
+        let input_captures = analysis.then(|| CaptureEffects::build(&chunk));
+        chunk.functions.iter_mut().for_each(unfold_returns::close_loops);
         let _timer = crate::prof::Timer::new(&crate::prof::SETUP);
         let n = chunk.functions.len();
         let pc_count = chunk
@@ -64,7 +69,7 @@ impl<'a> Facts<'a> {
                 .collect::<Vec<_>>()
         });
         let mut restored = match &mut lines {
-            Some(lines) if let Some((watched, kept)) = calls => copies::restore(&mut chunk, lines, watched, kept),
+            Some(lines) if let Some((assumed, kept)) = calls => copies::restore(&mut chunk, lines, assumed, kept),
             _ => copies::Restored::default(),
         };
         let lines = lines.map(Arc::new);
@@ -151,6 +156,7 @@ impl<'a> Facts<'a> {
                 chunk,
                 pc_count,
                 captures,
+                input_captures,
                 globals,
                 inlined,
                 contains_copies,

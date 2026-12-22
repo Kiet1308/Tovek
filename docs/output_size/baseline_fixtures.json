@@ -1,560 +1,560 @@
 {
   "files": {
     "residual/ReplicatedStorage/Cmdr/Server commands/Admin/teleportServer.luau": {
-      "bytes": 570,
+      "bytes": 584,
       "lines": 21
     },
     "residual/ReplicatedStorage/FusionPackage/Components/Base/Container.luau": {
-      "bytes": 1581,
-      "lines": 73
+      "bytes": 1648,
+      "lines": 66
     },
     "residual/ReplicatedStorage/Part_Icles/Emit.luau": {
-      "bytes": 27047,
-      "lines": 954
+      "bytes": 26972,
+      "lines": 809
     },
     "residual/ReplicatedStorage/Shared/Information/Abilities.luau": {
-      "bytes": 1969,
+      "bytes": 2403,
       "lines": 98
     },
     "residual/ReplicatedStorage/Shared/TimeManager/MeshEmitter/init.luau": {
-      "bytes": 21285,
-      "lines": 728
+      "bytes": 21496,
+      "lines": 700
     },
     "residual/StarterPlayer/StarterCharacterScripts/Animate.client.luau": {
-      "bytes": 12167,
-      "lines": 590
+      "bytes": 12377,
+      "lines": 547
     },
     "residual/StarterPlayer/StarterPlayerScripts/PlayerModule/ControlModule/ClickToMoveController.luau": {
-      "bytes": 32525,
-      "lines": 1362
+      "bytes": 32682,
+      "lines": 1212
     },
     "semantic/alias_iterators__O0.luau": {
-      "bytes": 490,
-      "lines": 35
+      "bytes": 497,
+      "lines": 28
     },
     "semantic/alias_iterators__O1.luau": {
-      "bytes": 489,
-      "lines": 34
+      "bytes": 499,
+      "lines": 30
     },
     "semantic/alias_iterators__O2.luau": {
-      "bytes": 489,
-      "lines": 34
+      "bytes": 499,
+      "lines": 30
     },
     "semantic/arith_moved_past_captured_store__O0.luau": {
-      "bytes": 173,
+      "bytes": 161,
       "lines": 13
     },
     "semantic/arith_moved_past_captured_store__O1.luau": {
-      "bytes": 173,
+      "bytes": 161,
       "lines": 13
     },
     "semantic/arith_moved_past_captured_store__O2.luau": {
-      "bytes": 248,
-      "lines": 13
+      "bytes": 237,
+      "lines": 14
     },
     "semantic/arithmetic_region_captured_operand__O0.luau": {
-      "bytes": 278,
-      "lines": 18
+      "bytes": 288,
+      "lines": 17
     },
     "semantic/arithmetic_region_captured_operand__O1.luau": {
-      "bytes": 278,
-      "lines": 18
+      "bytes": 288,
+      "lines": 17
     },
     "semantic/arithmetic_region_captured_operand__O2.luau": {
-      "bytes": 287,
-      "lines": 18
+      "bytes": 354,
+      "lines": 17
     },
     "semantic/binary_dispatch_web__O0.luau": {
-      "bytes": 23020,
-      "lines": 1050
+      "bytes": 23026,
+      "lines": 1042
     },
     "semantic/binary_dispatch_web__O1.luau": {
-      "bytes": 23020,
-      "lines": 1050
+      "bytes": 23024,
+      "lines": 1042
     },
     "semantic/binary_dispatch_web__O2.luau": {
-      "bytes": 23020,
-      "lines": 1050
+      "bytes": 23024,
+      "lines": 1042
     },
     "semantic/binary_snapshot_timing__O0.luau": {
-      "bytes": 802,
-      "lines": 42
-    },
-    "semantic/binary_snapshot_timing__O1.luau": {
-      "bytes": 802,
-      "lines": 42
-    },
-    "semantic/binary_snapshot_timing__O2.luau": {
-      "bytes": 954,
-      "lines": 44
-    },
-    "semantic/branch_tuple_helper__O0.luau": {
-      "bytes": 801,
-      "lines": 48
-    },
-    "semantic/branch_tuple_helper__O1.luau": {
-      "bytes": 801,
-      "lines": 48
-    },
-    "semantic/branch_tuple_helper__O2.luau": {
-      "bytes": 1423,
-      "lines": 86
-    },
-    "semantic/builtin_alias_across_blocks__O0.luau": {
-      "bytes": 283,
-      "lines": 19
-    },
-    "semantic/builtin_alias_across_blocks__O1.luau": {
-      "bytes": 283,
-      "lines": 19
-    },
-    "semantic/builtin_alias_across_blocks__O2.luau": {
-      "bytes": 283,
-      "lines": 19
-    },
-    "semantic/builtin_argument_zero_results__O0.luau": {
-      "bytes": 229,
-      "lines": 14
-    },
-    "semantic/builtin_argument_zero_results__O1.luau": {
-      "bytes": 222,
-      "lines": 14
-    },
-    "semantic/builtin_argument_zero_results__O2.luau": {
-      "bytes": 224,
-      "lines": 14
-    },
-    "semantic/builtin_last_argument_kinds__O0.luau": {
-      "bytes": 593,
-      "lines": 31
-    },
-    "semantic/builtin_last_argument_kinds__O1.luau": {
-      "bytes": 593,
-      "lines": 31
-    },
-    "semantic/builtin_last_argument_kinds__O2.luau": {
-      "bytes": 606,
-      "lines": 31
-    },
-    "semantic/call_argument_width__O0.luau": {
-      "bytes": 864,
-      "lines": 46
-    },
-    "semantic/call_argument_width__O1.luau": {
-      "bytes": 864,
-      "lines": 46
-    },
-    "semantic/call_argument_width__O2.luau": {
-      "bytes": 835,
-      "lines": 44
-    },
-    "semantic/call_before_capture_read__O0.luau": {
-      "bytes": 474,
-      "lines": 32
-    },
-    "semantic/call_before_capture_read__O1.luau": {
-      "bytes": 487,
-      "lines": 35
-    },
-    "semantic/call_before_capture_read__O2.luau": {
-      "bytes": 666,
+      "bytes": 738,
       "lines": 39
     },
-    "semantic/call_moved_past_captured_store__O0.luau": {
-      "bytes": 195,
+    "semantic/binary_snapshot_timing__O1.luau": {
+      "bytes": 738,
+      "lines": 39
+    },
+    "semantic/binary_snapshot_timing__O2.luau": {
+      "bytes": 890,
+      "lines": 41
+    },
+    "semantic/branch_tuple_helper__O0.luau": {
+      "bytes": 799,
+      "lines": 40
+    },
+    "semantic/branch_tuple_helper__O1.luau": {
+      "bytes": 797,
+      "lines": 40
+    },
+    "semantic/branch_tuple_helper__O2.luau": {
+      "bytes": 1143,
+      "lines": 40
+    },
+    "semantic/builtin_alias_across_blocks__O0.luau": {
+      "bytes": 294,
       "lines": 14
     },
-    "semantic/call_moved_past_captured_store__O1.luau": {
-      "bytes": 195,
-      "lines": 14
+    "semantic/builtin_alias_across_blocks__O1.luau": {
+      "bytes": 295,
+      "lines": 15
     },
-    "semantic/call_moved_past_captured_store__O2.luau": {
-      "bytes": 347,
-      "lines": 16
+    "semantic/builtin_alias_across_blocks__O2.luau": {
+      "bytes": 295,
+      "lines": 15
     },
-    "semantic/callback_written_capture__O0.luau": {
-      "bytes": 280,
-      "lines": 23
+    "semantic/builtin_argument_zero_results__O0.luau": {
+      "bytes": 243,
+      "lines": 11
     },
-    "semantic/callback_written_capture__O1.luau": {
-      "bytes": 280,
-      "lines": 23
+    "semantic/builtin_argument_zero_results__O1.luau": {
+      "bytes": 243,
+      "lines": 11
     },
-    "semantic/callback_written_capture__O2.luau": {
-      "bytes": 401,
+    "semantic/builtin_argument_zero_results__O2.luau": {
+      "bytes": 245,
+      "lines": 11
+    },
+    "semantic/builtin_last_argument_kinds__O0.luau": {
+      "bytes": 604,
       "lines": 22
     },
-    "semantic/capture_coalesced_into_closure_target__O0.luau": {
-      "bytes": 404,
-      "lines": 27
+    "semantic/builtin_last_argument_kinds__O1.luau": {
+      "bytes": 598,
+      "lines": 22
     },
-    "semantic/capture_coalesced_into_closure_target__O1.luau": {
-      "bytes": 404,
-      "lines": 27
+    "semantic/builtin_last_argument_kinds__O2.luau": {
+      "bytes": 777,
+      "lines": 36
     },
-    "semantic/capture_coalesced_into_closure_target__O2.luau": {
-      "bytes": 629,
-      "lines": 31
-    },
-    "semantic/capture_written_after_yield__O0.luau": {
-      "bytes": 407,
-      "lines": 28
-    },
-    "semantic/capture_written_after_yield__O1.luau": {
-      "bytes": 407,
-      "lines": 28
-    },
-    "semantic/capture_written_after_yield__O2.luau": {
-      "bytes": 527,
+    "semantic/call_argument_width__O0.luau": {
+      "bytes": 830,
       "lines": 33
     },
+    "semantic/call_argument_width__O1.luau": {
+      "bytes": 828,
+      "lines": 33
+    },
+    "semantic/call_argument_width__O2.luau": {
+      "bytes": 797,
+      "lines": 31
+    },
+    "semantic/call_before_capture_read__O0.luau": {
+      "bytes": 478,
+      "lines": 30
+    },
+    "semantic/call_before_capture_read__O1.luau": {
+      "bytes": 478,
+      "lines": 30
+    },
+    "semantic/call_before_capture_read__O2.luau": {
+      "bytes": 733,
+      "lines": 31
+    },
+    "semantic/call_moved_past_captured_store__O0.luau": {
+      "bytes": 200,
+      "lines": 13
+    },
+    "semantic/call_moved_past_captured_store__O1.luau": {
+      "bytes": 200,
+      "lines": 13
+    },
+    "semantic/call_moved_past_captured_store__O2.luau": {
+      "bytes": 351,
+      "lines": 14
+    },
+    "semantic/callback_written_capture__O0.luau": {
+      "bytes": 322,
+      "lines": 31
+    },
+    "semantic/callback_written_capture__O1.luau": {
+      "bytes": 322,
+      "lines": 31
+    },
+    "semantic/callback_written_capture__O2.luau": {
+      "bytes": 473,
+      "lines": 32
+    },
+    "semantic/capture_coalesced_into_closure_target__O0.luau": {
+      "bytes": 420,
+      "lines": 19
+    },
+    "semantic/capture_coalesced_into_closure_target__O1.luau": {
+      "bytes": 420,
+      "lines": 19
+    },
+    "semantic/capture_coalesced_into_closure_target__O2.luau": {
+      "bytes": 599,
+      "lines": 19
+    },
+    "semantic/capture_written_after_yield__O0.luau": {
+      "bytes": 423,
+      "lines": 30
+    },
+    "semantic/capture_written_after_yield__O1.luau": {
+      "bytes": 423,
+      "lines": 30
+    },
+    "semantic/capture_written_after_yield__O2.luau": {
+      "bytes": 612,
+      "lines": 32
+    },
     "semantic/captured_break_continue__O0.luau": {
-      "bytes": 609,
-      "lines": 46
+      "bytes": 572,
+      "lines": 31
     },
     "semantic/captured_break_continue__O1.luau": {
-      "bytes": 609,
-      "lines": 46
+      "bytes": 572,
+      "lines": 31
     },
     "semantic/captured_break_continue__O2.luau": {
-      "bytes": 609,
-      "lines": 46
+      "bytes": 572,
+      "lines": 31
     },
     "semantic/captured_cell_block_param_rename__O0.luau": {
-      "bytes": 1547,
-      "lines": 88
+      "bytes": 1477,
+      "lines": 69
     },
     "semantic/captured_cell_block_param_rename__O1.luau": {
-      "bytes": 1351,
-      "lines": 76
+      "bytes": 1310,
+      "lines": 61
     },
     "semantic/captured_cell_block_param_rename__O2.luau": {
-      "bytes": 1578,
-      "lines": 77
+      "bytes": 1531,
+      "lines": 65
     },
     "semantic/captured_cell_iterator__O0.luau": {
-      "bytes": 399,
-      "lines": 27
+      "bytes": 405,
+      "lines": 23
     },
     "semantic/captured_cell_iterator__O1.luau": {
-      "bytes": 399,
-      "lines": 27
+      "bytes": 403,
+      "lines": 23
     },
     "semantic/captured_cell_iterator__O2.luau": {
-      "bytes": 441,
+      "bytes": 555,
       "lines": 23
     },
     "semantic/captured_connection_after_branch__O0.luau": {
-      "bytes": 665,
-      "lines": 46
+      "bytes": 646,
+      "lines": 39
     },
     "semantic/captured_connection_after_branch__O1.luau": {
-      "bytes": 664,
-      "lines": 45
+      "bytes": 646,
+      "lines": 39
     },
     "semantic/captured_connection_after_branch__O2.luau": {
-      "bytes": 930,
-      "lines": 65
+      "bytes": 879,
+      "lines": 55
     },
     "semantic/captured_copy_into_plain_local__O0.luau": {
-      "bytes": 819,
-      "lines": 61
+      "bytes": 827,
+      "lines": 47
     },
     "semantic/captured_copy_into_plain_local__O1.luau": {
-      "bytes": 819,
-      "lines": 61
+      "bytes": 827,
+      "lines": 47
     },
     "semantic/captured_copy_into_plain_local__O2.luau": {
-      "bytes": 1023,
-      "lines": 53
+      "bytes": 969,
+      "lines": 41
     },
     "semantic/captured_handle_from_merge__O0.luau": {
-      "bytes": 699,
-      "lines": 46
+      "bytes": 688,
+      "lines": 40
     },
     "semantic/captured_handle_from_merge__O1.luau": {
-      "bytes": 699,
-      "lines": 46
+      "bytes": 688,
+      "lines": 40
     },
     "semantic/captured_handle_from_merge__O2.luau": {
-      "bytes": 959,
-      "lines": 62
+      "bytes": 921,
+      "lines": 57
     },
     "semantic/captured_parameter_classes_interfere__O0.luau": {
-      "bytes": 494,
-      "lines": 44
+      "bytes": 546,
+      "lines": 38
     },
     "semantic/captured_parameter_classes_interfere__O1.luau": {
-      "bytes": 494,
-      "lines": 44
+      "bytes": 546,
+      "lines": 38
     },
     "semantic/captured_parameter_classes_interfere__O2.luau": {
-      "bytes": 530,
-      "lines": 50
+      "bytes": 621,
+      "lines": 38
     },
     "semantic/captured_result__O0.luau": {
-      "bytes": 677,
-      "lines": 43
+      "bytes": 647,
+      "lines": 28
     },
     "semantic/captured_result__O1.luau": {
-      "bytes": 677,
-      "lines": 43
+      "bytes": 647,
+      "lines": 28
     },
     "semantic/captured_result__O2.luau": {
-      "bytes": 681,
-      "lines": 43
+      "bytes": 649,
+      "lines": 28
     },
     "semantic/captured_swap_before_generic_loop__O0.luau": {
-      "bytes": 1336,
-      "lines": 110
+      "bytes": 1269,
+      "lines": 93
     },
     "semantic/captured_swap_before_generic_loop__O1.luau": {
-      "bytes": 1336,
-      "lines": 110
+      "bytes": 1247,
+      "lines": 87
     },
     "semantic/captured_swap_before_generic_loop__O2.luau": {
-      "bytes": 1526,
-      "lines": 118
+      "bytes": 1432,
+      "lines": 97
     },
     "semantic/captured_swap_cell_phi__O0.luau": {
-      "bytes": 774,
-      "lines": 55
+      "bytes": 749,
+      "lines": 44
     },
     "semantic/captured_swap_cell_phi__O1.luau": {
-      "bytes": 774,
-      "lines": 55
+      "bytes": 749,
+      "lines": 44
     },
     "semantic/captured_swap_cell_phi__O2.luau": {
-      "bytes": 943,
-      "lines": 58
+      "bytes": 881,
+      "lines": 44
     },
     "semantic/cell_copy_dead_update__O0.luau": {
-      "bytes": 91,
+      "bytes": 96,
       "lines": 10
     },
     "semantic/cell_copy_dead_update__O1.luau": {
-      "bytes": 91,
+      "bytes": 96,
       "lines": 10
     },
     "semantic/cell_copy_dead_update__O2.luau": {
-      "bytes": 54,
-      "lines": 7
+      "bytes": 171,
+      "lines": 10
     },
     "semantic/cell_copy_reassigned_in_loop__O0.luau": {
-      "bytes": 617,
-      "lines": 45
+      "bytes": 578,
+      "lines": 26
     },
     "semantic/cell_copy_reassigned_in_loop__O1.luau": {
-      "bytes": 617,
-      "lines": 45
+      "bytes": 578,
+      "lines": 26
     },
     "semantic/cell_copy_reassigned_in_loop__O2.luau": {
-      "bytes": 617,
-      "lines": 45
+      "bytes": 578,
+      "lines": 26
     },
     "semantic/cell_copy_unwritten_or_forwarded__O0.luau": {
-      "bytes": 634,
-      "lines": 47
+      "bytes": 608,
+      "lines": 34
     },
     "semantic/cell_copy_unwritten_or_forwarded__O1.luau": {
-      "bytes": 634,
-      "lines": 47
+      "bytes": 608,
+      "lines": 34
     },
     "semantic/cell_copy_unwritten_or_forwarded__O2.luau": {
-      "bytes": 673,
-      "lines": 40
+      "bytes": 1017,
+      "lines": 37
     },
     "semantic/cell_joins_its_register_phi__O0.luau": {
-      "bytes": 871,
-      "lines": 71
+      "bytes": 875,
+      "lines": 57
     },
     "semantic/cell_joins_its_register_phi__O1.luau": {
-      "bytes": 903,
-      "lines": 77
+      "bytes": 875,
+      "lines": 57
     },
     "semantic/cell_joins_its_register_phi__O2.luau": {
-      "bytes": 1105,
-      "lines": 96
+      "bytes": 1054,
+      "lines": 59
     },
     "semantic/cell_phi_other_variable__O0.luau": {
-      "bytes": 951,
-      "lines": 80
-    },
-    "semantic/cell_phi_other_variable__O1.luau": {
-      "bytes": 951,
-      "lines": 80
-    },
-    "semantic/cell_phi_other_variable__O2.luau": {
-      "bytes": 972,
+      "bytes": 947,
       "lines": 69
     },
+    "semantic/cell_phi_other_variable__O1.luau": {
+      "bytes": 947,
+      "lines": 69
+    },
+    "semantic/cell_phi_other_variable__O2.luau": {
+      "bytes": 1111,
+      "lines": 62
+    },
     "semantic/cell_phi_other_variable_folded__O0.luau": {
-      "bytes": 1032,
-      "lines": 84
+      "bytes": 1017,
+      "lines": 70
     },
     "semantic/cell_phi_other_variable_folded__O1.luau": {
-      "bytes": 1032,
-      "lines": 84
+      "bytes": 1017,
+      "lines": 70
     },
     "semantic/cell_phi_other_variable_folded__O2.luau": {
-      "bytes": 1182,
-      "lines": 82
+      "bytes": 1233,
+      "lines": 67
     },
     "semantic/cell_snapshot_after_trivial_phi__O0.luau": {
-      "bytes": 423,
-      "lines": 38
+      "bytes": 416,
+      "lines": 24
     },
     "semantic/cell_snapshot_after_trivial_phi__O1.luau": {
-      "bytes": 423,
-      "lines": 38
+      "bytes": 416,
+      "lines": 24
     },
     "semantic/cell_snapshot_after_trivial_phi__O2.luau": {
-      "bytes": 407,
-      "lines": 38
+      "bytes": 504,
+      "lines": 26
     },
     "semantic/cell_swap_beside_copy__O0.luau": {
-      "bytes": 631,
-      "lines": 49
+      "bytes": 693,
+      "lines": 45
     },
     "semantic/cell_swap_beside_copy__O1.luau": {
-      "bytes": 631,
-      "lines": 49
+      "bytes": 693,
+      "lines": 45
     },
     "semantic/cell_swap_beside_copy__O2.luau": {
-      "bytes": 652,
-      "lines": 44
+      "bytes": 1051,
+      "lines": 46
     },
     "semantic/cell_written_in_loop_read_after__O0.luau": {
-      "bytes": 570,
-      "lines": 50
+      "bytes": 566,
+      "lines": 39
     },
     "semantic/cell_written_in_loop_read_after__O1.luau": {
-      "bytes": 570,
-      "lines": 50
+      "bytes": 566,
+      "lines": 39
     },
     "semantic/cell_written_in_loop_read_after__O2.luau": {
-      "bytes": 577,
-      "lines": 51
+      "bytes": 718,
+      "lines": 43
     },
     "semantic/closure_capturing_a_folded_constant__O0.luau": {
-      "bytes": 1231,
-      "lines": 87
+      "bytes": 1222,
+      "lines": 76
     },
     "semantic/closure_capturing_a_folded_constant__O1.luau": {
-      "bytes": 1104,
-      "lines": 75
+      "bytes": 1084,
+      "lines": 65
     },
     "semantic/closure_capturing_a_folded_constant__O2.luau": {
-      "bytes": 1050,
-      "lines": 71
+      "bytes": 1059,
+      "lines": 66
     },
     "semantic/closure_capturing_a_folded_constant_in_a_chunk_loop__O0.luau": {
       "bytes": 115,
-      "lines": 10
+      "lines": 8
     },
     "semantic/closure_capturing_a_folded_constant_in_a_chunk_loop__O1.luau": {
-      "bytes": 118,
-      "lines": 9
+      "bytes": 107,
+      "lines": 8
     },
     "semantic/closure_capturing_a_folded_constant_in_a_chunk_loop__O2.luau": {
-      "bytes": 95,
-      "lines": 7
+      "bytes": 109,
+      "lines": 9
     },
     "semantic/closure_capturing_a_loop_local_function__O0.luau": {
-      "bytes": 409,
-      "lines": 36
+      "bytes": 408,
+      "lines": 29
     },
     "semantic/closure_capturing_a_loop_local_function__O1.luau": {
-      "bytes": 424,
-      "lines": 36
+      "bytes": 406,
+      "lines": 29
     },
     "semantic/closure_capturing_a_loop_local_function__O2.luau": {
-      "bytes": 452,
-      "lines": 40
+      "bytes": 434,
+      "lines": 33
     },
     "semantic/closure_constant_cached_by_another_copy__O0.luau": {
-      "bytes": 1161,
-      "lines": 89
+      "bytes": 1152,
+      "lines": 72
     },
     "semantic/closure_constant_cached_by_another_copy__O1.luau": {
-      "bytes": 1191,
-      "lines": 89
+      "bytes": 1144,
+      "lines": 72
     },
     "semantic/closure_constant_cached_by_another_copy__O2.luau": {
-      "bytes": 1309,
-      "lines": 109
+      "bytes": 1335,
+      "lines": 105
     },
     "semantic/closure_identity_across_inlined_copies__O0.luau": {
-      "bytes": 1061,
-      "lines": 74
+      "bytes": 1047,
+      "lines": 58
     },
     "semantic/closure_identity_across_inlined_copies__O1.luau": {
-      "bytes": 1052,
-      "lines": 73
+      "bytes": 1038,
+      "lines": 57
     },
     "semantic/closure_identity_across_inlined_copies__O2.luau": {
-      "bytes": 1458,
-      "lines": 102
+      "bytes": 1635,
+      "lines": 68
     },
     "semantic/closure_in_store_key_captures__O0.luau": {
-      "bytes": 151,
-      "lines": 15
+      "bytes": 139,
+      "lines": 13
     },
     "semantic/closure_in_store_key_captures__O1.luau": {
-      "bytes": 151,
-      "lines": 15
+      "bytes": 139,
+      "lines": 13
     },
     "semantic/closure_in_store_key_captures__O2.luau": {
-      "bytes": 226,
-      "lines": 15
+      "bytes": 214,
+      "lines": 13
     },
     "semantic/codefined_results_kept_apart__O0.luau": {
-      "bytes": 196,
-      "lines": 16
+      "bytes": 249,
+      "lines": 20
     },
     "semantic/codefined_results_kept_apart__O1.luau": {
-      "bytes": 196,
-      "lines": 16
+      "bytes": 249,
+      "lines": 20
     },
     "semantic/codefined_results_kept_apart__O2.luau": {
-      "bytes": 139,
-      "lines": 12
+      "bytes": 456,
+      "lines": 21
     },
     "semantic/codefined_results_kept_apart_plain__O0.luau": {
-      "bytes": 829,
-      "lines": 68
+      "bytes": 819,
+      "lines": 56
     },
     "semantic/codefined_results_kept_apart_plain__O1.luau": {
-      "bytes": 829,
-      "lines": 68
+      "bytes": 819,
+      "lines": 56
     },
     "semantic/codefined_results_kept_apart_plain__O2.luau": {
-      "bytes": 759,
-      "lines": 48
+      "bytes": 970,
+      "lines": 43
     },
     "semantic/codefined_results_loop_swap__O0.luau": {
-      "bytes": 398,
-      "lines": 31
+      "bytes": 382,
+      "lines": 27
     },
     "semantic/codefined_results_loop_swap__O1.luau": {
-      "bytes": 398,
-      "lines": 31
+      "bytes": 382,
+      "lines": 27
     },
     "semantic/codefined_results_loop_swap__O2.luau": {
-      "bytes": 335,
-      "lines": 25
+      "bytes": 320,
+      "lines": 22
     },
     "semantic/collapsed_conditional_stays_ssa__O0.luau": {
-      "bytes": 802,
-      "lines": 61
+      "bytes": 818,
+      "lines": 54
     },
     "semantic/collapsed_conditional_stays_ssa__O1.luau": {
-      "bytes": 808,
-      "lines": 61
+      "bytes": 814,
+      "lines": 54
     },
     "semantic/collapsed_conditional_stays_ssa__O2.luau": {
-      "bytes": 1304,
-      "lines": 115
+      "bytes": 1472,
+      "lines": 103
     },
     "semantic/comparison_inside_comparison__O0.luau": {
       "bytes": 272,
@@ -569,376 +569,376 @@
       "lines": 8
     },
     "semantic/compound_local_base__O0.luau": {
-      "bytes": 452,
-      "lines": 30
+      "bytes": 412,
+      "lines": 26
     },
     "semantic/compound_local_base__O1.luau": {
-      "bytes": 418,
-      "lines": 28
+      "bytes": 412,
+      "lines": 26
     },
     "semantic/compound_local_base__O2.luau": {
-      "bytes": 493,
-      "lines": 28
+      "bytes": 487,
+      "lines": 26
     },
     "semantic/conditional_capture_loop_swap__O0.luau": {
-      "bytes": 119,
-      "lines": 11
+      "bytes": 174,
+      "lines": 10
     },
     "semantic/conditional_capture_loop_swap__O1.luau": {
-      "bytes": 119,
-      "lines": 11
+      "bytes": 174,
+      "lines": 10
     },
     "semantic/conditional_capture_loop_swap__O2.luau": {
-      "bytes": 149,
-      "lines": 14
+      "bytes": 204,
+      "lines": 15
     },
     "semantic/conditional_value_before_short_circuit__O0.luau": {
-      "bytes": 256,
-      "lines": 15
+      "bytes": 258,
+      "lines": 13
     },
     "semantic/conditional_value_before_short_circuit__O1.luau": {
-      "bytes": 256,
-      "lines": 15
+      "bytes": 258,
+      "lines": 13
     },
     "semantic/conditional_value_before_short_circuit__O2.luau": {
-      "bytes": 315,
+      "bytes": 478,
       "lines": 18
     },
     "semantic/conditional_value_before_store_address__O0.luau": {
-      "bytes": 338,
-      "lines": 21
+      "bytes": 347,
+      "lines": 20
     },
     "semantic/conditional_value_before_store_address__O1.luau": {
-      "bytes": 338,
-      "lines": 21
+      "bytes": 347,
+      "lines": 20
     },
     "semantic/conditional_value_before_store_address__O2.luau": {
-      "bytes": 461,
-      "lines": 23
+      "bytes": 498,
+      "lines": 21
     },
     "semantic/conditional_value_before_upvalue_callee__O0.luau": {
-      "bytes": 389,
-      "lines": 30
+      "bytes": 394,
+      "lines": 24
     },
     "semantic/conditional_value_before_upvalue_callee__O1.luau": {
-      "bytes": 389,
-      "lines": 30
+      "bytes": 394,
+      "lines": 24
     },
     "semantic/conditional_value_before_upvalue_callee__O2.luau": {
-      "bytes": 565,
-      "lines": 37
+      "bytes": 618,
+      "lines": 23
     },
     "semantic/conditional_write_of_a_captured_local__O0.luau": {
-      "bytes": 768,
-      "lines": 65
+      "bytes": 811,
+      "lines": 57
     },
     "semantic/conditional_write_of_a_captured_local__O1.luau": {
-      "bytes": 768,
-      "lines": 65
+      "bytes": 811,
+      "lines": 57
     },
     "semantic/conditional_write_of_a_captured_local__O2.luau": {
-      "bytes": 965,
-      "lines": 89
+      "bytes": 1094,
+      "lines": 57
     },
     "semantic/connection_stored_only_where_written__O0.luau": {
-      "bytes": 643,
-      "lines": 37
+      "bytes": 614,
+      "lines": 28
     },
     "semantic/connection_stored_only_where_written__O1.luau": {
-      "bytes": 639,
-      "lines": 38
+      "bytes": 614,
+      "lines": 28
     },
     "semantic/connection_stored_only_where_written__O2.luau": {
-      "bytes": 790,
-      "lines": 39
+      "bytes": 835,
+      "lines": 36
     },
     "semantic/constructor_key_error_after_branch_call__O0.luau": {
-      "bytes": 273,
-      "lines": 20
+      "bytes": 276,
+      "lines": 17
     },
     "semantic/constructor_key_error_after_branch_call__O1.luau": {
-      "bytes": 275,
-      "lines": 20
+      "bytes": 278,
+      "lines": 17
     },
     "semantic/constructor_key_error_after_branch_call__O2.luau": {
-      "bytes": 349,
-      "lines": 19
+      "bytes": 353,
+      "lines": 17
     },
     "semantic/constructor_split_keeps_list_slots__O0.luau": {
-      "bytes": 654,
-      "lines": 49
+      "bytes": 642,
+      "lines": 36
     },
     "semantic/constructor_split_keeps_list_slots__O1.luau": {
-      "bytes": 654,
-      "lines": 49
+      "bytes": 642,
+      "lines": 36
     },
     "semantic/constructor_split_keeps_list_slots__O2.luau": {
-      "bytes": 656,
-      "lines": 49
+      "bytes": 644,
+      "lines": 36
     },
     "semantic/copied_tail_keeps_cell_per_iteration__O0.luau": {
-      "bytes": 882,
-      "lines": 56
+      "bytes": 772,
+      "lines": 53
     },
     "semantic/copied_tail_keeps_cell_per_iteration__O1.luau": {
-      "bytes": 882,
-      "lines": 56
+      "bytes": 772,
+      "lines": 53
     },
     "semantic/copied_tail_keeps_cell_per_iteration__O2.luau": {
-      "bytes": 882,
-      "lines": 56
+      "bytes": 772,
+      "lines": 53
     },
     "semantic/cps_copy_without_return__O0.luau": {
-      "bytes": 275,
-      "lines": 25
+      "bytes": 265,
+      "lines": 23
     },
     "semantic/cps_copy_without_return__O1.luau": {
-      "bytes": 275,
-      "lines": 25
+      "bytes": 265,
+      "lines": 23
     },
     "semantic/cps_copy_without_return__O2.luau": {
-      "bytes": 420,
-      "lines": 25
+      "bytes": 434,
+      "lines": 30
     },
     "semantic/dead_const_tables__O0.luau": {
-      "bytes": 300,
-      "lines": 18
+      "bytes": 310,
+      "lines": 13
     },
     "semantic/dead_const_tables__O1.luau": {
-      "bytes": 295,
-      "lines": 18
+      "bytes": 310,
+      "lines": 13
     },
     "semantic/dead_const_tables__O2.luau": {
-      "bytes": 295,
-      "lines": 18
+      "bytes": 310,
+      "lines": 13
     },
     "semantic/debug_info_frame_at_call_site__O0.luau": {
-      "bytes": 187,
+      "bytes": 177,
       "lines": 9
     },
     "semantic/debug_info_frame_at_call_site__O1.luau": {
-      "bytes": 187,
+      "bytes": 177,
       "lines": 9
     },
     "semantic/debug_info_frame_at_call_site__O2.luau": {
-      "bytes": 187,
+      "bytes": 177,
       "lines": 9
     },
     "semantic/debug_info_through_local_function__O0.luau": {
-      "bytes": 255,
+      "bytes": 275,
       "lines": 13
     },
     "semantic/debug_info_through_local_function__O1.luau": {
-      "bytes": 255,
+      "bytes": 271,
       "lines": 13
     },
     "semantic/debug_info_through_local_function__O2.luau": {
-      "bytes": 255,
+      "bytes": 271,
       "lines": 13
     },
     "semantic/declared_select_helper__O0.luau": {
-      "bytes": 464,
-      "lines": 28
+      "bytes": 441,
+      "lines": 22
     },
     "semantic/declared_select_helper__O1.luau": {
-      "bytes": 451,
-      "lines": 27
+      "bytes": 429,
+      "lines": 21
     },
     "semantic/declared_select_helper__O2.luau": {
-      "bytes": 583,
-      "lines": 27
+      "bytes": 563,
+      "lines": 23
     },
     "semantic/declared_select_prefix__O0.luau": {
-      "bytes": 361,
-      "lines": 25
+      "bytes": 371,
+      "lines": 21
     },
     "semantic/declared_select_prefix__O1.luau": {
-      "bytes": 366,
-      "lines": 26
+      "bytes": 369,
+      "lines": 21
     },
     "semantic/declared_select_prefix__O2.luau": {
-      "bytes": 500,
-      "lines": 26
+      "bytes": 501,
+      "lines": 21
     },
     "semantic/deep_expression_vector_constant__O0.luau": {
-      "bytes": 2801,
-      "lines": 28
+      "bytes": 3312,
+      "lines": 151
     },
     "semantic/deep_expression_vector_constant__O1.luau": {
-      "bytes": 2801,
-      "lines": 28
+      "bytes": 3308,
+      "lines": 151
     },
     "semantic/deep_expression_vector_constant__O2.luau": {
-      "bytes": 2782,
-      "lines": 27
+      "bytes": 3283,
+      "lines": 150
     },
     "semantic/deinline_absorb_keeps_source_handles__O0.luau": {
-      "bytes": 1160,
-      "lines": 58
+      "bytes": 1101,
+      "lines": 57
     },
     "semantic/deinline_absorb_keeps_source_handles__O1.luau": {
-      "bytes": 1160,
-      "lines": 58
+      "bytes": 1099,
+      "lines": 57
     },
     "semantic/deinline_absorb_keeps_source_handles__O2.luau": {
-      "bytes": 1647,
-      "lines": 74
+      "bytes": 1567,
+      "lines": 58
     },
     "semantic/deinline_argument_temp_into_host__O0.luau": {
-      "bytes": 343,
-      "lines": 16
+      "bytes": 360,
+      "lines": 15
     },
     "semantic/deinline_argument_temp_into_host__O1.luau": {
-      "bytes": 330,
+      "bytes": 356,
       "lines": 15
     },
     "semantic/deinline_argument_temp_into_host__O2.luau": {
-      "bytes": 447,
-      "lines": 16
+      "bytes": 460,
+      "lines": 15
     },
     "semantic/deinline_arithmetic_select_beside_its_evidence_twin__O0.luau": {
-      "bytes": 600,
-      "lines": 20
+      "bytes": 594,
+      "lines": 17
     },
     "semantic/deinline_arithmetic_select_beside_its_evidence_twin__O1.luau": {
-      "bytes": 589,
-      "lines": 21
+      "bytes": 594,
+      "lines": 17
     },
     "semantic/deinline_arithmetic_select_beside_its_evidence_twin__O2.luau": {
-      "bytes": 672,
-      "lines": 21
+      "bytes": 668,
+      "lines": 17
     },
     "semantic/deinline_caller_declaration_inside_copy__O0.luau": {
-      "bytes": 575,
-      "lines": 31
+      "bytes": 610,
+      "lines": 27
     },
     "semantic/deinline_caller_declaration_inside_copy__O1.luau": {
-      "bytes": 562,
-      "lines": 30
+      "bytes": 606,
+      "lines": 27
     },
     "semantic/deinline_caller_declaration_inside_copy__O2.luau": {
-      "bytes": 760,
-      "lines": 30
+      "bytes": 724,
+      "lines": 27
     },
     "semantic/deinline_census_same_line_copies__O0.luau": {
-      "bytes": 839,
-      "lines": 28
+      "bytes": 856,
+      "lines": 32
     },
     "semantic/deinline_census_same_line_copies__O1.luau": {
-      "bytes": 843,
-      "lines": 29
+      "bytes": 856,
+      "lines": 32
     },
     "semantic/deinline_census_same_line_copies__O2.luau": {
-      "bytes": 1305,
-      "lines": 33
+      "bytes": 1363,
+      "lines": 37
     },
     "semantic/deinline_closure_factories__O0.luau": {
-      "bytes": 2360,
-      "lines": 132
+      "bytes": 2431,
+      "lines": 117
     },
     "semantic/deinline_closure_factories__O1.luau": {
-      "bytes": 2366,
-      "lines": 133
+      "bytes": 2425,
+      "lines": 117
     },
     "semantic/deinline_closure_factories__O2.luau": {
-      "bytes": 3186,
-      "lines": 146
+      "bytes": 3158,
+      "lines": 122
     },
     "semantic/deinline_closure_factory_in_constructor__O0.luau": {
-      "bytes": 763,
-      "lines": 47
-    },
-    "semantic/deinline_closure_factory_in_constructor__O1.luau": {
-      "bytes": 781,
-      "lines": 48
-    },
-    "semantic/deinline_closure_factory_in_constructor__O2.luau": {
-      "bytes": 884,
-      "lines": 47
-    },
-    "semantic/deinline_constant_fold_equations__O0.luau": {
-      "bytes": 2038,
-      "lines": 110
-    },
-    "semantic/deinline_constant_fold_equations__O1.luau": {
-      "bytes": 2038,
-      "lines": 110
-    },
-    "semantic/deinline_constant_fold_equations__O2.luau": {
-      "bytes": 3361,
-      "lines": 130
-    },
-    "semantic/deinline_constant_folded_helper_copies__O0.luau": {
-      "bytes": 1168,
-      "lines": 74
-    },
-    "semantic/deinline_constant_folded_helper_copies__O1.luau": {
-      "bytes": 1168,
-      "lines": 74
-    },
-    "semantic/deinline_constant_folded_helper_copies__O2.luau": {
-      "bytes": 1791,
-      "lines": 76
-    },
-    "semantic/deinline_constant_keyed_locals__O0.luau": {
-      "bytes": 1164,
-      "lines": 53
-    },
-    "semantic/deinline_constant_keyed_locals__O1.luau": {
-      "bytes": 1179,
-      "lines": 53
-    },
-    "semantic/deinline_constant_keyed_locals__O2.luau": {
-      "bytes": 1414,
-      "lines": 52
-    },
-    "semantic/deinline_constant_parameter_still_captured__O0.luau": {
-      "bytes": 427,
-      "lines": 28
-    },
-    "semantic/deinline_constant_parameter_still_captured__O1.luau": {
-      "bytes": 427,
-      "lines": 28
-    },
-    "semantic/deinline_constant_parameter_still_captured__O2.luau": {
-      "bytes": 634,
-      "lines": 41
-    },
-    "semantic/deinline_copy_capture_rebound__O0.luau": {
-      "bytes": 465,
-      "lines": 39
-    },
-    "semantic/deinline_copy_capture_rebound__O1.luau": {
-      "bytes": 480,
-      "lines": 39
-    },
-    "semantic/deinline_copy_capture_rebound__O2.luau": {
-      "bytes": 488,
+      "bytes": 774,
       "lines": 43
     },
+    "semantic/deinline_closure_factory_in_constructor__O1.luau": {
+      "bytes": 774,
+      "lines": 43
+    },
+    "semantic/deinline_closure_factory_in_constructor__O2.luau": {
+      "bytes": 878,
+      "lines": 43
+    },
+    "semantic/deinline_constant_fold_equations__O0.luau": {
+      "bytes": 2022,
+      "lines": 105
+    },
+    "semantic/deinline_constant_fold_equations__O1.luau": {
+      "bytes": 2018,
+      "lines": 105
+    },
+    "semantic/deinline_constant_fold_equations__O2.luau": {
+      "bytes": 3103,
+      "lines": 110
+    },
+    "semantic/deinline_constant_folded_helper_copies__O0.luau": {
+      "bytes": 1180,
+      "lines": 70
+    },
+    "semantic/deinline_constant_folded_helper_copies__O1.luau": {
+      "bytes": 1176,
+      "lines": 70
+    },
+    "semantic/deinline_constant_folded_helper_copies__O2.luau": {
+      "bytes": 1919,
+      "lines": 71
+    },
+    "semantic/deinline_constant_keyed_locals__O0.luau": {
+      "bytes": 1192,
+      "lines": 43
+    },
+    "semantic/deinline_constant_keyed_locals__O1.luau": {
+      "bytes": 1198,
+      "lines": 45
+    },
+    "semantic/deinline_constant_keyed_locals__O2.luau": {
+      "bytes": 1451,
+      "lines": 46
+    },
+    "semantic/deinline_constant_parameter_still_captured__O0.luau": {
+      "bytes": 413,
+      "lines": 24
+    },
+    "semantic/deinline_constant_parameter_still_captured__O1.luau": {
+      "bytes": 411,
+      "lines": 24
+    },
+    "semantic/deinline_constant_parameter_still_captured__O2.luau": {
+      "bytes": 829,
+      "lines": 29
+    },
+    "semantic/deinline_copy_capture_rebound__O0.luau": {
+      "bytes": 415,
+      "lines": 23
+    },
+    "semantic/deinline_copy_capture_rebound__O1.luau": {
+      "bytes": 413,
+      "lines": 23
+    },
+    "semantic/deinline_copy_capture_rebound__O2.luau": {
+      "bytes": 565,
+      "lines": 25
+    },
     "semantic/deinline_copy_creating_closure_on_one_line__O0.luau": {
-      "bytes": 284,
-      "lines": 19
+      "bytes": 331,
+      "lines": 16
     },
     "semantic/deinline_copy_creating_closure_on_one_line__O1.luau": {
-      "bytes": 284,
-      "lines": 19
+      "bytes": 331,
+      "lines": 16
     },
     "semantic/deinline_copy_creating_closure_on_one_line__O2.luau": {
-      "bytes": 389,
-      "lines": 20
+      "bytes": 435,
+      "lines": 16
     },
     "semantic/deinline_declared_argument_stays_declared__O0.luau": {
-      "bytes": 739,
-      "lines": 48
+      "bytes": 820,
+      "lines": 45
     },
     "semantic/deinline_declared_argument_stays_declared__O1.luau": {
-      "bytes": 739,
-      "lines": 48
+      "bytes": 816,
+      "lines": 45
     },
     "semantic/deinline_declared_argument_stays_declared__O2.luau": {
-      "bytes": 872,
-      "lines": 50
+      "bytes": 865,
+      "lines": 44
     },
     "semantic/deinline_default_argument_folded__O0.luau": {
       "bytes": 314,
@@ -949,1436 +949,1436 @@
       "lines": 16
     },
     "semantic/deinline_default_argument_folded__O2.luau": {
-      "bytes": 461,
-      "lines": 16
+      "bytes": 462,
+      "lines": 17
     },
     "semantic/deinline_discarded_result__O0.luau": {
-      "bytes": 1020,
-      "lines": 63
+      "bytes": 1028,
+      "lines": 54
     },
     "semantic/deinline_discarded_result__O1.luau": {
-      "bytes": 1020,
-      "lines": 63
+      "bytes": 1024,
+      "lines": 54
     },
     "semantic/deinline_discarded_result__O2.luau": {
-      "bytes": 1486,
-      "lines": 62
+      "bytes": 1438,
+      "lines": 55
     },
     "semantic/deinline_earlier_body_and_extents__O0.luau": {
-      "bytes": 1328,
-      "lines": 59
+      "bytes": 1282,
+      "lines": 51
     },
     "semantic/deinline_earlier_body_and_extents__O1.luau": {
-      "bytes": 1285,
-      "lines": 58
+      "bytes": 1276,
+      "lines": 51
     },
     "semantic/deinline_earlier_body_and_extents__O2.luau": {
-      "bytes": 1804,
-      "lines": 61
+      "bytes": 1828,
+      "lines": 52
     },
     "semantic/deinline_entry_store_in_argument_constructor__O0.luau": {
-      "bytes": 724,
-      "lines": 42
+      "bytes": 747,
+      "lines": 27
     },
     "semantic/deinline_entry_store_in_argument_constructor__O1.luau": {
-      "bytes": 724,
-      "lines": 42
+      "bytes": 755,
+      "lines": 31
     },
     "semantic/deinline_entry_store_in_argument_constructor__O2.luau": {
-      "bytes": 828,
-      "lines": 42
+      "bytes": 859,
+      "lines": 31
     },
     "semantic/deinline_error_level_helper_rebuilt__O0.luau": {
-      "bytes": 1724,
-      "lines": 81
+      "bytes": 1650,
+      "lines": 80
     },
     "semantic/deinline_error_level_helper_rebuilt__O1.luau": {
-      "bytes": 1724,
-      "lines": 81
+      "bytes": 1644,
+      "lines": 80
     },
     "semantic/deinline_error_level_helper_rebuilt__O2.luau": {
-      "bytes": 2157,
-      "lines": 93
+      "bytes": 2301,
+      "lines": 88
     },
     "semantic/deinline_folded_constant_arguments__O0.luau": {
-      "bytes": 1192,
-      "lines": 84
+      "bytes": 1186,
+      "lines": 68
     },
     "semantic/deinline_folded_constant_arguments__O1.luau": {
-      "bytes": 1164,
-      "lines": 81
+      "bytes": 1162,
+      "lines": 67
     },
     "semantic/deinline_folded_constant_arguments__O2.luau": {
-      "bytes": 1418,
-      "lines": 81
+      "bytes": 1419,
+      "lines": 70
     },
     "semantic/deinline_folded_text_argument__O0.luau": {
       "bytes": 605,
-      "lines": 41
+      "lines": 31
     },
     "semantic/deinline_folded_text_argument__O1.luau": {
       "bytes": 605,
-      "lines": 41
+      "lines": 31
     },
     "semantic/deinline_folded_text_argument__O2.luau": {
-      "bytes": 742,
-      "lines": 41
+      "bytes": 727,
+      "lines": 32
     },
     "semantic/deinline_free_cell_read_late__O0.luau": {
-      "bytes": 172,
+      "bytes": 168,
       "lines": 12
     },
     "semantic/deinline_free_cell_read_late__O1.luau": {
-      "bytes": 172,
+      "bytes": 168,
       "lines": 12
     },
     "semantic/deinline_free_cell_read_late__O2.luau": {
-      "bytes": 278,
-      "lines": 13
+      "bytes": 272,
+      "lines": 12
     },
     "semantic/deinline_fresh_closure_capturing_a_constant__O0.luau": {
       "bytes": 1339,
-      "lines": 96
+      "lines": 84
     },
     "semantic/deinline_fresh_closure_capturing_a_constant__O1.luau": {
-      "bytes": 1345,
-      "lines": 98
+      "bytes": 1335,
+      "lines": 84
     },
     "semantic/deinline_fresh_closure_capturing_a_constant__O2.luau": {
-      "bytes": 1796,
-      "lines": 104
+      "bytes": 1826,
+      "lines": 85
     },
     "semantic/deinline_guard_chain_truth_select__O0.luau": {
-      "bytes": 1214,
-      "lines": 64
+      "bytes": 1205,
+      "lines": 58
     },
     "semantic/deinline_guard_chain_truth_select__O1.luau": {
-      "bytes": 1214,
-      "lines": 64
+      "bytes": 1203,
+      "lines": 58
     },
     "semantic/deinline_guard_chain_truth_select__O2.luau": {
-      "bytes": 1739,
-      "lines": 80
+      "bytes": 1540,
+      "lines": 66
     },
     "semantic/deinline_guard_is_the_helpers_own__O0.luau": {
-      "bytes": 872,
-      "lines": 34
+      "bytes": 881,
+      "lines": 29
     },
     "semantic/deinline_guard_is_the_helpers_own__O1.luau": {
-      "bytes": 892,
-      "lines": 35
+      "bytes": 875,
+      "lines": 29
     },
     "semantic/deinline_guard_is_the_helpers_own__O2.luau": {
-      "bytes": 997,
-      "lines": 36
+      "bytes": 979,
+      "lines": 29
     },
     "semantic/deinline_guarded_tail_and_table_arguments__O0.luau": {
-      "bytes": 1051,
-      "lines": 57
+      "bytes": 1063,
+      "lines": 52
     },
     "semantic/deinline_guarded_tail_and_table_arguments__O1.luau": {
-      "bytes": 1051,
-      "lines": 57
+      "bytes": 1059,
+      "lines": 52
     },
     "semantic/deinline_guarded_tail_and_table_arguments__O2.luau": {
-      "bytes": 1263,
-      "lines": 56
+      "bytes": 1282,
+      "lines": 54
     },
     "semantic/deinline_guards_joined_across_nested_copies__O0.luau": {
-      "bytes": 807,
-      "lines": 43
+      "bytes": 779,
+      "lines": 35
     },
     "semantic/deinline_guards_joined_across_nested_copies__O1.luau": {
-      "bytes": 807,
-      "lines": 43
+      "bytes": 777,
+      "lines": 35
     },
     "semantic/deinline_guards_joined_across_nested_copies__O2.luau": {
-      "bytes": 1046,
-      "lines": 43
+      "bytes": 1014,
+      "lines": 37
     },
     "semantic/deinline_helper_kept_beside_its_named_store__O0.luau": {
-      "bytes": 1145,
-      "lines": 69
+      "bytes": 1144,
+      "lines": 55
     },
     "semantic/deinline_helper_kept_beside_its_named_store__O1.luau": {
-      "bytes": 1161,
-      "lines": 69
+      "bytes": 1142,
+      "lines": 55
     },
     "semantic/deinline_helper_kept_beside_its_named_store__O2.luau": {
-      "bytes": 1359,
-      "lines": 68
+      "bytes": 1399,
+      "lines": 55
     },
     "semantic/deinline_hosted_specialized_value__O0.luau": {
-      "bytes": 698,
-      "lines": 47
+      "bytes": 712,
+      "lines": 45
     },
     "semantic/deinline_hosted_specialized_value__O1.luau": {
-      "bytes": 698,
-      "lines": 47
+      "bytes": 712,
+      "lines": 45
     },
     "semantic/deinline_hosted_specialized_value__O2.luau": {
-      "bytes": 962,
-      "lines": 47
+      "bytes": 976,
+      "lines": 45
     },
     "semantic/deinline_hosted_values__O0.luau": {
-      "bytes": 1729,
-      "lines": 87
+      "bytes": 1652,
+      "lines": 78
     },
     "semantic/deinline_hosted_values__O1.luau": {
-      "bytes": 1753,
-      "lines": 81
+      "bytes": 1640,
+      "lines": 77
     },
     "semantic/deinline_hosted_values__O2.luau": {
-      "bytes": 2073,
-      "lines": 80
+      "bytes": 2008,
+      "lines": 77
     },
     "semantic/deinline_inert_declaration_between_temps__O0.luau": {
-      "bytes": 1203,
-      "lines": 74
+      "bytes": 1208,
+      "lines": 60
     },
     "semantic/deinline_inert_declaration_between_temps__O1.luau": {
-      "bytes": 1181,
-      "lines": 75
+      "bytes": 1206,
+      "lines": 60
     },
     "semantic/deinline_inert_declaration_between_temps__O2.luau": {
-      "bytes": 1604,
-      "lines": 75
+      "bytes": 1608,
+      "lines": 62
     },
     "semantic/deinline_interpolated_constant_strings__O0.luau": {
-      "bytes": 739,
+      "bytes": 741,
       "lines": 28
     },
     "semantic/deinline_interpolated_constant_strings__O1.luau": {
-      "bytes": 750,
-      "lines": 27
+      "bytes": 739,
+      "lines": 28
     },
     "semantic/deinline_interpolated_constant_strings__O2.luau": {
-      "bytes": 940,
-      "lines": 27
+      "bytes": 927,
+      "lines": 28
     },
     "semantic/deinline_late_register_read_of_a_cell__O0.luau": {
-      "bytes": 712,
-      "lines": 40
+      "bytes": 610,
+      "lines": 39
     },
     "semantic/deinline_late_register_read_of_a_cell__O1.luau": {
-      "bytes": 719,
-      "lines": 40
+      "bytes": 608,
+      "lines": 39
     },
     "semantic/deinline_late_register_read_of_a_cell__O2.luau": {
-      "bytes": 759,
-      "lines": 46
+      "bytes": 713,
+      "lines": 49
     },
     "semantic/deinline_left_out_argument_after_spreading_call__O0.luau": {
-      "bytes": 590,
-      "lines": 42
+      "bytes": 574,
+      "lines": 38
     },
     "semantic/deinline_left_out_argument_after_spreading_call__O1.luau": {
-      "bytes": 590,
-      "lines": 42
+      "bytes": 570,
+      "lines": 38
     },
     "semantic/deinline_left_out_argument_after_spreading_call__O2.luau": {
-      "bytes": 860,
-      "lines": 44
+      "bytes": 828,
+      "lines": 40
     },
     "semantic/deinline_line_evidence_admits_small_helpers__O0.luau": {
-      "bytes": 2493,
-      "lines": 128
+      "bytes": 2483,
+      "lines": 114
     },
     "semantic/deinline_line_evidence_admits_small_helpers__O1.luau": {
-      "bytes": 2516,
-      "lines": 118
-    },
-    "semantic/deinline_line_evidence_admits_small_helpers__O2.luau": {
-      "bytes": 3387,
-      "lines": 147
-    },
-    "semantic/deinline_line_evidence_expression_helpers__O0.luau": {
-      "bytes": 1029,
-      "lines": 52
-    },
-    "semantic/deinline_line_evidence_expression_helpers__O1.luau": {
-      "bytes": 1037,
-      "lines": 50
-    },
-    "semantic/deinline_line_evidence_expression_helpers__O2.luau": {
-      "bytes": 1357,
-      "lines": 50
-    },
-    "semantic/deinline_literal_argument__O0.luau": {
-      "bytes": 695,
-      "lines": 48
-    },
-    "semantic/deinline_literal_argument__O1.luau": {
-      "bytes": 695,
-      "lines": 48
-    },
-    "semantic/deinline_literal_argument__O2.luau": {
-      "bytes": 1005,
-      "lines": 56
-    },
-    "semantic/deinline_literal_argument_twins__O0.luau": {
-      "bytes": 582,
-      "lines": 38
-    },
-    "semantic/deinline_literal_argument_twins__O1.luau": {
-      "bytes": 582,
-      "lines": 38
-    },
-    "semantic/deinline_literal_argument_twins__O2.luau": {
-      "bytes": 871,
-      "lines": 44
-    },
-    "semantic/deinline_literal_argument_upvalue__O0.luau": {
-      "bytes": 613,
-      "lines": 40
-    },
-    "semantic/deinline_literal_argument_upvalue__O1.luau": {
-      "bytes": 613,
-      "lines": 40
-    },
-    "semantic/deinline_literal_argument_upvalue__O2.luau": {
-      "bytes": 717,
-      "lines": 40
-    },
-    "semantic/deinline_lookup_names_and_setter_flags__O0.luau": {
-      "bytes": 1467,
-      "lines": 73
-    },
-    "semantic/deinline_lookup_names_and_setter_flags__O1.luau": {
-      "bytes": 1467,
-      "lines": 73
-    },
-    "semantic/deinline_lookup_names_and_setter_flags__O2.luau": {
-      "bytes": 2010,
-      "lines": 73
-    },
-    "semantic/deinline_loop_variable_captured__O0.luau": {
-      "bytes": 381,
-      "lines": 21
-    },
-    "semantic/deinline_loop_variable_captured__O1.luau": {
-      "bytes": 381,
-      "lines": 21
-    },
-    "semantic/deinline_loop_variable_captured__O2.luau": {
-      "bytes": 473,
-      "lines": 22
-    },
-    "semantic/deinline_merged_result_branches__O0.luau": {
-      "bytes": 2028,
-      "lines": 120
-    },
-    "semantic/deinline_merged_result_branches__O1.luau": {
-      "bytes": 2019,
-      "lines": 114
-    },
-    "semantic/deinline_merged_result_branches__O2.luau": {
-      "bytes": 2247,
+      "bytes": 2478,
       "lines": 111
     },
-    "semantic/deinline_method_receiver_read_late__O0.luau": {
-      "bytes": 313,
-      "lines": 20
+    "semantic/deinline_line_evidence_admits_small_helpers__O2.luau": {
+      "bytes": 3281,
+      "lines": 112
     },
-    "semantic/deinline_method_receiver_read_late__O1.luau": {
-      "bytes": 313,
-      "lines": 20
+    "semantic/deinline_line_evidence_expression_helpers__O0.luau": {
+      "bytes": 1038,
+      "lines": 46
     },
-    "semantic/deinline_method_receiver_read_late__O2.luau": {
-      "bytes": 637,
-      "lines": 44
+    "semantic/deinline_line_evidence_expression_helpers__O1.luau": {
+      "bytes": 1034,
+      "lines": 46
     },
-    "semantic/deinline_nested_and_adjacent_copies__O0.luau": {
-      "bytes": 785,
-      "lines": 39
-    },
-    "semantic/deinline_nested_and_adjacent_copies__O1.luau": {
-      "bytes": 785,
-      "lines": 39
-    },
-    "semantic/deinline_nested_and_adjacent_copies__O2.luau": {
-      "bytes": 1164,
-      "lines": 39
-    },
-    "semantic/deinline_ordered_leading_reads__O0.luau": {
-      "bytes": 1436,
-      "lines": 58
-    },
-    "semantic/deinline_ordered_leading_reads__O1.luau": {
-      "bytes": 1407,
-      "lines": 57
-    },
-    "semantic/deinline_ordered_leading_reads__O2.luau": {
-      "bytes": 1793,
-      "lines": 57
-    },
-    "semantic/deinline_orphan_function__O0.luau": {
-      "bytes": 494,
-      "lines": 32
-    },
-    "semantic/deinline_orphan_function__O1.luau": {
-      "bytes": 494,
-      "lines": 32
-    },
-    "semantic/deinline_orphan_function__O2.luau": {
-      "bytes": 549,
-      "lines": 26
-    },
-    "semantic/deinline_own_local_loop_exit__O0.luau": {
-      "bytes": 624,
+    "semantic/deinline_line_evidence_expression_helpers__O2.luau": {
+      "bytes": 1385,
       "lines": 47
     },
-    "semantic/deinline_own_local_loop_exit__O1.luau": {
-      "bytes": 624,
-      "lines": 47
-    },
-    "semantic/deinline_own_local_loop_exit__O2.luau": {
-      "bytes": 763,
+    "semantic/deinline_literal_argument__O0.luau": {
+      "bytes": 696,
       "lines": 43
     },
-    "semantic/deinline_pow_specialization__O0.luau": {
-      "bytes": 624,
-      "lines": 32
+    "semantic/deinline_literal_argument__O1.luau": {
+      "bytes": 696,
+      "lines": 43
     },
-    "semantic/deinline_pow_specialization__O1.luau": {
-      "bytes": 628,
+    "semantic/deinline_literal_argument__O2.luau": {
+      "bytes": 960,
+      "lines": 43
+    },
+    "semantic/deinline_literal_argument_twins__O0.luau": {
+      "bytes": 585,
       "lines": 34
     },
-    "semantic/deinline_pow_specialization__O2.luau": {
-      "bytes": 785,
-      "lines": 33
-    },
-    "semantic/deinline_probe_embedded_host__O0.luau": {
-      "bytes": 317,
-      "lines": 15
-    },
-    "semantic/deinline_probe_embedded_host__O1.luau": {
-      "bytes": 317,
-      "lines": 15
-    },
-    "semantic/deinline_probe_embedded_host__O2.luau": {
-      "bytes": 496,
-      "lines": 15
-    },
-    "semantic/deinline_result_stored_into_its_argument__O0.luau": {
-      "bytes": 1561,
-      "lines": 102
-    },
-    "semantic/deinline_result_stored_into_its_argument__O1.luau": {
-      "bytes": 1561,
-      "lines": 102
-    },
-    "semantic/deinline_result_stored_into_its_argument__O2.luau": {
-      "bytes": 2137,
-      "lines": 114
-    },
-    "semantic/deinline_returned_cell__O0.luau": {
-      "bytes": 1476,
-      "lines": 99
-    },
-    "semantic/deinline_returned_cell__O1.luau": {
-      "bytes": 1501,
-      "lines": 97
-    },
-    "semantic/deinline_returned_cell__O2.luau": {
-      "bytes": 2159,
-      "lines": 101
-    },
-    "semantic/deinline_returned_local_leaves__O0.luau": {
-      "bytes": 526,
+    "semantic/deinline_literal_argument_twins__O1.luau": {
+      "bytes": 585,
       "lines": 34
     },
-    "semantic/deinline_returned_local_leaves__O1.luau": {
-      "bytes": 563,
-      "lines": 33
+    "semantic/deinline_literal_argument_twins__O2.luau": {
+      "bytes": 837,
+      "lines": 37
     },
-    "semantic/deinline_returned_local_leaves__O2.luau": {
-      "bytes": 677,
+    "semantic/deinline_literal_argument_upvalue__O0.luau": {
+      "bytes": 616,
+      "lines": 36
+    },
+    "semantic/deinline_literal_argument_upvalue__O1.luau": {
+      "bytes": 616,
+      "lines": 36
+    },
+    "semantic/deinline_literal_argument_upvalue__O2.luau": {
+      "bytes": 720,
+      "lines": 36
+    },
+    "semantic/deinline_lookup_names_and_setter_flags__O0.luau": {
+      "bytes": 1606,
+      "lines": 68
+    },
+    "semantic/deinline_lookup_names_and_setter_flags__O1.luau": {
+      "bytes": 1612,
+      "lines": 68
+    },
+    "semantic/deinline_lookup_names_and_setter_flags__O2.luau": {
+      "bytes": 2148,
+      "lines": 71
+    },
+    "semantic/deinline_loop_variable_captured__O0.luau": {
+      "bytes": 384,
+      "lines": 15
+    },
+    "semantic/deinline_loop_variable_captured__O1.luau": {
+      "bytes": 384,
+      "lines": 15
+    },
+    "semantic/deinline_loop_variable_captured__O2.luau": {
+      "bytes": 460,
+      "lines": 15
+    },
+    "semantic/deinline_merged_result_branches__O0.luau": {
+      "bytes": 2064,
+      "lines": 108
+    },
+    "semantic/deinline_merged_result_branches__O1.luau": {
+      "bytes": 2066,
+      "lines": 108
+    },
+    "semantic/deinline_merged_result_branches__O2.luau": {
+      "bytes": 2310,
+      "lines": 115
+    },
+    "semantic/deinline_method_receiver_read_late__O0.luau": {
+      "bytes": 304,
+      "lines": 18
+    },
+    "semantic/deinline_method_receiver_read_late__O1.luau": {
+      "bytes": 304,
+      "lines": 18
+    },
+    "semantic/deinline_method_receiver_read_late__O2.luau": {
+      "bytes": 530,
+      "lines": 23
+    },
+    "semantic/deinline_nested_and_adjacent_copies__O0.luau": {
+      "bytes": 778,
+      "lines": 36
+    },
+    "semantic/deinline_nested_and_adjacent_copies__O1.luau": {
+      "bytes": 778,
+      "lines": 36
+    },
+    "semantic/deinline_nested_and_adjacent_copies__O2.luau": {
+      "bytes": 1157,
+      "lines": 36
+    },
+    "semantic/deinline_ordered_leading_reads__O0.luau": {
+      "bytes": 1428,
+      "lines": 53
+    },
+    "semantic/deinline_ordered_leading_reads__O1.luau": {
+      "bytes": 1414,
+      "lines": 53
+    },
+    "semantic/deinline_ordered_leading_reads__O2.luau": {
+      "bytes": 1800,
+      "lines": 53
+    },
+    "semantic/deinline_orphan_function__O0.luau": {
+      "bytes": 518,
+      "lines": 29
+    },
+    "semantic/deinline_orphan_function__O1.luau": {
+      "bytes": 514,
+      "lines": 29
+    },
+    "semantic/deinline_orphan_function__O2.luau": {
+      "bytes": 752,
       "lines": 25
     },
-    "semantic/deinline_returned_locals_share_result__O0.luau": {
-      "bytes": 721,
+    "semantic/deinline_own_local_loop_exit__O0.luau": {
+      "bytes": 641,
       "lines": 39
+    },
+    "semantic/deinline_own_local_loop_exit__O1.luau": {
+      "bytes": 641,
+      "lines": 39
+    },
+    "semantic/deinline_own_local_loop_exit__O2.luau": {
+      "bytes": 924,
+      "lines": 39
+    },
+    "semantic/deinline_pow_specialization__O0.luau": {
+      "bytes": 650,
+      "lines": 30
+    },
+    "semantic/deinline_pow_specialization__O1.luau": {
+      "bytes": 649,
+      "lines": 31
+    },
+    "semantic/deinline_pow_specialization__O2.luau": {
+      "bytes": 810,
+      "lines": 32
+    },
+    "semantic/deinline_probe_embedded_host__O0.luau": {
+      "bytes": 293,
+      "lines": 13
+    },
+    "semantic/deinline_probe_embedded_host__O1.luau": {
+      "bytes": 293,
+      "lines": 13
+    },
+    "semantic/deinline_probe_embedded_host__O2.luau": {
+      "bytes": 472,
+      "lines": 13
+    },
+    "semantic/deinline_result_stored_into_its_argument__O0.luau": {
+      "bytes": 1620,
+      "lines": 88
+    },
+    "semantic/deinline_result_stored_into_its_argument__O1.luau": {
+      "bytes": 1620,
+      "lines": 88
+    },
+    "semantic/deinline_result_stored_into_its_argument__O2.luau": {
+      "bytes": 2134,
+      "lines": 95
+    },
+    "semantic/deinline_returned_cell__O0.luau": {
+      "bytes": 1551,
+      "lines": 86
+    },
+    "semantic/deinline_returned_cell__O1.luau": {
+      "bytes": 1616,
+      "lines": 88
+    },
+    "semantic/deinline_returned_cell__O2.luau": {
+      "bytes": 2147,
+      "lines": 87
+    },
+    "semantic/deinline_returned_local_leaves__O0.luau": {
+      "bytes": 539,
+      "lines": 28
+    },
+    "semantic/deinline_returned_local_leaves__O1.luau": {
+      "bytes": 533,
+      "lines": 24
+    },
+    "semantic/deinline_returned_local_leaves__O2.luau": {
+      "bytes": 697,
+      "lines": 24
+    },
+    "semantic/deinline_returned_locals_share_result__O0.luau": {
+      "bytes": 744,
+      "lines": 35
     },
     "semantic/deinline_returned_locals_share_result__O1.luau": {
-      "bytes": 721,
-      "lines": 39
+      "bytes": 744,
+      "lines": 35
     },
     "semantic/deinline_returned_locals_share_result__O2.luau": {
-      "bytes": 844,
-      "lines": 38
+      "bytes": 849,
+      "lines": 36
     },
     "semantic/deinline_returns_distributed_and_short_circuit__O0.luau": {
-      "bytes": 1544,
-      "lines": 78
+      "bytes": 1628,
+      "lines": 68
     },
     "semantic/deinline_returns_distributed_and_short_circuit__O1.luau": {
-      "bytes": 1569,
-      "lines": 73
+      "bytes": 1595,
+      "lines": 68
     },
     "semantic/deinline_returns_distributed_and_short_circuit__O2.luau": {
-      "bytes": 1836,
-      "lines": 73
+      "bytes": 1830,
+      "lines": 68
     },
     "semantic/deinline_returns_written_parameter__O0.luau": {
       "bytes": 715,
-      "lines": 37
+      "lines": 31
     },
     "semantic/deinline_returns_written_parameter__O1.luau": {
-      "bytes": 709,
-      "lines": 38
+      "bytes": 713,
+      "lines": 31
     },
     "semantic/deinline_returns_written_parameter__O2.luau": {
-      "bytes": 894,
-      "lines": 38
+      "bytes": 898,
+      "lines": 31
     },
     "semantic/deinline_seeded_constant_arguments__O0.luau": {
-      "bytes": 581,
-      "lines": 37
+      "bytes": 587,
+      "lines": 30
     },
     "semantic/deinline_seeded_constant_arguments__O1.luau": {
-      "bytes": 581,
-      "lines": 37
+      "bytes": 587,
+      "lines": 30
     },
     "semantic/deinline_seeded_constant_arguments__O2.luau": {
-      "bytes": 685,
-      "lines": 37
+      "bytes": 692,
+      "lines": 31
     },
     "semantic/deinline_select_folded_for_truth__O0.luau": {
-      "bytes": 402,
-      "lines": 28
+      "bytes": 395,
+      "lines": 27
     },
     "semantic/deinline_select_folded_for_truth__O1.luau": {
-      "bytes": 402,
-      "lines": 28
+      "bytes": 401,
+      "lines": 27
     },
     "semantic/deinline_select_folded_for_truth__O2.luau": {
-      "bytes": 513,
-      "lines": 28
+      "bytes": 512,
+      "lines": 27
     },
     "semantic/deinline_select_helper_in_expression__O0.luau": {
-      "bytes": 375,
-      "lines": 31
+      "bytes": 382,
+      "lines": 29
     },
     "semantic/deinline_select_helper_in_expression__O1.luau": {
-      "bytes": 375,
-      "lines": 31
+      "bytes": 382,
+      "lines": 29
     },
     "semantic/deinline_select_helper_in_expression__O2.luau": {
-      "bytes": 450,
-      "lines": 31
+      "bytes": 458,
+      "lines": 30
     },
     "semantic/deinline_select_with_truthy_arguments__O0.luau": {
-      "bytes": 776,
-      "lines": 42
+      "bytes": 820,
+      "lines": 43
     },
     "semantic/deinline_select_with_truthy_arguments__O1.luau": {
-      "bytes": 777,
-      "lines": 41
+      "bytes": 816,
+      "lines": 43
     },
     "semantic/deinline_select_with_truthy_arguments__O2.luau": {
-      "bytes": 985,
-      "lines": 41
+      "bytes": 1024,
+      "lines": 43
     },
     "semantic/deinline_select_with_truthy_arms__O0.luau": {
-      "bytes": 389,
-      "lines": 16
+      "bytes": 419,
+      "lines": 18
     },
     "semantic/deinline_select_with_truthy_arms__O1.luau": {
-      "bytes": 389,
-      "lines": 16
+      "bytes": 419,
+      "lines": 18
     },
     "semantic/deinline_select_with_truthy_arms__O2.luau": {
-      "bytes": 464,
-      "lines": 15
+      "bytes": 465,
+      "lines": 16
     },
     "semantic/deinline_specialization_outside_copies__O0.luau": {
-      "bytes": 1178,
-      "lines": 71
+      "bytes": 1177,
+      "lines": 67
     },
     "semantic/deinline_specialization_outside_copies__O1.luau": {
-      "bytes": 1192,
-      "lines": 69
+      "bytes": 1170,
+      "lines": 67
     },
     "semantic/deinline_specialization_outside_copies__O2.luau": {
-      "bytes": 1511,
-      "lines": 72
+      "bytes": 1485,
+      "lines": 70
     },
     "semantic/deinline_specialized_copies__O0.luau": {
       "bytes": 1197,
-      "lines": 75
+      "lines": 65
     },
     "semantic/deinline_specialized_copies__O1.luau": {
-      "bytes": 1211,
-      "lines": 75
+      "bytes": 1193,
+      "lines": 65
     },
     "semantic/deinline_specialized_copies__O2.luau": {
-      "bytes": 1537,
-      "lines": 82
+      "bytes": 1551,
+      "lines": 65
     },
     "semantic/deinline_specialized_returned_value__O0.luau": {
-      "bytes": 687,
-      "lines": 33
+      "bytes": 716,
+      "lines": 36
     },
     "semantic/deinline_specialized_returned_value__O1.luau": {
-      "bytes": 695,
-      "lines": 33
-    },
-    "semantic/deinline_specialized_returned_value__O2.luau": {
-      "bytes": 827,
-      "lines": 33
-    },
-    "semantic/deinline_store_rebuilt_below_its_caller_copy__O0.luau": {
-      "bytes": 1993,
-      "lines": 97
-    },
-    "semantic/deinline_store_rebuilt_below_its_caller_copy__O1.luau": {
-      "bytes": 2013,
-      "lines": 95
-    },
-    "semantic/deinline_store_rebuilt_below_its_caller_copy__O2.luau": {
-      "bytes": 2198,
-      "lines": 95
-    },
-    "semantic/deinline_stored_and_folded_sites__O0.luau": {
-      "bytes": 998,
-      "lines": 73
-    },
-    "semantic/deinline_stored_and_folded_sites__O1.luau": {
-      "bytes": 998,
-      "lines": 73
-    },
-    "semantic/deinline_stored_and_folded_sites__O2.luau": {
-      "bytes": 1479,
-      "lines": 83
-    },
-    "semantic/deinline_trailing_false_flag_left_out__O0.luau": {
-      "bytes": 1489,
-      "lines": 97
-    },
-    "semantic/deinline_trailing_false_flag_left_out__O1.luau": {
-      "bytes": 1489,
-      "lines": 97
-    },
-    "semantic/deinline_trailing_false_flag_left_out__O2.luau": {
-      "bytes": 1886,
-      "lines": 98
-    },
-    "semantic/deinline_tuple_flipped_guard__O0.luau": {
-      "bytes": 609,
-      "lines": 45
-    },
-    "semantic/deinline_tuple_flipped_guard__O1.luau": {
-      "bytes": 609,
-      "lines": 45
-    },
-    "semantic/deinline_tuple_flipped_guard__O2.luau": {
-      "bytes": 851,
-      "lines": 45
-    },
-    "semantic/deinline_tuple_literal_result_declared_later__O0.luau": {
-      "bytes": 663,
-      "lines": 33
-    },
-    "semantic/deinline_tuple_literal_result_declared_later__O1.luau": {
-      "bytes": 663,
-      "lines": 33
-    },
-    "semantic/deinline_tuple_literal_result_declared_later__O2.luau": {
-      "bytes": 881,
-      "lines": 33
-    },
-    "semantic/deinline_tuple_result_shared_closure__O0.luau": {
-      "bytes": 702,
-      "lines": 38
-    },
-    "semantic/deinline_tuple_result_shared_closure__O1.luau": {
-      "bytes": 702,
-      "lines": 38
-    },
-    "semantic/deinline_tuple_result_shared_closure__O2.luau": {
-      "bytes": 913,
-      "lines": 52
-    },
-    "semantic/deinline_tuple_returns__O0.luau": {
-      "bytes": 1187,
-      "lines": 73
-    },
-    "semantic/deinline_tuple_returns__O1.luau": {
-      "bytes": 1222,
-      "lines": 69
-    },
-    "semantic/deinline_tuple_returns__O2.luau": {
-      "bytes": 1689,
-      "lines": 69
-    },
-    "semantic/deinline_tuple_through_branches__O0.luau": {
-      "bytes": 788,
-      "lines": 49
-    },
-    "semantic/deinline_tuple_through_branches__O1.luau": {
-      "bytes": 788,
-      "lines": 49
-    },
-    "semantic/deinline_tuple_through_branches__O2.luau": {
-      "bytes": 1244,
-      "lines": 57
-    },
-    "semantic/deinline_typeof_default_left_out__O0.luau": {
-      "bytes": 560,
-      "lines": 28
-    },
-    "semantic/deinline_typeof_default_left_out__O1.luau": {
-      "bytes": 566,
-      "lines": 28
-    },
-    "semantic/deinline_typeof_default_left_out__O2.luau": {
-      "bytes": 726,
-      "lines": 28
-    },
-    "semantic/deinline_value_moves_into_its_reader__O0.luau": {
-      "bytes": 738,
-      "lines": 41
-    },
-    "semantic/deinline_value_moves_into_its_reader__O1.luau": {
-      "bytes": 751,
-      "lines": 39
-    },
-    "semantic/deinline_value_moves_into_its_reader__O2.luau": {
-      "bytes": 1053,
-      "lines": 39
-    },
-    "semantic/deinline_value_sites_without_prefix_limit__O0.luau": {
-      "bytes": 2047,
-      "lines": 118
-    },
-    "semantic/deinline_value_sites_without_prefix_limit__O1.luau": {
-      "bytes": 2039,
-      "lines": 115
-    },
-    "semantic/deinline_value_sites_without_prefix_limit__O2.luau": {
-      "bytes": 2665,
-      "lines": 131
-    },
-    "semantic/deinline_vararg_forwarding__O0.luau": {
-      "bytes": 683,
-      "lines": 32
-    },
-    "semantic/deinline_vararg_forwarding__O1.luau": {
-      "bytes": 683,
-      "lines": 32
-    },
-    "semantic/deinline_vararg_forwarding__O2.luau": {
-      "bytes": 787,
-      "lines": 32
-    },
-    "semantic/deinline_vector_arguments__O0.luau": {
-      "bytes": 756,
-      "lines": 32
-    },
-    "semantic/deinline_vector_arguments__O1.luau": {
-      "bytes": 756,
-      "lines": 32
-    },
-    "semantic/deinline_vector_arguments__O2.luau": {
-      "bytes": 1000,
+      "bytes": 698,
       "lines": 34
     },
+    "semantic/deinline_specialized_returned_value__O2.luau": {
+      "bytes": 830,
+      "lines": 34
+    },
+    "semantic/deinline_store_rebuilt_below_its_caller_copy__O0.luau": {
+      "bytes": 1996,
+      "lines": 81
+    },
+    "semantic/deinline_store_rebuilt_below_its_caller_copy__O1.luau": {
+      "bytes": 1992,
+      "lines": 81
+    },
+    "semantic/deinline_store_rebuilt_below_its_caller_copy__O2.luau": {
+      "bytes": 2192,
+      "lines": 88
+    },
+    "semantic/deinline_stored_and_folded_sites__O0.luau": {
+      "bytes": 977,
+      "lines": 63
+    },
+    "semantic/deinline_stored_and_folded_sites__O1.luau": {
+      "bytes": 977,
+      "lines": 63
+    },
+    "semantic/deinline_stored_and_folded_sites__O2.luau": {
+      "bytes": 1405,
+      "lines": 73
+    },
+    "semantic/deinline_trailing_false_flag_left_out__O0.luau": {
+      "bytes": 1455,
+      "lines": 81
+    },
+    "semantic/deinline_trailing_false_flag_left_out__O1.luau": {
+      "bytes": 1457,
+      "lines": 81
+    },
+    "semantic/deinline_trailing_false_flag_left_out__O2.luau": {
+      "bytes": 1924,
+      "lines": 87
+    },
+    "semantic/deinline_tuple_flipped_guard__O0.luau": {
+      "bytes": 615,
+      "lines": 35
+    },
+    "semantic/deinline_tuple_flipped_guard__O1.luau": {
+      "bytes": 615,
+      "lines": 35
+    },
+    "semantic/deinline_tuple_flipped_guard__O2.luau": {
+      "bytes": 919,
+      "lines": 38
+    },
+    "semantic/deinline_tuple_literal_result_declared_later__O0.luau": {
+      "bytes": 658,
+      "lines": 26
+    },
+    "semantic/deinline_tuple_literal_result_declared_later__O1.luau": {
+      "bytes": 658,
+      "lines": 26
+    },
+    "semantic/deinline_tuple_literal_result_declared_later__O2.luau": {
+      "bytes": 879,
+      "lines": 29
+    },
+    "semantic/deinline_tuple_result_shared_closure__O0.luau": {
+      "bytes": 712,
+      "lines": 30
+    },
+    "semantic/deinline_tuple_result_shared_closure__O1.luau": {
+      "bytes": 712,
+      "lines": 30
+    },
+    "semantic/deinline_tuple_result_shared_closure__O2.luau": {
+      "bytes": 1103,
+      "lines": 37
+    },
+    "semantic/deinline_tuple_returns__O0.luau": {
+      "bytes": 1213,
+      "lines": 58
+    },
+    "semantic/deinline_tuple_returns__O1.luau": {
+      "bytes": 1217,
+      "lines": 58
+    },
+    "semantic/deinline_tuple_returns__O2.luau": {
+      "bytes": 1700,
+      "lines": 58
+    },
+    "semantic/deinline_tuple_through_branches__O0.luau": {
+      "bytes": 786,
+      "lines": 39
+    },
+    "semantic/deinline_tuple_through_branches__O1.luau": {
+      "bytes": 786,
+      "lines": 39
+    },
+    "semantic/deinline_tuple_through_branches__O2.luau": {
+      "bytes": 1254,
+      "lines": 49
+    },
+    "semantic/deinline_typeof_default_left_out__O0.luau": {
+      "bytes": 567,
+      "lines": 20
+    },
+    "semantic/deinline_typeof_default_left_out__O1.luau": {
+      "bytes": 567,
+      "lines": 20
+    },
+    "semantic/deinline_typeof_default_left_out__O2.luau": {
+      "bytes": 728,
+      "lines": 21
+    },
+    "semantic/deinline_value_moves_into_its_reader__O0.luau": {
+      "bytes": 769,
+      "lines": 36
+    },
+    "semantic/deinline_value_moves_into_its_reader__O1.luau": {
+      "bytes": 763,
+      "lines": 36
+    },
+    "semantic/deinline_value_moves_into_its_reader__O2.luau": {
+      "bytes": 1066,
+      "lines": 37
+    },
+    "semantic/deinline_value_sites_without_prefix_limit__O0.luau": {
+      "bytes": 2063,
+      "lines": 88
+    },
+    "semantic/deinline_value_sites_without_prefix_limit__O1.luau": {
+      "bytes": 2028,
+      "lines": 88
+    },
+    "semantic/deinline_value_sites_without_prefix_limit__O2.luau": {
+      "bytes": 2540,
+      "lines": 92
+    },
+    "semantic/deinline_vararg_forwarding__O0.luau": {
+      "bytes": 722,
+      "lines": 30
+    },
+    "semantic/deinline_vararg_forwarding__O1.luau": {
+      "bytes": 720,
+      "lines": 30
+    },
+    "semantic/deinline_vararg_forwarding__O2.luau": {
+      "bytes": 824,
+      "lines": 30
+    },
+    "semantic/deinline_vector_arguments__O0.luau": {
+      "bytes": 799,
+      "lines": 27
+    },
+    "semantic/deinline_vector_arguments__O1.luau": {
+      "bytes": 791,
+      "lines": 27
+    },
+    "semantic/deinline_vector_arguments__O2.luau": {
+      "bytes": 1039,
+      "lines": 30
+    },
     "semantic/deinline_void_guard_polarity__O0.luau": {
-      "bytes": 832,
-      "lines": 33
+      "bytes": 846,
+      "lines": 32
     },
     "semantic/deinline_void_guard_polarity__O1.luau": {
-      "bytes": 832,
-      "lines": 33
+      "bytes": 844,
+      "lines": 32
     },
     "semantic/deinline_void_guard_polarity__O2.luau": {
-      "bytes": 1026,
+      "bytes": 1024,
       "lines": 33
     },
     "semantic/deinline_written_literal_keeps_folded_copy__O0.luau": {
-      "bytes": 465,
-      "lines": 20
-    },
-    "semantic/deinline_written_literal_keeps_folded_copy__O1.luau": {
-      "bytes": 465,
-      "lines": 20
-    },
-    "semantic/deinline_written_literal_keeps_folded_copy__O2.luau": {
-      "bytes": 477,
-      "lines": 20
-    },
-    "semantic/deinline_written_out_beside_copy__O0.luau": {
-      "bytes": 566,
-      "lines": 18
-    },
-    "semantic/deinline_written_out_beside_copy__O1.luau": {
-      "bytes": 566,
-      "lines": 18
-    },
-    "semantic/deinline_written_out_beside_copy__O2.luau": {
-      "bytes": 640,
+      "bytes": 478,
       "lines": 17
     },
+    "semantic/deinline_written_literal_keeps_folded_copy__O1.luau": {
+      "bytes": 476,
+      "lines": 17
+    },
+    "semantic/deinline_written_literal_keeps_folded_copy__O2.luau": {
+      "bytes": 488,
+      "lines": 17
+    },
+    "semantic/deinline_written_out_beside_copy__O0.luau": {
+      "bytes": 564,
+      "lines": 16
+    },
+    "semantic/deinline_written_out_beside_copy__O1.luau": {
+      "bytes": 564,
+      "lines": 16
+    },
+    "semantic/deinline_written_out_beside_copy__O2.luau": {
+      "bytes": 639,
+      "lines": 16
+    },
     "semantic/deinline_written_parameter_alias__O0.luau": {
-      "bytes": 1129,
-      "lines": 81
+      "bytes": 1174,
+      "lines": 65
     },
     "semantic/deinline_written_parameter_alias__O1.luau": {
-      "bytes": 1111,
-      "lines": 81
+      "bytes": 1154,
+      "lines": 65
     },
     "semantic/deinline_written_parameter_alias__O2.luau": {
-      "bytes": 1737,
-      "lines": 123
+      "bytes": 1665,
+      "lines": 65
     },
     "semantic/deinline_written_parameter_live_outside__O0.luau": {
-      "bytes": 1263,
-      "lines": 105
+      "bytes": 1241,
+      "lines": 88
     },
     "semantic/deinline_written_parameter_live_outside__O1.luau": {
-      "bytes": 1298,
-      "lines": 105
+      "bytes": 1237,
+      "lines": 88
     },
     "semantic/deinline_written_parameter_live_outside__O2.luau": {
-      "bytes": 1885,
-      "lines": 156
+      "bytes": 1831,
+      "lines": 109
     },
     "semantic/drained_field_positional_slot__O0.luau": {
-      "bytes": 121,
-      "lines": 9
+      "bytes": 120,
+      "lines": 8
     },
     "semantic/drained_field_positional_slot__O1.luau": {
-      "bytes": 121,
-      "lines": 9
+      "bytes": 120,
+      "lines": 8
     },
     "semantic/drained_field_positional_slot__O2.luau": {
-      "bytes": 121,
-      "lines": 9
+      "bytes": 120,
+      "lines": 8
     },
     "semantic/duplicate_local_multi_assign__O0.luau": {
-      "bytes": 153,
-      "lines": 6
+      "bytes": 158,
+      "lines": 8
     },
     "semantic/duplicate_local_multi_assign__O1.luau": {
-      "bytes": 153,
-      "lines": 6
+      "bytes": 158,
+      "lines": 8
     },
     "semantic/duplicate_local_multi_assign__O2.luau": {
-      "bytes": 265,
-      "lines": 9
+      "bytes": 234,
+      "lines": 8
     },
     "semantic/duptable_earlier_gc_placeholder__O0.luau": {
-      "bytes": 576,
-      "lines": 43
+      "bytes": 543,
+      "lines": 34
     },
     "semantic/duptable_earlier_gc_placeholder__O1.luau": {
-      "bytes": 576,
-      "lines": 43
+      "bytes": 543,
+      "lines": 34
     },
     "semantic/duptable_earlier_gc_placeholder__O2.luau": {
-      "bytes": 578,
-      "lines": 43
+      "bytes": 543,
+      "lines": 34
     },
     "semantic/duptable_gc_placeholder__O0.luau": {
-      "bytes": 982,
-      "lines": 54
+      "bytes": 640,
+      "lines": 23
     },
     "semantic/duptable_gc_placeholder__O1.luau": {
-      "bytes": 982,
-      "lines": 54
+      "bytes": 640,
+      "lines": 23
     },
     "semantic/duptable_gc_placeholder__O2.luau": {
-      "bytes": 984,
-      "lines": 54
+      "bytes": 640,
+      "lines": 23
     },
     "semantic/dynamic_environment__O0.luau": {
-      "bytes": 168,
-      "lines": 11
+      "bytes": 158,
+      "lines": 9
     },
     "semantic/dynamic_environment__O1.luau": {
-      "bytes": 168,
-      "lines": 11
+      "bytes": 158,
+      "lines": 9
     },
     "semantic/dynamic_environment__O2.luau": {
-      "bytes": 168,
-      "lines": 11
+      "bytes": 158,
+      "lines": 9
     },
     "semantic/embedded_field_read_before_prefix__O0.luau": {
-      "bytes": 228,
+      "bytes": 201,
       "lines": 12
     },
     "semantic/embedded_field_read_before_prefix__O1.luau": {
-      "bytes": 228,
+      "bytes": 201,
       "lines": 12
     },
     "semantic/embedded_field_read_before_prefix__O2.luau": {
-      "bytes": 330,
+      "bytes": 325,
       "lines": 14
     },
     "semantic/embedded_global_read_before_prefix__O0.luau": {
-      "bytes": 193,
-      "lines": 10
-    },
-    "semantic/embedded_global_read_before_prefix__O1.luau": {
-      "bytes": 193,
-      "lines": 10
-    },
-    "semantic/embedded_global_read_before_prefix__O2.luau": {
-      "bytes": 206,
+      "bytes": 159,
       "lines": 11
     },
+    "semantic/embedded_global_read_before_prefix__O1.luau": {
+      "bytes": 159,
+      "lines": 11
+    },
+    "semantic/embedded_global_read_before_prefix__O2.luau": {
+      "bytes": 235,
+      "lines": 12
+    },
     "semantic/embedded_helper_value__O0.luau": {
-      "bytes": 479,
-      "lines": 29
+      "bytes": 502,
+      "lines": 26
     },
     "semantic/embedded_helper_value__O1.luau": {
-      "bytes": 469,
-      "lines": 28
+      "bytes": 500,
+      "lines": 26
     },
     "semantic/embedded_helper_value__O2.luau": {
-      "bytes": 665,
-      "lines": 29
+      "bytes": 660,
+      "lines": 26
     },
     "semantic/embedded_prefix_order__O0.luau": {
-      "bytes": 288,
-      "lines": 23
+      "bytes": 274,
+      "lines": 21
     },
     "semantic/embedded_prefix_order__O1.luau": {
-      "bytes": 288,
-      "lines": 23
+      "bytes": 274,
+      "lines": 21
     },
     "semantic/embedded_prefix_order__O2.luau": {
-      "bytes": 364,
-      "lines": 24
+      "bytes": 350,
+      "lines": 22
     },
     "semantic/embedded_value_multi_target__O0.luau": {
-      "bytes": 242,
+      "bytes": 248,
       "lines": 13
     },
     "semantic/embedded_value_multi_target__O1.luau": {
-      "bytes": 242,
+      "bytes": 248,
       "lines": 13
     },
     "semantic/embedded_value_multi_target__O2.luau": {
-      "bytes": 392,
+      "bytes": 398,
       "lines": 13
     },
     "semantic/embedded_value_multi_target_helper__O0.luau": {
-      "bytes": 243,
+      "bytes": 249,
       "lines": 16
     },
     "semantic/embedded_value_multi_target_helper__O1.luau": {
-      "bytes": 243,
+      "bytes": 249,
       "lines": 16
     },
     "semantic/embedded_value_multi_target_helper__O2.luau": {
-      "bytes": 447,
-      "lines": 18
+      "bytes": 428,
+      "lines": 16
     },
     "semantic/event_parameter_roles__O0.luau": {
-      "bytes": 787,
-      "lines": 36
+      "bytes": 780,
+      "lines": 31
     },
     "semantic/event_parameter_roles__O1.luau": {
-      "bytes": 787,
-      "lines": 36
+      "bytes": 780,
+      "lines": 31
     },
     "semantic/event_parameter_roles__O2.luau": {
-      "bytes": 1096,
-      "lines": 46
+      "bytes": 1023,
+      "lines": 32
     },
     "semantic/exact_fraction_constants__O0.luau": {
-      "bytes": 1253,
-      "lines": 55
+      "bytes": 1309,
+      "lines": 54
     },
     "semantic/exact_fraction_constants__O1.luau": {
-      "bytes": 1250,
-      "lines": 55
+      "bytes": 1302,
+      "lines": 54
     },
     "semantic/exact_fraction_constants__O2.luau": {
-      "bytes": 1982,
-      "lines": 51
+      "bytes": 2037,
+      "lines": 55
     },
     "semantic/expr_deinline_negated_comparison__O0.luau": {
-      "bytes": 371,
-      "lines": 22
+      "bytes": 368,
+      "lines": 19
     },
     "semantic/expr_deinline_negated_comparison__O1.luau": {
-      "bytes": 371,
-      "lines": 22
+      "bytes": 368,
+      "lines": 19
     },
     "semantic/expr_deinline_negated_comparison__O2.luau": {
-      "bytes": 474,
-      "lines": 21
+      "bytes": 473,
+      "lines": 20
     },
     "semantic/fall_off_helper_arity__O0.luau": {
-      "bytes": 580,
-      "lines": 33
+      "bytes": 519,
+      "lines": 31
     },
     "semantic/fall_off_helper_arity__O1.luau": {
-      "bytes": 580,
-      "lines": 33
+      "bytes": 519,
+      "lines": 31
     },
     "semantic/fall_off_helper_arity__O2.luau": {
-      "bytes": 797,
-      "lines": 45
+      "bytes": 826,
+      "lines": 33
     },
     "semantic/fastcall_alias_snapshot__O0.luau": {
-      "bytes": 616,
-      "lines": 29
+      "bytes": 586,
+      "lines": 27
     },
     "semantic/fastcall_alias_snapshot__O1.luau": {
-      "bytes": 616,
-      "lines": 29
+      "bytes": 582,
+      "lines": 27
     },
     "semantic/fastcall_alias_snapshot__O2.luau": {
-      "bytes": 606,
-      "lines": 29
+      "bytes": 572,
+      "lines": 27
     },
     "semantic/fastcall_argument_order__O0.luau": {
-      "bytes": 322,
-      "lines": 12
+      "bytes": 339,
+      "lines": 11
     },
     "semantic/fastcall_argument_order__O1.luau": {
-      "bytes": 322,
-      "lines": 12
+      "bytes": 324,
+      "lines": 11
     },
     "semantic/fastcall_argument_order__O2.luau": {
-      "bytes": 554,
-      "lines": 18
+      "bytes": 484,
+      "lines": 11
     },
     "semantic/fastcall_captured_register_read__O0.luau": {
-      "bytes": 176,
+      "bytes": 178,
       "lines": 10
     },
     "semantic/fastcall_captured_register_read__O1.luau": {
-      "bytes": 150,
+      "bytes": 176,
       "lines": 10
     },
     "semantic/fastcall_captured_register_read__O2.luau": {
-      "bytes": 150,
+      "bytes": 176,
       "lines": 10
     },
     "semantic/fastcall_multret_argument_copied__O0.luau": {
-      "bytes": 223,
-      "lines": 13
+      "bytes": 224,
+      "lines": 12
     },
     "semantic/fastcall_multret_argument_copied__O1.luau": {
-      "bytes": 210,
-      "lines": 13
+      "bytes": 222,
+      "lines": 12
     },
     "semantic/fastcall_multret_argument_copied__O2.luau": {
-      "bytes": 210,
-      "lines": 13
+      "bytes": 222,
+      "lines": 12
     },
     "semantic/first_read_argument_hoist__O0.luau": {
-      "bytes": 677,
+      "bytes": 697,
       "lines": 34
     },
     "semantic/first_read_argument_hoist__O1.luau": {
-      "bytes": 675,
-      "lines": 35
+      "bytes": 689,
+      "lines": 34
     },
     "semantic/first_read_argument_hoist__O2.luau": {
-      "bytes": 1046,
+      "bytes": 1057,
       "lines": 33
     },
     "semantic/first_read_captured_operand__O0.luau": {
-      "bytes": 250,
-      "lines": 13
+      "bytes": 257,
+      "lines": 12
     },
     "semantic/first_read_captured_operand__O1.luau": {
-      "bytes": 255,
-      "lines": 14
+      "bytes": 257,
+      "lines": 12
     },
     "semantic/first_read_captured_operand__O2.luau": {
-      "bytes": 330,
-      "lines": 14
+      "bytes": 332,
+      "lines": 12
     },
     "semantic/first_read_captured_statement__O0.luau": {
-      "bytes": 204,
+      "bytes": 200,
       "lines": 12
     },
     "semantic/first_read_captured_statement__O1.luau": {
-      "bytes": 209,
-      "lines": 13
+      "bytes": 200,
+      "lines": 12
     },
     "semantic/first_read_captured_statement__O2.luau": {
-      "bytes": 285,
+      "bytes": 277,
       "lines": 14
     },
     "semantic/first_read_captured_store__O0.luau": {
-      "bytes": 174,
+      "bytes": 170,
       "lines": 13
     },
     "semantic/first_read_captured_store__O1.luau": {
-      "bytes": 177,
-      "lines": 14
+      "bytes": 170,
+      "lines": 13
     },
     "semantic/first_read_captured_store__O2.luau": {
-      "bytes": 252,
-      "lines": 14
+      "bytes": 245,
+      "lines": 13
     },
     "semantic/first_read_statement_hoist__O0.luau": {
-      "bytes": 814,
-      "lines": 49
+      "bytes": 820,
+      "lines": 45
     },
     "semantic/first_read_statement_hoist__O1.luau": {
-      "bytes": 818,
-      "lines": 50
+      "bytes": 816,
+      "lines": 45
     },
     "semantic/first_read_statement_hoist__O2.luau": {
-      "bytes": 1280,
-      "lines": 56
+      "bytes": 1193,
+      "lines": 46
     },
     "semantic/flattened_do_blocks_register_limit__O0.luau": {
-      "bytes": 1385,
-      "lines": 142
+      "bytes": 1573,
+      "lines": 333
     },
     "semantic/flattened_do_blocks_register_limit__O1.luau": {
-      "bytes": 1385,
-      "lines": 142
+      "bytes": 1573,
+      "lines": 333
     },
     "semantic/flattened_do_blocks_register_limit__O2.luau": {
-      "bytes": 1385,
-      "lines": 142
+      "bytes": 1573,
+      "lines": 333
     },
     "semantic/folded_constant_argument__O0.luau": {
-      "bytes": 1003,
-      "lines": 48
+      "bytes": 1004,
+      "lines": 45
     },
     "semantic/folded_constant_argument__O1.luau": {
-      "bytes": 1003,
-      "lines": 48
+      "bytes": 1004,
+      "lines": 45
     },
     "semantic/folded_constant_argument__O2.luau": {
-      "bytes": 1445,
-      "lines": 48
+      "bytes": 1451,
+      "lines": 50
     },
     "semantic/format_call_statement__O0.luau": {
-      "bytes": 78,
-      "lines": 6
+      "bytes": 77,
+      "lines": 5
     },
     "semantic/format_call_statement__O1.luau": {
-      "bytes": 78,
-      "lines": 6
+      "bytes": 77,
+      "lines": 5
     },
     "semantic/format_call_statement__O2.luau": {
-      "bytes": 153,
-      "lines": 6
+      "bytes": 152,
+      "lines": 5
     },
     "semantic/fractions_over_source_denominators__O0.luau": {
-      "bytes": 582,
-      "lines": 37
+      "bytes": 598,
+      "lines": 34
     },
     "semantic/fractions_over_source_denominators__O1.luau": {
-      "bytes": 576,
-      "lines": 37
+      "bytes": 590,
+      "lines": 34
     },
     "semantic/fractions_over_source_denominators__O2.luau": {
-      "bytes": 652,
-      "lines": 37
+      "bytes": 666,
+      "lines": 34
     },
     "semantic/fresh_closure_capture_read_global__O0.luau": {
-      "bytes": 412,
-      "lines": 33
+      "bytes": 404,
+      "lines": 29
     },
     "semantic/fresh_closure_capture_read_global__O1.luau": {
-      "bytes": 296,
-      "lines": 23
+      "bytes": 290,
+      "lines": 21
     },
     "semantic/fresh_closure_capture_read_global__O2.luau": {
-      "bytes": 308,
-      "lines": 26
+      "bytes": 502,
+      "lines": 25
     },
     "semantic/function_from_debug_info_writes_cell__O0.luau": {
-      "bytes": 233,
+      "bytes": 223,
       "lines": 19
     },
     "semantic/function_from_debug_info_writes_cell__O1.luau": {
-      "bytes": 233,
+      "bytes": 223,
       "lines": 19
     },
     "semantic/function_from_debug_info_writes_cell__O2.luau": {
-      "bytes": 233,
+      "bytes": 223,
       "lines": 19
     },
     "semantic/generic_break_found__O0.luau": {
-      "bytes": 489,
-      "lines": 36
+      "bytes": 516,
+      "lines": 27
     },
     "semantic/generic_break_found__O1.luau": {
-      "bytes": 489,
-      "lines": 36
+      "bytes": 516,
+      "lines": 27
     },
     "semantic/generic_break_found__O2.luau": {
-      "bytes": 489,
-      "lines": 36
+      "bytes": 516,
+      "lines": 27
     },
     "semantic/generic_for_iterates_local_call__O0.luau": {
-      "bytes": 322,
+      "bytes": 329,
       "lines": 24
     },
     "semantic/generic_for_iterates_local_call__O1.luau": {
-      "bytes": 322,
+      "bytes": 329,
       "lines": 24
     },
     "semantic/generic_for_iterates_local_call__O2.luau": {
-      "bytes": 299,
-      "lines": 23
+      "bytes": 446,
+      "lines": 25
     },
     "semantic/generic_loop_body_only_breaks__O0.luau": {
-      "bytes": 386,
-      "lines": 29
+      "bytes": 398,
+      "lines": 31
     },
     "semantic/generic_loop_body_only_breaks__O1.luau": {
-      "bytes": 359,
-      "lines": 27
+      "bytes": 372,
+      "lines": 30
     },
     "semantic/generic_loop_body_only_breaks__O2.luau": {
-      "bytes": 562,
-      "lines": 38
+      "bytes": 615,
+      "lines": 39
     },
     "semantic/generic_loop_global_generator__O0.luau": {
-      "bytes": 13340,
-      "lines": 1110
+      "bytes": 13355,
+      "lines": 1109
     },
     "semantic/generic_loop_global_generator__O1.luau": {
-      "bytes": 13340,
-      "lines": 1110
+      "bytes": 13355,
+      "lines": 1109
     },
     "semantic/generic_loop_global_generator__O2.luau": {
-      "bytes": 13342,
-      "lines": 1110
+      "bytes": 13355,
+      "lines": 1109
     },
     "semantic/generic_loop_result_keeps_outer_value__O0.luau": {
-      "bytes": 358,
-      "lines": 22
+      "bytes": 370,
+      "lines": 20
     },
     "semantic/generic_loop_result_keeps_outer_value__O1.luau": {
-      "bytes": 358,
-      "lines": 22
+      "bytes": 370,
+      "lines": 20
     },
     "semantic/generic_loop_result_keeps_outer_value__O2.luau": {
-      "bytes": 538,
-      "lines": 40
+      "bytes": 562,
+      "lines": 39
     },
     "semantic/import_alias_error_timing__O0.luau": {
-      "bytes": 131,
-      "lines": 7
+      "bytes": 136,
+      "lines": 6
     },
     "semantic/import_alias_error_timing__O1.luau": {
-      "bytes": 131,
-      "lines": 7
+      "bytes": 136,
+      "lines": 6
     },
     "semantic/import_alias_error_timing__O2.luau": {
-      "bytes": 131,
-      "lines": 7
+      "bytes": 136,
+      "lines": 6
     },
     "semantic/import_alias_field_reassigned__O0.luau": {
-      "bytes": 279,
-      "lines": 14
+      "bytes": 213,
+      "lines": 13
     },
     "semantic/import_alias_field_reassigned__O1.luau": {
-      "bytes": 279,
-      "lines": 14
+      "bytes": 213,
+      "lines": 13
     },
     "semantic/import_alias_field_reassigned__O2.luau": {
-      "bytes": 322,
-      "lines": 17
+      "bytes": 256,
+      "lines": 16
     },
     "semantic/import_alias_script_globals__O0.luau": {
-      "bytes": 479,
-      "lines": 33
+      "bytes": 496,
+      "lines": 28
     },
     "semantic/import_alias_script_globals__O1.luau": {
-      "bytes": 479,
-      "lines": 33
+      "bytes": 496,
+      "lines": 28
     },
     "semantic/import_alias_script_globals__O2.luau": {
-      "bytes": 500,
-      "lines": 36
+      "bytes": 573,
+      "lines": 28
     },
     "semantic/import_callee_alias__O0.luau": {
-      "bytes": 323,
+      "bytes": 338,
       "lines": 17
     },
     "semantic/import_callee_alias__O1.luau": {
-      "bytes": 323,
+      "bytes": 338,
       "lines": 17
     },
     "semantic/import_callee_alias__O2.luau": {
-      "bytes": 591,
-      "lines": 20
+      "bytes": 517,
+      "lines": 17
     },
     "semantic/import_lookup_may_raise__O0.luau": {
-      "bytes": 370,
-      "lines": 19
+      "bytes": 372,
+      "lines": 16
     },
     "semantic/import_lookup_may_raise__O1.luau": {
-      "bytes": 370,
-      "lines": 19
+      "bytes": 363,
+      "lines": 16
     },
     "semantic/import_lookup_may_raise__O2.luau": {
-      "bytes": 374,
-      "lines": 19
+      "bytes": 363,
+      "lines": 16
     },
     "semantic/incoming_operand_read_timing__O0.luau": {
-      "bytes": 4298,
-      "lines": 222
+      "bytes": 4530,
+      "lines": 239
     },
     "semantic/incoming_operand_read_timing__O1.luau": {
-      "bytes": 4282,
-      "lines": 221
-    },
-    "semantic/incoming_operand_read_timing__O2.luau": {
-      "bytes": 4654,
+      "bytes": 4506,
       "lines": 238
     },
+    "semantic/incoming_operand_read_timing__O2.luau": {
+      "bytes": 4514,
+      "lines": 242
+    },
     "semantic/inferred_call_comment_on_its_first_line__O0.luau": {
-      "bytes": 895,
-      "lines": 57
+      "bytes": 962,
+      "lines": 42
     },
     "semantic/inferred_call_comment_on_its_first_line__O1.luau": {
-      "bytes": 895,
-      "lines": 57
+      "bytes": 955,
+      "lines": 42
     },
     "semantic/inferred_call_comment_on_its_first_line__O2.luau": {
-      "bytes": 1069,
-      "lines": 59
+      "bytes": 1115,
+      "lines": 43
     },
     "semantic/inferred_call_comments__O0.luau": {
-      "bytes": 1519,
-      "lines": 83
+      "bytes": 1578,
+      "lines": 73
     },
     "semantic/inferred_call_comments__O1.luau": {
-      "bytes": 1519,
-      "lines": 83
+      "bytes": 1578,
+      "lines": 73
     },
     "semantic/inferred_call_comments__O2.luau": {
-      "bytes": 1879,
-      "lines": 83
+      "bytes": 1892,
+      "lines": 75
     },
     "semantic/inner_loop_continues_outer__O0.luau": {
-      "bytes": 428,
-      "lines": 32
+      "bytes": 416,
+      "lines": 26
     },
     "semantic/inner_loop_continues_outer__O1.luau": {
-      "bytes": 428,
-      "lines": 32
+      "bytes": 416,
+      "lines": 26
     },
     "semantic/inner_loop_continues_outer__O2.luau": {
-      "bytes": 557,
-      "lines": 31
+      "bytes": 550,
+      "lines": 28
     },
     "semantic/interpolated_string_in_last_position__O0.luau": {
-      "bytes": 896,
-      "lines": 34
+      "bytes": 949,
+      "lines": 36
     },
     "semantic/interpolated_string_in_last_position__O1.luau": {
-      "bytes": 896,
-      "lines": 34
+      "bytes": 944,
+      "lines": 36
     },
     "semantic/interpolated_string_in_last_position__O2.luau": {
-      "bytes": 930,
-      "lines": 34
+      "bytes": 1019,
+      "lines": 36
     },
     "semantic/iter_metamethod_order__O0.luau": {
-      "bytes": 468,
-      "lines": 31
+      "bytes": 462,
+      "lines": 28
     },
     "semantic/iter_metamethod_order__O1.luau": {
-      "bytes": 468,
-      "lines": 31
+      "bytes": 462,
+      "lines": 28
     },
     "semantic/iter_metamethod_order__O2.luau": {
-      "bytes": 556,
-      "lines": 29
+      "bytes": 551,
+      "lines": 27
     },
     "semantic/late_control_flow_shapes__O0.luau": {
-      "bytes": 1304,
-      "lines": 105
+      "bytes": 1223,
+      "lines": 88
     },
     "semantic/late_control_flow_shapes__O1.luau": {
-      "bytes": 1260,
-      "lines": 101
+      "bytes": 1212,
+      "lines": 86
     },
     "semantic/late_control_flow_shapes__O2.luau": {
-      "bytes": 1702,
-      "lines": 95
+      "bytes": 1633,
+      "lines": 84
     },
     "semantic/late_register_read_captured__O0.luau": {
-      "bytes": 143,
-      "lines": 9
+      "bytes": 163,
+      "lines": 10
     },
     "semantic/late_register_read_captured__O1.luau": {
-      "bytes": 137,
+      "bytes": 163,
       "lines": 10
     },
     "semantic/late_register_read_captured__O2.luau": {
-      "bytes": 137,
+      "bytes": 163,
       "lines": 10
     },
     "semantic/library_fetch_with_replaced_library__O0.luau": {
-      "bytes": 176,
-      "lines": 15
+      "bytes": 175,
+      "lines": 13
     },
     "semantic/library_fetch_with_replaced_library__O1.luau": {
-      "bytes": 176,
-      "lines": 15
+      "bytes": 175,
+      "lines": 13
     },
     "semantic/library_fetch_with_replaced_library__O2.luau": {
-      "bytes": 176,
-      "lines": 15
+      "bytes": 175,
+      "lines": 13
     },
     "semantic/live_self_updates__O0.luau": {
-      "bytes": 848,
-      "lines": 55
+      "bytes": 867,
+      "lines": 48
     },
     "semantic/live_self_updates__O1.luau": {
-      "bytes": 848,
-      "lines": 55
+      "bytes": 867,
+      "lines": 48
     },
     "semantic/live_self_updates__O2.luau": {
-      "bytes": 882,
-      "lines": 56
+      "bytes": 1046,
+      "lines": 48
     },
     "semantic/local_tuple_helper__O0.luau": {
-      "bytes": 1320,
+      "bytes": 1349,
       "lines": 79
     },
     "semantic/local_tuple_helper__O1.luau": {
-      "bytes": 1368,
-      "lines": 85
+      "bytes": 1356,
+      "lines": 78
     },
     "semantic/local_tuple_helper__O2.luau": {
-      "bytes": 1894,
-      "lines": 99
+      "bytes": 1927,
+      "lines": 88
     },
     "semantic/locals_past_the_limit_take_if_expressions__O0.luau": {
-      "bytes": 3817,
-      "lines": 177
+      "bytes": 4370,
+      "lines": 357
     },
     "semantic/locals_past_the_limit_take_if_expressions__O1.luau": {
-      "bytes": 3771,
-      "lines": 175
+      "bytes": 4322,
+      "lines": 355
     },
     "semantic/locals_past_the_limit_take_if_expressions__O2.luau": {
-      "bytes": 4055,
-      "lines": 192
+      "bytes": 4456,
+      "lines": 371
     },
     "semantic/long_accumulation_chain__O0.luau": {
-      "bytes": 12422,
-      "lines": 28
+      "bytes": 18453,
+      "lines": 3028
     },
     "semantic/long_accumulation_chain__O1.luau": {
-      "bytes": 12422,
-      "lines": 28
+      "bytes": 18453,
+      "lines": 3028
     },
     "semantic/long_accumulation_chain__O2.luau": {
-      "bytes": 12424,
-      "lines": 28
+      "bytes": 18453,
+      "lines": 3028
     },
     "semantic/long_bracket_prose_only__O0.luau": {
       "bytes": 378,
@@ -2393,355 +2393,355 @@
       "lines": 11
     },
     "semantic/long_condition_wrapping__O0.luau": {
-      "bytes": 1373,
-      "lines": 66
+      "bytes": 1368,
+      "lines": 59
     },
     "semantic/long_condition_wrapping__O1.luau": {
-      "bytes": 1373,
-      "lines": 66
+      "bytes": 1368,
+      "lines": 59
     },
     "semantic/long_condition_wrapping__O2.luau": {
-      "bytes": 1443,
-      "lines": 66
+      "bytes": 1438,
+      "lines": 59
     },
     "semantic/long_function_upvalue_reads__O0.luau": {
-      "bytes": 54321,
-      "lines": 4818
+      "bytes": 53717,
+      "lines": 4214
     },
     "semantic/long_function_upvalue_reads__O1.luau": {
-      "bytes": 54326,
-      "lines": 4819
+      "bytes": 53717,
+      "lines": 4214
     },
     "semantic/long_function_upvalue_reads__O2.luau": {
-      "bytes": 71175,
-      "lines": 4818
+      "bytes": 70567,
+      "lines": 4214
     },
     "semantic/loop_after_breaking_for__O0.luau": {
-      "bytes": 262,
-      "lines": 24
+      "bytes": 273,
+      "lines": 21
     },
     "semantic/loop_after_breaking_for__O1.luau": {
-      "bytes": 238,
-      "lines": 22
+      "bytes": 231,
+      "lines": 19
     },
     "semantic/loop_after_breaking_for__O2.luau": {
-      "bytes": 354,
-      "lines": 16
+      "bytes": 402,
+      "lines": 17
     },
     "semantic/loop_breaking_at_once_after_a_swap__O0.luau": {
-      "bytes": 934,
+      "bytes": 959,
       "lines": 70
     },
     "semantic/loop_breaking_at_once_after_a_swap__O1.luau": {
-      "bytes": 711,
-      "lines": 53
+      "bytes": 959,
+      "lines": 70
     },
     "semantic/loop_breaking_at_once_after_a_swap__O2.luau": {
-      "bytes": 1016,
-      "lines": 95
+      "bytes": 1077,
+      "lines": 77
     },
     "semantic/loop_capture_post_loop_swap__O0.luau": {
-      "bytes": 177,
-      "lines": 14
+      "bytes": 203,
+      "lines": 11
     },
     "semantic/loop_capture_post_loop_swap__O1.luau": {
-      "bytes": 177,
-      "lines": 14
+      "bytes": 203,
+      "lines": 11
     },
     "semantic/loop_capture_post_loop_swap__O2.luau": {
-      "bytes": 263,
-      "lines": 24
+      "bytes": 283,
+      "lines": 19
     },
     "semantic/loop_capture_post_loop_write__O0.luau": {
-      "bytes": 533,
-      "lines": 47
+      "bytes": 534,
+      "lines": 33
     },
     "semantic/loop_capture_post_loop_write__O1.luau": {
-      "bytes": 553,
-      "lines": 47
+      "bytes": 530,
+      "lines": 33
     },
     "semantic/loop_capture_post_loop_write__O2.luau": {
-      "bytes": 535,
-      "lines": 48
+      "bytes": 553,
+      "lines": 34
     },
     "semantic/loop_carried_cell_declared_before_loop__O0.luau": {
-      "bytes": 2403,
-      "lines": 174
+      "bytes": 2395,
+      "lines": 142
     },
     "semantic/loop_carried_cell_declared_before_loop__O1.luau": {
-      "bytes": 2403,
-      "lines": 174
+      "bytes": 2393,
+      "lines": 142
     },
     "semantic/loop_carried_cell_declared_before_loop__O2.luau": {
-      "bytes": 2403,
-      "lines": 174
+      "bytes": 2393,
+      "lines": 142
     },
     "semantic/loop_exit_after_continue_and_break__O0.luau": {
-      "bytes": 2543,
-      "lines": 185
+      "bytes": 2476,
+      "lines": 143
     },
     "semantic/loop_exit_after_continue_and_break__O1.luau": {
-      "bytes": 2551,
-      "lines": 187
+      "bytes": 2476,
+      "lines": 143
     },
     "semantic/loop_exit_after_continue_and_break__O2.luau": {
-      "bytes": 2630,
-      "lines": 187
+      "bytes": 2646,
+      "lines": 160
     },
     "semantic/loop_result_exports__O0.luau": {
-      "bytes": 1356,
-      "lines": 86
+      "bytes": 1282,
+      "lines": 71
     },
     "semantic/loop_result_exports__O1.luau": {
-      "bytes": 1356,
-      "lines": 86
+      "bytes": 1279,
+      "lines": 71
     },
     "semantic/loop_result_exports__O2.luau": {
-      "bytes": 1719,
-      "lines": 129
+      "bytes": 1823,
+      "lines": 109
     },
     "semantic/loop_return_flag__O0.luau": {
-      "bytes": 665,
-      "lines": 53
+      "bytes": 646,
+      "lines": 43
     },
     "semantic/loop_return_flag__O1.luau": {
-      "bytes": 665,
-      "lines": 53
+      "bytes": 643,
+      "lines": 43
     },
     "semantic/loop_return_flag__O2.luau": {
-      "bytes": 948,
-      "lines": 53
+      "bytes": 931,
+      "lines": 48
     },
     "semantic/loop_return_skips_loop_tail__O0.luau": {
-      "bytes": 838,
-      "lines": 79
+      "bytes": 791,
+      "lines": 52
     },
     "semantic/loop_return_skips_loop_tail__O1.luau": {
-      "bytes": 838,
-      "lines": 79
+      "bytes": 791,
+      "lines": 52
     },
     "semantic/loop_return_skips_loop_tail__O2.luau": {
-      "bytes": 1999,
-      "lines": 188
+      "bytes": 1111,
+      "lines": 59
     },
     "semantic/loop_return_value__O0.luau": {
-      "bytes": 1188,
-      "lines": 78
+      "bytes": 1208,
+      "lines": 65
     },
     "semantic/loop_return_value__O1.luau": {
-      "bytes": 1188,
-      "lines": 78
+      "bytes": 1208,
+      "lines": 65
     },
     "semantic/loop_return_value__O2.luau": {
-      "bytes": 2220,
-      "lines": 133
+      "bytes": 1736,
+      "lines": 65
     },
     "semantic/loop_shapes__O0.luau": {
-      "bytes": 3135,
-      "lines": 232
+      "bytes": 3077,
+      "lines": 175
     },
     "semantic/loop_shapes__O1.luau": {
-      "bytes": 3147,
-      "lines": 235
+      "bytes": 3075,
+      "lines": 175
     },
     "semantic/loop_shapes__O2.luau": {
-      "bytes": 3904,
-      "lines": 261
+      "bytes": 3472,
+      "lines": 176
     },
     "semantic/loop_shared_return__O0.luau": {
-      "bytes": 2357,
-      "lines": 163
+      "bytes": 2389,
+      "lines": 138
     },
     "semantic/loop_shared_return__O1.luau": {
-      "bytes": 2359,
-      "lines": 163
+      "bytes": 2389,
+      "lines": 138
     },
     "semantic/loop_shared_return__O2.luau": {
-      "bytes": 3133,
-      "lines": 168
+      "bytes": 3067,
+      "lines": 151
     },
     "semantic/loop_swap_with_later_capture__O0.luau": {
-      "bytes": 432,
-      "lines": 34
+      "bytes": 428,
+      "lines": 28
     },
     "semantic/loop_swap_with_later_capture__O1.luau": {
-      "bytes": 437,
-      "lines": 34
+      "bytes": 426,
+      "lines": 28
     },
     "semantic/loop_swap_with_later_capture__O2.luau": {
-      "bytes": 443,
-      "lines": 36
+      "bytes": 519,
+      "lines": 31
     },
     "semantic/loop_swaps_of_captured_locals__O0.luau": {
-      "bytes": 618,
-      "lines": 48
+      "bytes": 627,
+      "lines": 40
     },
     "semantic/loop_swaps_of_captured_locals__O1.luau": {
-      "bytes": 618,
-      "lines": 48
+      "bytes": 627,
+      "lines": 40
     },
     "semantic/loop_swaps_of_captured_locals__O2.luau": {
-      "bytes": 697,
-      "lines": 48
+      "bytes": 702,
+      "lines": 40
     },
     "semantic/multi_line_elements_one_per_line__O0.luau": {
-      "bytes": 850,
-      "lines": 57
+      "bytes": 852,
+      "lines": 51
     },
     "semantic/multi_line_elements_one_per_line__O1.luau": {
       "bytes": 850,
-      "lines": 57
+      "lines": 53
     },
     "semantic/multi_line_elements_one_per_line__O2.luau": {
       "bytes": 850,
-      "lines": 57
+      "lines": 53
     },
     "semantic/multiline_string_keys__O0.luau": {
-      "bytes": 140,
-      "lines": 6
+      "bytes": 139,
+      "lines": 5
     },
     "semantic/multiline_string_keys__O1.luau": {
-      "bytes": 95,
-      "lines": 6
+      "bytes": 94,
+      "lines": 5
     },
     "semantic/multiline_string_keys__O2.luau": {
-      "bytes": 95,
-      "lines": 6
+      "bytes": 94,
+      "lines": 5
     },
     "semantic/naming_branch_consensus__O0.luau": {
-      "bytes": 1262,
-      "lines": 81
+      "bytes": 1231,
+      "lines": 63
     },
     "semantic/naming_branch_consensus__O1.luau": {
-      "bytes": 1253,
-      "lines": 79
+      "bytes": 1228,
+      "lines": 60
     },
     "semantic/naming_branch_consensus__O2.luau": {
-      "bytes": 1695,
-      "lines": 84
+      "bytes": 1741,
+      "lines": 64
     },
     "semantic/naming_builtin_spellings_never_capture__O0.luau": {
-      "bytes": 625,
-      "lines": 28
+      "bytes": 658,
+      "lines": 33
     },
     "semantic/naming_builtin_spellings_never_capture__O1.luau": {
-      "bytes": 625,
-      "lines": 28
+      "bytes": 654,
+      "lines": 33
     },
     "semantic/naming_builtin_spellings_never_capture__O2.luau": {
-      "bytes": 622,
-      "lines": 28
+      "bytes": 647,
+      "lines": 33
     },
     "semantic/naming_cooldown_timestamp_from_zero__O0.luau": {
-      "bytes": 382,
-      "lines": 24
+      "bytes": 386,
+      "lines": 21
     },
     "semantic/naming_cooldown_timestamp_from_zero__O1.luau": {
-      "bytes": 397,
-      "lines": 24
+      "bytes": 386,
+      "lines": 21
     },
     "semantic/naming_cooldown_timestamp_from_zero__O2.luau": {
-      "bytes": 397,
-      "lines": 24
+      "bytes": 386,
+      "lines": 21
     },
     "semantic/naming_counter_compaction_respects_captures__O0.luau": {
-      "bytes": 549,
-      "lines": 39
+      "bytes": 577,
+      "lines": 35
     },
     "semantic/naming_counter_compaction_respects_captures__O1.luau": {
-      "bytes": 549,
-      "lines": 39
+      "bytes": 575,
+      "lines": 35
     },
     "semantic/naming_counter_compaction_respects_captures__O2.luau": {
-      "bytes": 777,
-      "lines": 47
+      "bytes": 821,
+      "lines": 44
     },
     "semantic/naming_irregular_collections__O0.luau": {
-      "bytes": 463,
-      "lines": 29
+      "bytes": 460,
+      "lines": 24
     },
     "semantic/naming_irregular_collections__O1.luau": {
-      "bytes": 463,
-      "lines": 29
+      "bytes": 458,
+      "lines": 24
     },
     "semantic/naming_irregular_collections__O2.luau": {
-      "bytes": 463,
-      "lines": 29
+      "bytes": 458,
+      "lines": 24
     },
     "semantic/naming_literal_object_name__O0.luau": {
-      "bytes": 508,
-      "lines": 28
+      "bytes": 515,
+      "lines": 25
     },
     "semantic/naming_literal_object_name__O1.luau": {
-      "bytes": 416,
-      "lines": 20
+      "bytes": 501,
+      "lines": 26
     },
     "semantic/naming_literal_object_name__O2.luau": {
-      "bytes": 416,
-      "lines": 20
+      "bytes": 501,
+      "lines": 26
     },
     "semantic/naming_mixed_screaming_and_builtin_plurals__O0.luau": {
-      "bytes": 778,
-      "lines": 35
+      "bytes": 780,
+      "lines": 33
     },
     "semantic/naming_mixed_screaming_and_builtin_plurals__O1.luau": {
-      "bytes": 778,
-      "lines": 35
+      "bytes": 780,
+      "lines": 33
     },
     "semantic/naming_mixed_screaming_and_builtin_plurals__O2.luau": {
-      "bytes": 928,
-      "lines": 41
+      "bytes": 926,
+      "lines": 33
     },
     "semantic/naming_sequential_bindings_stay_distinct__O0.luau": {
-      "bytes": 376,
-      "lines": 24
+      "bytes": 377,
+      "lines": 23
     },
     "semantic/naming_sequential_bindings_stay_distinct__O1.luau": {
-      "bytes": 376,
-      "lines": 24
+      "bytes": 375,
+      "lines": 23
     },
     "semantic/naming_sequential_bindings_stay_distinct__O2.luau": {
-      "bytes": 460,
-      "lines": 27
+      "bytes": 523,
+      "lines": 23
     },
     "semantic/naming_suffixes_from_evidence_stay__O0.luau": {
-      "bytes": 1140,
-      "lines": 52
+      "bytes": 1169,
+      "lines": 53
     },
     "semantic/naming_suffixes_from_evidence_stay__O1.luau": {
-      "bytes": 1140,
-      "lines": 52
+      "bytes": 1165,
+      "lines": 53
     },
     "semantic/naming_suffixes_from_evidence_stay__O2.luau": {
-      "bytes": 1246,
-      "lines": 52
+      "bytes": 1269,
+      "lines": 53
     },
     "semantic/naming_taken_name_falls_back__O0.luau": {
-      "bytes": 733,
-      "lines": 38
+      "bytes": 729,
+      "lines": 31
     },
     "semantic/naming_taken_name_falls_back__O1.luau": {
-      "bytes": 733,
-      "lines": 38
+      "bytes": 729,
+      "lines": 31
     },
     "semantic/naming_taken_name_falls_back__O2.luau": {
-      "bytes": 808,
-      "lines": 38
+      "bytes": 804,
+      "lines": 31
     },
     "semantic/naming_unused_bindings_keep_their_reads__O0.luau": {
-      "bytes": 633,
-      "lines": 36
+      "bytes": 643,
+      "lines": 31
     },
     "semantic/naming_unused_bindings_keep_their_reads__O1.luau": {
-      "bytes": 633,
-      "lines": 36
+      "bytes": 643,
+      "lines": 31
     },
     "semantic/naming_unused_bindings_keep_their_reads__O2.luau": {
-      "bytes": 708,
-      "lines": 36
+      "bytes": 718,
+      "lines": 31
     },
     "semantic/nan_sign_preserved__O0.luau": {
-      "bytes": 340,
+      "bytes": 354,
       "lines": 11
     },
     "semantic/nan_sign_preserved__O1.luau": {
@@ -2749,284 +2749,284 @@
       "lines": 11
     },
     "semantic/nan_sign_preserved__O2.luau": {
-      "bytes": 304,
+      "bytes": 296,
       "lines": 11
     },
     "semantic/native_builtin_environment__O0.luau": {
-      "bytes": 407,
-      "lines": 23
+      "bytes": 413,
+      "lines": 12
     },
     "semantic/native_builtin_environment__O1.luau": {
-      "bytes": 697,
-      "lines": 33
+      "bytes": 413,
+      "lines": 12
     },
     "semantic/native_builtin_environment__O2.luau": {
-      "bytes": 697,
-      "lines": 33
+      "bytes": 413,
+      "lines": 12
     },
     "semantic/native_builtin_literal_arguments__O0.luau": {
-      "bytes": 669,
-      "lines": 40
+      "bytes": 743,
+      "lines": 38
     },
     "semantic/native_builtin_literal_arguments__O1.luau": {
-      "bytes": 902,
-      "lines": 49
+      "bytes": 701,
+      "lines": 38
     },
     "semantic/native_builtin_literal_arguments__O2.luau": {
-      "bytes": 836,
-      "lines": 47
+      "bytes": 687,
+      "lines": 38
     },
     "semantic/native_builtin_site_arguments__O0.luau": {
-      "bytes": 6024,
-      "lines": 508
+      "bytes": 5850,
+      "lines": 488
     },
     "semantic/native_builtin_site_arguments__O1.luau": {
-      "bytes": 6094,
-      "lines": 514
+      "bytes": 5840,
+      "lines": 488
     },
     "semantic/native_builtin_site_arguments__O2.luau": {
-      "bytes": 6874,
-      "lines": 552
+      "bytes": 6929,
+      "lines": 511
     },
     "semantic/native_function_attribute__O0.luau": {
-      "bytes": 482,
-      "lines": 26
-    },
-    "semantic/native_function_attribute__O1.luau": {
-      "bytes": 482,
-      "lines": 26
-    },
-    "semantic/native_function_attribute__O2.luau": {
-      "bytes": 482,
-      "lines": 26
-    },
-    "semantic/native_module_hot_comment__O0.luau": {
-      "bytes": 136,
-      "lines": 12
-    },
-    "semantic/native_module_hot_comment__O1.luau": {
-      "bytes": 136,
-      "lines": 12
-    },
-    "semantic/native_module_hot_comment__O2.luau": {
-      "bytes": 136,
-      "lines": 12
-    },
-    "semantic/nested_calls_after_blocks__O0.luau": {
-      "bytes": 1710,
-      "lines": 99
-    },
-    "semantic/nested_calls_after_blocks__O1.luau": {
-      "bytes": 1710,
-      "lines": 99
-    },
-    "semantic/nested_calls_after_blocks__O2.luau": {
-      "bytes": 499,
-      "lines": 55
-    },
-    "semantic/nested_capture_argument__O0.luau": {
-      "bytes": 812,
-      "lines": 37
-    },
-    "semantic/nested_capture_argument__O1.luau": {
-      "bytes": 812,
-      "lines": 37
-    },
-    "semantic/nested_capture_argument__O2.luau": {
-      "bytes": 1421,
-      "lines": 46
-    },
-    "semantic/nested_exports__O0.luau": {
-      "bytes": 489,
-      "lines": 37
-    },
-    "semantic/nested_exports__O1.luau": {
-      "bytes": 489,
-      "lines": 37
-    },
-    "semantic/nested_exports__O2.luau": {
-      "bytes": 489,
-      "lines": 37
-    },
-    "semantic/nested_loop_exits_parent__O0.luau": {
-      "bytes": 381,
-      "lines": 36
-    },
-    "semantic/nested_loop_exits_parent__O1.luau": {
-      "bytes": 379,
-      "lines": 36
-    },
-    "semantic/nested_loop_exits_parent__O2.luau": {
-      "bytes": 351,
-      "lines": 33
-    },
-    "semantic/nested_rejected_format_calls__O0.luau": {
-      "bytes": 1048,
-      "lines": 59
-    },
-    "semantic/nested_rejected_format_calls__O1.luau": {
-      "bytes": 1048,
-      "lines": 59
-    },
-    "semantic/nested_rejected_format_calls__O2.luau": {
-      "bytes": 1048,
-      "lines": 59
-    },
-    "semantic/next_call_generic_for__O0.luau": {
-      "bytes": 863,
-      "lines": 63
-    },
-    "semantic/next_call_generic_for__O1.luau": {
-      "bytes": 839,
-      "lines": 58
-    },
-    "semantic/next_call_generic_for__O2.luau": {
-      "bytes": 1127,
-      "lines": 81
-    },
-    "semantic/numeric_for_init_reads_cell__O0.luau": {
-      "bytes": 553,
-      "lines": 42
-    },
-    "semantic/numeric_for_init_reads_cell__O1.luau": {
-      "bytes": 553,
-      "lines": 42
-    },
-    "semantic/numeric_for_init_reads_cell__O2.luau": {
-      "bytes": 565,
-      "lines": 40
-    },
-    "semantic/numeric_loop_return__O0.luau": {
-      "bytes": 2133,
-      "lines": 157
-    },
-    "semantic/numeric_loop_return__O1.luau": {
-      "bytes": 2133,
-      "lines": 157
-    },
-    "semantic/numeric_loop_return__O2.luau": {
-      "bytes": 3734,
-      "lines": 245
-    },
-    "semantic/numeric_loops_sharing_registers__O0.luau": {
-      "bytes": 298,
-      "lines": 29
-    },
-    "semantic/numeric_loops_sharing_registers__O1.luau": {
-      "bytes": 298,
-      "lines": 29
-    },
-    "semantic/numeric_loops_sharing_registers__O2.luau": {
-      "bytes": 338,
-      "lines": 34
-    },
-    "semantic/one_valued_call_parentheses__O0.luau": {
-      "bytes": 498,
-      "lines": 36
-    },
-    "semantic/one_valued_call_parentheses__O1.luau": {
-      "bytes": 498,
-      "lines": 36
-    },
-    "semantic/one_valued_call_parentheses__O2.luau": {
-      "bytes": 498,
-      "lines": 36
-    },
-    "semantic/one_variable_generic_loops_register_limit__O0.luau": {
-      "bytes": 2920,
-      "lines": 304
-    },
-    "semantic/one_variable_generic_loops_register_limit__O1.luau": {
-      "bytes": 2920,
-      "lines": 304
-    },
-    "semantic/one_variable_generic_loops_register_limit__O2.luau": {
-      "bytes": 2920,
-      "lines": 304
-    },
-    "semantic/outer_local_helpers__O0.luau": {
-      "bytes": 801,
-      "lines": 51
-    },
-    "semantic/outer_local_helpers__O1.luau": {
-      "bytes": 801,
-      "lines": 52
-    },
-    "semantic/outer_local_helpers__O2.luau": {
-      "bytes": 1073,
-      "lines": 51
-    },
-    "semantic/parallel_copy_cycle__O0.luau": {
-      "bytes": 363,
-      "lines": 30
-    },
-    "semantic/parallel_copy_cycle__O1.luau": {
-      "bytes": 363,
-      "lines": 30
-    },
-    "semantic/parallel_copy_cycle__O2.luau": {
-      "bytes": 304,
+      "bytes": 483,
       "lines": 25
     },
+    "semantic/native_function_attribute__O1.luau": {
+      "bytes": 483,
+      "lines": 25
+    },
+    "semantic/native_function_attribute__O2.luau": {
+      "bytes": 483,
+      "lines": 25
+    },
+    "semantic/native_module_hot_comment__O0.luau": {
+      "bytes": 140,
+      "lines": 10
+    },
+    "semantic/native_module_hot_comment__O1.luau": {
+      "bytes": 140,
+      "lines": 10
+    },
+    "semantic/native_module_hot_comment__O2.luau": {
+      "bytes": 140,
+      "lines": 10
+    },
+    "semantic/nested_calls_after_blocks__O0.luau": {
+      "bytes": 1679,
+      "lines": 75
+    },
+    "semantic/nested_calls_after_blocks__O1.luau": {
+      "bytes": 1679,
+      "lines": 75
+    },
+    "semantic/nested_calls_after_blocks__O2.luau": {
+      "bytes": 490,
+      "lines": 53
+    },
+    "semantic/nested_capture_argument__O0.luau": {
+      "bytes": 839,
+      "lines": 35
+    },
+    "semantic/nested_capture_argument__O1.luau": {
+      "bytes": 831,
+      "lines": 35
+    },
+    "semantic/nested_capture_argument__O2.luau": {
+      "bytes": 1247,
+      "lines": 38
+    },
+    "semantic/nested_exports__O0.luau": {
+      "bytes": 470,
+      "lines": 28
+    },
+    "semantic/nested_exports__O1.luau": {
+      "bytes": 470,
+      "lines": 28
+    },
+    "semantic/nested_exports__O2.luau": {
+      "bytes": 470,
+      "lines": 28
+    },
+    "semantic/nested_loop_exits_parent__O0.luau": {
+      "bytes": 382,
+      "lines": 35
+    },
+    "semantic/nested_loop_exits_parent__O1.luau": {
+      "bytes": 380,
+      "lines": 35
+    },
+    "semantic/nested_loop_exits_parent__O2.luau": {
+      "bytes": 352,
+      "lines": 32
+    },
+    "semantic/nested_rejected_format_calls__O0.luau": {
+      "bytes": 1055,
+      "lines": 58
+    },
+    "semantic/nested_rejected_format_calls__O1.luau": {
+      "bytes": 1055,
+      "lines": 58
+    },
+    "semantic/nested_rejected_format_calls__O2.luau": {
+      "bytes": 1055,
+      "lines": 58
+    },
+    "semantic/next_call_generic_for__O0.luau": {
+      "bytes": 1119,
+      "lines": 62
+    },
+    "semantic/next_call_generic_for__O1.luau": {
+      "bytes": 843,
+      "lines": 50
+    },
+    "semantic/next_call_generic_for__O2.luau": {
+      "bytes": 1071,
+      "lines": 50
+    },
+    "semantic/numeric_for_init_reads_cell__O0.luau": {
+      "bytes": 544,
+      "lines": 36
+    },
+    "semantic/numeric_for_init_reads_cell__O1.luau": {
+      "bytes": 542,
+      "lines": 36
+    },
+    "semantic/numeric_for_init_reads_cell__O2.luau": {
+      "bytes": 747,
+      "lines": 33
+    },
+    "semantic/numeric_loop_return__O0.luau": {
+      "bytes": 2151,
+      "lines": 137
+    },
+    "semantic/numeric_loop_return__O1.luau": {
+      "bytes": 2151,
+      "lines": 137
+    },
+    "semantic/numeric_loop_return__O2.luau": {
+      "bytes": 2960,
+      "lines": 138
+    },
+    "semantic/numeric_loops_sharing_registers__O0.luau": {
+      "bytes": 316,
+      "lines": 23
+    },
+    "semantic/numeric_loops_sharing_registers__O1.luau": {
+      "bytes": 316,
+      "lines": 23
+    },
+    "semantic/numeric_loops_sharing_registers__O2.luau": {
+      "bytes": 398,
+      "lines": 25
+    },
+    "semantic/one_valued_call_parentheses__O0.luau": {
+      "bytes": 514,
+      "lines": 29
+    },
+    "semantic/one_valued_call_parentheses__O1.luau": {
+      "bytes": 508,
+      "lines": 29
+    },
+    "semantic/one_valued_call_parentheses__O2.luau": {
+      "bytes": 508,
+      "lines": 29
+    },
+    "semantic/one_variable_generic_loops_register_limit__O0.luau": {
+      "bytes": 3092,
+      "lines": 483
+    },
+    "semantic/one_variable_generic_loops_register_limit__O1.luau": {
+      "bytes": 3092,
+      "lines": 483
+    },
+    "semantic/one_variable_generic_loops_register_limit__O2.luau": {
+      "bytes": 3092,
+      "lines": 483
+    },
+    "semantic/outer_local_helpers__O0.luau": {
+      "bytes": 826,
+      "lines": 48
+    },
+    "semantic/outer_local_helpers__O1.luau": {
+      "bytes": 820,
+      "lines": 48
+    },
+    "semantic/outer_local_helpers__O2.luau": {
+      "bytes": 1095,
+      "lines": 50
+    },
+    "semantic/parallel_copy_cycle__O0.luau": {
+      "bytes": 377,
+      "lines": 24
+    },
+    "semantic/parallel_copy_cycle__O1.luau": {
+      "bytes": 377,
+      "lines": 24
+    },
+    "semantic/parallel_copy_cycle__O2.luau": {
+      "bytes": 372,
+      "lines": 24
+    },
     "semantic/parameter_hole_multret__O0.luau": {
-      "bytes": 401,
+      "bytes": 254,
       "lines": 19
     },
     "semantic/parameter_hole_multret__O1.luau": {
-      "bytes": 401,
+      "bytes": 254,
       "lines": 19
     },
     "semantic/parameter_hole_multret__O2.luau": {
-      "bytes": 505,
-      "lines": 19
+      "bytes": 480,
+      "lines": 20
     },
     "semantic/paren_call_truncates_multret__O0.luau": {
-      "bytes": 123,
-      "lines": 9
+      "bytes": 121,
+      "lines": 7
     },
     "semantic/paren_call_truncates_multret__O1.luau": {
-      "bytes": 123,
-      "lines": 9
+      "bytes": 121,
+      "lines": 7
     },
     "semantic/paren_call_truncates_multret__O2.luau": {
-      "bytes": 118,
-      "lines": 8
+      "bytes": 196,
+      "lines": 7
     },
     "semantic/paren_statement_after_index_and_unary__O0.luau": {
-      "bytes": 768,
+      "bytes": 805,
       "lines": 32
     },
     "semantic/paren_statement_after_index_and_unary__O1.luau": {
-      "bytes": 743,
-      "lines": 32
-    },
-    "semantic/paren_statement_after_index_and_unary__O2.luau": {
-      "bytes": 739,
+      "bytes": 763,
       "lines": 31
     },
+    "semantic/paren_statement_after_index_and_unary__O2.luau": {
+      "bytes": 759,
+      "lines": 30
+    },
     "semantic/promise_advancers_capture_their_handlers__O0.luau": {
-      "bytes": 943,
-      "lines": 51
+      "bytes": 1029,
+      "lines": 41
     },
     "semantic/promise_advancers_capture_their_handlers__O1.luau": {
-      "bytes": 943,
-      "lines": 51
+      "bytes": 1025,
+      "lines": 41
     },
     "semantic/promise_advancers_capture_their_handlers__O2.luau": {
-      "bytes": 1284,
-      "lines": 60
+      "bytes": 1220,
+      "lines": 50
     },
     "semantic/proven_return_types__O0.luau": {
-      "bytes": 1227,
-      "lines": 66
+      "bytes": 1257,
+      "lines": 54
     },
     "semantic/proven_return_types__O1.luau": {
-      "bytes": 1227,
-      "lines": 66
+      "bytes": 1257,
+      "lines": 54
     },
     "semantic/proven_return_types__O2.luau": {
-      "bytes": 1392,
-      "lines": 64
+      "bytes": 1542,
+      "lines": 55
     },
     "semantic/readable_captured_choice__O0.luau": {
       "bytes": 408,
@@ -3041,172 +3041,172 @@
       "lines": 29
     },
     "semantic/readable_if_final_names__O0.luau": {
-      "bytes": 606,
-      "lines": 19
+      "bytes": 502,
+      "lines": 10
     },
     "semantic/readable_if_final_names__O1.luau": {
-      "bytes": 606,
-      "lines": 19
+      "bytes": 502,
+      "lines": 10
     },
     "semantic/readable_if_final_names__O2.luau": {
-      "bytes": 1037,
-      "lines": 26
+      "bytes": 634,
+      "lines": 10
     },
     "semantic/readable_if_values__O0.luau": {
-      "bytes": 798,
-      "lines": 42
+      "bytes": 839,
+      "lines": 38
     },
     "semantic/readable_if_values__O1.luau": {
-      "bytes": 809,
-      "lines": 42
+      "bytes": 837,
+      "lines": 38
     },
     "semantic/readable_if_values__O2.luau": {
-      "bytes": 1038,
-      "lines": 46
+      "bytes": 1135,
+      "lines": 38
     },
     "semantic/rebuilt_call_keeps_literal_sharing__O0.luau": {
-      "bytes": 858,
-      "lines": 49
+      "bytes": 841,
+      "lines": 44
     },
     "semantic/rebuilt_call_keeps_literal_sharing__O1.luau": {
-      "bytes": 858,
-      "lines": 49
+      "bytes": 841,
+      "lines": 44
     },
     "semantic/rebuilt_call_keeps_literal_sharing__O2.luau": {
-      "bytes": 1207,
-      "lines": 51
+      "bytes": 1279,
+      "lines": 48
     },
     "semantic/rebuilt_call_result_names__O0.luau": {
-      "bytes": 630,
+      "bytes": 653,
       "lines": 23
     },
     "semantic/rebuilt_call_result_names__O1.luau": {
-      "bytes": 630,
+      "bytes": 651,
       "lines": 23
     },
     "semantic/rebuilt_call_result_names__O2.luau": {
-      "bytes": 850,
-      "lines": 23
+      "bytes": 851,
+      "lines": 24
     },
     "semantic/recursive_local_function_in_loop__O0.luau": {
-      "bytes": 845,
-      "lines": 60
+      "bytes": 853,
+      "lines": 52
     },
     "semantic/recursive_local_function_in_loop__O1.luau": {
-      "bytes": 855,
-      "lines": 60
+      "bytes": 851,
+      "lines": 52
     },
     "semantic/recursive_local_function_in_loop__O2.luau": {
-      "bytes": 831,
-      "lines": 59
+      "bytes": 927,
+      "lines": 53
     },
     "semantic/recursive_local_function_in_value_branch__O0.luau": {
-      "bytes": 1042,
-      "lines": 77
+      "bytes": 1089,
+      "lines": 59
     },
     "semantic/recursive_local_function_in_value_branch__O1.luau": {
-      "bytes": 1018,
-      "lines": 73
+      "bytes": 1089,
+      "lines": 59
     },
     "semantic/recursive_local_function_in_value_branch__O2.luau": {
-      "bytes": 1328,
-      "lines": 108
+      "bytes": 1451,
+      "lines": 92
     },
     "semantic/register_store_target_after_value_call__O0.luau": {
-      "bytes": 488,
+      "bytes": 484,
       "lines": 36
     },
     "semantic/register_store_target_after_value_call__O1.luau": {
-      "bytes": 488,
+      "bytes": 484,
       "lines": 36
     },
     "semantic/register_store_target_after_value_call__O2.luau": {
-      "bytes": 696,
-      "lines": 36
-    },
-    "semantic/repeated_select_operand__O0.luau": {
-      "bytes": 428,
-      "lines": 23
-    },
-    "semantic/repeated_select_operand__O1.luau": {
-      "bytes": 428,
-      "lines": 23
-    },
-    "semantic/repeated_select_operand__O2.luau": {
-      "bytes": 359,
-      "lines": 22
-    },
-    "semantic/report_nested_numeric_accumulate__O0.luau": {
-      "bytes": 198,
-      "lines": 18
-    },
-    "semantic/report_nested_numeric_accumulate__O1.luau": {
-      "bytes": 198,
-      "lines": 18
-    },
-    "semantic/report_nested_numeric_accumulate__O2.luau": {
-      "bytes": 180,
-      "lines": 12
-    },
-    "semantic/report_repeat_break_in_numeric_for__O0.luau": {
-      "bytes": 510,
-      "lines": 43
-    },
-    "semantic/report_repeat_break_in_numeric_for__O1.luau": {
-      "bytes": 523,
-      "lines": 46
-    },
-    "semantic/report_repeat_break_in_numeric_for__O2.luau": {
-      "bytes": 448,
-      "lines": 36
-    },
-    "semantic/reroll_within_register_limit__O0.luau": {
-      "bytes": 1570,
-      "lines": 142
-    },
-    "semantic/reroll_within_register_limit__O1.luau": {
-      "bytes": 1570,
-      "lines": 142
-    },
-    "semantic/reroll_within_register_limit__O2.luau": {
-      "bytes": 1570,
-      "lines": 142
-    },
-    "semantic/reserved_list_slots_keep_keyed_entries__O0.luau": {
-      "bytes": 575,
-      "lines": 37
-    },
-    "semantic/reserved_list_slots_keep_keyed_entries__O1.luau": {
-      "bytes": 535,
-      "lines": 35
-    },
-    "semantic/reserved_list_slots_keep_keyed_entries__O2.luau": {
-      "bytes": 664,
+      "bytes": 694,
       "lines": 38
     },
+    "semantic/repeated_select_operand__O0.luau": {
+      "bytes": 409,
+      "lines": 16
+    },
+    "semantic/repeated_select_operand__O1.luau": {
+      "bytes": 409,
+      "lines": 16
+    },
+    "semantic/repeated_select_operand__O2.luau": {
+      "bytes": 409,
+      "lines": 16
+    },
+    "semantic/report_nested_numeric_accumulate__O0.luau": {
+      "bytes": 193,
+      "lines": 13
+    },
+    "semantic/report_nested_numeric_accumulate__O1.luau": {
+      "bytes": 193,
+      "lines": 13
+    },
+    "semantic/report_nested_numeric_accumulate__O2.luau": {
+      "bytes": 179,
+      "lines": 11
+    },
+    "semantic/report_repeat_break_in_numeric_for__O0.luau": {
+      "bytes": 515,
+      "lines": 40
+    },
+    "semantic/report_repeat_break_in_numeric_for__O1.luau": {
+      "bytes": 513,
+      "lines": 40
+    },
+    "semantic/report_repeat_break_in_numeric_for__O2.luau": {
+      "bytes": 415,
+      "lines": 21
+    },
+    "semantic/reroll_within_register_limit__O0.luau": {
+      "bytes": 2138,
+      "lines": 329
+    },
+    "semantic/reroll_within_register_limit__O1.luau": {
+      "bytes": 2138,
+      "lines": 329
+    },
+    "semantic/reroll_within_register_limit__O2.luau": {
+      "bytes": 2138,
+      "lines": 329
+    },
+    "semantic/reserved_list_slots_keep_keyed_entries__O0.luau": {
+      "bytes": 553,
+      "lines": 26
+    },
+    "semantic/reserved_list_slots_keep_keyed_entries__O1.luau": {
+      "bytes": 541,
+      "lines": 26
+    },
+    "semantic/reserved_list_slots_keep_keyed_entries__O2.luau": {
+      "bytes": 691,
+      "lines": 26
+    },
     "semantic/returned_local_helper__O0.luau": {
-      "bytes": 846,
-      "lines": 45
+      "bytes": 826,
+      "lines": 38
     },
     "semantic/returned_local_helper__O1.luau": {
-      "bytes": 846,
-      "lines": 45
+      "bytes": 818,
+      "lines": 38
     },
     "semantic/returned_local_helper__O2.luau": {
-      "bytes": 996,
-      "lines": 49
+      "bytes": 938,
+      "lines": 38
     },
     "semantic/returned_parameter_helper__O0.luau": {
-      "bytes": 497,
-      "lines": 35
+      "bytes": 522,
+      "lines": 32
     },
     "semantic/returned_parameter_helper__O1.luau": {
-      "bytes": 497,
-      "lines": 35
+      "bytes": 522,
+      "lines": 32
     },
     "semantic/returned_parameter_helper__O2.luau": {
-      "bytes": 749,
-      "lines": 36
+      "bytes": 766,
+      "lines": 32
     },
     "semantic/rewritten_helper_arity__O0.luau": {
       "bytes": 255,
@@ -3217,60 +3217,60 @@
       "lines": 18
     },
     "semantic/rewritten_helper_arity__O2.luau": {
-      "bytes": 348,
+      "bytes": 406,
       "lines": 18
     },
     "semantic/scoped_declarations_over_limit__O0.luau": {
-      "bytes": 19433,
-      "lines": 1900
+      "bytes": 19014,
+      "lines": 1479
     },
     "semantic/scoped_declarations_over_limit__O1.luau": {
-      "bytes": 19433,
-      "lines": 1900
+      "bytes": 19012,
+      "lines": 1479
     },
     "semantic/scoped_declarations_over_limit__O2.luau": {
-      "bytes": 19433,
-      "lines": 1900
+      "bytes": 19012,
+      "lines": 1479
     },
     "semantic/script_index_past_captured_read__O0.luau": {
-      "bytes": 166,
+      "bytes": 167,
       "lines": 11
     },
     "semantic/script_index_past_captured_read__O1.luau": {
-      "bytes": 166,
+      "bytes": 167,
       "lines": 11
     },
     "semantic/script_index_past_captured_read__O2.luau": {
-      "bytes": 166,
+      "bytes": 167,
       "lines": 11
     },
     "semantic/services_table_under_pressure__O0.luau": {
-      "bytes": 7577,
-      "lines": 409
+      "bytes": 7589,
+      "lines": 407
     },
     "semantic/services_table_under_pressure__O1.luau": {
-      "bytes": 4681,
-      "lines": 215
+      "bytes": 4675,
+      "lines": 212
     },
     "semantic/services_table_under_pressure__O2.luau": {
-      "bytes": 3350,
-      "lines": 216
+      "bytes": 3344,
+      "lines": 213
     },
     "semantic/short_tables_one_line__O0.luau": {
-      "bytes": 720,
-      "lines": 36
+      "bytes": 772,
+      "lines": 26
     },
     "semantic/short_tables_one_line__O1.luau": {
-      "bytes": 720,
-      "lines": 36
+      "bytes": 767,
+      "lines": 26
     },
     "semantic/short_tables_one_line__O2.luau": {
-      "bytes": 695,
-      "lines": 35
+      "bytes": 752,
+      "lines": 26
     },
     "semantic/signed_zero_key_after_nil_slot__O0.luau": {
-      "bytes": 820,
-      "lines": 47
+      "bytes": 792,
+      "lines": 43
     },
     "semantic/signed_zero_key_after_nil_slot__O1.luau": {
       "bytes": 820,
@@ -3281,556 +3281,556 @@
       "lines": 47
     },
     "semantic/signed_zero_key_kept_by_moved_entry__O0.luau": {
-      "bytes": 246,
-      "lines": 16
+      "bytes": 251,
+      "lines": 18
     },
     "semantic/signed_zero_key_kept_by_moved_entry__O1.luau": {
-      "bytes": 246,
-      "lines": 16
+      "bytes": 251,
+      "lines": 18
     },
     "semantic/signed_zero_key_kept_by_moved_entry__O2.luau": {
-      "bytes": 258,
-      "lines": 16
+      "bytes": 326,
+      "lines": 18
     },
     "semantic/signed_zero_operands__O0.luau": {
-      "bytes": 120,
-      "lines": 9
+      "bytes": 145,
+      "lines": 10
     },
     "semantic/signed_zero_operands__O1.luau": {
-      "bytes": 103,
-      "lines": 9
+      "bytes": 102,
+      "lines": 8
     },
     "semantic/signed_zero_operands__O2.luau": {
-      "bytes": 97,
-      "lines": 9
+      "bytes": 96,
+      "lines": 8
     },
     "semantic/signed_zero_table_keys__O0.luau": {
-      "bytes": 153,
+      "bytes": 186,
       "lines": 13
     },
     "semantic/signed_zero_table_keys__O1.luau": {
-      "bytes": 153,
-      "lines": 13
+      "bytes": 164,
+      "lines": 15
     },
     "semantic/signed_zero_table_keys__O2.luau": {
-      "bytes": 228,
-      "lines": 13
+      "bytes": 239,
+      "lines": 15
     },
     "semantic/snapshot_compared_after_callback__O0.luau": {
-      "bytes": 494,
-      "lines": 31
+      "bytes": 498,
+      "lines": 29
     },
     "semantic/snapshot_compared_after_callback__O1.luau": {
-      "bytes": 494,
-      "lines": 31
+      "bytes": 498,
+      "lines": 29
     },
     "semantic/snapshot_compared_after_callback__O2.luau": {
-      "bytes": 779,
-      "lines": 37
+      "bytes": 776,
+      "lines": 34
     },
     "semantic/snapshot_receiver_and_constructor_key__O0.luau": {
-      "bytes": 463,
-      "lines": 27
+      "bytes": 461,
+      "lines": 25
     },
     "semantic/snapshot_receiver_and_constructor_key__O1.luau": {
-      "bytes": 463,
-      "lines": 27
+      "bytes": 461,
+      "lines": 25
     },
     "semantic/snapshot_receiver_and_constructor_key__O2.luau": {
-      "bytes": 688,
-      "lines": 27
+      "bytes": 686,
+      "lines": 25
     },
     "semantic/snapshot_store_address_after_callback__O0.luau": {
-      "bytes": 606,
-      "lines": 39
+      "bytes": 603,
+      "lines": 36
     },
     "semantic/snapshot_store_address_after_callback__O1.luau": {
-      "bytes": 606,
-      "lines": 39
+      "bytes": 603,
+      "lines": 36
     },
     "semantic/snapshot_store_address_after_callback__O2.luau": {
-      "bytes": 831,
-      "lines": 39
+      "bytes": 828,
+      "lines": 36
     },
     "semantic/source_spacing__O0.luau": {
-      "bytes": 259,
+      "bytes": 251,
       "lines": 19
     },
     "semantic/source_spacing__O1.luau": {
-      "bytes": 259,
+      "bytes": 251,
       "lines": 19
     },
     "semantic/source_spacing__O2.luau": {
-      "bytes": 398,
-      "lines": 23
+      "bytes": 402,
+      "lines": 20
     },
     "semantic/store_address_read_at_store__O0.luau": {
-      "bytes": 575,
-      "lines": 42
-    },
-    "semantic/store_address_read_at_store__O1.luau": {
-      "bytes": 575,
-      "lines": 42
-    },
-    "semantic/store_address_read_at_store__O2.luau": {
-      "bytes": 805,
-      "lines": 45
-    },
-    "semantic/store_site_helper_call__O0.luau": {
-      "bytes": 845,
-      "lines": 40
-    },
-    "semantic/store_site_helper_call__O1.luau": {
-      "bytes": 845,
-      "lines": 40
-    },
-    "semantic/store_site_helper_call__O2.luau": {
-      "bytes": 1027,
+      "bytes": 574,
       "lines": 41
     },
+    "semantic/store_address_read_at_store__O1.luau": {
+      "bytes": 574,
+      "lines": 41
+    },
+    "semantic/store_address_read_at_store__O2.luau": {
+      "bytes": 800,
+      "lines": 42
+    },
+    "semantic/store_site_helper_call__O0.luau": {
+      "bytes": 866,
+      "lines": 36
+    },
+    "semantic/store_site_helper_call__O1.luau": {
+      "bytes": 862,
+      "lines": 36
+    },
+    "semantic/store_site_helper_call__O2.luau": {
+      "bytes": 1041,
+      "lines": 36
+    },
     "semantic/suffix_numeric__O0.luau": {
-      "bytes": 479,
-      "lines": 32
-    },
-    "semantic/suffix_numeric__O1.luau": {
-      "bytes": 479,
-      "lines": 32
-    },
-    "semantic/suffix_numeric__O2.luau": {
-      "bytes": 474,
-      "lines": 31
-    },
-    "semantic/swap_after_breaking_for__O0.luau": {
-      "bytes": 239,
-      "lines": 20
-    },
-    "semantic/swap_after_breaking_for__O1.luau": {
-      "bytes": 239,
-      "lines": 20
-    },
-    "semantic/swap_after_breaking_for__O2.luau": {
-      "bytes": 166,
-      "lines": 13
-    },
-    "semantic/swap_around_generic_loop__O0.luau": {
-      "bytes": 506,
-      "lines": 47
-    },
-    "semantic/swap_around_generic_loop__O1.luau": {
-      "bytes": 506,
-      "lines": 47
-    },
-    "semantic/swap_around_generic_loop__O2.luau": {
-      "bytes": 581,
-      "lines": 47
-    },
-    "semantic/swap_of_two_captured_cells__O0.luau": {
-      "bytes": 1302,
-      "lines": 103
-    },
-    "semantic/swap_of_two_captured_cells__O1.luau": {
-      "bytes": 1302,
-      "lines": 103
-    },
-    "semantic/swap_of_two_captured_cells__O2.luau": {
-      "bytes": 1441,
-      "lines": 90
-    },
-    "semantic/table_array_call_truncation__O0.luau": {
-      "bytes": 378,
-      "lines": 21
-    },
-    "semantic/table_array_call_truncation__O1.luau": {
-      "bytes": 362,
-      "lines": 21
-    },
-    "semantic/table_array_call_truncation__O2.luau": {
-      "bytes": 373,
+      "bytes": 476,
       "lines": 22
     },
+    "semantic/suffix_numeric__O1.luau": {
+      "bytes": 476,
+      "lines": 22
+    },
+    "semantic/suffix_numeric__O2.luau": {
+      "bytes": 472,
+      "lines": 22
+    },
+    "semantic/swap_after_breaking_for__O0.luau": {
+      "bytes": 236,
+      "lines": 16
+    },
+    "semantic/swap_after_breaking_for__O1.luau": {
+      "bytes": 236,
+      "lines": 16
+    },
+    "semantic/swap_after_breaking_for__O2.luau": {
+      "bytes": 181,
+      "lines": 12
+    },
+    "semantic/swap_around_generic_loop__O0.luau": {
+      "bytes": 436,
+      "lines": 33
+    },
+    "semantic/swap_around_generic_loop__O1.luau": {
+      "bytes": 417,
+      "lines": 28
+    },
+    "semantic/swap_around_generic_loop__O2.luau": {
+      "bytes": 492,
+      "lines": 28
+    },
+    "semantic/swap_of_two_captured_cells__O0.luau": {
+      "bytes": 1304,
+      "lines": 82
+    },
+    "semantic/swap_of_two_captured_cells__O1.luau": {
+      "bytes": 1304,
+      "lines": 82
+    },
+    "semantic/swap_of_two_captured_cells__O2.luau": {
+      "bytes": 1537,
+      "lines": 72
+    },
+    "semantic/table_array_call_truncation__O0.luau": {
+      "bytes": 377,
+      "lines": 18
+    },
+    "semantic/table_array_call_truncation__O1.luau": {
+      "bytes": 375,
+      "lines": 18
+    },
+    "semantic/table_array_call_truncation__O2.luau": {
+      "bytes": 450,
+      "lines": 18
+    },
     "semantic/table_array_dynamic_key__O0.luau": {
-      "bytes": 1003,
-      "lines": 71
+      "bytes": 870,
+      "lines": 51
     },
     "semantic/table_array_dynamic_key__O1.luau": {
-      "bytes": 1003,
-      "lines": 71
+      "bytes": 868,
+      "lines": 51
     },
     "semantic/table_array_dynamic_key__O2.luau": {
-      "bytes": 1329,
-      "lines": 76
+      "bytes": 1135,
+      "lines": 51
     },
     "semantic/table_array_mixed_keys__O0.luau": {
       "bytes": 329,
-      "lines": 23
+      "lines": 20
     },
     "semantic/table_array_mixed_keys__O1.luau": {
-      "bytes": 311,
-      "lines": 23
+      "bytes": 309,
+      "lines": 20
     },
     "semantic/table_array_mixed_keys__O2.luau": {
-      "bytes": 311,
-      "lines": 23
+      "bytes": 309,
+      "lines": 20
     },
     "semantic/table_constructor_snapshot_before_call__O0.luau": {
-      "bytes": 197,
-      "lines": 16
+      "bytes": 158,
+      "lines": 10
     },
     "semantic/table_constructor_snapshot_before_call__O1.luau": {
-      "bytes": 185,
-      "lines": 15
+      "bytes": 158,
+      "lines": 10
     },
     "semantic/table_constructor_snapshot_before_call__O2.luau": {
-      "bytes": 185,
-      "lines": 15
+      "bytes": 158,
+      "lines": 10
     },
     "semantic/table_duplicate_nil_capacity__O0.luau": {
       "bytes": 366,
-      "lines": 24
+      "lines": 21
     },
     "semantic/table_duplicate_nil_capacity__O1.luau": {
-      "bytes": 342,
-      "lines": 22
+      "bytes": 353,
+      "lines": 21
     },
     "semantic/table_duplicate_nil_capacity__O2.luau": {
-      "bytes": 342,
-      "lines": 22
+      "bytes": 353,
+      "lines": 21
     },
     "semantic/table_duplicate_numeric_capacity__O0.luau": {
-      "bytes": 344,
-      "lines": 23
+      "bytes": 338,
+      "lines": 14
     },
     "semantic/table_duplicate_numeric_capacity__O1.luau": {
-      "bytes": 330,
-      "lines": 22
+      "bytes": 323,
+      "lines": 14
     },
     "semantic/table_duplicate_numeric_capacity__O2.luau": {
-      "bytes": 330,
-      "lines": 22
+      "bytes": 323,
+      "lines": 14
     },
     "semantic/table_duplicate_value_capacity__O0.luau": {
       "bytes": 364,
-      "lines": 24
+      "lines": 21
     },
     "semantic/table_duplicate_value_capacity__O1.luau": {
-      "bytes": 336,
-      "lines": 22
+      "bytes": 351,
+      "lines": 21
     },
     "semantic/table_duplicate_value_capacity__O2.luau": {
-      "bytes": 336,
-      "lines": 22
+      "bytes": 351,
+      "lines": 21
     },
     "semantic/table_empty_growth__O0.luau": {
-      "bytes": 278,
-      "lines": 17
+      "bytes": 279,
+      "lines": 14
     },
     "semantic/table_empty_growth__O1.luau": {
-      "bytes": 266,
-      "lines": 17
+      "bytes": 276,
+      "lines": 15
     },
     "semantic/table_empty_growth__O2.luau": {
-      "bytes": 266,
-      "lines": 17
+      "bytes": 276,
+      "lines": 15
     },
     "semantic/table_empty_observers__O0.luau": {
-      "bytes": 514,
-      "lines": 27
+      "bytes": 505,
+      "lines": 25
     },
     "semantic/table_empty_observers__O1.luau": {
-      "bytes": 514,
-      "lines": 27
+      "bytes": 505,
+      "lines": 25
     },
     "semantic/table_empty_observers__O2.luau": {
-      "bytes": 562,
-      "lines": 27
+      "bytes": 876,
+      "lines": 25
     },
     "semantic/table_explicit_array_keys_with_record__O0.luau": {
-      "bytes": 1169,
-      "lines": 83
+      "bytes": 1141,
+      "lines": 56
     },
     "semantic/table_explicit_array_keys_with_record__O1.luau": {
-      "bytes": 1139,
-      "lines": 83
+      "bytes": 1137,
+      "lines": 56
     },
     "semantic/table_explicit_array_keys_with_record__O2.luau": {
-      "bytes": 1139,
-      "lines": 83
+      "bytes": 1137,
+      "lines": 56
     },
     "semantic/table_fields_sized_by_stores__O0.luau": {
-      "bytes": 566,
-      "lines": 33
+      "bytes": 564,
+      "lines": 29
     },
     "semantic/table_fields_sized_by_stores__O1.luau": {
-      "bytes": 566,
-      "lines": 33
+      "bytes": 562,
+      "lines": 29
     },
     "semantic/table_fields_sized_by_stores__O2.luau": {
-      "bytes": 566,
-      "lines": 33
+      "bytes": 562,
+      "lines": 29
     },
     "semantic/table_helper_new_template__O0.luau": {
-      "bytes": 1116,
-      "lines": 45
+      "bytes": 1125,
+      "lines": 42
     },
     "semantic/table_helper_new_template__O1.luau": {
-      "bytes": 1116,
-      "lines": 45
+      "bytes": 1123,
+      "lines": 42
     },
     "semantic/table_helper_new_template__O2.luau": {
-      "bytes": 1417,
-      "lines": 46
+      "bytes": 1420,
+      "lines": 44
     },
     "semantic/table_helper_template_new__O0.luau": {
-      "bytes": 1116,
-      "lines": 45
+      "bytes": 1125,
+      "lines": 42
     },
     "semantic/table_helper_template_new__O1.luau": {
-      "bytes": 1116,
-      "lines": 45
+      "bytes": 1123,
+      "lines": 42
     },
     "semantic/table_helper_template_new__O2.luau": {
-      "bytes": 1417,
-      "lines": 46
+      "bytes": 1420,
+      "lines": 44
     },
     "semantic/table_large_allocation__O0.luau": {
-      "bytes": 11842,
-      "lines": 616
+      "bytes": 11841,
+      "lines": 613
     },
     "semantic/table_large_allocation__O1.luau": {
-      "bytes": 16714,
-      "lines": 1173
+      "bytes": 11839,
+      "lines": 613
     },
     "semantic/table_large_allocation__O2.luau": {
-      "bytes": 20321,
-      "lines": 2376
+      "bytes": 28717,
+      "lines": 613
     },
     "semantic/table_layout_keeps_pairs_order__O0.luau": {
-      "bytes": 844,
-      "lines": 46
+      "bytes": 871,
+      "lines": 41
     },
     "semantic/table_layout_keeps_pairs_order__O1.luau": {
-      "bytes": 844,
-      "lines": 46
+      "bytes": 871,
+      "lines": 41
     },
     "semantic/table_layout_keeps_pairs_order__O2.luau": {
-      "bytes": 939,
-      "lines": 51
+      "bytes": 1021,
+      "lines": 41
     },
     "semantic/table_mixed_allocation_growth__O0.luau": {
-      "bytes": 389,
-      "lines": 37
+      "bytes": 397,
+      "lines": 21
     },
     "semantic/table_mixed_allocation_growth__O1.luau": {
-      "bytes": 389,
-      "lines": 37
+      "bytes": 397,
+      "lines": 21
     },
     "semantic/table_mixed_allocation_growth__O2.luau": {
-      "bytes": 389,
-      "lines": 37
+      "bytes": 397,
+      "lines": 21
     },
     "semantic/table_newtable_growth__O0.luau": {
-      "bytes": 323,
-      "lines": 17
+      "bytes": 324,
+      "lines": 16
     },
     "semantic/table_newtable_growth__O1.luau": {
-      "bytes": 323,
-      "lines": 17
+      "bytes": 322,
+      "lines": 16
     },
     "semantic/table_newtable_growth__O2.luau": {
-      "bytes": 323,
-      "lines": 17
+      "bytes": 322,
+      "lines": 16
     },
     "semantic/table_newtable_move_nil__O0.luau": {
       "bytes": 432,
-      "lines": 22
+      "lines": 19
     },
     "semantic/table_newtable_move_nil__O1.luau": {
-      "bytes": 432,
-      "lines": 22
+      "bytes": 430,
+      "lines": 19
     },
     "semantic/table_newtable_move_nil__O2.luau": {
-      "bytes": 432,
-      "lines": 22
+      "bytes": 430,
+      "lines": 19
     },
     "semantic/table_newtable_replace_nil__O0.luau": {
       "bytes": 348,
-      "lines": 22
+      "lines": 19
     },
     "semantic/table_newtable_replace_nil__O1.luau": {
-      "bytes": 348,
-      "lines": 22
+      "bytes": 346,
+      "lines": 19
     },
     "semantic/table_newtable_replace_nil__O2.luau": {
-      "bytes": 348,
-      "lines": 22
+      "bytes": 346,
+      "lines": 19
     },
     "semantic/table_newtable_replace_with_nil__O0.luau": {
       "bytes": 344,
-      "lines": 22
+      "lines": 19
     },
     "semantic/table_newtable_replace_with_nil__O1.luau": {
-      "bytes": 344,
-      "lines": 22
+      "bytes": 342,
+      "lines": 19
     },
     "semantic/table_newtable_replace_with_nil__O2.luau": {
-      "bytes": 344,
-      "lines": 22
+      "bytes": 342,
+      "lines": 19
     },
     "semantic/table_numeric_hash_layout__O0.luau": {
-      "bytes": 322,
-      "lines": 19
+      "bytes": 321,
+      "lines": 16
     },
     "semantic/table_numeric_hash_layout__O1.luau": {
-      "bytes": 304,
-      "lines": 19
+      "bytes": 301,
+      "lines": 16
     },
     "semantic/table_numeric_hash_layout__O2.luau": {
-      "bytes": 304,
-      "lines": 19
+      "bytes": 301,
+      "lines": 16
     },
     "semantic/table_open_list_captured_key__O0.luau": {
-      "bytes": 446,
-      "lines": 28
+      "bytes": 451,
+      "lines": 23
     },
     "semantic/table_open_list_captured_key__O1.luau": {
-      "bytes": 446,
-      "lines": 28
+      "bytes": 451,
+      "lines": 23
     },
     "semantic/table_open_list_captured_key__O2.luau": {
-      "bytes": 763,
-      "lines": 36
+      "bytes": 561,
+      "lines": 23
     },
     "semantic/table_open_list_growth__O0.luau": {
-      "bytes": 2151,
-      "lines": 153
-    },
-    "semantic/table_open_list_growth__O1.luau": {
-      "bytes": 2155,
-      "lines": 153
-    },
-    "semantic/table_open_list_growth__O2.luau": {
-      "bytes": 3120,
-      "lines": 181
-    },
-    "semantic/table_open_list_incoming_key_timing__O0.luau": {
-      "bytes": 1696,
-      "lines": 72
-    },
-    "semantic/table_open_list_incoming_key_timing__O1.luau": {
-      "bytes": 1700,
-      "lines": 72
-    },
-    "semantic/table_open_list_incoming_key_timing__O2.luau": {
-      "bytes": 2320,
-      "lines": 106
-    },
-    "semantic/table_open_list_key_errors__O0.luau": {
-      "bytes": 1297,
-      "lines": 66
-    },
-    "semantic/table_open_list_key_errors__O1.luau": {
-      "bytes": 1303,
-      "lines": 68
-    },
-    "semantic/table_open_list_key_errors__O2.luau": {
-      "bytes": 1413,
-      "lines": 78
-    },
-    "semantic/table_open_list_late_key_read__O0.luau": {
-      "bytes": 641,
-      "lines": 38
-    },
-    "semantic/table_open_list_late_key_read__O1.luau": {
-      "bytes": 641,
-      "lines": 38
-    },
-    "semantic/table_open_list_late_key_read__O2.luau": {
-      "bytes": 849,
-      "lines": 38
-    },
-    "semantic/table_open_list_owned_key_timing__O0.luau": {
-      "bytes": 3644,
-      "lines": 183
-    },
-    "semantic/table_open_list_owned_key_timing__O1.luau": {
-      "bytes": 3648,
-      "lines": 183
-    },
-    "semantic/table_open_list_owned_key_timing__O2.luau": {
-      "bytes": 3648,
-      "lines": 183
-    },
-    "semantic/table_open_list_positional_prefix__O0.luau": {
-      "bytes": 2117,
+      "bytes": 1888,
       "lines": 102
     },
+    "semantic/table_open_list_growth__O1.luau": {
+      "bytes": 1892,
+      "lines": 102
+    },
+    "semantic/table_open_list_growth__O2.luau": {
+      "bytes": 2428,
+      "lines": 102
+    },
+    "semantic/table_open_list_incoming_key_timing__O0.luau": {
+      "bytes": 1350,
+      "lines": 47
+    },
+    "semantic/table_open_list_incoming_key_timing__O1.luau": {
+      "bytes": 1354,
+      "lines": 47
+    },
+    "semantic/table_open_list_incoming_key_timing__O2.luau": {
+      "bytes": 1429,
+      "lines": 47
+    },
+    "semantic/table_open_list_key_errors__O0.luau": {
+      "bytes": 1288,
+      "lines": 58
+    },
+    "semantic/table_open_list_key_errors__O1.luau": {
+      "bytes": 1290,
+      "lines": 58
+    },
+    "semantic/table_open_list_key_errors__O2.luau": {
+      "bytes": 1476,
+      "lines": 52
+    },
+    "semantic/table_open_list_late_key_read__O0.luau": {
+      "bytes": 391,
+      "lines": 22
+    },
+    "semantic/table_open_list_late_key_read__O1.luau": {
+      "bytes": 391,
+      "lines": 22
+    },
+    "semantic/table_open_list_late_key_read__O2.luau": {
+      "bytes": 790,
+      "lines": 25
+    },
+    "semantic/table_open_list_owned_key_timing__O0.luau": {
+      "bytes": 2502,
+      "lines": 97
+    },
+    "semantic/table_open_list_owned_key_timing__O1.luau": {
+      "bytes": 2506,
+      "lines": 97
+    },
+    "semantic/table_open_list_owned_key_timing__O2.luau": {
+      "bytes": 2506,
+      "lines": 97
+    },
+    "semantic/table_open_list_positional_prefix__O0.luau": {
+      "bytes": 2072,
+      "lines": 89
+    },
     "semantic/table_open_list_positional_prefix__O1.luau": {
-      "bytes": 2121,
-      "lines": 104
+      "bytes": 2076,
+      "lines": 89
     },
     "semantic/table_open_list_positional_prefix__O2.luau": {
-      "bytes": 2198,
-      "lines": 105
+      "bytes": 2222,
+      "lines": 90
     },
     "semantic/table_open_list_split_prefix__O0.luau": {
-      "bytes": 1271,
-      "lines": 95
+      "bytes": 1032,
+      "lines": 53
     },
     "semantic/table_open_list_split_prefix__O1.luau": {
-      "bytes": 1273,
-      "lines": 95
+      "bytes": 1034,
+      "lines": 53
     },
     "semantic/table_open_list_split_prefix__O2.luau": {
-      "bytes": 1684,
-      "lines": 111
+      "bytes": 1222,
+      "lines": 53
     },
     "semantic/table_partial_array_keys__O0.luau": {
-      "bytes": 519,
-      "lines": 39
+      "bytes": 517,
+      "lines": 27
     },
     "semantic/table_partial_array_keys__O1.luau": {
-      "bytes": 519,
-      "lines": 39
+      "bytes": 499,
+      "lines": 21
     },
     "semantic/table_partial_array_keys__O2.luau": {
-      "bytes": 519,
-      "lines": 39
+      "bytes": 499,
+      "lines": 21
     },
     "semantic/table_runtime_nil_layout__O0.luau": {
-      "bytes": 1216,
-      "lines": 43
+      "bytes": 1259,
+      "lines": 47
     },
     "semantic/table_runtime_nil_layout__O1.luau": {
-      "bytes": 1216,
-      "lines": 43
+      "bytes": 1257,
+      "lines": 47
     },
     "semantic/table_runtime_nil_layout__O2.luau": {
-      "bytes": 1620,
-      "lines": 44
+      "bytes": 1686,
+      "lines": 49
     },
     "semantic/table_shape_from_stores__O0.luau": {
-      "bytes": 952,
-      "lines": 83
+      "bytes": 945,
+      "lines": 67
     },
     "semantic/table_shape_from_stores__O1.luau": {
-      "bytes": 923,
-      "lines": 80
+      "bytes": 919,
+      "lines": 66
     },
     "semantic/table_shape_from_stores__O2.luau": {
-      "bytes": 1380,
-      "lines": 88
+      "bytes": 1483,
+      "lines": 84
     },
     "semantic/table_shape_over_padding_limit__O0.luau": {
-      "bytes": 63550,
-      "lines": 4114
+      "bytes": 67633,
+      "lines": 4109
     },
     "semantic/table_shape_over_padding_limit__O1.luau": {
-      "bytes": 63550,
-      "lines": 4114
+      "bytes": 67631,
+      "lines": 4109
     },
     "semantic/table_shape_over_padding_limit__O2.luau": {
-      "bytes": 63556,
-      "lines": 4114
+      "bytes": 67637,
+      "lines": 4109
     },
     "semantic/table_store_after_appended_call__O0.luau": {
       "bytes": 308,
@@ -3845,123 +3845,123 @@
       "lines": 18
     },
     "semantic/table_template_runtime_nil_growth__O0.luau": {
-      "bytes": 659,
-      "lines": 30
-    },
-    "semantic/table_template_runtime_nil_growth__O1.luau": {
-      "bytes": 659,
-      "lines": 30
-    },
-    "semantic/table_template_runtime_nil_growth__O2.luau": {
-      "bytes": 958,
-      "lines": 39
-    },
-    "semantic/table_unobserved_placeholder__O0.luau": {
-      "bytes": 1295,
-      "lines": 87
-    },
-    "semantic/table_unobserved_placeholder__O1.luau": {
-      "bytes": 1317,
-      "lines": 87
-    },
-    "semantic/table_unobserved_placeholder__O2.luau": {
-      "bytes": 1888,
-      "lines": 97
-    },
-    "semantic/template_repeated_key__O0.luau": {
-      "bytes": 559,
-      "lines": 31
-    },
-    "semantic/template_repeated_key__O1.luau": {
-      "bytes": 594,
-      "lines": 31
-    },
-    "semantic/template_repeated_key__O2.luau": {
-      "bytes": 726,
-      "lines": 35
-    },
-    "semantic/terminal_call_tail_and_chain_head__O0.luau": {
-      "bytes": 794,
-      "lines": 37
-    },
-    "semantic/terminal_call_tail_and_chain_head__O1.luau": {
-      "bytes": 794,
-      "lines": 37
-    },
-    "semantic/terminal_call_tail_and_chain_head__O2.luau": {
-      "bytes": 866,
-      "lines": 37
-    },
-    "semantic/tuple_store_targets__O0.luau": {
-      "bytes": 744,
-      "lines": 51
-    },
-    "semantic/tuple_store_targets__O1.luau": {
-      "bytes": 744,
-      "lines": 51
-    },
-    "semantic/tuple_store_targets__O2.luau": {
-      "bytes": 935,
-      "lines": 54
-    },
-    "semantic/typed_params__O0.luau": {
-      "bytes": 504,
-      "lines": 29
-    },
-    "semantic/typed_params__O1.luau": {
-      "bytes": 477,
-      "lines": 28
-    },
-    "semantic/typed_params__O2.luau": {
-      "bytes": 535,
+      "bytes": 658,
       "lines": 26
     },
+    "semantic/table_template_runtime_nil_growth__O1.luau": {
+      "bytes": 656,
+      "lines": 26
+    },
+    "semantic/table_template_runtime_nil_growth__O2.luau": {
+      "bytes": 867,
+      "lines": 26
+    },
+    "semantic/table_unobserved_placeholder__O0.luau": {
+      "bytes": 1286,
+      "lines": 66
+    },
+    "semantic/table_unobserved_placeholder__O1.luau": {
+      "bytes": 1286,
+      "lines": 66
+    },
+    "semantic/table_unobserved_placeholder__O2.luau": {
+      "bytes": 1843,
+      "lines": 68
+    },
+    "semantic/template_repeated_key__O0.luau": {
+      "bytes": 507,
+      "lines": 19
+    },
+    "semantic/template_repeated_key__O1.luau": {
+      "bytes": 507,
+      "lines": 19
+    },
+    "semantic/template_repeated_key__O2.luau": {
+      "bytes": 636,
+      "lines": 25
+    },
+    "semantic/terminal_call_tail_and_chain_head__O0.luau": {
+      "bytes": 791,
+      "lines": 29
+    },
+    "semantic/terminal_call_tail_and_chain_head__O1.luau": {
+      "bytes": 787,
+      "lines": 29
+    },
+    "semantic/terminal_call_tail_and_chain_head__O2.luau": {
+      "bytes": 859,
+      "lines": 29
+    },
+    "semantic/tuple_store_targets__O0.luau": {
+      "bytes": 717,
+      "lines": 44
+    },
+    "semantic/tuple_store_targets__O1.luau": {
+      "bytes": 715,
+      "lines": 44
+    },
+    "semantic/tuple_store_targets__O2.luau": {
+      "bytes": 973,
+      "lines": 48
+    },
+    "semantic/typed_params__O0.luau": {
+      "bytes": 517,
+      "lines": 21
+    },
+    "semantic/typed_params__O1.luau": {
+      "bytes": 515,
+      "lines": 21
+    },
+    "semantic/typed_params__O2.luau": {
+      "bytes": 667,
+      "lines": 21
+    },
     "semantic/ui_setlist_order__O0.luau": {
-      "bytes": 1951,
-      "lines": 106
+      "bytes": 1946,
+      "lines": 91
     },
     "semantic/ui_setlist_order__O1.luau": {
-      "bytes": 2064,
-      "lines": 112
+      "bytes": 1908,
+      "lines": 91
     },
     "semantic/ui_setlist_order__O2.luau": {
-      "bytes": 2528,
-      "lines": 138
+      "bytes": 2713,
+      "lines": 99
     },
     "semantic/unfoldable_temporaries_over_local_limit__O0.luau": {
-      "bytes": 10849,
-      "lines": 1112
+      "bytes": 10661,
+      "lines": 1110
     },
     "semantic/unfoldable_temporaries_over_local_limit__O1.luau": {
-      "bytes": 10849,
-      "lines": 1112
+      "bytes": 10655,
+      "lines": 1110
     },
     "semantic/unfoldable_temporaries_over_local_limit__O2.luau": {
-      "bytes": 19307,
-      "lines": 891
+      "bytes": 19122,
+      "lines": 672
     },
     "semantic/untruncated_arguments__O0.luau": {
-      "bytes": 532,
+      "bytes": 564,
       "lines": 30
     },
     "semantic/untruncated_arguments__O1.luau": {
-      "bytes": 519,
-      "lines": 29
+      "bytes": 564,
+      "lines": 30
     },
     "semantic/untruncated_arguments__O2.luau": {
-      "bytes": 625,
-      "lines": 29
+      "bytes": 715,
+      "lines": 30
     },
     "semantic/unused_local_vs_global_underscore__O0.luau": {
-      "bytes": 114,
-      "lines": 11
+      "bytes": 137,
+      "lines": 10
     },
     "semantic/unused_local_vs_global_underscore__O1.luau": {
-      "bytes": 114,
-      "lines": 11
+      "bytes": 137,
+      "lines": 10
     },
     "semantic/unused_local_vs_global_underscore__O2.luau": {
-      "bytes": 111,
+      "bytes": 213,
       "lines": 11
     },
     "semantic/upvalue_operand_read_before_call__O0.luau": {
@@ -3977,100 +3977,100 @@
       "lines": 34
     },
     "semantic/value_capture_into_its_own_target__O0.luau": {
-      "bytes": 2070,
-      "lines": 146
+      "bytes": 2143,
+      "lines": 107
     },
     "semantic/value_capture_into_its_own_target__O1.luau": {
-      "bytes": 2070,
-      "lines": 146
+      "bytes": 2143,
+      "lines": 107
     },
     "semantic/value_capture_into_its_own_target__O2.luau": {
-      "bytes": 3157,
-      "lines": 190
+      "bytes": 2890,
+      "lines": 111
     },
     "semantic/value_capture_of_cell_copy__O0.luau": {
-      "bytes": 213,
-      "lines": 16
-    },
-    "semantic/value_capture_of_cell_copy__O1.luau": {
-      "bytes": 213,
-      "lines": 16
-    },
-    "semantic/value_capture_of_cell_copy__O2.luau": {
-      "bytes": 182,
+      "bytes": 246,
       "lines": 15
     },
+    "semantic/value_capture_of_cell_copy__O1.luau": {
+      "bytes": 246,
+      "lines": 15
+    },
+    "semantic/value_capture_of_cell_copy__O2.luau": {
+      "bytes": 405,
+      "lines": 16
+    },
     "semantic/value_capture_through_call_argument__O0.luau": {
-      "bytes": 712,
-      "lines": 50
+      "bytes": 690,
+      "lines": 35
     },
     "semantic/value_capture_through_call_argument__O1.luau": {
-      "bytes": 712,
-      "lines": 50
+      "bytes": 690,
+      "lines": 35
     },
     "semantic/value_capture_through_call_argument__O2.luau": {
-      "bytes": 940,
-      "lines": 55
+      "bytes": 898,
+      "lines": 35
     },
     "semantic/value_capture_written_after_closure__O0.luau": {
-      "bytes": 823,
-      "lines": 52
+      "bytes": 922,
+      "lines": 40
     },
     "semantic/value_capture_written_after_closure__O1.luau": {
-      "bytes": 823,
-      "lines": 52
+      "bytes": 772,
+      "lines": 38
     },
     "semantic/value_capture_written_after_closure__O2.luau": {
-      "bytes": 1112,
-      "lines": 87
+      "bytes": 1172,
+      "lines": 40
     },
     "semantic/value_chain_and_or_clamp__O0.luau": {
-      "bytes": 831,
-      "lines": 42
+      "bytes": 800,
+      "lines": 32
     },
     "semantic/value_chain_and_or_clamp__O1.luau": {
-      "bytes": 831,
-      "lines": 42
+      "bytes": 796,
+      "lines": 32
     },
     "semantic/value_chain_and_or_clamp__O2.luau": {
-      "bytes": 1587,
-      "lines": 63
+      "bytes": 1601,
+      "lines": 52
     },
     "semantic/value_chain_keeps_target__O0.luau": {
-      "bytes": 647,
-      "lines": 33
+      "bytes": 652,
+      "lines": 31
     },
     "semantic/value_chain_keeps_target__O1.luau": {
-      "bytes": 636,
-      "lines": 32
+      "bytes": 650,
+      "lines": 31
     },
     "semantic/value_chain_keeps_target__O2.luau": {
-      "bytes": 763,
-      "lines": 32
+      "bytes": 777,
+      "lines": 31
     },
     "semantic/vector_constant_full_upvalues__O0.luau": {
-      "bytes": 3381,
-      "lines": 226
+      "bytes": 3590,
+      "lines": 223
     },
     "semantic/vector_constant_full_upvalues__O1.luau": {
-      "bytes": 3381,
-      "lines": 226
+      "bytes": 3586,
+      "lines": 223
     },
     "semantic/vector_constant_full_upvalues__O2.luau": {
-      "bytes": 3362,
-      "lines": 225
+      "bytes": 3579,
+      "lines": 222
     },
     "semantic/vector_nan_sign__O0.luau": {
-      "bytes": 256,
-      "lines": 10
+      "bytes": 283,
+      "lines": 9
     },
     "semantic/vector_nan_sign__O1.luau": {
-      "bytes": 258,
-      "lines": 10
+      "bytes": 275,
+      "lines": 9
     },
     "semantic/vector_nan_sign__O2.luau": {
-      "bytes": 334,
-      "lines": 11
+      "bytes": 368,
+      "lines": 13
     },
     "semantic/vector_single_constructor_snapshot__O0.luau": {
       "bytes": 30,
@@ -4085,40 +4085,40 @@
       "lines": 2
     },
     "semantic/while_header_opens_for__O0.luau": {
-      "bytes": 571,
-      "lines": 33
+      "bytes": 629,
+      "lines": 28
     },
     "semantic/while_header_opens_for__O1.luau": {
-      "bytes": 548,
-      "lines": 31
+      "bytes": 627,
+      "lines": 28
     },
     "semantic/while_header_opens_for__O2.luau": {
-      "bytes": 548,
-      "lines": 31
+      "bytes": 627,
+      "lines": 28
     },
     "semantic/while_inlined_condition__O0.luau": {
-      "bytes": 844,
-      "lines": 65
+      "bytes": 841,
+      "lines": 53
     },
     "semantic/while_inlined_condition__O1.luau": {
-      "bytes": 790,
-      "lines": 59
+      "bytes": 780,
+      "lines": 49
     },
     "semantic/while_inlined_condition__O2.luau": {
-      "bytes": 943,
-      "lines": 58
+      "bytes": 930,
+      "lines": 49
     },
     "semantic/zero_trip_suffix__O0.luau": {
-      "bytes": 447,
-      "lines": 29
+      "bytes": 446,
+      "lines": 20
     },
     "semantic/zero_trip_suffix__O1.luau": {
-      "bytes": 443,
-      "lines": 27
+      "bytes": 437,
+      "lines": 19
     },
     "semantic/zero_trip_suffix__O2.luau": {
-      "bytes": 443,
-      "lines": 27
+      "bytes": 437,
+      "lines": 19
     }
   },
   "schema_version": 1

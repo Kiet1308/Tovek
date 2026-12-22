@@ -2,7 +2,9 @@
 import bisect
 import re
 
-KINDS = {'statement_deinline', 'expression_deinline', 'arithmetic_deinline', 'terminal_synthesis'}
+KINDS = {'inlined', 'statement_deinline', 'expression_deinline', 'arithmetic_deinline', 'terminal_synthesis'}
+# The most instructions the search reads (`PC_LIMIT` in ast/src/reconstruction_search.rs).
+PC_LIMIT = 1000000
 MODEL = 'committed-call-reconstruction-events-v2'
 
 
@@ -55,7 +57,7 @@ def validate(trace, source=None):
         prototypes = {f['prototype'] for f in trace['functions']}
         if report['schema_version'] == 2 and 'search_hints' in report:
             hints = report['search_hints']
-            require((hints['pc_limit'], hints['region_limit']) == (200000, 8192), 'search hint limits differ')
+            require((hints['pc_limit'], hints['region_limit']) == (PC_LIMIT, 8192), 'search hint limits differ')
             require(type(hints['truncated']) is bool, 'invalid search hint truncation')
             require(len(hints['regions']) <= 8192, 'search hint region budget exceeded')
             counts = {f['prototype']: f.get('instruction_count') for f in trace['functions']}
@@ -65,7 +67,7 @@ def validate(trace, source=None):
                 require(all(integer(value) for value in region.values()), 'invalid search hint coordinate')
                 caller, helper = region['caller_prototype'], region['helper_prototype']
                 start, end = region['start_pc'], region['end_pc_exclusive']
-                require(caller != helper and start < end <= 200000, 'invalid search hint range')
+                require(caller != helper and start < end <= PC_LIMIT, 'invalid search hint range')
                 if counts.get(caller) is not None:
                     require(end <= counts[caller], 'search hint outside caller bytecode')
                 require(previous.get((caller, helper), 0) <= start, 'overlapping search hint regions')

@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
-    Assign, Block, Break, Index, LValue, Literal, LocalRw, RValue, RcLocal, Reduce,
+    Assign, Block, Break, Index, LValue, Literal, LocalRw, RValue, RcLocal, Reduce, Select,
     Statement, Table, Traverse,
 };
 
@@ -18,6 +18,7 @@ const MAX_ACTIVE_LOCALS: usize = 200;
 
 pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
     let source_empty = empty_ifs(block);
+    crate::functions::each(block, |body, _| drop_self_copies(body));
     simplify_constants_in_tree(block);
     crate::functions::each(block, |body, _| rewrite_tail_loop_returns(body));
     crate::functions::marked(block, holds_dead_discard).each_inner_first(block, |body, upvalues|
@@ -31,6 +32,71 @@ pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
             remove_dead_discards_with_worklist(body, &upvalue_locals(upvalues)));
     }
     recover_named_module_return(block, script_name);
+}
+
+/// `f(x)` for `local _ = f(x)`, and `local a = f(x)` for `local a, _ = f(x)`:
+/// a name that only says nothing reads a result. Runs once names are final.
+/// `local _ = Vector3.new(x, y, z)` stays, as `Vector3.new(x, y, z)` alone
+/// would look like it did something.
+pub fn drop_unused_results(block: &mut Block) {
+    /// `_`, which names nothing; `_mouse` still tells what a call gives.
+    fn unread(value: &LValue) -> Option<&RcLocal> {
+        value.as_local().filter(|local| local.0.lock().0.as_deref() == Some("_"))
+    }
+    fn result(statement: &Statement) -> Option<&Assign> {
+        statement.as_assign().filter(|assign| assign.prefix && !assign.parallel
+            && matches!(assign.right.as_slice(), [RValue::Call(_) | RValue::MethodCall(_) | RValue::Select(Select::Call(_) | Select::MethodCall(_))])
+            && assign.left.last().is_some_and(|last| unread(last).is_some()))
+    }
+    /// A value some library makes, or what a method of such a value gives.
+    fn library_value(value: &RValue) -> bool {
+        match value {
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => matches!(&*call.value, RValue::Index(member)
+                if matches!(&*member.left, RValue::Global(library)
+                    if crate::deinline_safety::fixed_library(&library.0) && !matches!(&library.0[..], b"task" | b"coroutine" | b"debug" | b"table" | b"Instance"))),
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => library_value(&call.value),
+            // Interpolated text, which is no statement.
+            RValue::Literal(Literal::String(_)) => true,
+            _ => false,
+        }
+    }
+    fn within(block: &mut Block, usage: &crate::inline_temps::Usages) {
+        for statement in &mut block.0 {
+            crate::functions::child_blocks(statement, &mut |child| within(child, usage));
+            if result(statement).is_none() { continue; }
+            let assign = statement.as_assign_mut().unwrap();
+            let least = usize::from(library_value(&assign.right[0]));
+            while assign.left.len() > least && assign.left.last().and_then(unread)
+                .is_some_and(|local| usage.get(local).is_some_and(|usage| usage.reads == 0 && usage.writes == 1))
+            {
+                assign.left.pop();
+            }
+            if assign.left.is_empty() {
+                let origin = std::mem::take(&mut assign.node_origin);
+                *statement = match crate::untruncated(assign.right.pop().unwrap()) {
+                    RValue::Call(call) => call.into(),
+                    RValue::MethodCall(call) => call.into(),
+                    _ => unreachable!("`result` found a call"),
+                };
+                crate::node_origins::statement_mut(statement).unwrap().merge(&origin);
+            }
+        }
+    }
+    if crate::functions::any(block, |body| body.any_statement(&mut |statement| result(statement).is_some())) {
+        let usage = crate::inline_temps::collect_usage(block);
+        crate::functions::each(block, |body, _| within(body, &usage));
+    }
+}
+
+/// `x = x`, where two variables the bytecode copies between became one.
+fn drop_self_copies(block: &mut Block) {
+    for statement in &mut block.0 {
+        crate::functions::child_blocks(statement, &mut |child| drop_self_copies(child));
+    }
+    block.0.retain(|statement| {
+        !matches!(statement, Statement::Assign(assign) if !assign.prefix
+            && matches!((&assign.left[..], &assign.right[..]), ([LValue::Local(to)], [RValue::Local(from)]) if to == from))
+    });
 }
 
 /// The `if`s with nothing in either arm, by their `then` block, in `block`
@@ -204,6 +270,7 @@ fn simplify_constant_block(
                     let mut selected = selected.lock();
                     changed |=
                         simplify_constant_block(&mut selected, captured, &mut selected_state);
+                    changed |= lift_decided_tail(&mut selected);
                     let can_flatten = block_can_flatten_into_parent(&selected);
                     let statements = can_flatten.then(|| std::mem::take(&mut selected.0));
                     (can_flatten, statements)
@@ -235,6 +302,9 @@ fn simplify_constant_block(
                     simplify_constant_block(&mut node.then_block.lock(), captured, &mut then_state);
                 changed |=
                     simplify_constant_block(&mut node.else_block.lock(), captured, &mut else_state);
+                // One arm at a time: equal arms may be one block.
+                changed |= lift_decided_tail(&mut node.then_block.lock());
+                changed |= lift_decided_tail(&mut node.else_block.lock());
             }
             *state = intersect_states(&then_state, &else_state);
             // A variable an arm assigns is one the source keeps for a later
@@ -292,21 +362,39 @@ fn replace_constants(value: &mut RValue, state: &ConstantState) -> bool {
     }
     #[cfg(test)]
     CONSTANT_VALUE_VISITS.with(|visits| visits.set(visits.get() + 1));
-    if let RValue::Local(local) = value
-        && let Some(constant) = state.get(local)
-    {
-        *value = RValue::Literal(constant.clone());
-        return true;
+    decide_tests(value, state)
+}
+
+/// What a known value decides of a condition: the truth of the local, and its
+/// equality with a literal. Elsewhere the local stays, for `f(v)` and `v < 5`
+/// say more than `f(3)` and `3 < 5`. Another string or number is no answer
+/// either: the branch the bytecode has for it stays with its test.
+fn decide_tests(value: &mut RValue, state: &ConstantState) -> bool {
+    use crate::BinaryOperation as Op;
+    match value {
+        RValue::Local(local) => {
+            let Some(constant) = state.get(local) else { return false };
+            *value = RValue::Literal(constant.clone());
+            true
+        }
+        RValue::Unary(unary) if unary.operation == crate::UnaryOperation::Not => decide_tests(&mut unary.value, state),
+        RValue::Binary(binary) if matches!(binary.operation, Op::And | Op::Or) =>
+            decide_tests(&mut binary.left, state) | decide_tests(&mut binary.right, state),
+        RValue::Binary(binary) if matches!(binary.operation, Op::Equal | Op::NotEqual) => {
+            let (local, literal) = match (&*binary.left, &*binary.right) {
+                (RValue::Local(local), RValue::Literal(literal))
+                | (RValue::Literal(literal), RValue::Local(local)) => (local, literal),
+                _ => return false,
+            };
+            let Some(constant) = state.get(local) else { return false };
+            let plain = |literal: &Literal| matches!(literal, Literal::Nil | Literal::Boolean(_));
+            let equal = constant == literal;
+            if !equal && !plain(constant) && !plain(literal) { return false; }
+            *value = Literal::Boolean(equal == (binary.operation == Op::Equal)).into();
+            true
+        }
+        _ => false,
     }
-    if matches!(value, RValue::Closure(_)) {
-        return false;
-    }
-    let mut changed = false;
-    value.visit_rvalues_mut(&mut |child| {
-        changed |= replace_constants(child, state);
-        true
-    });
-    changed
 }
 
 fn update_state_after_statement(
@@ -361,7 +449,8 @@ fn refine_guard(condition: &RValue, taken: bool, captured: &FxHashSet<RcLocal>, 
                             && n.abs().to_bits() != std::f64::consts::PI.to_bits(),
                         _ => false,
                     };
-                    if exact && !captured.contains(local) { state.insert(local.clone(), literal.clone()); }
+                    // A value known already stays: a test for another one stays in the output.
+                    if exact && !captured.contains(local) { state.entry(local.clone()).or_insert_with(|| literal.clone()); }
                 }
             }
         }
@@ -374,6 +463,20 @@ fn intersect_states(left: &ConstantState, right: &ConstantState) -> ConstantStat
         .filter(|(local, value)| right.get(*local) == Some(*value))
         .map(|(local, value)| (local.clone(), value.clone()))
         .collect()
+}
+
+/// `else if true then local v = f() ... end end`: a decided `if` that ends an
+/// arm keeps a block only for what it declares, and the arm ends there too.
+/// The arm takes the statements, and the `elseif true then` is an `else`.
+fn lift_decided_tail(arm: &mut Block) -> bool {
+    let Some(Statement::If(node)) = arm.0.last() else { return false };
+    let RValue::Literal(Literal::Boolean(taken)) = node.condition else { return false };
+    let selected = if taken { node.then_block.clone() } else { node.else_block.clone() };
+    let mut selected = selected.lock();
+    if selected.0.iter().any(|statement| matches!(statement, Statement::Label(_) | Statement::Goto(_))) { return false; }
+    arm.0.pop();
+    arm.0.append(&mut selected.0);
+    true
 }
 
 fn block_can_flatten_into_parent(block: &Block) -> bool {
@@ -1282,6 +1385,33 @@ mod tests {
         // Exhausted summaries never grant permission to discard.
         let wide = Table::new(vec![(None, boolean(true)); 8193]);
         assert!(!super::disposable_unused_value(&wide.into()));
+    }
+
+    #[test]
+    fn drops_copies_of_a_local_to_itself_and_names_nothing_reads() {
+        let (kept, other, read) = (local("kept"), local("other"), local("_"));
+        let call = || RValue::Call(Call::new(global("observe"), vec![]));
+        let mut block = Block(vec![
+            declare(&kept, vec![call()]),
+            Assign::new(vec![kept.clone().into()], vec![kept.clone().into()]).into(),
+            Assign::new(vec![kept.clone().into()], vec![other.clone().into()]).into(),
+        ]);
+        super::drop_self_copies(&mut block);
+        assert_eq!(block.to_string(), "local kept = observe()\nkept = other");
+        let pair = |left: [&RcLocal; 2]| -> crate::Statement {
+            let mut assign = Assign::new(left.map(|local| local.clone().into()).into(), vec![call()]);
+            assign.prefix = true;
+            assign.into()
+        };
+        let mut block = Block(vec![
+            pair([&local("_"), &local("_")]),
+            pair([&kept, &local("_")]),
+            // A source may name a local it reads `_`.
+            pair([&kept, &read]),
+            crate::Return::new(vec![read.clone().into()]).into(),
+        ]);
+        super::drop_unused_results(&mut block);
+        assert_eq!(block.to_string(), "observe()\nlocal kept = observe()\nlocal kept, _ = observe()\nreturn _");
     }
 
     #[test]

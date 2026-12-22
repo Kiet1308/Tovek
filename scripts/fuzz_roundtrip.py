@@ -1115,6 +1115,14 @@ def run_seed(args, seed):
         if status == "failed":
             # A crash of the VM under load (stack overflow) does not repeat.
             status, detail = check(args, units, case, *profile)
+        if status == "failed" and opt == out_opt == 2 and source_differs(args, units, case, 2, debug):
+            # The inliner again, the other way around: a function too costly to
+            # inline in the source is cheap enough in the output (it has fewer
+            # locals), and its copy reads a local late that the function, as the
+            # bytecode called it, read early.
+            again = check(args, units, case, opt, debug, 1, profile[3])
+            if again[0] == "passed":
+                (status, detail), profile, level_dependent = again, (opt, debug, 1, profile[3]), True
         row = {"seed": seed, "families": families, "opt": opt, "debug": debug, "out_opt": profile[2],
                "mutation": profile[3] is not None, "status": status, "detail": detail}
         if level_dependent:

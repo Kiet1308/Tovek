@@ -81,7 +81,11 @@ fn prove_result(
                 }
                 continue;
             }
+            // `return x` closes the cell of `x` and then reads the register,
+            // which still holds what the cell held. Nothing stood between:
+            // anything else that uses the register refuses below first.
             if state == CellState::Closed
+                && !matches!(statement, Statement::Return(_))
                 && statement
                     .values()
                     .iter()

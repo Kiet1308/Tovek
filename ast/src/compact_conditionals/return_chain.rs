@@ -17,6 +17,10 @@ fn arm(branch: &If) -> Option<Arm> {
     let [Statement::Return(result)] = &block[..] else {
         return None;
     };
+    arm_of(branch, result)
+}
+
+fn arm_of(branch: &If, result: &Return) -> Option<Arm> {
     let [value @ (RValue::Binary(_) | RValue::Unary(_))] = &result.values[..] else {
         return None;
     };
@@ -49,11 +53,12 @@ fn fallback(result: &Return) -> Option<(bool, ReturnSite)> {
 
 // Inspect without copying expressions on the marking walk. Lock sibling
 // blocks one at a time: the CFG can give both guards a shared empty else.
-fn inspect<T>(tail: &[Statement], emit: impl FnOnce(&If, &If, bool, ReturnSite) -> T) -> Option<T> {
+/// `emit` gets the first condition as the chain has it, and whether negated.
+fn inspect<T>(tail: &[Statement], emit: impl FnOnce((&If, bool), &Return, &If, bool, ReturnSite) -> T) -> Option<T> {
     let [Statement::If(first), rest @ ..] = tail else {
         return None;
     };
-    let finish = |a: Arm, second: &If, (value, site): (bool, ReturnSite)| {
+    let finish = |a: Arm, negated: bool, result: &Return, second: &If, (value, site): (bool, ReturnSite)| {
         // The first and final arms join at one actual RETURN. At higher
         // optimization levels the middle value may return early from the
         // same register, but then it must have its own source row.
@@ -79,7 +84,11 @@ fn inspect<T>(tail: &[Statement], emit: impl FnOnce(&If, &If, bool, ReturnSite) 
         } else {
             ReturnSite::default()
         };
-        Some(emit(first, second, value, origin))
+        Some(emit((first, negated), result, second, value, origin))
+    };
+    let own = |branch: &If| match &branch.then_block.lock()[..] {
+        [Statement::Return(result)] => Some(result.clone()),
+        _ => None,
     };
     match rest {
         [Statement::If(second), Statement::Return(ret)] => {
@@ -90,7 +99,19 @@ fn inspect<T>(tail: &[Statement], emit: impl FnOnce(&If, &If, bool, ReturnSite) 
             if !second.else_block.lock().is_empty() {
                 return None;
             }
-            finish(arm(first)?, second, otherwise)
+            finish(arm(first)?, false, &own(first)?, second, otherwise)
+        }
+        // The tests that are no `not` stand first, though the source has the
+        // other arm above them.
+        [Statement::Return(result)] if first.else_block.lock().is_empty() => {
+            let block = first.then_block.lock();
+            let [Statement::If(second), Statement::Return(ret)] = &block[..] else {
+                return None;
+            };
+            if !second.else_block.lock().is_empty() {
+                return None;
+            }
+            finish(arm_of(first, result)?, true, result, second, fallback(ret)?)
         }
         [] => {
             let a = arm(first)?;
@@ -105,32 +126,27 @@ fn inspect<T>(tail: &[Statement], emit: impl FnOnce(&If, &If, bool, ReturnSite) 
                 };
                 fallback(ret)?
             };
-            finish(a, second, otherwise)
+            finish(a, false, &own(first)?, second, otherwise)
         }
         _ => None,
     }
 }
 
 pub(super) fn candidate(tail: &[Statement]) -> bool {
-    inspect(tail, |_, _, _, _| ()).is_some()
+    inspect(tail, |_, _, _, _, _| ()).is_some()
 }
 
 pub(super) fn choice(tail: &[Statement]) -> Option<Statement> {
-    fn select(branch: &If, otherwise: RValue) -> RValue {
-        let block = branch.then_block.lock();
-        let result = block[0].as_return().unwrap();
-        IfExpression::new(
-            branch.condition.clone(),
-            result.values[0].clone(),
-            otherwise,
-        )
-        .into()
-    }
-    inspect(tail, |first, second, last, site| {
-        let value = select(first, select(second, Literal::Boolean(last).into()));
+    inspect(tail, |(first, negated), result, second, last, site| {
+        let condition = first.condition.clone();
+        let condition = if negated { crate::flatten_guards::negate(condition) } else { condition };
+        let block = second.then_block.lock();
+        let middle = block[0].as_return().unwrap().values[0].clone();
+        let rest = IfExpression::new(second.condition.clone(), middle, Literal::Boolean(last).into());
+        let value = IfExpression::new(condition, result.values[0].clone(), rest.into());
         Return {
             site,
-            ..Return::new(vec![value])
+            ..Return::new(vec![value.into()])
         }
         .into()
     })
@@ -179,6 +195,11 @@ mod tests {
             a.else_block.lock().push(b.into());
             return Block(vec![a.into()]);
         }
+        if case == "turned" {
+            let first = a.then_block.lock().pop().unwrap();
+            a.then_block.lock().extend([b.into(), end.into()]);
+            return Block(vec![a.into(), first]);
+        }
         match case {
             "shared" => b.else_block = a.else_block.clone(),
             "nil" => end.values[0] = Literal::Nil.into(),
@@ -206,6 +227,7 @@ mod tests {
             "nested",
             "flat",
             "shared",
+            "turned",
             "nil",
             "multiple",
             "register",
@@ -220,14 +242,15 @@ mod tests {
             "else",
         ] {
             let block = sample(case);
-            let expected = matches!(case, "nested" | "flat" | "shared");
+            let expected = matches!(case, "nested" | "flat" | "shared" | "turned");
             assert_eq!(candidate(&block), expected, "{case}");
             let result = choice(&block);
             assert_eq!(result.is_some(), expected, "{case}");
             if let Some(Statement::Return(result)) = result {
                 assert_eq!(result.values.len(), 1);
                 assert_eq!(result.site.address, if case == "nested" { 29 } else { 0 });
-                assert!(matches!(&result.values[0], RValue::IfExpression(_)));
+                let RValue::IfExpression(choice) = &result.values[0] else { panic!("{case}") };
+                assert_eq!(choice.condition.to_string(), if case == "turned" { "not first" } else { "first" });
             }
         }
     }

@@ -359,7 +359,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &x,
         Block(vec![ret(vec![Binary::new(
             x.p(2),
-            x.choose(number(3.), number(4.)),
+            // Numeric literals stay an `if` expression.
+            x.choose(string("3"), string("4")),
             Op::Add,
         )
         .into()])]),

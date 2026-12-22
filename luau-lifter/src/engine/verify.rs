@@ -170,7 +170,7 @@ fn replay<'ir, 'code>(
                 Some(Action::Iterator)
             }
             LOP_NEWTABLE | LOP_DUPTABLE if let Action::Build(last) = step.action => {
-                records::check(ir, &plan, id, last)?;
+                records::check(ir, &plan, id, last, spent)?;
                 Some(step.action)
             }
             LOP_NEWTABLE | LOP_DUPTABLE
@@ -182,7 +182,7 @@ fn replay<'ir, 'code>(
             {
                 Some(step.action)
             }
-            LOP_SETLIST | LOP_SETTABLE if step.action == Action::Field => Some(Action::Field),
+            LOP_SETLIST | LOP_SETTABLE | LOP_SETTABLEN if step.action == Action::Field => Some(Action::Field),
             LOP_SETLIST => {
                 let Some(&table) = plan.inputs(op).first() else {
                     return Err(op.pc.issue(Refusal::Unsafe("list_receiver")));

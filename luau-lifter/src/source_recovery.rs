@@ -92,6 +92,7 @@ pub(crate) fn provenance_report(
     emission_map: ast::emission_map::EmissionMap,
     mut local_producers: Vec<ast::local_producers::Pass>,
     call_origins: ast::call_origins::Report,
+    input: &dyn Fn(usize, usize) -> usize,
 ) -> (Value, Option<Value>) {
     let id = |id| format!("b{id}");
     let ids = |items: &[u64]| items.iter().map(|&item| id(item)).collect::<Vec<_>>();
@@ -145,7 +146,13 @@ pub(crate) fn provenance_report(
         });
         json!({"start": position(span.start), "end": position(span.end)})
     };
-    let (search_regions, search_truncated) = ast::reconstruction_search::report();
+    let (mut search_regions, search_truncated) = ast::reconstruction_search::report();
+    for region in &mut search_regions {
+        region.start_pc = input(region.caller_prototype, region.start_pc);
+        region.end_pc_exclusive = input(region.caller_prototype, region.end_pc_exclusive);
+    }
+    // A call put back in place of a copy took its instructions.
+    search_regions.retain(|region| region.start_pc < region.end_pc_exclusive);
     let reconstructed_calls = json!({
         "schema_version": 2, "model": "committed-call-reconstruction-events-v2",
         "event_limit": ast::call_origins::EVENT_LIMIT,

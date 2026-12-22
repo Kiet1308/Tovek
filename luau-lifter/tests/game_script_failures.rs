@@ -94,7 +94,9 @@ fn a_captured_parameter_nothing_reads() {
 #[test]
 fn a_captured_variable_is_not_the_loops_own() {
     let source = decompile(include_bytes!("fixtures/captured_loop_value.luaubc"));
-    assert!(source.contains("\n\t\tlocal v\n\n\t\tif type(item) == \"number\" then\n\t\t\tv = item\n"), "{source}");
+    // Made anew on each trip, the variable may be one value: Luau shares no
+    // closure that captures it.
+    assert!(source.contains("\n\t\tlocal v = if type(item) == \"number\" then item else item.x\n"), "{source}");
 }
 
 /// "residual goto/label would be invalid Luau" (fuzzing): `local n = 0.5`

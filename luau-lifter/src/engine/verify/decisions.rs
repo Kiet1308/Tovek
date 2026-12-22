@@ -48,6 +48,12 @@ impl Paths {
             _ => Err(unsafe_tree(pc)),
         }
     }
+
+    /// Where control goes on whatever a condition gives.
+    pub fn meet(&self, ir: &FunctionIr<'_>) -> Option<BlockId> {
+        let (yes, no) = (target(ir, &self.yes)?, target(ir, &self.no)?);
+        (self.done.is_empty() && yes == no).then_some(yes)
+    }
 }
 
 /// The first operation a tree tests.

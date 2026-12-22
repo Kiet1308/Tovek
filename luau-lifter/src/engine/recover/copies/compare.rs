@@ -206,6 +206,8 @@ pub(super) struct Shape {
 
 pub(super) struct Copy<'a, 'code> {
     pub chunk: &'a Chunk<'code>,
+    /// Whether what Luau folded of a builtin is what a call of it gives.
+    pub standard: bool,
     /// Strings that only an argument has, after those of the chunk.
     pub texts: &'a RefCell<Vec<&'code [u8]>>,
     pub helper: usize,
@@ -1002,7 +1004,7 @@ impl<'code> Copy<'_, 'code> {
                             }
                             continue;
                         }
-                        if act.folds() {
+                        if act.folds() && (self.standard || ![LOP_FASTCALL1, LOP_FASTCALL2].iter().any(|&code| act.code == code as u8)) {
                             value = self.folded(run, at, &mut pc, &mut state, &act, same)?;
                         }
                         if value.is_none() {

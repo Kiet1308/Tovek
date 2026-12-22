@@ -251,7 +251,9 @@ fn cleanup_closures_in_statement(statement: &mut Statement, captured: &mut FxHas
         if let RValue::Closure(closure) = rvalue
             && let Some(mark) = marked.get(&closure.function.0)
         {
-            let upvalues = closure.upvalues.iter().map(|upvalue| {
+            // Where Luau puts the code in place of a call again, they are registers.
+            let snapshots = closure.function.lock().keeps_snapshots;
+            let upvalues = closure.upvalues.iter().filter(|_| !snapshots).map(|upvalue| {
                 let (crate::Upvalue::Copy(local) | crate::Upvalue::Ref(local)) = upvalue;
                 local.stable_id()
             }).collect::<FxHashSet<_>>();

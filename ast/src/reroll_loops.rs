@@ -150,7 +150,9 @@ fn roll(run: &[Statement], body: usize, after: &[Statement]) -> Option<Statement
         Some(numbers) => {
             let step = numbers[1] - numbers[0];
             let whole = |number: f64| number.fract() == 0.0 && number.abs() < 2_147_483_648.0;
-            if step == 0.0 || !numbers.iter().enumerate().all(|(at, number)| whole(*number) && *number == numbers[0] + at as f64 * step) {
+            // A counter reaches `0`, never `-0`.
+            if step == 0.0 || !numbers.iter().enumerate().all(|(at, number)| whole(*number)
+                && number.to_bits() == (numbers[0] + at as f64 * step).to_bits()) {
                 return None;
             }
             (numbers[0], numbers[copies - 1], step)

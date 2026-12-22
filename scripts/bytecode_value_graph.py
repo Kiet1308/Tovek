@@ -3,7 +3,9 @@
 A slot on either side belongs to a class of definitely equal values. Joins
 intersect the two equivalence relations. Effectful steps must agree on
 their complete operands, and give matching results fresh shared classes.
-Only MOVE and LOADNIL can be traversed independently. This proof excludes
+A branch and its negation with exchanged edges are one step, and one side may
+hold several copies of a tail the other shares.
+Only MOVE, LOADNIL and JUMP can be traversed independently. This proof excludes
 reference cells, external main upvalues, debug inspection, GC timing and
 resource limits. Ambiguous open packs still require exact storage.
 """
@@ -15,8 +17,9 @@ from typing import NamedTuple
 from bytecode_graph import Graph, Unknown
 
 
-MODEL = "luau-private-value-relation-v1"
+MODEL = "luau-private-value-relation-v2"
 NIL = -1
+NEGATED = {"JUMPIFNOT": "JUMPIF", "JUMPIFNOTEQ": "JUMPIFEQ", "JUMPIFNOTLE": "JUMPIFLE", "JUMPIFNOTLT": "JUMPIFLT"}
 
 
 class Step(NamedTuple):
@@ -95,8 +98,14 @@ class ValueGraph(Graph):
 
     def private_copy_graph(self, nodes, facts, pcs, code, registers, parameters):
         original = {label: slot for slot, label in registers.items()}
-        return [(name, describe(name, operands, edges, fact, original, self.spend), edges)
-                for (name, operands, edges), fact in zip(nodes, facts, strict=True)]
+        steps = []
+        for (name, operands, edges), fact in zip(nodes, facts, strict=True):
+            if name in NEGATED:
+                name, edges = NEGATED[name], edges[::-1]
+            elif name.startswith("JUMPXEQK") and operands[2]:
+                operands, edges = (*operands[:2], False), edges[::-1]
+            steps.append((name, describe(name, operands, edges, fact, original, self.spend), edges))
+        return steps
 
 
 def intersect(previous, arriving):
@@ -116,12 +125,14 @@ def intersect(previous, arriving):
 def advance(nodes, pc, values, spend):
     """Follow a finite segment of private transfers until the next paired step."""
     seen = set()
-    while nodes[pc][0] in ("MOVE", "LOADNIL"):
+    while nodes[pc][0] in ("MOVE", "LOADNIL", "JUMP", "JUMPX"):
         spend()
         if pc in seen:
             raise Unknown("copy-only cycle")
         seen.add(pc)
         name, step, (pc,) = nodes[pc]
+        if name in ("JUMP", "JUMPX"):
+            continue
         _, (dest,) = step.transfers[0]
         values[dest] = NIL if name == "LOADNIL" else values[step.reads[0]]
         if values[dest] is None:
@@ -142,15 +153,13 @@ def transfer(step, edge, values, fresh):
 def relate(left, right, params, left_size, right_size, spend, stats):
     """Find an inductive value relation at each pair of observable instructions."""
     width = left_size + right_size
-    states, forward, reverse = {}, {}, {}
+    states = {}
     pending, queued = deque(), set()
 
     def enqueue(i, j, a, b):
         spend(1 + (width + 15) // 16)
         i = advance(left, i, a, spend)
         j = advance(right, j, b, spend)
-        if forward.setdefault(i, j) != j or reverse.setdefault(j, i) != i:
-            raise Unknown("observable control topology differs")
         key = i, j
         values = tuple(a + b)
         previous = states.get(key)

@@ -263,7 +263,9 @@ def symbolic_tree(chunk, proto, *, budget=20000, depth=0, _remaining=None, _temp
                 return (tuple(events), ("fastcall", name, a, arguments, call_b, call_c, native, fallback))
             elif name in ("CALL", "GETVARARGS"):
                 if name == "CALL":
-                    result = event(name, read(a), pack(a + 1, b), c)
+                    # The callee cannot tell how many fixed results the caller
+                    # keeps; a result nothing reads is no event of its own.
+                    result = event(name, read(a), pack(a + 1, b), "open" if c == 0 else "fixed")
                     count = c
                 else:
                     if not proto.is_vararg:
@@ -335,6 +337,10 @@ def symbolic_tree(chunk, proto, *, budget=20000, depth=0, _remaining=None, _temp
                 yes, no = pc + 1 + d, next_pc
                 if invert:
                     yes, no = no, yes
+                if condition[0] == "truthy" and condition[1][0] in ("nil", "bool", "num", "str", "vec"):
+                    # `c and "a" or b` tests a constant.
+                    pc = yes if condition[1] not in (("nil",), ("bool", False)) else no
+                    continue
                 offset = event_count + len(events)
                 if condition[0] != "truthy":
                     if top is not None:
@@ -384,6 +390,8 @@ def compare_dataflow(original, rebuilt, *, budget=20000):
     Graph certificates retain capture lifetimes; their mismatch stays
     unknown. Neither overrides a differing symbolic tree.
     """
+    from bytecode_templates import with_templates
+    original, rebuilt = with_templates(original), with_templates(rebuilt)
     result = compare_acyclic(original, rebuilt, budget=budget)
     if result['status'] != 'unknown':
         return result

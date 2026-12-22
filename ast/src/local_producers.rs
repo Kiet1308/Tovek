@@ -17,6 +17,7 @@ pub enum Role {
     ConstructorPropertyValue,
     ConstructorInitializerSnapshot,
     VectorConstructor,
+    CalledFunction,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -27,52 +27,41 @@ def unwrap(node):
 
 
 def readable_conditionals(tree, text):
-    """Default V2.7 style: atomic arms in assignment/return values, <=72 columns."""
-    def literal(node):
-        node = unwrap(node)
-        if node.get('type', '').startswith('AstExprConstant'):
-            return True
-        if node.get('type') == 'AstExprUnary' and node.get('op') == 'Minus':
-            node = unwrap(node['expr'])
-            if node.get('type') in ('AstExprConstantNumber', 'AstExprConstantInteger'):
-                return True
-        # Numeric literals print as -n, +/-1e999 or +/-(0 / 0), never general arithmetic.
-        return node.get('type') == 'AstExprBinary' and node.get('op') == 'Div' and all(
-            node[side].get('type') == 'AstExprConstantNumber' and node[side].get('value') == 0
-            for side in ('left', 'right'))
+    """Default style: an `if` expression reads on one line of at most 120
+    columns, or hangs one arm to a line, and none stands in the condition of
+    another or of a statement."""
+    lines = text.splitlines()
 
-    def atomic(node):
-        node = unwrap(node)
-        kind = node.get('type')
-        if kind in ATOMS or literal(node):
-            return True
-        if kind == 'AstExprIndexName':
-            return atomic(node['expr'])
-        if kind == 'AstExprIndexExpr':
-            return atomic(node['expr']) and literal(node['index'])
+    def conditional(node):
+        stack = [node]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict) and node.get('type') not in ('AstLocal', 'AstExprFunction'):
+                if node.get('type') == 'AstExprIfElse':
+                    return True
+                stack.extend(node.values())
         return False
 
-    lines = text.splitlines()
-    stack = [(tree, None, None)]
+    stack = [tree]
     while stack:
-        node, parent, field = stack.pop()
+        node = stack.pop()
         if isinstance(node, list):
-            stack.extend((child, parent, field) for child in node)
+            stack.extend(node)
         elif isinstance(node, dict):
             kind = node.get('type')
+            if kind in ('AstExprIfElse', 'AstStatIf', 'AstStatWhile', 'AstStatRepeat') and conditional(node.get('condition')):
+                return False
             if kind == 'AstExprIfElse':
-                if parent not in ('AstStatLocal', 'AstStatAssign', 'AstStatReturn') or field not in ('values', 'list'):
-                    return False
-                if not atomic(node['trueExpr']) or not atomic(node['falseExpr']):
-                    return False
                 location = re.fullmatch(r'(\d+),(\d+) - (\d+),(\d+)', node.get('location', ''))
                 if not location:
                     return False
                 first, _, last, _ = map(int, location.groups())
-                if first != last or first >= len(lines) or len(lines[first].expandtabs(4)) > 72:
+                if last >= len(lines) or first == last and len(lines[first].expandtabs(4)) > 120:
                     return False
             if kind != 'AstLocal':
-                stack.extend((value, kind, key) for key, value in node.items())
+                stack.extend(node.values())
     return True
 
 

@@ -57,6 +57,14 @@ impl Restored {
         self.calls.iter().any(|calls| !calls.is_empty())
     }
 
+    /// Where instruction `pc` of a function, or its end, stood in the input.
+    pub fn origin(&self, prototype: usize, pc: usize) -> usize {
+        match self.origins.get(prototype) {
+            Some(Some(origins)) => origins.get(pc).map_or(pc, |&origin| origin as usize),
+            _ => pc,
+        }
+    }
+
     /// Make a trace name the instructions of the input: a call stands for the
     /// copy it replaced.
     pub fn locate(&self, trace: &mut cfg::provenance::FunctionTrace) {
@@ -108,10 +116,20 @@ struct Variable {
 /// `watched`: whether code that reads the call stack may see the frames of these
 /// calls. A function that reads it itself is never called. `kept`: functions
 /// whose copies stay as they are.
+/// What the caller may take for granted.
+#[derive(Clone, Copy, Default)]
+pub(in crate::engine) struct Assumed {
+    /// Code outside the chunk may see the frames of restored calls.
+    pub watched: bool,
+    /// `math.abs` is the library's when the code runs: Luau folded `probe(-3)`
+    /// to `3` by what it does, and the call would ask for it again.
+    pub standard: bool,
+}
+
 pub(in crate::engine) fn restore(
     chunk: &mut Chunk<'_>,
     lines: &mut [Vec<Option<u32>>],
-    watched: bool,
+    Assumed { watched, standard }: Assumed,
     kept: &[usize],
 ) -> Restored {
     let count = chunk.functions.len();
@@ -135,7 +153,7 @@ pub(in crate::engine) fn restore(
     for _ in 0..ROUNDS {
         let prototypes = inlined_prototypes(&chunk.functions, lines);
         let (_, _, owners) = &prototypes;
-        let mut round = Round::new(chunk, lines, (owners, &before), &changed, reads && !watched);
+        let mut round = Round::new(chunk, lines, (owners, &before), &changed, reads && !watched, standard);
         for (function, defined) in defined.iter_mut().enumerate() {
             let now = round.sites[function].is_some();
             let earlier = std::mem::replace(defined, now);
@@ -221,6 +239,8 @@ struct Round<'a, 'code> {
     parents: Vec<Option<usize>>,
     /// Whether some code reads the call stack and may not see another frame.
     unseen: bool,
+    /// [`Assumed::standard`].
+    standard: bool,
     lines: &'a [Vec<Option<u32>>],
     owners: &'a [u32],
     before: &'a [u32],
@@ -460,6 +480,7 @@ impl<'a, 'code> Round<'a, 'code> {
         (owners, before): (&'a [u32], &'a [u32]),
         changed: &[bool],
         unseen: bool,
+        standard: bool,
     ) -> Self {
         let count = chunk.functions.len();
         let mut sites: Vec<Option<Site>> = vec![None; count];
@@ -499,6 +520,7 @@ impl<'a, 'code> Round<'a, 'code> {
             flags: Flags::default(),
             parents,
             unseen,
+            standard,
             lines,
             owners,
             before,
@@ -623,9 +645,13 @@ impl<'a, 'code> Round<'a, 'code> {
                 if !candidates.is_empty() && live.is_none() {
                     live = Some(Scopes::of(self.chunk, caller, |pc| self.copied(caller, pc).is_some()));
                 }
+                // NAMECALL and the call after it are one operation of the caller:
+                // the call alone does what `f(a, b)` does, and is no copy of that.
+                let method_call = pc >= 2 && matches!(opcode(code[pc - 2]), LOP_NAMECALL | LOP_NAMECALLUDATA);
                 for candidate in candidates.into_iter().rev() {
                     let Some(Some(scopes)) = &live else { return };
                     match self.copy(caller, candidate, pc, stop, scopes) {
+                        Ok(_) if method_call => {}
                         Ok(copy) => found.push(copy),
                         Err(started) if candidate == helper => begins = started,
                         Err(_) => {}
@@ -793,6 +819,7 @@ impl<'a, 'code> Round<'a, 'code> {
         let shape = self.shape(helper);
         let copy = Copy {
             chunk,
+            standard: self.standard,
             texts: &self.texts,
             helper,
             caller,

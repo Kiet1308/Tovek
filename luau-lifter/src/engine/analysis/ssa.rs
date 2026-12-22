@@ -74,6 +74,13 @@ impl Versions {
         Ok(id)
     }
 
+    /// A register holds a value made before from here on.
+    pub fn hold(&mut self, block: BlockId, reg: Reg, value: ValueId, pc: Pc) -> Result<(), Issue> {
+        let slot = self.slot(block, reg, pc)?;
+        self.outgoing[slot] = value;
+        Ok(())
+    }
+
     pub fn read(
         &mut self,
         ir: &mut FunctionIr<'_>,

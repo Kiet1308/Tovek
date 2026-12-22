@@ -86,6 +86,7 @@ fn simplify_constant_block(
                     let mut selected = selected.lock();
                     changed |=
                         simplify_constant_block(&mut selected, captured, &mut selected_state);
+                    changed |= super::lift_decided_tail(&mut selected);
                     let can_flatten = block_can_flatten_into_parent(&selected);
                     let statements = can_flatten.then(|| std::mem::take(&mut selected.0));
                     (can_flatten, statements)
@@ -117,6 +118,9 @@ fn simplify_constant_block(
                     simplify_constant_block(&mut node.then_block.lock(), captured, &mut then_state);
                 changed |=
                     simplify_constant_block(&mut node.else_block.lock(), captured, &mut else_state);
+                // One arm at a time: equal arms may be one block.
+                changed |= super::lift_decided_tail(&mut node.then_block.lock());
+                changed |= super::lift_decided_tail(&mut node.else_block.lock());
             }
             *state = intersect_states(&then_state, &else_state);
             index += 1;
@@ -161,21 +165,7 @@ fn simplify_constant_block(
 
 fn replace_constants(value: &mut RValue, state: &ConstantState) -> bool {
     super::REFERENCE_VALUE_VISITS.with(|visits| visits.set(visits.get() + 1));
-    if let RValue::Local(local) = value
-        && let Some(constant) = state.get(local)
-    {
-        *value = RValue::Literal(constant.clone());
-        return true;
-    }
-    if matches!(value, RValue::Closure(_)) {
-        return false;
-    }
-    value
-        .rvalues_mut()
-        .into_iter()
-        .fold(false, |changed, child| {
-            replace_constants(child, state) | changed
-        })
+    super::decide_tests(value, state)
 }
 
 fn update_state_after_statement(
@@ -229,7 +219,8 @@ fn refine_guard(condition: &RValue, taken: bool, captured: &FxHashSet<RcLocal>, 
                             && n.abs().to_bits() != std::f64::consts::PI.to_bits(),
                         _ => false,
                     };
-                    if exact && !captured.contains(local) { state.insert(local.clone(), literal.clone()); }
+                    // A value known already stays: a test for another one stays in the output.
+                    if exact && !captured.contains(local) { state.entry(local.clone()).or_insert_with(|| literal.clone()); }
                 }
             }
         }

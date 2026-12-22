@@ -502,13 +502,20 @@ impl Writer<'_, '_> {
         self.building
             .push((ValueId(self.ir.op(id).writes.start), local));
         let mut next_slot = 0;
+        let mut listed = (opcode(self.ir.instruction(id)) == LOP_NEWTABLE).then(ast::ListedKeys::default);
         for field in (id.0 + 1..=last.0).map(OpId) {
             if self.plan.receivers[field.index()] != Some(id) {
                 continue;
             }
             let mut store = self.statement(field)?;
             self.locate(field, &mut store);
-            if !fill(&mut init, &mut store, &mut next_slot) {
+            let filled = match &mut listed {
+                Some(listed) if matches!(store, Statement::Assign(_)) => {
+                    ast::rebuild_table_literals::add_constructor_entry(&mut init, &mut store, listed)
+                }
+                _ => fill(&mut init, &mut store, &mut next_slot),
+            };
+            if !filled {
                 return Err(self
                     .ir
                     .op(field)
@@ -968,7 +975,7 @@ impl Writer<'_, '_> {
                     after,
                 } => {
                     self.hoist(Site::Before(id), body);
-                    let condition = match self.keep(id, body)? {
+                    let mut condition = match self.keep(id, body)? {
                         Some(value) => value,
                         None => self.test(test)?,
                     };
@@ -977,6 +984,11 @@ impl Writer<'_, '_> {
                     let mut other = ast::Block::default();
                     self.range(split.index(), after.index(), &mut other)?;
                     break_last(&mut other);
+                    if arm.0.is_empty() && !other.0.is_empty() {
+                        // The jump past a condition that does nothing when true.
+                        condition = super::decisions::negated(condition);
+                        std::mem::swap(&mut arm, &mut other);
+                    }
                     // Adjacent short-circuit tests share the same skipped
                     // continuation. Neither arm may carry a statement
                     // before the inner test or a live alternative.
@@ -992,9 +1004,11 @@ impl Writer<'_, '_> {
                             ast::Binary::new(condition, inner.condition, Binary::And).into();
                         inner.node_origin = Default::default();
                         inner.into()
-                    } else if arm.0.is_empty() && !other.0.is_empty() {
-                        // The jump past a condition that does nothing when true.
-                        ast::If::new(super::decisions::negated(condition), other, arm).into()
+                    } else if arm.0.is_empty() {
+                        match super::decisions::idle(condition) {
+                            Some(statement) => statement,
+                            None => continue,
+                        }
                     } else {
                         ast::If::new(condition, arm, other).into()
                     }

@@ -263,6 +263,12 @@ fn coalesce_generated_locals_in_function_ex(
     let mut captured = FxHashSet::default();
     let mut infos: FxHashMap<RcLocal, LocalInfo> = FxHashMap::default();
     let mut loop_spans: FxHashMap<usize, (usize, usize, Vec<(usize, bool)>)> = FxHashMap::default();
+    // What a constructor still waits for is an operand of it: in a slot it
+    // shares with other values it stays a statement, and the table in pieces.
+    let mut operands = FxHashSet::default();
+    constructor_operands(block, &mut operands);
+    operands.extend(protected.iter().cloned());
+    let protected = &operands;
     collect_block(
         block,
         &mut position,
@@ -350,10 +356,30 @@ fn coalesce_generated_locals_in_function_ex(
     let (replacements, mixed) = coalesce_values(values, sharing, allow_branch_ancestor);
     if !replacements.is_empty() {
         crate::replace_locals::replace_locals(block, &replacements);
+        let shared = replacements.values().cloned().collect::<FxHashSet<_>>();
+        undeclare_shared(block, &shared);
     }
     for local in mixed {
         local.0.lock().0 = None;
     }
+}
+
+/// A value declared before the variables are (`local v = a == b`, kept for
+/// what the comparison may do) that now shares a variable is a store into it.
+/// Left a declaration in a nested block, it would be another variable of that
+/// name there, and take the stores meant for the shared one.
+fn undeclare_shared(block: &mut Block, shared: &FxHashSet<RcLocal>) {
+    block.0.retain_mut(|statement| {
+        if let Statement::Assign(assign) = statement
+            && assign.prefix
+            && assign.left.iter().any(|left| left.as_local().is_some_and(|local| shared.contains(local)))
+        {
+            assign.prefix = false;
+            return !assign.right.is_empty();
+        }
+        for_each_nested_block(statement, &mut |nested| undeclare_shared(nested, shared));
+        true
+    });
 }
 
 type ScopeKey = (Vec<usize>, Vec<(usize, bool)>);
@@ -438,6 +464,8 @@ struct ScopeGroups {
 /// its own, and a closure starts from its parameters.
 pub fn declared_locals_exceed_limit(block: &Block) -> bool {
     fn scope(statements: &[Statement], mut active: usize) -> bool {
+        // The variables of a loop count where its body is empty too.
+        if active > LOCAL_LIMIT { return true; }
         for statement in statements {
             let mut exceeded = false;
             statement.traverse_rvalues_ref(&mut |value| {
@@ -1476,7 +1504,7 @@ fn scope_function(body: &mut Block, parameters: usize) {
 
 /// [`declared_locals_exceed_limit`] for one function, its closures apart.
 fn own_locals_exceed_limit(statements: &[Statement], mut active: usize) -> bool {
-    statements.iter().any(|statement| {
+    active > LOCAL_LIMIT || statements.iter().any(|statement| {
         let nested = match statement {
             Statement::Assign(assign) if assign.prefix => {
                 active += assign.left.len();
@@ -1652,6 +1680,24 @@ fn folds_into_its_use(info: &LocalInfo) -> bool {
                 && use_.read && !use_.written && use_.branches == definition.branches
         }
         _ => false,
+    }
+}
+
+/// The locals written between a table and the stores of the items it has
+/// room for, or the fields its template names: `{ a, if c then b else d }`.
+/// And the table: stored into a variable of other values it is no
+/// constructor any more that an open list could join.
+fn constructor_operands(block: &Block, kept: &mut FxHashSet<RcLocal>) {
+    fn written(statement: &Statement, kept: &mut FxHashSet<RcLocal>) {
+        statement.visit_local_writes(&mut |local| { kept.insert(local.clone()); true });
+        crate::functions::child_blocks(statement, &mut |child| child.0.iter().for_each(|inner| written(inner, kept)));
+    }
+    let regions = crate::rebuild_table_literals::ConstructorRegions::of(&block.0);
+    for (index, statement) in block.0.iter().enumerate() {
+        if regions.joins(index, index + 1) || regions.joins(index + 1, index + 1) && crate::rebuild_table_literals::waits_for_fields(statement) {
+            written(statement, kept);
+        }
+        crate::functions::child_blocks(statement, &mut |child| constructor_operands(child, kept));
     }
 }
 
@@ -2618,6 +2664,36 @@ mod tests {
         let function = Function { body: Block(declare(LOCAL_LIMIT + 1)), ..Function::default() };
         let closure = Closure { node_origin: Default::default(), function: ByAddress(Arc::new(Mutex::new(function))), upvalues: Vec::new() };
         assert!(declared_locals_exceed_limit(&Block(vec![Call::new(Global::from("run").into(), vec![closure.into()]).into()])));
+        // The variables of a loop are declared whatever its body holds.
+        for (above, exceeds) in [(LOCAL_LIMIT - 2, false), (LOCAL_LIMIT - 1, true)] {
+            let mut around = Block(declare(above));
+            around.push(crate::GenericFor::new(vec![RcLocal::default(), RcLocal::default()],
+                vec![Global::from("items").into()], Block::default()).into());
+            assert_eq!(declared_locals_exceed_limit(&around), exceeds);
+        }
+    }
+
+    #[test]
+    fn what_a_constructor_waits_for_shares_no_slot() {
+        let (table, item, key, other) = (RcLocal::default(), RcLocal::default(), RcLocal::default(), RcLocal::default());
+        // Luau gives the key of `[1] = x` a register too: it is no item.
+
+        let declare = |local: &RcLocal, value: RValue| -> Statement {
+            Assign { prefix: true, ..Assign::new(vec![local.clone().into()], vec![value]) }.into()
+        };
+        let waiting = crate::Table(Vec::new(), Default::default(), crate::TableShape::NewTable { hash: 0, array: 1 });
+        let block = Block(vec![
+            declare(&other, Global::from("above").into()),
+            declare(&table, waiting.into()),
+            declare(&item, Global::from("value").into()),
+            crate::SetList::new(table.clone(), 1, vec![item.clone().into()], None).into(),
+            declare(&key, Literal::Number(1.0).into()),
+        ]);
+        let mut operands = FxHashSet::default();
+        constructor_operands(&block, &mut operands);
+        // The table too: assigned to a variable of other values it is no
+        // constructor an open list could join.
+        assert_eq!(operands, FxHashSet::from_iter([table, item]));
     }
 
     #[test]
@@ -3014,6 +3090,40 @@ mod tests {
         let cond = RValue::Local(x.clone());
         scope_runs(&mut body, Some(&cond), usize::MAX);
         assert_eq!(body.0.len(), 2);
+    }
+
+    /// `local t = a == b` in one arm of an `if`, kept for what the comparison
+    /// may do, comes to share the variable both arms assign. Left a
+    /// declaration, it was another variable of that name in its arm, and took
+    /// the store meant for the one read after the `if`.
+    #[test]
+    fn a_declared_value_that_shares_a_variable_is_a_store_into_it() {
+        let (shared, other) = (RcLocal::default(), RcLocal::default());
+        let store = |local: &RcLocal, value: RValue, declared: bool| -> Statement {
+            Assign { prefix: declared, ..Assign::new(vec![local.clone().into()], vec![value]) }.into()
+        };
+        let compared = || crate::Binary::new(Global::from("a").into(), Global::from("b").into(), crate::BinaryOperation::Equal).into();
+        let mut bare = Assign::new(vec![shared.clone().into()], Vec::new());
+        bare.prefix = true;
+        let arm = Block(vec![
+            bare.into(),
+            store(&shared, compared(), true),
+            store(&shared, Literal::Boolean(false).into(), false),
+            store(&other, compared(), true),
+        ]);
+        let mut block = Block(vec![
+            crate::If::new(Global::from("c").into(), Block(vec![store(&shared, Literal::Boolean(true).into(), false)]), arm).into(),
+            Assign::new(vec![LValue::Global(Global::from("sink"))], vec![RValue::Local(shared.clone())]).into(),
+        ]);
+        undeclare_shared(&mut block, &[shared.clone()].into_iter().collect());
+        let Statement::If(branch) = &block.0[0] else { unreachable!() };
+        let stores = branch.else_block.lock().0.iter().map(|statement| {
+            let assign = statement.as_assign().unwrap();
+            (assign.left[0].as_local().cloned().unwrap(), assign.right.len(), assign.prefix)
+        }).collect::<Vec<_>>();
+        // The bare declaration is gone, the stores stay stores, and a value
+        // with a variable of its own keeps its declaration.
+        assert_eq!(stores, [(shared.clone(), 1, false), (shared, 1, false), (other, 1, true)]);
     }
 
     #[test]

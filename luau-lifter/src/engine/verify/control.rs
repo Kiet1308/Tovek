@@ -202,7 +202,13 @@ impl Check<'_, '_> {
             self.decided += 1;
         }
         let paths = decisions::follow(self.ir, self.plan, test, block, 0)?;
-        let (yes, no) = paths.targets(self.ir, pc)?;
+        // Only an `if` with nothing in it goes on at one place.
+        let (yes, no) = match self.plan.steps[last].action {
+            Action::Guard { arm, split, after, .. } if arm == split && split == after => {
+                paths.meet(self.ir).map(|block| (block, block)).ok_or_else(|| pc.issue(Refusal::Unsafe("decision_tree")))?
+            }
+            _ => paths.targets(self.ir, pc)?,
+        };
         self.group(block, paths.last, end, pc)?;
         Ok((paths, yes.index(), no.index()))
     }
@@ -330,9 +336,11 @@ impl Check<'_, '_> {
                 } => {
                     let (paths, yes, no) = self.condition(test, block, end)?;
                     let (arm, split, after) = (arm.index(), split.index(), after.index());
+                    // Both ways go on behind an `if` with nothing in it.
+                    let empty = arm == split && split == after && no == arm;
                     if arm != paths.last + 1
                         || yes != arm
-                        || !(arm < split && split <= after && after <= end)
+                        || !((arm < split || empty) && split <= after && after <= end)
                     {
                         return Err(bad());
                     }

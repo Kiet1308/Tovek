@@ -91,6 +91,12 @@ impl Constructor<'_> {
         let mut at = start;
         while at != block {
             self.definitions.set(at, register, version);
+            if !self.function.started_source_bindings.is_empty()
+                && let Some(local) = &self.registers[register]
+                && let Some(binding) = self.function.started_source_bindings.get(&(self.dfs[at], local.clone()))
+            {
+                self.started.insert(version, binding.clone());
+            }
             at = self.incoming[self.incoming_of[at].start].1;
         }
         version

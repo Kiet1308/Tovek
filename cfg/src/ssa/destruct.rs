@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 
-use ast::{LocalRw, RcLocal, Traverse};
+use ast::{LocalRw, RcLocal, SideEffects, Traverse};
 use ast::FxIndexMap as IndexMap;
 use itertools::Itertools;
 use petgraph::{
@@ -976,11 +976,73 @@ impl<'a> Destructor<'a> {
         })
     }
 
+    /// `first, second = second, first + second` is two statements once the
+    /// temporaries of its values are gone, each into a variable with a name of
+    /// its own (`first = second`, `second = first + second`). The second reads
+    /// what the first one's variable held before: as one statement, which
+    /// gives both as the source did, neither needs a variable beside its own
+    /// to keep that. Only among variables no closure shares.
+    fn join_assignments(&mut self) {
+        let Some(groups) = self.register_groups else { return };
+        let cells = &self.upvalue_to_group;
+        let single = |statement: &ast::Statement| match statement {
+            ast::Statement::Assign(assign) if !assign.parallel && !assign.prefix && !assign.compound => {
+                match (&assign.left[..], &assign.right[..]) {
+                    ([ast::LValue::Local(to)], [value]) if groups.get(to).is_some()
+                        && !matches!(value, ast::RValue::Closure(_) | ast::RValue::VarArg(_))
+                        && !matches!(value, ast::RValue::Call(_) | ast::RValue::MethodCall(_)) =>
+                        Some((to.clone(), assign.node_origin.1.first())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        for node in self.function.graph().node_indices().collect::<Vec<_>>() {
+            let block = self.function.block_mut(node).unwrap();
+            let mut index = 0;
+            while index + 1 < block.len() {
+                // The targets of the run.
+                let mut run: Vec<RcLocal> = Vec::new();
+                let (mut old, mut line) = (false, None);
+                while let Some((to, at)) = block.get(index + run.len()).and_then(single) {
+                    let value = &block[index + run.len()].as_assign().unwrap().right[0];
+                    // Nothing in one statement reads what it gives, no variable
+                    // takes two values, and all of it stood on one line. A
+                    // variable closures share keeps its statement: whether a
+                    // copy of it may be the variable depends on what is
+                    // stored after the copy, which one statement does not say.
+                    if value.any_local_read(&mut |read| run.contains(read) || cells.contains_key(read))
+                        || run.iter().any(|earlier| groups.get(earlier) == groups.get(&to))
+                        || cells.contains_key(&to)
+                        || !run.is_empty() && line != at
+                    {
+                        break;
+                    }
+                    old |= value.any_local_read(&mut |read| run.iter().any(|earlier| groups.get(earlier) == groups.get(read)));
+                    line = at;
+                    run.push(to);
+                }
+                if run.len() > 1 && old {
+                    let node_origin = block[index].as_assign().unwrap().node_origin.clone();
+                    let right = block.0.drain(index + 1..index + run.len())
+                        .map(|statement| statement.into_assign().unwrap().right.pop().unwrap()).collect::<Vec<_>>();
+                    let first = block.0[index].as_assign_mut().unwrap();
+                    first.left = run.iter().map(|to| to.clone().into()).collect();
+                    first.right.extend(right);
+                    first.parallel = true;
+                    first.node_origin = node_origin;
+                }
+                index += run.len().max(1);
+            }
+        }
+    }
+
     pub fn destruct(mut self) {
         if let Some(node) = self.terminal_block {
             ast::telemetry::count("ssa_destruct_terminal_admitted", 1);
             ast::telemetry::count("ssa_destruct_terminal_statements", self.function.block(node).unwrap().len() as u64);
         }
+        self.join_assignments();
         let coalesces = self.may_coalesce();
         #[cfg(test)]
         let coalesces = coalesces || FULL_ANALYSIS.get();
@@ -1409,14 +1471,15 @@ impl<'a> Destructor<'a> {
     /// Where the constant `assign` stores before the statement at `index` was
     /// loaded: above what went into registers above its own, which it is no
     /// operand of. One of the copies `before` it may still move the value the
-    /// constant replaces (`b = c; c = 3`).
+    /// constant replaces (`b = c; c = 3`). A parallel copy above still waits to
+    /// be replaced where it stands: nothing goes over it.
     fn loaded_at(&self, node: NodeIndex, index: usize, before: &[ast::Assign], assign: &ast::Assign, numbers: &FxHashMap<u64, u8>) -> Option<usize> {
         let ([ast::LValue::Local(target)], [ast::RValue::Literal(_)]) = (&assign.left[..], &assign.right[..]) else { return None };
         if before.iter().any(|copy| copy.values_read().contains(&target)) { return None; }
         let number = numbers.get(&target.stable_id())?;
         let block = self.function.block(node).unwrap();
         let above = block[..index].iter().rev().take_while(|statement| matches!(statement, ast::Statement::Assign(before)
-            if !matches!(before.right[..], [ast::RValue::Closure(_)]) && matches!(&before.left[..], [ast::LValue::Local(local)] if local != target
+            if !before.parallel && !matches!(before.right[..], [ast::RValue::Closure(_)]) && matches!(&before.left[..], [ast::LValue::Local(local)] if local != target
                 && self.register_group(local).and_then(|group| self.register_groups?.numbers.get(group)).is_some_and(|other| other > number))
                 && !statement.any_local_read(&mut |read| read == target)))
             .count();
@@ -1923,6 +1986,36 @@ impl<'a> Destructor<'a> {
             && (self.try_coalesce_copy_by_value(left, right) || self.try_coalesce_copy_by_sharing(left, right))
     }
 
+    /// Whether a copy between a variable closures share and a value of no cell
+    /// may make them one: the value then lives in the cell from where it is
+    /// made, and a closure that runs before the copy (`v = t` after
+    /// `t = {}; t[2] = f()`, where `f` reads `v`) would see it early, half
+    /// made. Statements of the copy's block that run code and fill the value
+    /// may not stand between.
+    fn cell_copy_in_place(&mut self, node: NodeIndex, stat_index: usize, left: Id, right: Id) -> bool {
+        let classes = [self.class_of(left), self.class_of(right)];
+        let cells = classes.map(|class| self.class(class).holds_cell);
+        if cells[0] == cells[1] {
+            return true;
+        }
+        let plain = classes[usize::from(cells[0])];
+        let order = self.order[node.index()];
+        let block = self.function.block(node).unwrap();
+        self.class(plain).locals().all(|local| {
+            let definition = self.locals[local].definition;
+            let name = self.locals.name(local);
+            let fills = |statement: &ast::Statement| statement.has_side_effects()
+                && (statement.values_read().contains(&name) || statement.values_written().contains(&name));
+            definition == Point::NOWHERE
+                || definition.0 & Point::STATEMENT == 0
+                || definition.0 >> 32 != u64::from(order)
+                || {
+                    let at = (definition.0 & (Point::STATEMENT - 1)) as usize;
+                    !block.0.get(at + 1..stat_index).is_some_and(|between| between.iter().any(fills))
+                }
+        })
+    }
+
     fn coalesce_copies_for_block(&mut self, node: NodeIndex, same_register_only: bool, copies: &mut Vec<(usize, Id, Id)>) {
         for stat_index in 0..self.function.block(node).unwrap().len() {
             let ast::Statement::Assign(assign) = &self.function.block(node).unwrap()[stat_index] else { continue };
@@ -1931,7 +2024,9 @@ impl<'a> Destructor<'a> {
                 let number = |local| self.locals.find(local).unwrap();
                 (i, number(left), number(right))
             }));
-            copies.retain(|&(_, left, right)| self.redundant_copy(left, right, same_register_only));
+            copies.retain(|&(_, left, right)| {
+                self.cell_copy_in_place(node, stat_index, left, right) && self.redundant_copy(left, right, same_register_only)
+            });
             if copies.is_empty() { continue; }
             let block = self.function.block_mut(node).unwrap();
             let assign = block[stat_index].as_assign_mut().unwrap();

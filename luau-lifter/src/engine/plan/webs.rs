@@ -70,6 +70,7 @@ impl Webs {
         storage: &Storage,
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
+        built: &dyn Fn(OpId) -> bool,
         reused: bool,
     ) -> Self {
         let mut webs = Self::default();
@@ -141,7 +142,7 @@ impl Webs {
         let mut settled_index: Option<SettledIndex> = None;
         for _ in 0..2 {
             let placed = webs.placed.len();
-            webs.settled(ir, flow, parameters, copied, &inner, &mut settled_index);
+            webs.settled(ir, flow, parameters, copied, built, &inner, &mut settled_index);
             if webs.placed.len() == placed {
                 break;
             }
@@ -211,8 +212,8 @@ impl Webs {
             return;
         }
         let n = ir.values.len();
-        // (register, range, first version stored after the nil)
-        let mut open: Vec<(Reg, u32, Option<ValueId>)> = Vec::new();
+        // (register, range, first version stored after the nil, the nil)
+        let mut open: Vec<(Reg, u32, Option<ValueId>, OpId)> = Vec::new();
         for (i, op) in ir.ops.iter().enumerate() {
             let range = flow.lexical[op.block.index()];
             for slot in op.writes.indices() {
@@ -221,7 +222,19 @@ impl Webs {
                 if inner(value) || usize::from(reg.0) < parameters {
                     continue;
                 }
-                let at = open.iter().position(|&(held, outer, _)| held == reg && flow.encloses(outer, range));
+                let at = open.iter().position(|&(held, outer, ..)| held == reg && flow.encloses(outer, range));
+                // An operand in the frame of what reads it: Luau gives a
+                // register to a temporary only once the local in it is out
+                // of scope, as at the end of a `do` block. `return a, b`
+                // reads locals where they are.
+                if let Some(at) = at
+                    && (self.operand(ir, flow, value)
+                        && opcode(ir.instruction(flow.reads[value.index()].1)) != LOP_RETURN
+                        || super::constructors::field_operand(ir, &flow.reads, value, open[at].3))
+                {
+                    open.remove(at);
+                    continue;
+                }
                 if let Some(at) = at {
                     if ir.value(value).uses != 0 {
                         match open[at].2 {
@@ -235,7 +248,7 @@ impl Webs {
                     && !copied(op)
                 {
                     open.retain(|&(held, ..)| held != reg);
-                    open.push((reg, range, None));
+                    open.push((reg, range, None, OpId(i as u32)));
                 }
             }
         }
@@ -349,6 +362,7 @@ impl Webs {
         flow: &Flow,
         parameters: usize,
         copied: &dyn Fn(&Op) -> bool,
+        built: &dyn Fn(OpId) -> bool,
         inner: &dyn Fn(ValueId) -> bool,
         index: &mut Option<SettledIndex>,
     ) {
@@ -373,12 +387,14 @@ impl Webs {
             let given = match ir.value(source).definition {
                 Definition::Parameter => source.index() < parameters,
                 Definition::Result(made) => {
-                    copied(ir.op(made)) && !matches!(ir.op(made).form, Form::For(_))
+                    copied(ir.op(made)) && !matches!(ir.op(made).form, Form::For(_)) && !built(made)
                 }
                 Definition::Join { .. } => self.root(source).is_some(),
                 Definition::Alias(_) => false,
             };
-            if !given {
+            // A closure keeps the variable it shares, whatever the copy of it
+            // goes on to hold.
+            if !given || self.is_shared(source) || self.is_shared(value) {
                 continue;
             }
             let idx = index.get_or_insert_with(|| SettledIndex::build(ir, flow, self));

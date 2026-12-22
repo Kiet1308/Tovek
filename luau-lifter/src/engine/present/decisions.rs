@@ -12,11 +12,42 @@ use ast::{
     node_origins,
 };
 
+/// An `if` with nothing in it, as the passes that follow know it: a call, or a
+/// local that keeps the condition ([`ast::cleanup_returns::restore_empty_branches`]),
+/// or nothing where the condition can do nothing.
+pub(super) fn idle(condition: RValue) -> Option<ast::Statement> {
+    match evaluated(condition) {
+        RValue::Call(call) => Some(call.into()),
+        RValue::MethodCall(call) => Some(call.into()),
+        condition if ast::is_total_pure(&condition) => None,
+        condition => {
+            let local = ast::RcLocal::default();
+            local.0.lock().4.condition = true;
+            let mut assign = ast::Assign::new(vec![local.into()], vec![condition]);
+            assign.prefix = true;
+            Some(assign.into())
+        }
+    }
+}
+
+/// What a condition gives does not matter there, so `not a or b` is
+/// `a and b`, which evaluates the same.
+fn evaluated(value: RValue) -> RValue {
+    match value {
+        RValue::Binary(binary) if matches!(binary.operation, Binary::And | Binary::Or) => {
+            let left = if binary.operation == Binary::Or { negated(*binary.left) } else { *binary.left };
+            ast::Binary::new(left, evaluated(*binary.right), Binary::And).into()
+        }
+        RValue::Unary(unary) if unary.operation == ast::UnaryOperation::Not => evaluated(*unary.value),
+        value => value,
+    }
+}
+
 /// The comparison a jump tests has no form of its own for `~=`.
 pub(super) fn negated(value: RValue) -> RValue {
     match value {
-        RValue::Binary(mut binary) if binary.operation == Binary::Equal => {
-            binary.operation = Binary::NotEqual;
+        RValue::Binary(mut binary) if matches!(binary.operation, Binary::Equal | Binary::NotEqual) => {
+            binary.operation = if binary.operation == Binary::Equal { Binary::NotEqual } else { Binary::Equal };
             binary.into()
         }
         value => ast::Unary::new(value, Unary::Not).into(),
@@ -116,6 +147,25 @@ impl Writer<'_, '_> {
         })
     }
 
+    /// The lines of the operations of a tree, through the blocks of its values.
+    fn span(&self, node: NodeId, lines: &mut ast::source_lines::SourceLines) {
+        match self.plan.nodes[node.index()] {
+            Node::Test(id) => lines.merge(self.lines(self.ir.op(id))),
+            Node::Not(a) => self.span(a, lines),
+            Node::And(a, b) | Node::Or(a, b) => {
+                self.span(a, lines);
+                self.span(b, lines);
+            }
+            Node::Select(a, b, c) => [a, b, c].into_iter().for_each(|node| self.span(node, lines)),
+            Node::Value { edge, .. } => {
+                let block = self.ir.edges[edge.index()].source;
+                for op in &self.ir.ops[self.ir.blocks[block.index()].ops.indices()] {
+                    lines.merge(self.lines(op));
+                }
+            }
+        }
+    }
+
     /// `and`s or `or`s in a row. Helpers are compared with the copies of them
     /// grouped from the right, and a copy stays together within the chain of
     /// its caller.
@@ -168,7 +218,9 @@ impl Writer<'_, '_> {
         self.operand_of = outer;
         let mut value = value?;
         if let Some(origin) = node_origins::value_mut(&mut value) {
+            // The lines it takes, which those of its operands need not tell.
             origin.1 = self.lines(self.ir.op(decision.head));
+            self.span(decision.tree, &mut origin.1);
             if let Some(observer) = &self.observer {
                 observer.statement(self.ir, decision.head, origin);
             }

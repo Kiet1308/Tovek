@@ -263,11 +263,14 @@ impl Cache {
 
     fn read(&self, name: &str, key: &Key) -> Option<DecompileArtifact> {
         let path = self.root.join(name);
+        // Windows refuses a file that is just being put in its place (access
+        // denied, sharing violation): another thread has the entry ready soon.
+        let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound
+            || cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32));
         let read = || -> Result<Option<DecompileArtifact>, String> {
-            reject_link(&path).map_err(|e| e.to_string())?;
-            let file = match File::open(&path) {
+            let file = match reject_link(&path).and_then(|()| File::open(&path)) {
                 Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) if absent(&e) => return Ok(None),
                 Err(e) => return Err(e.to_string()),
             };
             let mut bytes = Vec::new();
@@ -590,6 +593,23 @@ mod tests {
             .unwrap();
         assert_eq!(repaired.source, "return 7");
         assert!(cache.report()["corrupt"].as_u64().unwrap() >= 1);
+    }
+
+    /// "corrupt": an entry another thread was just putting in its place.
+    #[test]
+    #[cfg(windows)]
+    fn an_entry_that_is_busy_is_no_corrupt_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let scratch = Scratch::new();
+        let cache = scratch.cache(4096);
+        let get = |text: &str| cache.get_or_compute(b"input", 1, "Widget", defaults(), false, || Ok(artifact(text))).unwrap().source;
+        assert_eq!(get("return 7"), "return 7");
+        let name = cache.inventory.lock().records.keys().next().unwrap().clone();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(cache.root.join(name)).unwrap();
+        assert_eq!(get("return 7"), "return 7");
+        assert_eq!(cache.report()["corrupt"], 0);
+        drop(held);
+        assert_eq!(get("return 8"), "return 7");
     }
 
     #[test]

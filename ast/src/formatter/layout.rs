@@ -152,7 +152,10 @@ impl<W: fmt::Write> Formatter<'_, W> {
         render: impl Fn(&mut Formatter<'_, FlatWidth>, Arguments) -> fmt::Result,
     ) -> Arguments {
         if crate::source_lines::arguments_on_lines(arguments, origin) {
-            return Arguments::Lines;
+            // One argument below the call reads as well beside it.
+            let beside = arguments.len() == 1 && self.layout_budget.is_none()
+                && self.preview(ONE_LINE_COLUMN.saturating_sub(self.column()), |preview| render(preview, Arguments::Flat)).fits;
+            return if beside { Arguments::Flat } else { Arguments::Lines };
         }
         // One argument stays on the call's line, but for a long chain, which
         // gets a line of its own to hang from.

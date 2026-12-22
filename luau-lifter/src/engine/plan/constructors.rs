@@ -26,6 +26,21 @@ pub(super) fn in_frame(ir: &FunctionIr<'_>, reader: OpId) -> bool {
     }
 }
 
+/// A key or a value of a field of a table made after `declared`, in a register
+/// below: the local a nil declared there is out of scope, or the table would
+/// stand above it (`do local a, b = f() end`, then `{ [1] = x }`).
+pub(super) fn field_operand(ir: &FunctionIr<'_>, reads: &[(u32, OpId)], value: ValueId, declared: OpId) -> bool {
+    let (count, reader) = reads[value.index()];
+    ir.value(value).uses == 1
+        && count == 1
+        && matches!(opcode(ir.instruction(reader)), LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN)
+        && ir.operands(reader)[0] != value
+        && matches!(ir.value(ir.operands(reader)[0]).definition, Definition::Result(table)
+            if table > declared
+                && matches!(opcode(ir.instruction(table)), LOP_NEWTABLE | LOP_DUPTABLE)
+                && ir.value(ir.operands(reader)[0]).reg < ir.value(value).reg)
+}
+
 /// The constant that names the field of a store.
 fn field_key(ir: &FunctionIr<'_>, store: OpId) -> Option<usize> {
     match ir.instruction(store) {
@@ -103,6 +118,8 @@ impl Builds {
             _ => None,
         };
         let mut items = 0;
+        let mut keyed = false;
+        let mut numbered = false;
         let mut last = None;
         let mut reader = None;
         for i in table.index() + 1..ir.ops.len() {
@@ -124,10 +141,17 @@ impl Builds {
                         template.mask() != 0
                             && template.next_store().is_some_and(|(_, next)| next == key)
                     }),
-                    (None, Instruction::BC { op_code: LOP_SETLIST, aux, .. }) => {
+                    (None, Instruction::BC { op_code: LOP_SETLIST, aux, .. }) if !keyed => {
                         let first = aux as usize == items + 1;
                         items += operands.len() - 1;
                         first
+                    }
+                    // shortcut: no list items beside computed keys, as the items are
+                    // evaluated before the keys and stored after them.
+                    (None, Instruction::BC { op_code: key @ (LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN), .. }) if items == 0 => {
+                        keyed = true;
+                        numbered |= key != LOP_SETTABLEKS;
+                        true
                     }
                     _ => false,
                 };
@@ -140,16 +164,26 @@ impl Builds {
             }
         }
         let last = last?;
+        // `x and { ... } or y` tests the table it may keep.
+        let tested = joined == 1
+            && reader.is_some_and(|reader| {
+                matches!(opcode(ir.instruction(reader)), LOP_JUMPIF | LOP_JUMPIFNOT)
+                    && ir.op(reader).block == op.block
+            });
         if joined > 1
-            || (joined == 1) == reader.is_some()
+            || (joined == 1) == reader.is_some() && !tested
             || template.is_some_and(|template| template.mask() != 0)
         {
             return None;
         }
         let inside = match reader {
             None => true,
+            Some(_) if tested => true,
             Some(reader) => {
-                copied(op) && opcode(ir.instruction(reader)) != LOP_MOVE
+                // `x = { [2] = a }` moves a finished table down to `x`. Only a
+                // constructor gets a hash part for keys that are no names.
+                let sized = || numbered && matches!(ir.instruction(table), Instruction::BC { b: 1.., .. });
+                copied(op) && (opcode(ir.instruction(reader)) != LOP_MOVE || sized())
                     || in_frame(ir, reader)
                     || self.pending(ir, table, reader)
             }
@@ -176,6 +210,9 @@ impl Builds {
         let Definition::Result(object) = ir.value(operands[0]).definition else {
             return false;
         };
+        if self.of(object).is_some_and(|around| reader <= around.last) {
+            return true;
+        }
         if opcode(ir.instruction(object)) == LOP_DUPTABLE {
             // A field of a constructor around it.
             let Instruction::AD { d, .. } = ir.instruction(object) else {
@@ -212,7 +249,7 @@ impl Builds {
         if self.0.is_empty()
             || !matches!(
                 opcode(ir.instruction(store)),
-                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETLIST
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST
             )
         {
             return None;

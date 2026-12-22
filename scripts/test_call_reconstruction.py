@@ -2,7 +2,7 @@ import copy
 import hashlib
 import unittest
 
-from call_reconstruction import MODEL, compact_annotation, occurrences_at, validate, validate_parser_calls
+from call_reconstruction import MODEL, PC_LIMIT, compact_annotation, occurrences_at, validate, validate_parser_calls
 from call_reconstruction_audit import compact_comparison
 
 
@@ -85,7 +85,7 @@ class CallReconstructionTests(unittest.TestCase):
     def test_hint_pc_ranges_are_separate_from_original_callsite_evidence(self):
         trace, source, _ = fixture()
         trace['functions'] = [dict(prototype=3, instruction_count=12), dict(prototype=4, instruction_count=5)]
-        hints = dict(pc_limit=200000, region_limit=8192, truncated=False,
+        hints = dict(pc_limit=PC_LIMIT, region_limit=8192, truncated=False,
             regions=[dict(caller_prototype=4, helper_prototype=3, start_pc=1, end_pc_exclusive=4)])
         trace['call_reconstruction']['search_hints'] = hints
         self.assertEqual(validate(trace, source), [])

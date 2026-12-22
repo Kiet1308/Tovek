@@ -256,6 +256,7 @@ impl SsaConstructor<'_> {
         if self.function.provenance.is_some() { record_provenance(self.function); }
         self.apply_pending_local_map();
         self.mark_upvalues();
+        super::join_versions_before_capture(self.function, &self.old_locals, &mut self.upvalues_passed);
         self.propagate_copies();
         self.apply_pending_local_map();
         remove_unnecessary_params(self.function, &mut self.local_map, None, None);
@@ -276,6 +277,7 @@ impl SsaConstructor<'_> {
                 block.0 = prefix;
             }
         }
+        super::join_cells_of_one_version(&mut self.upvalues_passed);
         (
             self.old_locals,
             self.new_upvalues_in.into_iter().collect(),

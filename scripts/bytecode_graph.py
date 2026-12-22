@@ -380,6 +380,7 @@ class Graph:
         if proto.is_vararg and any(0 in edges for _, _, edges in nodes):
             raise Unknown('graph cannot re-enter vararg preparation')
         self.validate_definitions(proto, nodes, facts)
+        nodes, facts = self.unread_results(nodes, facts, pcs, code)
         if self._adjacent_packs and open_packs and not self.exact_storage:
             rewritten = self.adjacent_pack_graph(proto, nodes, facts, pcs, code)
             if rewritten is not None:
@@ -607,6 +608,51 @@ class Graph:
             return value
         return [(name, tuple(rename(index, operand, name in lookups and slot == 0) for slot, operand in enumerate(operands)), edges)
                 for index, (name, operands, edges) in enumerate(nodes)]
+
+    def unread_results(self, nodes, facts, pcs, code):
+        """Drop the fixed results of a CALL that no path reads before it is
+        written again: the callee cannot tell how many its caller keeps, so
+        `local a, _ = f()` and `local a = f()` are one step. Both sides of a
+        comparison are trimmed alike."""
+        calls = [i for i, (name, operands, _) in enumerate(nodes) if name == 'CALL' and operands[2] >= 2]
+        if not calls:
+            return nodes, facts
+        # Backward liveness. An open read reaches every register above its start.
+        live_in = [0] * len(nodes)
+        mask = lambda values: sum(1 << r for r in values)
+        every = lambda start: ~((1 << start) - 1)
+        changed = True
+        while changed:
+            changed = False
+            for index in range(len(nodes) - 1, -1, -1):
+                self.spend()
+                reads, writes, kills, edge_writes, _, open_read, edge_kills, _ = facts[index]
+                after = 0
+                for edge, target in enumerate(nodes[index][2]):
+                    # A register this edge alone defines is not live through it.
+                    after |= live_in[target] & ~mask(edge_writes.get(edge, ())) & ~mask(edge_kills.get(edge, ()))
+                value = mask(reads) | (after & ~mask(writes) & ~mask(kills))
+                if open_read is not None:
+                    value |= every(open_read)
+                if value != live_in[index]:
+                    live_in[index], changed = value, True
+        nodes, facts = list(nodes), list(facts)
+        for index in calls:
+            name, operands, edges = nodes[index]
+            a = code[pcs[index]][2]
+            live = 0
+            for target in edges:
+                live |= live_in[target]
+            count = operands[2]
+            while count >= 2 and not live >> (a + count - 2) & 1:
+                count -= 1
+            if count == operands[2]:
+                continue
+            self.stats['unread_call_results'] += operands[2] - count
+            nodes[index] = name, (*operands[:2], count, operands[3][:count - 1], *operands[4:]), edges
+            reads, writes, *rest = facts[index]
+            facts[index] = (reads, {r for r in writes if r < a + count - 1}, *rest)
+        return nodes, facts
 
     def validate_definitions(self, proto, nodes, facts):
         """Must-definition analysis; joins intersect definitions, loops converge.

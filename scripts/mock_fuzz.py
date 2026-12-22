@@ -413,6 +413,10 @@ class Checker:
         if ran.returncode:
             return "decompiler", ran.stderr.decode("utf-8", "replace")[-2000:]
         output.write_bytes(ran.stdout)
+        return self.compared(chunk, output, key, level)
+
+    def compared(self, chunk, output, key=1, level="1"):
+        """What a run of `output` compiled at `level` does beside `chunk`."""
         ran = self.command(self.args.mock, "--key", key, "--level", level, chunk, output, DRIVER, *self.seeds)
         report = ran.stdout.decode("utf-8", "replace").replace("\r", "")
         if ran.returncode:
@@ -432,7 +436,14 @@ class Checker:
         if ran.returncode or not ran.stdout or ran.stdout[0] == 0:
             return "unusable", ""
         chunk.write_bytes(ran.stdout)
-        return self.bytecode(chunk, directory, level=level, tool=tool)
+        kind, details = self.bytecode(chunk, directory, level=level, tool=tool)
+        if kind is None and level == "2":
+            # An executor compiles the output at -O1, where Luau inlines nothing:
+            # it has to do the same there, unless the source itself does not.
+            plain, found = self.compared(chunk, directory / "output.luau", level="1")
+            if plain and self.compared(chunk, path, level="1")[0] is None:
+                return plain, found
+        return kind, details
 
 
 def reduced(checker, text, profile, kind, directory, budget, tool):

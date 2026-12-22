@@ -95,6 +95,8 @@ statements.
 
 ### Library spellings stay opt-in
 
+(Since V3, bytecode from Roblox gets both spellings by default, see the README.)
+
 At O2 the compiler folds `math.pi`, `math.huge` and (with Roblox's vector
 options) `Vector3.new(1, 2, 3)` into constants, but only while the script never
 writes the global and never names getfenv/setfenv. `--assume-standard-libraries`

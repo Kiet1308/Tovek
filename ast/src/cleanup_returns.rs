@@ -178,6 +178,70 @@ fn strip_tail(block: &mut Block, may_empty: bool) {
     }
 }
 
+/// `local _ = a == b`, which kept the test of an `if` with nothing in it
+/// ([`crate::local::BindingRoles::condition`]), as that `if`. Not where the
+/// local now shares its storage with a variable used later: the statement
+/// declares that one.
+pub fn restore_empty_branches(block: &mut Block) {
+    fn within(block: &mut Block, usage: &crate::inline_temps::Usages) {
+        for statement in &mut block.0 {
+            crate::functions::child_blocks(statement, &mut |child| within(child, usage));
+            if let Statement::Assign(assign) = statement
+                && assign.prefix
+                && let ([crate::LValue::Local(local)], [_]) = (&assign.left[..], &assign.right[..])
+                && local.0.lock().4.condition
+                && usage.get(local).is_some_and(|usage| usage.reads == 0 && usage.writes == 1)
+            {
+                let mut branch = crate::If::new(assign.right.pop().unwrap(), Block::default(), Block::default());
+                branch.node_origin = std::mem::take(&mut assign.node_origin);
+                *statement = branch.into();
+            }
+        }
+    }
+    let conditions = |body: &Block| body.any_statement(&mut |statement| matches!(statement, Statement::Assign(assign)
+        if assign.prefix && matches!(&assign.left[..], [crate::LValue::Local(local)] if local.0.lock().4.condition)));
+    if crate::functions::any(block, conditions) {
+        let usage = crate::inline_temps::collect_usage(block);
+        crate::functions::each(block, |body, _| within(body, &usage));
+    }
+}
+
+/// `if c then A else B end return x`: instead of a jump to the one `return`,
+/// Luau leaves a copy of it at the end of `A`, on the line of what stands above.
+pub fn share_copied_returns(block: &mut Block) {
+    crate::functions::each(block, |body, _| {
+        if let Some(Statement::Return(ret)) = body.0.last()
+            && !ret.values.is_empty()
+            && ret.values.iter().all(|value| matches!(value, RValue::Local(_) | RValue::Literal(_)))
+            && let Some(ret) = body.0.pop()
+        {
+            share_copies(&mut body.0, &ret.as_return().unwrap().values);
+            body.0.push(ret);
+        }
+    });
+}
+
+/// `body` goes on to a `return` of `values`.
+fn share_copies(body: &mut Vec<Statement>, values: &[RValue]) {
+    let copied = |body: &[Statement]| matches!(body.last(), Some(Statement::Return(ret)) if ret.values == values)
+        && crate::source_lines::ends_in_copied_return(body);
+    if copied(body) {
+        body.pop();
+    }
+    while let Some(at) = body.iter().rposition(|statement| matches!(statement, Statement::If(branch)
+        if !branch.is_scope() && branch.else_block.lock().0.is_empty() && copied(&branch.then_block.lock().0)))
+    {
+        let rest = body.split_off(at + 1);
+        let Statement::If(branch) = &body[at] else { unreachable!() };
+        branch.then_block.lock().0.pop();
+        branch.else_block.lock().0 = rest;
+    }
+    if let Some(Statement::If(branch)) = body.last() {
+        share_copies(&mut branch.then_block.lock().0, values);
+        share_copies(&mut branch.else_block.lock().0, values);
+    }
+}
+
 /// In tail position, `if c then A return end` followed only by an `if` is
 /// that `if` as the guard's `elseif`: the return merely skipped it
 /// (`if c then A elseif d then B end`). A value return stays a guard, and so
@@ -267,6 +331,28 @@ mod tests {
 
     fn void_return() -> Statement {
         Return::new(vec![]).into()
+    }
+
+    /// The local that keeps the test of an empty `if` may share its storage
+    /// with a variable assigned later, as functions near the local limit do:
+    /// its statement is that variable's declaration, which stays.
+    #[test]
+    fn a_kept_condition_shared_with_a_later_variable_stays_declared() {
+        let local = crate::RcLocal::new(crate::Local::new(Some("v".into())));
+        local.0.lock().4.condition = true;
+        let mut declare = Assign::new(vec![local.clone().into()], vec![global("ready")]);
+        declare.prefix = true;
+        let mut block = Block(vec![
+            declare.clone().into(),
+            Assign::new(vec![local.clone().into()], vec![global("out")]).into(),
+            Call::new(local.clone().into(), vec![string("x")]).into(),
+        ]);
+        super::restore_empty_branches(&mut block);
+        assert_eq!(block.to_string(), "local v = ready\nv = out\nv(\"x\")");
+        // Alone, it is the test of the `if` again.
+        let mut block = Block(vec![declare.into()]);
+        super::restore_empty_branches(&mut block);
+        assert_eq!(block.to_string(), "if ready then\nend");
     }
 
     fn function(body: Vec<Statement>) -> Arc<Mutex<Function>> {

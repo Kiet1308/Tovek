@@ -187,6 +187,11 @@ impl Choice {
             return None;
         }
         let remove = [then_arm.via, else_arm.via];
+        // A jump Luau left with both targets in one place hands the join one
+        // value twice: nothing is chosen, and the parameter is that value.
+        if remove == [None, None] && then_arm.value == else_arm.value {
+            return None;
+        }
         // A full diamond must compute a private value, not perform two
         // alternative writes through distinct cells. Decline loop headers.
         let mut form = Form::Automatic;

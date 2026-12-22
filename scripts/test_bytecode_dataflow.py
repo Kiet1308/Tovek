@@ -32,6 +32,15 @@ class DataflowTests(unittest.TestCase):
     def status(self, a, b, expected):
         self.assertEqual(compare_dataflow(a, b)["status"], expected)
 
+    def test_a_branch_on_a_constant_takes_one_way(self):
+        def choose(*load):
+            return chunk([*load, op_jump, instruction("MOVE", 2, 1), instruction("RETURN", 2, 2)], constants=[("str", 1)], strings=[b"a"])
+        op_jump = instruction("JUMPIF", 2, d=1)
+        direct = chunk([instruction("LOADK", 2, d=0), instruction("RETURN", 2, 2)], constants=[("str", 1)], strings=[b"a"])
+        self.assertEqual(compare_dataflow(direct, choose(instruction("LOADK", 2, d=0)))["status"], "proved")
+        self.assertEqual(compare_dataflow(direct, choose(instruction("LOADNIL", 2)))["status"], "different")
+        self.assertEqual(compare_dataflow(direct, choose(instruction("MOVE", 2, 0)))["status"], "different")
+
     def test_template_default_is_positive_zero_not_explicit_nil(self):
         from bytecode_graph import compare_graph
         code = [instruction("DUPTABLE", 0, d=2), instruction("RETURN", 0, 2)]

@@ -104,6 +104,8 @@ local function clean(s)
 		end
 		return "(" .. operation .. ") on " .. a .. " and " .. b
 	end)
+	-- Where a table or a userdata lies in memory is no behaviour of the script.
+	s = gsub(s, "(%l+: 0x)%x+", "%1")
 	return (gsub(s, "%f[%w][sd]:%d+:", "s:N:"))
 end
 

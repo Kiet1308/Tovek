@@ -226,7 +226,8 @@ class DeepReviewTests(unittest.TestCase):
         required = review.required_cross_level_passes(known)
         self.assertEqual(collections.Counter(known[key]['status'] for key in required),
                          {'cross_level_limit': 10, 'compiler_sensitive': 11})
-        self.assertEqual(len(known), 105)
+        self.assertEqual(len(known), 108)
+        self.assertEqual(len([row for row in known.values() if row.get('accepted')]), 3)
         key = ('case', 0, 2, 2)
 
         def checked(args, name, source, driver, optimization, debug, **kwargs):

@@ -56,6 +56,8 @@ pub struct Function {
     /// function-name fold to [`crate::fold_function_names`]; an evidence
     /// hint, never a proof.
     pub inlined_by_compiler: bool,
+    /// See [`crate::local::BindingRoles::keeps_snapshots`].
+    pub keeps_snapshots: bool,
     /// The dead declarations `local f = function ... end` the SSA inliner
     /// kept aside for the de-inliner, of anonymous function literals
     /// capturing nothing that Luau inlined everywhere
@@ -65,6 +67,9 @@ pub struct Function {
     /// `LPF_NATIVE_FUNCTION` flag); printed back before its `function`.
     pub native: bool,
     pub name: Option<String>,
+    /// The script reads the names of functions and this one has none: stored,
+    /// it prints as `local f = function`, not `local function f`.
+    pub unnamed: bool,
     pub parameters: Vec<RcLocal>,
     /// Source-recoverable Luau type annotation per parameter (aligned with
     /// `parameters`, `self` included), rendered from the compiler's bytecode
@@ -90,6 +95,24 @@ pub struct Closure {
     pub node_origin: crate::node_origins::Origin,
     pub function: ByAddress<Arc<Mutex<Function>>>,
     pub upvalues: Vec<Upvalue>,
+}
+
+/// Mark the functions that shall print without a name ([`Function::unnamed`]),
+/// but for one that calls itself: only `local function` is in its own scope.
+pub fn keep_functions_unnamed(body: &mut crate::Block) {
+    crate::functions::each_function(body, |function| function.unnamed = function.name.is_none());
+    crate::functions::each(body, |body, _| {
+        body.any_statement(&mut |statement| {
+            if let crate::Statement::Assign(assign) = statement
+                && assign.prefix
+                && let ([crate::LValue::Local(local)], [crate::RValue::Closure(closure)]) = (&assign.left[..], &assign.right[..])
+                && closure.upvalues.iter().any(|(Upvalue::Copy(captured) | Upvalue::Ref(captured))| *captured == *local)
+            {
+                closure.function.lock().unnamed = false;
+            }
+            false
+        });
+    });
 }
 
 impl Reduce for Closure {
