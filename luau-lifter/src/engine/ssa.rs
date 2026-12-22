@@ -327,6 +327,9 @@ pub(in crate::engine) struct Restored {
     pub start: Pc,
     pub end: Pc,
     pub callee: Callee,
+    /// The function is this field of a table nothing else is stored into, and
+    /// `callee` tells where that is made. An index as [`Place::String`] has.
+    pub member: Option<u32>,
     pub arguments: Vec<Place>,
     /// The register each result is in at `end`; [`u8::MAX`] if nothing reads it.
     pub results: Vec<Reg>,
@@ -381,7 +384,7 @@ pub(in crate::engine) struct Ir<'a> {
     pub captures: Vec<Capture>,
     pub restored: &'a [Restored],
     /// The functions made here that restored calls name, here or inside, by the
-    /// word that makes them. Each needs a variable, read here or not.
+    /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
     /// The words that have a line of a function Luau copied.
     pub foreign: Vec<Foreign>,

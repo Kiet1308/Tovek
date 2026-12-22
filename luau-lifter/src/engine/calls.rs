@@ -495,14 +495,50 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         if !ir.op(made).closure.known() {
             return false;
         }
+        self.stays(home, ValueId(ir.op(made).writes.start), made)
+    }
+
+    /// The table a function is written in, and the name there. Luau copies those
+    /// too if nothing is stored into the table later on.
+    fn member(&self, id: ProtoId) -> Option<(Pc, u32)> {
+        let creation = self.site(id)?;
+        let home = self.raw(creation.home)?;
+        let ir = &home.ir;
+        let made = ir.by_pc[creation.pc.index()];
         let value = ValueId(ir.op(made).writes.start);
+        let Value { reads: 1, joined: 0, reader, .. } = *ir.values.get(value.index())? else { return None };
+        let &[table, stored] = ir.operands(reader) else { return None };
+        let Some(&Constant::String(name)) = ir.constant(reader) else { return None };
+        let table = home.read(table, home.before(reader)).value;
+        let maker = ir.maker(table).filter(|&maker| match ir.constant(maker) {
+            Some(Constant::Table(keys)) => keys.iter().any(|&key| {
+                matches!(ir.constants.get(key), Some(&Constant::String(of)) if of == name)
+            }),
+            _ => false,
+        })?;
+        // The rest of the constructor.
+        let mut last = reader;
+        for op in (reader.0 + 1..ir.ops.len() as u32).map(OpId) {
+            match ir.operands(op).iter().position(|&read| read == table) {
+                Some(0) if matches!(ir.op(op).code, LOP_SETTABLEKS | LOP_SETLIST) => last = op,
+                Some(_) => break,
+                None => {}
+            }
+        }
+        (ir.op(reader).code == LOP_SETTABLEKS && stored == value && self.stays(home, table, last))
+            .then(|| (ir.op(maker).pc, name as u32 - 1))
+    }
+
+    /// Whether a value has a register of its own behind an operation.
+    fn stays(&self, home: &Side<'_>, value: ValueId, behind: OpId) -> bool {
+        let ir = &home.ir;
         // Closures capture variables, and what nothing reads was one.
         let captured = |capture: &Capture| matches!(*capture, Capture::Value(of) | Capture::Shared(of) if of == value);
-        if ir.value(value).reads == 0 || ir.captures.iter().any(captured) {
+        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || ir.captures.iter().any(captured) {
             return true;
         }
         let reg = ir.value(value).reg.0;
-        for op in &ir.ops[made.index() + 1..] {
+        for op in &ir.ops[behind.index() + 1..] {
             // A call clears its frame, and variables stand below.
             if matches!(op.code, LOP_CALL | LOP_NAMECALL)
                 && op.form != Form::Dead
@@ -516,10 +552,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
         }
         // `function t.f() .. end` at the end of the code.
-        let next = ir.ops[made.index() + 1..].iter().position(|op| op.form != Form::Dead);
+        let next = ir.ops[behind.index() + 1..].iter().position(|op| op.form != Form::Dead);
         next.is_none_or(|next| {
-            let next = OpId((made.index() + 1 + next) as u32);
-            ir.recorded(next) != ir.recorded(made) || !matches!(plain(ir.op(next).code), LOP_SETTABLE | LOP_SETGLOBAL)
+            let next = OpId((behind.index() + 1 + next) as u32);
+            ir.recorded(next) != ir.recorded(behind) || !matches!(plain(ir.op(next).code), LOP_SETTABLE | LOP_SETGLOBAL)
         })
     }
 
@@ -532,7 +568,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
             && (self.lines || self.stands_out(id))
-            && self.has_name(id)
+            && (self.has_name(id) || self.lines && self.member(id).is_some())
     }
 
     /// Every copy in a function, from its start on. `again`: of functions with
@@ -691,7 +727,13 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     continue;
                 }
             }
-            if !self.visible(id, side, start.helper, here) {
+            // A function of a table that only calls another one says nothing new.
+            let own = |op: OpId| {
+                !helper.alone(op) && !matches!(helper.ir.op(op).form, Form::Restored(_)) && helper.ir.op(op).code != LOP_RETURN
+            };
+            if !self.visible(id, side, start.helper, here)
+                || again && !(0..helper.ir.ops.len() as u32).any(|op| own(OpId(op))) && !self.has_name(start.helper)
+            {
                 continue;
             }
             tried = start.helper;
@@ -705,10 +747,17 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             // Of copies as long the outermost function, which comes last.
             // Without lines two functions may be alike: then the one from the
             // nearer scope, and the first.
+            // A function of a table is another way to the local one it calls.
             let better = |best: &Copy<'_>| {
-                best.found.end < found.end || best.found.end == found.end && {
-                    let home = |id: ProtoId| self.site(id).map(|site| site.home);
-                    self.lines || home(start.helper) < home(best.helper)
+                let home = |id: ProtoId| self.site(id).map(|site| site.home);
+                match (self.has_name(best.helper), self.has_name(start.helper)) {
+                    (true, false) => best.found.size < found.size,
+                    (false, true) => best.found.size <= found.size,
+                    _ => {
+                        best.found.end < found.end
+                            || best.found.end == found.end
+                                && (self.lines || home(start.helper) < home(best.helper))
+                    }
                 }
             };
             if best.as_ref().is_none_or(better) {
@@ -876,11 +925,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut all = Vec::with_capacity(calls.len() + copies.len());
         for copy in copies {
             let creation = self.site(copy.helper)?;
-            let callee = if creation.home == ir.proto() {
-                Callee::Made(creation.pc)
-            } else {
-                Callee::Outer { home: creation.home, pc: creation.pc }
-            };
+            let member = if self.has_name(copy.helper) { None } else { self.member(copy.helper) };
+            let pc = member.map_or(creation.pc, |(table, _)| table);
+            let home = creation.home;
+            let callee = if home == ir.proto() { Callee::Made(pc) } else { Callee::Outer { home, pc } };
             let start = ir.op(copy.found.start).pc;
             let unsaid = copy.found.arguments.iter().enumerate().filter(|(_, argument)| matches!(argument, Handed::Unsaid));
             let unsaid = unsaid.map(|(index, _)| Unsaid { helper: copy.helper, index, caller: ir.proto(), start });
@@ -889,6 +937,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 start,
                 end: ir.op(copy.found.end).pc,
                 callee,
+                member: member.map(|member| member.1),
                 arguments: self.handed(side, copies, copy)?,
                 results: copy.found.results.iter().map(|result| result.0).collect(),
                 keeps: copy.found.keeps.clone(),

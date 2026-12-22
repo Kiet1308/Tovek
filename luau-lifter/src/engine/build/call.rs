@@ -31,10 +31,12 @@ impl Builder<'_, '_> {
     /// A call put back over the copy of the function.
     pub(super) fn restored(&mut self, id: OpId, at: u32) -> Id {
         let ir = self.ir;
-        let op = ir.op(id);
         let call = &ir.restored[at as usize];
         let callee = self.called(id, call);
-        let callee = self.local(callee);
+        let mut callee = self.local(callee);
+        if let Some(name) = call.member {
+            callee = self.push(Expr::Field { base: callee, name: Text(name) }, Lines::default());
+        }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
         for argument in &call.arguments {
