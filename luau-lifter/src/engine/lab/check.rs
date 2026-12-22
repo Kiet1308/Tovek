@@ -12,10 +12,20 @@ use crate::engine::{
     program::Program,
     ssa::{self, dump::dump, *},
 };
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Instant,
+};
 
 /// By what came out: how often, and one place.
 static SEEN: Mutex<BTreeMap<String, (usize, String)>> = Mutex::new(BTreeMap::new());
+
+/// Nanoseconds in the checks alone.
+static TIME: AtomicU64 = AtomicU64::new(0);
 
 fn note(what: String, at: impl FnOnce() -> String) {
     let mut seen = SEEN.lock().expect("the counts");
@@ -26,7 +36,8 @@ pub(super) fn report() -> Option<String> {
     let mut seen: Vec<_> = std::mem::take(&mut *SEEN.lock().expect("the counts")).into_iter().collect();
     seen.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
     let rows = seen.iter().map(|(what, (count, at))| format!("  {count:7}  {what}   {at}\n"));
-    (!seen.is_empty()).then(|| rows.collect())
+    let time = TIME.swap(0, Relaxed) as f64 / 1e6;
+    (!seen.is_empty()).then(|| format!("  the checks alone: {time:.1} ms\n{}", rows.collect::<String>()))
 }
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
@@ -54,7 +65,10 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
             };
             match decide(&program, &ir, style, &mut plans) {
                 Ok(plan) => {
-                    match check::check(&program, &ir, &plan, &mut checks) {
+                    let start = Instant::now();
+                    let checked = check::check(&program, &ir, &plan, &mut checks);
+                    TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+                    match checked {
                         Ok(()) => note("right".into(), String::new),
                         Err(fault) => {
                             note(format!("check: {}", fault.reason), || place(fault));
