@@ -208,7 +208,7 @@ class FuzzRoundtripTests(unittest.TestCase):
         for seed in range(100):
             units = Generator(seed).closure_identity()
             source = text_of(units)
-            self.assertRegex(source, r"record\(made\d+\[1\]((?:\(\))?) == made\d+\[2\]\1, kept\d+\[1\]\1 == kept\d+\[2\]\1, "
+            self.assertRegex(source, r"record\(made\d+\[1\] == made\d+\[2\], kept\d+\[1\] == kept\d+\[2\], "
                                      r"free\d+\[1\] == free\d+\[2\], made\d+\[1\]\(\) == kept\d+\[2\]\(\)\)")
             self.assertRegex(source, r"made\d+\[i\] = bind\d+\(tag\d+\)\n\s+"
                                      r"kept\d+\[i\] = function\(\) return tag\d+ end\n\s+"
