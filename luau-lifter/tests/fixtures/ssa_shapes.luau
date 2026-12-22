@@ -89,9 +89,20 @@ local function numbers(list)
 	for i, item in list do
 		item = item + i
 		sum += 1
-		text = tostring(item)
+		text = text .. "x"
+		step(item)
 	end
 	return sum, text
+end
+
+-- Both loops begin at one word.
+local function chains(list)
+	for _, item in list do
+		while item do
+			item = item.next
+		end
+		step(list)
+	end
 end
 
 local lib = math
@@ -111,9 +122,14 @@ end
 
 shared.shapes = {
 	inner_exit = inner_exit, folded = folded, written = written, found = found, chosen = chosen,
-	operands = operands, spin = spin, numbers = numbers, library = library, plain = plain,
+	operands = operands, spin = spin, numbers = numbers, chains = chains, library = library, plain = plain,
 	reset = function()
 		count = 0
 		return step
+	end,
+	resetter = function()
+		return function()
+			count = 0
+		end
 	end,
 }

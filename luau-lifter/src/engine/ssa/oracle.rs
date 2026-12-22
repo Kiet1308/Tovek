@@ -175,7 +175,12 @@ fn place(ir: &Ir<'_>, id: ValueId) -> Place {
 /// every register they write, or none if control enters or leaves elsewhere.
 pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<Restored> {
     let (first, last) = (ir.op(start).pc, ir.op(end).pc);
-    if first == last {
+    // It has words, and control gets behind it.
+    if first == last || !ir.block(ir.op(end).block).live {
+        return None;
+    }
+    let across = |pack: &Pack| pack.producer < start && pack.consumer.known() && pack.consumer >= end;
+    if ir.packs.iter().any(across) {
         return None;
     }
     let inside = |pc: usize| (first.index()..last.index()).contains(&pc);
@@ -287,7 +292,7 @@ fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
         match word.code {
             LOP_NOP | LOP_COVERAGE | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
             | LOP_FASTCALL3 | LOP_FASTPCALL => pc += 1 + usize::from(word.code.has_aux()),
-            LOP_JUMP | LOP_JUMPX if word.d >= 0 => pc += 1 + word.d as usize,
+            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d) > pc => pc = target(ir, pc, word.d),
             LOP_RETURN => return (if word.b == 1 { 0 } else { u32::from(word.a) }, 1 << 16 | u32::from(word.b)),
             _ => return (pc as u32, 0),
         }
