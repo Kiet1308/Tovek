@@ -153,6 +153,17 @@ fn closures_share_what_they_shared() {
 }
 
 #[test]
+fn a_closure_on_a_way_out_is_not_there_the_next_turn() {
+    // So nobody sees `a = 5`, and the plan can do without it.
+    let leaves_out = |ir: &Ir, plan: &mut Plan| {
+        let five = nth(ir, LOP_LOADN, 1);
+        plan.variable[made(ir, five).index()] = VarId::NONE;
+        plan.acts[five.index()] = Act::Place;
+    };
+    assert_eq!(said(PLANS, "leaving", leaves_out), Ok(()));
+}
+
+#[test]
 fn control_goes_where_it_went() {
     let last = |plan: &Plan| NodeId(plan.nodes.len() as u32 - 1);
     refused("both", "a test that asks for another operand", |_, plan| {

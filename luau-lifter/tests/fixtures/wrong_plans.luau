@@ -70,6 +70,21 @@ function M.shared(f)
 	f()
 	return old, n
 end
+function M.leaving(a, f)
+	while f() do
+		if f(1) then
+			a = 5
+			f(2)
+			return a
+		end
+		if f(3) then
+			f(function()
+				a += 1
+			end)
+			return
+		end
+	end
+end
 function M.pick(a, b, c)
 	local v = if a then b else c
 	return v, v
