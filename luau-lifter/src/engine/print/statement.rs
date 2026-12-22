@@ -623,13 +623,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.comment(function.restored);
         }
         self.body(function)?;
+        self.seen(What::Function { function: id, kind, name: named }, start);
         if counted && function.body.is_empty() {
             self.comment(function.restored);
-        }
-        // Without the comment: it is none of the function.
-        if SEEN {
-            let end = if counted && function.body.is_empty() { self.events.last().map_or(0, |event| event.1.start - 1) } else { self.out.len() };
-            self.events.push((What::Function { function: id, kind, name: named }, start..end));
         }
         Ok(())
     }
