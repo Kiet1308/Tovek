@@ -34,7 +34,8 @@ impl Checker<'_, '_> {
             How::Further(flag) => (flag, true),
             _ => return self.fault(at, "a jump past code"),
         };
-        if self.work.vars.get(flag.index()).is_none_or(|known| known.values != 0) || tail < body || join < tail {
+        let other = |flag: &Var| flag.home != Home::At(OpId::NONE);
+        if self.plan.vars.get(flag.index()).is_none_or(other) || self.work.vars[flag.index()].values != 0 || tail < body || join < tail {
             return self.fault(at, "a flag that is another variable too");
         }
         if join.0 > self.top().end {
