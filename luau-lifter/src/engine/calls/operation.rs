@@ -14,6 +14,8 @@ use crate::{
 
 /// How often a loop that the compiler wrote out may run.
 const ROUNDS: u32 = 32;
+/// Of one assumption. Below it is which of the answers were taken.
+const COST: u32 = 1 << 12;
 
 impl<'a> Compare<'_, 'a, '_> {
     /// The operands of an operation of the function.
@@ -49,6 +51,7 @@ impl<'a> Compare<'_, 'a, '_> {
             // Numbers and strings do.
             Entry::Folded(_) => Some(true),
             Entry::Parameter(at) if self.now.truthy >> at & 1 != 0 => Some(true),
+            Entry::Parameter(at) if self.now.falsy >> at & 1 != 0 => Some(false),
             _ => None,
         }
     }
@@ -73,19 +76,22 @@ impl<'a> Compare<'_, 'a, '_> {
     /// Look at the operation again with each of these taken for granted.
     fn fork(&mut self, op: OpId, spot: Spot, answers: &[(u32, Assume<'a>)]) -> Turn {
         self.now.resume = Some((op, spot));
-        // Of answers as likely the first is tried first: it waits last.
-        for &(cost, assume) in answers.iter().rev() {
+        for (at, &(cost, assume)) in answers.iter().enumerate() {
             let mut try_ = self.spare.pop().unwrap_or_default();
             try_.clone_from(&self.now);
-            try_.cost += cost;
+            // Of answers as likely the first is tried first.
+            try_.cost += cost * COST + at as u32;
             try_.assumed |= cost > 0;
             match assume {
                 Assume::Give(at, constant) => {
-                    let argument = &mut try_.arguments[usize::from(at)];
-                    (argument.entry, argument.unsaid) = (Entry::Given(constant), constant == Const::Nil);
+                    try_.arguments[usize::from(at)].entry = Entry::Given(constant);
                 }
                 Assume::Truthy(at) => {
                     try_.truthy |= 1 << at;
+                    try_.constant |= 1 << at;
+                }
+                Assume::Falsy(at) => {
+                    try_.falsy |= 1 << at;
                     try_.constant |= 1 << at;
                 }
                 _ => try_.assume = Some(assume),
@@ -95,9 +101,9 @@ impl<'a> Compare<'_, 'a, '_> {
         Turn::Forked
     }
 
-    /// Nil, or something that counts as true.
+    /// Nil or `false`, or something that counts as true.
     fn either(at: u8) -> [(u32, Assume<'a>); 2] {
-        [(1, Assume::Give(at, Const::Nil)), (1, Assume::Truthy(at))]
+        [(1, Assume::Falsy(at)), (1, Assume::Truthy(at))]
     }
 
     /// Something the compiler worked out of arguments that are not known.
@@ -134,8 +140,8 @@ impl<'a> Compare<'_, 'a, '_> {
             match (self.known(a), self.known(b)) {
                 (Some(x), Some(y)) if given(a) || given(b) => x.compare(asks, y),
                 // What counts as true is neither nil nor false.
-                (Some(x), None) if asks == Ask::Equal && !x.truth() && self.truth(b) == Some(true) => Some(false),
-                (None, Some(x)) if asks == Ask::Equal && !x.truth() && self.truth(a) == Some(true) => Some(false),
+                (Some(x), None) if asks == Ask::Equal && self.truth(b) == Some(!x.truth()) => Some(false),
+                (None, Some(x)) if asks == Ask::Equal && self.truth(a) == Some(!x.truth()) => Some(false),
                 _ => None,
             }
         };
@@ -381,7 +387,12 @@ impl<'a> Compare<'_, 'a, '_> {
                 }
                 return None;
             }
-            LOP_GETTABLE if !matches!(first, Entry::Given(Const::Other(_))) => return None,
+            LOP_GETTABLE
+                if !matches!(first, Entry::Given(Const::Other(_)))
+                    && !(self.open(first) && self.known(entries[1]).is_some_and(|key| self.pool.is_axis(key))) =>
+            {
+                return None;
+            }
             LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_MINUS | LOP_LENGTH
             | LOP_CONCAT | LOP_GETTABLE => {}
             _ => return None,

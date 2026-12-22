@@ -101,7 +101,7 @@ pub(in crate::engine) fn recover<'a>(
     if banned.contains(&true) {
         (calls, texts, unsaid, _) = find(program, (frames, lines), work, &raw, &banned);
     }
-    say(&mut calls, unsaid);
+    say(&mut calls, unsaid, |helper| raw[helper.index()].get().and_then(Option::as_ref).is_some_and(is_flag));
     let mut counts = vec![0; count];
     for call in calls.iter().flatten() {
         counts[call.helper.index()] += 1;
@@ -148,9 +148,10 @@ fn find<'a>(
 }
 
 /// Arguments that are nil, or `false` where a test for truth is all that tells:
-/// `setVisible(false)` goes with `setVisible(true)`, but an option that is
-/// seldom given is left out.
-fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
+/// `setVisible(false)` goes with `setVisible(true)`, and with a function whose
+/// first parameter is nothing but tested. An option that is seldom given is
+/// left out.
+fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>, flag: impl Fn(ProtoId) -> bool) {
     unsaid.retain(|place| {
         calls[place.caller.index()].iter().any(|call| (call.start, call.helper) == (place.start, place.helper))
     });
@@ -161,7 +162,7 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
             let of = calls.iter().flatten().filter(|call| call.helper == helper);
             of.filter(|call| call.arguments.get(index) == Some(&ssa::Place::Boolean(true))).count()
         };
-        if same.len() <= given() {
+        if index == 0 && flag(helper) || same.len() <= given() {
             for place in same {
                 let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
                 call.expect("it is there").arguments[index] = ssa::Place::Boolean(false);
@@ -169,7 +170,8 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
         }
     }
     for call in calls.iter_mut().flatten() {
-        while call.arguments.last() == Some(&ssa::Place::Nil) {
+        // The first stays: it says that the function takes something.
+        while call.arguments.len() > 1 && call.arguments.last() == Some(&ssa::Place::Nil) {
             call.arguments.pop();
         }
     }
@@ -446,9 +448,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     }
 
     /// Whether code like that of a function is hardly ever written twice: it
-    /// has names, texts, functions or variables of its own. And whether it can
-    /// be called at all: a register that is free again right away held no local
-    /// function.
+    /// has names, texts, functions or variables of its own.
     fn stands_out(&self, id: ProtoId) -> bool {
         let Some(side) = self.raw(id) else { return false };
         let ir = &side.ir;
@@ -464,19 +464,42 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 _ => u32::from(matches!(side.constant(op), Some(Constant::String(_)))),
             };
         }
-        count >= 2 && {
-            let Some(creation) = self.site(id) else { return false };
-            let Some(home) = self.raw(creation.home) else { return false };
-            let made = home.ir.by_pc[creation.pc.index()];
-            let reg = home.ir.value(ValueId(home.ir.op(made).writes.start)).reg;
-            let behind = &home.ir.ops[made.index() + 1..];
-            let first = behind.iter().find_map(|op| {
-                let frame = matches!(op.code, LOP_CALL | LOP_NAMECALL).then(|| Word::from(home.ir.code[op.pc.index()]).a);
-                let writes = home.ir.values[op.writes.range()].iter().map(|value| value.reg.0);
-                writes.chain(frame).filter(|&written| written >= reg.0).min()
-            });
-            first != Some(reg.0)
+        count >= 2
+    }
+
+    /// Whether there is a name to call a function by. One that is handed to a
+    /// call or stored right away was in a register that is free again behind
+    /// that.
+    fn has_name(&self, id: ProtoId) -> bool {
+        let Some(creation) = self.site(id) else { return false };
+        let Some(home) = self.raw(creation.home) else { return false };
+        let ir = &home.ir;
+        let made = ir.by_pc[creation.pc.index()];
+        if !ir.op(made).closure.known() {
+            return false;
         }
+        let value = ValueId(ir.op(made).writes.start);
+        // Closures capture variables, and what nothing reads was one.
+        let captured = |capture: &Capture| matches!(*capture, Capture::Value(of) | Capture::Shared(of) if of == value);
+        if ir.value(value).reads == 0 || ir.captures.iter().any(captured) {
+            return true;
+        }
+        let reg = ir.value(value).reg.0;
+        for op in &ir.ops[made.index() + 1..] {
+            if op.code == LOP_CALL && op.form != Form::Dead && Word::from(ir.code[op.pc.index()]).a <= reg {
+                return false;
+            }
+            let writes = ir.values[op.writes.range()].iter().map(|value| value.reg.0);
+            if let Some(next) = writes.filter(|&written| written >= reg).min() {
+                return next > reg;
+            }
+        }
+        // `function t.f() .. end` at the end of the code.
+        let next = ir.ops[made.index() + 1..].iter().position(|op| op.form != Form::Dead);
+        next.is_none_or(|next| {
+            let next = OpId((made.index() + 1 + next) as u32);
+            ir.line(next) != ir.line(made) || !matches!(plain(ir.op(next).code), LOP_SETTABLE | LOP_SETGLOBAL)
+        })
     }
 
     /// Whether the compiler may have copied a function, and the copy can be
@@ -488,6 +511,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
             && (self.lines || self.stands_out(id))
+            && self.has_name(id)
     }
 
     /// The operations a copy can start with, whatever its arguments are: those
@@ -725,18 +749,6 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut found = compare.run(|compare| compare.finish(lines));
         if let Some((found, size)) = &mut found {
             found.size = *size;
-            // Whether `false` would have left the same code as nil.
-            for at in 0..found.arguments.len() {
-                if let Handed::Unsaid = found.arguments[at] {
-                    compare.given = Some((at as u8, Const::Boolean(false)));
-                    let same = compare.run(|compare| compare.finish(lines)).is_some_and(|(other, _)| {
-                        (other.end, &other.results) == (found.end, &found.results)
-                    });
-                    if !same {
-                        found.arguments[at] = Handed::Constant(Const::Nil);
-                    }
-                }
-            }
         }
         compare.recycle(scratch);
         Some(found?.0)
@@ -910,6 +922,20 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa
         // A copy of a value from outside.
         value = ir.operands(ir.maker(value).filter(|&maker| ir.op(maker).code == LOP_MOVE)?)[0];
     }
+}
+
+/// Whether a function only asks if its first argument counts as true.
+fn is_flag(side: &Side<'_>) -> bool {
+    let ir = &side.ir;
+    ir.value(ValueId(0)).joined == 0
+        && (0..ir.ops.len() as u32).map(OpId).all(|op| {
+            let mut reads = ir.operands(op).iter().enumerate().filter(|(_, value)| value.0 == 0);
+            match plain(ir.op(op).code) {
+                LOP_JUMPIF | LOP_JUMPIFNOT | LOP_NOT => true,
+                LOP_AND => reads.all(|(at, _)| at == 0),
+                _ => reads.next().is_none(),
+            }
+        })
 }
 
 /// Whether an operation loads a constant for the plain call behind a fast path:

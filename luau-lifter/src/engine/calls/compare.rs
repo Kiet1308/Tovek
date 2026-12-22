@@ -23,6 +23,8 @@ use crate::{
     op_code::OpCode::{self, *},
 };
 
+pub(super) static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("CALLS_TRACE").is_some());
+
 /// How many ways to choose the arguments one comparison may try, and how many
 /// operations all of them may look at.
 const TRIES: usize = 96;
@@ -77,8 +79,6 @@ pub(super) struct Argument<'a> {
     pub entry: Entry<'a>,
     /// The value of the caller to hand over.
     pub raw: ValueId,
-    /// Only a test for truth told: nil may as well be `false`.
-    pub unsaid: bool,
 }
 
 pub(super) const NOWHERE: u32 = u32::MAX;
@@ -183,6 +183,8 @@ pub(super) enum Assume<'a> {
     Outcome(bool),
     Give(u8, Const<'a>),
     Truthy(u8),
+    /// Nil or `false`.
+    Falsy(u8),
 }
 
 /// Everything one try knows.
@@ -191,9 +193,10 @@ pub(super) struct State<'a> {
     /// By value of the function.
     pub known: Vec<Entry<'a>>,
     pub arguments: Vec<Argument<'a>>,
-    /// Parameters that must be constants, and those that count as true.
+    /// Parameters that must be constants, and those that count as true or not.
     pub constant: u64,
     pub truthy: u64,
+    pub falsy: u64,
     pub folds: Vec<Folding>,
     pub entries: Vec<Entry<'a>>,
     pub equations: Vec<(u32, Const<'a>)>,
@@ -274,8 +277,8 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub looped: bool,
     /// A copy may be nothing but loads and moves.
     pub bare: bool,
-    /// An argument to take for granted.
-    pub given: Option<(u8, Const<'a>)>,
+    /// The caller may take more results than the function ever gives.
+    pub fill: bool,
     pub now: State<'a>,
     pub waiting: Vec<State<'a>>,
     pub spare: Vec<State<'a>>,
@@ -307,7 +310,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             start,
             looped,
             bare,
-            given: None,
+            fill: false,
             now: std::mem::take(&mut scratch.now),
             waiting: std::mem::take(&mut scratch.waiting),
             spare: std::mem::take(&mut scratch.spare),
@@ -329,7 +332,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let mut best: Option<(T, usize)> = None;
         for _ in 0..TRIES {
             let gone = self.go();
-            if std::env::var_os("CALLS_TRACE").is_some() && gone != Some(false) {
+            if *TRACE && gone != Some(false) {
                 let ir = &self.helper.ir;
                 let (a, b) = (self.at.0, self.at.1);
                 eprintln!("TRY p{} at {} as p{}: {gone:?} cost {} pairs {} at H {} {:?} / C {} {:?} args {:?}", self.caller.ir.proto,
@@ -364,16 +367,12 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         now.arguments.extend((0..self.helper.ir.parameters).map(|at| Argument {
             entry: Entry::Parameter(at),
             raw: ValueId::NONE,
-            unsaid: false,
         }));
-        if let Some((at, constant)) = self.given {
-            let own = self.written >> at & 1 != 0;
-            now.arguments[usize::from(at)].entry = if own { Entry::Own(constant) } else { Entry::Given(constant) };
-        }
         now.heads.clear();
         now.heads.resize(blocks, NOWHERE);
         (now.world, now.worlds) = (0, 0);
-        (now.constant, now.truthy, now.cost, now.assumed, now.assume) = (0, 0, 0, false, None);
+        (now.constant, now.truthy, now.falsy) = (0, 0, 0);
+        (now.cost, now.assumed, now.assume) = (0, false, None);
         now.folds.clear();
         now.entries.clear();
         now.equations.clear();
@@ -453,6 +452,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             return None;
         }
         let word = Word::from(self.helper.ir.word(op));
+        if self.unwanted(op) && !self.stands_at(op, spot.next) {
+            return Some(Turn::On(spot));
+        }
         match self.helper.ir.op(op).code {
             LOP_RETURN => {
                 self.leave(op, None, spot)?;
@@ -504,6 +506,28 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 None => self.act(op, spot),
             },
         }
+    }
+
+    /// Whether an operation only makes what is returned, without any effect:
+    /// the compiler leaves it out where the caller takes no result.
+    fn unwanted(&self, op: OpId) -> bool {
+        let ir = &self.helper.ir;
+        let &Op { code, writes, .. } = ir.op(op);
+        let plain = match code {
+            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
+            LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
+            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+            _ => false,
+        };
+        plain && writes.len() == 1 && {
+            let value = ir.value(ValueId(writes.start));
+            value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
+        }
+    }
+
+    fn stands_at(&self, op: OpId, theirs: OpId) -> bool {
+        let (ours, caller) = (&self.helper.ir, &self.caller.ir);
+        key(self.helper, op) == key(self.caller, theirs) && ours.line(op) == caller.line(theirs)
     }
 
     pub fn slot(&self, slot: u8) -> u8 {
@@ -624,7 +648,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 Some(seen) => seen.constant.map_or(Entry::Same(seen.held), Entry::Own),
                 None => Entry::Unknown,
             };
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   HOLDS r{} at {at:?} {entry:?}", self.cells[index].1.0); }
+            if *TRACE { eprintln!("   HOLDS r{} at {at:?} {entry:?}", self.cells[index].1.0); }
             self.now.entries.push(entry);
         }
         start
@@ -634,7 +658,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn stored(&mut self, cells: u32, at: At, way: u32) -> Option<()> {
         for index in 0..self.cells.len() {
             let seen = self.content(self.cells[index].1, at, way);
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   CELL r{} at {at:?} seen {seen:?} expected {:?}", self.cells[index].1.0, self.resolve(self.now.entries[cells as usize + index])); }
+            if *TRACE { eprintln!("   CELL r{} at {at:?} seen {seen:?} expected {:?}", self.cells[index].1.0, self.resolve(self.now.entries[cells as usize + index])); }
             self.unify(self.now.entries[cells as usize + index], seen?)?;
         }
         Some(())
@@ -753,7 +777,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// follows of it; [`Self::undo`] takes that back.
     pub fn unify(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
         let r = self.unify_(entry, seen);
-        if r.is_none() && std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   DIFFERS {entry:?} = {:?} / {seen:?}", self.resolve(entry)); }
+        if r.is_none() && *TRACE { eprintln!("   DIFFERS {entry:?} = {:?} / {seen:?}", self.resolve(entry)); }
         r
     }
     pub fn unify_(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
@@ -786,7 +810,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     fn bind(&mut self, at: u8, seen: Seen<'a>) -> Option<()> {
         let bit = 1 << at;
         let (entry, raw) = if let Some(constant) = seen.constant {
-            if self.now.truthy & bit != 0 && !constant.truth() {
+            if (if constant.truth() { self.now.falsy } else { self.now.truthy }) & bit != 0 {
                 return None;
             }
             let entry = if self.written & bit != 0 { Entry::Own(constant) } else { Entry::Given(constant) };
