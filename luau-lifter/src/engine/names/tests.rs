@@ -707,7 +707,7 @@ fn a_written_self_keeps_its_dot() {
     let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
     assert_eq!(methods(LBC_TYPE_TABLE), "m");
     assert_eq!(methods(LBC_TYPE_ANY), "");
-    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "v self p");
+    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "v self x");
 }
 
 // ---- types
