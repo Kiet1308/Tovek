@@ -4,7 +4,7 @@
 //! Both go into the one file `SHOWN` names. `mutants`: wrong plans and what the
 //! checks say to them.
 
-mod mutants;
+pub(super) mod mutants;
 
 use super::Job;
 use crate::engine::{
