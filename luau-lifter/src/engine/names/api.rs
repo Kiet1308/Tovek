@@ -184,7 +184,9 @@ pub(super) fn library_arguments(library: &str, member: &str, count: usize) -> &'
         ("CFrame", "lookAt", _) => &["at", "lookAt"],
         // `table.clear` and `table.freeze` take a dictionary just as well.
         ("table", "insert" | "remove" | "sort" | "concat" | "unpack" | "find" | "maxn", _) => &["list"],
-        ("TweenInfo", "new", _) => &["duration", "easingStyle", "easingDirection", "repeatCount", "reverses", "delayTime"],
+        ("TweenInfo", "new", _) => {
+            &["duration", "easingStyle", "easingDirection", "repeatCount", "reverses", "delayTime"]
+        }
         ("NumberRange", "new", 2) => &["min", "max"],
         ("Ray", "new", 2) => &["origin", "direction"],
         ("Random", "new", 1) => &["seed"],
@@ -219,11 +221,15 @@ pub(super) fn method_results(method: &str) -> &'static [&'static str] {
         "ToOrientation" | "ToEulerAnglesYXZ" | "ToEulerAnglesXYZ" | "ToEulerAngles" => &["rx", "ry", "rz"],
         "ToHSV" => &["hue", "saturation", "value"],
         "ToAxisAngle" => &["axis", "angle"],
-        "GetComponents" | "components" => &["x", "y", "z", "r00", "r01", "r02", "r10", "r11", "r12", "r20", "r21", "r22"],
+        "GetComponents" | "components" => {
+            &["x", "y", "z", "r00", "r01", "r02", "r10", "r11", "r12", "r20", "r21", "r22"]
+        }
         "GetBoundingBox" => &["cframe", "size"],
         "WorldToViewportPoint" => &["viewportPoint", "onScreen"],
         "WorldToScreenPoint" => &["screenPoint", "onScreen"],
-        "FindPartOnRay" | "FindPartOnRayWithIgnoreList" | "FindPartOnRayWithWhitelist" => &["part", "position", "normal", "material"],
+        "FindPartOnRay" | "FindPartOnRayWithIgnoreList" | "FindPartOnRayWithWhitelist" => {
+            &["part", "position", "normal", "material"]
+        }
         "GetGuiInset" => &["topLeftInset", "bottomRightInset"],
         "GetUserThumbnailAsync" => &["thumbnail", "isReady"],
         "find" => &["start", "finish"],

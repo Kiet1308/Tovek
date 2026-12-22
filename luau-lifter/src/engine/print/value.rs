@@ -112,7 +112,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- parentheses
 
     /// A call, a method call or `...`.
-    fn gives_many(&self, id: Id) -> bool {
+    pub(super) fn gives_many(&self, id: Id) -> bool {
         matches!(self.tree.expr(id), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg)
     }
 
@@ -703,7 +703,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// `lines`: every keyword starts a line, but a short `elseif` keeps its
     /// value beside it unless the source had it below.
-    fn select(&mut self, arms: List, other: Id, lines: bool) -> Print {
+    pub(super) fn select(&mut self, arms: List, other: Id, lines: bool) -> Print {
         self.put("if ");
         for (at, arm) in self.tree.list(arms).chunks(2).enumerate() {
             let (test, value) = (arm[0], arm[1]);

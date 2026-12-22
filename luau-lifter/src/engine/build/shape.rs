@@ -46,6 +46,8 @@ const GUARDED: u32 = 4;
 /// So many tests of one thing in a row are a chain even where a line lies
 /// between them.
 const ROW: u32 = 4;
+/// Below as many parts a value and its default read well on one line.
+const DEFAULT: u32 = 10;
 /// Guards join up to so many tests, and up to that many nodes.
 const JOINED: usize = 4;
 const JOINED_NODES: u32 = 48;
@@ -259,10 +261,11 @@ impl Shaper<'_> {
         }
         let run = self.run(other, taken);
         // `elseif not a then break else .. end` is `elseif a then .. else break`.
+        // Luau sends only the test of the second one straight out of the loop.
         if rest.is_some()
             && let Some(last) = self.arms.get_mut(run)
             && last.body.len == 1
-            && is_negative(self.tree, last.test)
+            && (matches!(self.tree.block(last.body), [Stmt::Break | Stmt::Continue]) || is_negative(self.tree, last.test))
         {
             last.test = negate(self.tree, last.test, Use::Test, self.no_nan);
             std::mem::swap(&mut last.body, &mut alternative);
@@ -660,12 +663,11 @@ impl Shaper<'_> {
     }
 
     /// `x = a` and `if x then x = b end` are `x = a and b`, `if not x` makes it
-    /// `a or b`, unless the source has them on lines of their own.
+    /// `a or b`.
     fn keeps_itself(&mut self, draft: Draft, arms: List) -> bool {
         let Some(&Draft { stmt: above, span, .. }) = self.done.last() else { return false };
-        if span.known() && draft.span.known() && draft.span.first != span.last {
-            return false;
-        }
+        // On lines of its own the default of something long stays there.
+        let apart = span.known() && draft.span.known() && draft.span.first != span.last;
         let Arm { test, body, .. } = self.arms[arms.start as usize];
         let (and, tested) = match self.tree.expr(test) {
             Expr::Unary { op: Unary::Not, value } => (false, value),
@@ -689,7 +691,8 @@ impl Shaper<'_> {
             _ => return false,
         };
         let &[first] = self.tree.list(first) else { return false };
-        if may_read(self.tree, value, local) {
+        let long = |id| nodes(self.tree, id, DEFAULT) == DEFAULT;
+        if may_read(self.tree, value, local) || apart && (long(first) || long(value)) {
             return false;
         }
         let value = join(self.tree, and, &[first, value]);
