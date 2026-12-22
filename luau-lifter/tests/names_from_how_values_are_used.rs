@@ -46,8 +46,8 @@ fn values_are_named_for_how_they_are_made() {
         "local offset = instance.Position - p.Position\n",
         "local cframe = instance.CFrame * CFrame.new(0, 5, 0)\n",
         "local isBasePart = part:IsA(\"BasePart\")\n",
-        "local formatted = string.format(\"%d sounds\", #descendants)\n",
-        "local parts = string.split(formatted, \" \")\n",
+        "local text = string.format(\"%d sounds\", #descendants)\n",
+        "local parts = string.split(text, \" \")\n",
     ] {
         assert!(source.contains(line), "{line}\n{source}");
     }

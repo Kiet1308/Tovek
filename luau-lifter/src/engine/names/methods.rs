@@ -356,7 +356,12 @@ impl Script {
                         proven = true;
                         Some(true)
                     }
-                    _ if (kept || private) && !other && !definition.entry => {
+                    // A function that places a frame is no method of the frame.
+                    _ if (kept || private)
+                        && !other
+                        && !definition.entry
+                        && (class || !namer.like_an_instance(receiver)) =>
+                    {
                         proven |= class;
                         Some(true)
                     }

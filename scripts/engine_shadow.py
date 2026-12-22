@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in, local Luau release comparison. No VM, cache, network, or source in reports.
 
-Use the old binary for a real rollback. Without --stable, the control is the
-candidate's general CFG path and the report says so. An optional policy selects
+--stable is the older binary. An optional policy selects
 which successful output is kept when --emit is requested. Extra comparisons
 never affect the chosen result. Read raw bytecode only, in deterministic order.
 """
@@ -87,7 +86,7 @@ def discover(path):
                 yield f
 
 
-def run(executable, raw, name, key, *, general, timeout, output_bytes, directory):
+def run(executable, raw, name, key, *, timeout, output_bytes, directory):
     """Each build sees the same sealed copy, flags, name and encoding."""
     # Use the folder transport even for one job. It takes an explicit key
     # and never retries a refused plain input as Roblox client bytecode.
@@ -97,8 +96,6 @@ def run(executable, raw, name, key, *, general, timeout, output_bytes, directory
     out = directory / "out" / (name + ".luau")
     command = [executable, "decompile-folder", inputs, directory / "out",
                "--strict-no-synthetic-control", "--threads", "1", "--key", str(key)]
-    if general:
-        command.extend(("--engine", "general"))
     start = time.monotonic()
     try:
         proc = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -129,15 +126,15 @@ def compare(args):
         raise ValueError("custom inputs require an explicit --group other than fixtures")
     if not args.rollback and not args.lifter:
         raise ValueError("--lifter is required except with --rollback")
-    if (args.policy or args.emit or args.rollback or args.selected_only) and not args.stable:
-        raise ValueError("release routing requires --stable")
+    if not args.stable:
+        raise ValueError("--stable, the older binary, is required")
     if fixtures and args.key != 1:
         raise ValueError("the fixture archive supplies its own per-file key")
     if args.emit and args.emit.exists():
         raise ValueError("choose a fresh --emit directory")
     if args.emit and (args.emit.resolve().is_relative_to(source) or args.report.resolve().is_relative_to(args.emit.resolve())):
         raise ValueError("keep the report, inputs and emitted files separate")
-    executables = dict(stable=(args.stable or args.lifter).resolve(strict=True))
+    executables = dict(stable=args.stable.resolve(strict=True))
     if not args.rollback:
         executables["candidate"] = args.lifter.resolve(strict=True)
     builds = {k: sha256(p) for k, p in executables.items()}
@@ -149,7 +146,7 @@ def compare(args):
     deadline = begin + args.seconds
     rows = []
     report = dict(schema="tovek-comparison/1", builds=builds, group=args.group,
-                  control="binary" if args.stable else "general", rollback=args.rollback,
+                  control="binary", rollback=args.rollback,
                   policy_sha256=policy_hash, shadow=compare_both,
                   limits=dict(files=args.files, input_bytes=args.input_bytes, seconds=args.seconds,
                               output_bytes=args.output_bytes, timeout=args.timeout), rows=rows)
@@ -195,7 +192,6 @@ def compare(args):
                     continue
                 with tempfile.TemporaryDirectory(dir=work) as temp:
                     entry, data = run(executables[tag], raw, path.stem, key,
-                                      general=tag == "stable" and not args.stable,
                                       timeout=min(left, args.timeout), output_bytes=args.output_bytes,
                                       directory=Path(temp))
                 row[tag] = entry

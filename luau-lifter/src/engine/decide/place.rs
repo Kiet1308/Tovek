@@ -55,6 +55,9 @@ impl Walk<'_, '_> {
             let steady = made == read || self.plan.straight(made, read) || seen.expires == OpId::NONE && seen.last == 0;
             return steady.then_some(false);
         }
+        if self.operands.seen_through(value) {
+            return None;
+        }
         if made != read && !self.plan.straight(made, read) {
             // A constant says the same wherever it is written, and so does a
             // function nobody can replace. `f(1, v)` has both in the frame
@@ -357,7 +360,8 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// `pairs((f()))`: the last operand of a call would give all it has.
+    /// `pairs((f()))`: the last operand of a call would give all it has, and so
+    /// would that of `for _ in (f()) do`.
     fn takes_parentheses(&self, maker: OpId, mut reader: OpId) -> bool {
         let ir = self.ir;
         if ir.op(maker).builtin.is_some() || !self.gives_many(From::Op(maker)) {
@@ -366,9 +370,16 @@ impl Walk<'_, '_> {
         let mut value = ValueId(ir.op(maker).writes.start);
         while self.plan.acts[reader.index()] == Act::Forward {
             value = ValueId(ir.op(reader).writes.start);
+            if self.operands.seen_through(value) {
+                return false;
+            }
             reader = self.operands.reader[value.index()];
         }
         let op = ir.op(reader);
+        if let Form::For { numeric: false, .. } = op.form {
+            let nil = |value: ValueId| ir.maker(value).is_some_and(|op| ir.op(op).code == LOP_LOADNIL);
+            return matches!(*ir.operands(reader), [first, state, index] if first == value && nil(state) && nil(index));
+        }
         let takes_more = match op.form {
             Form::Restored(at) => {
                 let call = &ir.restored[at as usize];

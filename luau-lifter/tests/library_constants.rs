@@ -1,12 +1,12 @@
-//! Folded library constants stay exact, but for bytecode from Roblox, whose
-//! compiler folds them, or where the caller opts in.
+//! Folded library constants read as the library wrote them, unless the caller
+//! says that any library may be another one.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g0 --fflags=false --vector-lib=vector
 //! --vector-ctor=create library_constants.luau`, which folds `math.pi`,
 //! `math.huge` and the vector constructor into constants.
 
-use luau_lifter::{DecompileOptions, EngineOptions, Libraries, Request, try_decompile_bytecode_with_options};
+use luau_lifter::{EngineOptions, Libraries, Request, try_decompile_bytecode_with_options};
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/library_constants.luaubc");
 
@@ -27,15 +27,16 @@ fn bytecode_from_roblox_reads_as_the_library_wrote_it() {
 
 #[test]
 fn exact_output_never_reads_the_environment_for_a_constant() {
-    let exact = try_decompile_bytecode_with_options(BYTECODE, 1, None, Default::default()).unwrap();
+    let mut job = Request::new(BYTECODE, 1);
+    job.settings = EngineOptions::default().with_libraries(Libraries::Replaceable);
+    let exact = job.execute().unwrap().source;
     assert!(exact.contains("3.141592653589793 * "), "{exact}");
     assert!(exact.contains("1e999") && !exact.contains("math.") && !exact.contains("Vector3"), "{exact}");
 }
 
 #[test]
 fn standard_libraries_spell_folded_constants() {
-    let options = DecompileOptions { assume_standard_libraries: true, ..Default::default() };
-    let friendly = try_decompile_bytecode_with_options(BYTECODE, 1, None, options).unwrap();
-    assert!(friendly.contains("math.pi * ") && friendly.contains("math.huge"), "{friendly}");
-    assert!(friendly.contains("Vector3.new(1, 2, 3)") && !friendly.contains("createVector"), "{friendly}");
+    let friendly = try_decompile_bytecode_with_options(BYTECODE, 1, None, Default::default()).unwrap();
+    // Outside of Roblox the constructor of the chunk is that of its library.
+    assert!(friendly.contains("return math.pi * x, math.huge, vector.create(1, 2, 3)\n"), "{friendly}");
 }
