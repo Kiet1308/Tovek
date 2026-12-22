@@ -72,8 +72,6 @@ pub(super) struct Functions<'x> {
     /// made. Empty until calls are back.
     pub ours: &'x [Option<(ProtoId, Pc)>],
     pub theirs: &'x [Option<(ProtoId, Pc)>],
-    /// The parameters a function never looks at.
-    pub ignored: &'x dyn Fn(ProtoId) -> u64,
 }
 
 /// An operand of the caller.
@@ -488,7 +486,11 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             self.write(op, 0, Entry::Function(slot));
             return Some(Turn::On(spot));
         }
-        if self.unwanted(op) && !self.stands_at(op, spot.next) {
+        let shared = || !matches!(self.places[usize::from(word.b)], Variable::Slot(_));
+        if unwanted(&self.helper.ir, op)
+            && !(self.helper.ir.op(op).code == LOP_GETUPVAL && shared())
+            && !self.stands_at(op, spot.next)
+        {
             return Some(Turn::On(spot));
         }
         match self.helper.ir.op(op).code {
@@ -567,23 +569,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         match callee(self.caller, maker, self.functions.theirs) {
             Some(slot) => self.functions.theirs[usize::from(slot)],
             None => ir.op(maker).closure.known().then(|| (ir.proto(), ir.op(maker).pc)),
-        }
-    }
-
-    /// Whether an operation only makes what is returned, without any effect:
-    /// the compiler leaves it out where the caller takes no result.
-    fn unwanted(&self, op: OpId) -> bool {
-        let ir = &self.helper.ir;
-        let &Op { code, writes, .. } = ir.op(op);
-        let plain = match code {
-            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
-            LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
-            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
-            _ => false,
-        };
-        plain && writes.len() == 1 && {
-            let value = ir.value(ValueId(writes.start));
-            value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
         }
     }
 
@@ -1183,6 +1168,32 @@ pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc
         && call.form == Form::Plain
         && ir.operands(reader)[0] == value)
         .then_some(slot)
+}
+
+/// Whether an operation only makes what is returned, without any effect: the
+/// compiler leaves it out where the caller takes no result.
+pub(super) fn unwanted(ir: &Ir<'_>, op: OpId) -> bool {
+    let &Op { code, writes, .. } = ir.op(op);
+    let plain = match code {
+        LOP_GETUPVAL | LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
+        LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+        _ => false,
+    };
+    plain && writes.len() == 1 && {
+        let value = ir.value(ValueId(writes.start));
+        value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
+    }
+}
+
+/// Whether an operation calls a function that may be one of the chunk: the
+/// compiler can have copied it where it copied this one.
+pub(super) fn calls_other(side: &Side<'_>, op: OpId) -> bool {
+    let ir = &side.ir;
+    let call = ir.op(op);
+    call.code == LOP_CALL && call.form == Form::Plain && call.builtin.is_none() && {
+        let function = side.read(ir.operands(op)[0], side.before(op)).value;
+        ir.maker(function).is_none_or(|maker| ir.op(maker).code == LOP_GETUPVAL || ir.op(maker).closure.known())
+    }
 }
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {

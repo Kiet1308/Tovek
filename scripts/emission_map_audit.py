@@ -1,8 +1,7 @@
 """Check final identifier spans against source bytes and recorded binding IDs.
 
-These checks validate location/identity consistency, not value provenance or
-instruction equivalence. Existing SSA trace validation checks the ancestry
-links followed from a final binding to its original statement PC sets.
+These checks validate location/identity consistency, not instruction
+equivalence.
 """
 import bisect
 import re
@@ -63,7 +62,7 @@ def validate_parser_identity(trace, source, root):
               for r in trace['output_map']['opaque_regions']]
     missing = expected.keys() - covered
     explained = {span for span in missing if any(a <= span[0] and span[1] <= b for a, b in opaque)}
-    if missing - explained and not trace['output_map']['omitted_occurrences']:
+    if missing - explained:
         errors.append('parser local tokens missing outside explicit opaque regions')
     return errors[:20], dict(parser_local_tokens=len(expected), mapped_local_tokens=len(covered),
                              opaque_local_tokens=len(explained), unexplained_local_tokens=len(missing - explained),
@@ -81,10 +80,6 @@ def validate_emission_map(trace, source):
     output = trace['output_map']
     final = {item['binding_id']: item for item in trace['final_bindings']}
     starts = [0] + [i + 1 for i, byte in enumerate(source) if byte == 10]
-    require(output['schema_version'] == 1, 'unsupported output-map schema')
-    require(output['omitted_occurrences'] >= 0, 'negative omitted occurrence count')
-    require(sum(len(output[k]) for k in ('bindings', 'annotations', 'opaque_regions')) <= output['limits']['occurrences'],
-            'output occurrence budget exceeded')
 
     def check_span(span):
         positions = []
@@ -122,7 +117,7 @@ def validate_emission_map(trace, source):
                 'unknown emitted identifier role')
         if item['binding_id'] in final:
             ids.add(item['binding_id'])
-            name = final[item['binding_id']]['name'] or 'UNNAMED_LOCAL'
+            name = final[item['binding_id']]['name']
             require(source[start:end] == name.encode('utf-8'), 'identifier bytes disagree with binding name')
             require(re.fullmatch(rb'[A-Za-z_][A-Za-z_0-9]*', source[start:end]) is not None,
                     'identifier span is not a whole identifier')
@@ -135,26 +130,14 @@ def validate_emission_map(trace, source):
         start, end = bounds
         require(source[start:end].startswith(b'--'), 'annotation span is not a comment')
         text = item['text'].encode('utf-8')
-        require(len(text) <= output['limits']['annotation_text_bytes'], 'annotation text budget exceeded')
         displayed = item.get('displayed_text')
         if displayed is not None:
             from call_reconstruction import compact_annotation
-            require(not item['text_truncated'] and compact_annotation(item['text']) == displayed,
-                    'unknown or truncated compact annotation')
+            require(compact_annotation(item['text']) == displayed, 'unknown compact annotation')
             text = displayed.encode('utf-8')
-        payload = source[start + 3:end]
-        require(source[start:start + 3] == b'-- ' and
-                (payload.startswith(text) and len(payload) > len(text) if item['text_truncated'] else payload == text),
-                'annotation text disagrees with source')
-        require(item['classification'] == 'emitter_annotation' and item['instruction_origin'] == 'unknown',
-                'annotation text promoted to instruction proof')
-    for item in output['opaque_regions']:
-        check_span(item['span'])
-        require(item['reason'] in ('interpolated_string_argument_rendering', 'statement_display_fallback'),
-                'unknown opaque-region reason')
-    for field, value in {'identifier_spans': len(output['bindings']), 'annotation_spans': len(output['annotations']),
-                         'opaque_output_regions': len(output['opaque_regions']),
-                         'omitted_output_occurrences': output['omitted_occurrences'],
-                         'bindings_without_identifier_tokens': len(final.keys() - ids)}.items():
+        require(source[start:end] == b'-- ' + text, 'annotation text disagrees with source')
+    require(not output['opaque_regions'], 'a region that nothing maps')
+    require(ids == final.keys(), 'a binding without a token')
+    for field, value in {'identifier_spans': len(output['bindings']), 'annotation_spans': len(output['annotations'])}.items():
         require(trace['summary'][field] == value, 'output map summary mismatch: ' + field)
     return errors

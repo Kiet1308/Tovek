@@ -358,8 +358,19 @@ impl Builder<'_, '_> {
             if line(id) != 0 && line(id) == line(test) && meets {
                 return Stood::Yes;
             }
-            // Else it takes a variable that was there before.
-            if !self.work.variable[id.index()] {
+            // `return a, if c then x else y`: all but the last stands above.
+            if line(id) != 0 && line(id) == line(test) && line(id) == line(last) && self.makes_last(test, id) {
+                return Stood::Yes;
+            }
+            // Else it takes a variable that was there before, and `last` gives
+            // no value it computes itself: such a `return` has the line of that.
+            let computes = made > id
+                && line(made) == line(last)
+                && line(last) != 0
+                && line(last) != line(id)
+                && !self.work.variable[last.index()]
+                && Word::from(ir.word(made)).a == Word::from(ir.word(last)).a;
+            if !self.work.variable[id.index()] || computes {
                 return Stood::No;
             }
         }
@@ -382,6 +393,20 @@ impl Builder<'_, '_> {
         } else {
             Stood::Yes
         }
+    }
+
+    /// Whether an arm only computes the last of the values it returns.
+    fn makes_last(&self, test: OpId, id: OpId) -> bool {
+        let word = Word::from(self.ir.word(id));
+        let from = test.index() + 1;
+        let mut lowest = Lowest(u8::MAX);
+        if id.index() - from > LONG as usize {
+            return false;
+        }
+        for op in &self.ir.ops[from..id.index()] {
+            operands(self.ir.code, op, word.a, &mut lowest);
+        }
+        word.b > 2 && lowest.0 == word.a + word.b - 2
     }
 
     /// Which operations return variables that were there before the block they
@@ -429,6 +454,17 @@ pub(super) struct Touched {
     variable: bool,
     /// The `return` that waits to hear what comes next.
     waits: Option<OpId>,
+}
+
+/// The first register that is written.
+struct Lowest(u8);
+
+impl Frame for Lowest {
+    fn read(&mut self, _: u8) {}
+
+    fn write(&mut self, reg: u8) {
+        self.0 = self.0.min(reg);
+    }
 }
 
 struct Touch {

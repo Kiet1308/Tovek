@@ -9,9 +9,10 @@ use super::{
     lab::stages::{Stage, timed},
     names, print,
     program::Program,
+    report::{Origins, Seen},
     schedule,
-    ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
-    tree::{FnId, Tree},
+    ssa::{self, Callee, Definition, Fault, Ir, Pc, ProtoId},
+    tree::{FnId, Local, Tree},
 };
 use crate::deserializer::{chunk::Chunk, constant::Constant};
 
@@ -27,6 +28,8 @@ pub(in crate::engine) struct Settings<'a> {
     pub no_nan: bool,
     /// No name comes twice in the file.
     pub unique: bool,
+    /// Values that tests choose are always `if` expressions.
+    pub compact: bool,
     /// How many bytes the text may have.
     pub longest: usize,
 }
@@ -80,6 +83,7 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
+        ir.copied = calls.helpers.get(ir.proto().index()) == Some(&true);
         let readable = self.checked(program, &ir, decide::Style::Readable);
         match readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault)) {
             Ok(plan) => Ok((ir, plan)),
@@ -112,13 +116,18 @@ pub(in crate::engine) struct Calls<'a> {
     pub recovered: calls::Recovered<'a>,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<(ProtoId, Pc)>,
+    /// By function: whether one names it.
+    helpers: Vec<bool>,
 }
 
 impl<'a> Calls<'a> {
     pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
         let mut named = Vec::new();
+        let mut helpers = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
+                helpers.resize(program.protos.len(), false);
+                helpers[call.helper.index()] = true;
                 match call.callee {
                     Callee::Made(pc) => named.push((id, pc)),
                     Callee::Outer { home, pc } => {
@@ -131,7 +140,7 @@ impl<'a> Calls<'a> {
         }
         named.sort_unstable();
         named.dedup();
-        Self { recovered, named }
+        Self { recovered, named, helpers }
     }
 
     pub fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
@@ -169,14 +178,44 @@ fn copied(
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = timed(Stage::Facts, || Program::new(chunk, settings.key, settings.replaceable));
-    let mut tree = tree(&program, settings, work)?;
-    let strings = &chunk.string_table[..];
-    let names = timed(Stage::Names, || names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique }));
-    let math = !names.of.iter().any(|&name| tree.text(strings, name) == b"math");
-    timed(Stage::Print, || print::print(&tree, &names, strings, &spelling(&program, math), settings.longest)).ok_or(Stop::TooLong)
+    let (tree, names) = named(&program, settings, work, None)?;
+    timed(Stage::Print, || {
+        let spelling = spelling(&program, settings, &tree, &names);
+        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
+    })
 }
 
-fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
+/// The same source, and all that [`super::report`] tells of it. `brief`:
+/// with short comments.
+pub(in crate::engine) fn seen(chunk: &Chunk, settings: &Settings, brief: bool, work: &mut Workspace) -> Result<Seen, Stop> {
+    let program = Program::new(chunk, settings.key, settings.replaceable);
+    let mut origins = Origins::default();
+    let (tree, names) = named(&program, settings, work, Some(&mut origins))?;
+    let spelling = spelling(&program, settings, &tree, &names);
+    let printed = print::print_seen(&tree, &names, &chunk.string_table, &spelling, settings.longest, brief);
+    let (text, events) = printed.ok_or(Stop::TooLong)?;
+    Ok(Seen { tree, names, text, events, origins, by_lines: program.lines_tell() })
+}
+
+/// The finished program, and what everything in it is called.
+pub(in crate::engine) fn named(
+    program: &Program,
+    settings: &Settings,
+    work: &mut Workspace,
+    origins: Option<&mut Origins>,
+) -> Result<(Tree, names::Names), Stop> {
+    let mut tree = tree(program, settings, work, origins)?;
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
+    let names = timed(Stage::Names, || names::assign(&mut tree, &input));
+    static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
+    if *CHECKED {
+        names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
+        eprintln!("names checked: {}", names.of.len());
+    }
+    Ok((tree, names))
+}
+
+fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
     let Workspace { planner, build } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
@@ -199,13 +238,14 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
     }
     build.begin(program, settings.no_nan, &mut tree);
     let mut at = 0;
-    while at < tree.functions.len() {
+    while at < tree.functions.len() || build.lost(program, &mut tree) {
         let proto = ProtoId(tree.functions[at].proto);
         let refused = |fault| Stop::Refused(proto, fault);
         // One made at two places is written at both.
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, raw.get_mut(proto.index()).and_then(Option::take)));
         let (mut ir, mut plan) = planned.map_err(refused)?;
+        let first = Local(tree.locals.len() as u32);
         if let Err(fault) = timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)) {
             if ir.restored.is_empty() {
                 return Err(refused(fault));
@@ -214,21 +254,60 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
             (ir, plan) = planner.plain(program, proto, &calls).map_err(refused)?;
             timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)).map_err(refused)?;
         }
+        if let Some(origins) = origins.as_deref_mut() {
+            origins.functions.push((first, Local(tree.locals.len() as u32)));
+            trace(&ir, &plan, first, origins);
+        }
         planner.recycle((ir, plan));
         at += 1;
     }
-    build.finish(&mut tree);
+    build.finish(program, &mut tree);
     Ok(tree)
 }
 
-/// How the constants of a chunk are written. `math`: no variable has that name.
-fn spelling(program: &Program, math: bool) -> print::Spelling {
+/// Notes where the variables of a function come from. In the tree they stand as
+/// in the plan, from `first` on.
+fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
+    let local = |var: decide::VarId| Local(first.0 + var.0);
+    // A choice stores what each of its arms leaves in the register.
+    let mut open = Vec::new();
+    let mut reached = vec![decide::VarId::NONE; ir.values.len()];
+    for (value, &var) in plan.variable.iter().enumerate().filter(|(_, var)| var.known()) {
+        open.push(value);
+        while let Some(value) = open.pop() {
+            if std::mem::replace(&mut reached[value], var) == var {
+                continue;
+            }
+            match ir.values[value].definition {
+                Definition::Parameter => {}
+                Definition::Result(op) => origins.stores.push((local(var), ir.op(op).pc)),
+                Definition::Join { block, inputs } => {
+                    let inputs = &ir.inputs[inputs as usize..][..ir.block(block).into.range().len()];
+                    open.extend(inputs.iter().map(|input| input.index()).filter(|&input| !plan.variable[input].known()));
+                }
+            }
+        }
+    }
+    for (at, var) in plan.vars.iter().enumerate() {
+        if let Some(&range) = ir.ranges.get(var.range.index()) {
+            origins.ranges.push((local(decide::VarId(at as u32)), range));
+        }
+    }
+}
+
+/// How the constants of a chunk are written.
+fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::Names) -> print::Spelling {
     let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
         // A whole number is written as it is.
         Constant::Number(number) if number.fract() != 0.0 => Some(number),
         _ => None,
     });
+    // No variable has that name.
+    let math = program.is_library(b"math")
+        && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
     let game = program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    print::Spelling::new(math && program.is_library(b"math"), vector, true, numbers)
+    let mut spelling = print::Spelling::new(math, vector, true, numbers);
+    spelling.compact = settings.compact;
+    spelling
 }

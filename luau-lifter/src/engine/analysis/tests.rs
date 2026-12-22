@@ -1058,7 +1058,7 @@ fn immutable_cell_facts_are_slot_specific_and_never_cover_a_field_read() {
     .unwrap() else {
         panic!()
     };
-    let (facts, _) = Facts::build(input, false, None).unwrap();
+    let facts = Facts::build(input, None).unwrap();
     let mut chunk = match Input::read(
         include_bytes!("../../../tests/fixtures/checked_order.luaubc"),
         1,

@@ -9,8 +9,12 @@ use crate::instruction::Instruction;
 pub(super) struct Written {
     /// Whether the function stands on more than one line.
     on: bool,
-    /// By register: the word behind the last one that wrote it.
+    /// By register: the word behind the last one that wrote it, or stored into
+    /// the table it holds.
     ends: Vec<u32>,
+    /// By register: the word behind the constructor it holds, or behind the
+    /// last SETLIST into that.
+    begins: Vec<u32>,
     /// By register: the line of the constructor it holds.
     constructed: Vec<u32>,
     /// The register open results start in.
@@ -26,6 +30,8 @@ impl Written {
         if self.on {
             self.ends.clear();
             self.ends.resize(256, 0);
+            self.begins.clear();
+            self.begins.resize(256, 0);
             self.constructed.clear();
             self.constructed.resize(256, 0);
             self.lists.clear();
@@ -68,8 +74,8 @@ impl Written {
                 Instruction::BC { op_code, a, b, c, .. } => match op_code {
                     LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
                     | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_CAPTURE | LOP_SETGLOBAL
-                    | LOP_SETUPVAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS | LOP_NEWCLASSMEMBER
-                    | LOP_RETURN => {}
+                    | LOP_SETUPVAL | LOP_NEWCLASSMEMBER | LOP_RETURN => {}
+                    LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => self.ends[usize::from(b)] = next,
                     LOP_CALL | LOP_CALLFB | LOP_GETVARARGS => {
                         let count = if op_code == LOP_GETVARARGS { b } else { c };
                         let end = (usize::from(a) + usize::from(count).max(2) - 1).min(256);
@@ -87,13 +93,21 @@ impl Written {
                         if op_code == LOP_NEWTABLE {
                             self.constructed[usize::from(a)] = ir.lines[pc];
                         }
+                        if matches!(op_code, LOP_NEWTABLE | LOP_SETLIST) {
+                            self.begins[usize::from(a)] = next;
+                        }
                     }
                 },
                 Instruction::AD {
-                    op_code: LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE,
+                    op_code: op_code @ (LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE),
                     a,
                     ..
-                } => self.ends[usize::from(a)] = next,
+                } => {
+                    self.ends[usize::from(a)] = next;
+                    if op_code == LOP_DUPTABLE {
+                        self.begins[usize::from(a)] = next;
+                    }
+                }
                 _ => {}
             }
         }
@@ -107,7 +121,7 @@ impl Written {
         }
         let end = if count == 0 { usize::from(self.open) + 1 } else { usize::from(first) + usize::from(count) - 1 };
         // The constructor, or its SETLIST before this one.
-        let begin = self.ends[usize::from(table)];
+        let begin = self.begins[usize::from(table)];
         let start = begin.checked_sub(1).map_or(0, |pc| ir.lines[pc as usize]);
         let from = self.items.len();
         let mut items = std::mem::take(&mut self.items);
@@ -121,14 +135,11 @@ impl Written {
         }
     }
 
-    /// The line an item of a SETLIST starts on, zero if all are on that of the
-    /// constructor.
-    pub fn item(&self, list: OpId, index: usize) -> u32 {
-        if !self.on {
-            return 0;
-        }
-        let Ok(at) = self.lists.binary_search_by_key(&list, |&(id, _)| id) else { return 0 };
-        self.items[self.lists[at].1.range()].get(index).copied().unwrap_or(0)
+    /// The line an item of a SETLIST starts on, if not all of them are on that
+    /// of the constructor. Zero: nobody knows.
+    pub fn item(&self, list: OpId, index: usize) -> Option<u32> {
+        let at = self.lists.binary_search_by_key(&list, |&(id, _)| id).ok().filter(|_| self.on)?;
+        Some(self.items[self.lists[at].1.range()].get(index).copied().unwrap_or(0))
     }
 }
 

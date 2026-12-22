@@ -20,18 +20,20 @@ class BindingGraphTests(unittest.TestCase):
         bindings = ['b1', 'b2', 'b2', 'b1']
         def position(i):
             return dict(byte_offset=i, line_one_based=1, column_one_based=i + 1)
-        trace = dict(schema_version=1, limits=dict(records_per_function=50000, ancestry_per_binding=64),
-            functions=[], final_bindings=[dict(binding_id=bid, name='x', lineage=[], incomplete=True) for bid in ('b1', 'b2')],
-            output_map=dict(schema_version=1, limits=dict(occurrences=100000, annotation_text_bytes=4096),
-                bindings=[dict(binding_id=bid, role='declaration' if i < 2 else 'read',
+        trace = dict(schema_version=2, functions=[dict(function_id='root:p0', prototype=0, instruction_count=9)],
+            final_bindings=[dict(binding_id=bid, name='x', function_id='root:p0', register=at, definition_pcs=[at])
+                            for at, bid in enumerate(('b1', 'b2'))],
+            output_map=dict(bindings=[dict(binding_id=bid, role='declaration' if i < 2 else 'read',
                                span=dict(start=position(offset), end=position(offset + 1)))
                           for i, (bid, offset) in enumerate(zip(bindings, offsets))],
-                annotations=[], opaque_regions=[], omitted_occurrences=0),
-            summary=dict(identifier_spans=4, annotation_spans=0, opaque_output_regions=0,
-                         omitted_output_occurrences=0, bindings_without_identifier_tokens=0))
-        metadata = dict(source_sha256=digest(source), binding_provenance=trace,
+                annotations=[], opaque_regions=[]),
+            call_reconstruction=dict(events=[], occurrences=[]),
+            summary=dict(final_bindings=2, introduced=0, identifier_spans=4, annotation_spans=0))
+        metadata = dict(source_sha256=digest(source), binding_provenance=trace, introduced_locals=[],
+            name_inference=dict(bindings=[dict(binding_id=bid, name='x', reason='generated', priority=0) for bid in ('b1', 'b2')]),
             source_recovery=dict(bindings=[dict(binding_id='b1', name='x', origins=[dict(
-                kind='debug_local', prototype=0, register=0, start_pc=0, end_pc=5)])]))
+                kind='debug_local', prototype=0, register=0, start_pc=0, end_pc=5)]),
+                dict(binding_id='b2', name='x', origins=[])]))
         return source, root, metadata
 
     def test_shared_storage_does_not_merge_lexical_declarations_or_copy_recorded_identity(self):
@@ -39,7 +41,7 @@ class BindingGraphTests(unittest.TestCase):
         trace = metadata['binding_provenance']
         for token in trace['output_map']['bindings']:
             token['binding_id'] = 'b1'
-        trace['final_bindings'].pop()
+        self.drop(metadata, 'b2')
         graph = attach_storage(lexical_graph(root, source), metadata, source)
         self.assertEqual([r['declaration_id'] for r in graph['declarations']], ['d0', 'd1'])
         self.assertEqual(graph['storage'][0]['declarations'], ['d0', 'd1'])
@@ -54,17 +56,19 @@ class BindingGraphTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, 'conflicting_storage'):
             attach_storage(lexical_graph(root, source), metadata, source)
 
-    def test_missing_tokens_need_opaque_region_or_budget(self):
+    def drop(self, metadata, bid):
+        trace = metadata['binding_provenance']
+        for rows in (trace['final_bindings'], metadata['name_inference']['bindings'], metadata['source_recovery']['bindings']):
+            rows[:] = [row for row in rows if row['binding_id'] != bid]
+        trace['summary']['final_bindings'] = len(trace['final_bindings'])
+
+    def test_every_token_is_mapped(self):
         source, root, metadata = self.fixture()
         trace = metadata['binding_provenance']
-        token = trace['output_map']['bindings'].pop()
+        trace['output_map']['bindings'].pop()
         trace['summary']['identifier_spans'] -= 1
         with self.assertRaisesRegex(Refused, 'unexplained_unmapped'):
             attach_storage(lexical_graph(root, source), metadata, source)
-        trace['output_map']['opaque_regions'].append(dict(reason='interpolated_string_argument_rendering', span=token['span']))
-        trace['summary']['opaque_output_regions'] = 1
-        graph = attach_storage(lexical_graph(root, source), metadata, source)
-        self.assertEqual(graph['declarations'][0]['tokens'][-1]['storage_mapping'], 'opaque')
 
     def test_source_hash_and_trace_spans_are_checked(self):
         source, root, metadata = self.fixture()
@@ -81,39 +85,26 @@ class BindingGraphTests(unittest.TestCase):
         self.assertEqual(graph['declarations'][1]['kind'], 'local')
         self.assertFalse(graph['declarations'][1]['protect_recorded_name'])
 
-    def producer_fixture(self):
-        from test_local_producers import fixture
-        source, root, metadata = self.fixture()
-        producer_trace, producer_metadata = fixture()
-        record = producer_trace['local_producers']['passes'][0]['records'][0]
-        record['binding_id'] = 'b2'
-        metadata['branch_constructors'] = producer_metadata['branch_constructors']
-        metadata['binding_provenance']['local_producers'] = producer_trace['local_producers']
-        metadata['binding_provenance']['final_bindings'][1]['emitter_introduction'] = {'pass': 'branch_constructors', 'record': 0}
-        return source, root, metadata
-
-    def test_explicit_emitter_origin_joins_by_identity_even_with_identical_names(self):
-        source, root, metadata = self.producer_fixture()
-        graph = attach_storage(lexical_graph(root, source), metadata, source)
-        self.assertNotIn('emitter_introduction', graph['declarations'][0])
-        row = graph['declarations'][1]
-        self.assertEqual(row['emitter_introduction']['role'], 'constructor_property_value')
-        self.assertEqual(row['recorded_origins'], [])
-        self.assertFalse(row['protect_recorded_name'])
-
-    def test_shared_storage_does_not_assign_producer_to_one_lexical_declaration(self):
-        source, root, metadata = self.producer_fixture()
+    def introduce(self, metadata):
         trace = metadata['binding_provenance']
-        for token in trace['output_map']['bindings']:
-            token['binding_id'] = 'b2'
-        trace['final_bindings'].pop(0)
-        graph = attach_storage(lexical_graph(root, source), metadata, source)
-        for row in graph['declarations']:
-            self.assertNotIn('emitter_introduction', row)
-            self.assertEqual(row['emitter_introduction_status'], 'ambiguous_shared_storage')
+        trace['final_bindings'][1].update(register=None, definition_pcs=[], introduced='exit_flag')
+        trace['summary']['introduced'] = 1
+        metadata['introduced_locals'] = [dict(binding_id='b2', role='exit_flag')]
 
-    def test_emitter_record_cannot_relabel_a_parameter_as_synthesized(self):
-        source, root, metadata = self.producer_fixture()
+    def test_a_binding_without_a_register_says_why(self):
+        source, root, metadata = self.fixture()
+        self.introduce(metadata)
+        graph = attach_storage(lexical_graph(root, source), metadata, source)
+        self.assertNotIn('introduced', graph['declarations'][0])
+        self.assertEqual(graph['declarations'][1]['introduced'], 'exit_flag')
+        self.assertFalse(graph['declarations'][1]['protect_recorded_name'])
+        del metadata['binding_provenance']['final_bindings'][1]['introduced']
+        with self.assertRaisesRegex(Refused, 'invalid_trace'):
+            attach_storage(lexical_graph(root, source), metadata, source)
+
+    def test_a_parameter_is_never_introduced(self):
+        source, root, metadata = self.fixture()
+        self.introduce(metadata)
         graph = lexical_graph(root, source)
         graph['declarations'][1]['kind'] = 'parameter'
         with self.assertRaisesRegex(Refused, 'incompatible_lexical_kind'):

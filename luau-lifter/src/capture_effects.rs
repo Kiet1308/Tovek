@@ -21,8 +21,7 @@ impl CaptureEffects {
     pub fn build(chunk: &Chunk) -> Self {
         match analyze(chunk) {
             Ok((readonly, written)) => Self {
-                // Moving reads on these certificates is proven for version 9.
-                readonly: if chunk.version == 9 { readonly } else { Vec::new() },
+                readonly,
                 written,
                 refusal: None,
             },
@@ -357,9 +356,11 @@ mod tests {
         data.version = 15;
         assert!(CaptureEffects::build(&data).refusal.is_some());
         data.version = 14;
-        assert!(CaptureEffects::build(&data).refusal.is_none());
-        assert!(CaptureEffects::build(&data).readonly.is_empty());
+        let of_14 = CaptureEffects::build(&data);
         data.version = 9;
+        let of_9 = CaptureEffects::build(&data);
+        assert!(of_14.refusal.is_none() && of_9.readonly.iter().flatten().any(|&readonly| readonly));
+        assert_eq!(of_14.readonly, of_9.readonly);
         data.functions[0].instructions[1] = bc(OpCode::LOP_CAPTURE, 2, 4);
         assert!(CaptureEffects::build(&data).readonly.is_empty());
         data.functions[0].instructions = vec![bc(OpCode::LOP_CAPTURE, 0, 0)];

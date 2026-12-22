@@ -761,28 +761,18 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// The arguments of two calls of one function, put back or not.
     fn arguments_match(&mut self, op: OpId, spot: Spot) -> Option<()> {
-        let restored = |ir: &Ir, op: OpId| match ir.op(op).form {
-            Form::Restored(at) => Some(ir.restored[at as usize].helper),
-            _ => None,
-        };
+        // What a written call does not pass is nil, one put back does not say.
         let handed = |side: &Side<'a>, op: OpId| match side.ir.op(op).form {
-            Form::Restored(_) => side.handed(op),
-            _ => side.ir.operands(op)[1..].iter().map(|&value| Ok(value)).collect(),
+            Form::Restored(_) => (side.handed(op), None),
+            _ => (side.ir.operands(op)[1..].iter().map(|&value| Some(Ok(value))).collect(), Some(Err(Const::Nil))),
         };
-        let (ours, theirs) = (handed(self.helper, op), handed(self.caller, spot.next));
-        let function = restored(&self.helper.ir, op).or_else(|| restored(&self.caller.ir, spot.next))?;
-        let ignored = (self.functions.ignored)(function);
-        for index in (0..ours.len().max(theirs.len())).filter(|&index| index >= 64 || ignored >> index & 1 == 0) {
-            let entry = match ours.get(index) {
-                Some(&Ok(value)) => self.entry(value, self.helper.before(op)),
-                Some(&Err(constant)) => Entry::Own(constant),
-                None => Entry::Own(Const::Nil),
-            };
-            let seen = match theirs.get(index) {
-                Some(&Ok(value)) => self.look(value, self.caller.before(spot.next)),
-                Some(&Err(constant)) => constant_seen(constant),
-                None => constant_seen(Const::Nil),
-            };
+        let ((ours, no_more), (theirs, nor_there)) = (handed(self.helper, op), handed(self.caller, spot.next));
+        for index in 0..ours.len().max(theirs.len()) {
+            let our = ours.get(index).copied().unwrap_or(no_more);
+            let their = theirs.get(index).copied().unwrap_or(nor_there);
+            let Some((our, their)) = our.zip(their) else { continue };
+            let entry = our.map_or_else(Entry::Own, |value| self.entry(value, self.helper.before(op)));
+            let seen = their.map_or_else(constant_seen, |value| self.look(value, self.caller.before(spot.next)));
             self.unify(entry, seen)?;
         }
         Some(())

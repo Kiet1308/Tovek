@@ -164,8 +164,21 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
-    fn prefix(&mut self, id: Id) -> Print {
-        self.grouped(self.prefix_groups(id), id)
+    /// `behind`: the columns of what stands on its last line for certain.
+    fn prefix(&mut self, id: Id, behind: usize) -> Print {
+        let groups = self.prefix_groups(id);
+        if !groups || !self.is_chain(id) || self.trying() {
+            return self.grouped(groups, id);
+        }
+        if self.fits(Mode::Loose, self.room(WIDTH), behind, |p| p.grouped(true, id))? {
+            return Ok(());
+        }
+        self.byte(b'(');
+        self.below(id)?;
+        self.line_break()?;
+        self.indent();
+        self.byte(b')');
+        Ok(())
     }
 
     /// Fields and indexes.
@@ -176,7 +189,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.steps.push(at);
             at = base;
         }
-        self.prefix(at)?;
+        let behind = self.steps[base..].iter().map(|&step| match self.tree.expr(step) {
+            Expr::Field { name, .. } => self.text_of(name).len() + 1,
+            _ => 1,
+        });
+        self.prefix(at, behind.sum())?;
         while self.steps.len() > base
             && let Some(step) = self.steps.pop()
         {
@@ -228,7 +245,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
         let last = args.last().map(|last| self.tree.args[last]);
         // A long chain gets a line of its own to hang from.
-        let breaks = count > 1 || last.is_some_and(|last| self.is_chain(last));
+        let breaks = count > 1 || last.is_some_and(|last| self.is_chain(last) || self.is_method_chain(last));
         if self.trying() || !breaks {
             return print(self, id, Layout::Flat);
         }
@@ -302,9 +319,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.indent();
             }
             self.at.next = match starts.at(at + 1) {
-                0 if last => outer.saturating_sub(u32::from(lines)),
+                0 if last => outer.inside(u32::from(lines)),
+                0 => Next::default(),
                 // It may follow on the line this one ends on.
-                line => line + u32::from(!lines),
+                line => Next::told(line + u32::from(!lines)),
             };
             match self.tree.expr(arg) {
                 Expr::Number(number) if place == Place::Mask => self.number(number, place),
@@ -349,10 +367,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if self.outgrows(id) {
                 return self.method_lines(id);
             }
-            match self.attempt(Mode::Loose, self.room(WIDTH), 0, |p| p.method(id, false))? {
+            let (room, line) = (self.room(WIDTH), |p: &mut Self| p.method(id, false));
+            match self.attempt(Mode::Loose, room, 0, line)? {
                 Tried::Kept => return Ok(()),
                 Tried::Again => {}
-                Tried::Over => return self.method_lines(id),
+                Tried::Over if self.opens => return self.method_lines(id),
+                Tried::Over => {
+                    // `a:Create(b, {` and `}):Play()` read better than two calls
+                    // on lines of their own.
+                    self.opens = true;
+                    let done = self.method(id, false);
+                    self.opens = false;
+                    return done;
+                }
             }
         }
         let Expr::Method { object, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
@@ -360,8 +387,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     fn method_as(&mut self, id: Id, layout: Layout) -> Print {
-        let Expr::Method { object, .. } = self.tree.expr(id) else { unreachable!("a method call") };
-        self.prefix(object)?;
+        let Expr::Method { object, name, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        self.prefix(object, self.text_of(name).len() + 2)?;
         let below = self.source.method_below(id, object);
         if below {
             self.line_break()?;
@@ -400,7 +427,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         at != id
     }
 
-    /// `a:B()`, and every further call on a line of its own.
+    /// `a:B()`, and every further call on a line of its own. Below a longer
+    /// path the first one has a line as well.
     fn method_lines(&mut self, id: Id) -> Print {
         let base = self.steps.len();
         self.steps.push(id);
@@ -412,13 +440,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 _ => break,
             }
         }
-        let first = self.steps.len() - 1;
-        self.prefix(receiver)?;
-        for step in (base..=first).rev() {
-            if step + 1 == first {
-                self.at.level += 1;
-            }
-            if step != first {
+        let mut attached = matches!(self.tree.expr(receiver), Expr::Local(_) | Expr::Global(_));
+        self.prefix(receiver, 0)?;
+        let level = self.at.level;
+        for step in (base..self.steps.len()).rev() {
+            // Behind the bracket of arguments that took lines: `):Play()`.
+            let closed = self.out[self.at.line..].iter().find(|&&byte| byte != b'\t').is_some_and(|byte| b")}".contains(byte));
+            if !std::mem::take(&mut attached) && !closed {
+                self.at.level = level + 1;
                 self.line_break()?;
                 self.indent();
             }
@@ -427,7 +456,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.call(call, None, args, count, Self::method_end)?;
         }
         self.steps.truncate(base);
-        self.at.level -= 1;
+        self.at.level = level;
         Ok(())
     }
 
@@ -464,7 +493,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     // `{{` is no token.
                     let table = self.starts_with_table(arg);
                     self.byte(b'{');
-                    self.at.next = 0;
+                    self.at.next = Next::default();
                     self.grouped(table, arg)?;
                     self.byte(b'}');
                 }
@@ -617,8 +646,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 if self.fits(Mode::Loose, room, 0, |p| p.value(id))? {
                     return Ok(());
                 }
-                self.at.level += 1;
-                self.hang(id)?;
+                self.hang(id, 1)?;
             }
             _ => return self.value(id),
         }
@@ -627,31 +655,34 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// The operands of a chain that is too long: the first one here, the
-    /// others on lines of their own.
-    fn hang(&mut self, id: Id) -> Print {
+    /// others on lines of their own, so much deeper.
+    fn hang(&mut self, id: Id, deeper: usize) -> Print {
         let start = self.spine(id);
-        for at in start..self.chain.len() {
-            self.led(at, at != start)?;
+        self.led(start, false, deeper)?;
+        self.at.level += deeper;
+        for at in start + 1..self.chain.len() {
+            self.led(at, true, 0)?;
         }
+        self.at.level -= deeper;
         self.chain.truncate(start);
         Ok(())
     }
 
     /// An operand of [`Self::chain`], on a new line behind its operator.
-    fn led(&mut self, at: usize, below: bool) -> Print {
+    fn led(&mut self, at: usize, below: bool, deeper: usize) -> Print {
         let operand = self.chain[at];
         if below {
             self.line_break()?;
             self.indent();
             self.put(operand.operator.trim_start());
         }
-        self.operand(operand)
+        self.operand(operand, deeper)
     }
 
     /// An operand that starts a line. When it is a chain itself and too long,
-    /// it goes on at the same level; a group opens like a block, with its
-    /// operands a level deeper: `(`, or `not (`.
-    fn operand(&mut self, operand: Operand) -> Print {
+    /// it goes on below, a level deeper unless it is the first one; a group
+    /// opens like a block, with its operands a level deeper: `(`, or `not (`.
+    fn operand(&mut self, operand: Operand, deeper: usize) -> Print {
         let id = operand.value;
         let (opener, inner) = match self.tree.expr(id) {
             _ if operand.grouped => ("(", id),
@@ -668,7 +699,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         if opener.is_empty() {
-            return self.hang(id);
+            // The first one goes on where those behind it stand.
+            return self.hang(id, if operand.operator.is_empty() { deeper } else { 1 });
         }
         self.put(opener);
         self.below(inner)?;
@@ -683,7 +715,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.at.level += 1;
         let start = self.spine(id);
         for at in start..self.chain.len() {
-            self.led(at, true)?;
+            self.led(at, true, 0)?;
         }
         self.chain.truncate(start);
         self.at.level -= 1;

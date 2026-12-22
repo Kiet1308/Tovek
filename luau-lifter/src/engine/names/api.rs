@@ -150,6 +150,7 @@ pub(super) fn library_arguments(library: &str, member: &str, count: usize) -> &'
         ("string", "format", _) => &["formatString"],
         ("Instance", "new", _) => &["className", "parent"],
         ("CFrame", "new", 1) => &["position"],
+        ("", "unpack", 3) | ("table", "unpack", 3) => &["list", "first", "last"],
         ("", "ipairs" | "unpack", _) => &["list"],
         ("", "error", _) => &["message"],
         ("", "require", _) => &["moduleScript"],
@@ -232,7 +233,9 @@ pub(super) fn method_results(method: &str) -> &'static [&'static str] {
         }
         "GetGuiInset" => &["topLeftInset", "bottomRightInset"],
         "GetUserThumbnailAsync" => &["thumbnail", "isReady"],
-        "find" => &["start", "finish"],
+        "find" => &["start", "finish", "match", "match", "match"],
+        // One for each part of the pattern in parentheses.
+        "match" => &["match", "match", "match", "match", "match", "match"],
         "gsub" => &["replaced", "count"],
         _ => &[],
     }
@@ -241,7 +244,8 @@ pub(super) fn method_results(method: &str) -> &'static [&'static str] {
 /// What a function with several results gives; `""` is no library.
 pub(super) fn library_results(library: &str, member: &str) -> &'static [&'static str] {
     match (library, member) {
-        ("string", "find") => &["start", "finish"],
+        ("string", "find") => &["start", "finish", "match", "match", "match"],
+        ("string", "match") => &["match", "match", "match", "match", "match", "match"],
         ("string", "gsub") => &["replaced", "count"],
         ("math", "modf") => &["whole", "fraction"],
         ("math", "frexp") => &["mantissa", "exponent"],
@@ -280,6 +284,15 @@ pub(super) fn of_instance(method: &str) -> bool {
         | "GetAttribute" | "SetAttribute" | "GetFullName" | "IsDescendantOf" | "ScaleTo" | "GetBoundingBox" | "IsA"
         | "HasTag" | "AddTag" | "RemoveTag" | "GetTags" | "IsAncestorOf" | "GetPropertyChangedSignal"
         | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA")
+}
+
+/// Properties and events only things drawn on a screen have.
+pub(super) fn on_screen(field: &str) -> bool {
+    matches!(field, "Text" | "Image" | "TextColor3" | "ImageColor3" | "BackgroundColor3" | "BackgroundTransparency"
+        | "TextTransparency" | "ImageTransparency" | "ImageRectOffset" | "Visible" | "LayoutOrder" | "AbsoluteSize"
+        | "AbsolutePosition" | "CanvasPosition" | "CanvasSize" | "AutoButtonColor" | "GroupTransparency" | "AnchorPoint"
+        | "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "Activated" | "ZIndex" | "PlaceholderText"
+        | "TextSize" | "TextStrokeTransparency" | "BorderSizePixel")
 }
 
 pub(super) fn of_string(method: &str) -> bool {

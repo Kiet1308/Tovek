@@ -338,10 +338,13 @@ keys artifacts by the exact binary, bytecode, options and module naming context;
 it rebuilds path-specific metadata on each run. Keep the cache outside the input
 and output trees. `--cache-max-mib` defaults to 512.
 
-Add `--emit-binding-provenance --compact-annotations` to use short reconstruction
-comments while retaining their complete diagnostics and reconstructed-call
-locations in sidecars. Default comments remain unchanged. These locations
-identify emitted calls; they do not prove original source call sites.
+Add `--emit-binding-provenance` for a sidecar member that says of every variable
+where each of its names stands in the text, which register it is and which
+instructions store into it, what the bytecode calls it, and why it has the name
+it prints with; and of every call that was put back where it stands and which
+prototype it calls. With `--compact-annotations` the comments beside such calls
+are short and their full text is in the sidecar. These locations identify
+emitted calls; they do not prove original source call sites.
 
 Volt/static-analysis mode writes clean `.lua` source directly and keeps all
 upvalue metadata in hidden sidecars. The Volt export manifest is authoritative,
@@ -377,24 +380,19 @@ Decompile **and** validate every output with Luau's own parser:
 luau-lifter validate-folder ./dump ./out
 ```
 
-The default `--engine adaptive` checks a source plan per function. A function
-outside its supported control, capture or register rules uses the general
-CFG path. Select `--engine general` to compare the two paths. This switch
-uses the current version of the general structurer. For an exact historical
-comparison use the older binary. The `engine.functions` array in
-`--stats-json` identifies the prototype, occurrence, attempt, chosen path,
-reason and the first relevant bytecode PC.
-For the closed-helper bytecode matcher, `engine.closed_helpers` records
-the caller, compatible candidates, decision and committed prototypes in
-result order. A helper can appear twice in one pack. The first 1,024
-decisions are retained per request, with further entries counted in
-`omitted_helper_decisions`. Use `calls_by_helper` for what survived printing.
+There is one engine. `--engine adaptive` and `--engine general`, and the flag
+`FORCE_GENERAL_CFG`, are still accepted and change nothing. A function is
+planned, the plan is proven against the bytecode, and only then written; a script
+with a function that has no proven plan is refused with the prototype, the
+bytecode PC and the reason, never printed in part. `engine.functions` in
+`--stats-json` lists every function in the order it was taken up, or the one a
+script was refused for.
 
 #### Local release comparison and rollback
 
 `python scripts/engine_shadow.py --lifter ./next --report sample.json`
-compares up to 24 repository fixtures with the same binary's general path.
-Supply `--stable ./old` to compare a specific previous release. Both processes
+compares up to 24 repository fixtures with a previous release given as
+`--stable ./old`. Both processes
 use strict control flow and one thread. The report records build and output
 hashes. Source differences need separate review and runtime checks.
 
@@ -431,33 +429,30 @@ and call-frame settings.
 
 | Option | Contract |
 | --- | --- |
-| `--preserve-builtin-arity` | Keep explicit one-result adjustments, and the raw number of a folded `math.pi`, even if a host replaces a library function. |
-| `--assume-standard-libraries` | Permit library spellings of folded constants in bytecode that is not from Roblox, and audited one-result forms such as `return math.abs(x)`. A one-result `math.modf` keeps its parentheses. Mutually exclusive with the preceding option. |
+| `--assume-standard-libraries` | Default. The host has the standard libraries: `return math.abs(x)` and `math.pi` say what the bytecode does. A one-result `math.modf` keeps its parentheses. |
+| `--preserve-builtin-arity` | The host may replace a library function: keep `return (math.abs(x))`, the raw number of a folded `math.pi`, and the order in which a library is read among other values. Mutually exclusive with the preceding option. |
 | `--call-frames conservative` | Default. Check for observable changes to the call stack before recovering helpers. |
-| `--call-frames preserve` | Disable helper reconstruction and synthesis. |
+| `--call-frames preserve` | Put no call back, as `--no-deinline`. |
 | `--call-frames relaxed` | Allow indirect debug observers outside guarded helpers to see a recovered frame. |
 
 Condition normalization is NaN-safe by default. `--assume-no-nan` permits the
 more aggressive rewrite `not (a < b)` → `a >= b` when static proof is unavailable;
 use it only when inputs cannot be NaN, because the two forms differ for NaN.
 
-`--style compact` writes a scalar select as a Luau if-expression instead of
-branch statements (`local mode = if flag then "a" else "b"`), and a
-value-exact boolean select as its idiom (`ready and visible`). Conditions and
-the chosen arm evaluate in the same order; function and table literals and
-expressions longer than one line stay statements. The default style is
-unchanged. Available in single-file and folder modes.
+`--style compact` keeps a value that tests choose an `if` expression however
+long it is, with `then` and `else` on lines of their own. The default style
+writes it as an `if` statement where it does not read well on one line.
+Available in single-file and folder modes.
 
-In bytecode from Roblox (`-e`), constants the compiler folded out of `math` read
+Constants the compiler folded out of `math` read
 as `math.pi`, `2 * math.pi`, `math.rad(30)` and `math.huge` instead of
 `3.141592653589793`, `6.283185307179586`, `0.5235987755982988` and `1e999`, and
-vector constants as `Vector3.new(x, y, z)`. This applies only when the script
+vector constants as `Vector3.new(x, y, z)` in bytecode from Roblox (`-e`),
+`vector.create(x, y, z)` elsewhere. This applies only when the script
 never writes the library and never names getfenv/setfenv, so the spelling
 compiles back to the same constant, bit for bit. It assumes no other script
 replaces `math` in its environment; `--preserve-builtin-arity` does not assume
-that and keeps the number. Bytecode of another host keeps its exact constants:
-nothing says what its libraries hold. `--assume-standard-libraries` spells them
-there too.
+that and keeps the number.
 
 A number constant that is exactly `p / q` with `q <= 1000` prints as that
 fraction when it reads shorter than its decimal: `task.wait(7 / 60)` instead of
@@ -472,18 +467,15 @@ fractions (`1 / 30`) stay as they are. Short decimals, integers, vector
 components and literal table keys stay as they are, and such numbers are no
 longer hoisted into named constants (`WAIT_INTERVAL`).
 
-`--stats-json stats.json` (single-file and folder modes) writes what the
-de-inliners did per script: the calls they rebuilt, counted in the final tree
-by kind (statement, expression, arithmetic sites), the calls per helper with the
-bytecode prototype it was lifted from, and the reasons helpers and sites were
-refused. `scripts/scorecard.py --lifter <exe>` uses it to score the research
-sample set (lines, rebuilt calls, generated-name share, name recall, token
-similarity, line-info census recall).
+`--stats-json stats.json` (single-file and folder modes) writes per script the
+calls that were put back where the compiler had copied a function, as printed: how
+many, by the function they call with its prototype and name, and by the function
+they stand in; and what became of each function. `scripts/scorecard.py --lifter
+<exe>` uses it to score the research sample set (lines, rebuilt calls,
+generated-name share, name recall, token similarity, line-info census recall).
 
-`--synthesize-arithmetic-loops` enables an experimental presentation of exact
-4-8-term arithmetic accumulations as finite loops. It is off by default and
-labels generated loops as synthesis: the original source may have contained
-a written-out expression. Available in single-file and folder modes.
+`--no-synth-helpers` and `--synthesize-arithmetic-loops` are accepted and change
+nothing.
 
 ### Web server + executor
 
@@ -699,7 +691,7 @@ cách bỏ dần câu lệnh và giữ trong `--work`.
 ```sh
 cmake -S scripts/mock_world -B out/mock-world -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
 cmake --build out/mock-world --target mock-world --parallel 4
-python scripts/mock_fuzz.py --tool "target/release/luau-lifter {input}" --tool "target/release/luau-lifter {input} --engine general" --mock out/mock-world/mock-world --compiler /path/to/luau-compile --ast /path/to/luau-ast --source luau-lifter/tests/fixtures --seeds 2000 --work out/mock-fuzz --report out/mock-fuzz.json
+python scripts/mock_fuzz.py --tool "target/release/luau-lifter {input}" --mock out/mock-world/mock-world --compiler /path/to/luau-compile --ast /path/to/luau-ast --source luau-lifter/tests/fixtures --seeds 2000 --work out/mock-fuzz --report out/mock-fuzz.json
 ```
 
 `--tool` đưa nhiều lần thì mỗi ca rút một cấu hình. `--bytecode DIR --key 203` so thẳng

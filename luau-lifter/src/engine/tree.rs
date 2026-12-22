@@ -250,6 +250,8 @@ pub(in crate::engine) struct Function {
     /// Its name in the bytecode, one above the string's index.
     pub name: u32,
     pub lines: Lines,
+    /// The last of them is known to be that of its `end`.
+    pub ends: bool,
     /// How many places call it where the compiler had copied it.
     pub restored: u32,
 }
@@ -280,6 +282,8 @@ pub(in crate::engine) struct Tree {
     pub vectors: Vec<[f64; 4]>,
     /// Names no string of the chunk spells.
     pub texts: Vec<Box<str>>,
+    /// The statements that hold functions no code makes, each a `do`.
+    pub lost: std::ops::Range<usize>,
 }
 
 impl Tree {

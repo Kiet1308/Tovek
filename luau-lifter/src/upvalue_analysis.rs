@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use crate::{
     deserializer::{chunk::Chunk, constant::Constant, function::Function},
@@ -291,129 +291,70 @@ pub struct ScriptUpvalueAnalysis {
     /// Bounded input-slot immutability proof, separate from name/ownership facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_effects: Option<serde_json::Value>,
-    /// Existing conditional IR lowered to statements, including explicit refusals.
+    /// Variables that hold nothing the bytecode kept in a register.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conditional_lowering: Option<serde_json::Value>,
-    /// Snapshots that preserve the read time of mutable inputs across optimizations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evaluation_order: Option<serde_json::Value>,
-    /// Explicit receivers of otherwise unnamed property-assignment calls.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call_receivers: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub called_literals: Option<serde_json::Value>,
-    /// Evaluations retained when both successors have identical effects.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub condition_evaluations: Option<serde_json::Value>,
-    /// Private property diamonds reconstructed with explicit selected-value locals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch_constructors: Option<serde_json::Value>,
-    /// Private prefix values retained across a delayed native list constructor.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub table_open_list_snapshots: Option<serde_json::Value>,
-    /// Vector constant spelling and any retained constructor binding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub materialize_vectors: Option<serde_json::Value>,
+    pub introduced_locals: Option<serde_json::Value>,
 }
 
+/// What the printed program has of one of [`RawUpvalueAnalysis::functions`].
+pub(crate) struct Emitted {
+    /// The variable behind each upvalue.
+    pub bindings: Vec<BindingReference>,
+    /// Where it is written, in the order of the text: more than one if the
+    /// code around it is.
+    pub places: Vec<EmittedPlace>,
+}
+
+pub(crate) struct EmittedPlace {
+    pub kind: EmittedSyntaxKind,
+    pub name: Option<String>,
+    pub span: DecompiledSpan,
+}
+
+/// `emitted`: beside the functions of `raw`; none for one the program has not.
 pub(crate) fn reconcile_bindings(
     raw: RawUpvalueAnalysis,
-    linked_bindings: &BTreeMap<String, Vec<Vec<ast::RcLocal>>>,
     source: &str,
-    source_occurrences: &[ast::formatter::ClosureSourceOccurrence],
+    emitted: Vec<Option<Emitted>>,
 ) -> ScriptUpvalueAnalysis {
-    let occurrence_proto = raw
-        .functions
-        .iter()
-        .map(|function| (function.function_id.as_str(), function.proto_id))
-        .collect::<std::collections::HashMap<_, _>>();
-    let functions_by_id = raw
-        .functions
-        .iter()
-        .map(|function| (function.function_id.as_str(), function))
-        .collect::<BTreeMap<_, _>>();
-    let mut occurrence_seeds: BTreeMap<&str, Vec<&ast::formatter::ClosureSourceOccurrence>> =
-        BTreeMap::new();
-    for occurrence in source_occurrences {
-        occurrence_seeds
-            .entry(&occurrence.function_id)
-            .or_default()
-            .push(occurrence);
-    }
-    for seeds in occurrence_seeds.values_mut() {
-        seeds.sort_by_key(|occurrence| occurrence.span.start.byte_offset);
-    }
-    let source_end = end_position(source);
-    let mut occurrences_by_function: BTreeMap<String, Vec<EmittedOccurrence>> = BTreeMap::new();
-    let mut emitted_bindings_by_function: BTreeMap<String, Vec<Vec<ast::RcLocal>>> =
-        BTreeMap::new();
-
-    for function in &raw.functions {
-        let seeds = occurrence_seeds
-            .remove(function.function_id.as_str())
-            .unwrap_or_default();
-        emitted_bindings_by_function.insert(
-            function.function_id.clone(),
-            seeds
-                .iter()
-                .map(|seed| seed.upvalue_bindings.clone())
-                .collect(),
-        );
-        let mut occurrences = if function.parent_function_id.is_none() {
-            vec![EmittedOccurrence {
-                occurrence_id: format!("{}#o1", function.function_id),
-                syntax_kind: EmittedSyntaxKind::ScriptRoot,
-                display_name: None,
-                human_path: "<script>".to_string(),
-                parent_occurrence_id: None,
-                span: DecompiledSpan {
-                    start: DecompiledPosition {
-                        byte_offset: 0,
-                        line_one_based: 1,
-                        column_one_based: 1,
-                    },
-                    end: source_end,
-                },
-            }]
-        } else {
-            seeds
+    debug_assert_eq!(raw.functions.len(), emitted.len());
+    let origins = origins(&raw);
+    let mut bindings = Vec::with_capacity(emitted.len());
+    let mut occurrences = Vec::with_capacity(emitted.len());
+    for (function, emitted) in raw.functions.iter().zip(emitted) {
+        let Emitted { bindings: own, mut places } =
+            emitted.unwrap_or(Emitted { bindings: Vec::new(), places: Vec::new() });
+        if function.parent_function_id.is_none() {
+            let start = DecompiledPosition { byte_offset: 0, line_one_based: 1, column_one_based: 1 };
+            let span = DecompiledSpan { start, end: end_position(source) };
+            places = vec![EmittedPlace { kind: EmittedSyntaxKind::ScriptRoot, name: None, span }];
+        }
+        bindings.push(own);
+        occurrences.push(
+            places
                 .into_iter()
                 .enumerate()
-                .map(|(index, seed)| {
-                    let span = DecompiledSpan {
-                        start: convert_position(seed.span.start),
-                        end: convert_position(seed.span.end),
-                    };
-                    let display_name = seed.display_name.clone();
-                    EmittedOccurrence {
-                        occurrence_id: format!("{}#o{}", function.function_id, index + 1),
-                        syntax_kind: map_syntax_kind(seed.syntax_kind),
-                        display_name,
-                        human_path: String::new(),
-                        parent_occurrence_id: None,
-                        span,
-                    }
+                .map(|(index, place)| EmittedOccurrence {
+                    occurrence_id: format!("{}#o{}", function.function_id, index + 1),
+                    syntax_kind: place.kind,
+                    display_name: place.name,
+                    human_path: String::new(),
+                    parent_occurrence_id: None,
+                    span: place.span,
                 })
-                .collect()
-        };
-        occurrences.sort_by_key(|occurrence| occurrence.span.start.byte_offset);
-        occurrences_by_function.insert(function.function_id.clone(), occurrences);
+                .collect::<Vec<_>>(),
+        );
     }
-
-    assign_occurrence_paths(&mut occurrences_by_function);
+    assign_occurrence_paths(&mut occurrences);
 
     let functions: Vec<FunctionUpvalueAnalysis> = raw
         .functions
         .iter()
-        .map(|function| {
+        .enumerate()
+        .zip(occurrences)
+        .map(|((index, function), occurrences)| {
             let prototype = &raw.prototypes[function.proto_id];
-            let closure_site = closure_site_for_function(&raw, &occurrence_proto, function);
-            let linked_sets = linked_bindings.get(&function.function_id);
-            let linked = linked_sets.and_then(|sets| sets.first());
-            let emitted = emitted_bindings_by_function.get(&function.function_id);
-            let occurrences = occurrences_by_function
-                .remove(&function.function_id)
-                .unwrap_or_default();
+            let closure_site = origins[index].map(|(_, site)| site);
             let mut access_counts = vec![(0usize, 0usize); prototype.upvalue_count];
             for access in &prototype.accesses {
                 if let Some((reads, writes)) = access_counts.get_mut(access.slot_zero_based) {
@@ -424,89 +365,26 @@ pub(crate) fn reconcile_bindings(
                 }
             }
             let mut function_diagnostics = prototype.diagnostics.clone();
-            for child_site in &prototype.closure_sites {
-                for diagnostic in &child_site.diagnostics {
-                    if !function_diagnostics.contains(diagnostic) {
-                        function_diagnostics.push(diagnostic.clone());
-                    }
-                }
-            }
-            if let Some(site) = closure_site {
+            for site in prototype.closure_sites.iter().chain(closure_site) {
                 for diagnostic in &site.diagnostics {
                     if !function_diagnostics.contains(diagnostic) {
                         function_diagnostics.push(diagnostic.clone());
                     }
                 }
             }
-            if linked_sets.is_some_and(|sets| !binding_sets_equivalent(sets)) {
-                function_diagnostics.push(AnalysisDiagnostic {
-                    code: "inconsistent_linked_bindings".into(),
-                    message: "multiple AST instances of this static closure resolved to different source bindings"
-                        .to_string(),
-                    proto_id: Some(function.proto_id),
-                    pc: closure_site.map(|site| site.constructor_pc_zero_based),
-                });
-            }
-            if linked_sets.is_some_and(|sets| {
-                sets.iter()
-                    .any(|bindings| bindings.len() != prototype.upvalue_count)
-            }) {
-                function_diagnostics.push(AnalysisDiagnostic {
-                    code: "linked_binding_count_mismatch".into(),
-                    message: format!(
-                        "one or more linked AST instances have a binding count different from the prototype's {} upvalue slots",
-                        prototype.upvalue_count
-                    ),
-                    proto_id: Some(function.proto_id),
-                    pc: closure_site.map(|site| site.constructor_pc_zero_based),
-                });
-            }
-            if function.parent_function_id.is_some()
-                && emitted.is_some_and(|bindings| bindings.len() != occurrences.len())
-            {
-                function_diagnostics.push(AnalysisDiagnostic {
-                    code: "emitted_binding_occurrence_mismatch".into(),
-                    message: format!(
-                        "recorded {} emitted binding sets for {} source occurrences",
-                        emitted.map_or(0, Vec::len),
-                        occurrences.len()
-                    ),
-                    proto_id: Some(function.proto_id),
-                    pc: closure_site.map(|site| site.constructor_pc_zero_based),
-                });
-            }
-            if emitted.is_some_and(|sets| {
-                sets.iter()
-                    .any(|bindings| bindings.len() != prototype.upvalue_count)
-            }) {
-                function_diagnostics.push(AnalysisDiagnostic {
-                    code: "emitted_binding_count_mismatch".into(),
-                    message: format!(
-                        "one or more emitted occurrences have a binding count different from the prototype's {} upvalue slots",
-                        prototype.upvalue_count
-                    ),
-                    proto_id: Some(function.proto_id),
-                    pc: closure_site.map(|site| site.constructor_pc_zero_based),
-                });
-            }
             let upvalues = (0..prototype.upvalue_count)
                 .map(|slot| {
                     let capture = closure_site.and_then(|site| site.captures.get(slot)).cloned();
-                    let capture_source_binding = linked
-                        .and_then(|locals| locals.get(slot))
-                        .map(binding_reference);
+                    let capture_source_binding = bindings[index].get(slot).cloned();
                     let capture_source_semantic_id = capture.as_ref().map(|capture| {
                         capture_source_semantic_id(function, capture)
                     });
-                    let emitted_bindings = emitted
-                        .into_iter()
-                        .flat_map(|sets| sets.iter().enumerate())
-                        .filter_map(|(index, locals)| {
-                            let occurrence = occurrences.get(index)?;
-                            let local = locals.get(slot)?;
-                            Some(EmittedBindingReference {
+                    let emitted_bindings = capture_source_binding
+                        .iter()
+                        .flat_map(|binding| {
+                            occurrences.iter().map(|occurrence| EmittedBindingReference {
                                 occurrence_id: occurrence.occurrence_id.clone(),
-                                binding: binding_reference(local),
+                                binding: binding.clone(),
                             })
                         })
                         .collect::<Vec<_>>();
@@ -514,21 +392,14 @@ pub(crate) fn reconcile_bindings(
                         .debug_upvalue_names
                         .get(slot)
                         .and_then(Clone::clone);
-                    let (name, name_varies_by_occurrence) = resolve_slot_name(
+                    let name = resolve_slot_name(
                         debug_name.as_ref(),
                         capture.as_ref(),
                         capture_source_binding.as_ref(),
-                        &emitted_bindings,
+                        !occurrences.is_empty(),
                         slot,
                     );
-                    let capture_chain = resolve_capture_chain(
-                        &raw,
-                        &occurrence_proto,
-                        &functions_by_id,
-                        linked_bindings,
-                        function,
-                        slot,
-                    );
+                    let capture_chain = resolve_capture_chain(&raw, &origins, &bindings, index, slot);
                     let (read_count, write_count) = access_counts[slot];
                     let explanation = capture
                         .as_ref()
@@ -563,18 +434,6 @@ pub(crate) fn reconcile_bindings(
                             pc: closure_site.map(|site| site.constructor_pc_zero_based),
                         });
                     }
-                    if emitted.is_some_and(|sets| {
-                        sets.iter().any(|bindings| bindings.get(slot).is_none())
-                    }) {
-                        diagnostics.push(AnalysisDiagnostic {
-                            code: "missing_emitted_binding_for_slot".into(),
-                            message: format!(
-                                "at least one emitted occurrence has no final binding for upvalue slot {slot}"
-                            ),
-                            proto_id: Some(function.proto_id),
-                            pc: closure_site.map(|site| site.constructor_pc_zero_based),
-                        });
-                    }
                     let status = if diagnostics.is_empty() {
                         AnalysisStatus::Complete
                     } else {
@@ -585,7 +444,7 @@ pub(crate) fn reconcile_bindings(
                         slot_zero_based: slot,
                         ordinal_one_based: slot + 1,
                         name,
-                        name_varies_by_occurrence,
+                        name_varies_by_occurrence: false,
                         debug_name,
                         capture_source_binding,
                         capture_source_semantic_id,
@@ -657,22 +516,7 @@ pub(crate) fn reconcile_bindings(
         name_inference: None,
         binding_provenance: None,
         capture_effects: None,
-        conditional_lowering: None,
-        evaluation_order: None,
-        call_receivers: None,
-        called_literals: None,
-        condition_evaluations: None,
-        branch_constructors: None,
-        table_open_list_snapshots: None,
-        materialize_vectors: None,
-    }
-}
-
-fn convert_position(position: ast::formatter::SourcePosition) -> DecompiledPosition {
-    DecompiledPosition {
-        byte_offset: position.byte_offset,
-        line_one_based: position.line_one_based,
-        column_one_based: position.column_one_based,
+        introduced_locals: None,
     }
 }
 
@@ -697,75 +541,36 @@ fn end_position(source: &str) -> DecompiledPosition {
 fn resolve_slot_name(
     debug_name: Option<&String>,
     capture: Option<&RawCapture>,
-    capture_source_binding: Option<&BindingReference>,
-    emitted_bindings: &[EmittedBindingReference],
+    binding: Option<&BindingReference>,
+    emitted: bool,
     slot: usize,
-) -> (ResolvedName, bool) {
-    let emitted_names = emitted_bindings
-        .iter()
-        .filter_map(|binding| binding.binding.display_name.as_ref())
-        .collect::<std::collections::BTreeSet<_>>();
-    if emitted_names.len() == 1 {
-        return (
-            ResolvedName {
-                text: (*emitted_names.iter().next().unwrap()).clone(),
-                provenance: NameProvenance::DecompilerBinding,
-                confidence: NameConfidence::Exact,
-            },
-            false,
-        );
-    }
-    if emitted_names.len() > 1 {
-        let text = capture_source_binding
-            .and_then(|binding| binding.display_name.clone())
-            .unwrap_or_else(|| (*emitted_names.iter().next().unwrap()).clone());
-        return (
-            ResolvedName {
-                text,
-                provenance: NameProvenance::DecompilerBinding,
-                confidence: NameConfidence::Medium,
-            },
-            true,
-        );
-    }
-    if let Some(name) = capture_source_binding.and_then(|binding| binding.display_name.as_ref()) {
-        return (
-            ResolvedName {
-                text: name.clone(),
-                provenance: NameProvenance::DecompilerBinding,
-                confidence: NameConfidence::High,
-            },
-            false,
-        );
+) -> ResolvedName {
+    if let Some(name) = binding.and_then(|binding| binding.display_name.as_ref()) {
+        return ResolvedName {
+            text: name.clone(),
+            provenance: NameProvenance::DecompilerBinding,
+            confidence: if emitted { NameConfidence::Exact } else { NameConfidence::High },
+        };
     }
     if let Some(name) = debug_name {
-        return (
-            ResolvedName {
-                text: name.clone(),
-                provenance: NameProvenance::DebugUpvalue,
-                confidence: NameConfidence::High,
-            },
-            false,
-        );
+        return ResolvedName {
+            text: name.clone(),
+            provenance: NameProvenance::DebugUpvalue,
+            confidence: NameConfidence::High,
+        };
     }
     if let Some(name) = capture.and_then(|capture| capture.source_debug_name.as_ref()) {
-        return (
-            ResolvedName {
-                text: name.clone(),
-                provenance: NameProvenance::DebugCaptureSource,
-                confidence: NameConfidence::High,
-            },
-            false,
-        );
+        return ResolvedName {
+            text: name.clone(),
+            provenance: NameProvenance::DebugCaptureSource,
+            confidence: NameConfidence::High,
+        };
     }
-    (
-        ResolvedName {
-            text: format!("upvalue_{}", slot + 1),
-            provenance: NameProvenance::Fallback,
-            confidence: NameConfidence::Low,
-        },
-        false,
-    )
+    ResolvedName {
+        text: format!("upvalue_{}", slot + 1),
+        provenance: NameProvenance::Fallback,
+        confidence: NameConfidence::Low,
+    }
 }
 
 fn capture_explanation(
@@ -798,13 +603,6 @@ fn capture_explanation(
     )
 }
 
-fn binding_reference(local: &ast::RcLocal) -> BindingReference {
-    BindingReference {
-        binding_id: format!("local:{:016x}", local.stable_id()),
-        display_name: local.0 .0.lock().0.clone(),
-    }
-}
-
 fn capture_source_semantic_id(function: &StaticFunctionOccurrence, capture: &RawCapture) -> String {
     let parent = function.parent_function_id.as_deref().unwrap_or("<root>");
     match capture.kind {
@@ -825,81 +623,45 @@ fn capture_source_semantic_id(function: &StaticFunctionOccurrence, capture: &Raw
     }
 }
 
-fn map_syntax_kind(kind: ast::formatter::ClosureSyntaxKind) -> EmittedSyntaxKind {
-    match kind {
-        ast::formatter::ClosureSyntaxKind::Anonymous => EmittedSyntaxKind::Anonymous,
-        ast::formatter::ClosureSyntaxKind::AssignedClosure => EmittedSyntaxKind::AssignedClosure,
-        ast::formatter::ClosureSyntaxKind::LocalFunction => EmittedSyntaxKind::LocalFunction,
-        ast::formatter::ClosureSyntaxKind::NamedFunction => EmittedSyntaxKind::NamedFunction,
-        ast::formatter::ClosureSyntaxKind::MethodFunction => EmittedSyntaxKind::MethodFunction,
-    }
-}
-
-fn assign_occurrence_paths(occurrences_by_function: &mut BTreeMap<String, Vec<EmittedOccurrence>>) {
-    #[derive(Clone)]
-    struct Item {
-        function_id: String,
-        index: usize,
-        occurrence_id: String,
-        display_name: Option<String>,
-        syntax_kind: EmittedSyntaxKind,
-        span: DecompiledSpan,
-    }
-
-    let mut items = occurrences_by_function
+fn assign_occurrence_paths(occurrences: &mut [Vec<EmittedOccurrence>]) {
+    let mut order = occurrences
         .iter()
-        .flat_map(|(function_id, occurrences)| {
-            occurrences
-                .iter()
-                .enumerate()
-                .map(|(index, occurrence)| Item {
-                    function_id: function_id.clone(),
-                    index,
-                    occurrence_id: occurrence.occurrence_id.clone(),
-                    display_name: occurrence.display_name.clone(),
-                    syntax_kind: occurrence.syntax_kind,
-                    span: occurrence.span,
-                })
-        })
+        .enumerate()
+        .flat_map(|(function, places)| (0..places.len()).map(move |index| (function, index)))
         .collect::<Vec<_>>();
-    items.sort_by_key(|item| {
+    order.sort_by_key(|&(function, index)| {
+        let occurrence = &occurrences[function][index];
         (
-            item.span.start.byte_offset,
-            std::cmp::Reverse(item.span.end.byte_offset),
-            item.occurrence_id.clone(),
+            occurrence.span.start.byte_offset,
+            std::cmp::Reverse(occurrence.span.end.byte_offset),
+            occurrence.occurrence_id.clone(),
         )
     });
 
     let mut stack: Vec<(String, DecompiledSpan, String)> = Vec::new();
-    for item in items {
+    for (function, index) in order {
+        let occurrence = &mut occurrences[function][index];
         while stack
             .last()
-            .is_some_and(|(_, parent_span, _)| !strictly_contains(parent_span, &item.span))
+            .is_some_and(|(_, parent_span, _)| !strictly_contains(parent_span, &occurrence.span))
         {
             stack.pop();
         }
-        let parent_occurrence_id = stack.last().map(|(id, _, _)| id.clone());
-        let human_path = if item.syntax_kind == EmittedSyntaxKind::ScriptRoot {
+        occurrence.parent_occurrence_id = stack.last().map(|(id, _, _)| id.clone());
+        occurrence.human_path = if occurrence.syntax_kind == EmittedSyntaxKind::ScriptRoot {
             "<script>".to_string()
         } else {
             let parent_path = stack
                 .last()
                 .map(|(_, _, path)| path.as_str())
                 .unwrap_or("<script>");
-            let segment = item.display_name.as_deref().unwrap_or("<anonymous>");
+            let segment = occurrence.display_name.as_deref().unwrap_or("<anonymous>");
             format!(
                 "{parent_path}/{segment}@{}:{}",
-                item.span.start.line_one_based, item.span.start.column_one_based
+                occurrence.span.start.line_one_based, occurrence.span.start.column_one_based
             )
         };
-        if let Some(occurrence) = occurrences_by_function
-            .get_mut(&item.function_id)
-            .and_then(|occurrences| occurrences.get_mut(item.index))
-        {
-            occurrence.parent_occurrence_id = parent_occurrence_id;
-            occurrence.human_path = human_path.clone();
-        }
-        stack.push((item.occurrence_id, item.span, human_path));
+        stack.push((occurrence.occurrence_id.clone(), occurrence.span, occurrence.human_path.clone()));
     }
 }
 
@@ -910,81 +672,57 @@ fn strictly_contains(parent: &DecompiledSpan, child: &DecompiledSpan) -> bool {
             || child.end.byte_offset < parent.end.byte_offset)
 }
 
-fn closure_site_for_function<'a>(
-    raw: &'a RawUpvalueAnalysis,
-    occurrence_proto: &std::collections::HashMap<&str, usize>,
-    function: &StaticFunctionOccurrence,
-) -> Option<&'a ClosureSiteAnalysis> {
-    let parent_id = function.parent_function_id.as_deref()?;
-    let parent_proto_id = occurrence_proto.get(parent_id).copied()?;
-    let site_id = function.prototype_closure_site_id.as_deref()?;
-    raw.prototypes
-        .get(parent_proto_id)?
-        .closure_sites
+/// Beside the functions: the one around each, and the site that makes it there.
+type Origins<'a> = Vec<Option<(usize, &'a ClosureSiteAnalysis)>>;
+
+fn origins(raw: &RawUpvalueAnalysis) -> Origins<'_> {
+    let index: std::collections::HashMap<_, _> = raw
+        .functions
         .iter()
-        .find(|site| site.site_id == site_id)
+        .enumerate()
+        .map(|(index, function)| (function.function_id.as_str(), index))
+        .collect();
+    let mut origins = vec![None; raw.functions.len()];
+    for (parent, function) in raw.functions.iter().enumerate() {
+        // Those whose function there is, in the order of the children.
+        let sites = raw.prototypes[function.proto_id].closure_sites.iter();
+        let sites = sites.filter(|site| site.child_proto_id.is_some_and(|child| child < raw.prototypes.len()));
+        for (site, child) in sites.zip(&function.child_function_ids) {
+            if let Some(&child) = index.get(child.as_str()) {
+                origins[child] = Some((parent, site));
+            }
+        }
+    }
+    origins
 }
 
 fn resolve_capture_chain(
     raw: &RawUpvalueAnalysis,
-    occurrence_proto: &std::collections::HashMap<&str, usize>,
-    functions_by_id: &BTreeMap<&str, &StaticFunctionOccurrence>,
-    linked_bindings: &BTreeMap<String, Vec<Vec<ast::RcLocal>>>,
-    start: &StaticFunctionOccurrence,
-    start_slot: usize,
+    origins: &Origins<'_>,
+    bindings: &[Vec<BindingReference>],
+    mut function: usize,
+    mut slot: usize,
 ) -> Vec<CaptureChainStep> {
     let mut chain = Vec::new();
-    let mut function = start;
-    let mut slot = start_slot;
-    let mut seen = HashSet::new();
-
-    while seen.insert((function.function_id.as_str(), slot)) {
-        let Some(site) = closure_site_for_function(raw, occurrence_proto, function) else {
-            break;
-        };
-        let Some(capture) = site.captures.get(slot) else {
-            break;
-        };
-        let parent_function_id = function.parent_function_id.clone();
-        let source_binding = linked_bindings
-            .get(&function.function_id)
-            .and_then(|sets| sets.first())
-            .and_then(|locals| locals.get(slot))
-            .map(binding_reference);
+    // Every step goes one function out.
+    while let Some((parent, site)) = origins[function]
+        && let Some(capture) = site.captures.get(slot)
+    {
         chain.push(CaptureChainStep {
-            function_id: function.function_id.clone(),
+            function_id: raw.functions[function].function_id.clone(),
             slot_zero_based: slot,
             kind: capture.kind,
             source_index_zero_based: capture.source_index_zero_based,
-            parent_function_id: parent_function_id.clone(),
-            source_binding,
+            parent_function_id: Some(raw.functions[parent].function_id.clone()),
+            source_binding: bindings[function].get(slot).cloned(),
         });
         if capture.kind != CaptureKind::ParentUpvalue {
             break;
         }
-        let Some(parent) = parent_function_id
-            .as_deref()
-            .and_then(|parent_id| functions_by_id.get(parent_id).copied())
-        else {
-            break;
-        };
         function = parent;
         slot = capture.source_index_zero_based;
     }
     chain
-}
-
-fn binding_sets_equivalent(sets: &[Vec<ast::RcLocal>]) -> bool {
-    let Some(first) = sets.first() else {
-        return true;
-    };
-    sets.iter().skip(1).all(|other| {
-        first.len() == other.len()
-            && first
-                .iter()
-                .zip(other)
-                .all(|(left, right)| left.stable_id() == right.stable_id())
-    })
 }
 
 impl RawUpvalueAnalysis {
@@ -1831,7 +1569,7 @@ mod tests {
             "missing_capture"
         );
 
-        let reconciled = reconcile_bindings(analysis, &BTreeMap::new(), "", &[]);
+        let reconciled = reconcile_bindings(analysis, "", vec![None, None]);
         let root = &reconciled.functions[0];
         assert_eq!(root.status, AnalysisStatus::Partial);
         assert!(root
@@ -1886,7 +1624,7 @@ mod tests {
         assert_eq!(site.status, AnalysisStatus::Partial);
         assert_eq!(site.diagnostics[0].code, "invalid_dupclosure_ref_capture");
 
-        let reconciled = reconcile_bindings(raw, &BTreeMap::new(), "", &[]);
+        let reconciled = reconcile_bindings(raw, "", vec![None, None]);
         let slot = &reconciled.functions[1].upvalues[0];
         assert_eq!(slot.status, AnalysisStatus::Partial);
         assert!(slot
@@ -1896,7 +1634,7 @@ mod tests {
     }
 
     #[test]
-    fn reconciles_multiple_emitted_occurrences_with_distinct_bindings() {
+    fn a_function_written_twice_has_two_occurrences_of_its_bindings() {
         let mut root = function(
             0,
             1,
@@ -1926,53 +1664,31 @@ mod tests {
             userdata_type_names: Vec::new(),
         };
         let raw = RawUpvalueAnalysis::build(&chunk);
-        let function_id = raw.functions[1].function_id.clone();
-        let first = ast::RcLocal::new(ast::Local::new(Some("first_name".to_string())));
-        let second = ast::RcLocal::new(ast::Local::new(Some("second_name".to_string())));
-        let position = |byte_offset, line_one_based| ast::formatter::SourcePosition {
+        let position = |byte_offset, line_one_based| DecompiledPosition {
             byte_offset,
             line_one_based,
             column_one_based: 1,
         };
-        let occurrences = vec![
-            ast::formatter::ClosureSourceOccurrence {
-                function_id: function_id.clone(),
-                syntax_kind: ast::formatter::ClosureSyntaxKind::Anonymous,
-                display_name: None,
-                upvalue_bindings: vec![first],
-                span: ast::formatter::SourceSpan {
-                    start: position(0, 1),
-                    end: position(14, 1),
-                },
-            },
-            ast::formatter::ClosureSourceOccurrence {
-                function_id,
-                syntax_kind: ast::formatter::ClosureSyntaxKind::Anonymous,
-                display_name: None,
-                upvalue_bindings: vec![second],
-                span: ast::formatter::SourceSpan {
-                    start: position(15, 2),
-                    end: position(29, 2),
-                },
-            },
-        ];
+        let place = |start, end| EmittedPlace {
+            kind: EmittedSyntaxKind::Anonymous,
+            name: None,
+            span: DecompiledSpan { start, end },
+        };
+        let binding = BindingReference { binding_id: "local:1".into(), display_name: Some("held".into()) };
+        let emitted = Emitted {
+            bindings: vec![binding.clone()],
+            places: vec![place(position(0, 1), position(14, 1)), place(position(15, 2), position(29, 2))],
+        };
 
-        let reconciled = reconcile_bindings(
-            raw,
-            &BTreeMap::new(),
-            "function() end\nfunction() end",
-            &occurrences,
-        );
+        let reconciled = reconcile_bindings(raw, "function() end\nfunction() end", vec![None, Some(emitted)]);
         let child = &reconciled.functions[1];
         assert_eq!(child.occurrences.len(), 2);
-        assert_eq!(child.upvalues[0].emitted_bindings.len(), 2);
-        assert!(child.upvalues[0].name_varies_by_occurrence);
-        let names = child.upvalues[0]
-            .emitted_bindings
-            .iter()
-            .filter_map(|binding| binding.binding.display_name.as_deref())
-            .collect::<HashSet<_>>();
-        assert_eq!(names, HashSet::from(["first_name", "second_name"]));
+        let bindings = &child.upvalues[0].emitted_bindings;
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings[0].occurrence_id != bindings[1].occurrence_id);
+        assert!(bindings.iter().all(|emitted| emitted.binding == binding));
+        assert_eq!(child.upvalues[0].name.confidence, NameConfidence::Exact);
+        assert_eq!(child.status, AnalysisStatus::Complete);
     }
 
     #[test]

@@ -23,5 +23,6 @@ fn the_return_every_arm_copies_stands_after_the_if() {
     let source = decompile(include_bytes!("fixtures/return_after_branches.luaubc"));
     let returns = source.lines().filter(|line| line.trim_start().starts_with("return v")).count();
     assert_eq!(returns, 1, "{source}");
-    assert!(source.contains("\tend\n\n\treturn v, v2\nend"), "{source}");
+    assert!(source.contains("\tlocal v, v2\n"), "{source}");
+    assert!(source.contains("\tend\n\treturn v, v2\nend"), "{source}");
 }

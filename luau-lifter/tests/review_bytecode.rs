@@ -21,7 +21,7 @@ fn loadb_does_not_execute_skipped_instructions() {
 }
 
 #[test]
-fn sparse_setlist_declines_constructor_fold_without_rejecting_input() {
+fn a_sparse_setlist_keeps_the_size_of_the_list() {
     let bytes = chunk(&[
         abc(53, 0, 0, 0),
         0,
@@ -31,7 +31,8 @@ fn sparse_setlist_declines_constructor_fold_without_rejecting_input() {
         abc(22, 0, 2, 0),
     ]);
     let source = try_decompile_bytecode_with_options(&bytes, 1, None, Default::default()).unwrap();
-    assert!(source.contains("[5] = 42"), "{source}");
+    // `{ [5] = 42 }` would have no list part, so another length.
+    assert_eq!(source, "return { nil, nil, nil, nil, 42 }");
 }
 
 #[test]
@@ -76,13 +77,13 @@ fn invalid_operands_are_errors_and_do_not_abort_batch() {
 }
 
 #[test]
-fn lift_panic_is_an_error_with_its_original_message() {
+fn a_loop_without_its_end_is_refused_and_no_panic() {
     let bad = chunk(&[abc(56, 0, 0, 0), abc(22, 0, 1, 0)]);
     let result = std::panic::catch_unwind(|| {
         try_decompile_bytecode_with_options(&bad, 1, None, Default::default())
     });
     let error = result.expect("try API leaked an unwind").unwrap_err();
-    assert!(error.contains("panicked: FORNPREP:"), "{error}");
+    assert_eq!(error, "prototype 0, pc 0: a loop without an end");
 }
 
 fn ad(op: u8, a: u8, d: i16) -> u32 {
