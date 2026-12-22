@@ -1,0 +1,54 @@
+"""Build the website's in-browser Tovek: browser/ -> docs/assets/v3/tovek/tovek.wasm.
+
+    python scripts/build_browser.py "V3 Beta" [--wasm-opt PATH]
+
+wasm-opt comes with Binaryen (`npm i binaryen`); a path that ends in .js or has no .exe is run with node.
+Check the result against the command line with `node scripts/check_browser.mjs <luau-lifter>`.
+"""
+import argparse, gzip, hashlib, json, os, pathlib, shutil, subprocess
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT = pathlib.Path(os.environ.get("TOVEK_WASM_OUT", ROOT / "docs/assets/v3/tovek"))
+TARGET = ROOT / "target/browser"
+
+
+def run(*command, **kwargs):
+    return subprocess.run([str(part) for part in command], check=True, **kwargs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("version", help='shown on the page, e.g. "V3 Beta"')
+    parser.add_argument("--wasm-opt", default=shutil.which("wasm-opt"), help="Binaryen's wasm-opt")
+    args = parser.parse_args()
+    if not args.wasm_opt:
+        parser.error("wasm-opt not found: pass --wasm-opt")
+
+    commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
+    # A function the decompiler cannot take is caught as a panic, so the module needs unwinding, and with it its own std.
+    # The home and checkout folders are taken out of the panic messages: they would name the person who built it.
+    remap = [f"--remap-path-prefix={path}={name}" for path, name in
+             ((ROOT, "tovek"), (pathlib.Path.home() / ".cargo", "cargo"), (pathlib.Path.home() / ".rustup", "rustup"))]
+    env = os.environ | {
+        "TOVEK_VERSION": args.version, "TOVEK_COMMIT": commit, "RUST_MIN_STACK": "134217728",
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(["-Cpanic=unwind", "-Clink-arg=-zstack-size=8388608", *remap]),
+    }
+    run("cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "-Zbuild-std=std,panic_unwind",
+        "--manifest-path", ROOT / "browser/Cargo.toml", "--target-dir", TARGET, cwd=ROOT, env=env)
+
+    built = TARGET / "wasm32-unknown-unknown/release/tovek_browser.wasm"
+    OUT.mkdir(parents=True, exist_ok=True)
+    wasm = OUT / "tovek.wasm"
+    runner = [] if args.wasm_opt.endswith(".exe") else ["node"]
+    run(*runner, args.wasm_opt, built, "-o", wasm, "-Oz", "--strip-debug", "--strip-producers", "--strip-target-features",
+        "--enable-exception-handling", "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals",
+        "--enable-nontrapping-float-to-int", "--enable-multivalue", "--enable-reference-types")
+    data = wasm.read_bytes()
+    info = {"version": args.version, "commit": commit, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+            "gzip_bytes": len(gzip.compress(data, 9)), "bytes_before_wasm_opt": built.stat().st_size}
+    (OUT / "build.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf8")
+    print(json.dumps(info, indent=2))
+
+
+if __name__ == "__main__":
+    main()

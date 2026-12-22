@@ -1,0 +1,23 @@
+# Tovek for the website: the library as one plain wasm module that docs/assets/v3/tovek/worker.js runs in a Web Worker.
+# Its own workspace, because it needs a rebuilt std (panic = unwind on wasm32) and nothing else here does. See scripts/build_browser.py.
+[workspace]
+
+[package]
+name = "tovek-browser"
+version = "3.0.0-beta.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+luau-lifter = { path = "../luau-lifter" }
+base64 = "0.22.1"
+
+[profile.release]
+opt-level = "z"
+debug = false
+# The pinned rustc crashes on Windows when it links the unwind runtime with LTO; one unit per crate and wasm-opt make up for it.
+lto = false
+codegen-units = 1

@@ -5,6 +5,8 @@
 # Member-crate lock files. The workspace-root Cargo.lock is the single source of
 # truth and IS committed, so downloads build against pinned, reproducible deps.
 /*/Cargo.lock
+# browser/ is a workspace of its own: its lock file is the only record of what the website was built with.
+!/browser/Cargo.lock
 
 # Profiling / heap-debug output
 flamegraph.svg

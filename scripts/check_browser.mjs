@@ -1,0 +1,43 @@
+// The browser build must print what the command line prints.
+//   node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folder with *.luaubc]
+import { execFileSync } from 'node:child_process';
+import { readFileSync, readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
+
+const root = join(import.meta.dirname, '..');
+const [cli, wasm = join(root, 'docs/assets/v3/tovek/tovek.wasm'), folder = join(root, 'docs/assets/v26/tovek/samples')] = process.argv.slice(2);
+if (!cli) throw new Error('usage: node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folder]');
+const { exports: x } = (await WebAssembly.instantiate(readFileSync(wasm), {})).instance;
+const put = (bytes) => { const p = x.tovek_alloc(bytes.length); new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes); return p; };
+const take = (p) => {
+  const [status, key, form, length] = new Uint32Array(x.memory.buffer.slice(p, p + 16));
+  const text = new TextDecoder().decode(new Uint8Array(x.memory.buffer, p + 16, length));
+  x.tovek_free(p, 16 + length);
+  return { status, key, form, text };
+};
+const decompile = (bytes, name) => {
+  const n = new TextEncoder().encode(name), a = put(bytes), b = put(n);
+  const r = take(x.tovek_decompile(a, bytes.length, 0, 0, 0, 0, b, n.length));
+  x.tovek_free(a, bytes.length); x.tovek_free(b, n.length);
+  return r;
+};
+
+console.log(take(x.tovek_version()).text, 'warm-up', x.tovek_warm(), 'bytes');
+let bad = 0, files = readdirSync(folder).filter((f) => f.endsWith('.luaubc'));
+for (const file of files) {
+  const path = join(folder, file), name = `${basename(file, '.luaubc')}.lua`, bytes = readFileSync(path);
+  const native = execFileSync(cli, [path, '--script-name', name], { encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n').trimEnd();
+  const start = performance.now(), here = decompile(bytes, name), ms = performance.now() - start;
+  const same = here.status === 0 && here.text.trimEnd() === native;
+  // The form the Roblox client's scripts are saved in: a comment, then base64.
+  const text = decompile(new TextEncoder().encode(`-- saved\n${bytes.toString('base64')}\n`), name);
+  const saved = text.status === 0 && text.form === 2 && text.key === 1;
+  if (!same || !saved) bad++;
+  console.log(same && saved ? 'same' : 'DIFFERENT', file, `${bytes.length} bytes, ${ms.toFixed(1)} ms`, same && saved ? '' : JSON.stringify([here.status, text]).slice(0, 300));
+}
+for (const [what, bytes] of [['an empty file', new Uint8Array()], ['noise', new Uint8Array(300).fill(9)], ['a poem', new TextEncoder().encode('roses are red')]]) {
+  const r = decompile(bytes, '');
+  if (r.status !== 2) bad++;
+  console.log(r.status === 2 ? 'refused' : 'ACCEPTED', what, '-', r.text.slice(0, 90));
+}
+if (!files.length || bad) { console.error(`${bad} of ${files.length} differ`); process.exit(1); }
