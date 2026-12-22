@@ -204,6 +204,7 @@ fn variables_that_change_have_a_role() {
         ("local a = os.clock() f() local b = os.clock() - a print(b, b)", "startTime elapsed"),
         ("local a = false for _, b in x do if b then a = true break end end print(a)", "found _ v"),
         ("local a for _, b in crops do if b.Ripe then a = b break end end print(a)", "foundCrop _ crop"),
+        ("local a, b = math.huge for _, c in crops do local d = c.Size if d < a then a = d b = c end end print(a, b)", "minSize foundCrop _ crop size"),
         ("local a local function f(b) if b.Speed ~= a then a = b.Speed end end f()", "speed f p"),
         ("local a sig.Stopped:Once(function() a = true end) print(a)", "stopped"),
         ("local a = false local function f() if a then return end a = true wait(1) a = false end f()", "debounce f"),
