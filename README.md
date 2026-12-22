@@ -691,7 +691,7 @@ cách bỏ dần câu lệnh và giữ trong `--work`.
 ```sh
 cmake -S scripts/mock_world -B out/mock-world -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
 cmake --build out/mock-world --target mock-world --parallel 4
-python scripts/mock_fuzz.py --tool "target/release/luau-lifter {input}" --tool "target/release/luau-lifter {input} --engine general" --mock out/mock-world/mock-world --compiler /path/to/luau-compile --ast /path/to/luau-ast --source luau-lifter/tests/fixtures --seeds 2000 --work out/mock-fuzz --report out/mock-fuzz.json
+python scripts/mock_fuzz.py --tool "target/release/luau-lifter {input}" --mock out/mock-world/mock-world --compiler /path/to/luau-compile --ast /path/to/luau-ast --source luau-lifter/tests/fixtures --seeds 2000 --work out/mock-fuzz --report out/mock-fuzz.json
 ```
 
 `--tool` đưa nhiều lần thì mỗi ca rút một cấu hình. `--bytecode DIR --key 203` so thẳng

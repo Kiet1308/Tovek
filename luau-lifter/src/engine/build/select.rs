@@ -510,7 +510,11 @@ fn without_if(tree: &mut Tree, test: Id, value: Id, other: Id, wanted: Use, oper
         Expr::Unary { op: Unary::Not, value } => Some(value),
         _ => None,
     };
-    let same = |tree: &Tree, a: Id, b: Id| is_plain(tree, a) && tree.expr(a) == tree.expr(b);
+    let same = |tree: &Tree, a: Id, b: Id| match (tree.expr(a), tree.expr(b)) {
+        // `0` and `-0` are equal and not the same.
+        (Expr::Number(a), Expr::Number(b)) => a.to_bits() == b.to_bits(),
+        (first, second) => is_plain(tree, a) && first == second,
+    };
     match (then, or) {
         // `not a or nil` hides that there are two of them.
         (Expr::False | Expr::True, Expr::Nil) | (Expr::Nil, Expr::True) => return None,

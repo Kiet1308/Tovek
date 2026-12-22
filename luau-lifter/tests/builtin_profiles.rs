@@ -44,3 +44,15 @@ fn a_builtin_and_its_fallback_are_one_call() {
         assert_eq!(source.matches(call).count(), 1, "{source}");
     }
 }
+
+/// `local abs = (math.abs)`: Luau does not see what `abs` is there. A host
+/// that replaces the function sees all results of the call.
+#[test]
+fn a_call_that_is_not_fast_stays_so_where_libraries_are_replaced() {
+    for (libraries, call) in [(Libraries::Standard, "return abs("), (Libraries::Replaceable, "return (abs)(")] {
+        let mut job = Request::new(include_bytes!("fixtures/import_argument_order.luaubc"), 1);
+        job.settings = job.settings.with_libraries(libraries);
+        let source = job.execute().unwrap().source;
+        assert!(source.contains("local abs = math.abs\n") && source.contains(call), "{source}");
+    }
+}
