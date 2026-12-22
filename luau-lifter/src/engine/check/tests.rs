@@ -126,6 +126,13 @@ fn closures_share_what_they_shared() {
         plan.vars[var.index()].home = Home::Before(nth(ir, LOP_FORNPREP, 0));
     });
     // `old` is `n` before the call that may change it.
+    // `b` is no value the cell of `n` ever has.
+    refused("shared", "a variable that holds another value where it is read", |ir, plan| {
+        let call = nth(ir, LOP_CALL, 0);
+        plan.acts[nth(ir, LOP_LOADN, 0).index()] = Act::Nothing;
+        let var = plan.variable[made(ir, nth(ir, LOP_LOADN, 0)).index()];
+        plan.vars[var.index()].home = Home::Before(call);
+    });
     refused("shared", "something read after it may have changed", |ir, plan| forward(ir, plan, nth(ir, LOP_MOVE, 1)));
     refused("shared", "a variable closures share without a mark", |ir, plan| {
         let var = plan.variable[made(ir, nth(ir, LOP_LOADN, 0)).index()];
