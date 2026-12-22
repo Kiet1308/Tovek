@@ -354,6 +354,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 };
             }
             Stmt::If { arms, other } => return self.branch(arms, other),
+            Stmt::Do(body) if self.tree.lost.contains(&at) => return self.lost(body),
             Stmt::Do(body) => {
                 self.put("do");
                 self.newline();
@@ -401,6 +402,32 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Stmt::Break => self.put("break"),
             Stmt::Continue => self.put("continue"),
         }
+        Ok(())
+    }
+
+    /// Functions no code makes, below what they are.
+    fn lost(&mut self, body: List) -> Print {
+        self.put("-- Functions the bytecode holds but nothing creates:");
+        self.newline();
+        self.indent();
+        self.put("do");
+        self.at.level += 1;
+        for at in body.range() {
+            self.newline();
+            if at != body.start as usize && !matches!(self.tree.stmts[at - 1], Stmt::Declare { values, .. } if values.is_empty()) {
+                self.newline();
+            }
+            self.indent();
+            self.statement(at)?;
+            self.end_site();
+            if self.declared_bare(at).is_some() {
+                self.put(" -- captured from code that is gone");
+            }
+        }
+        self.at.level -= 1;
+        self.newline();
+        self.indent();
+        self.put("end");
         Ok(())
     }
 

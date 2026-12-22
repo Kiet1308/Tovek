@@ -280,6 +280,8 @@ pub(in crate::engine) struct Tree {
     pub vectors: Vec<[f64; 4]>,
     /// Names no string of the chunk spells.
     pub texts: Vec<Box<str>>,
+    /// The statements that hold functions no code makes, each a `do`.
+    pub lost: std::ops::Range<usize>,
 }
 
 impl Tree {

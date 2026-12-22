@@ -13,6 +13,7 @@ mod closure;
 mod folded;
 mod hints;
 mod lines;
+mod lost;
 mod select;
 mod shape;
 mod store;
@@ -116,6 +117,7 @@ pub(in crate::engine) struct Workspace {
     holder: Vec<Local>,
     /// The functions the restored calls of this function name.
     called: Vec<FnId>,
+    lost: lost::Lost,
 }
 
 /// How long the arrays of a tree are.
@@ -164,6 +166,7 @@ impl Workspace {
         self.holder.clear();
         self.hints.clear();
         self.folded.clear();
+        self.lost.clear(program.protos.len());
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
         // So that the lines are not empty where the chunk has some.
@@ -174,8 +177,9 @@ impl Workspace {
     }
 
     /// Ends the tree when all its functions are written.
-    pub fn finish(&mut self, tree: &mut Tree) {
+    pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        self.finish_lost(tree, program.chunk.string_table.len());
     }
 }
 

@@ -70,6 +70,8 @@ mod fastcall_arguments;
 mod final_ast_presentation;
 #[path = "fresh_closure_o1_gate.rs"]
 mod fresh_closure_o1_gate;
+#[path = "functions_nothing_creates.rs"]
+mod functions_nothing_creates;
 #[path = "game_script_failures.rs"]
 mod game_script_failures;
 #[path = "generic_for_local.rs"]
