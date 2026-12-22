@@ -9,8 +9,8 @@ pub(super) trait Frame {
 }
 
 /// What most operations are: up to two registers read and one written.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shape {
+#[derive(Clone, Copy)]
+enum Shape {
     Other,
     /// Writes `a`.
     Load,
@@ -22,7 +22,7 @@ pub(super) enum Shape {
     Store,
 }
 
-pub(super) const SHAPES: [Shape; 256] = {
+const SHAPES: [Shape; 256] = {
     const fn fill(mut shapes: [Shape; 256], codes: &[OpCode], shape: Shape) -> [Shape; 256] {
         let mut at = 0;
         while at < codes.len() {
@@ -50,6 +50,26 @@ fn run(first: u8, count: u8) -> std::ops::Range<u8> {
     first..first.saturating_add(count.saturating_sub(1))
 }
 
+/// Do it if the operation is as most are.
+#[inline(always)]
+pub(super) fn simple(Word { code, a, b, c, .. }: Word, frame: &mut impl Frame) -> bool {
+    let shape = SHAPES[code as usize];
+    if matches!(shape, Shape::Unary | Shape::Binary | Shape::Store) {
+        frame.read(b);
+    }
+    match shape {
+        Shape::Other => return false,
+        Shape::Binary => frame.read(c),
+        Shape::Store => {
+            frame.read(a);
+            return true;
+        }
+        Shape::Load | Shape::Unary => {}
+    }
+    frame.write(a);
+    true
+}
+
 /// `top`: where the pack starts that an operation takes all of.
 #[inline(always)]
 pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl Frame) {
@@ -70,22 +90,8 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
         }
         Form::Step | Form::Restored(_) | Form::Dead => return,
     }
-    match SHAPES[word.code as usize] {
-        Shape::Load => return frame.write(a),
-        Shape::Unary => {
-            frame.read(b);
-            return frame.write(a);
-        }
-        Shape::Binary => {
-            frame.read(b);
-            frame.read(c);
-            return frame.write(a);
-        }
-        Shape::Store => {
-            frame.read(b);
-            return frame.read(a);
-        }
-        Shape::Other => {}
+    if simple(word, frame) {
+        return;
     }
     match word.code {
         LOP_SUBRK | LOP_DIVRK => {
