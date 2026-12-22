@@ -556,8 +556,8 @@ fn a_returned_copy_of_a_specialization_is_a_call() {
 #[test]
 fn constant_strings_folded_into_an_interpolated_string_are_arguments() {
     let source = decompile(INTERPOLATED_CONSTANT_STRINGS);
-    for call in ["\tassertType(2, \"spr.target\", \"number\", p2) -- inferred equivalent call\n",
-        "\tassertType(2, \"spr.stop\", \"string|nil\", value) -- inferred equivalent call\n"]
+    for call in ["\tassertType(2, \"spr.target\", \"number\", value2) -- inferred equivalent call\n",
+        "\tassertType(2, \"spr.stop\", \"string|nil\", value2) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }

@@ -445,8 +445,10 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some((_, "useRef" | "createRef")) => return own("ref", 50),
         // What the context of a theme gives is the theme.
         Some((_, "useContext")) if count == 1 => {
-            let context = inner(first).map_or("context".into(), |own| own.name);
-            let theme = context.strip_suffix("Context").filter(|rest| rest.len() > 1);
+            let known = of.called(first?).map(|(name, _)| name.to_owned().into());
+            let context = known.or(inner(first).map(|own| own.name)).unwrap_or("context".into());
+            let theme = context.strip_suffix("Context").or(Some(&*context).filter(|name| words::type_like(name)));
+            let theme = theme.filter(|rest| rest.len() > 1);
             return theme.map_or_else(|| own("context", 40), |theme| made(words::camel(theme), 60));
         }
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
@@ -885,6 +887,16 @@ fn is_item<'a, S: Values<'a>>(of: &S, left: S::Value, right: S::Value) -> Option
     let (kind, item) = match of.is(right) {
         Is::Field { base, key } => match of.is(base) {
             Is::Field { base, key: kind } if of.is(base) == Is::Global(b"Enum") => (text(kind), text(key)),
+            // `state == States.Round.Over`.
+            Is::Field { key: kind, .. } if words::type_like(text(kind)) && words::type_like(text(key)) => {
+                (text(kind), text(key))
+            }
+            Is::Variable
+                if words::type_like(text(key))
+                    && of.called(base).is_some_and(|(name, rank)| rank >= 40 && words::type_like(name)) =>
+            {
+                ("", text(key))
+            }
             _ => return None,
         },
         Is::String(item) if item.len() >= 3 && !matches!(of.is(left), Is::String(_) | Is::Number(_)) => {
@@ -911,6 +923,12 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
         Is::Field { base, .. } => base,
         Is::Method { name: b"Create", object, .. } if tweens(of, object) => of.argument(value, 0)?,
         Is::Method { object, .. } => object,
+        // `DirectoryEggs` and `TypesEggs`, two modules called `Eggs`.
+        Is::Call { .. } if loads(of, value) => match of.is(of.argument(value, 0)?) {
+            Is::Field { base, .. } => base,
+            Is::Method { object, .. } => object,
+            _ => return None,
+        },
         _ => return None,
     };
     let (name, rank) = match of.is(from) {
@@ -922,7 +940,8 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
     (rank >= 40
         && !super::weak(&name)
         && !words::generated(&name)
-        && !matches!(name.as_str(), "self" | "script" | "game" | "workspace" | "parent" | "_"))
+        && !matches!(name.as_str(), "self" | "script" | "game" | "workspace" | "parent" | "_" | "modules" | "packages"
+            | "library" | "common" | "replicatedStorage" | "source" | "src"))
     .then_some(name)
 }
 
@@ -930,8 +949,12 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
 /// too long.
 pub(super) fn qualified(source: &str, name: &str) -> Option<String> {
     let (whole, part) = (source.to_ascii_lowercase(), words::public(name).to_ascii_lowercase());
-    (!whole.ends_with(&part) && !whole.starts_with(&part) && !part.starts_with(&whole) && whole.len() + part.len() <= 24)
-        .then(|| words::joined(source, words::public(name)))
+    let shouts = words::constant(name) && name.contains('_');
+    (!shouts && !whole.ends_with(&part) && !whole.starts_with(&part) && !part.starts_with(&whole) && whole.len() + part.len() <= 24)
+        .then(|| {
+            let source = if name.starts_with(words::upper) { words::capitalized(source) } else { source.to_owned() };
+            words::joined(&source, words::public(name))
+        })
 }
 
 /// `folder and folder:FindFirstChild("Client")`: children every other thing
