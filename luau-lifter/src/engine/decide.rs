@@ -144,8 +144,9 @@ pub(in crate::engine) enum End {
     Return,
 }
 
-/// A jump past code: the blocks `body..tail` hold exits to `join` that skip
-/// `tail..join`. Only copies of helpers whose call cannot be put back need it.
+/// A jump past code: the statement `body..tail` holds exits that skip
+/// `tail..join`, a list of statements. Only copies of helpers whose call cannot
+/// be put back need it. By where they begin, outer ones first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Tail {
     pub body: BlockId,
@@ -163,9 +164,13 @@ pub(in crate::engine) enum How {
     Unset(ValueId),
     /// The one statement of the tail is written on every way that gets there.
     Repeat,
-    /// `if not found then tail end`, with a flag the exits set. The variable is
-    /// made after the control flow is known.
+    /// `if not found then tail end`, with a flag the exits set. Several tails
+    /// can have one: an exit out of more than one statement skips the rest of
+    /// each.
     Flag(VarId),
+    /// `if found then break end`: the exits of the loop `body..tail` go on out
+    /// of the loop around it. Skips nothing by itself: `join` is `tail`.
+    Further(VarId),
 }
 
 /// Where a variable is declared.
