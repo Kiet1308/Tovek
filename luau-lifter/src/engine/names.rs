@@ -550,8 +550,7 @@ impl<'t> Namer<'t> {
             if let Some((mut own, why)) = self.evidence(local)
                 && own.rank >= rank
             {
-                if self.keeps_spelling(local)
-                    && let Some(kept) = self.member_of_handle(self.census.bindings[local.index()].only)
+                if let Some(kept) = self.kept_spelling(local)
                     && words::camel(&kept).as_deref() == Some(&own.name)
                     && self.script.as_ref() != Some(&kept)
                 {
@@ -563,12 +562,14 @@ impl<'t> Namer<'t> {
         }
     }
 
-    /// Whether a variable is named after a member of something known by its name.
-    fn keeps_spelling(&self, local: Local) -> bool {
+    /// The name of a member of something known by its name, for a variable that
+    /// is named after it.
+    fn kept_spelling(&self, local: Local) -> Option<String> {
         let binding = &self.census.bindings[local.index()];
-        binding.home == Home::Local { top: true }
-            && binding.only != NONE
-            && self.member_of_handle(binding.only).is_some()
+        if binding.home != (Home::Local { top: true }) || binding.only == NONE {
+            return None;
+        }
+        self.member_of_handle(binding.only)
     }
 
     /// The head of a script keeps the spelling of what it takes from a module
