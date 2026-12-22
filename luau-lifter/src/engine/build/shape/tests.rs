@@ -167,6 +167,13 @@ fn a_lone_leaving_else_is_a_guard() {
 fn what_happens_anyway_is_not_said() {
     check("f() return", "f()");
     check("if a then f() g() else return end", "if a then f() g() end");
+    check(
+        "if a then k() end if b then f() if c then g() return end return end",
+        "if a then k() end if b then f() if c then g() end end",
+    );
+    stays("if a then f() return end if b then return end g()");
+    stays("f() if a then return end");
+    stays("while a do if b then f() return end end");
     check("for i = 1, 2 do if a then f() else continue end end", "for i = 1, 2 do if a then f() end end");
     stays("if a then return end f()");
     stays("repeat if a then f() else continue end until b");
@@ -292,6 +299,18 @@ fn lines_tell_a_guard_from_a_nested_rest() {
             end
         end",
         "for i = 1, 2 do if not a.x then continue end if b.x then f(1) f(2) f(3) f(4) end end",
+    );
+}
+
+#[test]
+fn a_deep_nest_at_the_end_of_a_loop_is_a_row_of_guards() {
+    lined(
+        "for i = 1, 2 do if a then f(1) if b then f(2) if c then f(3) if d then f(4) end end end end end",
+        "for i = 1, 2 do if not a then continue end f(1) if not b then continue end f(2) if c then f(3) if d then f(4) end end end",
+    );
+    lined(
+        "for i = 1, 2 do if a then f(1) if b then f(2) if c then f(3) end end end end",
+        "for i = 1, 2 do if a then f(1) if b then f(2) if c then f(3) end end end end",
     );
 }
 

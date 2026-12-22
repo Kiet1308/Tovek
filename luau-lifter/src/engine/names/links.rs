@@ -234,15 +234,23 @@ impl Namer<'_> {
     fn argument_name(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
             let named = self.named[local.index()];
-            let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k" | "clone");
+            let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k" | "clone" | "parent");
             if named.rank == 0 || !named.noun || anywhere {
                 return None;
             }
-            // Only the head of a script spells `Humanoid` like that.
-            let name = if self.keeps_spelling(local) { words::camel(self.pool.str(named.name)) } else { None };
+            // Only the head of a script spells `Humanoid` like that, and only
+            // a constant is `MAX_SPEED`.
+            let name = self.pool.str(named.name);
+            let name = if words::constant(name) {
+                words::camel(&name.to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>())
+            } else if self.keeps_spelling(local) {
+                words::camel(name)
+            } else {
+                None
+            };
             return Some(Named { name: name.map_or(named.name, |name| self.pool.word(name)), ..named });
         }
-        let own = own::name(self, value).filter(|own| own.noun && own.name != "clone")?;
+        let own = own::name(self, value).filter(|own| own.noun && !matches!(&*own.name, "clone" | "parent"))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
         Some(Named { name: self.pool.word(own.name), rank, noun: own.noun, why: Reason::Call })
     }

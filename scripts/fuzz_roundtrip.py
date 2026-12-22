@@ -1096,11 +1096,6 @@ def run_seed(args, seed):
         out_opt = rng.choice(out_opts)
         case = directory / f"O{opt}g{debug}"
         level_dependent = False
-        if "closure-identity" in families and debug == 2:
-            # At -g2 a literal keeps the capture of a local whose constant is
-            # folded into its body, and is new on every trip for that alone.
-            # The same source shares it at -g1: that is a flag, no behavior.
-            continue
         if "closure-identity" in families:
             # Luau shares closures (DUPCLOSURE) only from -O1, and from -O2
             # also the copy of a function that a helper makes: identity

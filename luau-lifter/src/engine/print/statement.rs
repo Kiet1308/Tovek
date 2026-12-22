@@ -737,7 +737,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Taker::Returned => {
                 self.put("return ");
                 // One result, as the whole gives.
-                if self.gives_many(value) { self.grouped(true, value)? } else { self.hanging(value)? }
+                let single = matches!(self.tree.expr(value), Expr::Call { marks, .. } if marks.single);
+                if !single && self.gives_many(value) { self.grouped(true, value)? } else { self.hanging(value)? }
             }
         }
         self.end_site();

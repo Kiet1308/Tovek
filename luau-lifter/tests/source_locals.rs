@@ -30,7 +30,7 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\treturn not isNull(p, p2.z) -- inferred equivalent call\n",
         "\tlocal v = p or p2 == nil and Module.find(p2)\n",
         "\treturn p ~= p2 and Module.find(p)\n",
-        "\tif p == nil then\n\t\tv = p == p2\n\tend\n",
+        "\tif p == nil then\n\t\tflag = p == p2\n\tend\n",
         "\tif p ~= nil and Module.find(p) then\n\t\tModule.use(p2)\n\tend\n",
         "\tif a.major ~= b.major then\n\t\treturn a.major <= b.major\n\telseif a.minor ~= b.minor then\n\t\treturn a.minor <= b.minor\n\tend\n\treturn (Module.compare(a, b))\nend\n",
         "\treturn if p.major ~= p2.major then Module.compare(p.major) else Module.compare(p, p2)\n",

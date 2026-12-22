@@ -61,3 +61,22 @@ fn retry_analysis_is_deterministic_and_does_not_leak_between_calls() {
         );
     }
 }
+
+/// Roblox's compiler gives the register of a variable away once nothing reads
+/// it any more, so a register that is used again is another variable. Here that
+/// makes 20 more names than Luau has room for, and none of them can be put in a
+/// block: what comes out of each module is there to the end. Then a register is
+/// one variable, and all else reads as ever. It was a function in the plain
+/// style, `do local load = load; module = load(2) end`.
+///
+/// `more_variables_than_room.luau`, `-O1 -g0`, then `scripts/roblox_opcodes.py`.
+#[test]
+fn a_register_is_one_variable_where_there_is_room_for_no_more() {
+    let bytecode = include_bytes!("fixtures/more_variables_than_room.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 203, None, Default::default())
+        .expect("fixture decompiles");
+    assert_eq!(top_level_declarations(&source), 191, "{source}");
+    assert!(source.contains("local loaded = load(2)\nlocal field0 = loaded.field0\n"), "{source}");
+    assert!(source.contains("\nloaded = load(3)\nlocal "), "{source}");
+    assert!(!source.contains("do\n"), "{source}");
+}
