@@ -750,14 +750,18 @@ pub(in crate::engine) fn build<'a>(
     work: &mut Workspace,
 ) -> Result<Ir<'a>, Fault> {
     let function = program.function(proto);
-    let mut spare = work.spare.pop().unwrap_or_default();
-    // Once for all functions of the chunk, instead of a little more for each.
-    let words = program.longest;
-    spare.ops.reserve(words);
-    spare.by_pc.reserve(words);
-    spare.reads.reserve(words);
-    spare.values.reserve(words);
-    work.exits.reserve(words);
+    let words = function.instructions.len();
+    // Storage that goes from function to function grows once for all of the
+    // chunk. Without any the functions are kept, and each has its own.
+    let (mut spare, most) = match work.spare.pop() {
+        Some(spare) => (spare, program.longest),
+        None => (Ir::default(), words),
+    };
+    make_room(&mut spare.ops, words, most);
+    make_room(&mut spare.by_pc, words, most);
+    make_room(&mut spare.reads, words, most);
+    make_room(&mut spare.values, words, most);
+    make_room(&mut work.exits, words, program.longest);
     let lines = program.lines(proto);
     let ir = Ir {
         proto: proto.0,
@@ -791,4 +795,12 @@ pub(in crate::engine) fn build<'a>(
     builder.trim_ranges();
     builder.ir.place_calls(function.line_defined as u32);
     Ok(builder.ir)
+}
+
+/// Room for `words` in an empty list, or for `most` if there is not.
+fn make_room<T>(list: &mut Vec<T>, words: usize, most: usize) {
+    if list.capacity() < words {
+        // Growing would copy what was in it.
+        *list = Vec::with_capacity(most);
+    }
 }
