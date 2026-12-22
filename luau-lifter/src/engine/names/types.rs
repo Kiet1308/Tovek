@@ -26,6 +26,11 @@ pub(super) struct Annotations {
 
 pub(super) fn annotations(namer: &Namer<'_>, input: &Input<'_>) -> Annotations {
     let mut annotations = Annotations::default();
+    // A global is what the host put there if the script stores nothing in it
+    // and does not reach for its environment.
+    let environment = namer.census.globals.iter()
+        .any(|&(name, _)| matches!(namer.tree.text(namer.strings, name), b"getfenv" | b"setfenv"));
+    let trusted = |name| !environment && !namer.census.defined.iter().any(|&(defined, _)| defined == name);
     for (index, function) in namer.tree.functions.iter().enumerate() {
         let recorded = input.chunk.functions.get(function.proto as usize).and_then(|proto| proto.type_info.as_ref());
         if let Some(types) = recorded.map(|info| &info.parameter_types)
@@ -37,7 +42,8 @@ pub(super) fn annotations(namer: &Namer<'_>, input: &Input<'_>) -> Annotations {
                 }
             }
         }
-        if let Some(name) = result(namer, FnId(index as u32)) {
+        // The script itself has no place for a type.
+        if index != 0 && let Some(name) = result(namer, FnId(index as u32), &trusted) {
             annotations.results.push((FnId(index as u32), name));
         }
     }
@@ -89,7 +95,7 @@ pub(super) fn hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
     })
 }
 
-fn result(namer: &Namer<'_>, id: FnId) -> Option<String> {
+fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option<String> {
     let returns = namer.census.returns(id);
     let count = returns.first()?.1.len as usize;
     // Every way out gives as many; falling off the end gives none.
@@ -99,7 +105,7 @@ fn result(namer: &Namer<'_>, id: FnId) -> Option<String> {
     let mut types = vec![0; count];
     for (_, values) in returns {
         for (known, &value) in types.iter_mut().zip(namer.tree.list(*values)) {
-            *known |= proven(namer.tree, namer.strings, value, &|name| namer.trusted(name), 0)?;
+            *known |= proven(namer.tree, namer.strings, value, trusted, 0)?;
         }
     }
     let written: Vec<String> = types.into_iter().map(|bits| {
@@ -107,14 +113,6 @@ fn result(namer: &Namer<'_>, id: FnId) -> Option<String> {
         names.join(" | ")
     }).collect();
     Some(if count == 1 { written[0].clone() } else { format!("({})", written.join(", ")) })
-}
-
-impl Namer<'_> {
-    /// Whether a global is what the host put there: the script stores nothing
-    /// in it and does not reach for its environment.
-    fn trusted(&self, name: Text) -> bool {
-        !self.census.environment && !self.census.defined.iter().any(|&(defined, _)| defined == name)
-    }
 }
 
 /// The types a value can have, as bits, if all of them are known. `trusted`

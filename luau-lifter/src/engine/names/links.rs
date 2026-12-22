@@ -145,7 +145,7 @@ impl Namer<'_> {
             if at == outer.0 {
                 return true;
             }
-            at = self.tree.functions[at as usize].parent.0;
+            at = self.census.functions[at as usize].parent;
         }
         false
     }

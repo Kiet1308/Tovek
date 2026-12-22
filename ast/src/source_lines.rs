@@ -343,7 +343,7 @@ fn branch_header(branch: &crate::If) -> Option<u32> {
 }
 
 /// Whether a call of `item` is rebuilt.
-pub(crate) fn rebuilt(item: &RValue) -> bool {
+pub fn rebuilt(item: &RValue) -> bool {
     matches!(item, RValue::Call(call) | RValue::Select(crate::Select::Call(call)) if call.is_inferred())
         || !item.visit_rvalues(&mut |child| !rebuilt(child))
 }

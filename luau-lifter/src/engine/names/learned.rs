@@ -6,11 +6,12 @@
 
 use super::{
     Named, Namer, Word,
+    methods::Receiver,
     own::{self, Is, Values},
     uses::{DECLARED, Home, Kind, Place, RESULT},
     words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, NONE, Stmt};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE};
 
 const TABLE: &[u8] = include_bytes!("learned_names.tsv");
 
@@ -222,7 +223,7 @@ impl<'t> Namer<'t> {
         Some(if call { usage.text("()") } else { usage })
     }
 
-    fn poll(&self, local: crate::engine::tree::Local, poll: &mut Poll) {
+    fn poll(&self, local: Local, poll: &mut Poll) {
         let binding = &self.census.bindings[local.index()];
         match binding.home {
             Home::Parameter(index) => self.poll_parameter(FnId(binding.function), usize::from(index), poll),
@@ -279,7 +280,7 @@ impl<'t> Namer<'t> {
     fn poll_parameter(&self, function: FnId, index: usize, poll: &mut Poll) {
         let parameters = &self.tree.bindings[self.tree.functions[function.index()].parameters.range()];
         // The object of a method is not counted.
-        let method = parameters.first().is_some_and(|&first| self.is_receiver(function, first));
+        let method = parameters.first().is_some_and(|&first| self.receivers[function.index()] != Receiver::None || self.name(first).0 == "self");
         let Some(index) = index.checked_sub(method.into()) else { return };
         let count = parameters.len() - usize::from(method);
         let place = self.census.functions[function.index()].place;
@@ -366,12 +367,3 @@ fn spelled(op: Binary) -> &'static str {
         Binary::Pow => "^",
     }
 }
-
-/// Whether a statement is a loop, for the tests of the table.
-#[cfg(test)]
-pub(super) fn listed() -> impl Iterator<Item = (&'static str, u8)> {
-    INDEX.0.iter().map(|line| found(line.usage).expect("every line is found"))
-}
-
-#[allow(unused_imports)]
-use Stmt as _;

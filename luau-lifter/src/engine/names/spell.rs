@@ -62,7 +62,7 @@ struct Speller<'n, 't> {
     spelled: Vec<Word>,
 }
 
-pub(super) fn spell(namer: &mut Namer<'_>, receivers: &[Receiver], input: &Input<'_>) -> Spelled {
+pub(super) fn spell(namer: &mut Namer<'_>, input: &Input<'_>) -> Spelled {
     let variable = namer.pool.word("v");
     let mut speller = Speller {
         unique: input.unique,
@@ -84,8 +84,8 @@ pub(super) fn spell(namer: &mut Namer<'_>, receivers: &[Receiver], input: &Input
         let binding = speller.namer.census.bindings[local.index()];
         if binding.home == Home::Parameter(0) {
             let function = FnId(binding.function);
-            let receiver = receivers[function.index()];
-            if (receiver != Receiver::None || speller.namer.has_private(function)) && speller.free(own, local, true) {
+            let receiver = speller.namer.receivers[function.index()];
+            if receiver != Receiver::None && speller.free(own, local, true) {
                 speller.take(local, own, None);
                 if receiver == Receiver::Method {
                     methods.push(function);

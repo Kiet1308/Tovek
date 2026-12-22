@@ -6,8 +6,9 @@
 //! the table treat theirs.
 
 use super::{
-    Namer,
+    Input, Namer,
     own::{Is, Values},
+    types,
     uses::{Kind, Place, Use},
     words,
 };
@@ -34,7 +35,7 @@ const COLON: u8 = 1;
 const DOT: u8 = 2;
 
 /// Beside [`crate::engine::tree::Tree::functions`].
-pub(super) fn receivers(namer: &Namer<'_>) -> Vec<Receiver> {
+pub(super) fn receivers(namer: &Namer<'_>, input: &Input<'_>) -> Vec<Receiver> {
     let mut receivers = vec![Receiver::None; namer.tree.functions.len()];
     let mut definitions = definitions(namer);
     if definitions.is_empty() {
@@ -44,9 +45,10 @@ pub(super) fn receivers(namer: &Namer<'_>) -> Vec<Receiver> {
     definitions.sort_by_key(|definition| definition.owner);
     for group in definitions.chunk_by(|a, b| a.owner == b.owner) {
         for (definition, takes) in group.iter().zip(script.judge(namer, group)) {
-            receivers[definition.function.index()] = if !takes {
+            let typed = namer.receiver(definition.function).is_none_or(|local| types::is_typed(namer, input, local));
+            receivers[definition.function.index()] = if typed || !takes && !namer.has_private(definition.function) {
                 Receiver::None
-            } else if namer.written_with_colon(definition.function) {
+            } else if takes && namer.written_with_colon(definition.function) {
                 Receiver::Method
             } else {
                 Receiver::Named
@@ -350,7 +352,7 @@ impl Namer<'_> {
 
     /// A function in a field whose first parameter has private fields takes an
     /// object, whatever else is known of it.
-    pub(super) fn has_private(&self, function: FnId) -> bool {
+    fn has_private(&self, function: FnId) -> bool {
         matches!(self.census.functions[function.index()].place, Place::Field(..) | Place::Entry(..))
             && self.receiver(function).is_some_and(|local| self.can_be_self(local) && self.census.uses(local).iter()
                 .any(|&used| used.kind == Kind::Field && self.member(used).is_some_and(|name| {

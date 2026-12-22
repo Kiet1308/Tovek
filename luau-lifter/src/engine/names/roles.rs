@@ -226,10 +226,11 @@ impl<'t> Namer<'t> {
             best.offer(name, 62);
         }
         self.classes(local, &classes, best);
+        if stored == Agreed::Unseen && let Some(name) = vague.on() {
+            best.offer(name, 31);
+        }
         if let Some(name) = stored.on() {
             best.offer(name, 48);
-        } else if stored == Agreed::Unseen && let Some(name) = vague.on() {
-            best.offer(name, 31);
         }
         // A name of something is no Instance, whatever else is said of it.
         if let Some(word) = argument.on() && !shape.of_instance() && shape.types.count_ones() < 2 {

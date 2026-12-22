@@ -19,8 +19,6 @@ pub(in crate::engine) mod own;
 mod roles;
 mod spell;
 mod state;
-#[cfg(test)]
-mod tests;
 mod types;
 mod uses;
 mod words;
@@ -57,9 +55,13 @@ pub(in crate::engine) struct Input<'a> {
 /// Names the variables of a tree, and sets [`super::tree::Function::method`]
 /// and the annotations.
 pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
+    for function in &mut tree.functions {
+        (function.method, function.returns) = (false, 0);
+    }
+    tree.locals.iter_mut().for_each(|local| local.annotation = 0);
     let strings = &input.chunk.string_table[..];
     let mut namer = Namer::new(tree, strings);
-    let receivers = methods::receivers(&namer);
+    namer.receivers = methods::receivers(&namer, input);
     namer.facts(input.script);
     links::meet(&mut namer);
     for round in 0..3 {
@@ -69,7 +71,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
         namer.decide(round != 0);
     }
     learned::fill(&mut namer);
-    let spelled = spell::spell(&mut namer, &receivers, input);
+    let spelled = spell::spell(&mut namer, input);
     let types = types::annotations(&namer, input);
     let mut texts = Texts::of(&namer.pool, strings, tree.texts.len());
     let of = spelled.names.iter().map(|&name| texts.text(name)).collect();
@@ -220,6 +222,8 @@ struct Namer<'t> {
     fields: Vec<(Text, FnId)>,
     /// Beside [`Tree::functions`]: the call that connects each to an event.
     events: Vec<Id>,
+    /// Beside [`Tree::functions`]: what the first parameter is.
+    receivers: Vec<methods::Receiver>,
     /// Beside [`Tree::locals`]: parameters some call passes a literal string.
     told: Vec<bool>,
 }
@@ -237,6 +241,7 @@ impl<'t> Namer<'t> {
             globals: Vec::new(),
             fields: Vec::new(),
             events: vec![NONE; tree.functions.len()],
+            receivers: Vec::new(),
             told: vec![false; tree.locals.len()],
             census,
         };

@@ -121,7 +121,8 @@ pub(in crate::engine) enum Expr {
     /// `if a then b elseif c then d else e`: tests and values in turn in
     /// [`Tree::args`], then the last value.
     Select { arms: List, other: Id },
-    /// `(f())`: one result of several. Around a table: `({})`.
+    /// `(f())`: one result of several. Around what is one value anyway the
+    /// parentheses keep the compiler from looking through them: `({})`.
     One(Id),
 }
 
@@ -167,6 +168,9 @@ pub(in crate::engine) enum Stmt {
 pub(in crate::engine) struct Arm {
     pub test: Id,
     pub body: List,
+    /// The line of the jump that makes it an arm. Zero without one, and where
+    /// a restored call stands in the test: the line is one of its function.
+    pub line: u32,
 }
 
 /// The place of an operand that is not there.
@@ -276,16 +280,16 @@ pub(in crate::engine) struct Tree {
 }
 
 impl Tree {
-    pub fn expr(&self, id: Id) -> Expr {
-        self.exprs[id.index()]
-    }
-
     /// The bytes of a name: a string of the chunk, or a text of the tree.
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {
-            Some(string) => string,
+            Some(text) => text,
             None => self.texts[id.index() - strings.len()].as_bytes(),
         }
+    }
+
+    pub fn expr(&self, id: Id) -> Expr {
+        self.exprs[id.index()]
     }
 
     pub fn list(&self, list: List) -> &[Id] {

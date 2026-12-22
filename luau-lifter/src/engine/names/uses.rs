@@ -150,6 +150,8 @@ pub(super) enum Place {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Made {
     pub place: Place,
+    /// The function it is written in.
+    pub parent: u32,
     /// Control can get to its end without a `return`.
     pub falls: bool,
 }
@@ -324,6 +326,7 @@ impl<'t> Census<'t> {
         let function = &self.tree.functions[id.index()];
         let outer = (self.function, self.loops, self.top, self.open.len());
         (self.function, self.loops, self.top) = (id.0, 0, id.0 == 0);
+        self.functions[id.index()].parent = outer.0;
         let visible = self.tick();
         for (index, at) in function.parameters.range().enumerate() {
             self.declare(self.tree.bindings[at], Home::Parameter(index as u16), visible);
