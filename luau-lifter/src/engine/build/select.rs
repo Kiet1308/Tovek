@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
                         Node::Value { value, .. } => {
                             let id = self.chosen(value);
                             self.mark_single(id);
-                            ready.push(id);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
                         }
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
@@ -218,8 +218,13 @@ fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
     }
 }
 
-/// What only its truth counts of: `a` of `a or false`.
-fn tested(tree: &mut Tree, id: Id) -> Id {
+/// What only its truth counts of: `a` of `a or false`, and of `not not a`.
+fn tested(tree: &mut Tree, mut id: Id) -> Id {
+    while let Expr::Unary { op: Unary::Not, value } = tree.expr(id)
+        && let Expr::Unary { op: Unary::Not, value } = tree.expr(value)
+    {
+        id = value;
+    }
     let (and, operands) = match tree.expr(id) {
         Expr::And(operands) => (true, operands),
         Expr::Or(operands) => (false, operands),
@@ -338,8 +343,12 @@ const WALKED: u32 = 200;
 /// Looks at up to `most` parts of an expression until one says no. False if
 /// one did or there are more.
 fn walk(tree: &Tree, id: Id, most: u32, mut look: impl FnMut(Id) -> bool) -> bool {
+    if matches!(tree.expr(id), Expr::Local(_) | Expr::Global(_) | Expr::String(_) | Expr::Number(_)) {
+        return most != 0 && look(id);
+    }
     let mut left = most;
-    let mut open = vec![id];
+    let mut open = Vec::with_capacity(16);
+    open.push(id);
     while let Some(id) = open.pop() {
         if left == 0 || !look(id) {
             return false;

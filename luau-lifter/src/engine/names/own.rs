@@ -342,7 +342,13 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Is::Call { callee: inner, count } if count != 0 && loads(of, callee) => {
             module(of, of.argument(callee, 0)?).filter(|_| of.is(inner) != Is::Variable)
         }
-        Is::Call { callee, .. } => member(of, callee).and_then(|(_, maker)| words::of_maker(maker)),
+        Is::Call { callee: inner, count } => member(of, inner).and_then(|(_, maker)| {
+            let class = string(of, of.argument(callee, 0)).filter(|class| count == 1 && words::type_like(class));
+            match (maker, class) {
+                ("create" | "Create" | "New" | "new", Some(class)) => Some("make".to_owned() + class),
+                _ => words::of_maker(maker),
+            }
+        }),
         _ => None,
     };
     let name = match what {
@@ -503,6 +509,13 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
             "byte" => own("byte", 40),
             _ => described(words::result_of(name)),
         };
+    }
+    // `create("TextBox")` and what `create("TextBox")({ ... })` makes.
+    if matches!(name, "create" | "Create" | "New" | "new")
+        && count == 1
+        && let Some(class) = string(of, first).filter(|class| words::type_like(class))
+    {
+        return made(words::camel(class), 60);
     }
     if let Some(used) = words::of_hook(name) {
         return made(words::camel(used), 54);
@@ -837,6 +850,9 @@ fn is_now<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
             matches!(member(of, callee), Some(("os", "clock" | "time") | ("", "tick" | "time")))
         }
         Is::Method { name, .. } => name == "GetServerTimeNow",
+        Is::Field { base, key: "UnixTimestamp" | "UnixTimestampMillis" } => {
+            matches!(of.is(base), Is::Call { callee, .. } if member(of, callee) == Some(("DateTime", "now")))
+        }
         Is::Variable => of.called(value).is_some_and(|(name, _)| name == "now"),
         _ => false,
     }
