@@ -390,7 +390,7 @@ impl<'a> Program<'a> {
         };
         let (mut base, mut offset, mut line) = (0i32, 0u8, 0);
         let mut enter = |line: u32| {
-            if line == 0 || line > LAST_LINE {
+            if line == 0 {
                 return;
             }
             let at = line as usize;
@@ -410,6 +410,9 @@ impl<'a> Program<'a> {
                 if delta != 0 || at == 0 {
                     offset = offset.wrapping_add(delta);
                     line = base.wrapping_add(i32::from(offset)).max(0) as u32;
+                    if line > LAST_LINE {
+                        line = 0;
+                    }
                     enter(line);
                 }
                 self.lines.push(line);

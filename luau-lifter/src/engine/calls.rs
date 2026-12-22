@@ -468,7 +468,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let Some(creation) = self.site(id) else { return false };
             let Some(home) = self.raw(creation.home) else { return false };
             let made = home.ir.by_pc[creation.pc.index()];
-            let reg = home.ir.value(ValueId(home.ir.op(made).writes.start)).reg;
+            // Nothing may reach it.
+            let [Value { reg, .. }, ..] = home.ir.values[home.ir.op(made).writes.range()] else { return false };
             let behind = &home.ir.ops[made.index() + 1..];
             let first = behind.iter().find_map(|op| {
                 let frame = matches!(op.code, LOP_CALL | LOP_NAMECALL).then(|| Word::from(home.ir.code[op.pc.index()]).a);
