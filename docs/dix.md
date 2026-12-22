@@ -1,114 +1,115 @@
-# DIX — Chỉ số trí tuệ của decompiler Luau
+# DIX, the Luau decompiler index
 
-DIX (Decompiler Intelligence Index) cho mỗi decompiler Luau một con số, làm theo cách của
-các chỉ số tổng hợp cho mô hình ngôn ngữ: nhiều bài đánh giá độc lập, mỗi bài chấm 0–100
-trên một bộ đầu vào đã chốt trước, chỉ số là trung bình của chúng. Tốc độ đo riêng, không
-cộng vào chỉ số.
+DIX (Decompiler Intelligence Index) gives every Luau decompiler one number. It works like the
+composite indexes for language models: independent evaluations, each scored 0 to 100 on a set of
+inputs that is fixed first, and the index is their mean. Speed is measured on its own and is not
+part of the index.
 
-Mã nằm ở `scripts/dix.py`. Bộ fuzz mới nằm ở `scripts/emi_fuzz.py`.
+[See the board](https://kiet1308.github.io/Tovek/dix/). The scorer is `scripts/dix.py`, and the
+tool that changes programs for the EMI evaluation is `scripts/emi_fuzz.py`.
 
-## Chín bài đánh giá
+## The nine evaluations
 
-| Bài | Nhóm | Đo gì | Bộ đầu vào |
+| Evaluation | Group | What it measures | Inputs |
 |---|---|---|---|
-| DIX-Run | Đúng | Đầu ra biên dịch lại rồi chạy cho y hệt bản gốc: lời in, giá trị trả về, lỗi, và từng lời gọi thư viện (tên, đối số, kết quả) | 210 chương trình benchmark của Luau × `-O0/-O1/-O2`, có thông tin dòng |
-| DIX-Strip | Đúng | Như trên, bytecode không có thông tin debug | 210 chương trình ở `-O2 -g0` |
-| DIX-Fuzz | Đúng | Như trên, chương trình sinh ngẫu nhiên có kiểu (`fuzz_roundtrip.py`) | 300 seed mới, mỗi seed một mức biên dịch |
-| DIX-EMI | Đúng | Như trên, biến thể EMI của chương trình thật (`emi_fuzz.py`) | 2 biến thể mỗi chương trình, `-O2` có và không có debug |
-| DIX-Valid | Bền | Có đầu ra, không treo, không crash, và đầu ra biên dịch lại được | Mọi đầu vào (2.111 tệp bytecode) |
-| DIX-Struct | Đẹp | Cấu trúc giống mã gốc (`source_fidelity.py`, đã chuẩn hoá phong cách) | 171 module mã nguồn mở + 210 chương trình, `-O2 -g1` |
-| DIX-Read | Đẹp | Dễ đọc so với mã gốc: tên tự sinh (đánh số theo vai trò như `v1`, `arg1`, `Argument1` hay theo kiểu như `num1`, `tbl1`, `Table1`), độ dài (chuỗi ngắt bằng `\z` tính một dòng), độ lồng, các mẫu xấu (vòng lặp chạy một lần, nhánh rỗng, `== true`, `not not`, `do` thừa) | như trên |
-| DIX-Inline | Đẹp | Lời gọi mà Luau `-O2` đã inline, đầu ra gọi lại được: F1 giữa số lời gọi trong đầu ra và trong mã gốc, theo từng cặp (hàm gọi, hàm bị inline) lấy từ nhãn của trình biên dịch | các cặp có inline trong bộ trên |
-| DIX-Names | Đẹp | Tên biến cục bộ của mã gốc mà đầu ra cũng khai báo (`-g1` không chứa tên biến) | như trên |
+| Run | Correct | The output, compiled again and run, does exactly what the original did: what it prints, what it returns, its errors, and every library call (name, arguments, results) | 210 of Luau's benchmark programs at `-O0`, `-O1` and `-O2`, with line info |
+| Strip | Correct | The same, for bytecode without debug info | The 210 programs at `-O2 -g0` |
+| Fuzz | Correct | The same, for typed random programs (`fuzz_roundtrip.py`) | 300 new seeds, one compiler profile each. The 297 programs that Luau itself runs cleanly count |
+| EMI | Correct | The same, for changed copies of the real programs (`emi_fuzz.py`) | Up to two variants of each program at `-O2`, with and without debug info |
+| Valid | Robust | There is output, without a crash or a hang, and it compiles | Every input: 2,111 different bytecode files |
+| Struct | Readable | The structure matches the source (`source_fidelity.py`, with style normalized) | 171 open source modules and the 210 programs, `-O2 -g1` |
+| Read | Readable | How easy it is to read next to the source: made-up names (numbered by role, like `v1`, `arg1` and `Argument1`, or by type, like `num1`, `tbl1` and `Table1`), length, nesting, and leftovers nobody would write (loops that run once, empty branches, `== true`, `not not`, a needless `do`). A string wrapped with `\z` is one line, and block comments are not lines of code | The same |
+| Inline | Readable | Calls that Luau inlined at `-O2` and the output makes again: the F1 score between the calls in the output and in the source, for each pair of calling and inlined function. The right answers come from labels the compiler prints | The pairs with inlining in the same set |
+| Names | Readable | Local variable names of the source that the output declares too (`-g1` does not hold them) | The same |
 
-Đầu ra không biên dịch lại được thì được 0 điểm ở mọi bài nhóm Đẹp. Decompiler không thể
-"ăn gian" bằng cách từ chối tệp khó.
+Output that does not compile scores 0 in every readable evaluation, so a decompiler gains nothing
+by refusing the hard files.
 
-## Cách tính điểm
+## Scoring
 
-- **Nhóm Đúng và Bền chấm theo độ tin cậy**, không theo tỉ lệ qua. Với decompiler, một đầu
-  ra sai nguy hiểm hơn nhiều so với một đầu ra xấu: người đọc bị dẫn sai mà không biết.
-  Điểm là xác suất **10 tệp liên tiếp đều đúng**: `100 × p¹⁰` với `p` là tỉ lệ qua (giống
-  cách đo pass^k của τ-bench). Qua 98,3% được 84 điểm, 99,7% được 97, qua hết được 100.
-  Tỉ lệ qua thô vẫn được ghi cạnh điểm (`pass_rates` trong `scores.json`).
-- **Nhóm Đẹp chấm thẳng 0–100.**
-- **Chỉ số DIX** là trung bình cộng của chín bài.
-- **Chỉ số Holdout** là trung bình của DIX-Fuzz và DIX-EMI. Hai bộ này được sinh mới cho mỗi
-  lần chốt đề, nên không decompiler nào được phát triển dựa trên chúng. Các bộ còn lại
-  (chương trình benchmark, module công khai) Tovek đã dùng khi phát triển, tương tự chuyện
-  "nhiễm đề" của benchmark LLM. Holdout là con số công bằng nhất khi so với decompiler khác.
-- **Tốc độ** là trung vị thời gian một tệp, một luồng, gồm cả khởi động tiến trình. Với
-  decompiler gọi qua API, con số gồm cả mạng nên chỉ để tham khảo.
+- **Correct and robust evaluations score reliability**, not the share that passed. Wrong output
+  costs more than ugly output: whoever reads it is misled and does not know. The score is the
+  chance that **ten files in a row are all right**, `100 × p¹⁰` for a pass rate `p` (the way
+  pass^k in τ-bench scores agents). Passing 98.3% gives 84 points, 99.7% gives 97, everything
+  gives 100. The plain rates stay beside the scores (`pass_rates` in `scores.json`).
+- **Readable evaluations** score 0 to 100 directly.
+- **DIX** is the plain mean of the nine.
+- **Holdout** is the mean of Fuzz and EMI. Both are made fresh for each round, so no decompiler
+  was developed against them. Tovek was developed with the other sets, much like a language model
+  that has seen the exam. Holdout is the fairest number for comparing Tovek with somebody else.
+- **Speed** is the median time of one file on one thread, with the start of the process. For a
+  web service it includes the network, so take it as a hint.
 
-## Chạy
+## Run it
 
-```bash
-L=target/tovek-v3-research
-# 1. Chốt đề (một lần): biên dịch, chạy bản gốc lấy kết quả mẫu, sinh biến thể EMI, lấy nhãn inline.
-python scripts/dix.py prepare --out RUN --bench $L/luau/bench --vendor $L/vendor \
-    --public target/review-pr14-pr15/public15.tsv --compiler $L/luau-build/luau-compile.exe \
-    --vm $L/vm-build/benchmark-vm.exe --ast $L/luau-build/luau-ast.exe \
-    --labeled target/architecture-lab-7378e6a/label-build/luau-compile.exe
-# 2. Cho từng decompiler dịch mọi đầu vào (có thể chạy nhiều lần, kết quả được giữ lại).
-python scripts/dix.py collect --out RUN --tool "Tovek V3 Beta=path/luau-lifter.exe {input}"
-python scripts/dix.py collect --out RUN --tool "luacid=http-raw https://api.luacid.dev/decompile" --rpm 55
-python scripts/dix.py collect --out RUN --tool "lua.expert v2=http-json https://api.lua.expert/v1/decompile" --rpm 55
-# 3. Chấm và in bảng (board.html và dix-scores.csv cho trang bảng xếp hạng nằm trong RUN).
+You need the Luau compiler, its AST tool and the isolated VM, built as in the
+[README](../README.md#reproducible-decompiler-benchmark), plus two more things that are only used
+to know the right answers:
+
+```sh
+# a second compiler that says which calls it inlined
+python scripts/inline_oracle.py prepare /path/to/luau out/luau-labeled
+cmake -S out/luau-labeled -B out/labeled-build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+cmake --build out/labeled-build --target Luau.Compile.CLI --parallel 4
+
+# the list of open source modules; out/vendor holds their repositories, one folder each,
+# at the commits named in docs/source_corpus_v2.json
+python -c "import json; [print('public-O2', *'----', s['repo'] + '/' + s['file'], sep='\t') for s in json.load(open('docs/source_corpus_v2.json', encoding='utf8'))['sources']]" > out/public.tsv
+```
+
+Then:
+
+```sh
+# 1. Make the test set, once: compile, run the originals, make the EMI variants, collect the labels.
+python scripts/dix.py prepare --out RUN --bench /path/to/luau/bench --vendor out/vendor \
+    --public out/public.tsv --compiler out/luau-build/luau-compile --ast out/luau-build/luau-ast \
+    --vm out/benchmark-vm/benchmark-vm --labeled out/labeled-build/luau-compile
+
+# 2. Let each decompiler translate every input. Results are kept, so this can run again later.
+python scripts/dix.py collect --out RUN --tool "Mine=./my-decompiler {input}"
+python scripts/dix.py collect --out RUN --tool "A service=http-raw https://example.com/decompile" --rpm 55
+
+# 3. Score, and write the board (board.html and dix-scores.csv in RUN).
 python scripts/dix.py score --out RUN
 python scripts/dix.py board --out RUN
 ```
 
-Thêm một decompiler:
+- **A command line tool:** `--tool "Name=command {input}"`. `{input}` is the path of a raw
+  bytecode file, as `luau-compile --binary` writes it, with plain opcodes. Add `{output}` if the
+  command writes a file. Otherwise its standard output is read.
+- **A web service:** `http-raw URL` posts the bytes, `http-json URL` posts
+  `{"script": "<base64>"}`. `--rpm` limits the requests per minute. After a 429 or 5xx answer it
+  waits as long as the service asks, then tries again.
+- A decompiler that only reads Roblox's encoded opcodes needs a small wrapper that encodes the
+  file first.
 
-- **Chương trình dòng lệnh:** `--tool "Tên=lệnh {input}"`. `{input}` là đường dẫn tệp bytecode
-  thô (như `luau-compile --binary` ghi ra, opcode không mã hoá). Nếu lệnh ghi ra tệp thì dùng
-  `{output}`, nếu không thì lấy stdout.
-- **Dịch vụ HTTP:** `http-raw URL` gửi thẳng các byte, `http-json URL` gửi
-  `{"script": "<base64>"}`. `--rpm` giữ số lần gọi mỗi phút. Gặp lỗi 429 hay 5xx thì chờ
-  đúng thời gian dịch vụ yêu cầu rồi thử lại.
-- Decompiler chỉ nhận bytecode Roblox đã mã hoá opcode thì cần một lệnh bọc ngoài đổi định
-  dạng trước khi gọi.
+## The two fuzzers
 
-## Fuzz
+- **`fuzz_roundtrip.py`** writes programs from a typed grammar. Its shapes come from mistakes we
+  have met: variables held by closures, metamethods, several return values, inlined helpers and
+  more. It can shrink a failing program.
+- **`emi_fuzz.py`** changes real programs, after EMI testing (Le et al., PLDI 2014). Five kinds of
+  insertion keep what the program prints and change its bytecode a lot: a dead branch copied from
+  a statement above, a dead exit (`break`, `continue`, `return`), a loop that runs once, a guard,
+  and an expression moved into a helper, which `-O2` inlines again and a decompiler should find.
 
-Có hai bộ fuzz, bổ sung cho nhau:
+  `DIX_OFF` is a global the program never sets. It is `nil` when the program runs, and the
+  compiler cannot know that. Every variant is run first, and one that prints something else than
+  its original (for example because an error message holds a line number) is dropped. A variant
+  that fails is shrunk to the fewest insertions that still fail.
 
-- **`fuzz_roundtrip.py`** (đã có): sinh chương trình từ ngữ pháp có kiểu. Các họ cấu trúc
-  lấy từ những lỗi từng gặp (biến bị closure giữ, metamethod, nhiều giá trị trả về, hàm phụ
-  bị inline, ...). Có bộ thu nhỏ lỗi.
-- **`emi_fuzz.py`** (mới): biến đổi chương trình thật theo kiểu EMI (Le và cộng sự, PLDI 2014).
-  Năm phép chèn giữ nguyên những gì chương trình in ra nhưng làm đổi hẳn bytecode:
-  - nhánh chết chép từ một câu lệnh phía trên;
-  - lối thoát chết (`break`, `continue`, `return`);
-  - vòng lặp chạy một lần;
-  - nhánh bảo vệ;
-  - biểu thức tách thành hàm phụ, để `-O2` inline lại và bộ khôi phục lời gọi phải tìm ra.
-
-  `DIX_OFF` là một biến toàn cục mà chương trình không bao giờ gán: lúc chạy là `nil`, còn
-  trình biên dịch không biết trước. Mỗi biến thể được chạy thử trước. Biến thể nào in khác
-  chương trình gốc (ví dụ vì vị trí dòng trong thông báo lỗi) thì bị loại. Biến thể sai được
-  thu về số phép chèn ít nhất vẫn còn sai.
-
-  Ví dụ:
-
-  ```bash
-  python scripts/emi_fuzz.py --bench $L/luau/bench --compiler ... --vm ... --ast ... \
-      --tool "path/luau-lifter.exe {input}" --variants 8 --operators 12 --seed 11 \
-      --work target/emi --report target/emi.json
+  ```sh
+  python scripts/emi_fuzz.py --bench /path/to/luau/bench --compiler ... --vm ... --ast ... \
+      --tool "path/to/luau-lifter {input}" --variants 8 --operators 12 --seed 11 \
+      --work out/emi --report out/emi.json
   ```
 
-  Lần chạy đầu (8 biến thể × 211 chương trình, tối đa 12 phép chèn) tìm ra một lỗi sai mã
-  có từ trước: vòng `repeat ... until` trong một hàm viết trải cả tệp mất lối thoát. Lỗi đã
-  được sửa ở commit `1b84912`.
+## Limits
 
-## Giới hạn
-
-- Bộ thử là thư viện công khai và chương trình benchmark, chưa có script game Roblox thật, vì
-  máy ảo dùng để kiểm không có API Roblox. Muốn đo trên script game thì thêm một bộ holdout
-  riêng (bytecode cùng mã nguồn gốc) vào bước `prepare`.
-- Điểm Read là heuristic có trọng số cố định (tên 35%, độ dài 25%, độ lồng 20%, mẫu xấu
-  20%). Nó không thay được người đọc. Hướng tiếp theo là thêm một bài chấm bằng LLM theo
-  từng cặp, như DecompileBench, kèm kiểm tra độ lệch giữa các lần chấm.
-- DIX-Names thấp với mọi decompiler (khoảng 20–25), vì `-g1` không chứa tên biến cục bộ: bài
-  này đo khả năng đoán tên, phần còn lại rất nhiều.
-- Chạy thử chỉ chứng minh những đường mã thật sự được chạy tới.
+- The inputs are public libraries and benchmark programs, not Roblox game scripts, because the VM
+  used for checking has no Roblox API.
+- Read is a formula with fixed weights: names 35%, length 25%, nesting 20%, leftovers 20%. It does
+  not replace a person.
+- Names is low for every decompiler: the best on the board has 24.6. The bytecode does not hold the
+  names of local variables, so this evaluation only measures good guesses.
+- Running a program proves only the paths that ran.

@@ -92,6 +92,10 @@ TOKEN_BUDGET = 16_000_000
 GENERATED = re.compile(r"^(?:[vp]|(?:v|p|var|arg|args|l|u|r|reg|upval|upv|loc|local|tmp|unk|val|slot|t|a|f|fn|func|n|num|int|str|tbl|bool)_?\d+_?"
                        r"|(?:Value|Argument|Table|Index|Boolean|Number|Key|Condition|String|Function)\d+)$")
 
+# A block comment, or (group 2) what may hold the same characters and is not one.
+BLOCK_COMMENT = re.compile(r"""--\[(=*)\[.*?\]\1\]|(--[^\n]*|\[(=*)\[.*?\]\3\]"""
+                           r"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)""", re.S)
+
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -271,6 +275,7 @@ def shape(tree, text):
     names = bindings(tree)
     stats["generated"] = sum(1 for n in names if GENERATED.match(n))
     stats["bindings"] = len(names)
+    text = BLOCK_COMMENT.sub(lambda match: match.group(2) or "", text)
     lines = [line.strip() for line in text.splitlines()]
     # A string wrapped with `\z` is one line of code however long it is.
     stats["lines"] = sum(1 for before, line in zip([""] + lines, lines)
