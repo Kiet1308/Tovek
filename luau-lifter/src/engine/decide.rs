@@ -8,7 +8,17 @@
 //! stands at one operation: a store, a call for nothing, the operation whose
 //! results it keeps, the last entry of a literal, the first test of a choice.
 
-use super::ssa::*;
+use super::{program::Program, ssa::*};
+
+mod assign;
+mod cells;
+pub(in crate::engine) mod flow;
+mod literals;
+mod operands;
+mod order;
+mod place;
+mod variables;
+mod webs;
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -134,8 +144,9 @@ pub(in crate::engine) enum End {
     Return,
 }
 
-/// A jump past code: the blocks `body..tail` hold exits to `join` that skip
-/// `tail..join`. Only copies of helpers whose call cannot be put back need it.
+/// A jump past code: the statement `body..tail` holds exits that skip
+/// `tail..join`, a list of statements. Only copies of helpers whose call cannot
+/// be put back need it. By where they begin, outer ones first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Tail {
     pub body: BlockId,
@@ -153,9 +164,13 @@ pub(in crate::engine) enum How {
     Unset(ValueId),
     /// The one statement of the tail is written on every way that gets there.
     Repeat,
-    /// `if not found then tail end`, with a flag the exits set. The variable is
-    /// made after the control flow is known.
+    /// `if not found then tail end`, with a flag the exits set. Several tails
+    /// can have one: an exit out of more than one statement skips the rest of
+    /// each. The first of them declares it, `false`, above its body.
     Flag(VarId),
+    /// `if found then break end`: the exits of the loop `body..tail` go on out
+    /// of the loop around it. Skips nothing by itself: `join` is `tail`.
+    Further(VarId),
 }
 
 /// Where a variable is declared.
@@ -245,6 +260,9 @@ pub(in crate::engine) struct Plan {
     pub vars: Vec<Var>,
     /// Beside [`Ir::ops`].
     pub acts: Vec<Act>,
+    /// Beside [`Ir::ops`]: a comparison of which the second operand stands
+    /// first: `>` or `>=`, which Luau turns round.
+    pub reversed: Vec<bool>,
     pub literals: Vec<Literal>,
     pub entries: Vec<OpId>,
     pub multiples: Vec<Multiple>,
@@ -279,14 +297,29 @@ pub(in crate::engine) enum Style {
 
 /// What [`flow`] has to know about values to tell an operand from a statement.
 /// Made before it from facts alone; an order that cannot be kept adds a cut.
+/// [`Plan::acts`] stand there too, as they are if the control flow has nothing
+/// against it: `Place` for all that can be an operand, `Store` and `Statement`
+/// for all that cannot.
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Operands {
     /// Beside [`Ir::values`]: has to be a variable, whoever reads it.
     pub forced: Vec<bool>,
-    /// Beside [`Ir::ops`]: the literal a store is an entry of.
+    /// Beside [`Ir::values`]: how many operands it is. An operation that says
+    /// nothing has none, and an entry of a literal does not read the table.
+    pub uses: Vec<u32>,
+    /// Beside [`Ir::values`]: the last operation it is an operand of.
+    pub reader: Vec<OpId>,
+    /// Beside [`Ir::values`]: in a variable that closures share.
+    pub shared: Vec<bool>,
+    /// Beside [`Ir::values`]: a closure has it.
+    pub captured: Vec<bool>,
+    /// Beside [`Ir::ops`]: the literal in [`Plan::literals`] a store is an
+    /// entry of, or a table op makes.
     pub entry: Vec<LiteralId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
+    /// Stores into tables that are no entries, nor is what follows them.
+    pub closes: Vec<OpId>,
 }
 
 /// A stretch of the program in which a variable can be declared: the function,
@@ -296,7 +329,9 @@ pub(in crate::engine) struct Range {
     /// The range around it; the function's own is its own parent.
     pub parent: u32,
     pub depth: u32,
-    /// The statement of the parent it belongs to: arms of one `if` share it.
+    /// The statement of the parent it belongs to: the first test of an `if`,
+    /// whose arms share it, the header of a `for`, the jump back of any other
+    /// loop.
     pub opener: OpId,
     pub first: BlockId,
     pub end: BlockId,
@@ -328,5 +363,127 @@ impl Plan {
 
     pub fn literal(&self, id: LiteralId) -> &[OpId] {
         &self.entries[self.literals[id.index()].entries.range()]
+    }
+}
+
+/// Storage that goes from function to function.
+#[derive(Default)]
+pub(in crate::engine) struct Workspace {
+    spare: Vec<Plan>,
+    operands: Operands,
+    ranges: Ranges,
+    flow: flow::Workspace,
+    webs: webs::Webs,
+    cells: cells::Cells,
+    tables: literals::Tables,
+    variables: variables::Variables,
+    order: order::Order,
+}
+
+impl Workspace {
+    /// Take the storage of a plan nobody needs any more.
+    pub fn recycle(&mut self, plan: Plan) {
+        self.spare.push(plan);
+    }
+
+    /// Begin a function: no condition of it is cut yet.
+    pub fn uncut(&mut self, ir: &Ir<'_>) {
+        self.operands.cut.clear();
+        self.operands.cut.resize(ir.blocks.len(), false);
+        self.operands.closes.clear();
+    }
+
+    pub fn operands(&self) -> &Operands {
+        &self.operands
+    }
+
+    /// Where the blocks of the function decided last stand.
+    pub fn ranges(&self) -> &Ranges {
+        &self.ranges
+    }
+}
+
+/// Decide a function. A plan in the plain style is right by the way it is
+/// made; one that is meant to be read may still fail the checks.
+pub(in crate::engine) fn decide(
+    program: &Program<'_>,
+    ir: &Ir<'_>,
+    style: Style,
+    work: &mut Workspace,
+) -> Result<Plan, Fault> {
+    let mut plan = work.spare.pop().unwrap_or_default();
+    work.uncut(ir);
+    loop {
+        control(program, ir, work, &mut plan)?;
+        let Workspace { operands, ranges, webs, variables, order, .. } = &mut *work;
+        variables.find(program, ir, style, operands, webs, &mut plan, ranges);
+        assign::find(ir, operands, variables, &mut plan);
+        variables.stores(ir, &plan);
+        let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
+        walk.settle();
+        if order.stuck {
+            return Err(Pc(0).fault("an order no statements can have"));
+        }
+        // A statement inside a condition or a chosen value ends it there, and
+        // one inside a literal can end that. Each does so once.
+        if order.cuts.is_empty() && order.closes.is_empty() {
+            break;
+        }
+        order.cuts.sort_unstable();
+        order.cuts.dedup();
+        for &block in &order.cuts {
+            if std::mem::replace(&mut operands.cut[block.index()], true) {
+                return Err(ir.op(OpId(ir.block(block).ops.start)).pc.fault("an order no source has"));
+            }
+        }
+        order.closes.sort_unstable();
+        order.closes.dedup();
+        for &entry in &order.closes {
+            match operands.closes.binary_search(&entry) {
+                Ok(_) => return Err(ir.op(entry).pc.fault("an order no literal has")),
+                Err(at) => operands.closes.insert(at, entry),
+            }
+        }
+    }
+    work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
+    plan.make_flags();
+    Ok(plan)
+}
+
+/// The control flow alone, and what it needs to know about the values.
+pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut Workspace, plan: &mut Plan) -> Result<(), Fault> {
+    let Workspace { operands, ranges, flow, webs, cells, tables, .. } = work;
+    plan.clear();
+    operands.reset(ir);
+    webs.reset(ir.values.len());
+    cells::find(ir, operands, webs, cells);
+    operands.find(ir, plan);
+    if program.proto(ir.proto()).ops.any(literals::TABLES) {
+        tables.find(program, ir, operands, plan);
+    }
+    flow::flow(ir, operands, flow, plan, ranges)
+}
+
+impl Plan {
+    /// The flags of the tails were only counted: make them variables.
+    fn make_flags(&mut self) {
+        let base = self.vars.len() as u32;
+        for tail in &mut self.tails {
+            let (How::Flag(var) | How::Further(var)) = &mut tail.how else { continue };
+            var.0 += base;
+            // Their tail declares them.
+            let flag = Var { home: Home::At(OpId::NONE), reg: Reg(u8::MAX), range: RangeId::NONE, shared: false, invented: true };
+            self.vars.resize(self.vars.len().max(var.index() + 1), flag);
+        }
+    }
+
+    fn clear(&mut self) {
+        macro_rules! emptied {
+            ($($name:ident),+) => {{ $(self.$name.clear();)+ }};
+        }
+        emptied!(
+            reads, variable, vars, acts, reversed, literals, entries, multiples, stores, scopes, nodes, choices, chosen,
+            loops, tails, ends, line
+        );
     }
 }

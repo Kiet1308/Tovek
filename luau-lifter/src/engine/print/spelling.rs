@@ -44,7 +44,12 @@ impl Place {
     /// Of the operands of an operator.
     pub fn of(op: Binary) -> Self {
         match op {
-            Binary::Equal | Binary::NotEqual | Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual
+            Binary::Equal
+            | Binary::NotEqual
+            | Binary::Less
+            | Binary::LessEqual
+            | Binary::Greater
+            | Binary::GreaterEqual
             | Binary::Concat => Self::Alone,
             _ => Self::Operand,
         }
@@ -100,7 +105,13 @@ impl Spelled {
         match self {
             Self::Fraction(..) | Self::Turns(_) | Self::PiOver(_) | Self::PerPi => 6,
             Self::Degrees(_) => 9,
-            _ => if negative { 7 } else { 9 },
+            _ => {
+                if negative {
+                    7
+                } else {
+                    9
+                }
+            }
         }
     }
 
@@ -231,7 +242,8 @@ fn lowest(number: f64) -> Option<Fraction> {
     }
     let mut buffer = ryu::Buffer::new();
     let decimal = buffer.format_finite(number);
-    let digits = decimal.bytes().take_while(|&byte| byte != b'e').filter(u8::is_ascii_digit).skip_while(|&digit| digit == b'0');
+    let digits =
+        decimal.bytes().take_while(|&byte| byte != b'e').filter(u8::is_ascii_digit).skip_while(|&digit| digit == b'0');
     if digits.count() < MIN_DIGITS {
         return None;
     }

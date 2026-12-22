@@ -73,7 +73,7 @@ impl Builder<'_, '_> {
                         return Err(op.pc.fault("a loop that is not entered at its start"));
                     }
                     looping |= live;
-                } else if target <= source {
+                } else if live && target <= source {
                     return Err(op.pc.fault("a jump backwards that is no loop"));
                 }
                 ir.blocks[target.index()].live |= live;
@@ -130,7 +130,10 @@ impl Builder<'_, '_> {
             let last = OpId(block.ops.end - 1);
             let alone = || (block.ops.range()).all(|op| op == last.index() || self.ir.ops[op].form == Form::Dead);
             let lands = match self.ir.op(last).code {
-                LOP_JUMP if alone() => self.ir.blocks[self.ir.edges[block.out.start as usize].target.index()].lands,
+                // One that goes back is dead.
+                LOP_JUMP if alone() && self.ir.edges[block.out.start as usize].target.index() > at => {
+                    self.ir.blocks[self.ir.edges[block.out.start as usize].target.index()].lands
+                }
                 LOP_RETURN if alone() => self.given(last),
                 _ => at as u32,
             };
@@ -155,10 +158,12 @@ impl Builder<'_, '_> {
             let written = &mut work.written[op.block.index()];
             (first..first.saturating_add(many)).for_each(|reg| written.insert(reg));
             if let Form::Restored(at) = op.form {
-                ir.restored[at as usize].results.iter().for_each(|reg| written.insert(reg.0));
+                let call = &ir.restored[at as usize];
+                call.results.iter().for_each(|reg| written.insert(reg.0));
                 for &word in &ir.code[op.pc.index()..op.end.index()] {
                     let (first, many) = clobbered(Word::from(word));
-                    (first..first.saturating_add(many)).for_each(|reg| written.insert(reg));
+                    let changed = (first..first.saturating_add(many)).filter(|&reg| !call.keeps.contains(&Reg(reg)));
+                    changed.for_each(|reg| written.insert(reg));
                 }
             }
         }

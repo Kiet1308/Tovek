@@ -1,5 +1,110 @@
-use super::Job;
+//! `check`: every function planned and its plan proved. With `+plain`: in the
+//! plain style. Counts functions, not files. `refused`: the functions whose
+//! plan was refused, with their operations and the plan. `mutants`: wrong plans
+//! and what the checks say to them.
 
-pub(super) fn run(_mode: &str, _job: &Job) -> Option<Result<String, String>> {
-    None
+mod mutants;
+
+use super::Job;
+use crate::engine::{
+    check,
+    decide::{self, *},
+    program::Program,
+    ssa::{self, dump::dump, *},
+};
+use std::{collections::BTreeMap, sync::Mutex};
+
+/// By what came out: how often, and one place.
+static SEEN: Mutex<BTreeMap<String, (usize, String)>> = Mutex::new(BTreeMap::new());
+
+fn note(what: String, at: impl FnOnce() -> String) {
+    let mut seen = SEEN.lock().expect("the counts");
+    seen.entry(what).or_insert_with(|| (0, at())).0 += 1;
+}
+
+pub(super) fn report() -> Option<String> {
+    let mut seen: Vec<_> = std::mem::take(&mut *SEEN.lock().expect("the counts")).into_iter().collect();
+    seen.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
+    let rows = seen.iter().map(|(what, (count, at))| format!("  {count:7}  {what}   {at}\n"));
+    (!seen.is_empty()).then(|| rows.collect())
+}
+
+pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
+    let (mode, plain) = mode.strip_suffix("+plain").map_or((mode, false), |mode| (mode, true));
+    if mode == "mutants" {
+        return Some(job.chunk(|chunk, key| mutants::run(chunk, key, job.name.unwrap_or("?"), job.bytecode)));
+    }
+    if !matches!(mode, "check" | "refused") {
+        return None;
+    }
+    let style = if plain { Style::Plain } else { Style::Readable };
+    Some(job.chunk(|chunk, key| {
+        let mut out = String::new();
+        let program = Program::new(chunk, key, false);
+        let mut values = ssa::Workspace::default();
+        let (mut plans, mut checks) = (decide::Workspace::default(), check::Workspace::default());
+        for id in 0..chunk.functions.len() as u32 {
+            let place = |fault: Fault| format!("{} p{id} pc{}", job.name.unwrap_or("?"), fault.pc.0);
+            let ir = match ssa::build(&program, ProtoId(id), &[], &mut values) {
+                Ok(ir) => ir,
+                Err(fault) => {
+                    note(format!("ssa: {}", fault.reason), || place(fault));
+                    continue;
+                }
+            };
+            match decide(&program, &ir, style, &mut plans) {
+                Ok(plan) => {
+                    match check::check(&program, &ir, &plan, &mut checks) {
+                        Ok(()) => note("right".into(), String::new),
+                        Err(fault) => {
+                            note(format!("check: {}", fault.reason), || place(fault));
+                            if mode == "refused" {
+                                out += &format!("---- {}: {}\n{}{}\n", place(fault), fault.reason, dump(&ir), said(&plan));
+                            }
+                        }
+                    }
+                    plans.recycle(plan);
+                }
+                Err(fault) => note(format!("decide: {}", fault.reason), || place(fault)),
+            }
+            values.recycle(ir);
+        }
+        Ok(out)
+    }))
+}
+
+/// A plan in few lines: by operation what it says, by value its variable.
+fn said(plan: &Plan) -> String {
+    let id = |id: u32| if id == u32::MAX { "-".into() } else { id.to_string() };
+    let ids = |span: Span, of: &[OpId]| of[span.range()].iter().map(|op| op.0).collect::<Vec<_>>();
+    let mut out = String::from("acts");
+    for (at, act) in plan.acts.iter().enumerate().filter(|(_, act)| **act != Act::Nothing) {
+        out += &format!(" {at}:{act:?}{}", if plan.reversed[at] { "!" } else { "" });
+    }
+    out += "\nvalues";
+    for (at, var) in plan.variable.iter().enumerate().filter(|(_, var)| var.known()) {
+        out += &format!(" v{at}=x{}", var.0);
+    }
+    for (at, var) in plan.vars.iter().enumerate() {
+        out += &format!("\nx{at} r{} {:?}{}{}", var.reg.0, var.home, if var.shared { " shared" } else { "" }, if var.invented { " invented" } else { "" });
+    }
+    for (at, literal) in plan.literals.iter().enumerate() {
+        out += &format!("\nliteral {at}: op {} to {} {:?}", literal.table.0, literal.last.0, ids(literal.entries, &plan.entries));
+    }
+    for (at, multiple) in plan.multiples.iter().enumerate() {
+        out += &format!("\nmultiple {at}: call {} {:?}", id(multiple.call.0), ids(multiple.stores, &plan.stores));
+    }
+    for (at, end) in plan.ends.iter().enumerate().filter(|(_, end)| **end != End::Next) {
+        out += &format!("\nb{at}: {end:?}");
+    }
+    for (at, node) in plan.nodes.iter().enumerate() {
+        out += &format!("\nn{at}: {node:?}");
+    }
+    for part in [format!("{:?}", plan.choices), format!("{:?}", plan.loops), format!("{:?}", plan.tails), format!("{:?}", plan.scopes)] {
+        if part != "[]" {
+            out += &format!("\n{part}");
+        }
+    }
+    let short = |name: &str, text: String| text.replace(&format!("{name}(4294967295)"), "-");
+    ["VarId", "NodeId", "OpId", "ValueId", "EdgeId", "BlockId", "ChoiceId"].iter().fold(out, |text, name| short(name, text))
 }

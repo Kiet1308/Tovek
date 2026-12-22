@@ -3,7 +3,7 @@
 //! variables the compiler recorded and which globals are the libraries. One
 //! walk over the code gathers it.
 
-use super::ssa::{Pc, ProtoId, RangeId, Reg, Span};
+use super::ssa::{self, Capture, Pc, ProtoId, RangeId, Reg, Span};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -13,6 +13,7 @@ use crate::{
     instruction::Instruction,
     op_code::OpCode::{self, *},
 };
+use std::sync::OnceLock;
 
 /// A set of operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,6 +145,8 @@ pub(in crate::engine) struct Program<'a> {
     pub distinct_lines: u32,
     /// The compiler sent jumps to jumps straight to their end (O1 and O2).
     pub threads: bool,
+    /// Some operation is there that only O1 and O2 write.
+    pub optimized: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
     lines: Vec<u32>,
@@ -151,7 +154,16 @@ pub(in crate::engine) struct Program<'a> {
     slots: Vec<Slot>,
     /// By string: what a global of this name is.
     globals: Vec<u8>,
+    /// By slot: see [`Self::holds`].
+    held: OnceLock<Vec<Option<ProtoId>>>,
 }
+
+/// Without optimizations a constant has a register, and a global no path.
+const OPTIMIZED: Ops = Ops::of(&[
+    LOP_GETIMPORT, LOP_GETTABLEN, LOP_SETTABLEN, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK,
+    LOP_SUBRK, LOP_DIVRK, LOP_ANDK, LOP_ORK, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_FASTCALL,
+    LOP_FASTCALL1, LOP_FASTCALL2, LOP_FASTCALL2K, LOP_FASTCALL3, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_DUPCLOSURE,
+]);
 
 /// Bits of [`Program::globals`].
 const SEEN: u8 = 1;
@@ -183,11 +195,13 @@ impl<'a> Program<'a> {
             exact: false,
             distinct_lines: 0,
             threads: true,
+            optimized: false,
             libraries: !replaceable,
             lines: Vec::with_capacity(functions.iter().map(|f| f.instructions.len()).sum()),
             ranges: Vec::new(),
             slots: Vec::with_capacity(functions.iter().map(|f| usize::from(f.num_upvalues)).sum()),
             globals: vec![0; chunk.string_table.len()],
+            held: OnceLock::new(),
         };
         // By line: the first function with code there, counted from 1.
         let mut owners = Vec::new();
@@ -207,6 +221,7 @@ impl<'a> Program<'a> {
             this.walk(ProtoId(id as u32), function, &mut proto);
             this.protos.push(proto);
         }
+        this.optimized = this.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
         this.libraries &= !this.texts.environment;
         this.connect();
         this.record();
@@ -248,6 +263,11 @@ impl<'a> Program<'a> {
         self.chunk.string_table.get(index.checked_sub(1)?).copied()
     }
 
+    /// What the source calls a function.
+    pub fn name(&self, id: ProtoId) -> Option<&'a [u8]> {
+        self.string(self.function(id).function_name)
+    }
+
     /// Where a function is made in the code it was written in. Copies of the
     /// code around it make it elsewhere too.
     pub fn creation(&self, id: ProtoId) -> Option<&Creation> {
@@ -283,6 +303,40 @@ impl<'a> Program<'a> {
         })
     }
 
+    /// The one function an upvalue is wherever its function is made. Few ask, so
+    /// all are found when the first one does.
+    pub fn holds(&self, id: ProtoId, slot: u8) -> Option<ProtoId> {
+        self.held.get_or_init(|| self.find_held())[self.proto(id).slots.start as usize + usize::from(slot)]
+    }
+
+    fn find_held(&self) -> Vec<Option<ProtoId>> {
+        let mut held = vec![None; self.slots.len()];
+        let mut made = vec![false; self.protos.len()];
+        let mut work = ssa::Workspace::default();
+        // Outer functions first: their upvalues are known then.
+        for home in (0..self.protos.len() as u32).rev().map(ProtoId) {
+            if !self.proto(home).ops.has(LOP_CAPTURE) {
+                continue;
+            }
+            // What cannot be built is not printed either.
+            let Ok(ir) = ssa::build(self, home, &[], &mut work) else { continue };
+            for site in &ir.closures {
+                let first = !std::mem::replace(&mut made[site.child.index()], true);
+                let slots = self.proto(site.child).slots.range();
+                for (slot, capture) in slots.zip(&ir.captures[site.captures.range()]) {
+                    let function = match *capture {
+                        Capture::Value(value) => ir.function(value),
+                        Capture::Shared(_) => None,
+                        Capture::Parent(outer) => held[self.proto(home).slots.start as usize + usize::from(outer)],
+                    };
+                    held[slot] = function.filter(|_| first || held[slot] == function);
+                }
+            }
+            work.recycle(ir);
+        }
+        held
+    }
+
     /// Whether an import (the word behind GETIMPORT) or a global is a standard
     /// one nobody can change: reading it gives the same value at any time.
     pub fn fixed_import(&self, function: &Function, path: u32) -> bool {
@@ -296,12 +350,19 @@ impl<'a> Program<'a> {
 
     /// By the number of its name, which counts from 1.
     pub fn fixed_global(&self, name: usize) -> bool {
-        self.libraries && self.globals[name - 1] & (BUILTIN | WRITTEN) == BUILTIN
+        self.libraries && self.globals.get(name.wrapping_sub(1)).is_some_and(|known| known & (BUILTIN | WRITTEN) == BUILTIN)
     }
 
     /// Whether every member of the global is fixed.
     pub fn fixed_library(&self, name: usize) -> bool {
-        self.libraries && self.globals[name - 1] & (LIBRARY | WRITTEN) == LIBRARY
+        self.libraries && self.globals.get(name.wrapping_sub(1)).is_some_and(|known| known & (LIBRARY | WRITTEN) == LIBRARY)
+    }
+
+    /// Whether a global is the library of that name, also where nothing names
+    /// it yet.
+    pub fn is_library(&self, name: &[u8]) -> bool {
+        self.libraries
+            && self.chunk.string_table.iter().zip(&self.globals).all(|(&global, bits)| bits & WRITTEN == 0 || global != name)
     }
 
     /// Library functions keep the signatures they have at load.
@@ -500,7 +561,8 @@ impl<'a> Program<'a> {
             {
                 for local in &types.local_types {
                     // The type of a temporary is told for one operation.
-                    let first = function.instructions.get(local.start_pc).map_or(1, |&word| 1 + usize::from(opcode(word).has_aux()));
+                    let first = function.instructions.get(local.start_pc);
+                    let first = first.map_or(1, |&word| 1 + usize::from(opcode(word).has_aux()));
                     if local.end_pc > local.start_pc + first {
                         add(local.register, local.start_pc, local.end_pc, 0, true);
                     }
@@ -510,11 +572,11 @@ impl<'a> Program<'a> {
             // the shorter. A scope lists its variables in order, but the scope
             // around it comes later: of a loop's variable and one made from it
             // at the head of the body, the last one listed is the loop's.
+            const HEADERS: Ops = Ops::of(&[LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT]);
             let looped = |range: &Range| {
                 range.start.0 != 0
                     && matches!(function.instructions[range.start.index() - 1],
-                        Instruction::AD { op_code: LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT, a, .. }
-                            if range.reg.0 >= a)
+                        Instruction::AD { op_code, a, .. } if HEADERS.has(op_code) && range.reg.0 >= a)
             };
             found.sort_by_key(|(at, range)| {
                 (range.start, std::cmp::Reverse(range.end), if looped(range) { usize::MAX - at } else { *at })
@@ -582,4 +644,103 @@ fn is_library(name: &[u8]) -> bool {
         | b"NumberSequenceKeypoint" | b"NumberRange" | b"UDim" | b"UDim2" | b"Rect" | b"Ray" | b"Region3"
         | b"Region3int16" | b"BrickColor" | b"TweenInfo" | b"Random" | b"DateTime" | b"PhysicalProperties" | b"Font"
         | b"Faces" | b"Axes" | b"PathWaypoint" | b"RaycastParams" | b"OverlapParams" | b"SharedTable" | b"Content")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::input::Input;
+
+    fn with(bytes: &[u8], look: impl FnOnce(&Program<'_>, &dyn Fn(&str) -> ProtoId)) {
+        let Ok(Input::Program(program)) = Input::read(bytes, 1, Default::default()) else { panic!("no program") };
+        let chunk = program.into_chunk();
+        let program = Program::new(&chunk, 1, false);
+        look(&program, &|name| {
+            let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
+            ProtoId((0..program.protos.len() as u32).find(named).expect("a function of this name"))
+        });
+    }
+
+    const SHAPES: &[u8] = include_bytes!("../../tests/fixtures/ssa_shapes.luaubc");
+
+    #[test]
+    fn upvalues_are_followed_to_the_variables_they_are() {
+        with(SHAPES, |program, id| {
+            let (step, library, reset) = (id("step"), id("library"), id("reset"));
+            let main = program.main();
+            // `count` is written, by both functions that have it.
+            for writer in [step, reset] {
+                let slot = program.slots(writer)[0];
+                assert!(slot.written && !slot.readonly && slot.root.unwrap().shared);
+                assert_eq!(program.holds(writer, 0), None);
+            }
+            assert_eq!(program.slots(step)[0].root.unwrap().reg, program.slots(reset)[0].root.unwrap().reg);
+            // `lib`, then `step`.
+            let slots = program.slots(library);
+            assert!(slots.iter().all(|slot| slot.readonly && !slot.written && slot.root.unwrap().home == main));
+            assert_eq!((program.holds(library, 0), program.holds(library, 1)), (None, Some(step)));
+            assert_eq!(program.parent(library), Some(main));
+            assert!(program.made_once(library) && program.creation(main).is_none());
+            // Through a function that only hands it on.
+            assert!(program.slots(id("resetter"))[0].written);
+            assert!(program.proto(id("operands")).returns_one && !program.proto(id("written")).returns_one);
+        });
+    }
+
+    /// Luau never writes a copied value. If a chunk does, nothing is known.
+    #[test]
+    fn a_copy_that_is_written_is_not_constant() {
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        let named = |function: &Function| chunk.string_table[function.function_name - 1] == b"spin";
+        let spin = chunk.functions.iter().position(|function| function.function_name != 0 && named(function)).unwrap();
+        assert!(Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
+        for word in &mut chunk.functions[spin].instructions {
+            if let Instruction::BC { op_code: code @ LOP_GETUPVAL, .. } = word {
+                *code = LOP_SETUPVAL;
+            }
+        }
+        assert!(!Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
+    }
+
+    #[test]
+    fn a_library_is_fixed_until_the_chunk_writes_it() {
+        with(SHAPES, |program, _| {
+            let main = program.function(program.main());
+            let imports: Vec<_> = main.instructions.iter().filter_map(|word| match *word {
+                Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => Some(program.fixed_import(main, aux)),
+                _ => None,
+            }).collect();
+            // `math` and `shared`.
+            assert_eq!(imports, [true, true]);
+        });
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        assert!(!Program::new(&chunk, 1, true).standard());
+        let math = chunk.string_table.iter().position(|text| *text == b"math").unwrap() + 1;
+        assert!(Program::new(&chunk, 1, false).fixed_library(math));
+        // One store makes this one anybody's, and no other.
+        let main = &mut chunk.functions[chunk.main];
+        main.constants.push(Constant::String(math));
+        let store = Instruction::BC { op_code: LOP_SETGLOBAL, a: 0, b: 0, c: 0, aux: main.constants.len() as u32 - 1 };
+        main.instructions.extend([store, Instruction::BC { op_code: LOP_NOP, a: 0, b: 0, c: 0, aux: 0 }]);
+        let program = Program::new(&chunk, 1, false);
+        assert!(!program.fixed_library(math) && program.standard());
+        chunk.string_table.push(b"getfenv");
+        assert!(!Program::new(&chunk, 1, false).standard());
+    }
+
+    #[test]
+    fn lines_tell_which_functions_may_hold_a_copy() {
+        with(SHAPES, |program, id| {
+            assert_eq!(program.lines(id("step"))[0], 5);
+            assert!(program.lines_tell() && !program.proto(id("numbers")).shares_lines);
+        });
+        // The third function on the lines of the first.
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        let step = chunk.functions[0].abs_line_info_delta.clone();
+        chunk.functions[2].abs_line_info_delta = step;
+        assert!(Program::new(&chunk, 1, false).protos[2].shares_lines);
+    }
 }

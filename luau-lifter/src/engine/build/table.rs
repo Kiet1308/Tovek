@@ -1,0 +1,138 @@
+//! Table constructors with their entries. What belongs to one is decided; it
+//! is written where the last entry stands.
+
+use super::*;
+use crate::deserializer::constant::Constant;
+
+/// How many `nil` a list may have between its items before nobody can have
+/// written it.
+const LONGEST_GAP: usize = 255;
+
+impl Builder<'_, '_> {
+    pub(super) fn finish_literal(&mut self, id: LiteralId) {
+        let plan = self.plan;
+        let Literal { table, last, .. } = plan.literals[id.index()];
+        let value = ValueId(self.ir.op(table).writes.start);
+        let items = self.items(table, plan.literal(id));
+        let lines = self.lines(table);
+        let expr = self.push(Expr::Table { items }, lines);
+        if self.plan.variable[value.index()].known() {
+            self.put(value, expr, last, lines);
+        } else {
+            self.work.built[value.index()] = expr;
+        }
+    }
+
+    /// The entries of a table: those it is made with and those `entries` store.
+    pub(super) fn items(&mut self, table: OpId, entries: &[OpId]) -> List {
+        if self.ir.op(table).code == LOP_DUPTABLE { self.record(table, entries) } else { self.sized(entries) }
+    }
+
+    /// A table copied from a template: its keys in the order of the template,
+    /// with the constants it has and the values that are stored.
+    fn record(&mut self, table: OpId, entries: &[OpId]) -> List {
+        let ir = self.ir;
+        let start = self.tree.items.len();
+        match ir.constant(table) {
+            Some(Constant::Table(keys)) => keys.iter().for_each(|&key| self.field(table, key, None)),
+            Some(Constant::TableWithConstants(keys)) => {
+                for &(key, value) in keys {
+                    self.field(table, key, usize::try_from(value).ok().and_then(|value| ir.constants.get(value)));
+                }
+            }
+            _ => self.fail(table, "a template that is no table"),
+        }
+        let mut end = self.tree.items.len();
+        let mut next = start;
+        for &store in entries {
+            let key = match self.key(store) {
+                Key::Name(name) => name,
+                _ => {
+                    self.fail(store, "a store that is no field of the template");
+                    continue;
+                }
+            };
+            let value = self.read(store, ir.op(store).reads.len() - 1);
+            let item = Item { key: Key::Name(key), value, line: self.line(store) };
+            // The stores come in the order of the template. One to a field
+            // that is filled gives it a second time.
+            if let Some(at) = (next..end).find(|&at| self.tree.items[at].key == item.key) {
+                self.tree.items[at] = item;
+                next = at + 1;
+            } else if self.tree.items[start..next].iter().any(|other| other.key == item.key) {
+                self.tree.items.insert(next, item);
+                (next, end) = (next + 1, end + 1);
+            } else {
+                self.fail(store, "a store that is no field of the template");
+            }
+        }
+        List { start: start as u32, len: (end - start) as u32 }
+    }
+
+    /// A key of a template. The loader puts a zero where a store has to come.
+    fn field(&mut self, table: OpId, key: usize, value: Option<&Constant>) {
+        let name = self.text(table, self.ir.constants.get(key));
+        let value = if value.is_some() { self.constant(table, value) } else { Expr::Number(0.0) };
+        let value = self.push(value, Lines::default());
+        self.tree.items.push(Item { key: Key::Name(name), value, line: 0 });
+    }
+
+    /// The key a store of an entry names.
+    fn key(&mut self, store: OpId) -> Key {
+        let ir = self.ir;
+        match ir.op(store).code {
+            LOP_SETTABLEKS => Key::Name(self.text(store, ir.constant(store))),
+            LOP_SETTABLEN => {
+                let index = f64::from(Word::from(ir.word(store)).c) + 1.0;
+                Key::Value(self.push(Expr::Number(index), Lines::default()))
+            }
+            _ => {
+                let key = self.read(store, 1);
+                match self.tree.expr(key) {
+                    Expr::String(name) => Key::Name(name),
+                    _ => Key::Value(key),
+                }
+            }
+        }
+    }
+
+    /// A table made with a size: stores and lists as they come.
+    fn sized(&mut self, entries: &[OpId]) -> List {
+        let ir = self.ir;
+        let start = self.tree.items.len();
+        let mut listed = 0;
+        for (at, &store) in entries.iter().enumerate() {
+            let op = ir.op(store);
+            if op.code != LOP_SETLIST {
+                let key = self.key(store);
+                let value = self.read(store, op.reads.len() - 1);
+                let line = self.line(store);
+                self.tree.items.push(Item { key, value, line });
+                continue;
+            }
+            let first = (Word::from(ir.word(store)).aux as usize).wrapping_sub(1);
+            if first < listed || first - listed > LONGEST_GAP {
+                self.fail(store, "a SETLIST index far past the array its constructor fills");
+                break;
+            }
+            while listed < first {
+                let value = self.push(Expr::Nil, Lines::default());
+                self.tree.items.push(Item { key: Key::Next, value, line: 0 });
+                listed += 1;
+            }
+            let base = self.work.list.len();
+            self.read_all(store, 1);
+            // Only the last entry of all gives more than one.
+            if at + 1 == entries.len() {
+                self.cut_last(base, None, op.consumes.known());
+            }
+            listed += self.work.list.len() - base;
+            for index in base..self.work.list.len() {
+                let line = self.work.written.item(store, index - base);
+                self.tree.items.push(Item { key: Key::Next, value: self.work.list[index], line });
+            }
+            self.work.list.truncate(base);
+        }
+        List { start: start as u32, len: (self.tree.items.len() - start) as u32 }
+    }
+}

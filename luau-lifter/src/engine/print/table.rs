@@ -57,7 +57,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if self.trying() {
                 self.mode = mode;
                 let column = self.column();
-                self.steady &= column <= WIDTH - 3 && (hugs || on_line || few || short && short_calls && column <= ONE_LINE);
+                self.steady &=
+                    column <= WIDTH - 3 && (hugs || on_line || few || short && short_calls && column <= ONE_LINE);
             }
             return Ok(());
         }
@@ -88,8 +89,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn is_atomic(&self, mut id: Id) -> bool {
         loop {
             id = match self.tree.expr(id) {
-                Expr::Nil | Expr::True | Expr::False | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
-                | Expr::Local(_) | Expr::Global(_) => return true,
+                Expr::Nil
+                | Expr::True
+                | Expr::False
+                | Expr::Integer(_)
+                | Expr::String(_)
+                | Expr::Vector(_)
+                | Expr::Local(_)
+                | Expr::Global(_) => return true,
                 Expr::Number(number) => return self.spelling.of(number, Place::Alone).is_atomic(number),
                 Expr::Field { base, .. } => base,
                 Expr::Index { base, key } if self.is_atomic(key) => base,
@@ -123,7 +130,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.key(item)?;
             let start = self.column();
             self.entry(item, last)?;
-            let call = matches!(self.tree.expr(item.value), Expr::Call { .. } | Expr::Method { .. } | Expr::One(_) | Expr::Vector(_));
+            let call = matches!(
+                self.tree.expr(item.value),
+                Expr::Call { .. } | Expr::Method { .. } | Expr::One(_) | Expr::Vector(_)
+            );
             short &= !call || self.column() - start <= SHORT_CALL;
             self.put(if last { " }" } else { ", " });
         }
@@ -164,7 +174,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.key(item)?;
             // On a line of its own, a chain too long for it hangs.
             match self.tree.expr(item.value) {
-                Expr::Binary { .. } | Expr::And(_) | Expr::Or(_) | Expr::Select { .. } if !last || item.key != Key::Next => {
+                Expr::Binary { .. } | Expr::And(_) | Expr::Or(_) | Expr::Select { .. }
+                    if !last || item.key != Key::Next =>
+                {
                     self.hanging(item.value)?;
                 }
                 _ => self.entry(item, last)?,
@@ -221,7 +233,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// The most columns every row of a list of plain numbers fits in.
     fn even_rows(&mut self, items: &[Item]) -> bool {
-        if !items.iter().all(|item| item.key == Key::Next && matches!(self.tree.expr(item.value), Expr::Number(_) | Expr::Integer(_))) {
+        if !items.iter().all(|item| {
+            item.key == Key::Next && matches!(self.tree.expr(item.value), Expr::Number(_) | Expr::Integer(_))
+        }) {
             return false;
         }
         let mut widths = Vec::with_capacity(items.len());
@@ -236,9 +250,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.out.truncate(start);
         }
         let room = (WIDTH + 1).saturating_sub(4 * (self.at.level + 1));
-        let columns = [16, 12, 8, 6, 4, 3, 2].into_iter().find(|&columns| {
-            widths.chunks(columns).all(|row| row.iter().sum::<usize>() <= room)
-        });
+        let columns = [16, 12, 8, 6, 4, 3, 2]
+            .into_iter()
+            .find(|&columns| widths.chunks(columns).all(|row| row.iter().sum::<usize>() <= room));
         let Some(columns) = columns else { return false };
         self.rows.extend((0..items.len()).map(|at| if at % columns == 0 { Start::Line } else { Start::SameLine }));
         true
