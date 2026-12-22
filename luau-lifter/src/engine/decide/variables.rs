@@ -572,18 +572,22 @@ impl Ranges {
         range
     }
 
-    /// The statement of the outer range that has the inner one inside.
+    /// Above the statement of the outer range that has the inner one inside.
     fn below(&self, ir: &Ir<'_>, tails: &[Tail], outer: u32, mut inner: u32) -> OpId {
-        while self.ranges[inner as usize].parent != outer {
-            inner = self.ranges[inner as usize].parent;
-        }
-        let inner = &self.ranges[inner as usize];
         let start = |block: BlockId| OpId(ir.block(block).ops.start);
-        // What a jump skips begins with its first statement, so above it is
-        // above what jumps.
-        match tails.iter().find(|tail| inner.opener == start(inner.first) && tail.tail == inner.first) {
-            Some(tail) => start(tail.body),
-            None => inner.opener,
+        loop {
+            while self.ranges[inner as usize].parent != outer {
+                inner = self.ranges[inner as usize].parent;
+            }
+            let range = &self.ranges[inner as usize];
+            // What a jump skips begins with its first statement, so above it is
+            // above what jumps, and that can be skipped by another one.
+            let skipped = tails.iter().find(|tail| range.opener == start(range.first) && tail.tail == range.first);
+            let Some(tail) = skipped else { return range.opener };
+            inner = self.of[tail.body.index()];
+            if inner == outer {
+                return start(tail.body);
+            }
         }
     }
 }
