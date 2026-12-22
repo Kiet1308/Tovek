@@ -185,46 +185,81 @@ impl Finder<'_, '_> {
         if count == 0 || op.writes.range().skip(count).any(used) {
             return call;
         }
-        for (at, value) in op.writes.range().take(count).enumerate() {
-            let store = OpId(call.0 + 1 + at as u32);
-            let moved = ir.ops.get(store.index()).is_some_and(|next| {
-                next.block == op.block
-                    && ir.operands(store).last() == Some(&ValueId(value as u32))
-                    && match next.code {
-                        LOP_MOVE => {
-                            let to = ValueId(next.writes.start);
-                            let copied = self.plan.acts[store.index()] == Act::Forward
-                                && !framed(ir, self.operands.reader[to.index()], to);
-                            (copied || self.stores(store)) && ir.value(to).reg < ir.values[value].reg
-                        }
-                        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
-                            self.plan.acts[store.index()] == Act::Statement
-                        }
-                        _ => false,
-                    }
-            });
-            let once = self.operands.uses[value] == 1 && ir.values[value].joined == 0 && !self.operands.shared[value];
-            if !moved || !once || self.operands.captured[value] || ir.values[value].range.known() {
-                return call;
-            }
-        }
+        // Behind a call put back the results go to a frame first.
         let start = self.plan.stores.len();
-        self.plan.stores.extend((0..count as u32).map(|at| OpId(call.0 + 1 + at)));
+        let mut last = call;
+        let mut copies = 0;
+        for value in op.writes.range().take(count) {
+            let Some((store, between)) = self.result(ValueId(value as u32)).filter(|&(store, _)| store > last) else {
+                self.plan.stores.truncate(start);
+                return call;
+            };
+            self.plan.stores.push(store);
+            (last, copies) = (store, copies + between);
+        }
+        let end = OpId(last.0 + 1);
+        let stores = std::mem::take(&mut self.plan.stores);
+        let moves = |id: OpId| self.plan.acts[id.index()] == Act::Forward;
+        let between = (call.0 + 1..last.0).map(OpId).filter(|&id| moves(id) && !stores[start..].contains(&id)).count();
+        self.plan.stores = stores;
+        if ir.op(last).block != op.block || between != copies || (last.0 - call.0) as usize != copies + count {
+            self.plan.stores.truncate(start);
+            return call;
+        }
         self.operands.forced[op.writes.range()].fill(false);
         self.plan.acts[call.index()] = Act::Place;
-        for at in 0..if count == 1 { 0 } else { count as u32 } {
-            for value in ir.op(OpId(call.0 + 1 + at)).writes.range() {
-                self.operands.forced[value] = true;
-                self.plan.acts[call.index() + 1 + at as usize] = Act::Store;
-            }
-        }
         if count == 1 {
             // One result alone is an operand like any other.
             self.plan.stores.truncate(start);
-        } else {
-            self.assign(start, call);
+            return end;
         }
-        OpId(call.0 + 1 + count as u32)
+        for at in start..self.plan.stores.len() {
+            let store = self.plan.stores[at];
+            for value in ir.op(store).writes.range() {
+                self.operands.forced[value] = true;
+                self.plan.acts[store.index()] = Act::Store;
+            }
+        }
+        self.assign(start, call);
+        end
+    }
+
+    /// Where a result of a call is stored, and how many copies stand between.
+    fn result(&self, result: ValueId) -> Option<(OpId, usize)> {
+        let ir = self.ir;
+        let (mut value, mut copies) = (result, 0);
+        loop {
+            let at = value.index();
+            let once = self.operands.uses[at] == 1 && ir.value(value).joined == 0 && !self.operands.captured[at];
+            if !once || self.operands.shared[at] || ir.value(value).range.known() {
+                return None;
+            }
+            let store = self.operands.reader[at];
+            if ir.operands(store).last() != Some(&value) {
+                return None;
+            }
+            match ir.op(store).code {
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
+                    return (self.plan.acts[store.index()] == Act::Statement).then_some((store, copies));
+                }
+                LOP_MOVE if ir.op(store).form == Form::Plain => {}
+                _ => return None,
+            }
+            let to = ValueId(ir.op(store).writes.start);
+            let down = ir.value(to).reg < ir.value(value).reg;
+            if self.stores(store) {
+                return down.then_some((store, copies));
+            }
+            if self.plan.acts[store.index()] != Act::Forward {
+                return None;
+            }
+            let reader = self.operands.reader[to.index()];
+            let down_again = ir.op(reader).code == LOP_MOVE && self.goes_down(reader);
+            if down && !framed(ir, reader, to) && !down_again {
+                return Some((store, copies));
+            }
+            (value, copies) = (to, copies + 1);
+        }
     }
 
     /// A value is kept in a register above while its variable is stored, and

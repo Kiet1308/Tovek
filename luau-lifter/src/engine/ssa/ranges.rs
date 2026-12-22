@@ -30,7 +30,7 @@ impl Builder<'_, '_> {
         while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= op.pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= op.pc {
+            if range.owner != id || range.end <= op.pc || in_copy(ir.restored, range) {
                 continue;
             }
             work.active[usize::from(range.reg.0)] = id;
@@ -131,4 +131,10 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) 
         && value.joined != 0
         && (from.0 + 1..=to.0)
             .any(|at| ir.entries(BlockId(at)).iter().any(|edge| ir.edges[edge.index()].source < from))
+}
+
+/// Whether a range is a variable of a function whose copy a call stands for.
+fn in_copy(restored: &[Restored], range: &Range) -> bool {
+    let above = restored.partition_point(|call| call.start <= range.start);
+    above != 0 && range.end <= restored[above - 1].end
 }

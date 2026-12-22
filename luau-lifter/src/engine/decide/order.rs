@@ -444,7 +444,8 @@ impl<'x, 'a> Walk<'x, 'a> {
             let store = self.plan.stores[at];
             let op = ir.op(store);
             if call.known() {
-                continue;
+                let last = op.reads.end as usize - 1;
+                self.plan.reads[last] = self.operand(ir.reads[last]).0;
             } else if Multiple::makes(ir, store) {
                 self.order.seen[store.index()] = self.evaluate(store, op, Act::Store)?;
                 all.include(&self.after(&all, From::Op(store))?);

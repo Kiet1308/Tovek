@@ -585,7 +585,7 @@ impl Ranges {
             let skipped = tails.iter().find(|tail| range.opener == start(range.first) && tail.tail == range.first);
             let Some(tail) = skipped else { return range.opener };
             inner = self.of[tail.body.index()];
-            if inner == outer {
+            if inner == outer || !self.encloses(outer, inner) {
                 return start(tail.body);
             }
         }
