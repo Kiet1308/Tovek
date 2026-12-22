@@ -33,6 +33,8 @@ pub(super) struct Variables {
     joint: Vec<OpId>,
     /// (variable, operation) of each store into those that take several values.
     stores: Vec<(VarId, OpId)>,
+    /// Copies whose variable had the value before them.
+    direct: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
     copied: Vec<(ValueId, ValueId)>,
     // ---- where they are declared, by variable
@@ -55,8 +57,9 @@ impl Variables {
         self.joined(ir, webs, plan);
         self.inside(ir, operands, plan);
         self.recorded(ir, operands, webs);
+        self.direct.clear();
         if style == Style::Readable {
-            assign::Finder { ir, operands, webs, plan, inner: &self.inner }.find();
+            assign::Finder { ir, operands, webs, plan, inner: &self.inner, direct: &mut self.direct }.find();
         }
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
@@ -67,6 +70,7 @@ impl Variables {
             self.copies(ir, operands, webs, plan);
         }
         self.number(ir, operands, webs, plan);
+        self.direct.iter().for_each(|copy| plan.acts[copy.index()] = Act::Forward);
         assign::finish(plan);
         self.stores(ir, plan);
         for (copy, of) in self.copied.drain(..) {
@@ -283,7 +287,8 @@ impl Variables {
                         && !self.part[at];
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
-                    if self.is_inner(value) || !operands.forced[value] && ir.values[value].joined == 0 {
+                    let once = !operands.forced[value] && ir.values[value].joined == 0;
+                    if self.is_inner(value) || once && !operands.seen_through(ValueId(value as u32)) {
                         self.held[reg.min(top)..top].fill((ValueId::NONE, 0));
                         top = top.min(reg);
                         continue;
