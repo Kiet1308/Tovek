@@ -1,0 +1,336 @@
+//! Names and literals.
+
+use super::spelling::{Constructor, Spelled};
+use super::*;
+
+/// Shorter strings are not worth breaking.
+const LONG_BINARY: usize = 256;
+
+impl<'a, const SEEN: bool> Printer<'a, SEEN> {
+    pub(super) fn text_of(&self, text: Text) -> &'a [u8] {
+        self.tree.text(self.strings, text)
+    }
+
+    /// Bytes that are known to be plain ASCII.
+    pub(super) fn plain(&mut self, text: Text) {
+        self.out.extend_from_slice(self.text_of(text));
+    }
+
+    pub(super) fn local(&mut self, local: Local, role: Role) {
+        let start = self.out.len();
+        self.plain(self.names.of[local.index()]);
+        self.seen(What::Variable { local, role }, start);
+    }
+
+    pub(super) fn is_legal(&self, name: Text) -> bool {
+        is_legal(self.text_of(name))
+    }
+
+    pub(super) fn global(&mut self, name: Text) -> Print {
+        if self.is_legal(name) {
+            self.plain(name);
+            return Ok(());
+        }
+        self.put("getfenv(1)[");
+        self.quoted(self.text_of(name))?;
+        self.byte(b']');
+        Ok(())
+    }
+
+    /// `["key"]`. A long string is spaced off the bracket, which would open
+    /// another one.
+    pub(super) fn bracketed_name(&mut self, name: Text) -> Print {
+        let text = self.text_of(name);
+        let long = long_brackets(text).is_some();
+        self.put(if long { "[ " } else { "[" });
+        self.string(text)?;
+        self.put(if long { " ]" } else { "]" });
+        Ok(())
+    }
+
+    /// Whether a key starts with a long string.
+    pub(super) fn starts_long(&self, mut key: Id) -> bool {
+        loop {
+            match self.tree.expr(key) {
+                Expr::String(text) => return long_brackets(self.text_of(text)).is_some(),
+                Expr::Binary { left, .. } => key = left,
+                Expr::And(list) | Expr::Or(list) => key = self.tree.list(list)[0],
+                _ => return false,
+            }
+        }
+    }
+
+    // ---- strings
+
+    pub(super) fn string(&mut self, text: &[u8]) -> Print {
+        if let Some(equals) = long_brackets(text) {
+            let equals = &"================"[..equals];
+            self.put("[");
+            self.put(equals);
+            self.put("[");
+            // The first line break is not part of the string. No comment can
+            // stand before it.
+            self.line_ends()?;
+            self.byte(b'\n');
+            self.out.extend_from_slice(text);
+            let last = text.iter().rposition(|&byte| byte == b'\n').map_or(0, |at| at + 1);
+            self.at.line = self.out.len() - (text.len() - last);
+            self.at.wide = text[last..].iter().filter(|&&byte| continues(byte)).count();
+            self.put("]");
+            self.put(equals);
+            self.put("]");
+            return Ok(());
+        }
+        if text.len() >= LONG_BINARY && (text.contains(&0) || std::str::from_utf8(text).is_err()) {
+            if !self.trying() {
+                self.wrapped(text);
+                return Ok(());
+            }
+            self.steady = false;
+        }
+        self.quoted(text)
+    }
+
+    /// Between quotes, on one line.
+    fn quoted(&mut self, text: &[u8]) -> Print {
+        // No character takes more than four bytes.
+        if self.trying() && self.out.len() + text.len() / 4 > self.limit {
+            return Err(Stop::Over);
+        }
+        self.byte(b'"');
+        let utf8 = text.is_ascii() || std::str::from_utf8(text).is_ok();
+        let mut done = 0;
+        let mut at = 0;
+        while at < text.len() {
+            let byte = text[at];
+            // The control characters above ASCII are two bytes, the first C2.
+            let end = match byte {
+                b' '..=b'~' if byte != b'"' && byte != b'\\' => 0,
+                0x80.. if utf8 && !(byte == 0xC2 && text[at + 1] < 0xA0) => 0,
+                0xC2 if utf8 => at + 2,
+                _ => at + 1,
+            };
+            if end == 0 {
+                at += 1;
+                continue;
+            }
+            self.out.extend_from_slice(&text[done..at]);
+            for at in at..end {
+                escape(&mut self.out, text[at], text.get(at + 1).copied());
+            }
+            (at, done) = (end, end);
+        }
+        self.out.extend_from_slice(&text[done..]);
+        self.byte(b'"');
+        if utf8 && !text.is_ascii() {
+            self.widened(text);
+        }
+        Ok(())
+    }
+
+    /// Text of several bytes to a character is on the current line.
+    fn widened(&mut self, text: &[u8]) {
+        let wide = text.iter().filter(|&&byte| continues(byte)).count();
+        self.at.wide += wide;
+        if self.trying() {
+            self.limit += wide;
+        }
+    }
+
+    /// Binary data over several lines: `\z` skips the space that follows it.
+    fn wrapped(&mut self, text: &[u8]) {
+        let indented = 4 * (self.at.level + 1);
+        let mut column = self.column() + 1;
+        self.byte(b'"');
+        for (at, &byte) in text.iter().enumerate() {
+            let start = self.out.len();
+            match byte {
+                b' '..=b'~' if byte != b'"' && byte != b'\\' => self.byte(byte),
+                _ => escape(&mut self.out, byte, text.get(at + 1).copied()),
+            }
+            let length = self.out.len() - start;
+            column += length;
+            if column + 2 > WIDTH {
+                self.out.truncate(start);
+                self.put("\\z");
+                self.newline();
+                self.out.resize(self.out.len() + self.at.level + 1, b'\t');
+                // It would skip a space of the string as well.
+                match byte {
+                    b' ' => self.put("\\032"),
+                    b'!'..=b'~' if byte != b'"' && byte != b'\\' => self.byte(byte),
+                    _ => escape(&mut self.out, byte, text.get(at + 1).copied()),
+                }
+                column = indented + if byte == b' ' { 4 } else { length };
+            }
+        }
+        self.byte(b'"');
+    }
+
+    // ---- numbers
+
+    pub(super) fn number(&mut self, number: f64, place: Place) {
+        let sign = if number.is_sign_negative() { "-" } else { "" };
+        match self.spelling.of(number, place) {
+            Spelled::Decimal => decimal(&mut self.out, number),
+            Spelled::Hexadecimal => self.put(&format!("0x{:X}", number as u64)),
+            Spelled::Fraction(p, q) => self.product(p, " / ", q),
+            Spelled::Pi => self.put(if sign.is_empty() { "math.pi" } else { "-math.pi" }),
+            Spelled::Huge => self.put(if sign.is_empty() { "math.huge" } else { "-math.huge" }),
+            Spelled::Turns(turns) => {
+                decimal(&mut self.out, turns);
+                self.put(" * math.pi");
+            }
+            Spelled::PiOver(parts) => {
+                self.put("math.pi / ");
+                decimal(&mut self.out, parts);
+            }
+            Spelled::PerPi => self.put("180 / math.pi"),
+            Spelled::Degrees(degrees) => {
+                self.put("math.rad(");
+                decimal(&mut self.out, degrees);
+                self.put(")");
+            }
+        }
+    }
+
+    fn product(&mut self, left: f64, operator: &str, right: f64) {
+        decimal(&mut self.out, left);
+        self.put(operator);
+        decimal(&mut self.out, right);
+    }
+
+    pub(super) fn integer(&mut self, number: i64) {
+        // The magnitude of the least one is no decimal token.
+        if number == i64::MIN {
+            return self.put("0x8000000000000000i");
+        }
+        self.put(itoa::Buffer::new().format(number));
+        self.byte(b'i');
+    }
+
+    pub(super) fn vector(&mut self, vector: u32) {
+        let mut parts = self.tree.vectors[vector as usize];
+        let count = if parts[3] == 0.0 { 3 } else { 4 };
+        if self.is_negated(vector) {
+            self.byte(b'-');
+            parts = parts.map(|part| -part);
+        }
+        self.put(match self.spelling.vector {
+            Constructor::Vector3 if count == 3 => "Vector3.new(",
+            _ => "vector.create(",
+        });
+        for (at, &part) in parts[..count].iter().enumerate() {
+            if at != 0 {
+                self.put(", ");
+            }
+            if part.is_infinite() { self.number(part, Place::Alone) } else { decimal(&mut self.out, part) }
+        }
+        self.byte(b')');
+    }
+
+    /// `(-0, -10, -0)` was `-Vector3.new(0, 10, 0)`: the compiler folds the
+    /// sign into every part.
+    pub(super) fn is_negated(&self, vector: u32) -> bool {
+        let parts = &self.tree.vectors[vector as usize];
+        self.spelling.vector == Constructor::Vector3
+            && parts[3] == 0.0
+            && parts[..3].iter().all(|part| part.is_sign_negative() && !part.is_nan())
+            && parts[..3].contains(&0.0)
+    }
+}
+
+/// The shortest decimal that reads back, whatever a program calls its `math`.
+fn decimal(out: &mut Vec<u8>, number: f64) {
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        if number == 0.0 && number.is_sign_negative() {
+            out.push(b'-');
+        }
+        return out.extend_from_slice(itoa::Buffer::new().format(number as i64).as_bytes());
+    }
+    let mut buffer = ryu::Buffer::new();
+    let text = if number.is_nan() {
+        // `0 / 0` folds to the NaN whose sign is set. No arithmetic makes
+        // another payload.
+        if number.is_sign_negative() { "(0 / 0)" } else { "-(0 / 0)" }
+    } else if number.is_infinite() {
+        if number > 0.0 { "1e999" } else { "-1e999" }
+    } else {
+        let text = buffer.format_finite(number);
+        text.strip_suffix(".0").unwrap_or(text)
+    };
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn escape(out: &mut Vec<u8>, byte: u8, next: Option<u8>) {
+    out.extend_from_slice(match byte {
+        b'\n' => b"\\n",
+        b'\r' => b"\\r",
+        b'\t' => b"\\t",
+        0x0C => b"\\f",
+        b'"' => b"\\\"",
+        b'\\' => b"\\\\",
+        _ => {
+            out.push(b'\\');
+            let mut buffer = itoa::Buffer::new();
+            let digits = buffer.format(byte);
+            // A digit behind it would become part of the number.
+            if next.is_some_and(|next| next.is_ascii_digit()) {
+                out.extend_from_slice(&b"00"[..3 - digits.len()]);
+            }
+            return out.extend_from_slice(digits.as_bytes());
+        }
+    });
+}
+
+/// How many `=` the long brackets take a text can stand in as it is: prose of
+/// three lines or more. A pattern or a format reads best quoted.
+fn long_brackets(text: &[u8]) -> Option<usize> {
+    if !text.contains(&b'\n') || matches!(text[0], b'\n' | b'^') || text.ends_with(b"\n") {
+        return None;
+    }
+    let (mut lines, mut long) = (0, 0);
+    for line in text.split(|&byte| byte == b'\n') {
+        lines += 1;
+        long += usize::from(line.iter().filter(|&&byte| !continues(byte)).nth(7).is_some());
+    }
+    let prose = lines >= 3
+        && long >= 2
+        && !text.windows(2).any(|pair| pair[0] == b'%' && pair[1].is_ascii_alphabetic())
+        && !text.windows(4).any(|part| part == b"(.-)")
+        && std::str::from_utf8(text).ok()?.chars().all(|c| !c.is_control() || c == '\n' || c == '\t');
+    if !prose {
+        return None;
+    }
+    // `]==` in the text, and at its end before the bracket that closes it.
+    let mut taken = 0u32;
+    let mut at = 0;
+    while at < text.len() {
+        at += 1;
+        if text[at - 1] == b']' {
+            let equals = text[at..].iter().take_while(|&&byte| byte == b'=').count();
+            at += equals;
+            if equals <= 16 && text.get(at).is_none_or(|&byte| byte == b']') {
+                taken |= 1 << equals;
+            }
+        }
+    }
+    let equals = taken.trailing_ones() as usize;
+    (equals <= 16).then_some(equals)
+}
+
+/// Whether a name can be written without brackets.
+pub(super) fn is_legal(name: &[u8]) -> bool {
+    let [first, rest @ ..] = name else { return false };
+    (first.is_ascii_alphabetic() || *first == b'_')
+        && rest.iter().all(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && !(name.len() <= 8 && is_keyword(name))
+}
+
+fn is_keyword(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"and" | b"break" | b"do" | b"else" | b"elseif" | b"end" | b"false" | b"for" | b"function" | b"if" | b"in"
+            | b"local" | b"nil" | b"not" | b"or" | b"repeat" | b"return" | b"then" | b"true" | b"until" | b"while"
+    )
+}

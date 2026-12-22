@@ -1,0 +1,761 @@
+//! Statements, the blank lines between them, and functions.
+
+use super::*;
+
+/// Several short names may share a line up to this width.
+const SHORT_NAMES: usize = 88;
+
+/// Statements that print as one.
+enum Join {
+    /// `local f` and `f = function() ... end`.
+    Function,
+    /// `local a` and `local b` from one line of the source.
+    Names(usize),
+    /// `a = b`, `b = c` and so on, where nothing says that they were apart.
+    Shift(usize),
+}
+
+/// What a function is defined as.
+#[derive(Clone, Copy)]
+enum Name {
+    Local(Local),
+    /// A name path, or a variable declared above.
+    Target(Id),
+}
+
+impl<const SEEN: bool> Printer<'_, SEEN> {
+    pub(super) fn block(&mut self, body: List) -> Print {
+        let range = body.range();
+        let outer = self.at.next;
+        let mut at = range.start;
+        // The line the statement at `at` starts on.
+        let mut line = 0;
+        while at < range.end {
+            if at != range.start {
+                self.newline();
+                if self.blank_before(at, range.end, line) {
+                    self.newline();
+                }
+            }
+            let join = self.join(at..range.end);
+            let next = at + match join {
+                None => 1,
+                Some(Join::Function) => 2,
+                Some(Join::Names(count) | Join::Shift(count)) => count,
+            };
+            line = if next < range.end { self.source.first(next) } else { 0 };
+            self.at.next = if next < range.end { line } else { outer.saturating_sub(1) };
+            // A statement in a function stands in the middle of another one.
+            let site = std::mem::take(&mut self.at.site);
+            self.indent();
+            match join {
+                None => self.statement(at)?,
+                Some(Join::Function) => {
+                    let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) = (self.tree.stmts[at], self.tree.stmts[at + 1])
+                    else {
+                        unreachable!("joined as a function")
+                    };
+                    let name = self.tree.bindings[names.start as usize];
+                    self.define(Name::Local(name), self.tree.list(values)[0])?;
+                }
+                Some(Join::Names(count)) => self.joined_names(at..at + count),
+                Some(Join::Shift(count)) => self.joined_shift(at..at + count),
+            }
+            self.at.next = outer;
+            // Luau would read the bracket below as arguments.
+            if next < range.end && self.starts_with_bracket(next) && self.may_be_called(next - 1) {
+                self.byte(b';');
+            }
+            self.end_site();
+            self.at.site = site;
+            at = next;
+        }
+        Ok(())
+    }
+
+    fn nested(&mut self, body: List) -> Print {
+        if !body.is_empty() {
+            self.at.level += 1;
+            self.block(body)?;
+            self.at.level -= 1;
+            self.newline();
+        }
+        Ok(())
+    }
+
+    // ---- blank lines and joins
+
+    /// `line`: the one the statement starts on.
+    fn blank_before(&self, at: usize, end: usize, line: u32) -> bool {
+        // A bare declaration with no line of its own stands above what the
+        // block goes on with.
+        let bare = |at: usize| self.declared_bare(at).is_some() && !self.tree.lines_at(at).known();
+        if self.source.known()
+            && bare(at)
+            && at + 1 < end
+            && !bare(at + 1)
+            && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
+        {
+            return blank;
+        }
+        self.source.blank_between(at - 1, line, 0).unwrap_or_else(|| self.is_large(at - 1) || self.is_large(at))
+    }
+
+    /// Control flow and functions read better with blank lines around them.
+    fn is_large(&self, at: usize) -> bool {
+        match self.tree.stmts[at] {
+            Stmt::If { .. } | Stmt::Do(_) | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. } => true,
+            Stmt::Declare { values, .. } | Stmt::Assign { values, .. } => {
+                self.tree.list(values).iter().any(|&value| matches!(self.tree.expr(value), Expr::Function(_)))
+            }
+            _ => false,
+        }
+    }
+
+    /// The names of a declaration without a value. Luau compiles `local x = nil`
+    /// to the same.
+    fn declared_bare(&self, at: usize) -> Option<List> {
+        let Stmt::Declare { names, values } = self.tree.stmts[at] else { return None };
+        let bare = values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
+        bare.then_some(names)
+    }
+
+    fn join(&self, range: Range<usize>) -> Option<Join> {
+        let start = range.start;
+        match self.tree.stmts[start] {
+            Stmt::Declare { .. } => {
+                if self.is_function(start, range.end) {
+                    return Some(Join::Function);
+                }
+                let line = self.tree.lines_at(start).first;
+                let mut width = 0;
+                let count = range.clone().take_while(|&at| {
+                    line != 0 && self.tree.lines_at(at).first == line && self.declared_bare(at).is_some_and(|names| {
+                        width += self.tree.bindings[names.range()].iter().map(|&name| self.name(name).len() + 2).sum::<usize>();
+                        names.len == 1 && width <= SHORT_NAMES
+                    })
+                });
+                let count = count.count();
+                // The last of them may belong to the function after it.
+                let count = count - usize::from(count > 1 && self.is_function(start + count - 1, range.end));
+                (count > 1).then_some(Join::Names(count))
+            }
+            Stmt::Assign { .. } => self.shift(range).map(Join::Shift),
+            _ => None,
+        }
+    }
+
+    /// `local f` and `f = function() ... end`: the function can call itself.
+    fn is_function(&self, at: usize, end: usize) -> bool {
+        if at + 1 >= end {
+            return false;
+        }
+        let (Some(names), Stmt::Assign { targets, values }) = (self.declared_bare(at), self.tree.stmts[at + 1]) else { return false };
+        match (&self.tree.bindings[names.range()], self.tree.list(targets), self.tree.list(values)) {
+            (&[name], &[target], &[value]) => {
+                self.tree.expr(target) == Expr::Local(name) && matches!(self.tree.expr(value), Expr::Function(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn name(&self, local: Local) -> &[u8] {
+        self.text_of(self.names.of[local.index()])
+    }
+
+    /// How many copies `a = b`, `b = c` in a row read as `a, b = b, c`: every
+    /// one reads what the next one writes, and no variable comes back.
+    fn shift(&self, range: Range<usize>) -> Option<usize> {
+        const LEAST: usize = 4;
+        const MOST: usize = 6;
+        let copy = |at: usize| {
+            let Stmt::Assign { targets, values } = self.tree.stmts[at] else { return None };
+            let (&[target], &[value]) = (self.tree.list(targets), self.tree.list(values)) else { return None };
+            match (self.tree.expr(target), self.tree.expr(value)) {
+                (Expr::Local(to), Expr::Local(from)) if !self.tree.lines_at(at).known() => Some((to, from)),
+                _ => None,
+            }
+        };
+        let mut chain = [copy(range.start)?.0; MOST + 1];
+        let (mut count, mut width) = (0, 0);
+        for at in range.take(MOST) {
+            let Some((to, from)) = copy(at) else { break };
+            let name = self.name(from);
+            width += self.name(to).len() + name.len() + if count == 0 { 3 } else { 4 };
+            if to != chain[count] || width > SHORT_NAMES || chain[..=count].iter().any(|&old| old == from || self.name(old) == name) {
+                break;
+            }
+            count += 1;
+            chain[count] = from;
+        }
+        (count >= LEAST).then_some(count)
+    }
+
+    fn joined_names(&mut self, range: Range<usize>) {
+        self.put("local ");
+        for at in range.clone() {
+            let Stmt::Declare { names, .. } = self.tree.stmts[at] else { unreachable!("joined as names") };
+            self.comma(at != range.start);
+            self.local(self.tree.bindings[names.start as usize], Role::Declaration);
+        }
+    }
+
+    fn joined_shift(&mut self, range: Range<usize>) {
+        for (role, equals) in [(Role::Target, ""), (Role::Read, " = ")] {
+            self.put(equals);
+            for at in range.clone() {
+                let Stmt::Assign { targets, values } = self.tree.stmts[at] else { unreachable!("joined as copies") };
+                let side = if role == Role::Target { targets } else { values };
+                let Expr::Local(local) = self.tree.expr(self.tree.list(side)[0]) else { unreachable!("joined as copies") };
+                self.comma(at != range.start);
+                self.local(local, role);
+            }
+        }
+    }
+
+    fn comma(&mut self, wanted: bool) {
+        if wanted {
+            self.put(", ");
+        }
+    }
+
+    // ---- the semicolon
+
+    fn starts_with_bracket(&self, at: usize) -> bool {
+        let mut id = match self.tree.stmts[at] {
+            Stmt::Call(call) => call,
+            Stmt::Assign { targets, .. } => self.tree.list(targets)[0],
+            Stmt::Compound { target, .. } => target,
+            _ => return false,
+        };
+        // The prefix of a path or call, down to where it starts.
+        loop {
+            id = match self.tree.expr(id) {
+                Expr::Field { base, .. } | Expr::Index { base, .. } => base,
+                Expr::Call { marks, .. } if marks.grouped => return true,
+                Expr::Call { callee, .. } => callee,
+                Expr::Method { object, .. } => object,
+                _ => return false,
+            };
+            if self.prefix_groups(id) {
+                return true;
+            }
+            if let Expr::One(value) = self.tree.expr(id) {
+                // A table prints the parentheses itself.
+                if !matches!(self.tree.expr(value), Expr::Call { .. } | Expr::Method { .. }) {
+                    return true;
+                }
+                id = value;
+            }
+        }
+    }
+
+    /// Whether the statement ends in a name or a closing bracket, not in a
+    /// keyword, a literal or `}`.
+    fn may_be_called(&self, at: usize) -> bool {
+        let mut id = match self.tree.stmts[at] {
+            Stmt::Call(_) | Stmt::Continue => return true,
+            Stmt::Repeat { until, .. } => until,
+            Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => match values.last() {
+                Some(last) => self.tree.args[last],
+                None => return false,
+            },
+            Stmt::Compound { op, target, value } if self.groups(op, target, value).1 => return true,
+            Stmt::Compound { value, .. } => value,
+            _ => return false,
+        };
+        let mut place = Place::Alone;
+        loop {
+            id = match self.tree.expr(id) {
+                Expr::Number(number) => return self.spelling.of(number, place).may_be_called(number),
+                Expr::Nil | Expr::True | Expr::False | Expr::Integer(_) | Expr::String(_) | Expr::Table { .. }
+                | Expr::Function(_) | Expr::VarArg => return false,
+                Expr::Unary { op, value } if !self.unary_groups(op, value) => value,
+                Expr::Binary { op, left, right } if !self.groups(op, left, right).1 => {
+                    place = Place::of(op);
+                    right
+                }
+                Expr::And(list) | Expr::Or(list) => {
+                    let last = self.tree.args[list.last().expect("operands")];
+                    if self.strength_of(last, Place::Alone) <= self.strength_of(id, Place::Alone) {
+                        return true;
+                    }
+                    last
+                }
+                _ => return true,
+            };
+        }
+    }
+
+    // ---- statements
+
+    /// A statement from here on, on the line that is already begun.
+    fn statement(&mut self, at: usize) -> Print {
+        match self.tree.stmts[at] {
+            Stmt::Declare { names, values } => return self.declare(names, values, self.declared_bare(at).is_some()),
+            Stmt::Assign { targets, values } => return self.assign(targets, values),
+            Stmt::Compound { op, target, value } => {
+                self.target(target)?;
+                self.put(super::value::operator(op).trim_end());
+                self.put("= ");
+                return self.hanging(value);
+            }
+            Stmt::Call(call) => return match self.tree.expr(call) {
+                // A string is no statement.
+                Expr::Method { .. } => self.method(call, false),
+                _ => self.value(call),
+            },
+            Stmt::If { arms, other } => return self.branch(arms, other),
+            Stmt::Do(body) => {
+                self.put("do");
+                self.newline();
+                self.nested(body)?;
+                self.indent();
+                self.put("end");
+            }
+            Stmt::While { test, body } => {
+                self.condition("while ", test, " do")?;
+                return self.loop_body(body);
+            }
+            Stmt::Repeat { body, until } => {
+                self.put("repeat");
+                self.newline();
+                self.nested(body)?;
+                self.indent();
+                return self.condition("until ", until, "");
+            }
+            Stmt::Count { local, from, to, step, body } => {
+                self.put("for ");
+                self.local(local, Role::Iteration);
+                self.put(" = ");
+                self.value(from)?;
+                self.put(", ");
+                self.value(to)?;
+                if step != NONE {
+                    self.put(", ");
+                    self.value(step)?;
+                }
+                self.put(" do");
+                return self.loop_body(body);
+            }
+            Stmt::Each { names, values, body } => {
+                self.put("for ");
+                for (at, &name) in self.tree.bindings[names.range()].iter().enumerate() {
+                    self.comma(at != 0);
+                    self.local(name, Role::Iteration);
+                }
+                self.put(" in ");
+                self.iterated(values)?;
+                self.put(" do");
+                return self.loop_body(body);
+            }
+            Stmt::Return(values) => return self.returned(values),
+            Stmt::Break => self.put("break"),
+            Stmt::Continue => self.put("continue"),
+        }
+        Ok(())
+    }
+
+    /// Ends the header of a block.
+    fn header_ends(&mut self) {
+        self.end_site();
+        self.at.site = Site::default();
+        self.newline();
+    }
+
+    fn loop_body(&mut self, body: List) -> Print {
+        self.header_ends();
+        self.nested(body)?;
+        self.indent();
+        self.put("end");
+        Ok(())
+    }
+
+    fn branch(&mut self, arms: List, other: List) -> Print {
+        let arms = &self.tree.arms[arms.range()];
+        if let [arm] = arms
+            && other.is_empty()
+            && self.source.branch_on_line(arm)
+        {
+            let on_line = |p: &mut Self| {
+                let restored = p.restored;
+                p.put("if ");
+                p.value(arm.test)?;
+                p.put(" then ");
+                p.statement(arm.body.start as usize)?;
+                p.put(" end");
+                // A comment would not say which part it is about.
+                if p.restored == restored { Ok(()) } else { Err(Stop::Over) }
+            };
+            if self.fits(Mode::Strict, self.room(ONE_LINE), 0, on_line)? {
+                return Ok(());
+            }
+        }
+        let outer = self.at.next;
+        for (at, arm) in arms.iter().enumerate() {
+            if at != 0 {
+                self.indent();
+                self.put("else");
+            }
+            self.condition("if ", arm.test, " then")?;
+            self.header_ends();
+            // The other arm follows. An `elseif` has no line above its test.
+            self.at.next = match arms.get(at + 1).map(|next| self.source.arm(next)) {
+                Some(0) => 0,
+                Some(line) => line + 1,
+                None if other.is_empty() => outer,
+                None => self.source.first(other.start as usize),
+            };
+            self.nested(arm.body)?;
+            self.at.next = outer;
+        }
+        if !other.is_empty() {
+            self.indent();
+            self.put("else");
+            self.newline();
+            self.nested(other)?;
+        }
+        self.indent();
+        self.put("end");
+        Ok(())
+    }
+
+    /// The values a `for` runs over. The VM fills up with nil what is missing:
+    /// `next, t, nil` is `next, t`. A call before the nils gives one value.
+    fn iterated(&mut self, values: List) -> Print {
+        let all = self.tree.list(values);
+        let shown = all.iter().rposition(|&value| self.tree.expr(value) != Expr::Nil).map_or(1, |last| last + 1).min(all.len());
+        for (at, &value) in all[..shown].iter().enumerate() {
+            self.comma(at != 0);
+            let last = at + 1 == shown;
+            if last && shown == all.len() {
+                self.filling_value(value)?;
+            } else {
+                let many = matches!(self.tree.expr(self.tree.bare(value)), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg);
+                self.grouped(last && many && !self.gives_one_list(value), value)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Roblox's methods that list things give one table, however they are
+    /// called.
+    fn gives_one_list(&self, id: Id) -> bool {
+        matches!(self.tree.expr(self.tree.bare(id)), Expr::Method { name, .. } if matches!(
+            self.text_of(name),
+            b"GetChildren" | b"GetDescendants" | b"GetPlayers" | b"GetTagged" | b"QueryDescendants"
+        ))
+    }
+
+    fn returned(&mut self, values: List) -> Print {
+        let values = self.tree.list(values);
+        self.put("return");
+        if let &[value] = values {
+            self.byte(b' ');
+            return match self.tree.expr(value) {
+                Expr::Method { .. } | Expr::One(_) => self.last_value(value),
+                _ => self.hanging(value),
+            };
+        }
+        let on_line = |p: &mut Self| {
+            for (at, &value) in values.iter().enumerate() {
+                p.put(if at == 0 { " " } else { ", " });
+                if at + 1 == values.len() { p.last_value(value)? } else { p.value(value)? }
+            }
+            Ok(())
+        };
+        // What stands on the line already is measured as well.
+        if values.is_empty() || self.trying() {
+            return on_line(self);
+        }
+        if self.fits(Mode::Loose, self.room(WIDTH), 0, on_line)? {
+            return Ok(());
+        }
+        self.at.level += 1;
+        for (at, &value) in values.iter().enumerate() {
+            if at != 0 {
+                self.byte(b',');
+            }
+            self.line_break()?;
+            self.indent();
+            if at + 1 == values.len() { self.last_value(value)? } else { self.value(value)? }
+        }
+        self.at.level -= 1;
+        Ok(())
+    }
+
+    // ---- assignments
+
+    fn target(&mut self, id: Id) -> Print {
+        match self.tree.expr(id) {
+            Expr::Local(local) => self.local(local, Role::Target),
+            _ => return self.value(id),
+        }
+        Ok(())
+    }
+
+    fn declare(&mut self, names: List, values: List, bare: bool) -> Print {
+        let names = &self.tree.bindings[names.range()];
+        let values = self.tree.list(values);
+        if let (&[name], &[value]) = (names, values)
+            && self.names_its_function(value)
+        {
+            return self.define(Name::Local(name), value);
+        }
+        self.put("local ");
+        let mut spans = Vec::new();
+        for (at, &name) in names.iter().enumerate() {
+            self.comma(at != 0);
+            let start = self.out.len();
+            self.local(name, Role::Declaration);
+            if SEEN {
+                spans.push(start..self.out.len());
+            }
+        }
+        if bare { Ok(()) } else { self.stored(names.len(), values, &spans) }
+    }
+
+    fn assign(&mut self, targets: List, values: List) -> Print {
+        let targets = self.tree.list(targets);
+        let values = self.tree.list(values);
+        if let (&[target], &[value]) = (targets, values)
+            && self.names_its_function(value)
+            && self.is_name(target, value)
+        {
+            return self.define(Name::Target(target), value);
+        }
+        let mut spans = Vec::new();
+        for (at, &target) in targets.iter().enumerate() {
+            self.comma(at != 0);
+            let start = self.out.len();
+            self.target(target)?;
+            if SEEN {
+                spans.push(start..self.out.len());
+            }
+        }
+        self.stored(targets.len(), values, &spans)
+    }
+
+    /// ` = a, b`, for that many targets, printed at `spans`.
+    fn stored(&mut self, targets: usize, values: &[Id], spans: &[Range<usize>]) -> Print {
+        self.put(" = ");
+        for (at, &value) in values.iter().enumerate() {
+            self.comma(at != 0);
+            if matches!(self.tree.expr(value), Expr::Function(_)) && at < targets {
+                self.function(value, Kind::Assigned, spans.get(at).cloned().unwrap_or_default())?;
+            } else if at + 1 == values.len() && targets > values.len() {
+                self.filling_value(value)?;
+            } else if targets == 1 && values.len() == 1 {
+                self.hanging(value)?;
+            } else {
+                self.value(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- functions
+
+    /// A function written as `function name()` gets that name, which a script
+    /// that asks for names can tell.
+    fn names_its_function(&self, value: Id) -> bool {
+        matches!(self.tree.expr(value), Expr::Function(function) if !self.tree.functions[function.index()].unnamed)
+    }
+
+    /// Whether a function stored there reads as a definition: a path of names,
+    /// or a variable whose function has a name of its own. Fields the engine
+    /// calls back through are assigned.
+    fn is_name(&self, target: Id, value: Id) -> bool {
+        let Expr::Function(function) = self.tree.expr(value) else { return false };
+        match self.tree.expr(target) {
+            Expr::Local(_) => return self.tree.functions[function.index()].name != 0,
+            Expr::Field { name, .. } if matches!(self.text_of(name), b"OnClientInvoke" | b"OnServerInvoke" | b"OnIncomingMessage") => {
+                return false;
+            }
+            _ => {}
+        }
+        let mut id = target;
+        loop {
+            id = match self.tree.expr(id) {
+                Expr::Field { base, name } if self.is_legal(name) => base,
+                Expr::Global(name) => return self.is_legal(name),
+                Expr::Local(_) => return true,
+                _ => return false,
+            };
+        }
+    }
+
+    /// `function name() ... end`, a whole statement.
+    fn define(&mut self, name: Name, value: Id) -> Print {
+        let Expr::Function(id) = self.tree.expr(value) else { unreachable!("a function") };
+        let function = &self.tree.functions[id.index()];
+        if function.native {
+            self.put("@native ");
+        }
+        if matches!(name, Name::Local(_)) {
+            self.put("local ");
+        }
+        let start = self.out.len();
+        self.put("function ");
+        let named = self.out.len();
+        let mut kind = Kind::Named;
+        match name {
+            Name::Local(local) => {
+                kind = Kind::Local;
+                self.local(local, Role::FunctionDeclaration);
+            }
+            Name::Target(target) => match self.tree.expr(target) {
+                Expr::Field { base, name } if function.method => {
+                    kind = Kind::Method;
+                    self.value(base)?;
+                    self.byte(b':');
+                    self.plain(name);
+                }
+                _ => self.target(target)?,
+            },
+        }
+        let named = named..self.out.len();
+        self.byte(b'(');
+        self.parameters(function, usize::from(kind == Kind::Method))?;
+        // The count ends the header, or the line of the `end` of an empty body.
+        let counted = kind == Kind::Local && function.restored != 0;
+        if counted && !function.body.is_empty() {
+            self.comment(function.restored);
+        }
+        self.body(function)?;
+        if counted && function.body.is_empty() {
+            self.comment(function.restored);
+        }
+        // Without the comment: it is none of the function.
+        if SEEN {
+            let end = if counted && function.body.is_empty() { self.events.last().map_or(0, |event| event.1.start - 1) } else { self.out.len() };
+            self.events.push((What::Function { function: id, kind, name: named }, start..end));
+        }
+        Ok(())
+    }
+
+    /// `function(...) ... end` in an expression.
+    pub(super) fn function(&mut self, id: Id, kind: Kind, name: Range<usize>) -> Print {
+        let Expr::Function(function_id) = self.tree.expr(id) else { unreachable!("a function") };
+        let function = &self.tree.functions[function_id.index()];
+        let start = self.out.len();
+        if function.native {
+            self.put("@native ");
+        }
+        self.put("function(");
+        self.parameters(function, 0)?;
+        if !(self.source.function_on_line(id, function) && self.body_on_line(function)?) {
+            self.body(function)?;
+        }
+        self.seen(What::Function { function: function_id, kind, name }, start);
+        Ok(())
+    }
+
+    /// ` statement end`, if it fits there. A try takes it to.
+    fn body_on_line(&mut self, function: &Function) -> Result<bool, Stop> {
+        let restored = self.restored;
+        let on_line = |p: &mut Self| {
+            p.byte(b' ');
+            p.statement(function.body.start as usize)?;
+            p.byte(b' ');
+            Ok(())
+        };
+        if self.trying() {
+            let mode = std::mem::replace(&mut self.mode, Mode::Strict);
+            on_line(self)?;
+            self.mode = mode;
+            self.steady &= self.column() <= ONE_LINE && self.restored == restored;
+        } else {
+            // A comment would not say which part it is about.
+            let plain = |p: &mut Self| {
+                on_line(p)?;
+                if p.restored == restored { Ok(()) } else { Err(Stop::Over) }
+            };
+            if !self.fits(Mode::Strict, self.room(ONE_LINE), 0, plain)? {
+                return Ok(false);
+            }
+        }
+        self.put("end");
+        Ok(true)
+    }
+
+    /// The body on lines of its own, from behind the `)` to the `end`.
+    fn body(&mut self, function: &Function) -> Print {
+        if function.body.is_empty() {
+            self.put(" end");
+            return Ok(());
+        }
+        self.line_break()?;
+        let next = std::mem::take(&mut self.at.next);
+        self.at.level += 1;
+        self.block(function.body)?;
+        self.at.level -= 1;
+        self.at.next = next;
+        self.line_break()?;
+        self.indent();
+        self.put("end");
+        Ok(())
+    }
+
+    /// The parameters without the first `skip`, the `)` and the type of the
+    /// result.
+    fn parameters(&mut self, function: &Function, skip: usize) -> Print {
+        let parameters = &self.tree.bindings[function.parameters.range()][skip..];
+        let on_line = |p: &mut Self| {
+            for (at, &parameter) in parameters.iter().enumerate() {
+                p.comma(at != 0);
+                p.parameter(parameter);
+            }
+            if function.vararg {
+                p.comma(!parameters.is_empty());
+                p.put("...");
+            }
+            p.parameters_end(function);
+            Ok(())
+        };
+        if self.trying() || parameters.len() + usize::from(function.vararg) < 2 {
+            return on_line(self);
+        }
+        if self.fits(Mode::Strict, self.room(WIDTH), 0, on_line)? {
+            return Ok(());
+        }
+        self.at.level += 1;
+        for (at, &parameter) in parameters.iter().enumerate() {
+            if at != 0 {
+                self.byte(b',');
+            }
+            self.line_break()?;
+            self.indent();
+            self.parameter(parameter);
+        }
+        if function.vararg {
+            self.byte(b',');
+            self.line_break()?;
+            self.indent();
+            self.put("...");
+        }
+        self.at.level -= 1;
+        self.line_break()?;
+        self.indent();
+        self.parameters_end(function);
+        Ok(())
+    }
+
+    fn parameter(&mut self, local: Local) {
+        self.local(local, Role::Parameter);
+        self.annotation(self.tree.locals[local.index()].annotation);
+    }
+
+    fn parameters_end(&mut self, function: &Function) {
+        self.byte(b')');
+        self.annotation(function.returns);
+    }
+
+    /// A type, one above the text's index.
+    fn annotation(&mut self, text: u32) {
+        if text != 0 {
+            self.put(": ");
+            self.plain(Text(text - 1));
+        }
+    }
+}
