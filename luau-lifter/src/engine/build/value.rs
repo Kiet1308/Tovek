@@ -133,6 +133,7 @@ impl Builder<'_, '_> {
             return if comparison.negate { self.negate(test) } else { test };
         }
         let expr = match op.code {
+            LOP_MOVE => return self.read(id, 0),
             LOP_LOADNIL => Expr::Nil,
             LOP_LOADB => boolean(word.b != 0),
             LOP_LOADN => Expr::Number(word.d.into()),
