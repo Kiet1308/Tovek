@@ -617,8 +617,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 if self.fits(Mode::Loose, room, 0, |p| p.value(id))? {
                     return Ok(());
                 }
-                self.at.level += 1;
-                self.hang(id)?;
+                self.hang(id, 1)?;
             }
             _ => return self.value(id),
         }
@@ -627,31 +626,34 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// The operands of a chain that is too long: the first one here, the
-    /// others on lines of their own.
-    fn hang(&mut self, id: Id) -> Print {
+    /// others on lines of their own, so much deeper.
+    fn hang(&mut self, id: Id, deeper: usize) -> Print {
         let start = self.spine(id);
-        for at in start..self.chain.len() {
-            self.led(at, at != start)?;
+        self.led(start, false, deeper)?;
+        self.at.level += deeper;
+        for at in start + 1..self.chain.len() {
+            self.led(at, true, 0)?;
         }
+        self.at.level -= deeper;
         self.chain.truncate(start);
         Ok(())
     }
 
     /// An operand of [`Self::chain`], on a new line behind its operator.
-    fn led(&mut self, at: usize, below: bool) -> Print {
+    fn led(&mut self, at: usize, below: bool, deeper: usize) -> Print {
         let operand = self.chain[at];
         if below {
             self.line_break()?;
             self.indent();
             self.put(operand.operator.trim_start());
         }
-        self.operand(operand)
+        self.operand(operand, deeper)
     }
 
     /// An operand that starts a line. When it is a chain itself and too long,
-    /// it goes on at the same level; a group opens like a block, with its
-    /// operands a level deeper: `(`, or `not (`.
-    fn operand(&mut self, operand: Operand) -> Print {
+    /// it goes on below, a level deeper unless it is the first one; a group
+    /// opens like a block, with its operands a level deeper: `(`, or `not (`.
+    fn operand(&mut self, operand: Operand, deeper: usize) -> Print {
         let id = operand.value;
         let (opener, inner) = match self.tree.expr(id) {
             _ if operand.grouped => ("(", id),
@@ -668,7 +670,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         if opener.is_empty() {
-            return self.hang(id);
+            // The first one goes on where those behind it stand.
+            return self.hang(id, if operand.operator.is_empty() { deeper } else { 1 });
         }
         self.put(opener);
         self.below(inner)?;
@@ -683,7 +686,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.at.level += 1;
         let start = self.spine(id);
         for at in start..self.chain.len() {
-            self.led(at, true)?;
+            self.led(at, true, 0)?;
         }
         self.chain.truncate(start);
         self.at.level -= 1;

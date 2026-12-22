@@ -301,11 +301,13 @@ impl<'a> Source<'a> {
         if last == 0 {
             return start;
         }
+        if function.ends {
+            return last;
+        }
         let body = match function.body.last().map_or(0, |statement| self.last(statement, next)) {
             0 => last,
             line => line,
         };
-        // A function that falls off its end returns on its `end`.
         if body >= last && last != start { body + 1 } else { last }
     }
 
