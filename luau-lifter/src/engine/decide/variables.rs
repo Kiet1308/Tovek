@@ -37,6 +37,8 @@ pub(super) struct Variables {
     stores: Vec<(VarId, OpId)>,
     /// Copies whose variable had the value before them.
     direct: Vec<OpId>,
+    /// By first value: the last store into the variable.
+    last: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
     copied: Vec<(ValueId, ValueId)>,
     // ---- where they are declared, by variable
@@ -80,8 +82,8 @@ impl Variables {
         }
     }
 
-    /// `local b = a`, if neither is ever stored again and no closure shares
-    /// one: two names for one thing.
+    /// `local b = a`, if neither is stored again behind it and no closure
+    /// shares one: two names for one thing.
     fn copies(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
         self.counts.clear();
         for (at, op) in ir.ops.iter().enumerate() {
@@ -90,7 +92,15 @@ impl Variables {
             }
             if self.counts.is_empty() {
                 self.counts.resize(ir.values.len(), 0);
-                (0..ir.values.len() as u32).for_each(|value| self.counts[webs.root(ValueId(value)).index()] += 1);
+                self.last.clear();
+                self.last.resize(ir.values.len(), OpId(0));
+                for value in (0..ir.values.len() as u32).map(ValueId) {
+                    let root = webs.root(value).index();
+                    self.counts[root] += 1;
+                    if let Some(store) = ir.maker(value) {
+                        self.last[root] = self.last[root].max(store);
+                    }
+                }
             }
             let (copy, of) = (ValueId(op.writes.start), ir.reads[op.reads.start as usize]);
             let steady = |webs: &mut Webs, value: ValueId| {
@@ -99,7 +109,16 @@ impl Variables {
                     && !matches!(ir.value(value).definition, Definition::Join { .. })
             };
             let named = operands.forced[of.index()] || ir.value(of).definition == Definition::Parameter;
-            if named && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) && steady(webs, of) {
+            let named = named && steady(webs, of);
+            // Stored for the last time above. A closure would see what a loop
+            // stores on its next turn.
+            let root = webs.root(of).index();
+            let done = self.counts[root] > 1
+                && self.last[root].index() < at
+                && !operands.shared[of.index()]
+                && !operands.captured[copy.index()]
+                && !plan.chosen[of.index()].known();
+            if (named || done) && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) {
                 plan.acts[at] = Act::Nothing;
                 self.copied.push((copy, of));
             }
