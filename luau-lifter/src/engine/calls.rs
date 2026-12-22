@@ -161,7 +161,7 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
             let of = calls.iter().flatten().filter(|call| call.helper == helper);
             of.filter(|call| call.arguments.get(index) == Some(&ssa::Place::Boolean(true))).count()
         };
-        if index == 0 || same.len() <= given() {
+        if same.len() <= given() {
             for place in same {
                 let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
                 call.expect("it is there").arguments[index] = ssa::Place::Boolean(false);
@@ -570,61 +570,136 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut copies: Vec<Copy<'l>> = Vec::new();
         let mut scratch = Scratch::default();
         let mut op = OpId(0);
+        let mut bare = false;
         while op.index() < ir.ops.len() {
             let here = op;
             op.0 += 1;
-            let own = if !side.alone(here) {
-                key(side, here)
-            } else if ir.op(here).form == Form::Plain && ir.op(here).writes.len() == 1 && !fallback(side, here) {
-                BARE
-            } else {
-                continue;
-            };
-            let starts = starts.at(own, ir.line(here));
-            if starts.is_empty() || !ir.block(ir.op(here).block).live {
+            if side.alone(here) {
+                bare |= self.lines && starts.on_line(ir.line(here)).iter().any(|start| start.key == BARE);
                 continue;
             }
-            let mut best: Option<Copy<'l>> = None;
-            let mut tried = ProtoId::NONE;
-            for start in starts.iter().filter(|start| start.key == own && start.helper < id) {
-                if start.helper == tried || !fits(side, here, start) || !self.visible(id, side, start.helper, here) {
-                    continue;
-                }
-                tried = start.helper;
-                let helper = if again { self.again[start.helper.index()].get().and_then(Option::as_ref) } else { self.raw(start.helper) };
-                let Some(helper) = helper else { continue };
-                let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
-                let Some(first) = begin(side, here, start.loops, after) else { continue };
-                let kind = (start.loops != 0, own == BARE);
-                let Some(found) = self.compare((id, side, first), (start.helper, helper), kind, &mut scratch)
-                else {
-                    continue;
-                };
-                let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
-                if !self.lines && !sure {
-                    continue;
-                }
-                // Of copies as long the outermost function, which comes last.
-                // Without lines two functions may be alike: then the one from
-                // the nearer scope, and the first.
-                let better = |best: &Copy<'_>| {
-                    best.found.end < found.end || best.found.end == found.end && {
-                        let home = |id: ProtoId| self.site(id).map(|site| site.home);
-                        self.lines || home(start.helper) < home(best.helper)
-                    }
-                };
-                if best.as_ref().is_none_or(better) {
-                    best = Some(Copy { helper: start.helper, found });
-                }
+            if !ir.block(ir.op(here).block).live {
+                continue;
             }
-            if let Some(copy) = best
+            let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
+            if let Some(copy) = self.longest((id, side), (here, after), key(side, here), again, starts, &mut scratch)
                 && self.handed(side, &copies, &copy).is_some()
             {
                 op = copy.found.end;
                 copies.push(copy);
             }
         }
+        if bare {
+            let count = copies.len();
+            self.bare((id, side), starts, &mut copies, &mut scratch);
+            if copies.iter().any(|copy| self.handed(side, &copies, copy).is_none()) {
+                copies.truncate(count);
+            }
+            copies.sort_by_key(|copy| copy.found.start);
+        }
         copies
+    }
+
+    /// Copies of which only loads and moves are left. Any constant on the line
+    /// of a function could be one, so the caller must have no code of its own
+    /// there. What follows a copy has its line until the compiler sets another,
+    /// so only what stands before the first other operation can be told.
+    fn bare<'l>(
+        &mut self,
+        (id, side): (ProtoId, &'l Side<'l>),
+        starts: &Starts<'l>,
+        copies: &mut Vec<Copy<'l>>,
+        scratch: &mut Scratch<'l>,
+    ) where
+        'r: 'l,
+    {
+        let ir = &side.ir;
+        let spans: Vec<(OpId, OpId)> = copies.iter().map(|copy| (copy.found.start, copy.found.end)).collect();
+        let copied = |op: OpId| {
+            let at = spans.partition_point(|span| span.1 <= op);
+            spans.get(at).filter(|span| span.0 <= op).map(|span| span.1)
+        };
+        let begins = |op: OpId| op.0 == 0 || ir.line(OpId(op.0 - 1)) != ir.line(op);
+        let ops = (0..ir.ops.len() as u32).map(OpId);
+        let own = ops.filter(|&op| begins(op) && !side.alone(op) && copied(op).is_none()).map(|op| ir.line(op));
+        let mut own: Vec<u32> = own.chain([self.program.function(id).line_defined as u32]).collect();
+        own.sort_unstable();
+        // Whether an operation of the caller has the line by now.
+        let mut passed = false;
+        let mut op = OpId(0);
+        while op.index() < ir.ops.len() {
+            let here = op;
+            op.0 += 1;
+            passed &= !begins(here);
+            if let Some(end) = copied(here) {
+                op = end;
+                continue;
+            }
+            let there = ir.op(here);
+            passed |= !side.alone(here);
+            if passed
+                || there.form != Form::Plain
+                || there.writes.len() != 1
+                || fallback(side, here)
+                || own.binary_search(&ir.line(here)).is_ok()
+            {
+                continue;
+            }
+            if let Some(copy) = self.longest((id, side), (here, here), BARE, false, starts, scratch)
+                && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
+            {
+                op = copy.found.end;
+                copies.push(copy);
+            }
+        }
+    }
+
+    /// The function that explains the most of the code from an operation on.
+    /// `after`: where the last copy ended.
+    fn longest<'l>(
+        &mut self,
+        (id, side): (ProtoId, &'l Side<'l>),
+        (here, after): (OpId, OpId),
+        own: Key,
+        again: bool,
+        starts: &Starts<'l>,
+        scratch: &mut Scratch<'l>,
+    ) -> Option<Copy<'l>>
+    where
+        'r: 'l,
+    {
+        let mut best: Option<Copy<'l>> = None;
+        let mut tried = ProtoId::NONE;
+        let starts = starts.at(own, side.ir.line(here));
+        for start in starts.iter().filter(|start| start.key == own && start.helper < id) {
+            if start.helper == tried || !fits(side, here, start) || !self.visible(id, side, start.helper, here) {
+                continue;
+            }
+            tried = start.helper;
+            let helper =
+                if again { self.again[start.helper.index()].get().and_then(Option::as_ref) } else { self.raw(start.helper) };
+            let Some(helper) = helper else { continue };
+            let Some(first) = begin(side, here, start.loops, after) else { continue };
+            let kind = (start.loops != 0, own == BARE);
+            let Some(found) = self.compare((id, side, first), (start.helper, helper), kind, scratch) else { continue };
+            let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
+            if !self.lines && !sure {
+                continue;
+            }
+            // Of copies as long the outermost function, which comes last.
+            // Without lines two functions may be alike: then the one from the
+            // nearer scope, and the first.
+            let better = |best: &Copy<'_>| {
+                best.found.end < found.end || best.found.end == found.end && {
+                    let home = |id: ProtoId| self.site(id).map(|site| site.home);
+                    self.lines || home(start.helper) < home(best.helper)
+                }
+            };
+            if best.as_ref().is_none_or(better) {
+                best = Some(Copy { helper: start.helper, found });
+            }
+        }
+        best
     }
 
     fn compare<'l>(
@@ -647,9 +722,24 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let lines = &ours.ir.lines;
         let span = (lines.iter().copied().filter(|&line| line != 0).min(), lines.iter().copied().max());
         let lines = span.0.zip(span.1).filter(|_| self.lines);
-        let found = compare.run(|compare| compare.finish(lines));
+        let mut found = compare.run(|compare| compare.finish(lines));
+        if let Some((found, size)) = &mut found {
+            found.size = *size;
+            // Whether `false` would have left the same code as nil.
+            for at in 0..found.arguments.len() {
+                if let Handed::Unsaid = found.arguments[at] {
+                    compare.given = Some((at as u8, Const::Boolean(false)));
+                    let same = compare.run(|compare| compare.finish(lines)).is_some_and(|(other, _)| {
+                        (other.end, &other.results) == (found.end, &found.results)
+                    });
+                    if !same {
+                        found.arguments[at] = Handed::Constant(Const::Nil);
+                    }
+                }
+            }
+        }
         compare.recycle(scratch);
-        found.map(|(found, size)| Found { size, ..found })
+        Some(found?.0)
     }
 
     // ---- names of values across functions
@@ -736,7 +826,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn restored(&mut self, side: &Side<'_>, calls: &[Restored], copies: &[Copy<'_>]) -> Option<Vec<Restored>> {
         let ir = &side.ir;
         let mut all = Vec::with_capacity(calls.len() + copies.len());
-        for (at, copy) in copies.iter().enumerate() {
+        for copy in copies {
             let creation = self.site(copy.helper)?;
             let callee = if creation.home == ir.proto() {
                 Callee::Made(creation.pc)
@@ -751,7 +841,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 start,
                 end: ir.op(copy.found.end).pc,
                 callee,
-                arguments: self.handed(side, &copies[..at], copy)?,
+                arguments: self.handed(side, copies, copy)?,
                 results: copy.found.results.iter().map(|result| result.0).collect(),
                 keeps: copy.found.keeps.clone(),
                 exact: copy.found.exact,
@@ -773,10 +863,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         Some(all)
     }
 
-    /// The arguments by where their values are made.
-    fn handed(&self, side: &Side<'_>, before: &[Copy<'_>], copy: &Copy<'_>) -> Option<Vec<ssa::Place>> {
+    /// The arguments by where their values are made. `copies`: all others.
+    fn handed(&self, side: &Side<'_>, copies: &[Copy<'_>], copy: &Copy<'_>) -> Option<Vec<ssa::Place>> {
         copy.found.arguments.iter().map(|argument| match *argument {
-            Handed::Value(value) => place(side, before, value),
+            Handed::Value(value) => place(side, copies, value),
             Handed::Constant(constant) => Some(match constant {
                 Const::Nil => ssa::Place::Nil,
                 Const::Boolean(value) => ssa::Place::Boolean(value),
@@ -796,9 +886,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     }
 }
 
-/// A value of the caller by where it is made. One made in a copy before has to
+/// A value of the caller by where it is made. One made in another copy has to
 /// be a result of that call.
-fn place(side: &Side<'_>, before: &[Copy<'_>], mut value: ValueId) -> Option<ssa::Place> {
+fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa::Place> {
     let ir = &side.ir;
     loop {
         let &Value { reg, definition, .. } = ir.value(value);
@@ -807,7 +897,7 @@ fn place(side: &Side<'_>, before: &[Copy<'_>], mut value: ValueId) -> Option<ssa
             Definition::Result(op) => (op, true),
             Definition::Join { block, .. } => (OpId(ir.block(block).ops.start), false),
         };
-        let of = before.iter().map(|copy| &copy.found).find(|found| {
+        let of = copies.iter().map(|copy| &copy.found).find(|found| {
             op < found.end && (op > found.start || made && op == found.start)
         });
         let Some(found) = of else {

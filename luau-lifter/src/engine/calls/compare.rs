@@ -274,6 +274,8 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub looped: bool,
     /// A copy may be nothing but loads and moves.
     pub bare: bool,
+    /// An argument to take for granted.
+    pub given: Option<(u8, Const<'a>)>,
     pub now: State<'a>,
     pub waiting: Vec<State<'a>>,
     pub spare: Vec<State<'a>>,
@@ -305,6 +307,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             start,
             looped,
             bare,
+            given: None,
             now: std::mem::take(&mut scratch.now),
             waiting: std::mem::take(&mut scratch.waiting),
             spare: std::mem::take(&mut scratch.spare),
@@ -363,6 +366,10 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             raw: ValueId::NONE,
             unsaid: false,
         }));
+        if let Some((at, constant)) = self.given {
+            let own = self.written >> at & 1 != 0;
+            now.arguments[usize::from(at)].entry = if own { Entry::Own(constant) } else { Entry::Given(constant) };
+        }
         now.heads.clear();
         now.heads.resize(blocks, NOWHERE);
         (now.world, now.worlds) = (0, 0);

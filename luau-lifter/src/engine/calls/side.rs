@@ -265,7 +265,7 @@ impl<'a> Side<'a> {
     pub fn noisy(&self, id: OpId) -> bool {
         let op = self.ir.op(id);
         match op.code {
-            _ if op.form == Form::Dead => false,
+            _ if op.form == Form::Dead || !self.ir.block(op.block).live => false,
             LOP_CALL => !self.quiet(id),
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
             _ => false,
