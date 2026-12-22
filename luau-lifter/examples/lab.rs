@@ -1,4 +1,4 @@
-//! lab MODE LIST.tsv [OUT]          run one part of the new core on every file of a list
+//! lab MODE LIST.tsv [OUT]          run one part of the new core on every file of a list; OUT is a folder, or a file NAME.txt
 //! lab MODE=OTHER LIST.tsv          run two and compare their texts
 //! LIST: tab separated, `_ name path key`. Errors are counted by text without digits; LAB_THREADS=1 to time.
 use luau_lifter::engine::lab;
@@ -46,9 +46,6 @@ fn main() {
         for (text, (count, at)) in errors.into_iter().take(40) {
             println!("  {count:6}  {text}   {}", files[at].1);
         }
-        if let Some(report) = lab::report() {
-            println!("  {report}");
-        }
         done
     };
     if let Some((a, b)) = args[1].split_once('=') {
@@ -66,8 +63,13 @@ fn main() {
         return;
     }
     let done = all(&args[1]);
-    if let Some(folder) = args.get(3) {
-        for (at, out) in done.iter().enumerate().filter(|(_, out)| out.as_ref().map_or(true, |text| !text.is_empty())) {
+    if let Some(file) = args.get(3).filter(|out| out.ends_with(".txt")) {
+        let all = files.iter().zip(&done).map(|((_, path, ..), out)| {
+            format!("## {path}\n{}", out.as_ref().map_or_else(|error| format!("-- ERROR {error}\n"), Clone::clone))
+        });
+        fs::write(file, all.collect::<String>()).unwrap();
+    } else if let Some(folder) = args.get(3) {
+        for (at, out) in done.iter().enumerate() {
             let path = format!("{folder}/{at:05}_{}.luau", files[at].0.replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
             fs::create_dir_all(folder).unwrap();
             fs::write(path, out.as_ref().map_or_else(|error| format!("-- ERROR {error}\n"), Clone::clone)).unwrap();
