@@ -201,6 +201,11 @@ pub(in crate::engine) fn named(
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input));
+    static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
+    if *CHECKED {
+        names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
+        eprintln!("names checked: {}", names.of.len());
+    }
     Ok((tree, names))
 }
 

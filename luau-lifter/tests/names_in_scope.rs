@@ -16,9 +16,10 @@ fn every_fixture_prints_names_in_their_scope() {
             .env("MEDAL_CHECK_NAMES", "1")
             .output()
             .unwrap();
-        let misread: Vec<_> = String::from_utf8_lossy(&run.stderr).lines()
-            .filter(|line| line.starts_with("NAMES")).map(str::to_owned).collect();
+        let told = String::from_utf8_lossy(&run.stderr);
+        let misread: Vec<_> = told.lines().filter(|line| line.starts_with("NAMES")).collect();
         assert!(misread.is_empty(), "{}: {misread:?}", path.display());
+        assert_eq!(told.contains("names checked: "), run.status.success(), "{}: {told}", path.display());
         checked += usize::from(run.status.success());
     }
     assert!(checked > 100, "{checked}");
