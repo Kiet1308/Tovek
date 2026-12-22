@@ -279,6 +279,13 @@ fn only_string<'a, S: Values<'a>>(of: &S, call: S::Value, count: usize) -> Optio
     strings.next().filter(|_| strings.next().is_none())
 }
 
+/// `roundedSpeed` beside the variable `speed`.
+fn told_apart<'a, S: Values<'a>>(of: &S, change: &str, value: S::Value) -> Option<Own> {
+    let (name, rank) = of.called(value).filter(|_| of.is(value) == Is::Variable)?;
+    let says = rank >= 40 && !super::state::vague(name) && !name.starts_with(words::upper) && name.len() > 2;
+    own(words::joined(change, name), 40).filter(|_| says)
+}
+
 /// `config` of `Config.get()`, `item` of `Items.Get(id)`.
 fn kept_in<'a, S: Values<'a>>(of: &S, call: S::Value, base: S::Value, count: usize) -> Option<String> {
     if (0..count).any(|index| string(of, of.argument(call, index)).is_some()) {
@@ -363,7 +370,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
             return own(path.to_owned(), 70);
         }
         if matches!(name, Some("peek" | "use")) {
-            return inner(first);
+            return inner(first).or_else(|| told_apart(of, "current", first?));
         }
     }
     // `scope:New("Frame") { ... }` makes the class all the same.
@@ -382,17 +389,12 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("string", "lower")) => "lower",
         Some(("string", "upper")) => "upper",
         Some(("table", "freeze")) => "frozen",
-        Some((_, "peek")) => "current",
         _ => "",
     };
     if !change.is_empty()
-        && let Some((name, rank)) = of.called(first?).filter(|_| of.is(first.expect("asked just now")) == Is::Variable)
-        && rank >= 40
-        && !super::state::vague(name)
-        && !name.starts_with(words::upper)
-        && name.len() > 2
+        && let Some(own) = told_apart(of, change, first?)
     {
-        return own(words::joined(change, name), 40);
+        return Some(own);
     }
     match known {
         Some(("math", "floor" | "ceil" | "round" | "abs" | "sqrt" | "rad" | "deg" | "sign"))

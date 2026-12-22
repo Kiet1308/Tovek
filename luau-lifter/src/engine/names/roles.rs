@@ -127,6 +127,8 @@ struct Shape {
     iterated: bool,
     measured: bool,
     key: bool,
+    /// Asked for its type, whatever that may be.
+    probed: bool,
     /// What its fields are, of [`uses::SCREEN`] and so on.
     inner: u8,
     /// It has no fields but axes.
@@ -474,6 +476,7 @@ impl<'t> Namer<'t> {
             Expr::Call { callee, count, .. } => {
                 let Some((library, name)) = own::member(self, callee) else { return "" };
                 let global = library.is_empty();
+                shape.probed |= global && matches!(name, "typeof" | "type");
                 if count == 1
                     && !global
                     && let Some(set) = words::of_setter(name)
@@ -607,6 +610,9 @@ impl<'t> Namer<'t> {
         }
         if shape.any(CHARACTER) || shape.has(USER_ID | DISPLAY_NAME) {
             return best.offer("player", 44);
+        }
+        if shape.probed && shape.types == 0 {
+            return best.offer("value", 34);
         }
         if shape.instance {
             if typed == 0 {

@@ -327,6 +327,7 @@ impl Script {
         names.sort_unstable();
         let mut proven = false;
         let mut shared: Vec<Text> = Vec::new();
+        let mut kept: Vec<Text> = Vec::new();
         for definition in group {
             let name = namer.text(definition.name);
             let receiver = namer.receiver(definition.function);
@@ -380,11 +381,24 @@ impl Script {
                 && let Some(receiver) = receiver
             {
                 namer.members(receiver, &mut shared);
+                kept.extend(namer.census.uses(receiver).iter().filter(|used| used.kind == Kind::FieldSet).filter_map(|&used| namer.member(used)));
             }
             takes.push(answer);
         }
-        if takes.iter().all(Option::is_some) || !(class || proven && !group.iter().all(|definition| definition.entry)) {
+        if takes.iter().all(Option::is_some) {
             return takes.into_iter().map(|takes| takes == Some(true)).collect();
+        }
+        if !(class || proven && !group.iter().all(|definition| definition.entry)) {
+            // Nothing shows that the table has objects. What reads a field the
+            // methods keep up to date is one of them all the same.
+            kept.sort_unstable();
+            let reads = |definition: &Definition| {
+                namer.receiver(definition.function).is_some_and(|receiver| {
+                    let uses = namer.census.uses(receiver);
+                    uses.iter().any(|&used| namer.member(used).is_some_and(|field| kept.binary_search(&field).is_ok()))
+                })
+            };
+            return group.iter().zip(takes).map(|(definition, takes)| takes.unwrap_or_else(|| reads(definition))).collect();
         }
         let made_with = &self.made_with[self.made_with.partition_point(|&(class, _)| class < owner)..];
         shared.extend(made_with.iter().take_while(|&&(class, _)| class == owner).map(|&(_, field)| field));

@@ -184,6 +184,11 @@ fn numeric(name: &str) -> bool {
             | "offset"
             | "position"
             | "radius"
+            | "p1"
+            | "p2"
+            | "px"
+            | "s1"
+            | "s2"
             | "scale"
             | "seconds"
             | "seed"
@@ -191,6 +196,8 @@ fn numeric(name: &str) -> bool {
             | "size"
             | "speed"
             | "start"
+            | "sx"
+            | "targetSpeed"
             | "timeout"
             | "to"
             | "transitionTime"
@@ -424,10 +431,7 @@ impl<'t> Namer<'t> {
             _ => None,
         });
         if let Some(name) = name.filter(|name| !name.is_empty()) {
-            // Who has a function of this very name means the same by it.
-            if let Some((name, percent)) = found(poll.kind("fn").text(name).next().number(index)) {
-                poll.best = Some((percent, name));
-            }
+            poll.hear(poll.kind("fn").text(name).next().number(index));
             let mut last = None;
             for word in words::words(name) {
                 last = Some(word);
