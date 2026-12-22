@@ -10,6 +10,8 @@
 
 use super::ssa::*;
 
+pub(in crate::engine) mod flow;
+
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
         $(#[$doc])*
@@ -283,7 +285,8 @@ pub(in crate::engine) enum Style {
 pub(in crate::engine) struct Operands {
     /// Beside [`Ir::values`]: has to be a variable, whoever reads it.
     pub forced: Vec<bool>,
-    /// Beside [`Ir::ops`]: the literal a store is an entry of.
+    /// Beside [`Ir::ops`]: the literal in [`Plan::literals`] a store is an
+    /// entry of, or a table op makes.
     pub entry: Vec<LiteralId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
@@ -296,7 +299,9 @@ pub(in crate::engine) struct Range {
     /// The range around it; the function's own is its own parent.
     pub parent: u32,
     pub depth: u32,
-    /// The statement of the parent it belongs to: arms of one `if` share it.
+    /// The statement of the parent it belongs to: the first test of an `if`,
+    /// whose arms share it, the header of a `for`, the jump back of any other
+    /// loop.
     pub opener: OpId,
     pub first: BlockId,
     pub end: BlockId,
