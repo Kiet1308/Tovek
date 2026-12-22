@@ -346,7 +346,7 @@ pub(super) fn run(chunk: &Chunk, key: u8, name: &str, bytecode: &[u8]) -> Result
     static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let file = FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut written = 0;
-    let mut save = |ending: &str, bytes: &[u8]| {
+    let save = |ending: &str, bytes: &[u8]| {
         if let Some(folder) = &folder {
             std::fs::write(format!("{folder}/{file:05}{ending}"), bytes).expect("the folder of the mutants");
         }

@@ -108,6 +108,8 @@ pub(super) struct Order {
     pub cuts: Vec<BlockId>,
     /// Entries that have to run where they stand.
     pub closes: Vec<OpId>,
+    /// An expression that breaks the order and can be no statement.
+    pub stuck: bool,
 }
 
 /// Where the walk goes on after a repair: at what is a statement now.
@@ -169,6 +171,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         order.inside.clear();
         order.cuts.clear();
         order.closes.clear();
+        order.stuck = false;
         order.part.clear();
         order.part.extend(plan.ends.iter().map(|end| *end == End::Operand));
         for around in &plan.loops {
@@ -200,6 +203,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                 at += 1;
                 continue;
             };
+            if self.order.stuck {
+                return;
+            }
             at = from.index();
             let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
             self.top = self.order.waiting[waited].below;
@@ -220,7 +226,11 @@ impl<'x, 'a> Walk<'x, 'a> {
                     self.statement(id, &seen)?;
                 }
             }
-            Act::Nothing => {}
+            Act::Nothing => {
+                for at in op.reads.range() {
+                    self.plan.reads[at] = self.operand(ir.reads[at]).0;
+                }
+            }
             act => self.operation(id, op, act)?,
         }
         if !self.order.ends.is_empty() && id == ir.end(op.block) {
@@ -263,14 +273,20 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
                 return self.value(id, literal.table, &seen);
             }
-            Act::Place if op.writes.len() != 1 => {
-                // An open pack, or the list of a `for`: its reader comes next.
-                let reader = match op.writes.is_empty() {
-                    true => self.ir.packs[op.produces.index()].consumer,
-                    false => self.operands.reader[op.writes.start as usize],
-                };
+            // An open pack, or the list of a `for`: its reader comes next.
+            Act::Place if op.writes.is_empty() => {
+                let reader = self.ir.packs[op.produces.index()].consumer;
                 self.wait(From::Op(id), id, reader, true);
                 return Ok(());
+            }
+            Act::Place if op.writes.len() > 1 => {
+                if !self.order.bound[id.index()] {
+                    let reader = self.operands.reader[op.writes.start as usize];
+                    self.wait(From::Op(id), id, reader, true);
+                    return Ok(());
+                }
+                op.writes.range().for_each(|value| self.keep(ValueId(value as u32), id));
+                self.plan.acts[id.index()] = Act::Store;
             }
             Act::Place | Act::Forward => return self.value(id, id, &seen),
             // A script that asks for one result and never looks at it had a
@@ -631,20 +647,19 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Make a statement of an expression that its reader would run too late.
     fn bind(&mut self, from: From) -> Again {
-        match from {
+        let (at, end) = match from {
             From::Choice(choice) => {
                 let Choice { head, last, .. } = self.plan.choices[choice.index()];
-                self.order.bound[head.index()] = true;
-                Again(self.ir.end(last))
+                (head, self.ir.end(last))
             }
-            From::Op(maker) => {
-                self.order.bound[maker.index()] = true;
-                match self.plan.acts[maker.index()] {
-                    Act::Literal(literal) => Again(self.plan.literals[literal.index()].last),
-                    _ => Again(maker),
-                }
-            }
-        }
+            From::Op(maker) => match self.plan.acts[maker.index()] {
+                Act::Literal(literal) => (maker, self.plan.literals[literal.index()].last),
+                _ => (maker, maker),
+            },
+        };
+        // It is one already, or can be none.
+        self.order.stuck |= std::mem::replace(&mut self.order.bound[at.index()], true);
+        Again(end)
     }
 
     /// The same for the largest parts of an expression that were there before
@@ -675,18 +690,8 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
                 _ => reads(maker, 0, &mut parts),
             },
-            From::Choice(choice) => {
-                let mut todo = vec![self.plan.choices[choice.index()].tree];
-                while let Some(node) = todo.pop() {
-                    match self.plan.nodes[node.index()] {
-                        Node::Test(test) => reads(test, 0, &mut parts),
-                        Node::Value { value, .. } => parts.extend(self.operand(value).1),
-                        Node::Not(a) => todo.push(a),
-                        Node::And(a, b) | Node::Or(a, b) => todo.extend([a, b]),
-                        Node::Select(a, b, c) => todo.extend([a, b, c]),
-                    }
-                }
-            }
+            // Only what it tests first can stand above it.
+            From::Choice(choice) => reads(self.plan.choices[choice.index()].head, 0, &mut parts),
         }
         parts.retain(|&part| self.seen(part).first < event);
         let first = parts.into_iter().map(|part| self.split(part, event).0).min();
