@@ -26,7 +26,7 @@ fn note(what: String, at: impl FnOnce() -> String) {
     let mut seen = SEEN.lock().expect("the counts");
     let (count, places) = seen.entry(what).or_default();
     *count += 1;
-    if places.len() < 3 {
+    if places.len() < 12 {
         places.push(at());
     }
 }
