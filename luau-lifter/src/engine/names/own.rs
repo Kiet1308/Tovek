@@ -330,13 +330,14 @@ fn module<'a, S: Values<'a>>(of: &S, path: S::Value) -> Option<String> {
 fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usize, depth: usize) -> Option<Own> {
     let first = of.argument(value, 0);
     let inner = |value: Option<S::Value>| at(of, value?, depth + 1);
+    let what = of.is(callee);
     let known = member(of, callee);
     if known == Some(("", "require")) && count == 1 {
         return made(module(of, first?), 70).or_else(|| own("module", 50));
     }
     // The name of the callee as the reader sees it. What `createRequire(script)`
     // makes is a `require`.
-    let built = match of.is(callee) {
+    let built = match what {
         // `require(x.GetSounds)()`.
         Is::Call { callee: inner, count } if count != 0 && loads(of, callee) => {
             module(of, of.argument(callee, 0)?).filter(|_| of.is(inner) != Is::Variable)
@@ -344,7 +345,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Is::Call { callee, .. } => member(of, callee).and_then(|(_, maker)| words::of_maker(maker)),
         _ => None,
     };
-    let name = match of.is(callee) {
+    let name = match what {
         Is::Variable => of.called(callee).map(|(name, _)| name),
         Is::Global(name) | Is::Field { key: name, .. } => Some(name),
         _ => built.as_deref(),
@@ -374,7 +375,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         }
     }
     // `scope:New("Frame") { ... }` makes the class all the same.
-    if let Is::Method { name: "New", .. } = of.is(callee) {
+    if let Is::Method { name: "New", .. } = what {
         return made(string(of, of.argument(callee, 0)).and_then(words::camel), 60);
     }
     if let Some(name) = import(of, value, callee, count) {
@@ -454,7 +455,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
         // The value kept under a key: `config.get(instance, "EmitDelay", 0)`.
         Some((_, "get" | "Get"))
-            if let Is::Field { base, .. } = of.is(callee)
+            if let Is::Field { base, .. } = what
                 && let Some(kept) = kept_in(of, value, base, count) =>
         {
             return own(kept, 40);
@@ -468,7 +469,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("math" | "os" | "bit32" | "utf8" | "coroutine", _)) => return None,
         _ => {}
     }
-    if let Is::Field { base, key } = of.is(callee) {
+    if let Is::Field { base, key } = what {
         let key = key;
         if matches!(key, "new" | "New")
             || key.starts_with("from")

@@ -56,7 +56,9 @@ impl<'t> Namer<'t> {
         {
             best.offer("flag", 19);
         }
-        if let Some(clock) = self.clock_in(local, 0) {
+        if best.rank() < 61
+            && let Some(clock) = self.clock_in(local, 0)
+        {
             // Read once and subtracted, it is when something started; read
             // again, when something last happened.
             if binding.stores > 1 {
@@ -175,7 +177,9 @@ impl<'t> Namer<'t> {
     /// What the one value of a variable is worth beside its own name.
     fn one_value(&self, local: Local, value: Id, best: &mut Best) {
         let uses = self.census.uses(local);
-        if let Some(unit) = self.unit_of_time(value) {
+        if best.rank() < 46
+            && let Some(unit) = self.unit_of_time(value)
+        {
             best.offer(unit, 46);
         }
         match self.bare(value) {
@@ -255,6 +259,9 @@ impl<'t> Namer<'t> {
     /// The hours, minutes and so on of a time that is taken apart. Sixty may
     /// divide anything, so there it needs both the quotient and the rest.
     fn unit_of_time(&self, mut value: Id) -> Option<&'static str> {
+        if !matches!(self.tree.expr(value), Expr::Binary { .. } | Expr::Call { count: 1, .. }) {
+            return None;
+        }
         while let Some(("math", "floor" | "round" | "ceil")) = self.callee(value) {
             value = *self.arguments(value).first()?;
         }

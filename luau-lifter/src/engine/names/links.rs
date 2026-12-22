@@ -208,11 +208,18 @@ impl Namer<'_> {
     /// The collection a variable is one of, and what the name of that one says
     /// the collection is: `childNames` if a loop takes each `childName` out.
     fn taken_out_of(&mut self, one: Local) -> Option<(Local, Named)> {
+        let binding = &self.census.bindings[one.index()];
+        let taken = match binding.home {
+            Home::Each(_, index) => index == 1,
+            Home::Local { .. } => {
+                binding.only != NONE && matches!(self.tree.expr(binding.only), Expr::Index { .. })
+            }
+            _ => false,
+        };
         let named = self.named[one.index()];
-        if named.rank < SETTLED || !self.sure(named) {
+        if !taken || named.rank < SETTLED || !self.sure(named) {
             return None;
         }
-        let binding = &self.census.bindings[one.index()];
         let from = match binding.home {
             Home::Each(statement, 1) => self.iterated(statement)?,
             Home::Local { .. } if binding.only != NONE => match self.is(binding.only) {
@@ -243,7 +250,7 @@ impl Namer<'_> {
             let name = self.pool.str(named.name);
             let name = if words::constant(name) {
                 words::camel(&name.to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>())
-            } else if self.keeps_spelling(local) {
+            } else if self.kept_spelling(local).is_some() {
                 words::camel(name)
             } else {
                 None

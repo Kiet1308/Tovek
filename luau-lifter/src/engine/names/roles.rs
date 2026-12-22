@@ -238,12 +238,7 @@ impl<'t> Namer<'t> {
         let (mut optional, mut read) = (0, 0);
         let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
-            shape.more |= !self.reckons(used);
-            if let Some(member) = self.member_text(used)
-                && let Some(owner) = api::owner(member)
-            {
-                owners.note(owner);
-            }
+            shape.more = shape.more || parameter && !self.reckons(used);
             match used.kind {
                 Kind::Inner => {
                     shape.inner |= used.slot;
@@ -255,8 +250,13 @@ impl<'t> Namer<'t> {
                 }
                 Kind::Field | Kind::FieldSet => {
                     if let Expr::Field { name, .. } = self.tree.expr(used.node) {
-                        shape.titled &= self.text(name).starts_with(words::upper);
-                        let field = field(self.text(name));
+                        let text = self.text(name);
+                        let titled = text.starts_with(words::upper);
+                        if titled && let Some(owner) = api::owner(text) {
+                            owners.note(owner);
+                        }
+                        shape.titled &= titled;
+                        let field = field(text);
                         shape.fields |= field;
                         shape.axes &= field & (AXIS_X | AXIS_Y | AXIS_Z) != 0;
                         shape.note(name);
@@ -297,6 +297,9 @@ impl<'t> Namer<'t> {
                     let Expr::Method { name, .. } = self.tree.expr(used.node) else { continue };
                     let name = self.text(name);
                     let first = self.arguments(used.node).first().copied();
+                    if let Some(owner) = api::owner(name) {
+                        owners.note(owner);
+                    }
                     shape.instance |= api::of_instance(name);
                     shape.string |= api::of_string(name);
                     shape.object |= !api::of_instance(name) && !api::of_string(name) && !api::of_value(name);
@@ -429,16 +432,6 @@ impl<'t> Namer<'t> {
             && let Some(word) = self.type_word(local)
         {
             best.offer(word, TYPE);
-        }
-    }
-
-    /// The field or the method of a variable a use is of.
-    fn member_text(&self, used: Use) -> Option<&'t str> {
-        match (used.kind, self.done(used)) {
-            (Kind::Field | Kind::FieldSet, Expr::Field { name, .. }) | (Kind::Receiver, Expr::Method { name, .. }) => {
-                Some(self.text(name))
-            }
-            _ => None,
         }
     }
 

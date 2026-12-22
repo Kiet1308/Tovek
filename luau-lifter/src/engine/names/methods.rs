@@ -250,7 +250,7 @@ impl Script {
             }
         }
         for &(call, _) in &namer.census.calls {
-            if let Expr::Call { callee, .. } = tree.expr(call)
+            if let Expr::Call { callee, count: 2, .. } = tree.expr(call)
                 && let &[object, meta] = namer.arguments(call)
                 && namer.is(callee) == Is::Global("setmetatable")
                 && let Some(class) = namer.path(meta)
