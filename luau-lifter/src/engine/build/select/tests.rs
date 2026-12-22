@@ -79,6 +79,8 @@ fn choices_between_booleans() {
         ("if a then false else b", "not a and b"),
         ("if a then b else true", "not a or b"),
         ("if a < 1 then false else b", "not (a < 1) and b"),
+        ("if not a then false else b", "if a then b else false"),
+        ("if not a then false else true", "if a then true else false"),
     ]);
     // Of a nil the first is `false` and `a and b` is nil.
     stays(&["if a then b else false", "if a then true else false", "if a then true else b"]);

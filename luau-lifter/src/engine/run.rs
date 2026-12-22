@@ -83,6 +83,7 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
+        ir.copied = calls.helpers.get(ir.proto().index()) == Some(&true);
         let readable = self.checked(program, &ir, decide::Style::Readable);
         match readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault)) {
             Ok(plan) => Ok((ir, plan)),
@@ -115,13 +116,18 @@ pub(in crate::engine) struct Calls<'a> {
     pub recovered: calls::Recovered<'a>,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<(ProtoId, Pc)>,
+    /// By function: whether one names it.
+    helpers: Vec<bool>,
 }
 
 impl<'a> Calls<'a> {
     pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
         let mut named = Vec::new();
+        let mut helpers = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
+                helpers.resize(program.protos.len(), false);
+                helpers[call.helper.index()] = true;
                 match call.callee {
                     Callee::Made(pc) => named.push((id, pc)),
                     Callee::Outer { home, pc } => {
@@ -134,7 +140,7 @@ impl<'a> Calls<'a> {
         }
         named.sort_unstable();
         named.dedup();
-        Self { recovered, named }
+        Self { recovered, named, helpers }
     }
 
     pub fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {

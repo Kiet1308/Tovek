@@ -7,6 +7,8 @@ use crate::deserializer::constant::Constant;
 /// How many `nil` a list may have between its items before nobody can have
 /// written it.
 const LONGEST_GAP: usize = 255;
+/// Luau takes 200 variables at a time.
+const VARIABLES: usize = 190;
 
 impl Builder<'_, '_> {
     pub(super) fn finish_literal(&mut self, id: LiteralId) {
@@ -29,7 +31,7 @@ impl Builder<'_, '_> {
         if self.ir.op(table).code == LOP_DUPTABLE {
             return self.record(table, entries);
         }
-        let items = self.sized(entries);
+        let items = self.sized(table, entries);
         if let Some(at) = self.bracketed(&self.tree.items[items.range()], entries) {
             let item = &mut self.tree.items[items.start as usize + at];
             let Key::Name(name) = item.key else { unreachable!("all are names") };
@@ -108,8 +110,9 @@ impl Builder<'_, '_> {
     }
 
     /// A table made with a size: stores and lists as they come.
-    fn sized(&mut self, entries: &[OpId]) -> List {
+    fn sized(&mut self, table: OpId, entries: &[OpId]) -> List {
         let ir = self.ir;
+        let top = self.line(table);
         let start = self.tree.items.len();
         let mut listed = 0;
         for (at, &store) in entries.iter().enumerate() {
@@ -139,11 +142,52 @@ impl Builder<'_, '_> {
             }
             listed += self.work.list.len() - base;
             for index in base..self.work.list.len() {
-                let line = self.work.written.item(store, index - base);
+                let line = self.work.written.item(store, index - base).unwrap_or(top);
                 self.tree.items.push(Item { key: Key::Next, value: self.work.list[index], line });
             }
             self.work.list.truncate(base);
         }
         List { start: start as u32, len: (self.tree.items.len() - start) as u32 }
+    }
+
+    /// A script that returns a table of functions is a module: they read best
+    /// as `function M.name()`, one below the other. What it returns then.
+    pub(super) fn module(&mut self, returned: List) -> List {
+        let &[value] = self.tree.list(returned) else { return returned };
+        let Expr::Table { items } = self.tree.expr(value) else { return returned };
+        let functions = self.tree.items[items.range()].iter();
+        let functions = functions.filter(|item| matches!(self.tree.expr(item.value), Expr::Function(_))).count();
+        let named = |item: &Item| matches!(item.key, Key::Name(name) if self.is_plain(name));
+        if functions < 2
+            || functions * 2 <= items.len as usize
+            || !self.tree.items[items.range()].iter().all(named)
+            || self.plan.vars.len() > VARIABLES
+        {
+            return returned;
+        }
+        self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
+        self.work.holds.push(NO_FUNCTION);
+        let module = Local(self.tree.locals.len() as u32 - 1);
+        // Its brackets went around all of it, so the first function that
+        // follows stands apart.
+        let mut lines = self.tree.lines_of(value);
+        for item in &self.tree.items[items.range()] {
+            if let Expr::Function(function) = self.tree.expr(item.value) {
+                lines.include(self.tree.functions[function.index()].lines);
+            }
+        }
+        let table = self.push(Expr::Table { items: List::EMPTY }, lines);
+        let (names, values) = (self.names(&[module]), self.list(&[table]));
+        self.seen = Lines::default();
+        self.draft(Stmt::Declare { names, values }, Lines::at(lines.first), 1, false);
+        for at in items.range() {
+            let Item { key: Key::Name(name), value, line } = self.tree.items[at] else { unreachable!("all are names") };
+            let base = self.local(module);
+            let target = self.push(Expr::Field { base, name }, Lines::default());
+            let (targets, values) = (self.list(&[target]), self.list(&[value]));
+            self.draft(Stmt::Assign { targets, values }, Lines::at(line), 1, false);
+        }
+        let module = self.local(module);
+        self.list(&[module])
     }
 }

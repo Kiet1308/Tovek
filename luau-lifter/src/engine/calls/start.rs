@@ -9,9 +9,9 @@
 //! caller, [`gone`] says so.
 
 use super::{
-    compare::{Key, key, load, operand, operands, plain},
+    compare::{Key, callee, calls_other, key, load, operand, operands, plain, unwanted},
     constant::{Const, Pool},
-    side::{Ask, Side},
+    side::{Ask, At, Side},
 };
 use crate::{
     deserializer::constant::Constant,
@@ -80,6 +80,18 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
         }
         // What is written into a text may come from it as well.
         LOP_NAMECALL if formats(side, id) => return [of_key(Key { detail: [key.detail[0], 0, 0], ..key }), LACKS, LACKS],
+        // The keys are the same; which of them have a constant may differ.
+        LOP_DUPTABLE => {
+            let name = |key: usize| side.ir.constants.get(key).map_or(0, |key| of_constant(Pool::constant(key)));
+            let print = match side.constant(id) {
+                Some(Constant::Table(keys)) => keys.iter().fold(of_key(key), |print, &key| mix(print, name(key))),
+                Some(Constant::TableWithConstants(pairs)) => {
+                    pairs.iter().fold(of_key(key), |print, &(key, _)| mix(print, name(key)))
+                }
+                _ => of_key(key),
+            };
+            return [print, LACKS, LACKS];
+        }
         LOP_NAMECALL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => return [of_key(key), LACKS, LACKS],
         _ if matches!(op.form, Form::Restored(_)) => return [of_key(key), LACKS, LACKS],
         _ => {}
@@ -96,25 +108,63 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
     prints
 }
 
+/// The print of a call of any function of the chunk.
+const ANY: u64 = 1;
+
+/// The prints of an operation of the caller. `again`: with calls put back, where
+/// the function may have a call the caller has a copy of, or the caller one the
+/// function has.
+pub(super) fn prints_there(side: &Side<'_>, id: OpId, marks: &[u64], again: bool) -> [u64; 3] {
+    let mut prints = prints(side, id, marks);
+    if again && (matches!(side.ir.op(id).form, Form::Restored(_)) || calls_other(side, id)) {
+        // The function called is no constant.
+        prints[2] = ANY;
+    }
+    prints
+}
+
 /// The one a copy of it has among its own.
 fn wanted(prints: [u64; 3]) -> u64 {
     let [bare, second, first] = prints;
     [second, first, bare].into_iter().find(|&print| print != LACKS).expect("a print")
 }
 
+/// Whether the key an operation reads may be `X`, `Y` or `Z`.
+fn may_be_axis(side: &Side<'_>, id: OpId) -> bool {
+    match (constant(side, id, 1), operand(side, id, 1)) {
+        (Some(Const::String(name)), _) => side.text(name as usize + 1).is_some_and(|name| name.len() == 1),
+        (Some(_), _) | (None, Err(_)) => false,
+        (None, Ok(value)) => side.ir.maker(side.read(value, side.before(id)).value).is_none_or(|maker| {
+            let numbers = [LOP_FORNPREP, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_IDIV, LOP_MOD, LOP_POW, LOP_MINUS, LOP_LENGTH];
+            !numbers.contains(&plain(side.ir.op(maker).code))
+        }),
+    }
+}
+
 fn formats(side: &Side<'_>, id: OpId) -> bool {
     matches!(side.constant(id), Some(&Constant::String(name)) if side.text(name) == Some(b"format"))
 }
 
-/// Which of the places a function can be copied to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Within {
-    Any,
-    /// The function that makes it: the variables that it shares with it are
-    /// registers there.
-    Home,
-    /// Those further in.
-    Inner,
+/// What has to be so where an operation of the function is missing.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Needs {
+    /// Parameters that are constants.
+    pub constants: u64,
+    /// One of them a vector.
+    pub vectors: bool,
+    /// The caller is the function that makes it: the variables that it shares
+    /// with that one are registers there.
+    pub home: bool,
+}
+
+impl Needs {
+    fn either(self, other: Self) -> Self {
+        Self {
+            constants: self.constants & other.constants,
+            vectors: self.vectors & other.vectors,
+            home: self.home & other.home,
+        }
+    }
 }
 
 /// An operation a copy of a function can start with.
@@ -126,13 +176,15 @@ pub(super) struct Start {
     pub op: OpId,
     /// Loops that start before it.
     pub loops: u32,
-    pub within: Within,
+    pub needs: Needs,
+    /// It reads or writes a register in the function around the helper.
+    pub inner: bool,
 }
 
 impl Start {
     /// Of a function the compiler did as a whole: only moves are left.
     pub fn bare(line: u32, helper: ProtoId) -> Self {
-        Self { line, print: 0, helper, op: OpId(0), loops: 0, within: Within::Any }
+        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false }
     }
 
     pub fn is_bare(&self) -> bool {
@@ -147,6 +199,14 @@ pub(super) struct Shape {
     /// By operation.
     prints: Vec<u64>,
     gone: Vec<Gone>,
+    /// By upvalue, if it is a variable of the function around this one: what it
+    /// holds there.
+    own: Vec<Option<Operand>>,
+    /// The compiler may have written a loop out.
+    unrolled: bool,
+    /// By operation, if calls are back: one that calls a function of the chunk,
+    /// put back or not.
+    calls: Vec<bool>,
 }
 
 /// Whether the caller may lack an operation of the function.
@@ -166,19 +226,19 @@ const FIXED: u8 = 1;
 const GIVEN: u8 = 2;
 
 impl Shape {
-    /// `own`: by upvalue, whether it is a variable of the function that makes
-    /// this one.
-    pub fn new(side: &Side<'_>, marks: &[u64], own: &[bool]) -> Self {
+    /// `functions`: by upvalue, where the function in it is made, if calls are
+    /// back.
+    pub fn new(side: &Side<'_>, marks: &[u64], own: Vec<Option<Operand>>, functions: Option<&[Option<(ProtoId, Pc)>]>) -> Self {
         let ir = &side.ir;
         let count = ir.ops.len();
-        let mut this = Self { written: written(ir), prints: vec![0; count], gone: vec![Gone::Always; count] };
+        let mut this =
+            Self { written: written(ir), prints: vec![0; count], gone: vec![Gone::Always; count], own, unrolled: false, calls: vec![false; count] };
         let mut known = vec![0; ir.values.len()];
         for at in 0..ir.parameters {
             known[usize::from(at)] = if this.written >> at & 1 == 0 { FIXED | GIVEN } else { FIXED };
         }
         known[ir.joins as usize..].fill(FIXED | GIVEN);
         let templates = ir.ops.iter().any(|op| op.code == LOP_DUPTABLE);
-        let mut unrolled = false;
         for id in (0..count as u32).map(OpId) {
             let op = ir.op(id);
             // What nothing leads to reads nothing.
@@ -194,6 +254,8 @@ impl Shape {
                 continue;
             }
             this.prints[id.index()] = wanted(prints(side, id, marks));
+            this.calls[id.index()] =
+                functions.is_some() && (matches!(op.form, Form::Restored(_)) || calls_other(side, id));
             let of = |index: usize| match operand(side, id, index) {
                 Err(_) => FIXED,
                 Ok(value) => match side.read(value, side.before(id)) {
@@ -210,7 +272,12 @@ impl Shape {
                 _ if matches!(op.form, Form::Restored(_)) => false,
                 LOP_GETUPVAL | LOP_SETUPVAL => {
                     let slot = usize::from(Word::from(ir.word(id)).b);
-                    this.gone[id.index()] = if own.get(slot) == Some(&true) { Gone::AtHome } else { Gone::Never };
+                    this.gone[id.index()] = match this.own.get(slot) {
+                        _ if functions.is_some_and(|functions| callee(side, id, functions).is_some()) => Gone::Always,
+                        _ if unwanted(ir, id) => Gone::Maybe,
+                        Some(Some(_)) => Gone::AtHome,
+                        _ => Gone::Never,
+                    };
                     known[op.writes.range()].fill(FIXED | GIVEN);
                     continue;
                 }
@@ -219,16 +286,15 @@ impl Shape {
                 LOP_SETTABLE => templates,
                 LOP_FORNPREP => {
                     let maybe = (0..3).all(|index| of(index) & FIXED != 0);
-                    unrolled |= maybe;
+                    this.unrolled |= maybe;
                     maybe
                 }
-                LOP_FORNLOOP => unrolled,
+                LOP_FORNLOOP => this.unrolled,
                 // The arguments stand behind it.
-                LOP_GETIMPORT => op.builtin.is_some_and(Pool::folds),
+                LOP_GETIMPORT => op.builtin.is_some_and(Pool::folds) || unwanted(ir, id),
+                LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => unwanted(ir, id),
                 LOP_CALL => op.builtin.is_some_and(Pool::folds) && known_from(1),
-                LOP_GETTABLE => of(0) & GIVEN != 0 && of(1) & FIXED != 0 && constant(side, id, 1).is_none_or(|key| {
-                    matches!(key, Const::String(name) if side.text(name as usize + 1).is_some_and(|name| name.len() == 1))
-                }),
+                LOP_GETTABLE => of(0) & GIVEN != 0 && of(1) & FIXED != 0 && may_be_axis(side, id),
                 LOP_MINUS | LOP_LENGTH | LOP_CONCAT | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW
                 | LOP_IDIV => known_from(0),
                 _ => side.question(id).is_some() && known_from(0),
@@ -240,48 +306,56 @@ impl Shape {
     }
 
     /// The operations a copy can start with, whatever its arguments are: those
-    /// behind others that may leave nothing.
-    pub fn starts(&self, side: &Side<'_>, helper: ProtoId) -> Vec<Start> {
+    /// behind others that may leave nothing. And whether all of it may.
+    pub fn starts(&self, side: &Side<'_>, helper: ProtoId) -> (Vec<Start>, bool) {
         let ir = &side.ir;
         let mut starts = Vec::new();
-        // By operation: not seen, seen from ways through the function around
-        // it alone, or from others.
-        let mut seen = vec![0; ir.ops.len()];
-        let mut todo = vec![(OpId(0), 0, Within::Any)];
+        let mut vanishes = false;
+        // By operation: what all ways to it so far need, and the start it is.
+        let mut seen: Vec<Option<(Needs, usize)>> = vec![None; ir.ops.len()];
+        let mut todo = vec![(OpId(0), 0, Needs::default())];
         let mut budget = 256;
-        while let Some((op, loops, mut within)) = todo.pop() {
+        while let Some((op, loops, mut needs)) = todo.pop() {
             budget -= 1;
             if budget == 0 {
+                // Where other ways lead is not known.
+                starts.iter_mut().for_each(|start: &mut Start| start.needs = Needs::default());
                 break;
             }
-            let ways = if within == Within::Home { 1 } else { 2 };
-            if seen[op.index()] >= ways {
+            let first = seen[op.index()].is_none();
+            let (known, start) = seen[op.index()].get_or_insert((needs, starts.len()));
+            needs = needs.either(*known);
+            if !first && needs == *known {
                 continue;
             }
-            seen[op.index()] = ways;
+            *known = needs;
             let gone = self.gone[op.index()];
             if gone != Gone::Always {
                 if ir.op(op).code == LOP_RETURN {
+                    vanishes = true;
                     continue;
                 }
-                let start = Start { line: ir.line(op), print: self.prints[op.index()], helper, op, loops, within };
+                let (line, print, inner) = (ir.recorded(op), self.prints[op.index()], gone == Gone::AtHome);
+                match starts.get_mut(*start) {
+                    Some(start) => start.needs = needs,
+                    None => starts.push(Start { line, print, helper, op, loops, needs, inner }),
+                }
                 match gone {
-                    Gone::Never => {
-                        starts.push(start);
-                        continue;
-                    }
-                    Gone::AtHome => {
-                        if within == Within::Any {
-                            starts.push(Start { within: Within::Inner, ..start });
+                    Gone::Never => continue,
+                    Gone::AtHome => needs.home = true,
+                    _ => {
+                        for index in relied(side, op) {
+                            if let Source::Parameter(value) = source(side, op, index) {
+                                needs.constants |= 1 << value.0;
+                            }
                         }
-                        within = Within::Home;
+                        needs.vectors |= plain(ir.op(op).code) == LOP_GETTABLE;
                     }
-                    _ => starts.push(start),
                 }
             }
             let block = ir.block(ir.op(op).block);
             if op.0 + 1 < block.ops.end {
-                todo.push((OpId(op.0 + 1), loops, within));
+                todo.push((OpId(op.0 + 1), loops, needs));
                 continue;
             }
             // A loop the compiler wrote out has a first round.
@@ -289,125 +363,224 @@ impl Shape {
             for edge in block.out.range().skip(usize::from(numeric)) {
                 let target = ir.edges[edge].target;
                 let begins = !numeric && ir.entries(target).iter().any(|&edge| ir.edges[edge.index()].source >= target);
-                todo.push((side.enter(EdgeId(edge as u32)), loops + u32::from(begins), within));
+                todo.push((side.enter(EdgeId(edge as u32)), loops + u32::from(begins), needs));
             }
         }
-        starts
-    }
-
-    /// Whether nothing may be left of a copy but moves.
-    pub fn vanishes(&self, ir: &Ir<'_>) -> bool {
-        self.gone.iter().zip(&ir.ops).all(|(&gone, op)| gone != Gone::Never || op.code == LOP_RETURN)
+        for at in 0..starts.len() {
+            if self.calls[starts[at].op.index()] {
+                starts.push(Start { print: ANY, ..starts[at] });
+            }
+        }
+        (starts, vanishes)
     }
 
     /// Whether the function can go on from one of its operations as the caller
     /// does: `places` has the operations there, from the one that is as this.
-    pub fn goes_on(&self, side: &Side<'_>, from: OpId, home: bool, places: &[Place], walk: &mut Walk) -> bool {
+    /// `has`: what the caller has of [`Needs`].
+    pub fn goes_on(&self, side: &Side<'_>, start: &Start, has: Needs, places: &[Place], walk: &mut Walk) -> bool {
         walk.looks = LOOKS;
         walk.path.clear();
-        walk.todo.clear();
         walk.bound.clear();
-        self.fits(side, from, places, walk) && {
-            walk.path.push(from);
-            self.step(side, home, places, walk)
+        let constants = (0..u32::from(side.ir.parameters)).filter(|&at| start.needs.constants >> at & 1 != 0);
+        walk.bound.extend(constants.map(|at| (ValueId(at), Operand::Constant)));
+        Ahead { shape: self, side, has, places, walk }.stays(start.op)
+    }
+}
+
+/// One function against one place.
+struct Ahead<'x, 'a> {
+    shape: &'x Shape,
+    side: &'x Side<'a>,
+    has: Needs,
+    places: &'x [Place],
+    walk: &'x mut Walk,
+}
+
+impl Ahead<'_, '_> {
+    /// Whether an operation can be the next one of the caller, and what follows
+    /// it those behind.
+    fn stays(&mut self, op: OpId) -> bool {
+        let bound = self.walk.bound.len();
+        let theirs = self.places[self.walk.path.len()].prints;
+        // One call may be written out and the other put back.
+        let calls = self.shape.calls[op.index()] && theirs.contains(&ANY);
+        (theirs.contains(&self.shape.prints[op.index()]) && self.fits(op) || calls) && {
+            self.walk.path.push(op);
+            if self.goes_on(op) {
+                return true;
+            }
+            self.walk.path.pop();
+            false
+        } || {
+            self.walk.bound.truncate(bound);
+            false
         }
     }
 
-    fn step(&self, side: &Side<'_>, home: bool, places: &[Place], walk: &mut Walk) -> bool {
-        let ir = &side.ir;
-        // Whether there are any.
-        let ways = |op: OpId, todo: &mut Vec<OpId>| {
-            let block = ir.block(ir.op(op).block);
-            if op.0 + 1 < block.ops.end {
-                todo.push(OpId(op.0 + 1));
-                return true;
-            }
-            todo.extend(block.out.range().map(|edge| side.enter(EdgeId(edge as u32))));
-            !block.out.is_empty()
-        };
-        let Some(theirs) = places.get(walk.path.len()) else { return true };
-        let (waiting, bound) = (walk.todo.len(), walk.bound.len());
-        if !ways(walk.path[walk.path.len() - 1], &mut walk.todo) {
+    /// Whether some way on behind an operation fits.
+    fn goes_on(&mut self, mut op: OpId) -> bool {
+        let ir = &self.side.ir;
+        if self.walk.path.len() == self.places.len() {
             return true;
         }
-        while walk.todo.len() > waiting {
-            let op = walk.todo.pop().expect("one waits");
-            let Some(looks) = walk.looks.checked_sub(1) else { return true };
-            walk.looks = looks;
-            let (stays, goes) = match self.gone[op.index()] {
-                // The rest is code of the caller alone.
-                Gone::Never if ir.op(op).code == LOP_RETURN => return true,
-                Gone::Never => (true, false),
-                Gone::Maybe => (true, true),
-                Gone::AtHome => (!home, home),
-                Gone::Always => (false, true),
-            };
-            if stays && theirs.prints.contains(&self.prints[op.index()]) {
-                if self.fits(side, op, places, walk) {
-                    walk.path.push(op);
-                    if self.step(side, home, places, walk) {
-                        return true;
-                    }
-                    walk.path.pop();
-                }
-                walk.bound.truncate(bound);
+        let bound = self.walk.bound.len();
+        loop {
+            let block = ir.block(ir.op(op).block);
+            if op.0 + 1 == block.ops.end {
+                let mut ways = block.out.range();
+                return ways.is_empty() || ways.any(|edge| {
+                    self.walk.bound.truncate(bound);
+                    self.leads(self.side.enter(EdgeId(edge as u32)))
+                });
             }
-            if goes && !ways(op, &mut walk.todo) {
-                return true;
+            op.0 += 1;
+            if self.shape.gone[op.index()] != Gone::Always {
+                return self.leads(op);
             }
         }
-        false
     }
 
-    /// Whether the operands of the next operation come from where those of the
-    /// caller do: from the same earlier one, or from before the copy.
-    fn fits(&self, side: &Side<'_>, op: OpId, places: &[Place], walk: &mut Walk) -> bool {
-        let theirs = &places[walk.path.len()];
-        // The compiler puts the constant of `==` last.
-        let orders: &[[usize; 2]] = match side.question(op) {
-            Some(question) if question.asks == Ask::Equal => &[[0, 1], [1, 0]],
-            _ => &[[0, 1]],
+    fn leads(&mut self, op: OpId) -> bool {
+        let Some(looks) = self.walk.looks.checked_sub(1) else { return true };
+        self.walk.looks = looks;
+        let (stays, goes) = match self.shape.gone[op.index()] {
+            // The rest is code of the caller alone.
+            Gone::Never if self.side.ir.op(op).code == LOP_RETURN => return true,
+            Gone::Never => (true, false),
+            Gone::Maybe => (true, true),
+            Gone::AtHome => (!self.has.home, self.has.home),
+            Gone::Always => (false, true),
         };
-        let bound = walk.bound.len();
-        orders.iter().any(|order| {
-            walk.bound.truncate(bound);
+        stays && self.stays(op) || goes && self.can_go(op) && self.goes_on(op)
+    }
+
+    /// Whether the caller may lack the operation, after what it has so far: then
+    /// the arguments it is on are constants.
+    fn can_go(&mut self, op: OpId) -> bool {
+        let (side, shape) = (self.side, self.shape);
+        if shape.gone[op.index()] != Gone::Maybe {
+            return true;
+        }
+        match plain(side.ir.op(op).code) {
+            LOP_GETTABLE if !self.has.vectors => return false,
+            // The table was made with the field.
+            LOP_SETTABLE => {
+                let Source::Result(maker, _) = source(side, op, 0) else { return false };
+                let at = self.walk.path.iter().rposition(|&op| op == maker);
+                if !at.is_some_and(|at| self.places[at].filled) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        for index in relied(side, op) {
+            match source(side, op, index) {
+                Source::Parameter(value) => {
+                    if self.walk.bound.iter().any(|bound| bound.0 == value && bound.1 != Operand::Constant) {
+                        return false;
+                    }
+                    self.walk.bound.push((value, Operand::Constant));
+                }
+                // It may have been another one in the last round of a loop.
+                Source::Result(maker, _) if !shape.unrolled && self.walk.path.contains(&maker) => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether the operands of an operation come from where those of the next
+    /// of the caller do: from the same earlier one, or from before the copy.
+    fn fits(&mut self, op: OpId) -> bool {
+        let side = self.side;
+        let theirs = self.places[self.walk.path.len()].operands;
+        let bound = self.walk.bound.len();
+        let mut same = |order: [usize; 2]| {
+            self.walk.bound.truncate(bound);
             (0..operands(side, op).min(OPERANDS)).all(|index| {
-                let of = theirs.operands[order.get(index).copied().unwrap_or(index)];
-                let Ok(value) = operand(side, op, index) else { return true };
-                let held = side.read(value, side.before(op));
-                if held.epoch != 0 || of == Operand::Any {
+                let of = theirs[order.get(index).copied().unwrap_or(index)];
+                if of == Operand::Any {
                     return true;
                 }
-                match side.ir.value(held.value).definition {
-                    Definition::Parameter => {
-                        let earlier = walk.bound.iter().find(|bound| bound.0 == held.value);
-                        let same = earlier.is_none_or(|bound| bound.1 == of);
-                        walk.bound.push((held.value, of));
+                match source(side, op, index) {
+                    Source::Parameter(value) => {
+                        let mut earlier = self.walk.bound.iter().filter(|bound| bound.0 == value);
+                        let same = earlier.all(|bound| bound.1 == of);
+                        self.walk.bound.push((value, of));
                         same && of != Operand::Within
                     }
-                    Definition::Result(maker) if self.gone[maker.index()] == Gone::Never => {
-                        let Some(at) = walk.path.iter().rposition(|&op| op == maker) else { return true };
-                        let result = held.value.0 - side.ir.op(maker).writes.start;
-                        of == Operand::Result(at as u32, result)
-                    }
-                    _ => true,
+                    Source::Result(maker, result) => match self.walk.path.iter().rposition(|&op| op == maker) {
+                        Some(at) => of == Operand::Result(at as u32, result),
+                        None => match self.shape.gone[maker.index()] {
+                            Gone::AtHome => {
+                                let own = self.shape.own[usize::from(Word::from(side.ir.word(maker)).b)];
+                                own.is_none_or(|own| own == Operand::Any || own == of)
+                            }
+                            // The compiler did it, or it gives another operand.
+                            Gone::Maybe => {
+                                self.shape.unrolled
+                                    || matches!(plain(side.ir.op(maker).code), LOP_AND | LOP_OR)
+                                    || of == Operand::Constant
+                            }
+                            _ => true,
+                        },
+                    },
+                    Source::Constant => of == Operand::Constant,
+                    Source::Any => true,
                 }
             })
-        })
+        };
+        // The compiler puts the constant of `==` last.
+        same([0, 1]) || side.question(op).is_some_and(|question| question.asks == Ask::Equal) && same([1, 0])
     }
 }
 
 /// How many operands to look at.
-const OPERANDS: usize = 3;
+const OPERANDS: usize = 4;
+
+/// The operands that are constants if an operation may be missing.
+fn relied(side: &Side<'_>, op: OpId) -> std::ops::Range<usize> {
+    match plain(side.ir.op(op).code) {
+        LOP_AND | LOP_OR => 0..1,
+        LOP_SETTABLE => 2..3,
+        // The arguments stand behind it.
+        LOP_GETIMPORT => 0..0,
+        LOP_GETUPVAL | LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => 0..0,
+        _ => 0..operands(side, op),
+    }
+}
+
+/// Where an operand of the function comes from.
+fn source(side: &Side<'_>, op: OpId, index: usize) -> Source {
+    let Ok(value) = operand(side, op, index) else { return Source::Constant };
+    let held = side.read(value, side.before(op));
+    match side.ir.value(held.value).definition {
+        _ if held.epoch != 0 => Source::Any,
+        Definition::Parameter => Source::Parameter(held.value),
+        Definition::Result(_) if load(side, held.value).is_some() => Source::Constant,
+        Definition::Result(maker) => Source::Result(maker, held.value.0 - side.ir.op(maker).writes.start),
+        Definition::Join { .. } => Source::Any,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Any,
+    Constant,
+    Parameter(ValueId),
+    Result(OpId, u32),
+}
 
 /// An operation of the caller, and where its operands come from.
 pub(super) struct Place {
     prints: [u64; 3],
     operands: [Operand; OPERANDS],
+    /// It makes a table with constants in it.
+    filled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Operand {
+pub(super) enum Operand {
     Any,
     Constant,
     /// Made before.
@@ -418,13 +591,22 @@ enum Operand {
     Within,
 }
 
+/// What a value is at some place, for an operand from before the copy.
+pub(super) fn before(side: &Side<'_>, value: ValueId, at: At) -> Operand {
+    let held = side.read(value, at);
+    match load(side, held.value) {
+        _ if held.epoch != 0 => Operand::Any,
+        Some(_) => Operand::Constant,
+        None => Operand::Before(held.value),
+    }
+}
+
 /// Storage of [`Shape::goes_on`].
 #[derive(Default)]
 pub(super) struct Walk {
     /// The operations of the function so far, one for each place.
     path: Vec<OpId>,
-    todo: Vec<OpId>,
-    /// Arguments that were seen.
+    /// What the arguments are by now.
     bound: Vec<(ValueId, Operand)>,
     looks: usize,
 }
@@ -534,8 +716,15 @@ fn written(ir: &Ir<'_>) -> u64 {
 }
 
 /// What the caller does from an operation on: that one and those behind it,
-/// over what only moves values, as long as there is one way.
-pub(super) fn places(side: &Side<'_>, first: OpId, marks: &[u64], into: &mut Vec<Place>) {
+/// over what only moves values, as long as there is one way. `functions`: as
+/// for [`Shape::new`].
+pub(super) fn places(
+    side: &Side<'_>,
+    first: OpId,
+    marks: &[u64],
+    functions: Option<&[Option<(ProtoId, Pc)>]>,
+    into: &mut Vec<Place>,
+) {
     into.clear();
     let ir = &side.ir;
     let mut ops = [first; AHEAD];
@@ -549,38 +738,36 @@ pub(super) fn places(side: &Side<'_>, first: OpId, marks: &[u64], into: &mut Vec
                 return Operand::Any;
             }
             let Ok(value) = operand(side, op, index) else { return Operand::Constant };
-            let held = side.read(value, side.before(op));
-            if held.epoch != 0 {
-                return Operand::Any;
-            }
-            if load(side, held.value).is_some() {
-                return Operand::Constant;
-            }
-            match ir.value(held.value).definition {
+            let of = before(side, value, side.before(op));
+            let Operand::Before(value) = of else { return of };
+            match ir.value(value).definition {
                 Definition::Result(maker) if maker >= first => match ops[..at].iter().rposition(|&op| op == maker) {
-                    Some(place) => Operand::Result(place as u32, held.value.0 - ir.op(maker).writes.start),
+                    Some(place) => Operand::Result(place as u32, value.0 - ir.op(maker).writes.start),
                     None => Operand::Within,
                 },
                 Definition::Join { block, .. } if ir.block(block).ops.start > first.0 => Operand::Within,
-                _ => Operand::Before(held.value),
+                _ => of,
             }
         };
-        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2)] });
+        let filled = matches!(ir.op(op).code, LOP_DUPTABLE)
+            && matches!(side.constant(op), Some(Constant::TableWithConstants(_)));
+        let prints = prints_there(side, op, marks, functions.is_some());
+        into.push(Place { prints, operands: [of(0), of(1), of(2), of(3)], filled });
         ops[at] = op;
-        let Some(next) = behind(side, op) else { return };
+        let Some(next) = behind(side, op, functions.unwrap_or(&[])) else { return };
         op = next;
     }
 }
 
 /// The operation behind one, over what only moves values, if there is one way.
-fn behind(side: &Side<'_>, mut op: OpId) -> Option<OpId> {
+fn behind(side: &Side<'_>, mut op: OpId, functions: &[Option<(ProtoId, Pc)>]) -> Option<OpId> {
     for _ in 0..LOOKS {
         let block = side.ir.block(side.ir.op(op).block);
         if op.0 + 1 == block.ops.end && block.out.len() != 1 {
             return None;
         }
         (op, _) = side.follow(op)?;
-        if !side.alone(op) {
+        if !side.alone(op) && callee(side, op, functions).is_none() {
             return Some(op);
         }
     }

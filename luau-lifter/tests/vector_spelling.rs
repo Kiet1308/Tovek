@@ -1,9 +1,10 @@
-//! How vector constants print. Sources, compiled with Luau c2ec0d4e5ca5 at
+//! How vector constants print: in place, as the constructor the library of the
+//! chunk has. Sources, compiled with Luau c2ec0d4e5ca5 at
 //! `--binary -O2 -g1`:
 //!
 //! vector_spelling_proof (`--vector-lib=Vector3 --vector-ctor=new`): the
 //! FASTCALL of the vector builtin in `offset` falls back to `Vector3.new`,
-//! which proves the compiler configuration, not an immutable runtime member.
+//! which says how Luau was asked to compile it, not that every VM has it.
 //!     local function offset(x) return Vector3.new(x, 1, 2) end
 //!     local base = Vector3.new(4, 1, 2)
 //!     local down = -Vector3.new(0, 10, 0)
@@ -39,13 +40,14 @@ fn a_vector3_new_call_says_nothing_of_the_constants() {
     let source = decompile(PROOF, 1);
     assert!(source.contains("return Vector3.new(x, 1, 2)"), "{source}");
     assert!(source.contains("print(vector.create(4, 1, 2), vector.create(-0, -10, -0), vector.create(3, 1, 2))"), "{source}");
+    assert!(!source.contains("Vector3.new(4, 1, 2)"), "{source}");
 }
 
 #[test]
 fn roblox_client_bytecode_spells_constants_as_vector3_new() {
     let source = decompile(ROBLOX, 203);
     assert!(source.contains("print(Vector3.new(4, 1, 2), -Vector3.new(0, 10, 0))"), "{source}");
-    assert!(!source.contains("createVector"), "{source}");
+    assert!(!source.contains("vector.create"), "{source}");
 }
 
 /// The constructor every host has, where the constant is read. No local of its

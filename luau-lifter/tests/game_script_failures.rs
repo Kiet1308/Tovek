@@ -26,8 +26,8 @@ fn a_return_from_a_loop_skips_the_code_after_it() {
     assert!(!source.contains("controlFlowState"), "{source}");
     let body = source.split("local function useWhile(").nth(1).expect("useWhile").split("\nend").next().unwrap();
     let found = body.split("print(\"while\", ").nth(1).expect("the result is printed").split('.').next().unwrap();
-    let region = body.split("\n\tif flag then\n").nth(1).expect("the rest of the helper runs under a flag");
-    assert!(region.contains(&format!("\n\t\t{found} = ")), "the second loop's result is lost:\n{source}");
+    let region = body.split("\n\tif not found then\n").nth(1).expect("the rest of the helper runs under a flag");
+    assert!(region.contains(&format!("\t\t{found} = v4\n")), "the second loop's result is lost:\n{source}");
 }
 
 /// "an open SETLIST without a proved native constructor" (#11).
@@ -41,7 +41,7 @@ fn nested_lists_ending_in_open_calls_stay_constructors() {
 #[test]
 fn builtins_take_open_call_results() {
     let source = decompile(include_bytes!("fixtures/fastpcall_open_arguments.luaubc"));
-    for call in [".FireServer, v2, many())", ".max(many())"] {
+    for call in [".FireServer, v, many())", ".max(many())"] {
         assert!(source.contains(call), "{call} missing:\n{source}");
     }
 }
@@ -60,7 +60,7 @@ fn loops_only_a_return_leaves() {
 fn inlined_returns_out_of_loops_meet_other_paths() {
     let source = decompile(include_bytes!("fixtures/inlined_loop_results.luaubc"));
     assert!(!source.contains("controlFlowState"), "{source}");
-    assert!(source.contains("= first(item) -- inferred equivalent call\n\t\tfn("), "{source}");
+    assert!(source.contains("= first(item) -- inferred equivalent call\n\t\tcallback(function()\n"), "{source}");
     assert!(source.contains("\tdropFirst()\n\tprint(\"dropped\")"), "{source}");
 }
 
@@ -79,7 +79,7 @@ fn list_items_with_loops_stay_constructors() {
 fn elseif_tests_with_inlined_calls_stay_a_chain() {
     let source = decompile(include_bytes!("fixtures/elseif_inlined_tests.luaubc"));
     assert!(source.lines().count() < 150, "expanded to {} lines", source.lines().count());
-    assert_eq!(source.matches("\telseif v2 == ").count(), 14, "{source}");
+    assert_eq!(source.matches("\telseif text2 == ").count(), 14, "{source}");
     assert_eq!(source.matches(" and peek() == ").count(), 15, "{source}");
 }
 

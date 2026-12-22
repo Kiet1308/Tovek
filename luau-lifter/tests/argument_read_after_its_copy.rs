@@ -19,8 +19,8 @@ fn an_argument_made_from_another_reads_that_one() {
         .expect("the fixture decompiles");
     // Never the function the call is of.
     assert!(!source.contains("bit32.rshift(mix"), "{source}");
-    // The two calls written in `fold` are calls again.
-    assert_eq!(source.matches("p, p2 = mix(p, p2, 0, bit32.rshift(p, 1)) -- inferred equivalent call\n").count(), 2, "{source}");
-    // The one inside the copy of `through` shifts what `fold` holds.
-    assert!(source.contains("local v = bit32.rshift(p, 1)\n"), "{source}");
+    // The two calls written in `fold` are calls again, and so is the one inside
+    // the copy of `through`: it shifts what `fold` holds, not a copy of that.
+    assert_eq!(source.matches("p, p2 = mix(p, p2, 0, bit32.rshift(p, 1)) -- inferred equivalent call\n").count(), 3, "{source}");
+    assert!(!source.contains("local v = p"), "{source}");
 }

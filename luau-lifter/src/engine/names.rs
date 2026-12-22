@@ -39,7 +39,7 @@ use self::{
     own::{Is, Values},
     uses::{Census, Home, Kind, Place, bare},
 };
-use super::tree::{Expr, FnId, Id, Local, NONE, Stmt, Text, Tree, Unary};
+use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary};
 use crate::deserializer::chunk::Chunk;
 
 /// The name of every variable of a [`Tree`].
@@ -90,7 +90,7 @@ pub(in crate::engine) struct Input<'a> {
 /// and the annotations.
 pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     let mut namer = Namer::new(tree, input.chunk);
-    (namer.receivers, namer.classes) = methods::receivers(&namer);
+    (namer.receivers, namer.tables) = methods::receivers(&namer);
     namer.script = input.script.and_then(script_module_hint);
     namer.facts();
     links::meet(&mut namer);
@@ -101,6 +101,8 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
         namer.decide(round != 0);
     }
     learned::fill(&mut namer);
+    // What waited for a name only other sources know.
+    namer.decide(true);
     let spelled = spell::spell(&mut namer, input);
     let types = types::annotations(&namer);
     let first = input.chunk.string_table.len() + tree.texts.len();
@@ -251,16 +253,22 @@ struct Named {
 fn weak(name: &str) -> bool {
     matches!(
         name,
-        "callback"
+        "byte"
+            | "callback"
+            | "cos"
             | "data"
             | "flag"
             | "instance"
             | "items"
             | "list"
+            | "match"
             | "number"
             | "object"
             | "options"
+            | "randomValue"
+            | "remainder"
             | "result"
+            | "sin"
             | "string"
             | "table"
             | "value"
@@ -268,7 +276,7 @@ fn weak(name: &str) -> bool {
 }
 
 /// Ranks from here on are left alone by what other variables are called.
-const SETTLED: u8 = 36;
+const SETTLED: u8 = 37;
 
 /// What the bytecode recorded, and what it calls a function.
 const RECORDED: u8 = 255;
@@ -288,14 +296,13 @@ struct Namer<'t> {
     /// Functions stored once in a global, and those stored once under a name.
     globals: Vec<(Text, FnId)>,
     fields: Vec<(Text, FnId)>,
+    tables: methods::Tables,
     /// Beside [`Tree::locals`]: the clock its times are read from, if asked for.
     clocks: Vec<Cell<Option<Option<state::Clock>>>>,
     /// Beside [`Tree::functions`]: the call that connects each to an event.
     events: Vec<Id>,
     /// The module the script is.
     script: Option<String>,
-    /// The paths to tables that are classes, in order.
-    classes: Vec<u64>,
     /// Beside [`Tree::functions`]: what the first parameter is.
     receivers: Vec<methods::Receiver>,
     links: Vec<links::Link>,
@@ -322,7 +329,7 @@ impl<'t> Namer<'t> {
             clocks: vec![Cell::new(None); tree.locals.len()],
             events: vec![NONE; tree.functions.len()],
             script: None,
-            classes: Vec::new(),
+            tables: methods::Tables::default(),
             receivers: Vec::new(),
             links: Vec::new(),
             told: vec![false; tree.locals.len()],
@@ -391,7 +398,7 @@ impl<'t> Namer<'t> {
     /// name it is stored under: another object may have one of that name.
     fn target(&self, call: Id) -> Option<(FnId, bool)> {
         match self.bare(call) {
-            Expr::Method { object, name, .. } => Some((self.member_named(object, name)?, true)),
+            Expr::Method { object, name, .. } => self.member_named(object, name),
             Expr::Call { callee, .. } => self.reached(callee),
             _ => None,
         }
@@ -402,15 +409,19 @@ impl<'t> Namer<'t> {
             Expr::Function(function) => Some((function, false)),
             Expr::Local(local) => Some((self.function_in(local)?, false)),
             Expr::Global(name) => Some((by_name(&self.globals, name)?, false)),
-            Expr::Field { base, name } => Some((self.member_named(base, name)?, true)),
+            Expr::Field { base, name } => self.member_named(base, name),
             _ => None,
         }
     }
 
-    /// The one function the script stores under a name. A module from
-    /// elsewhere has functions of its own.
-    fn member_named(&self, object: Id, name: Text) -> Option<FnId> {
-        by_name(&self.fields, name).filter(|_| !self.is_foreign(object))
+    /// The function a table or an object of the script has under a name, else
+    /// the only one the script stores under it. A module from elsewhere has
+    /// functions of its own.
+    fn member_named(&self, object: Id, name: Text) -> Option<(FnId, bool)> {
+        if let Some(function) = self.own_member(object, name) {
+            return Some((function, false));
+        }
+        by_name(&self.fields, name).filter(|_| !self.is_foreign(object)).map(|function| (function, true))
     }
 
     /// Whether something is loaded or a service.
@@ -499,7 +510,11 @@ impl<'t> Namer<'t> {
     fn module(&self) -> Option<Local> {
         let main = self.tree.functions.first()?;
         let Stmt::Return(values) = self.tree.stmts[main.body.last()?] else { return None };
-        let &[value] = self.tree.list(values) else { return None };
+        let &[mut value] = self.tree.list(values) else { return None };
+        // `return table.freeze(Module)`.
+        while let Some(("table", "freeze") | ("", "setmetatable")) = self.callee(value) {
+            value = *self.arguments(value).first()?;
+        }
         let local = self.local(value)?;
         let binding = &self.census.bindings[local.index()];
         let made = binding.only != NONE
@@ -707,12 +722,24 @@ impl<'t> Values<'t> for Namer<'t> {
             Expr::Binary { op, left, right } => Is::Binary(op, left, right),
             Expr::And(list) => Is::And(*self.tree.list(list).last().expect("two operands or more")),
             Expr::Or(list) => Is::Or(self.tree.list(list)[0], self.tree.list(list)[1]),
+            Expr::Select { .. } => Is::Select,
             _ => Is::Other,
         }
     }
 
     fn argument(&self, call: Id, index: usize) -> Option<Id> {
         self.arguments(call).get(index).copied()
+    }
+
+    fn choice(&self, select: Id, index: usize) -> Option<Id> {
+        let Expr::Select { arms, other } = self.bare(select) else { return None };
+        let arms = self.tree.list(arms);
+        if index * 2 == arms.len() { Some(other) } else { arms.get(index * 2 + 1).copied() }
+    }
+
+    fn last_item(&self, table: Id) -> Option<Id> {
+        let Expr::Table { items } = self.bare(table) else { return None };
+        self.tree.items[items.range()].last().filter(|item| item.key == Key::Next).map(|item| item.value)
     }
 
     fn called(&self, variable: Id) -> Option<(&str, u8)> {

@@ -59,7 +59,7 @@ impl Operands {
             }
             plan.acts[at] = match op.writes.len() {
                 _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
-                0 if open => Act::Place,
+                _ if open => Act::Place,
                 0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,
                 1 => self.one_made(ir, op),
@@ -85,12 +85,36 @@ impl Operands {
         for join in ir.joins as usize..ir.values.len() {
             self.force(ir, join);
         }
+        self.see_through(ir, plan);
+    }
+
+    /// Who reads a copy of a variable can read the variable, unless that is
+    /// stored in between, which the order finds out.
+    fn see_through(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        for (at, op) in ir.ops.iter().enumerate() {
+            if op.code != LOP_MOVE || plan.acts[at] != Act::Store {
+                continue;
+            }
+            let (value, read) = (op.writes.start as usize, ir.reads[op.reads.start as usize]);
+            let variable = self.forced[read.index()] || ir.value(read).definition == Definition::Parameter;
+            let own = self.shared[value] || self.captured[value] || ir.values[value].range.known();
+            if variable && !own && self.uses[value] > 1 && ir.values[value].joined == 0 {
+                self.forced[value] = false;
+                plan.acts[at] = Act::Forward;
+            }
+        }
     }
 
     /// Whether anything has to do with a value. One that nothing reads is no
     /// value of a variable that something reads.
     pub(super) fn used(&self, ir: &Ir<'_>, value: ValueId) -> bool {
         self.uses[value.index()] != 0 || self.shared[value.index()] || ir.value(value).joined != 0
+    }
+
+    /// Whether a value is a copy of a variable that several read through, as
+    /// long as nothing else is known about its register.
+    pub(super) fn seen_through(&self, value: ValueId) -> bool {
+        self.uses[value.index()] > 1 && !self.forced[value.index()]
     }
 
     fn one_made(&mut self, ir: &Ir<'_>, op: &Op) -> Act {

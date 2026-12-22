@@ -582,6 +582,7 @@ impl Checker<'_, '_> {
                     return self.fault(last, "a `return` that is none");
                 }
                 self.may_stand(last)?;
+                self.closed_cells(last)?;
                 self.depth = 0;
                 self.run(last)?;
                 self.goes_to(NONE);

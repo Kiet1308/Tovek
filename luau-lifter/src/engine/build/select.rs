@@ -99,7 +99,10 @@ impl Builder<'_, '_> {
                         Some(chain)
                     };
                     match self.plan.nodes[node.index()] {
-                        Node::Test(op) => ready.push(self.test(op)),
+                        Node::Test(op) => {
+                            let id = self.test(op);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
+                        }
                         Node::Value { value, .. } => ready.push(self.chosen(value)),
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
@@ -133,6 +136,7 @@ impl Builder<'_, '_> {
                         Chain::Select => choose(self.tree, &mut ready, base, wanted, operand, no_nan),
                         _ => {
                             let and = chain == Chain::And;
+                            decided(self.tree, &mut ready, base, and);
                             if wanted == Use::Test {
                                 without_words(self.tree, &mut ready, base, and);
                             }
@@ -173,6 +177,53 @@ fn single(tree: &Tree, id: Id) -> Id {
         Expr::One(inner) if matches!(tree.expr(inner), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg) => inner,
         _ => id,
     }
+}
+
+/// What a constant is as a test. Only code nobody optimized tests one.
+fn known_truth(tree: &Tree, id: Id) -> Option<bool> {
+    match tree.expr(id) {
+        Expr::True | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => Some(true),
+        Expr::False | Expr::Nil => Some(false),
+        _ => None,
+    }
+}
+
+/// Takes the operands off a chain that say nothing whatever becomes of its
+/// value: `true and a`, what stands behind `false and`, and the `true` of
+/// `a == b and true`.
+fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
+    let mut kept = base;
+    for at in base..ready.len() {
+        let id = ready[at];
+        ready[kept] = id;
+        match known_truth(tree, id) {
+            Some(truth) if truth == and && at + 1 != ready.len() => {}
+            Some(truth) if truth != and => {
+                kept += 1;
+                break;
+            }
+            _ => kept += 1,
+        }
+    }
+    ready.truncate(kept);
+    if let [.., before, last] = ready[base..]
+        && tree.expr(last) == if and { Expr::True } else { Expr::False }
+        && is_boolean(tree, before)
+    {
+        ready.pop();
+    }
+}
+
+/// What only its truth counts of: `a` of `a or false`.
+fn tested(tree: &mut Tree, id: Id) -> Id {
+    let (and, operands) = match tree.expr(id) {
+        Expr::And(operands) => (true, operands),
+        Expr::Or(operands) => (false, operands),
+        _ => return id,
+    };
+    let mut kept = tree.list(operands).to_vec();
+    without_words(tree, &mut kept, 0, and);
+    if kept.len() == operands.len as usize { id } else { join(tree, and, &kept) }
 }
 
 /// Takes the operands off a test that decide nothing: `a or false`.
@@ -422,7 +473,24 @@ fn choose(tree: &mut Tree, ready: &mut Vec<Id>, base: usize, wanted: Use, operan
     let mut at = kept;
     while at > base {
         at -= 2;
-        let (test, value) = (ready[at], single(tree, ready[at + 1]));
+        let (mut test, mut value) = (ready[at], single(tree, ready[at + 1]));
+        if let Some(truth) = known_truth(tree, test) {
+            if truth {
+                other = value;
+                ready.truncate(kept);
+            }
+            continue;
+        }
+        // `if x then b else false` for `if not x then false else b`: without
+        // the `if` it would be `not not x and b`.
+        if ready.len() == kept
+            && wanted == Use::Value
+            && tree.expr(value) == Expr::False
+            && let Expr::Unary { op: Unary::Not, value: bare } = tree.expr(test)
+            && !is_boolean(tree, bare)
+        {
+            (test, value, other) = (bare, other, value);
+        }
         if ready.len() == kept
             && let Some(id) = without_if(tree, test, value, other, wanted, operand, no_nan)
         {

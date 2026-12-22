@@ -310,6 +310,7 @@ const FUNCTION: Function = Function {
     body: List::EMPTY,
     name: 0,
     lines: Lines { first: 0, last: 0 },
+    ends: false,
     restored: 0,
 };
 

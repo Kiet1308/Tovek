@@ -45,7 +45,8 @@ impl Builder<'_, '_> {
                     self.work.list.push(id);
                     continue;
                 }
-                Place::Nil => Expr::Nil,
+                Place::Nil | Place::Nothing => Expr::Nil,
+                Place::Rest => Expr::VarArg,
                 Place::Boolean(value) => value::boolean(value),
                 Place::Number(number) => Expr::Number(number),
                 Place::Integer(number) => Expr::Integer(number),
@@ -64,11 +65,11 @@ impl Builder<'_, '_> {
             && let [.., before, last] = self.work.list[base..]
             && self.tree.expr(last) == Expr::Nil
             && !self.gives_many(before)
-            && matches!(call.arguments[self.work.list.len() - base - 1], Place::Nil)
+            && matches!(call.arguments[self.work.list.len() - base - 1], Place::Nil | Place::Nothing)
         {
             self.work.list.pop();
         }
-        self.cut_last(base, Some((id, callee)), op.consumes.known());
+        self.cut_last(base, Some((id, callee)), call.arguments.last() == Some(&Place::Rest));
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };

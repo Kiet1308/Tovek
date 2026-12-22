@@ -185,8 +185,9 @@ pub(crate) fn gives_one((library, name): Path) -> bool {
         b"" => matches!(
             name,
             b"type" | b"typeof" | b"rawset" | b"rawget" | b"rawequal" | b"rawlen" | b"getmetatable" | b"setmetatable"
-                | b"tonumber" | b"tostring"
+                | b"tonumber" | b"tostring" | b"require" | b"tick" | b"time"
         ),
+        b"os" => matches!(name, b"clock" | b"time" | b"date" | b"difftime"),
         b"math" => !matches!(name, b"frexp" | b"modf" | b"randomseed"),
         b"string" => matches!(name, b"char" | b"len" | b"sub" | b"format" | b"rep" | b"lower" | b"upper" | b"reverse"),
         b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"concat" | b"find"),
@@ -194,7 +195,12 @@ pub(crate) fn gives_one((library, name): Path) -> bool {
         b"buffer" => name.starts_with(b"read") || matches!(name, b"create" | b"fromstring" | b"tostring" | b"len"),
         b"vector" => true,
         b"integer" => true,
-        b"Vector3" => name == b"new",
+        b"Instance" | b"Vector3" | b"Vector2" | b"CFrame" | b"Color3" | b"ColorSequence" | b"ColorSequenceKeypoint"
+        | b"NumberSequence" | b"NumberSequenceKeypoint" | b"NumberRange" | b"UDim" | b"UDim2" | b"Rect" | b"Ray"
+        | b"Region3" | b"BrickColor" | b"TweenInfo" | b"Random" | b"DateTime" | b"Font" | b"RaycastParams"
+        | b"OverlapParams" => {
+            name.starts_with(b"new") || name.starts_with(b"from") || matches!(name, b"Angles" | b"lookAt" | b"now")
+        }
         _ => false,
     }
 }

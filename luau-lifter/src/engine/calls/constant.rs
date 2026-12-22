@@ -206,13 +206,21 @@ impl<'a> Pool<'a> {
             Constant::VectorD(x, y, z, _) => [x, y, z],
             _ => return None,
         };
-        let at = match self.text(key) {
-            b"X" | b"x" => 0,
-            b"Y" | b"y" => 1,
-            b"Z" | b"z" => 2,
-            _ => return None,
-        };
-        Some(Const::number(parts[at]))
+        Some(Const::number(parts[self.axis(key)?]))
+    }
+
+    fn axis(&self, key: u32) -> Option<usize> {
+        match self.text(key) {
+            b"X" | b"x" => Some(0),
+            b"Y" | b"y" => Some(1),
+            b"Z" | b"z" => Some(2),
+            _ => None,
+        }
+    }
+
+    /// Whether a constant vector has a field of this name.
+    pub fn is_axis(&self, key: Const<'_>) -> bool {
+        matches!(key, Const::String(key) if self.axis(key).is_some())
     }
 
     fn library<'c>(&mut self, builtin: u8, operands: &[Const<'c>]) -> Option<Const<'c>> {

@@ -121,12 +121,32 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = tonumber(x.PlaceId) print(a)", "placeId"),
         ("local a = tonumber(\"5\", 16) print(a)", "v"),
         ("local a = math.clamp(x.Scale or 0, 0, 1) print(a)", "scale"),
+        ("local a = math.clamp(f(), 0, 1) print(a)", "clamped"),
+        ("local a = math.max(x.Count, 1) print(a)", "count"),
+        ("local a = math.max(x.LeftWidth, y.Width) print(a)", "maxWidth"),
+        ("local a = math.max(x.Left, y.Right) print(a)", "v"),
         ("local a = x.Character or x.CharacterAdded:Wait() print(a)", "character"),
         ("local a = t[k] or t.Icon print(a)", "icon"),
         ("local a = os.clock() print(a)", "now"),
         ("local a = x.Open == true print(a)", "open"),
         ("local a = x.Open == false print(a)", "v"),
-        ("local a = x.Open ~= nil print(a)", "v"),
+        ("local a = x.Owner ~= nil print(a)", "hasOwner"),
+        ("local a = #x.Parts > 0 print(a)", "hasParts"),
+        ("local a = f() ~= nil print(a)", "v"),
+        ("local a = if x then y.Speed else 5 print(a)", "speed"),
+        ("local a = if x then y.WalkSpeed else z.RunSpeed print(a)", "speed"),
+        ("local a = if x then y.Speed else f() print(a)", "v"),
+        ("local a = config:Get({ \"Settings\", \"Volume\" }) print(a)", "volume"),
+        ("local a = config:GetExpect(\"Settings.Volume\") print(a)", "volume"),
+        ("local a = x:JSONDecode(y) print(a)", "decoded"),
+        ("local a = x:Get(\"rbxassetid://1\") print(a)", "v"),
+        ("local a = React.useContext(ThemeContext) print(a)", "theme"),
+        ("local a = React.useContext(x.y) print(a)", "context"),
+        ("local a = useFavorites() print(a)", "favorites"),
+        ("local a = ButtonFactory.Create(x) print(a)", "button"),
+        ("local a = PartUtil.Create(x) print(a)", "v"),
+        ("local a = buffer.readu32(b, 0) print(a)", "v"),
+        ("local a = x % 60 print(a)", "remainder"),
         ("local a = kind == Enum.FillDirection.Horizontal print(a)", "isHorizontal"),
         ("local a = kind == Enum.KeyCode.A print(a)", "isKeyCodeA"),
         ("local a = config:Get(\"EmitDelay\") print(a)", "emitDelay"),
@@ -150,6 +170,10 @@ fn distances_and_differences() {
         ("local a = x.Position - y.Position print(a)", "offset"),
         ("local a, b = x.x - y.x, x.y - y.y print(a, b)", "dx dy"),
         ("local a = x.x - y.y print(a)", "v"),
+        ("local a = x.LeftHeight - y.RightHeight print(a)", "heightDifference"),
+        ("local a = x.Health / x.MaxHealth print(a)", "healthRatio"),
+        ("local a = x.Health / x.MaxMana print(a)", "v"),
+        ("local a = x.Width * 0.5 print(a)", "halfWidth"),
         ("local a = { ... } print(a)", "args"),
     ]);
 }
@@ -168,6 +192,7 @@ fn modules_keep_their_spelling() {
             "local a = require(script.loader).load(script) local b = a(\"Maid\") local c = b.new() print(c)",
             "loaded Maid maid",
         ),
+        ("local a = loader.createRequire(script) local b = a(x.Packages.Net) print(b)", "Require Net"),
         (
             "local a = _G[script] print(a) local b = a.import(script, script.Parent, \"rx\", \"rx-binder\") print(b)",
             "TS RxBinder",
@@ -184,6 +209,10 @@ fn functions_named_for_what_they_make() {
         ("local function cloneFromNode() end local a = cloneFromNode() print(a)", "cloneFromNode v"),
         ("local function isReady() end local a = isReady() print(a)", "isReady ready"),
         ("local function island() end local a = island() print(a)", "island v"),
+        ("local function get_weight_table() end local a = get_weight_table() print(a)", "get_weight_table weightTable"),
+        ("local a = x:GetTrackForAnimator(y) print(a)", "track"),
+        ("local a = x:GetWaitForChild(y) print(a)", "waitForChild"),
+        ("local a = x:evalExpr(y) print(a)", "v"),
         ("local function FrameClock() end local a = FrameClock() print(a)", "FrameClock frameClock"),
         ("local function getRoots() local t = {} return t end print(getRoots())", "getRoots roots"),
     ]);
@@ -203,6 +232,8 @@ fn several_results() {
         ("local a, b = pcall(require, script.Maid) print(a, b)", "success Maid"),
         ("local a, b, c = color:ToHSV() print(a, b, c)", "hue saturation value"),
         ("local a, b = f() print(a, b)", "v v2"),
+        ("local a, b = x:match(\"(%d+)-(%d+)\") print(a, b)", "match match2"),
+        ("local a, b = x:match(\"(%d+)-(%d+)\") y.Id = b print(a)", "match id"),
         ("local a, b = React.useState(0) print(a, b)", "state setState"),
         ("local a, b = React.useState(0) print(a) return { setCount = b }", "count setCount"),
     ]);
@@ -215,6 +246,7 @@ fn all_stores_have_to_agree() {
     check_all(&[
         ("local a if x then a = p.Left else a = q.Left end print(a)", "left"),
         ("local a if x then a = p.Left else a = p.Right end print(a)", "v"),
+        ("local a if x then a = p.RedGradient else a = p.BlueGradient end print(a)", "gradient"),
         ("local a if x then a = p.Left else a = f() end print(a)", "v"),
         ("local a = false a = p.Visible print(a)", "visible"),
         ("local a = p.Size a = a * 2 print(a)", "size"),
@@ -236,6 +268,11 @@ fn variables_that_change_have_a_role() {
         ("local a = 0 for _, b in x do a = a + b end print(a)", "sum _ v"),
         ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
         ("local a = 1 while t[a] do a += 1 end", "i"),
+        ("local a = 0 while f() do a += task.wait() end print(a)", "elapsed"),
+        ("local a = 0 function f(b) print(b.Time - a) a = b.Time end", "time value"),
+        ("local a = 0 function f(b) x.Now = b print(b - a) a = b end", "lastTime now"),
+        ("local a function f(b) x.Target = b a = b end print(a)", "currentTarget target"),
+        ("local a = 0 for b in x do a = (a * 31 + b) % 7 end print(a)", "v i"),
         ("local a = 0 while x do print(buffer.readu8(b, a)) a += 4 end", "offset"),
         ("local a = 0 for _, b in x do a = math.max(a, b.Size) end print(a)", "maxSize _ v"),
         ("local a = 0 a = math.max(a, 1) print(a)", "v"),
@@ -278,6 +315,12 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = y.Ended:Connect(f) print(a)", "connections"),
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "v"),
         ("local a = { Name = \"Sword\" } print(a)", "sword"),
+        ("local a = { Red = x.RedGradient, Blue = x.BlueGradient } print(a)", "gradients"),
+        ("local a = { Red = x.RedGradient, Blue = x.Blue } print(a)", "v"),
+        ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "v k"),
+        // What is taken out says what was put in.
+        ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
+        ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),
         ("local a = { ClassName = \"Maid\" } function a.f() end", "Maid"),
         ("local a = {} function a.f() end return { Penalty = a }", "Penalty"),
     ]);
@@ -292,6 +335,7 @@ fn the_returned_table_is_the_module() {
     assert_eq!(words::script_module_hint("init.server.lua"), None);
     assert_eq!(words::script_module_hint("LocalScript"), None);
     assert_eq!(words::script_module_hint("7.lua"), None);
+    assert_eq!(run("local a = {} function a.f() end return table.freeze(a)", Some("Net"), false).names(), "Net");
     // A table made elsewhere is not the module.
     assert_eq!(run("local a = f() return a", Some("Net"), false).names(), "v");
 }
@@ -351,6 +395,24 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("function f(a) a() end", "callback"),
         ("function f(a) for _, b in ipairs(a) do print(b) end end", "list _ item"),
         ("function f(a) a = a or {} print(a) end", "options"),
+        ("function f(a) return { a.Rate or 60, a.Loop or false } end", "options"),
+        ("function f(a) print(a.stack or \"\") end", "p"),
+        ("function f(a) a.Frame.Visible = true end", "gui"),
+        ("function f(a) a.AnchorPoint = x a.Size = y end", "guiObject"),
+        ("function f(a) return a * a end", "x"),
+        ("function onRunning(a) return a * a end", "speed"),
+        ("function f(a) return a.R + a.G + a.B end", "color"),
+        ("function f(a) return a.X + a.Y end", "vector"),
+        ("function f(a) return a.X + a.Y + a.Width end", "data"),
+        ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
+        ("function easeOutQuad(a) return a * a end", "t"),
+        ("function toQuart(a) return a * 2 end", "x"),
+        ("function Update(a) x.Turn += a * 2 end", "dt"),
+        ("function f(a) x.Elapsed += a end", "dt"),
+        ("function f(a) x.Coins += a end", "amount"),
+        ("local a = f() a()", "fn"),
+        ("local a = f() print(t[a])", "key"),
+        ("local a = x // 2 print(t[a])", "index"),
         ("function f(a) if typeof(a) == \"string\" then print(a) end end", "value"),
         ("function f(a) print(a.Character) end", "player"),
         ("function f(a) print(a.UserId) end", "player"),
@@ -411,6 +473,8 @@ fn calls_name_parameters() {
     check_all(&[
         ("local function f(a) print(a) end f(x.PetData) f(y.PetData)", "f petData"),
         ("local function f(a) print(a) end f(x.PetData) f(y.Other)", "f p"),
+        ("local function f(a) print(a) end f(x.OldTrack) f(y.NewTrack)", "f track"),
+        ("local a = {} function a.f(b) print(b) end a.f(x.Track) local b = {} function b.f(c) print(c) end", "v track v2 p"),
         ("local function f(a) print(a) end f(x.PetData) f(g())", "f p"),
         // What was put back does not speak against what was written.
         ("local function f(a) print(a) end f(x.PetData) f!(y.Other)", "f petData"),
@@ -430,6 +494,11 @@ fn functions_name_results() {
         "f x childName drop",
     );
     check("local function f() return x.Track end local b = f() print(b)", "f track");
+    check(
+        "local a = {} a.__index = a function a:m() print(self.x) return x.Track end \
+         function a:n() local b = self:m() print(b) end",
+        "class self self track",
+    );
     check("local function f() if y then return x.Track end return x.Other end local b = f() print(b)", "f v");
 }
 
