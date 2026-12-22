@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate optional lineage records and exact output/previous-metadata preservation.
+"""Validate optional binding records and exact output/previous-metadata preservation.
 
 This checks trace consistency, not value equivalence. It streams manifest-selected
 sidecars; abandoned content-addressed files are not counted a second time.
@@ -14,77 +14,47 @@ from roadmap_v2 import sha256
 from emission_map_audit import validate_emission_map
 
 
+ROLES = {'exit_flag', 'capture_from_code_that_is_gone', 'function_nothing_creates'}
+
+
 def validate_trace(trace, metadata=None):
-    errors = []
     from call_reconstruction import validate as validate_call_reconstruction
-    errors.extend(validate_call_reconstruction(trace))
-    from value_provenance import validate as validate_value_provenance
-    errors.extend(validate_value_provenance(trace))
+    errors = validate_call_reconstruction(trace)
     def require(ok, reason):
         if not ok and len(errors) < 20:
             errors.append(reason)
 
-    require(trace['schema_version'] == 1, 'unsupported schema')
+    require(trace['schema_version'] == 2, 'unsupported schema')
+    functions = {f['function_id']: f for f in trace['functions']}
+    require(len(functions) == len(trace['functions']), 'duplicate function')
     final = {b['binding_id']: b for b in trace['final_bindings']}
     require(len(final) == len(trace['final_bindings']), 'duplicate final binding')
-    origins = {}
-    selects = set()
-    for f in trace['functions']:
-        require(sum(len(f.get(k, [])) for k in ('registers', 'definitions', 'lifted_statements', 'local_maps', 'conditional_results', 'value_origins', 'inline_events'))
-                <= trace['limits']['records_per_function'], 'function record budget exceeded')
-        registers = {r['id']: r for r in f['registers']}
-        definitions = {d['id']: d for d in f['definitions']}
-        require(len(registers) == len(f['registers']), 'duplicate register')
-        require(len(definitions) == len(f['definitions']), 'duplicate definition')
-        sites = {(s['block'], s['statement_index']): s for s in f['lifted_statements']}
-        require(len(sites) == len(f['lifted_statements']), 'duplicate lifted statement')
-        for s in sites.values():
-            pcs = s['instruction_pcs']
-            require(pcs == sorted(set(pcs)), 'PC set unordered or repeated')
-            require(all(0 <= pc < f['instruction_count'] for pc in pcs), 'PC outside prototype')
-            require(s['source_lines'] == sorted(set(s['source_lines'])), 'line set unordered or repeated')
-            if not f['dropped_records']:
-                require(set(s['read_registers'] + s['written_registers']) <= registers.keys(), 'unknown lifted register')
-        for d in definitions.values():
-            if not f['dropped_records']:
-                require(d['original_register'] in registers, 'unknown definition register')
-                require(set(d['dependencies']) <= registers.keys() | definitions.keys(), 'unknown definition dependency')
-                if d['statement_index'] is not None:
-                    s = sites.get((d['block'], d['statement_index']))
-                    require(s is not None, 'definition has no lifted statement')
-                    if s:
-                        writes = s['written_registers']
-                        i = d['write_index']
-                        require(i is not None and i < len(writes) and writes[i] == d['original_register'], 'definition write slot changed')
-        for s in f['conditional_results']:
-            selects.add(s['binding_id'])
-            require(s['then_predecessor'] != s['else_predecessor'], 'select predecessors equal')
-            require(len({s['binding_id'], s['then_value'], s['else_value']}) == 3, 'trivial or self phi claimed')
-            if s['phase'] == 'constructed_ssa' and not f['dropped_records']:
-                require(s['binding_id'] in definitions, 'select has no phi definition')
-            require(set(s['final_bindings']) <= final.keys(), 'select maps to missing final binding')
-            require(all(s['binding_id'] in final[b]['lineage'] for b in s['final_bindings']), 'select reverse mapping changed')
-        for origin in [*registers.values(), *definitions.values()]:
-            require(origin['id'] not in origins, 'origin ID reused across functions')
-            origins[origin['id']] = origin
-            require(set(origin['final_bindings']) <= final.keys(), 'origin maps to missing binding')
-            require(all(origin['id'] in final[b]['lineage'] for b in origin['final_bindings']), 'reverse lineage mapping changed')
+    require(list(final) == sorted(final, key=lambda bid: int(bid[1:])), 'final bindings unordered')
     for bid, b in final.items():
-        require(re.fullmatch(r'b\d+', bid) is not None, 'non-string binding ID')
-        lineage = b['lineage']
-        require(len(lineage) <= trace['limits']['ancestry_per_binding'], 'lineage budget exceeded')
-        require(lineage == sorted(set(lineage), key=lambda x: int(x[1:])), 'lineage unordered or repeated')
-        missing = set(lineage) - origins.keys()
-        require(not missing or b['incomplete'], 'unknown origins claimed complete')
-        if lineage:
-            require(set(b['unknown_origins']) == missing, 'unknown-origin inventory changed')
-            require(b['has_conditional_result_ancestry'] == bool(selects.intersection(lineage)), 'conditional ancestry flag changed')
-        else:
-            require(b['incomplete'], 'empty lineage claimed complete')
-        for origin in set(lineage) & origins.keys():
-            require(bid in origins[origin]['final_bindings'], 'forward lineage mapping changed')
-    from local_producers import validate_local_producers
-    errors.extend(validate_local_producers(trace, metadata))
+        require(re.fullmatch(r'b(0|[1-9]\d*)', bid) is not None, 'invalid binding ID')
+        function = functions.get(b['function_id'])
+        require(function is not None, 'binding of a function that is not there')
+        words = function['instruction_count'] if function else 0
+        pcs = b['definition_pcs']
+        require(pcs == sorted(set(pcs)), 'PC set unordered or repeated')
+        require(all(type(pc) is int and 0 <= pc < words for pc in pcs), 'PC outside function')
+        role = b.get('introduced')
+        require((b['register'] is None) == (role is not None), 'a binding without a register has to say why')
+        require(role is None or role in ROLES and not pcs, 'unknown or stored introduced binding')
+        if 'source' in b:
+            source = b['source']
+            require(role != 'exit_flag', 'a recorded name for a binding that was made up')
+            require(source['name'] and 0 <= source['start_pc'] <= source['end_pc'] <= words, 'invalid recorded range')
+    introduced = [dict(binding_id=bid, role=b['introduced']) for bid, b in final.items() if 'introduced' in b]
+    require(trace['summary']['final_bindings'] == len(final) and trace['summary']['introduced'] == len(introduced),
+            'binding summary differs')
+    if metadata is not None:
+        require(metadata['introduced_locals'] == introduced, 'introduced locals differ')
+        named = metadata['name_inference']['bindings']
+        require([(row['binding_id'], row['name']) for row in named] == [(bid, b['name']) for bid, b in final.items()],
+                'name reasons do not cover the bindings')
+        records = metadata['source_recovery']['bindings']
+        require([row['binding_id'] for row in records] == list(final), 'recorded names do not cover the bindings')
     return errors
 
 
@@ -115,7 +85,6 @@ def main():
     changed_sources = [p for p in sorted(source_paths) if not (args.before / p).is_file()
                        or not (args.after / p).is_file() or (args.before / p).read_bytes() != (args.after / p).read_bytes()]
     totals, rows, examples = collections.Counter(), [], []
-    value_totals = collections.Counter()
     for key in sorted(a.keys() | b.keys()):
         row = {'script_path': key, 'status': 'passed'}
         if key not in a or key not in b:
@@ -123,7 +92,7 @@ def main():
             continue
         left, right = sidecar(args.before, a[key]), sidecar(args.after, b[key])
         # The detailed reports exist only with --emit-binding-provenance.
-        ignored = {'binding_provenance', 'source_recovery', 'name_inference', 'condition_evaluations', 'analysis_id', 'decompile_option_bits'}
+        ignored = {'binding_provenance', 'source_recovery', 'name_inference', 'introduced_locals', 'analysis_id', 'decompile_option_bits'}
         if {k: v for k, v in left.items() if k not in ignored} != {k: v for k, v in right.items() if k not in ignored}:
             row['status'] = 'prior_metadata_changed'
         if left['decompile_option_bits'] & ~16 != right['decompile_option_bits'] & ~16:
@@ -133,19 +102,15 @@ def main():
             row['status'] = 'missing_trace'
         else:
             errors = validate_trace(trace, right)
-            if 'output_map' in trace:
-                source_path = (args.after / right['source_path']).resolve()
-                if not source_path.is_relative_to(args.after.resolve()) or sha256(source_path) != right['source_sha256']:
-                    errors.append('invalid mapped source path or hash')
-                else:
-                    errors.extend(validate_emission_map(trace, source_path.read_bytes()))
+            source_path = (args.after / right['source_path']).resolve()
+            if not source_path.is_relative_to(args.after.resolve()) or sha256(source_path) != right['source_sha256']:
+                errors.append('invalid mapped source path or hash')
+            else:
+                errors.extend(validate_emission_map(trace, source_path.read_bytes()))
             if errors:
                 row.update(status='invalid_trace', errors=errors)
             row['summary'] = trace['summary']
             totals.update(trace['summary'])
-            from value_provenance import summarize
-            row['value_coverage'] = summarize(trace)
-            value_totals.update(row['value_coverage'])
             if key.startswith('conditional_O2_'):
                 examples.append({'script_path': key, 'trace': trace})
         rows.append(row)
@@ -155,8 +120,7 @@ def main():
               'before_manifest_sha256': sha256(args.before / '.tovek-analysis/manifest.json'),
               'after_manifest_sha256': sha256(args.after / '.tovek-analysis/manifest.json'),
               'changed_sources': changed_sources, 'rows': rows, 'examples': examples,
-              'value_coverage': dict(value_totals),
-              'contract': 'Exact source bytes and all prior sidecar fields except analysis identity/options and the detailed name reports are preserved. Trace checks cover PC bounds, write slots, ID uniqueness and bidirectional ancestry. No semantic proof is inferred from storage lineage.'}
+              'contract': 'Exact source bytes and all prior sidecar fields except analysis identity/options and the detailed name reports are preserved. Trace checks cover PC bounds, ID uniqueness, recorded ranges and the reason of every binding without a register. No semantic proof is inferred from them.'}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=1) + '\n', encoding='utf-8', newline='\n')
     print(json.dumps(report['summary'], indent=2))

@@ -4,7 +4,7 @@
 //! the function gives one anyway, or the one it is passed to takes no more.
 
 use super::*;
-use crate::{builtins, engine::print};
+use crate::{builtins, deserializer::constant::Constant, engine::print};
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
@@ -164,13 +164,40 @@ impl Builder<'_, '_> {
     /// when a later one may have stored into the variable of an earlier one.
     fn grouped(&self, id: OpId, callee: Id, args: List) -> bool {
         let op = self.ir.op(id);
-        if op.builtin.is_some() || op.reads.len() < 3 {
+        if op.builtin.is_some() {
+            return false;
+        }
+        if !self.program.standard() {
+            // Where a host replaces the function, a fast call gives another
+            // number of results.
+            return self.program.optimized && self.imported(id).is_some_and(builtins::is_fast);
+        }
+        if op.reads.len() < 3 {
             return false;
         }
         let shared = |value: &ValueId| self.plan.var(*value).is_some_and(|var| var.shared);
         let Some(first) = self.plan.operands(op)[1..].iter().position(shared) else { return false };
         self.library(callee).is_some_and(builtins::is_fast)
             && self.tree.list(args)[first + 1..].iter().any(|&arg| !self.is_quiet(arg))
+    }
+
+    /// The path the function of a call was loaded by, whatever holds it since.
+    fn imported(&self, call: OpId) -> Option<builtins::Path<'_>> {
+        let (ir, program) = (self.ir, self.program);
+        let maker = ir.maker(*self.plan.operands(ir.op(call)).first()?)?;
+        if ir.op(maker).code != LOP_GETIMPORT {
+            return None;
+        }
+        let path = Word::from(ir.word(maker)).aux;
+        let name = |at: u32| match ir.constants.get((path >> (20 - 10 * at)) as usize & 1023) {
+            Some(&Constant::String(name)) => program.string(name),
+            _ => None,
+        };
+        match path >> 30 {
+            1 => Some((b"", name(0)?)),
+            2 => Some((name(0)?, name(1)?)),
+            _ => None,
+        }
     }
 
     /// Whether evaluating an expression runs no code of a script.

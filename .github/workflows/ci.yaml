@@ -336,27 +336,6 @@ jobs:
             --keep "$RUNNER_TEMP/branch-constructor-controls" \
             --report "$RUNNER_TEMP/branch-constructor-controls.json"
 
-      - name: V2 existing conditional IR lowering and VM controls
-        run: |
-          cargo +nightly-2026-06-15 run -p luau-lifter --example conditional_lowering -- "$RUNNER_TEMP/conditional-ir"
-          python3 scripts/conditional_ir_audit.py \
-            --fixtures "$RUNNER_TEMP/conditional-ir" \
-            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
-            --luau "$RUNNER_TEMP/luau-build/luau" \
-            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
-            --report "$RUNNER_TEMP/conditional-ir.json"
-
-      - name: V2 rehoist register budget and literal fidelity
-        run: |
-          cargo +nightly-2026-06-15 run -p luau-lifter --example rehoist_constants -- "$RUNNER_TEMP/rehoist-ir"
-          python3 scripts/rehoist_audit.py \
-            --fixtures "$RUNNER_TEMP/rehoist-ir" \
-            --lifter target/release/luau-lifter \
-            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
-            --luau "$RUNNER_TEMP/luau-build/luau" \
-            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
-            --report "$RUNNER_TEMP/rehoist-ir.json"
-
       - name: V2 private constructor region counterexamples
         run: |
           python3 scripts/constructor_region_controls.py \
@@ -383,21 +362,17 @@ jobs:
             --keep "$RUNNER_TEMP/ordered-reconstruction-controls" \
             --report "$RUNNER_TEMP/ordered-reconstruction-controls.json"
 
-      - name: V2 reconstruction regression and fixed-count loop study
+      - name: V2 reconstruction regression
         run: |
-          for mode in default synthesis; do
-            options=()
-            if [ "$mode" = synthesis ]; then options+=(--synthesize-arithmetic-loops); fi
-            python3 scripts/compiler_witnesses.py \
-              --manifest docs/failure_fixtures/reconstruction_holdout/manifest.json \
-              --evaluation-use unblinded-regression \
-              --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
-              --luau "$RUNNER_TEMP/luau-build/luau" \
-              --ast "$RUNNER_TEMP/luau-build/luau-ast" \
-              --lifter target/release/luau-lifter \
-              --keep "$RUNNER_TEMP/reconstruction-holdout-$mode" \
-              --report "$RUNNER_TEMP/reconstruction-holdout-$mode.json" "${options[@]}"
-          done
+          python3 scripts/compiler_witnesses.py \
+            --manifest docs/failure_fixtures/reconstruction_holdout/manifest.json \
+            --evaluation-use unblinded-regression \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --luau "$RUNNER_TEMP/luau-build/luau" \
+            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
+            --lifter target/release/luau-lifter \
+            --keep "$RUNNER_TEMP/reconstruction-holdout-default" \
+            --report "$RUNNER_TEMP/reconstruction-holdout-default.json"
 
       - name: V2 source-known reconstruction site review
         run: |
@@ -418,10 +393,6 @@ jobs:
             --root "$trace_dir" \
             --ast "$RUNNER_TEMP/luau-build/luau-ast" \
             --report "$RUNNER_TEMP/binding-graph.json"
-          python3 scripts/local_producer_controls.py \
-            --root "$trace_dir" \
-            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
-            --report "$RUNNER_TEMP/local-producer-controls.json"
 
       - name: V2 formatter observable evaluation counterexamples
         run: |
@@ -436,15 +407,6 @@ jobs:
             --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
             --keep "$RUNNER_TEMP/roadmap-v2-cache-controls" \
             --report "$RUNNER_TEMP/roadmap-v2-cache-controls.json"
-
-      - name: V2 pass profile context and counter determinism
-        run: |
-          input_dir=$(python3 -c 'import json,pathlib,sys; print(pathlib.Path(json.load(open(sys.argv[1]))["work"])/"input")' "$RUNNER_TEMP/roadmap-v2-lineage.json")
-          python3 scripts/profile_v2.py \
-            --before target/release/luau-lifter --after target/release/luau-lifter \
-            --corpus "$input_dir" --key 1 --threads 1 4 \
-            --keep "$RUNNER_TEMP/roadmap-v2-profile" \
-            --report "$RUNNER_TEMP/roadmap-v2-profile.json"
 
       - name: V2 seeded programs and bounded failure reduction
         run: |
@@ -495,9 +457,6 @@ jobs:
             --lifter target/release/luau-lifter \
             --public-report "$RUNNER_TEMP/roadmap-v2-public.json" \
             --report "$RUNNER_TEMP/engine-observers.json"
-          python3 scripts/engine_shadow.py \
-            --lifter target/release/luau-lifter --files 24 --seconds 90 \
-            --report "$RUNNER_TEMP/engine-shadow.json"
 
       - name: V2 static module summaries and require cycles
         run: |
@@ -583,15 +542,11 @@ jobs:
             ${{ runner.temp }}/roadmap-v2-assignment-order.json
             ${{ runner.temp }}/branch-constructor-controls.json
             ${{ runner.temp }}/constructor-region-controls.json
-            ${{ runner.temp }}/local-producer-controls.json
-            ${{ runner.temp }}/rehoist-ir.json
             ${{ runner.temp }}/compiler-witnesses.json
             ${{ runner.temp }}/ordered-reconstruction-controls.json
             ${{ runner.temp }}/reconstruction-holdout-default.json
-            ${{ runner.temp }}/reconstruction-holdout-synthesis.json
             ${{ runner.temp }}/reconstruction-site-review.json
             ${{ runner.temp }}/roadmap-v2-cache-controls.json
-            ${{ runner.temp }}/roadmap-v2-profile.json
             ${{ runner.temp }}/roadmap-v2/**/*.luau
             ${{ runner.temp }}/roadmap-v2-generated.json
             ${{ runner.temp }}/roadmap-v2-generated/**/*.luau

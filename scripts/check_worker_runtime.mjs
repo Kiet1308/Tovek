@@ -123,7 +123,7 @@ try {
     const result=await response.json();
     assert.equal(result.count,5);assert.equal(result.ok_count,4);
     assert.deepEqual(result.results.map(item=>item.ok),[true,false,true,true,true]);
-    assert.match(result.results[1].error,/panicked:.*FORNPREP/);
+    assert.equal(result.results[1].error,'prototype 0, pc 0: a loop without an end');
     assert.equal(result.results[2].decompilation.trim(),'return 7');
     assert.equal(result.results[3].decompilation.trim(),'return 4294967297i');
     assert.equal(result.results[4].decompilation,observed);
