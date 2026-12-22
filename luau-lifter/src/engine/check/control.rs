@@ -445,7 +445,10 @@ impl Checker<'_, '_> {
     fn begin_loop(&mut self, Loop { head, latch, .. }: Loop) -> Result<(), Fault> {
         let carried = self.work.carried.len() as u32;
         let slots = self.round().slots;
-        self.enter_loop(head.0, latch.0, slots)?;
+        // If nothing goes round there is one turn, and no other to think of.
+        if self.ir.block(latch).live {
+            self.enter_loop(head.0, latch.0, slots)?;
+        }
         let state = self.keep();
         let round = self.round();
         (round.carried, round.state) = (carried, state);
