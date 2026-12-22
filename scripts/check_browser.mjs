@@ -33,7 +33,7 @@ for (const path of files) {
   const same = here.status === 0 && here.text.trimEnd() === native;
   // The form the Roblox client's scripts are saved in: a comment, then base64.
   const text = decompile(new TextEncoder().encode(`-- saved\n${bytes.toString('base64')}\n`), name);
-  const saved = text.status === 0 && text.form === 2 && text.key === 1;
+  const saved = text.status === 0 && text.form === 2 && text.key === here.key;
   if (!same || !saved) bad++;
   console.log(same && saved ? 'same' : 'DIFFERENT', file, `${bytes.length} bytes, ${ms.toFixed(1)} ms`, same && saved ? '' : JSON.stringify([here.status, text]).slice(0, 300));
 }
