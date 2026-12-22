@@ -167,3 +167,14 @@ fn results_and_arguments_keep_their_values_on_the_way() {
         "{source}"
     );
 }
+
+/// `bind(player.Character)`, whose copy holds one of `reset()`: what that stores
+/// in the variables closures share is what they hold behind the outer call too.
+/// "a register nothing has written": without it the closure behind the copy took
+/// nothing, and the function was written with the code of both.
+#[test]
+fn a_call_in_a_copy_stores_for_the_call_around_it() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/calls_that_store_in_shared_variables.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("\n\tbind(player.Character) -- inferred equivalent call\n\tplayer.Added:Connect(bind)\n"), "{source}");
+    assert!(source.contains("\n\t\treset() -- inferred equivalent call\n"), "{source}");
+}

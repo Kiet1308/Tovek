@@ -399,7 +399,14 @@ impl<'a> Compare<'_, 'a, '_> {
         let ir = &self.caller.ir;
         let made = ir.op(self.start).writes.start as usize..ir.op(end).writes.start as usize;
         let written = |reg: Reg| ir.values[made.clone()].iter().any(|value| value.reg == reg);
-        self.cells.iter().map(|cell| cell.1).filter(|&reg| written(reg)).collect()
+        let mut stored: Vec<Reg> = self.cells.iter().map(|cell| cell.1).filter(|&reg| written(reg)).collect();
+        // Those a function called inside stores in, whose call stands there now.
+        for op in &ir.ops[self.start.index()..end.index()] {
+            if let Form::Restored(call) = op.form {
+                stored.extend(&ir.restored[call as usize].keeps);
+            }
+        }
+        stored
     }
 
     // ---- arguments
