@@ -149,8 +149,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 let line = self.tree.lines_at(start).first;
                 let mut width = 0;
                 let count = range.clone().take_while(|&at| {
-                    line != 0
-                        && self.tree.lines_at(at).first == line
+                    self.tree.lines_at(at).first == line
                         && self.declared_bare(at).is_some_and(|names| {
                             width += self.tree.bindings[names.range()]
                                 .iter()

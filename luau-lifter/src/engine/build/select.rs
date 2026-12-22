@@ -369,6 +369,15 @@ pub(super) fn negates_well(tree: &Tree, id: Id, no_nan: bool) -> bool {
     }
 }
 
+/// Whether `not id` reads well as a value: `a ~= b`, `not x`.
+pub(super) fn denies_well(tree: &Tree, id: Id, no_nan: bool) -> bool {
+    match tree.expr(id) {
+        Expr::And(_) | Expr::Or(_) => false,
+        Expr::Unary { op: Unary::Not, .. } | Expr::Binary { .. } => negates_simply(tree, id, Use::Value, no_nan, 0),
+        _ => true,
+    }
+}
+
 /// `not id`. As a value it is `true` or `false`.
 pub(super) fn negate(tree: &mut Tree, id: Id, wanted: Use, no_nan: bool) -> Id {
     negate_within(tree, id, wanted, no_nan, DEEP)

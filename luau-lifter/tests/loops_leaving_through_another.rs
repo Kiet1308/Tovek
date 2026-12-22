@@ -14,7 +14,9 @@ fn decompile(bytecode: &[u8]) -> String {
 fn a_repeat_whose_exit_leaves_two_loops() {
     let source = decompile(include_bytes!("fixtures/loop_exit_past_two_loops.luaubc"));
     assert!(source.contains("return true"), "{source}");
-    assert_eq!(source.matches("break").count(), 3, "{source}");
+    // The loop inside ends at its test, and the one around it right behind.
+    assert!(source.contains("\t\t\t\tuntil not D\n\n\t\t\t\tbreak\n"), "{source}");
+    assert_eq!(source.matches("break").count(), 2, "{source}");
 }
 
 /// `repeat while true do ... end until c` at -O0: both loops start at one
