@@ -60,6 +60,14 @@ impl Checker<'_, '_> {
                 self.shares = true;
             }
         }
+        // A call put back in a function inside names this one, whenever it runs.
+        for &(_, pc) in self.ir.called {
+            let made = self.ir.by_pc[pc.index()];
+            let var = self.plan.variable[self.ir.op(made).writes.start as usize];
+            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1) {
+                return self.fault(made, "a function that is called by a name it does not keep");
+            }
+        }
         Ok(())
     }
 

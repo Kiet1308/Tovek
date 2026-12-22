@@ -4,6 +4,7 @@ local up, w = ...
 local function leaves_inside(a, b)
 	if not a then
 		local ok = up(b)
+		w(ok)
 		if not ok then
 			w(a)
 			return
@@ -147,6 +148,17 @@ local function loop_condition(t)
 	end
 end
 
+local function chain_with_an_empty_arm(a)
+	if a == 1 then
+		up(a)
+	elseif a == 2 then
+		-- nothing
+	elseif a == 3 then
+		w(a)
+	end
+	return a, up
+end
+
 local function both_ways(a)
 	if up(a) == w then
 	end
@@ -156,5 +168,6 @@ end
 return {
 	leaves_inside, tested_before, declared_above, joined_before, skipped_test, until_reached_by_continue,
 	loops_that_begin_together, goes_round_never, breaks_behind_a_choice, rest_of_a_choice,
-	table_that_holds_a_choice, condition_of_a_choice, choice_on_several_lines, loop_condition, both_ways,
+	table_that_holds_a_choice, condition_of_a_choice, choice_on_several_lines, loop_condition,
+	chain_with_an_empty_arm, both_ways,
 }

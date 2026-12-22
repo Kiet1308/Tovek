@@ -129,11 +129,6 @@ pub(super) struct Walk<'x, 'a> {
     next: usize,
 }
 
-/// Whether a member of an assignment stores what it makes itself.
-fn makes_value(code: crate::op_code::OpCode) -> bool {
-    !matches!(code, LOP_MOVE | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL)
-}
-
 /// What evaluates its operands and makes no value.
 const CONTROL: Ops = Ops::of(&[
     LOP_JUMPIF,
@@ -396,7 +391,14 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Evaluate an operand behind what is there. `late` is the first read of a
     /// variable that the operation makes itself, behind all its operands.
-    fn take(&mut self, id: OpId, index: usize, copied: bool, all: &mut Seen, late: &mut (u32, From)) -> Result<(), Again> {
+    fn take(
+        &mut self,
+        id: OpId,
+        index: usize,
+        copied: bool,
+        all: &mut Seen,
+        late: &mut (u32, From),
+    ) -> Result<(), Again> {
         let op = self.ir.op(id);
         let (value, made) = self.operand(self.ir.operands(id)[index]);
         self.plan.reads[op.reads.start as usize + index] = value;
@@ -442,7 +444,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         // Tables and keys in registers are read by the store itself.
         for at in stores.range() {
             let store = self.plan.stores[at];
-            for index in 0..if makes_value(ir.op(store).code) { 0 } else { ir.op(store).reads.len() - 1 } {
+            for index in 0..if Multiple::makes(ir, store) { 0 } else { ir.op(store).reads.len() - 1 } {
                 self.take(store, index, false, &mut all, &mut { nobody })?;
             }
         }
@@ -454,7 +456,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             let op = ir.op(store);
             if call.known() {
                 continue;
-            } else if makes_value(op.code) {
+            } else if Multiple::makes(ir, store) {
                 self.order.seen[store.index()] = self.evaluate(store, op, Act::Store)?;
                 all.include(&self.after(&all, From::Op(store))?);
             } else {
@@ -583,10 +585,40 @@ impl<'x, 'a> Walk<'x, 'a> {
             if !matches!(self.plan.acts[maker.index()], Act::Literal(_)) {
                 self.plan.acts[maker.index()] = Act::Store;
             }
+            if let Some(again) = self.part_compound(maker, reader) {
+                return Err(again);
+            }
         }
         let mut seen = *seen;
         self.stored(end, value, &mut seen);
         self.statement(end, &seen)
+    }
+
+    /// `t[k] += v` is `t[k] = old + v` once the old value or the new one has a
+    /// variable. Then the table and the key are read twice.
+    fn part_compound(&mut self, maker: OpId, mut reader: OpId) -> Option<Again> {
+        let ir = self.ir;
+        for _ in 0..3 {
+            if let Act::Compound { read } = self.plan.acts[reader.index()] {
+                let made = ir.maker(*ir.operands(reader).last()?)?;
+                if maker != read && maker != made {
+                    return None;
+                }
+                self.plan.acts[reader.index()] = Act::Statement;
+                let places = ir.operands(read).iter().filter_map(|&place| self.operand(place).1);
+                let placed: Vec<From> = places.collect();
+                return placed.into_iter().map(|from| self.bind(from).0).min().map(Again);
+            }
+            let made = ir.op(reader).writes;
+            if made.len() != 1 {
+                return None;
+            }
+            reader = self.operands.reader[made.start as usize];
+            if !reader.known() {
+                return None;
+            }
+        }
+        None
     }
 
     /// A choice ends at the last operation of a block.

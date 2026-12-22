@@ -25,6 +25,8 @@ pub(super) struct Frame {
     /// [`NONE`] for a `return`.
     far: u32,
     since: u32,
+    /// Something leaves here whatever happens: Luau lets nothing stand behind.
+    over: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +115,7 @@ impl Checker<'_, '_> {
     fn open_list(&mut self, kind: Kind, end: u32, next: u32) {
         let line = self.fresh();
         let scope = self.work.scope.len() as u32;
-        self.work.frames.push(Frame { kind, end, next, scope, base: line, line, far: 0, since: 0 });
+        self.work.frames.push(Frame { kind, end, next, scope, base: line, line, far: 0, since: 0, over: false });
     }
 
     /// Something in the innermost list goes to a block.
@@ -204,7 +206,7 @@ impl Checker<'_, '_> {
                     }
                     self.forget(frame.scope);
                     let line = self.fresh();
-                    *self.top() = Frame { kind: Kind::Else { after }, end: after, base: line, line, since: 0, ..frame };
+                    *self.top() = Frame { kind: Kind::Else { after }, end: after, base: line, line, since: 0, over: false, ..frame };
                 }
                 Kind::Else { after } => {
                     if block < after {
@@ -231,12 +233,14 @@ impl Checker<'_, '_> {
                         && block >= from.0
                     {
                         self.round().stage = Stage::Until;
-                        *self.top() = Frame { end: round.at.latch.0, next: round.at.latch.0, ..frame };
+                        *self.top() = Frame { end: round.at.latch.0, next: round.at.latch.0, over: false, ..frame };
                     }
                     if block >= round.at.latch.0 {
                         self.forget(frame.scope);
                     }
                     if block <= round.at.latch.0 {
+                        // The step stands behind the statements, whatever they do.
+                        self.top().over &= block < round.at.latch.0;
                         return Ok(());
                     }
                     if round.stage == Stage::Test || matches!(round.at.kind, LoopKind::Repeat { .. }) && round.stage != Stage::Tested {
@@ -301,7 +305,12 @@ impl Checker<'_, '_> {
             if self.work.through.contains(&at) {
                 self.empty(at)?;
             }
+            // What is written there has to be the last of its list even so.
+            self.top().over |= !matches!(self.plan.ends[at as usize], End::Next | End::Operand);
             return Ok(at + 1);
+        }
+        if self.top().over {
+            return self.fault(OpId(block.ops.start), "statements behind one that leaves");
         }
         if let Some(&Round { at: lasting, state: NONE, .. }) = self.work.rounds.last() {
             self.begin_loop(lasting)?;
@@ -540,6 +549,7 @@ impl Checker<'_, '_> {
                 self.depth = 0;
                 self.run(last)?;
                 self.goes_to(NONE);
+                self.top().over = true;
                 Ok(at + 1)
             }
             // In front of the test of a loop it is part of an expression.
@@ -592,6 +602,7 @@ impl Checker<'_, '_> {
                     return self.fault(last, "a test the program does not have");
                 }
                 self.way_out(how, EdgeId(out.start), at + 1, ValueId::NONE)?;
+                self.leaves(how);
                 Ok(at + 1)
             }
             End::Idle(test) => {
@@ -729,6 +740,13 @@ impl Checker<'_, '_> {
 
     // ---- leaving
 
+    /// Something leaves whatever happens. Past code it does so by a `break`, or
+    /// it only sets the flag.
+    fn leaves(&mut self, how: Leave) {
+        let goes_on = matches!(how, Leave::Past(id) if !self.breaks(id));
+        self.top().over |= !goes_on;
+    }
+
     /// `break`, `continue` or `return` where the bytecode takes an edge. `next`:
     /// the block behind the statement.
     fn way_out(&mut self, how: Leave, edge: EdgeId, next: u32, given: ValueId) -> Result<(), Fault> {
@@ -810,6 +828,7 @@ impl Checker<'_, '_> {
                         self.look(var, written, source)?;
                         self.notice(var, written, source)?;
                     }
+                    self.top().over = true;
                     return Ok(last + 1);
                 }
                 Leave::Past(id) => {
@@ -820,6 +839,9 @@ impl Checker<'_, '_> {
             End::Operand => self.onward(last + 1),
             _ => return self.fault(source, "a statement inside an expression"),
         };
+        if let End::Leave { how, .. } = self.plan.ends[last as usize] {
+            self.leaves(how);
+        }
         let to = self.past_guards(to, source)?;
         if to != block.0 {
             return self.fault(source, "a jump to another place");

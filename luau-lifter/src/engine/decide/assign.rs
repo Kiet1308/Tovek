@@ -42,7 +42,7 @@ impl Finder<'_, '_> {
                         done = self.targets(id);
                     }
                 }
-                LOP_CALL | LOP_NAMECALL if op.writes.len() > 1 => self.results(id),
+                LOP_CALL | LOP_NAMECALL if op.writes.len() > 1 => done = done.max(self.results(id)),
                 LOP_MOVE if id >= done => {
                     if let Some(end) = self.exchange(id) {
                         done = end;
@@ -86,7 +86,10 @@ impl Finder<'_, '_> {
         }
         let same = match (ir.word(store), ir.word(read)) {
             (Instruction::BC { op_code: LOP_SETTABLE, .. }, Instruction::BC { op_code: LOP_GETTABLE, .. }) => true,
-            (Instruction::BC { op_code: LOP_SETTABLEN, c, .. }, Instruction::BC { op_code: LOP_GETTABLEN, c: d, .. }) => c == d,
+            (
+                Instruction::BC { op_code: LOP_SETTABLEN, c, .. },
+                Instruction::BC { op_code: LOP_GETTABLEN, c: d, .. },
+            ) => c == d,
             _ => {
                 let name = |op: OpId| match ir.constant(op) {
                     Some(&crate::deserializer::constant::Constant::String(name)) => Some(name),
@@ -98,8 +101,7 @@ impl Finder<'_, '_> {
         if !same || self.plan.acts[read.index()] != Act::Place || ir.operands(read) != places {
             return;
         }
-        // Only what no variable holds stands in place for the two.
-        let mut some = false;
+        // What no variable holds stands in place for the two.
         for &place in places {
             let Some(maker) = ir.maker(place).filter(|&maker| ir.op(maker).writes.len() == 1) else { continue };
             let only = self.operands.uses[place.index()] == 2
@@ -114,12 +116,9 @@ impl Finder<'_, '_> {
                 self.operands.reader[place.index()] = read;
                 self.operands.forced[place.index()] = false;
                 self.plan.acts[maker.index()] = Act::Place;
-                some = true;
             }
         }
-        if some {
-            self.plan.acts[store.index()] = Act::Compound { read };
-        }
+        self.plan.acts[store.index()] = Act::Compound { read };
     }
 
     /// A run of stores into tables whose values were all there before the first
@@ -174,16 +173,17 @@ impl Finder<'_, '_> {
     }
 
     /// `a, b = f()`: every result that is read is moved to its target at once.
-    fn results(&mut self, call: OpId) {
+    /// Gives the end of the moves.
+    fn results(&mut self, call: OpId) -> OpId {
         let ir = self.ir;
         let op = ir.op(call);
         if self.plan.acts[call.index()] != Act::Store {
-            return;
+            return call;
         }
         let used = |at: usize| self.operands.used(ir, ValueId(at as u32));
         let count = op.writes.range().take_while(|&value| used(value)).count();
         if count == 0 || op.writes.range().skip(count).any(used) {
-            return;
+            return call;
         }
         for (at, value) in op.writes.range().take(count).enumerate() {
             let store = OpId(call.0 + 1 + at as u32);
@@ -192,8 +192,10 @@ impl Finder<'_, '_> {
                     && ir.operands(store).last() == Some(&ValueId(value as u32))
                     && match next.code {
                         LOP_MOVE => {
-                            self.stores(store)
-                                && ir.values[next.writes.start as usize].reg < ir.values[value].reg
+                            let to = ValueId(next.writes.start);
+                            let copied = self.plan.acts[store.index()] == Act::Forward
+                                && !framed(ir, self.operands.reader[to.index()], to);
+                            (copied || self.stores(store)) && ir.value(to).reg < ir.values[value].reg
                         }
                         LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
                             self.plan.acts[store.index()] == Act::Statement
@@ -203,19 +205,26 @@ impl Finder<'_, '_> {
             });
             let once = self.operands.uses[value] == 1 && ir.values[value].joined == 0 && !self.operands.shared[value];
             if !moved || !once || self.operands.captured[value] || ir.values[value].range.known() {
-                return;
+                return call;
             }
         }
         let start = self.plan.stores.len();
         self.plan.stores.extend((0..count as u32).map(|at| OpId(call.0 + 1 + at)));
         self.operands.forced[op.writes.range()].fill(false);
         self.plan.acts[call.index()] = Act::Place;
+        for at in 0..if count == 1 { 0 } else { count as u32 } {
+            for value in ir.op(OpId(call.0 + 1 + at)).writes.range() {
+                self.operands.forced[value] = true;
+                self.plan.acts[call.index() + 1 + at as usize] = Act::Store;
+            }
+        }
         if count == 1 {
             // One result alone is an operand like any other.
             self.plan.stores.truncate(start);
         } else {
             self.assign(start, call);
         }
+        OpId(call.0 + 1 + count as u32)
     }
 
     /// A value is kept in a register above while its variable is stored, and
@@ -251,7 +260,11 @@ impl Finder<'_, '_> {
                     if reader > end {
                         return None;
                     }
-                    if reader.known() && self.goes_down(reader) && self.placed(ValueId(op.writes.start)) == Some(id) && reader != last {
+                    if reader.known()
+                        && self.goes_down(reader)
+                        && self.placed(ValueId(op.writes.start)) == Some(id)
+                        && reader != last
+                    {
                         stores.push((id, reader));
                     }
                     continue;
@@ -260,18 +273,23 @@ impl Finder<'_, '_> {
             }
         }
         // Every value is what the variables held before the first store.
-        let stored = |value: ValueId| ir.maker(value).is_some_and(|maker| stores.iter().any(|&(_, store)| store == maker));
+        let stored =
+            |value: ValueId| ir.maker(value).is_some_and(|maker| stores.iter().any(|&(_, store)| store == maker));
         let reads = (first.0..=end.0).flat_map(|at| ir.operands(OpId(at)));
         if !(2..=TARGETS).contains(&stores.len()) || reads.into_iter().any(|&read| stored(read)) {
             return None;
         }
         stores.sort_unstable();
         // They are the variables that were read, not new ones.
+        let shared = |&(_, store): &(OpId, OpId)| self.operands.shared[ir.op(store).writes.start as usize];
+        if stores.iter().any(shared) {
+            return None;
+        }
         for &(_, store) in &stores {
             let value = ValueId(ir.op(store).writes.start);
-            let old = (first.0..=end.0).flat_map(|at| ir.operands(OpId(at))).find(|&&read| {
-                ir.value(read).reg == ir.value(value).reg && !self.operands.captured[read.index()]
-            });
+            let old = (first.0..=end.0)
+                .flat_map(|at| ir.operands(OpId(at)))
+                .find(|&&read| ir.value(read).reg == ir.value(value).reg && !self.operands.captured[read.index()]);
             if let Some(&old) = old
                 && !self.operands.captured[value.index()]
             {
@@ -303,7 +321,8 @@ impl Finder<'_, '_> {
         if ir.op(maker).block != ir.op(copy).block || copy.0 - maker.0 > NEAR || copy.0 == maker.0 + 1 {
             return None;
         }
-        let reads = |reg: Reg| ir.operands(maker).iter().any(|&read| ir.value(read).reg == reg && !framed(ir, maker, read));
+        let reads =
+            |reg: Reg| ir.operands(maker).iter().any(|&read| ir.value(read).reg == reg && !framed(ir, maker, read));
         let between = (maker.0 + 1..copy.0).map(OpId);
         let mut stores = between.filter(|&id| self.stores(id));
         stores.any(|id| reads(ir.values[ir.op(id).writes.start as usize].reg)).then_some(maker)

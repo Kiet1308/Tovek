@@ -15,6 +15,18 @@ enum Join {
     Shift(usize),
 }
 
+/// Where a chosen value goes.
+#[derive(Clone, Copy)]
+enum Taker {
+    Declared(Local),
+    /// A name path or a variable.
+    Stored(Id),
+    Returned,
+}
+
+/// A store of two simple values on one line gets this much room.
+const STORE: usize = 72;
+
 /// What a function is defined as.
 #[derive(Clone, Copy)]
 enum Name {
@@ -319,6 +331,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// A statement from here on, on the line that is already begun.
     fn statement(&mut self, at: usize) -> Print {
+        if !self.trying()
+            && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
+        {
+            return self.chosen(taker, arms, other);
+        }
         match self.tree.stmts[at] {
             Stmt::Declare { names, values } => return self.declare(names, values, self.declared_bare(at).is_some()),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
@@ -383,6 +400,154 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Stmt::Break => self.put("break"),
             Stmt::Continue => self.put("continue"),
         }
+        Ok(())
+    }
+
+    // ---- chosen values
+
+    /// A statement that is all about one `if` expression and could be an `if`
+    /// itself.
+    fn choice(&self, stmt: Stmt) -> Option<(Taker, List, Id)> {
+        let tree = self.tree;
+        let (taker, values) = match stmt {
+            Stmt::Declare { names, values } if names.len == 1 => (Taker::Declared(tree.bindings[names.start as usize]), values),
+            Stmt::Assign { targets, values } if targets.len == 1 => {
+                let target = tree.list(targets)[0];
+                // Nothing of the target is evaluated before the value.
+                let simple = |id| matches!(tree.expr(id), Expr::Local(_));
+                match tree.expr(target) {
+                    Expr::Local(_) => {}
+                    Expr::Field { base, .. } if simple(base) => {}
+                    _ => return None,
+                }
+                (Taker::Stored(target), values)
+            }
+            Stmt::Return(values) => (Taker::Returned, values),
+            _ => return None,
+        };
+        let &[value] = tree.list(values) else { return None };
+        let Expr::Select { arms, other } = tree.expr(value) else { return None };
+        if let Taker::Declared(local) = taker {
+            // Luau may use a closure again that holds what is stored once.
+            let Variable { captured, assigned, .. } = tree.locals[local.index()];
+            if captured && !assigned || self.names_itself(local, value) {
+                return None;
+            }
+        }
+        Some((taker, arms, other))
+    }
+
+    /// Whether the name of a variable means another one in its own value.
+    fn names_itself(&self, local: Local, value: Id) -> bool {
+        let name = self.name(local);
+        let mut open = vec![value];
+        while let Some(id) = open.pop() {
+            match self.tree.expr(id) {
+                Expr::Local(other) if self.name(other) == name => return true,
+                Expr::Global(other) if self.text_of(other) == name => return true,
+                Expr::Function(_) => return true,
+                _ => self.tree.operands(id, &mut |operand| open.push(operand)),
+            }
+        }
+        false
+    }
+
+    /// On one line if that reads well, else as an `if`.
+    fn chosen(&mut self, taker: Taker, arms: List, other: Id) -> Print {
+        let values = self.tree.list(arms).iter().skip(1).step_by(2);
+        let simple = |id: Id| match self.tree.expr(id) {
+            Expr::Binary { left, right, .. } => self.tree.is_leaf(left) && self.tree.is_leaf(right),
+            _ => self.tree.is_leaf(id),
+        };
+        let mut lines = self.source.of(other);
+        self.tree.list(arms).iter().for_each(|&part| lines.include(self.source.of(part)));
+        let room = match taker {
+            Taker::Stored(_) if !self.compact && (!lines.known() || lines.first != lines.last) => {
+                if values.chain([&other]).all(|&value| simple(value)) { STORE } else { 0 }
+            }
+            _ => ONE_LINE,
+        };
+        let on_line = |p: &mut Self| {
+            match taker {
+                Taker::Declared(local) => {
+                    p.put("local ");
+                    p.local(local, Role::Declaration);
+                    p.put(" = ");
+                }
+                Taker::Stored(target) => {
+                    p.target(target)?;
+                    p.put(" = ");
+                }
+                Taker::Returned => p.put("return "),
+            }
+            p.select(arms, other, false)
+        };
+        if self.fits(Mode::Strict, self.room(room), 0, on_line)? {
+            return Ok(());
+        }
+        let outer = std::mem::take(&mut self.at.next);
+        if let Taker::Declared(local) = taker {
+            self.put("local ");
+            self.local(local, Role::Declaration);
+            self.newline();
+            self.indent();
+        }
+        for (at, arm) in self.tree.list(arms).chunks(2).enumerate() {
+            if at != 0 {
+                self.indent();
+                self.put("else");
+            }
+            self.condition("if ", arm[0], " then")?;
+            self.header_ends();
+            self.at.level += 1;
+            self.gives(taker, arm[1])?;
+            self.at.level -= 1;
+        }
+        self.indent();
+        if let Taker::Returned = taker {
+            self.put("end");
+            self.newline();
+            self.gives(taker, other)?;
+        } else {
+            self.put("else");
+            self.newline();
+            self.at.level += 1;
+            self.gives(taker, other)?;
+            self.at.level -= 1;
+            self.indent();
+            self.put("end");
+            self.newline();
+        }
+        // The caller ends the line.
+        self.out.pop();
+        self.at.next = outer;
+        Ok(())
+    }
+
+    /// A line that stores one of the values or returns it.
+    fn gives(&mut self, taker: Taker, value: Id) -> Print {
+        let site = std::mem::take(&mut self.at.site);
+        self.indent();
+        match taker {
+            Taker::Declared(local) => {
+                self.local(local, Role::Target);
+                self.put(" = ");
+                self.hanging(value)?;
+            }
+            Taker::Stored(target) => {
+                self.target(target)?;
+                self.put(" = ");
+                self.hanging(value)?;
+            }
+            Taker::Returned => {
+                self.put("return ");
+                // One result, as the whole gives.
+                if self.gives_many(value) { self.grouped(true, value)? } else { self.hanging(value)? }
+            }
+        }
+        self.end_site();
+        self.at.site = site;
+        self.newline();
         Ok(())
     }
 
