@@ -67,11 +67,23 @@ impl<'a> Compare<'_, 'a, '_> {
     /// Whether the next operation of the caller has the operands of this one.
     /// Takes nothing back if not.
     fn matches(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        let swapped = self.swapped(op, spot.next);
         for index in 0..operands(self.helper, op) {
-            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, index));
+            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, index ^ usize::from(swapped)));
             self.unify(entry, seen)?;
         }
         Some(())
+    }
+
+    /// Of two numbers the compiler puts the constant behind: `0 + x` is `x + 0`.
+    fn swapped(&self, op: OpId, theirs: OpId) -> bool {
+        let codes = (self.helper.ir.op(op).code, self.caller.ir.op(theirs).code);
+        matches!(codes, (LOP_ADD, LOP_ADDK) | (LOP_MUL, LOP_MULK))
+            && self.constant(self.resolve(self.operand(op, 0)))
+            && !self.constant(self.resolve(self.operand(op, 1)))
+            // Without lines somebody may have written it like that.
+            && (!self.caller.ir.lines.is_empty()
+                || self.caller.ir.value(self.caller.ir.operands(theirs)[0]).kind == Kind::Number)
     }
 
     fn could_match(&mut self, op: OpId, spot: Spot) -> bool {
@@ -138,6 +150,9 @@ impl<'a> Compare<'_, 'a, '_> {
 
     fn test(&mut self, op: OpId, question: Question, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
         let asks = question.asks;
+        if self.now.assume.is_none() && let Some(turn) = self.chosen(op, spot) {
+            return Some(turn);
+        }
         let (a, b) = (entries[0], entries.get(1).copied().unwrap_or(Entry::Own(Const::Nil)));
         let assume = self.now.assume.take();
         let outcome = if let Some(Assume::Outcome(truth)) = assume {

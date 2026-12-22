@@ -234,15 +234,14 @@ impl Namer<'_> {
     fn argument_name(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
             let named = self.named[local.index()];
-            let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k" | "clone" | "parent");
+            let anywhere = says_nothing(self.pool.str(named.name));
             if named.rank == 0 || !named.noun || anywhere {
                 return None;
             }
-            // Only the head of a script spells `Humanoid` like that, and only
-            // a constant is `MAX_SPEED`.
+            // Only the head of a script spells `Humanoid` like that.
             let name = self.pool.str(named.name);
             let name = if words::constant(name) {
-                words::camel(&name.to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>())
+                no_constant(name)
             } else if self.keeps_spelling(local) {
                 words::camel(name)
             } else {
@@ -250,9 +249,10 @@ impl Namer<'_> {
             };
             return Some(Named { name: name.map_or(named.name, |name| self.pool.word(name)), ..named });
         }
-        let own = own::name(self, value).filter(|own| own.noun && !matches!(&*own.name, "clone" | "parent"))?;
+        let own = own::name(self, value).filter(|own| own.noun && !says_nothing(&own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
-        Some(Named { name: self.pool.word(own.name), rank, noun: own.noun, why: Reason::Call })
+        let name = if words::constant(&own.name) { no_constant(&own.name).map(Into::into) } else { None };
+        Some(Named { name: self.pool.word(name.unwrap_or(own.name)), rank, noun: own.noun, why: Reason::Call })
     }
 
     /// The name a variable gets from what a function returns: as the one it
@@ -389,4 +389,15 @@ impl<'t> Values<'t> for Filled<'_, 't> {
     fn behind(&self, variable: Id) -> Option<Id> {
         self.namer.behind(variable)
     }
+}
+
+/// `MAX_SPEED` as the name of something that is not always the same.
+fn no_constant(name: &str) -> Option<String> {
+    words::camel(&name.to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>())
+}
+
+/// Names that say something only where they stand. `v` of `item.v` would look
+/// like any other `v11`.
+fn says_nothing(name: &str) -> bool {
+    matches!(name, "_" | "self" | "i" | "k" | "v" | "p" | "clone" | "parent")
 }

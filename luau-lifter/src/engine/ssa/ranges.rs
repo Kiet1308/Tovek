@@ -31,7 +31,7 @@ impl Builder<'_, '_> {
         while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= op.pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= op.pc || in_copy(self.program, ir.restored, range) {
+            if range.owner != id || range.end <= op.pc || in_copy(ir.restored, ir.ranges, id) {
                 continue;
             }
             work.active[usize::from(range.reg.0)] = id;
@@ -134,33 +134,21 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) 
             .any(|at| ir.entries(BlockId(at)).iter().any(|edge| ir.edges[edge.index()].source < from))
 }
 
-/// How many words can stand between the first argument of a copy and its code:
-/// the constants among the others, and room for the results.
-const LOADS: u32 = 8;
-/// How many calls among the arguments of one are looked through.
-const NESTED: usize = 8;
-
 /// Whether a range is a variable of a function whose copy a call stands for.
-fn in_copy(program: &Program<'_>, restored: &[Restored], range: &Range) -> bool {
-    let next = restored.partition_point(|call| call.start < range.start);
-    if next.checked_sub(1).is_some_and(|before| range.start < restored[before].end) {
+fn in_copy(restored: &[Restored], ranges: &[Range], id: RangeId) -> bool {
+    let range = &ranges[id.index()];
+    let above = restored.partition_point(|call| call.start <= range.start);
+    if above != 0 && range.end <= restored[above - 1].end {
         return true;
     }
-    // One above the copy is a parameter if it is called so and lasts until the
-    // results are moved to their places. Else it is a local of the caller.
-    let Some(call) = restored.get(next) else { return false };
-    // Native code records it from where its argument begins, without a name.
-    // Another call can be part of that.
-    if range.native && range.name == 0 {
-        let around = restored[next..].iter().take_while(|call| call.start < range.end).take(NESTED);
-        return around.into_iter().any(|call| range.end.0 <= call.end.0 + call.results.len() as u32);
-    }
-    let helper = program.function(call.helper);
-    let named = |local: &DebugLocal| local.name_index == range.name as usize && local.register < helper.num_parameters;
-    call.start.0 - range.start.0 <= LOADS
-        && call.start < range.end
-        && (call.start == range.start && range.end <= call.end
-            || range.end.0 <= call.end.0 + call.results.len() as u32
-                && range.name != 0
-                && helper.debug_locals.iter().any(named))
+    // A parameter: its range starts above what makes the argument. That of a
+    // variable the caller hands over is another one, around it.
+    let argument = |call: &Restored| {
+        call.start < range.end
+            && call.arguments.iter().any(|place| matches!(*place, Place::Made { reg, .. } if reg == range.reg))
+            && !(ranges[id.index() + 1..].iter())
+                .take_while(|other| other.start < call.end)
+                .any(|other| other.owner == id && other.start >= call.start)
+    };
+    range.native && restored.get(restored.partition_point(|call| call.end < range.end)).is_some_and(argument)
 }
