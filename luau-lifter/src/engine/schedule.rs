@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use std::{
     cell::Cell,
     cmp::Reverse,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 /// Concurrency limits are independent of the limits on any one request.
@@ -48,6 +48,14 @@ thread_local! {
     // Each request restores the scope it interrupted, including work stolen
     // while executing another script's function queue.
     static FILE_PRESSURE: Cell<usize> = const { Cell::new(1) };
+}
+
+/// Set by a program that decompiles one small script and is done: starting
+/// the threads of a pool would take longer than the script.
+static ALONE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn alone() {
+    ALONE.store(true, Ordering::Relaxed);
 }
 
 struct FileScope(usize);
@@ -109,7 +117,7 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
 
 /// How many threads the functions of a script are worth.
 pub(super) fn workers(functions: usize, words: usize) -> usize {
-    if words < crate::PARALLEL_INSTRUCTIONS || functions < 2 {
+    if words < crate::PARALLEL_INSTRUCTIONS || functions < 2 || ALONE.load(Ordering::Relaxed) {
         return 1;
     }
     let pressure = FILE_PRESSURE.get();

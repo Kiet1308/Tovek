@@ -488,8 +488,11 @@ impl<'c> Checker<'c> {
         let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d);
         let aux = word.aux as usize;
         match word.code {
-            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPX | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
-            | LOP_CMPPROTO => self.target(code, pc, d)?,
+            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPX | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB => {
+                self.target(code, pc, d)?;
+            }
+            // Which prototype a function has is nothing a source can ask.
+            LOP_CMPPROTO => return Err(self.error(pc, "operation: unsupported runtime opcode CMPPROTO")),
             LOP_LOADK => self.literal(pc, d as usize)?,
             LOP_LOADKX => self.literal(pc, aux)?,
             LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_GETGLOBAL | LOP_SETGLOBAL => self.string(pc, aux)?,

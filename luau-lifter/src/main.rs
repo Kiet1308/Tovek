@@ -501,14 +501,15 @@ fn run_single_file() {
     let pool_threads = if threads > 0 {
         threads
     } else {
+        // Below that a script is done before the threads have started.
         let size = std::fs::metadata(&file_name).map_or(0, |file| file.len());
-        if size < 16 << 10 {
-            1
-        } else {
-            std::thread::available_parallelism().map_or(8, |n| n.get().min(16))
-        }
+        if size < 256 << 10 { 1 } else { std::thread::available_parallelism().map_or(8, |n| n.get().min(8)) }
     };
-    let _ = luau_lifter::configure_thread_pool(pool_threads);
+    if pool_threads == 1 {
+        luau_lifter::stay_on_one_thread();
+    } else {
+        let _ = luau_lifter::configure_thread_pool(pool_threads);
+    }
     if let Some(path) = stats_json {
         luau_lifter::stats::enable(path, file_name.clone());
     }
