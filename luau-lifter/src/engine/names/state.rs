@@ -9,7 +9,7 @@ use super::{
     uses::{BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use},
     words,
 };
-use crate::engine::tree::{Binary, Expr, Id, Key, Local, NONE, Stmt, Text, Unary};
+use crate::engine::tree::{Binary, Expr, Id, Item, Key, Local, NONE, Stmt, Text, Unary};
 
 /// Only the same source of time can tell how long something took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,17 +94,21 @@ impl<'t> Namer<'t> {
             } else {
                 // `zero = class.zero`, then something else: the key names the
                 // constant, not the variable.
-                let constant = matches!(self.is(store.node), Is::Field { key, .. }
-                    if matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default"
-                        | b"new"));
-                if constant { None } else { own::name(self, store.node) }
+                // And a hash that is kept in range is no remainder.
+                let otherwise = match self.is(store.node) {
+                    Is::Field { key, .. } => {
+                        matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default" | b"new")
+                    }
+                    Is::Binary(Binary::Mod, ..) => true,
+                    _ => false,
+                };
+                if otherwise { None } else { own::name(self, store.node) }
             };
             sources += 1;
             match (own, &mut found) {
                 (None, _) => nameless = true,
                 (Some(own), None) => found = Some(own),
-                (Some(own), Some(seen)) if seen.name == own.name => seen.rank = seen.rank.min(own.rank),
-                _ => return None,
+                (Some(own), Some(seen)) => *seen = own::either(seen.clone(), own)?,
             }
         }
         found.filter(|_| sources == 1 || !nameless)
@@ -355,6 +359,7 @@ impl<'t> Namer<'t> {
                     && units == 0
                     && sums.iter().all(|&value| {
                         self.local(value).is_some_and(|value| matches!(self.name(value).0, "dt" | "deltaTime"))
+                            || matches!(self.callee(value), Some(("task" | "", "wait")))
                     });
                 best.offer(if frames { "elapsed" } else { "sum" }, if zeros != 0 { 61 } else { 40 });
             }
@@ -370,7 +375,7 @@ impl<'t> Namer<'t> {
             let name = if noun.to_ascii_lowercase().starts_with(kind) {
                 noun
             } else {
-                kind.to_owned() + &words::capitalized(&noun)
+                words::joined(kind, &noun)
             };
             best.offer(name, 44);
         }
@@ -481,6 +486,7 @@ impl<'t> Namer<'t> {
             }
             match op {
                 Binary::Equal | Binary::NotEqual => compared = true,
+                Binary::Sub if used.slot == 1 => compared = true,
                 // `if size < smallest then smallest = size`.
                 Binary::Less | Binary::LessEqual => (least, most) = (least || used.slot == 1, most || used.slot == 0),
                 Binary::Greater | Binary::GreaterEqual => {
@@ -496,27 +502,37 @@ impl<'t> Namer<'t> {
         let noun = Some(name)
             .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n"))
             .map(|name| {
-                let noun = ["new", "last", "current"]
+                let noun = ["new", "last", "currently", "current"]
                     .iter()
                     .find_map(|word| name.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
-                if name == "now" { "Time".to_owned() } else { words::capitalized(noun.unwrap_or(name)) }
+                if name == "now" { "time".to_owned() } else { words::uncapitalized(noun.unwrap_or(name)) }
             });
-        // Without a noun it waits for one.
-        let sure = if noun.is_some() { 45 } else { 44 };
         let noun = noun.as_deref();
+        // Without a noun it waits for one, and names nothing else.
+        let mut keeps = |word: &str| {
+            best.own(Some(Own {
+                name: words::joined(word, noun.unwrap_or("value")).into(),
+                rank: if noun.is_some() { 45 } else { 44 },
+                noun: noun.is_some(),
+            }));
+        };
         if least != most {
-            best.offer(if least { "min" } else { "max" }.to_owned() + noun.unwrap_or("Value"), sure);
+            keeps(if least { "min" } else { "max" });
         } else if compared && !searched {
-            let kept = if self.census.bindings[local.index()].stores == 1 { "previous" } else { "last" };
-            best.offer(kept.to_owned() + noun.unwrap_or("Value"), sure);
+            keeps(if self.census.bindings[local.index()].stores == 1 { "previous" } else { "last" });
         } else if searched || outlives && kept && noun.is_some() {
-            best.offer("found".to_owned() + noun.unwrap_or_default(), 35);
+            best.offer(noun.map_or("found".into(), |noun| words::joined("found", noun)), 35);
+        } else if let Some(noun) = noun.filter(|noun| !vague(noun) && !words::participle(noun))
+            && self.census.bindings[source.index()].function != self.census.bindings[local.index()].function
+        {
+            // Kept outside of the function that was told.
+            best.offer(words::joined("current", noun), 36);
         }
     }
 
     // ---- times
 
-    fn clock(&self, value: Id, depth: u32) -> Option<Clock> {
+    pub(super) fn clock(&self, value: Id, depth: u32) -> Option<Clock> {
         match self.bare(value) {
             Expr::Call { count: 0, .. } => match self.callee(value)? {
                 ("", "tick") => Some(Clock::Tick),
@@ -633,11 +649,12 @@ impl<'t> Namer<'t> {
                 best.offer(self.text(used.text()).to_owned(), 97);
             }
         }
-        self.filled(uses, empty, best);
+        self.filled(uses, items, best);
     }
 
     /// What a table is filled with, and what is done with it then.
-    fn filled(&self, uses: &[Use], empty: bool, best: &mut Best) {
+    fn filled(&self, uses: &[Use], items: &[Item], best: &mut Best) {
+        let empty = items.is_empty();
         #[derive(Clone, Copy, PartialEq)]
         enum Fill {
             Word(Word),
@@ -649,7 +666,7 @@ impl<'t> Namer<'t> {
         let (mut values, mut keys) = (Agreed::Unseen, Agreed::Unseen);
         let (mut fills, mut truths, mut elements, mut looped) = (0, 0, 0, false);
         let mut names: Vec<String> = Vec::new();
-        let mut fill = |value: Id| -> Fill {
+        let fill = |value: Id, names: &mut Vec<String>| -> Fill {
             let own = match self.local(value) {
                 Some(local) => {
                     let (name, rank) = self.name(local);
@@ -670,6 +687,19 @@ impl<'t> Namer<'t> {
                 names.len() - 1
             });
             Fill::Word(Word(at as u32))
+        };
+        // `red` and `lightRed` are both red.
+        let note = |said: &mut Agreed<Fill>, value: Id, names: &mut Vec<String>| {
+            let fill = fill(value, names);
+            if let (Agreed::On(Fill::Word(seen)), Fill::Word(other)) = (*said, fill)
+                && seen != other
+                && let Some(end) = words::shared_end(&names[seen.0 as usize], &names[other.0 as usize])
+            {
+                names.push(end);
+                *said = Agreed::On(Fill::Word(Word(names.len() as u32 - 1)));
+            } else {
+                said.note(fill);
+            }
         };
         for used in uses {
             let (value, key) = match (used.kind, used.slot) {
@@ -695,7 +725,7 @@ impl<'t> Namer<'t> {
             elements += if made { 1 + u32::from(used.has(LOOP)) } else { 0 };
             // Once two have different names the rest does not count.
             if values != Agreed::Not {
-                values.note(fill(value));
+                note(&mut values, value, &mut names);
             }
             if let Some(key) = key
                 && keys != Agreed::Not
@@ -704,11 +734,24 @@ impl<'t> Namer<'t> {
                 let next = matches!(self.bare(key), Expr::Binary { left, .. }
                     if matches!(self.bare(left), Expr::Unary { op: Unary::Length, .. }));
                 if !next {
-                    keys.note(fill(key));
+                    note(&mut keys, key, &mut names);
                 }
             }
         }
         if fills == 0 {
+            // `{ Red = gradients.RedGradient, Blue = gradients.BlueGradient }`.
+            for item in items {
+                note(&mut values, item.value, &mut names);
+                if values == Agreed::Not {
+                    return;
+                }
+            }
+            if items.len() > 1
+                && let Agreed::On(Fill::Word(Word(at))) = values
+                && let Some(many) = words::many(&names[at as usize])
+            {
+                best.offer(many, 34);
+            }
             return;
         }
         let word = |fill: Agreed<Fill>| match fill {
@@ -727,7 +770,7 @@ impl<'t> Namer<'t> {
                 None => best.offer("set", 32),
             }
         } else if let Some(value) = word(values)
-            && let Some(many) = words::plural(value)
+            && let Some(many) = words::many(value)
         {
             match word(keys)
                 .filter(|&key| key != value && !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase()))
@@ -758,7 +801,7 @@ impl<'t> Namer<'t> {
 }
 
 /// A name that says nothing of the things in a table.
-fn vague(name: &str) -> bool {
+pub(super) fn vague(name: &str) -> bool {
     words::generated(name)
         || super::weak(name)
         || matches!(

@@ -33,13 +33,13 @@ use rustc_hash::FxHasher;
 pub(in crate::engine) use check::misread;
 pub(in crate::engine) use own::Own;
 pub(in crate::engine) use registers::meaningful;
-pub(in crate::engine) use words::script_module_hint;
+pub use words::script_module_hint;
 
 use self::{
     own::{Is, Values},
     uses::{Census, Home, Kind, Place, bare},
 };
-use super::tree::{Expr, FnId, Id, Local, NONE, Stmt, Text, Tree, Unary};
+use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary};
 use crate::deserializer::chunk::Chunk;
 
 /// The name of every variable of a [`Tree`].
@@ -47,6 +47,35 @@ use crate::deserializer::chunk::Chunk;
 pub(in crate::engine) struct Names {
     /// Beside [`Tree::locals`].
     pub of: Vec<Text>,
+    said: Vec<Named>,
+}
+
+impl Names {
+    /// What the name of a variable was taken from, and how much that says.
+    pub fn reason(&self, local: Local) -> (Reason, u8) {
+        let named = self.said[local.index()];
+        (named.why, named.rank)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) enum Reason {
+    Nothing,
+    /// The bytecode names the variable, or the function it holds.
+    Recorded,
+    Function,
+    /// The script returns it.
+    Module,
+    /// What it holds.
+    Value,
+    /// What is done with it.
+    Use,
+    /// The loop or the library that gives it its values.
+    Giver,
+    /// The other side of a call.
+    Call,
+    /// Other sources call such a variable that.
+    Habit,
 }
 
 pub(in crate::engine) struct Input<'a> {
@@ -61,7 +90,7 @@ pub(in crate::engine) struct Input<'a> {
 /// and the annotations.
 pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     let mut namer = Namer::new(tree, input.chunk);
-    (namer.receivers, namer.classes) = methods::receivers(&namer);
+    (namer.receivers, namer.tables) = methods::receivers(&namer);
     namer.script = input.script.and_then(script_module_hint);
     namer.facts();
     links::meet(&mut namer);
@@ -72,6 +101,8 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
         namer.decide(round != 0);
     }
     learned::fill(&mut namer);
+    // What waited for a name only other sources know.
+    namer.decide(true);
     let spelled = spell::spell(&mut namer, input);
     let types = types::annotations(&namer);
     let first = input.chunk.string_table.len() + tree.texts.len();
@@ -87,6 +118,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
         types.results.into_iter().map(|(function, text)| (function, annotate(text))).collect::<Vec<_>>(),
     );
     let new = texts.new;
+    let said = namer.named;
     tree.texts.extend(new);
     for (local, text) in types.0 {
         tree.locals[local.index()].annotation = text;
@@ -97,7 +129,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     for function in spelled.methods {
         tree.functions[function.index()].method = true;
     }
-    Names { of }
+    Names { of, said }
 }
 
 /// A name in the [`Pool`]: equal ids are equal names.
@@ -214,22 +246,29 @@ struct Named {
     /// Zero: nothing says anything.
     rank: u8,
     noun: bool,
+    why: Reason,
 }
 
 /// Names that say of what kind a thing is, not which one.
 fn weak(name: &str) -> bool {
     matches!(
         name,
-        "callback"
+        "byte"
+            | "callback"
+            | "cos"
             | "data"
             | "flag"
             | "instance"
             | "items"
             | "list"
+            | "match"
             | "number"
             | "object"
             | "options"
+            | "randomValue"
+            | "remainder"
             | "result"
+            | "sin"
             | "string"
             | "table"
             | "value"
@@ -237,7 +276,7 @@ fn weak(name: &str) -> bool {
 }
 
 /// Ranks from here on are left alone by what other variables are called.
-const SETTLED: u8 = 36;
+const SETTLED: u8 = 37;
 
 /// What the bytecode recorded, and what it calls a function.
 const RECORDED: u8 = 255;
@@ -257,14 +296,13 @@ struct Namer<'t> {
     /// Functions stored once in a global, and those stored once under a name.
     globals: Vec<(Text, FnId)>,
     fields: Vec<(Text, FnId)>,
+    tables: methods::Tables,
     /// Beside [`Tree::locals`]: the clock its times are read from, if asked for.
     clocks: Vec<Cell<Option<Option<state::Clock>>>>,
     /// Beside [`Tree::functions`]: the call that connects each to an event.
     events: Vec<Id>,
     /// The module the script is.
     script: Option<String>,
-    /// The paths to tables that are classes, in order.
-    classes: Vec<u64>,
     /// Beside [`Tree::functions`]: what the first parameter is.
     receivers: Vec<methods::Receiver>,
     links: Vec<links::Link>,
@@ -276,7 +314,7 @@ impl<'t> Namer<'t> {
     fn new(tree: &'t Tree, chunk: &'t Chunk<'t>) -> Self {
         let strings = &chunk.string_table[..];
         let mut pool = Pool::new(strings.len() + tree.texts.len());
-        let nothing = Named { name: pool.word("v"), rank: 0, noun: false };
+        let nothing = Named { name: pool.word("v"), rank: 0, noun: false, why: Reason::Nothing };
         let census = Census::of(tree, strings);
         let mut namer = Self {
             chunk,
@@ -291,7 +329,7 @@ impl<'t> Namer<'t> {
             clocks: vec![Cell::new(None); tree.locals.len()],
             events: vec![NONE; tree.functions.len()],
             script: None,
-            classes: Vec::new(),
+            tables: methods::Tables::default(),
             receivers: Vec::new(),
             links: Vec::new(),
             told: vec![false; tree.locals.len()],
@@ -342,9 +380,9 @@ impl<'t> Namer<'t> {
         (self.pool.str(named.name), named.rank)
     }
 
-    fn set(&mut self, local: Local, own: Own) {
+    fn set(&mut self, local: Local, own: Own, why: Reason) {
         let name = self.pool.word(own.name);
-        self.named[local.index()] = Named { name, rank: own.rank, noun: own.noun };
+        self.named[local.index()] = Named { name, rank: own.rank, noun: own.noun, why };
     }
 
     /// The function a variable holds, which nothing else is ever stored in.
@@ -360,7 +398,7 @@ impl<'t> Namer<'t> {
     /// name it is stored under: another object may have one of that name.
     fn target(&self, call: Id) -> Option<(FnId, bool)> {
         match self.bare(call) {
-            Expr::Method { object, name, .. } => Some((self.member_named(object, name)?, true)),
+            Expr::Method { object, name, .. } => self.member_named(object, name),
             Expr::Call { callee, .. } => self.reached(callee),
             _ => None,
         }
@@ -371,15 +409,19 @@ impl<'t> Namer<'t> {
             Expr::Function(function) => Some((function, false)),
             Expr::Local(local) => Some((self.function_in(local)?, false)),
             Expr::Global(name) => Some((by_name(&self.globals, name)?, false)),
-            Expr::Field { base, name } => Some((self.member_named(base, name)?, true)),
+            Expr::Field { base, name } => self.member_named(base, name),
             _ => None,
         }
     }
 
-    /// The one function the script stores under a name. A module from
-    /// elsewhere has functions of its own.
-    fn member_named(&self, object: Id, name: Text) -> Option<FnId> {
-        by_name(&self.fields, name).filter(|_| !self.is_foreign(object))
+    /// The function a table or an object of the script has under a name, else
+    /// the only one the script stores under it. A module from elsewhere has
+    /// functions of its own.
+    fn member_named(&self, object: Id, name: Text) -> Option<(FnId, bool)> {
+        if let Some(function) = self.own_member(object, name) {
+            return Some((function, false));
+        }
+        by_name(&self.fields, name).filter(|_| !self.is_foreign(object)).map(|function| (function, true))
     }
 
     /// Whether something is loaded or a service.
@@ -431,12 +473,12 @@ impl<'t> Namer<'t> {
         for at in 0..self.census.order.len() {
             let local = self.census.order[at];
             let recorded = self.tree.locals[local.index()].debug;
-            let (text, rank) = if recorded != 0 {
-                (Text(recorded - 1), RECORDED)
+            let (text, rank, why) = if recorded != 0 {
+                (Text(recorded - 1), RECORDED, Reason::Recorded)
             } else if let Some(function) = self.function_in(local)
                 && let Some(name) = self.tree.functions[function.index()].name.checked_sub(1)
             {
-                (Text(name), FUNCTION)
+                (Text(name), FUNCTION, Reason::Function)
             } else {
                 continue;
             };
@@ -444,7 +486,7 @@ impl<'t> Namer<'t> {
             if name != b"_"
                 && let Some(name) = self.pool.spelled(text, name)
             {
-                self.named[local.index()] = Named { name, rank, noun: rank == RECORDED };
+                self.named[local.index()] = Named { name, rank, noun: rank == RECORDED, why };
             }
         }
         if let Some(module) = self.module() {
@@ -458,6 +500,7 @@ impl<'t> Namer<'t> {
                         Some(name) => Own { name: name.into(), rank: 100, noun: true },
                         None => Own { name: "Module".into(), rank: 35, noun: true },
                     },
+                    Reason::Module,
                 );
             }
         }
@@ -467,7 +510,11 @@ impl<'t> Namer<'t> {
     fn module(&self) -> Option<Local> {
         let main = self.tree.functions.first()?;
         let Stmt::Return(values) = self.tree.stmts[main.body.last()?] else { return None };
-        let &[value] = self.tree.list(values) else { return None };
+        let &[mut value] = self.tree.list(values) else { return None };
+        // `return table.freeze(Module)`.
+        while let Some(("table", "freeze") | ("", "setmetatable")) = self.callee(value) {
+            value = *self.arguments(value).first()?;
+        }
         let local = self.local(value)?;
         let binding = &self.census.bindings[local.index()];
         let made = binding.only != NONE
@@ -491,7 +538,7 @@ impl<'t> Namer<'t> {
             }
             self.asked.set(false);
             // The same evidence says more once other names are known.
-            if let Some(mut own) = self.evidence(local)
+            if let Some((mut own, why)) = self.evidence(local)
                 && own.rank >= rank
             {
                 if self.keeps_spelling(local)
@@ -501,7 +548,7 @@ impl<'t> Namer<'t> {
                 {
                     own.name = kept.into();
                 }
-                self.set(local, own);
+                self.set(local, own, why);
             }
             self.waits[local.index()] = self.asked.get();
         }
@@ -558,20 +605,28 @@ impl<'t> Namer<'t> {
         false
     }
 
-    fn evidence(&self, local: Local) -> Option<Own> {
+    fn evidence(&self, local: Local) -> Option<(Own, Reason)> {
         let mut best = Best::default();
+        let mut why = Reason::Giver;
         match self.census.bindings[local.index()].home {
             Home::Nowhere => return None,
-            Home::Local { .. } => self.stored(local, &mut best),
+            Home::Local { .. } => {
+                self.stored(local, &mut best);
+                why = Reason::Value;
+            }
             Home::Parameter(index) => self.parameter(local, usize::from(index), &mut best),
             // What it counts is seldom said better by what it is used for.
-            Home::Counter(_) => return Some(Own { name: "i".into(), rank: 40, noun: true }),
+            Home::Counter(_) => return Some((Own { name: "i".into(), rank: 40, noun: true }, why)),
             Home::Each(statement, index) => self.element(local, statement, index, &mut best),
         }
         if best.rank() < own::MEANINGFUL + 15 {
+            let known = best.rank();
             self.used(local, &mut best);
+            if best.rank() != known {
+                why = Reason::Use;
+            }
         }
-        best.0
+        best.0.map(|own| (own, why))
     }
 
     /// Whether anything reads a variable. A second store counts: its value
@@ -667,12 +722,24 @@ impl<'t> Values<'t> for Namer<'t> {
             Expr::Binary { op, left, right } => Is::Binary(op, left, right),
             Expr::And(list) => Is::And(*self.tree.list(list).last().expect("two operands or more")),
             Expr::Or(list) => Is::Or(self.tree.list(list)[0], self.tree.list(list)[1]),
+            Expr::Select { .. } => Is::Select,
             _ => Is::Other,
         }
     }
 
     fn argument(&self, call: Id, index: usize) -> Option<Id> {
         self.arguments(call).get(index).copied()
+    }
+
+    fn choice(&self, select: Id, index: usize) -> Option<Id> {
+        let Expr::Select { arms, other } = self.bare(select) else { return None };
+        let arms = self.tree.list(arms);
+        if index * 2 == arms.len() { Some(other) } else { arms.get(index * 2 + 1).copied() }
+    }
+
+    fn last_item(&self, table: Id) -> Option<Id> {
+        let Expr::Table { items } = self.bare(table) else { return None };
+        self.tree.items[items.range()].last().filter(|item| item.key == Key::Next).map(|item| item.value)
     }
 
     fn called(&self, variable: Id) -> Option<(&str, u8)> {

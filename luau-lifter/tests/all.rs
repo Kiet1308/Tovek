@@ -126,6 +126,8 @@ mod number_builtin_arguments;
 mod numeric_loop_return;
 #[path = "observer_capture.rs"]
 mod observer_capture;
+#[path = "options.rs"]
+mod options;
 #[path = "reads_well.rs"]
 mod reads_well;
 #[path = "record_layout.rs"]
@@ -134,6 +136,8 @@ mod record_layout;
 mod register_of_a_dead_local;
 #[path = "register_phi_webs.rs"]
 mod register_phi_webs;
+#[path = "reports.rs"]
+mod reports;
 #[path = "restored_calls.rs"]
 mod restored_calls;
 #[path = "return_guard.rs"]
@@ -154,6 +158,8 @@ mod source_layout;
 mod source_locals;
 #[path = "tables_filled_by_stores.rs"]
 mod tables_filled_by_stores;
+#[path = "tables_on_lines.rs"]
+mod tables_on_lines;
 #[path = "template_repeated_key.rs"]
 mod template_repeated_key;
 #[path = "traceback_helper_kept.rs"]

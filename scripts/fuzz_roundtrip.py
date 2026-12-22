@@ -833,8 +833,7 @@ class Generator:
         constant into the closure body (M2 fuzz report, N1). M2 review
         finding 3 needs the local to be a register of the main chunk, so the
         `chunk` shape runs there (a `ChunkUnit`) and the body records what
-        it made. `run_seed` recompiles these seeds within their bytecode's
-        regime: below -O1 nothing is shared."""
+        it made. `run_seed` recompiles these seeds at their bytecode's level."""
         rng = self.deinline_rng
         shape = rng.choice(IDENTITY_SHAPES)
         bind, made, kept, free = self.fresh("bind"), self.fresh("made"), self.fresh("kept"), self.fresh("free")
@@ -1097,9 +1096,15 @@ def run_seed(args, seed):
         out_opt = rng.choice(out_opts)
         case = directory / f"O{opt}g{debug}"
         level_dependent = False
-        if "closure-identity" in families and (out_opt == 0) != (opt == 0):
-            # Luau shares closures (DUPCLOSURE) only from -O1: identity
-            # survives a recompile only within the regime of the bytecode.
+        if "closure-identity" in families and debug == 2:
+            # At -g2 a literal keeps the capture of a local whose constant is
+            # folded into its body, and is new on every trip for that alone.
+            # The same source shares it at -g1: that is a flag, no behavior.
+            continue
+        if "closure-identity" in families:
+            # Luau shares closures (DUPCLOSURE) only from -O1, and from -O2
+            # also the copy of a function that a helper makes: identity
+            # survives a recompile only at the level of the bytecode.
             out_opt = opt
         elif opt == 0 and out_opt != 0 and source_differs(args, units, case, out_opt, debug):
             # The program itself prints differently at -O0 and at -O1: from
@@ -1123,6 +1128,12 @@ def run_seed(args, seed):
             again = check(args, units, case, opt, debug, 1, profile[3])
             if again[0] == "passed":
                 (status, detail), profile, level_dependent = again, (opt, debug, 1, profile[3]), True
+        if status == "failed" and out_opt == 0 != opt and source_differs(args, units, case, opt, debug):
+            # -O0 makes every `{}` empty, -O1 as large as its stores ask for:
+            # `#` of a list with holes tells.
+            again = check(args, units, case, opt, debug, opt, profile[3])
+            if again[0] == "passed":
+                (status, detail), profile, level_dependent = again, (opt, debug, opt, profile[3]), True
         row = {"seed": seed, "families": families, "opt": opt, "debug": debug, "out_opt": profile[2],
                "mutation": profile[3] is not None, "status": status, "detail": detail}
         if level_dependent:

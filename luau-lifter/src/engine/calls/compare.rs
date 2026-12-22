@@ -61,6 +61,17 @@ pub(super) enum Entry<'a> {
     Join(u32),
     /// A library function the caller does not even load.
     Library(u8),
+    /// The function in this upvalue, loaded for nothing but a call.
+    Function(u8),
+}
+
+/// What to know of functions that one side calls and the other has a copy of.
+#[derive(Clone, Copy)]
+pub(super) struct Functions<'x> {
+    /// By upvalue of the function and of the caller: where the function in it is
+    /// made. Empty until calls are back.
+    pub ours: &'x [Option<(ProtoId, Pc)>],
+    pub theirs: &'x [Option<(ProtoId, Pc)>],
 }
 
 /// An operand of the caller.
@@ -77,8 +88,6 @@ pub(super) struct Argument<'a> {
     pub entry: Entry<'a>,
     /// The value of the caller to hand over.
     pub raw: ValueId,
-    /// Only a test for truth told: nil may as well be `false`.
-    pub unsaid: bool,
 }
 
 pub(super) const NOWHERE: u32 = u32::MAX;
@@ -142,6 +151,8 @@ pub(super) struct Join<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct Exit {
     pub spot: Spot,
+    /// The `return`.
+    pub end: OpId,
     /// What is returned, a run of [`State::entries`].
     pub values: Span,
     /// The function hands on all results of a call.
@@ -183,17 +194,20 @@ pub(super) enum Assume<'a> {
     Outcome(bool),
     Give(u8, Const<'a>),
     Truthy(u8),
+    /// Nil or `false`.
+    Falsy(u8),
 }
 
 /// Everything one try knows.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct State<'a> {
     /// By value of the function.
     pub known: Vec<Entry<'a>>,
     pub arguments: Vec<Argument<'a>>,
-    /// Parameters that must be constants, and those that count as true.
+    /// Parameters that must be constants, and those that count as true or not.
     pub constant: u64,
     pub truthy: u64,
+    pub falsy: u64,
     pub folds: Vec<Folding>,
     pub entries: Vec<Entry<'a>>,
     pub equations: Vec<(u32, Const<'a>)>,
@@ -228,6 +242,24 @@ pub(super) struct State<'a> {
     pub assumed: bool,
 }
 
+impl State<'_> {
+    /// Everything another one knows, in the storage of this.
+    pub fn take_over(&mut self, other: &Self) {
+        macro_rules! take {
+            ($($list:ident),+; $($one:ident),+) => {
+                let Self { $($list),+, $($one),+ } = other;
+                $(self.$list.clone_from($list);)+
+                $(self.$one = *$one;)+
+            };
+        }
+        take!(
+            known, arguments, folds, entries, equations, tests, ways, arrivals, taken,
+            meets, joins, heads, pairs, exits, fields, rounds, opened, left;
+            constant, truthy, falsy, world, worlds, end, resume, assume, cost, assumed
+        );
+    }
+}
+
 /// What a try may take back.
 enum Change<'a> {
     Join(u32),
@@ -254,6 +286,8 @@ pub(super) struct Scratch<'a> {
     now: State<'a>,
     waiting: Vec<State<'a>>,
     spare: Vec<State<'a>>,
+    changes: Vec<Change<'a>>,
+    operands: Vec<Entry<'a>>,
 }
 
 pub(super) struct Compare<'x, 'a, 'p> {
@@ -264,6 +298,7 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub places: &'x [Variable],
     /// By upvalue of the caller: the first that is the same variable.
     pub slots: &'x [u8],
+    pub functions: Functions<'x>,
     /// Those of them that are registers the closures of the caller share.
     pub cells: Vec<(u8, Reg)>,
     /// Parameters the function writes itself.
@@ -274,14 +309,15 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub looped: bool,
     /// A copy may be nothing but loads and moves.
     pub bare: bool,
-    /// An argument to take for granted.
-    pub given: Option<(u8, Const<'a>)>,
+    /// The caller may take more results than the function ever gives.
+    pub fill: bool,
     pub now: State<'a>,
     pub waiting: Vec<State<'a>>,
     pub spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
+    /// Storage for what an operation reads.
+    pub operands: Vec<Entry<'a>>,
     pub steps: u32,
-    at: (OpId, OpId),
 }
 
 impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
@@ -289,6 +325,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         pool: &'x mut Pool<'p>,
         (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
         (caller, slots, start): (&'x Side<'a>, &'x [u8], OpId),
+        functions: Functions<'x>,
         (looped, bare): (bool, bool),
         scratch: &mut Scratch<'a>,
     ) -> Self {
@@ -302,24 +339,26 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             caller,
             places,
             slots,
+            functions,
             cells: cells.collect(),
             written,
             start,
             looped,
             bare,
-            given: None,
+            fill: false,
             now: std::mem::take(&mut scratch.now),
             waiting: std::mem::take(&mut scratch.waiting),
             spare: std::mem::take(&mut scratch.spare),
-            changes: Vec::new(),
+            changes: std::mem::take(&mut scratch.changes),
+            operands: std::mem::take(&mut scratch.operands),
             steps: STEPS,
-            at: (OpId(0), OpId(0)),
         }
     }
 
     pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
         self.spare.append(&mut self.waiting);
         (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
+        (scratch.changes, scratch.operands) = (self.changes, self.operands);
     }
 
     /// Try the arguments until `finish` takes one. Of tries that assume
@@ -329,13 +368,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let mut best: Option<(T, usize)> = None;
         for _ in 0..TRIES {
             let gone = self.go();
-            if std::env::var_os("CALLS_TRACE").is_some() && gone != Some(false) {
-                let ir = &self.helper.ir;
-                let (a, b) = (self.at.0, self.at.1);
-                eprintln!("TRY p{} at {} as p{}: {gone:?} cost {} pairs {} at H {} {:?} / C {} {:?} args {:?}", self.caller.ir.proto,
-                    self.caller.ir.op(self.start).pc.0, ir.proto, self.now.cost, self.now.pairs.len(), ir.op(a).pc.0, ir.op(a).code,
-                    self.caller.ir.op(b).pc.0, self.caller.ir.op(b).code, self.now.arguments.iter().map(|a| a.entry).collect::<Vec<_>>());
-            }
             if gone == Some(true) {
                 let size = self.now.pairs.len();
                 if best.as_ref().is_none_or(|best| best.1 < size)
@@ -364,16 +396,12 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         now.arguments.extend((0..self.helper.ir.parameters).map(|at| Argument {
             entry: Entry::Parameter(at),
             raw: ValueId::NONE,
-            unsaid: false,
         }));
-        if let Some((at, constant)) = self.given {
-            let own = self.written >> at & 1 != 0;
-            now.arguments[usize::from(at)].entry = if own { Entry::Own(constant) } else { Entry::Given(constant) };
-        }
         now.heads.clear();
         now.heads.resize(blocks, NOWHERE);
         (now.world, now.worlds) = (0, 0);
-        (now.constant, now.truthy, now.cost, now.assumed, now.assume) = (0, 0, 0, false, None);
+        (now.constant, now.truthy, now.falsy) = (0, 0, 0);
+        (now.cost, now.assumed, now.assume) = (0, false, None);
         now.folds.clear();
         now.entries.clear();
         now.equations.clear();
@@ -433,7 +461,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     self.now.known[helper.ir.op(op).writes.start as usize] = entry;
                 }
             } else {
-                self.at = (op, spot.next);
                 spot = match self.operation(op, spot)? {
                     Turn::On(spot) => spot,
                     turn => return Some(turn),
@@ -453,6 +480,15 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             return None;
         }
         let word = Word::from(self.helper.ir.word(op));
+        if let Some(slot) = callee(self.helper, op, self.functions.ours)
+            && matches!(self.places[usize::from(slot)], Variable::Slot(_) | Variable::Unknown)
+        {
+            self.write(op, 0, Entry::Function(slot));
+            return Some(Turn::On(spot));
+        }
+        if self.unwanted(op) && !self.stands_at(op, spot.next) {
+            return Some(Turn::On(spot));
+        }
         match self.helper.ir.op(op).code {
             LOP_RETURN => {
                 self.leave(op, None, spot)?;
@@ -499,11 +535,59 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     _ => None,
                 }
             }
-            _ => match self.helper.question(op) {
-                Some(question) => self.test(op, question, spot),
-                None => self.act(op, spot),
-            },
+            _ => self.step(op, spot),
         }
+    }
+
+    /// Whether the caller loads a function there only to call it.
+    pub fn loads(&self, op: OpId) -> bool {
+        callee(self.caller, op, self.functions.theirs).is_some()
+    }
+
+    /// Where the function an operation of the caller calls is made.
+    pub fn called(&self, call: OpId) -> Option<(ProtoId, Pc)> {
+        let ir = &self.caller.ir;
+        if let Form::Restored(at) = ir.op(call).form {
+            return match ir.restored[at as usize].callee {
+                Callee::Made(pc) => Some((ir.proto(), pc)),
+                Callee::Outer { home, pc } => Some((home, pc)),
+                Callee::Own => None,
+            };
+        }
+        let held = self.caller.read(ir.operands(call)[0], self.caller.before(call));
+        self.made_at(held.value)
+    }
+
+    /// Where a function the caller has is made.
+    pub fn made_at(&self, value: ValueId) -> Option<(ProtoId, Pc)> {
+        let ir = &self.caller.ir;
+        let maker = ir.maker(value)?;
+        match callee(self.caller, maker, self.functions.theirs) {
+            Some(slot) => self.functions.theirs[usize::from(slot)],
+            None => ir.op(maker).closure.known().then(|| (ir.proto(), ir.op(maker).pc)),
+        }
+    }
+
+    /// Whether an operation only makes what is returned, without any effect:
+    /// the compiler leaves it out where the caller takes no result.
+    fn unwanted(&self, op: OpId) -> bool {
+        let ir = &self.helper.ir;
+        let &Op { code, writes, .. } = ir.op(op);
+        let plain = match code {
+            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
+            LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
+            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+            _ => false,
+        };
+        plain && writes.len() == 1 && {
+            let value = ir.value(ValueId(writes.start));
+            value.reads == 1 && value.joined == 0 && ir.op(value.reader).code == LOP_RETURN
+        }
+    }
+
+    fn stands_at(&self, op: OpId, theirs: OpId) -> bool {
+        let (ours, caller) = (&self.helper.ir, &self.caller.ir);
+        key(self.helper, op) == key(self.caller, theirs) && ours.recorded(op) == caller.recorded(theirs)
     }
 
     pub fn slot(&self, slot: u8) -> u8 {
@@ -521,7 +605,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     fn settle(&mut self, place: OpId, way: u32, (cells, missing): (u32, u64)) -> Option<Spot> {
         let (mut next, mut reach) = (place, way);
         for _ in 0..QUIET {
-            if !self.caller.alone(next) {
+            if !self.caller.alone(next) && !self.loads(next) {
                 return Some(Spot { place, way, next, reach, cells, missing });
             }
             let (behind, edge) = self.caller.follow(next)?;
@@ -624,7 +708,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 Some(seen) => seen.constant.map_or(Entry::Same(seen.held), Entry::Own),
                 None => Entry::Unknown,
             };
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   HOLDS r{} at {at:?} {entry:?}", self.cells[index].1.0); }
             self.now.entries.push(entry);
         }
         start
@@ -634,7 +717,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn stored(&mut self, cells: u32, at: At, way: u32) -> Option<()> {
         for index in 0..self.cells.len() {
             let seen = self.content(self.cells[index].1, at, way);
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   CELL r{} at {at:?} seen {seen:?} expected {:?}", self.cells[index].1.0, self.resolve(self.now.entries[cells as usize + index])); }
             self.unify(self.now.entries[cells as usize + index], seen?)?;
         }
         Some(())
@@ -752,11 +834,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// Whether a value of the function is what the caller has. Notes what
     /// follows of it; [`Self::undo`] takes that back.
     pub fn unify(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
-        let r = self.unify_(entry, seen);
-        if r.is_none() && std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   DIFFERS {entry:?} = {:?} / {seen:?}", self.resolve(entry)); }
-        r
-    }
-    pub fn unify_(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
         self.steps = self.steps.checked_sub(1)?;
         match self.resolve(entry) {
             Entry::Same(held) => (held == seen.held && seen.held.value.known()).then_some(()),
@@ -779,6 +856,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 }
                 Some(())
             }
+            Entry::Function(slot) => {
+                (self.made_at(seen.held.value) == self.functions.ours[usize::from(slot)]).then_some(())
+            }
             Entry::Unknown | Entry::Library(_) => None,
         }
     }
@@ -786,7 +866,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     fn bind(&mut self, at: u8, seen: Seen<'a>) -> Option<()> {
         let bit = 1 << at;
         let (entry, raw) = if let Some(constant) = seen.constant {
-            if self.now.truthy & bit != 0 && !constant.truth() {
+            if (if constant.truth() { self.now.falsy } else { self.now.truthy }) & bit != 0 {
                 return None;
             }
             let entry = if self.written & bit != 0 { Entry::Own(constant) } else { Entry::Given(constant) };
@@ -808,14 +888,31 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     fn outside(&self, seen: Seen<'a>) -> Option<ValueId> {
         let ir = &self.caller.ir;
         let mut raw = seen.raw;
-        while self.inside(raw) {
-            let maker = ir.maker(raw).filter(|&maker| ir.op(maker).code == LOP_MOVE)?;
-            raw = ir.operands(maker)[0];
+        loop {
+            let copy = ir.maker(raw).filter(|&maker| ir.op(maker).code == LOP_MOVE);
+            match copy {
+                Some(copy) if self.inside(raw) || self.leads(copy) => raw = ir.operands(copy)[0],
+                _ if self.inside(raw) => return None,
+                _ => break,
+            }
         }
         // The variable itself, if nothing stored in it since the copy began.
         let itself = raw == seen.held.value;
         let before = self.caller.before(self.start);
         (!itself || seen.held == self.caller.read(raw, before)).then_some(raw)
+    }
+
+    /// Whether a move above the first operation is of the copy too: it has a line
+    /// of the function.
+    fn leads(&self, copy: OpId) -> bool {
+        let ir = &self.caller.ir;
+        let line = ir.recorded(copy);
+        copy < self.start
+            && line != 0
+            && ir.op(copy).block == ir.op(self.start).block
+            && line == ir.recorded(self.start)
+            && self.helper.ir.lines.contains(&line)
+            && (copy.0 + 1..self.start.0).all(|op| self.caller.alone(OpId(op)))
     }
 
     /// Whether the copy makes a value of the caller.
@@ -969,7 +1066,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             }
         }
         let values = Span::between(start, self.now.entries.len());
-        self.now.exits.push(Exit { spot, values, open: pack.known() });
+        self.now.exits.push(Exit { spot, end, values, open: pack.known() });
         Some(())
     }
 
@@ -1053,7 +1150,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// The first operation on the way from both places.
     fn meeting(&self, a: OpId, b: OpId) -> Option<OpId> {
         let caller = self.caller;
-        let on = move |&op: &OpId| if caller.alone(op) { Some(caller.follow(op)?.0) } else { None };
+        let on = move |&op: &OpId| if caller.alone(op) || self.loads(op) { Some(caller.follow(op)?.0) } else { None };
         let from = |op| std::iter::successors(Some(op), on).take(QUIET);
         from(a).find(|&op| from(b).any(|other| other == op))
     }
@@ -1063,14 +1160,28 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 /// but the operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
-    code: u8,
-    small: u8,
-    detail: [u32; 3],
+    pub code: u8,
+    pub small: u8,
+    pub detail: [u32; 3],
 }
 
-/// Of an operation that only moves a value: a copy may start there if the
-/// compiler can do all the function does.
-pub(super) const BARE: Key = Key { code: LOP_NOP as u8, small: 0, detail: [0; 3] };
+/// The upvalue an operation loads, if it is a function that is only called:
+/// where its code was copied, nothing loads it.
+pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc)>]) -> Option<u8> {
+    let ir = &side.ir;
+    if functions.is_empty() || ir.op(op).code != LOP_GETUPVAL {
+        return None;
+    }
+    let slot = Word::from(ir.word(op)).b;
+    let value = ValueId(ir.op(op).writes.start);
+    let Value { reads: 1, joined: 0, reader, .. } = *ir.value(value) else { return None };
+    let call = ir.op(reader);
+    (functions[usize::from(slot)].is_some()
+        && call.code == LOP_CALL
+        && call.form == Form::Plain
+        && ir.operands(reader)[0] == value)
+        .then_some(slot)
+}
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;

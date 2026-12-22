@@ -14,7 +14,7 @@ fn a_copy_stays_apart_from_a_variable_another_function_replaces() {
         job.settings.engine = engine;
         let source = job.execute().expect("fixture decompiles").source;
         // The function a local is replaced by calls another local than that.
-        assert!(source.contains("\t\tv = function(...)\n\t\t\treturn v2(...)\n"), "{engine:?}: {source}");
+        assert!(source.contains("\t\tfn = function(...)\n\t\t\treturn fn2(...)\n"), "{engine:?}: {source}");
         assert!(source.contains("\t\treturn v2\n") && source.contains("\t\tv = value\n"), "{engine:?}: {source}");
     }
 }

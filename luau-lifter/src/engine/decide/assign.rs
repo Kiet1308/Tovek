@@ -25,6 +25,8 @@ pub(super) struct Finder<'x, 'a> {
     pub plan: &'x mut Plan,
     /// By value, if there are choices: only an operand of one of them.
     pub inner: &'x [bool],
+    /// Copies of results that go to the variable of the copy at once.
+    pub direct: &'x mut Vec<OpId>,
 }
 
 impl Finder<'_, '_> {
@@ -42,7 +44,13 @@ impl Finder<'_, '_> {
                         done = self.targets(id);
                     }
                 }
-                LOP_CALL | LOP_NAMECALL if op.writes.len() > 1 => done = done.max(self.results(id)),
+                LOP_CALL | LOP_NAMECALL if op.writes.len() > 1 => {
+                    let end = self.results(id);
+                    if end == id {
+                        self.directly(id);
+                    }
+                    done = done.max(end);
+                }
                 LOP_MOVE if id >= done => {
                     if let Some(end) = self.exchange(id) {
                         done = end;
@@ -61,6 +69,7 @@ impl Finder<'_, '_> {
             match self.plan.acts[id.index()] {
                 Act::Store => true,
                 Act::Place => self.ir.values[value].joined != 0 && self.inner.get(value) != Some(&true),
+                Act::Forward => self.operands.seen_through(ValueId(op.writes.start)),
                 _ => false,
             }
         }
@@ -222,6 +231,48 @@ impl Finder<'_, '_> {
         }
         self.assign(start, call);
         end
+    }
+
+    /// Some results of a call are in their variable at once, and the others are
+    /// copied to theirs right behind it: the call stores them there.
+    fn directly(&mut self, call: OpId) {
+        let ir = self.ir;
+        let op = ir.op(call);
+        let used = |at: usize| self.operands.used(ir, ValueId(at as u32));
+        let count = op.writes.range().take_while(|&value| used(value)).count();
+        // A name for what nobody reads would need a line of its own.
+        if self.plan.acts[call.index()] != Act::Store || op.writes.range().skip(count).any(used) {
+            return;
+        }
+        for at in op.writes.range().take(count) {
+            let copy = self.operands.reader[at];
+            let once = self.operands.uses[at] == 1 && ir.values[at].joined == 0 && !ir.values[at].range.known();
+            if !once || self.operands.captured[at] || self.operands.shared[at] {
+                continue;
+            }
+            let moves = |id: OpId| ir.op(id).code == LOP_MOVE && ir.op(id).form == Form::Plain;
+            if !moves(copy) || ir.op(copy).block != op.block || !self.stores(copy) {
+                continue;
+            }
+            let to = ir.op(copy).writes.start as usize;
+            let reg = ir.values[to].reg;
+            let apart = |id: OpId| {
+                let between = ir.op(id);
+                between.form == Form::Dead
+                    || moves(id)
+                        && ir.value(ir.operands(id)[0]).reg != reg
+                        && ir.values[between.writes.start as usize].reg != reg
+            };
+            if !self.operands.captured[to]
+                && !self.operands.shared[to]
+                && op.writes.range().all(|other| ir.values[other].reg != reg)
+                && (call.0 + 1..copy.0).map(OpId).all(apart)
+            {
+                self.webs.join(ValueId(at as u32), ValueId(to as u32));
+                self.operands.forced[at] = false;
+                self.direct.push(copy);
+            }
+        }
     }
 
     /// Where a result of a call is stored, and how many copies stand between.

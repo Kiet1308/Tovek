@@ -9,9 +9,9 @@
 use super::{
     compare::*,
     constant::Const,
-    side::Ask,
+    side::{Ask, Held},
 };
-use crate::{engine::ssa::*, op_code::OpCode::*};
+use crate::{engine::{decide::framed, ssa::*}, op_code::OpCode::*};
 
 /// A register nothing reads.
 pub(super) const NOTHING: Reg = Reg(u8::MAX);
@@ -67,11 +67,7 @@ impl<'a> Compare<'_, 'a, '_> {
         let fit = match meeting(&trails) {
             Some(at) => self.fit_from(&trails, at, lines),
             None => self.fit_returns(&trails),
-        };
-        if std::env::var_os("CALLS_TRACE").is_some() && fit.is_none() {
-            eprintln!("  NO FIT meeting {:?} trails {:?}", meeting(&trails), trails.iter().map(|t| t.ops.iter().map(|op| self.caller.ir.op(op.0).pc.0).collect::<Vec<_>>()).collect::<Vec<_>>());
-        }
-        let fit = fit?;
+        }?;
         if self.now.pairs.is_empty() && fit.results.is_empty() && fit.keeps.is_empty() {
             return None;
         }
@@ -114,7 +110,7 @@ impl<'a> Compare<'_, 'a, '_> {
         // Variables of the function that closures share end with it, on each
         // way or behind all of them.
         let ends = |op: OpId, reg: Reg| matches!(caller.ir.op(op).effect, Effect::Close(from) if from <= reg);
-        let mut closing = self.now.opened.iter().any(|&(_, reg)| {
+        let closing = self.now.opened.iter().any(|&(_, reg)| {
             trails.iter().any(|trail| {
                 let mut own = trail.ops.iter().map(|op| op.0).take_while(|&op| op != ops[first].0);
                 caller.shared(reg, caller.before(trail.ops[0].0)) && !own.any(|op| ends(op, reg))
@@ -127,11 +123,31 @@ impl<'a> Compare<'_, 'a, '_> {
             let seen = self.content(reg, caller.before(op), way)?;
             self.unify(entry, seen)?;
         }
+        for fill in [false, true] {
+            self.fill = fill;
+            let fit = self.furthest(trails, first, lines, closing);
+            if fit.is_some() {
+                return fit;
+            }
+        }
+        None
+    }
+
+    fn furthest(
+        &mut self,
+        trails: &[Trail],
+        first: usize,
+        lines: Option<(u32, u32)>,
+        mut closing: bool,
+    ) -> Option<Fit> {
+        let caller = self.caller;
+        let ops = &trails[0].ops;
+        let ends = |op: OpId, reg: Reg| matches!(caller.ir.op(op).effect, Effect::Close(from) if from <= reg);
         let mut best: Option<(usize, usize)> = None;
         for (at, &(op, _)) in ops.iter().enumerate().skip(first) {
             let moves = match caller.ir.op(op).code {
                 LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => match lines {
-                    Some((low, high)) => (low..=high).contains(&caller.ir.line(op)),
+                    Some((low, high)) => (low..=high).contains(&caller.ir.recorded(op)),
                     None => caller.ir.op(op).code != LOP_LOADNIL,
                 },
                 LOP_CLOSEUPVALS => closing,
@@ -161,11 +177,6 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// Whether the copy can end at a place all ways pass.
     fn fit(&mut self, trails: &[Trail], at: usize) -> Option<Fit> {
-        let r = self.fit_(trails, at);
-        if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   FIT {at} {}", r.is_some()); }
-        r
-    }
-    fn fit_(&mut self, trails: &[Trail], at: usize) -> Option<Fit> {
         let caller = self.caller;
         let ir = &caller.ir;
         let meet = trails[0].ops[at].0;
@@ -173,7 +184,6 @@ impl<'a> Compare<'_, 'a, '_> {
             trail.ops.iter().find(|op| op.0 == meet).expect("all ways pass it").1
         }).collect();
         let end = self.last_of(trails, |op| op == meet)?;
-        if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   end {end:?} closed {:?}", self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))); }
         self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))?;
 
         let block = ir.op(meet).block;
@@ -215,11 +225,37 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             let seen = self.look(value, caller.before(meet));
             let seen: Vec<Seen> = ways.iter().map(|&way| self.along(seen, way)).collect();
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   LIVE r{} v{} raws {raws:?} seen {seen:?} given {:?}", reg.0, value.0, results.given); }
             results.place(self, reg, value, &seen)?;
+        }
+        for index in 0..results.count {
+            if results.found[index].0 == NOTHING
+                && let Some(value) = self.handed_back(&results.given, index, end)
+            {
+                results.found[index] = (ir.value(value).reg, value);
+            }
         }
         let keeps = self.changed_cells(end, meet, &ways, &results)?;
         Some(Fit { end, results: results.done()?, keeps })
+    }
+
+    /// An argument that the function returns: `{ sealed(make()) }` leaves it where
+    /// it is, in its place in the list. A variable would be moved there.
+    fn handed_back(&self, given: &[Vec<Entry<'a>>], index: usize, end: OpId) -> Option<ValueId> {
+        let ir = &self.caller.ir;
+        let mut returned = given.iter().map(|given| given.get(index).map(|&entry| self.resolve(entry)));
+        let first = returned.next()??;
+        let Entry::Same(Held { value, epoch: 0 }) = first else { return None };
+        let Value { reg, reader, joined: 0, .. } = *ir.value(value) else { return None };
+        let made = ir.op(self.start).writes.start..ir.op(end).writes.start;
+        (returned.all(|other| other == Some(first))
+            && self.now.arguments.iter().any(|argument| argument.raw == value)
+            && !self.inside(value)
+            && reader.known()
+            && reader >= end
+            && framed(ir, reader, value)
+            && made.map(|value| ir.values[value as usize].reg).all(|written| written != reg)
+            && (end.0..=reader.0).flat_map(|op| ir.operands(OpId(op))).filter(|&&read| read == value).count() == 1)
+            .then_some(value)
     }
 
     /// The operation behind all code of the copy, given where each way out
@@ -228,6 +264,10 @@ impl<'a> Compare<'_, 'a, '_> {
         let ir = &self.caller.ir;
         let jumps = |op: OpId| ir.op(op).code == LOP_JUMP || ir.op(op).form == Form::Dead;
         let mut end = self.now.end;
+        // What ways pass before they meet may be a jump over other code.
+        while end > self.start.0 + 1 && jumps(OpId(end - 1)) {
+            end -= 1;
+        }
         for trail in trails {
             let own = trail.ops.iter().map(|op| op.0).take_while(|&op| !stops(op));
             end = own.filter(|&op| !jumps(op)).map(|op| op.0 + 1).fold(end, u32::max);
@@ -303,7 +343,8 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             let from = block.ops.start.max(start.0);
             let to = block.ops.end.min(end.0);
-            if (from..to).any(|op| !compared[(op - start.0) as usize] && !self.caller.alone(OpId(op)) && !passed(OpId(op))) {
+            let more = |op: OpId| !self.caller.alone(op) && !passed(op) && !self.loads(op);
+            if (from..to).any(|op| !compared[(op - start.0) as usize] && more(OpId(op))) {
                 return None;
             }
             let entries = ir.entries(id);
@@ -375,7 +416,6 @@ impl<'a> Compare<'_, 'a, '_> {
                     && caller.shared(reg, caller.before(meet))
             });
             if foreign {
-            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   FOREIGN"); }
                 return None;
             }
         }
@@ -475,7 +515,8 @@ impl<'a> Compare<'_, 'a, '_> {
                 }
             }
         }
-        (0..=64).map(|small| Const::number(f64::from(small))).find(|&small| {
+        let words = [Const::Nil, Const::Boolean(true), Const::Boolean(false)];
+        words.into_iter().chain((0..=64).map(|small| Const::number(f64::from(small)))).find(|&small| {
             self.evaluate(entry, Some((parameter, small))) == Some(result)
         })
     }
@@ -483,31 +524,39 @@ impl<'a> Compare<'_, 'a, '_> {
     /// The arguments, with something for those that show nowhere. `invent`:
     /// also for one that is only compared.
     fn settle_arguments(&mut self, invent: bool) -> Option<Vec<Handed<'a>>> {
+        // Where nil may as well be `false`.
+        let mut unsaid = 0u64;
         for at in 0..self.now.arguments.len() as u8 {
             let bit = 1 << at;
-            if self.resolve(Entry::Parameter(at)) != Entry::Parameter(at) || (self.now.truthy | self.now.constant) & bit == 0 {
+            if self.resolve(Entry::Parameter(at)) != Entry::Parameter(at) || self.now.constant & bit == 0 {
                 continue;
             }
-            let mut tries = Vec::new();
-            if self.now.truthy & bit != 0 {
-                tries.push(Const::Boolean(true));
-            } else if !invent {
+            let (truthy, falsy) = (self.now.truthy & bit != 0, self.now.falsy & bit != 0);
+            if !truthy && !falsy && !invent {
                 return None;
             }
-            tries.extend([1.0, 0.0].map(Const::number));
+            let mut tries = vec![Const::Nil, Const::Boolean(true), Const::Boolean(false)];
+            let mut numbers = vec![Const::number(1.0), Const::number(0.0)];
             for test in 0..self.now.tests.len() {
-                for entry in self.now.tests[test].operands {
+                let operands = self.now.tests[test].operands;
+                for entry in operands {
                     if let Some(near) = self.evaluate(entry, None).and_then(Const::as_number) {
-                        tries.extend([near + 1.0, near - 1.0].map(Const::number));
+                        numbers.extend([near + 1.0, near - 1.0].map(Const::number));
+                        if operands.contains(&Entry::Parameter(at)) {
+                            // What is compared with a number is one.
+                            tries.clear();
+                        }
                     }
                 }
             }
-            tries.push(Const::Nil);
+            tries.extend(numbers);
             tries.extend(self.pool.intern(b""));
-            let truthy = self.now.truthy & bit != 0;
+            tries.push(Const::Nil);
             let found = tries.into_iter().find(|&constant| {
-                (!truthy || constant.truth()) && self.tests_hold(Some((at, constant)))
+                !(if constant.truth() { falsy } else { truthy }) && self.tests_hold(Some((at, constant)))
             })?;
+            let either = found == Const::Nil && falsy && self.tests_hold(Some((at, Const::Boolean(false))));
+            unsaid |= u64::from(either) << at;
             self.unify(Entry::Parameter(at), constant_seen(found))?;
         }
         if !self.tests_hold(None) {
@@ -518,7 +567,7 @@ impl<'a> Compare<'_, 'a, '_> {
             let argument = self.now.arguments[at];
             match self.resolve(argument.entry) {
                 Entry::Same(_) => Handed::Value(argument.raw),
-                Entry::Given(Const::Nil) if argument.unsaid => Handed::Unsaid,
+                _ if unsaid >> at & 1 != 0 => Handed::Unsaid,
                 Entry::Own(constant) | Entry::Given(constant) => Handed::Constant(constant),
                 _ => Handed::Nothing,
             }
@@ -585,7 +634,26 @@ impl<'a> Results<'a> {
             }
             compare.undo(mark);
         }
-        if seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
+        // `f(), nil` is as likely as a second result. A loop takes three.
+        let ir = &compare.caller.ir;
+        let looped = || {
+            let reader = ir.ops.get(ir.value(value).reader.index());
+            reader.is_some_and(|op| matches!(op.code, LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT))
+        };
+        // On the line of the `return`, and not of what stands before, it is
+        // what that left. A function that gives nothing is nil where a value is
+        // asked for, and any statement behind it has a line of its own.
+        let returned = || seen.iter().zip(&compare.now.exits).all(|(seen, exit)| {
+            let Some(maker) = ir.maker(seen.held.value).filter(|maker| maker.0 > 0) else { return false };
+            let (line, helper) = (ir.recorded(maker), &compare.helper.ir);
+            line != 0
+                && if self.count == 0 {
+                    helper.lines.contains(&line)
+                } else {
+                    line != ir.recorded(OpId(maker.0 - 1)) && line == helper.recorded(exit.end)
+                }
+        });
+        if (compare.fill || looped() || returned()) && seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
             self.more.push((reg, value));
             return Some(());
         }

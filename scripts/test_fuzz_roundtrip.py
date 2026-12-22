@@ -241,10 +241,11 @@ class FuzzRoundtripTests(unittest.TestCase):
                 return
         self.fail("no seed draws the main-chunk shape")
 
-    def test_closure_identity_recompiles_within_the_sharing_regime(self):
-        # DUPCLOSURE shares only from -O1: such a seed's output is compiled
-        # again on the same side of -O1 as its bytecode, and every other
-        # seed keeps the profiles it had.
+    def test_closure_identity_recompiles_at_its_own_level(self):
+        # What DUPCLOSURE shares differs between the levels, and at -g2 from
+        # what the source shares below: such a seed's output is compiled again
+        # at the level of its bytecode, and every other seed keeps the
+        # profiles it had.
         work = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
 
@@ -259,8 +260,9 @@ class FuzzRoundtripTests(unittest.TestCase):
 
         seeds = {seed: "closure-identity" in generate(seed)[1] for seed in range(120)}
         for seed in [seed for seed, identity in seeds.items() if identity][:8]:
-            for opt, _, out_opt, _ in profiles(seed):
-                self.assertEqual(opt == 0, out_opt == 0, seed)
+            for opt, debug, out_opt, _ in profiles(seed):
+                self.assertEqual(opt, out_opt, seed)
+                self.assertLess(debug, 2, seed)
         crossing = 0
         for seed in [seed for seed, identity in seeds.items() if not identity][:16]:
             calls = profiles(seed)

@@ -16,6 +16,15 @@ fn a_named_function_of_a_declared_local_is_a_function_statement() {
     assert!(!source.contains("formatValue = function"), "{source}");
 }
 
+/// The names of the states are nowhere else in the script: a table nothing
+/// reads still tells the reader something. `luau-compile --binary -O1 -g1`.
+#[test]
+fn a_table_of_constants_that_nothing_reads_stays() {
+    let bytecode = include_bytes!("fixtures/unread_table.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("local _ = { On = \"On\", Off = \"Off\" }\n"), "{source}");
+}
+
 /// Entries the statements between the stores still use stay stores; the
 /// table is not moved down to a constructor with every entry hoisted above.
 #[test]

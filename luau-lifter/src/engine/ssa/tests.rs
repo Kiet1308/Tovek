@@ -309,7 +309,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, arguments, results, exact: true, keeps: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new() }]
 }
 
 #[test]
@@ -431,6 +431,20 @@ fn the_registers_of_a_loop_are_its_own() {
     };
     assert_eq!(generic(5), Ok(()));
     assert_eq!(generic(3), Err("a register nothing has written"));
+}
+
+#[test]
+fn registers_a_call_ran_over_hold_nothing() {
+    let after = |word: Instruction, read: u8| {
+        check(&program_of(4, vec![word, bc(LOP_RETURN, read, 2, 0)], Vec::new()), |_| {})
+    };
+    let gone = Err("a register nothing has written");
+    // One result in r1, arguments in r2: the function had r2 and r3 for itself.
+    let call = bc(LOP_CALL, 1, 2, 2);
+    assert_eq!([0, 1, 2, 3].map(|read| after(call, read)), [Ok(()), Ok(()), gone, gone]);
+    // The parts are put together where they lie.
+    let concat = bc(LOP_CONCAT, 0, 1, 2);
+    assert_eq!([0, 1, 2, 3].map(|read| after(concat, read)), [Ok(()), gone, gone, Ok(())]);
 }
 
 #[test]

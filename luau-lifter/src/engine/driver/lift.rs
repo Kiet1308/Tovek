@@ -4,7 +4,7 @@
 use super::{Context, route};
 use crate::{
     engine::{
-        Engine, EngineReport,
+        Engine, observe::EngineReport,
         ir::{Pc, Refusal},
     },
     lifter::{Lifter, constructors::Child},

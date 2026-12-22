@@ -6,7 +6,7 @@
 //! a variable can be read exactly at the times `visible..=end`, and whether two
 //! names meet is a comparison of numbers.
 
-use super::Agreed;
+use super::{Agreed, api, own};
 use crate::engine::tree::{Binary, Expr, FnId, Id, Key, List, Local, NONE, Stmt, Text, Tree, Unary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +60,11 @@ pub(super) enum Kind {
     Checked,
     /// `require(x.a.b)`.
     Imports,
+    /// `y.node += x`, `slot` the operator.
+    Added,
+    /// What is done with a field of it: `slot` one of [`SCREEN`],
+    /// [`INSTANCE`] and [`OPTIONAL`].
+    Inner,
     Other,
 }
 
@@ -73,6 +78,13 @@ pub(super) const BREAKS: u8 = 16;
 /// `if x then return end`.
 pub(super) const LEAVES: u8 = 32;
 pub(super) const NEGATED: u8 = 64;
+
+/// `x.a.Text`: only what is drawn on a screen has it.
+pub(super) const SCREEN: usize = 1;
+/// `x.a:FindFirstChild(...)`.
+pub(super) const INSTANCE: usize = 2;
+/// `x.a or 5`.
+pub(super) const OPTIONAL: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Use {
@@ -450,7 +462,10 @@ impl<'t> Census<'t> {
                 self.drain();
             }
             Stmt::Compound { op, target, value } => {
-                self.operand(value, Kind::Other, NONE, NONE, 0, 0);
+                match tree.expr(target) {
+                    Expr::Field { name, .. } => self.operand(value, Kind::Added, Id(name.0), NONE, op as usize, 0),
+                    _ => self.operand(value, Kind::Other, NONE, NONE, 0, 0),
+                }
                 match tree.expr(target) {
                     Expr::Local(local) => {
                         self.note(local, Kind::Update, value, NONE, op as usize, 0);
@@ -576,6 +591,7 @@ impl<'t> Census<'t> {
                         },
                     );
                 }
+                self.inner(base, name);
                 self.operand(base, Kind::FieldSet, target, value, 0, 0);
             }
             Expr::Index { base, key } => {
@@ -663,7 +679,10 @@ impl<'t> Census<'t> {
                 let at = self.tick();
                 self.globals.push((name, at));
             }
-            Expr::Field { base, .. } => self.operand(base, Kind::Field, id, NONE, 0, 0),
+            Expr::Field { base, name } => {
+                self.inner(base, name);
+                self.operand(base, Kind::Field, id, NONE, 0, 0);
+            }
             Expr::Index { base, key } => {
                 self.operand(base, Kind::Index, id, NONE, 0, 0);
                 self.operand(key, Kind::Key, id, NONE, 0, 0);
@@ -677,8 +696,13 @@ impl<'t> Census<'t> {
                 self.operand(callee, Kind::Callee, id, NONE, 0, 0);
                 self.arguments(id, args, count);
             }
-            Expr::Method { object, args, count, .. } => {
+            Expr::Method { object, name, args, count, .. } => {
                 self.calls.push((id, self.function));
+                if let Some(local) = self.field_of(object)
+                    && api::of_instance(own::text(tree.text(self.strings, name)))
+                {
+                    self.note(local, Kind::Inner, NONE, NONE, INSTANCE, 0);
+                }
                 self.operand(object, Kind::Receiver, id, NONE, 0, 0);
                 self.arguments(id, args, count);
             }
@@ -726,6 +750,11 @@ impl<'t> Census<'t> {
             }
             Expr::Or(list) => {
                 let list = tree.list(list);
+                if let Some(local) = self.field_of(list[0])
+                    && matches!(tree.expr(list[1]), Expr::Number(_) | Expr::String(_) | Expr::True | Expr::False | Expr::Table { .. })
+                {
+                    self.note(local, Kind::Inner, NONE, NONE, OPTIONAL, 0);
+                }
                 self.operand(list[0], Kind::Defaulted, list[1], NONE, 0, 0);
                 for &value in &list[1..] {
                     self.operand(value, Kind::Other, NONE, NONE, 0, 0);
@@ -749,6 +778,26 @@ impl<'t> Census<'t> {
                 self.functions[function.index()].place = Place::Argument(call, slot.min(255) as u8);
             }
             self.operand(value, Kind::Argument, call, NONE, slot, flags);
+        }
+    }
+
+    /// `x` of `x.name`.
+    fn field_of(&self, value: Id) -> Option<Local> {
+        match self.tree.expr(value) {
+            Expr::Field { base, .. } => match self.tree.expr(base) {
+                Expr::Local(local) => Some(local),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Notes a field of a field, if it says what has it.
+    fn inner(&mut self, base: Id, name: Text) {
+        if let Some(local) = self.field_of(base)
+            && api::on_screen(own::text(self.tree.text(self.strings, name)))
+        {
+            self.note(local, Kind::Inner, NONE, NONE, SCREEN, 0);
         }
     }
 

@@ -115,6 +115,9 @@ pub(in crate::engine) struct Workspace {
     holds: Vec<FnId>,
     /// Beside [`Tree::functions`]: the variable that holds it.
     holder: Vec<Local>,
+    /// Tables whose functions calls put back name: the function that makes it,
+    /// the word there, and the variable.
+    tables: Vec<(FnId, Pc, Local)>,
     /// The functions the restored calls of this function name.
     called: Vec<FnId>,
     lost: lost::Lost,
@@ -150,6 +153,7 @@ impl Mark {
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
         work.holder.truncate(functions);
+        work.tables.retain(|table| (table.2.0 as usize) < locals);
         work.hints.forget(Local(locals as u32));
     }
 }
@@ -164,6 +168,7 @@ impl Workspace {
         self.closed.clear();
         self.holds.clear();
         self.holder.clear();
+        self.tables.clear();
         self.hints.clear();
         self.folded.clear();
         self.lost.clear(program.protos.len());
@@ -292,6 +297,14 @@ impl Builder<'_, '_> {
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
+        for &(_, pc) in ir.called {
+            let made = ir.op(ir.by_pc[pc.index()]);
+            if !made.closure.known()
+                && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())
+            {
+                work.tables.push((self.function, pc, work.locals[var.index()]));
+            }
+        }
         work.kept.clear();
         work.kept_heads.clear();
         for (at, choice) in plan.choices.iter().enumerate().filter(|(_, choice)| choice.kind == ChoiceKind::Kept) {
@@ -314,9 +327,16 @@ impl Builder<'_, '_> {
             };
             self.tree.bindings.push(local);
         }
-        self.tree.functions[self.function.index()].parameters =
-            List { start: parameters, len: u32::from(ir.parameters) };
         work.written.start(ir);
+        let parameters = List { start: parameters, len: u32::from(ir.parameters) };
+        if self.function != FnId(0) {
+            self.tree.functions[self.function.index()].parameters = parameters;
+        } else if ir.parameters != 0 {
+            // A script has no list to name them in.
+            let all = self.push(Expr::VarArg, Lines::default());
+            let values = self.list(&[all]);
+            self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
+        }
         self.hint();
     }
 
@@ -327,7 +347,9 @@ impl Builder<'_, '_> {
             return;
         }
         let first = self.program.chunk.string_table.len();
-        for typed in crate::typed_local_hints_from_bytecode(types, &self.program.chunk.userdata_type_names) {
+        for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
+            let name = crate::type_hint_from_bytecode(typed.type_tag, &self.program.chunk.userdata_type_names);
+            let Some(name) = name else { continue };
             // It begins at its initializer, or right behind it.
             let made = |pc: usize| {
                 let op = self.ir.op(*self.ir.by_pc.get(pc)?);
@@ -340,7 +362,7 @@ impl Builder<'_, '_> {
                 let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(typed.name.into());
+                    self.tree.texts.push(name.into());
                 }
             }
         }
@@ -580,7 +602,10 @@ impl Builder<'_, '_> {
                 self.seen = Lines::default();
             }
             End::Return => {
-                let list = self.returned(op);
+                let mut list = self.returned(op);
+                if self.function == FnId(0) && self.work.open.is_empty() {
+                    list = self.module(list);
+                }
                 // Off the end of the function control returns anyway.
                 if !list.is_empty() || op.index() + 1 != self.ir.ops.len() {
                     self.draft(Stmt::Return(list), self.lines(op), 1, true);
@@ -758,9 +783,15 @@ impl Builder<'_, '_> {
         self.fault.get_or_insert(pc.fault(reason));
     }
 
-    pub(super) fn draft(&mut self, stmt: Stmt, lines: Lines, size: u32, leaves: bool) {
+    pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
         let mut span = std::mem::take(&mut self.seen);
         span.include(lines);
+        // A call put back stands somewhere below the statement before it.
+        let above = self.work.drafts.last().map_or(0, |above| above.span.last);
+        if (lines.first..lines.last).contains(&above) {
+            lines.first = above + 1;
+            span.first = span.first.max(above + 1);
+        }
         self.work.drafts.push(Draft { stmt, lines, span, size, leaves });
     }
 
@@ -793,23 +824,19 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn line(&self, op: OpId) -> u32 {
-        self.ir.line(op)
+        self.ir.about(op).0
     }
 
     /// The lines of the words of an operation.
     pub(super) fn lines(&self, op: OpId) -> Lines {
         let mut lines = Lines::default();
-        let op = self.ir.op(op);
-        // The words of a call put back have the lines of the function called.
-        if !self.ir.lines.is_empty() && !matches!(op.form, Form::Restored(_)) {
+        if self.ir.line(op) == 0 {
+            let (first, last) = self.ir.about(op);
+            lines.include(Lines { first, last });
+        } else {
+            let op = self.ir.op(op);
             self.ir.lines[op.pc.index()..op.end.index()].iter().for_each(|&line| lines.include(Lines::at(line)));
         }
         lines
-    }
-
-    /// The line of the jump that makes an arm, unless its test is a call put
-    /// back: that line is one of the function called.
-    pub(super) fn arm_line(&self, head: OpId) -> u32 {
-        self.line(head)
     }
 }

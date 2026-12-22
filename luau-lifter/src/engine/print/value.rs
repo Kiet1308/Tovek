@@ -319,9 +319,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.indent();
             }
             self.at.next = match starts.at(at + 1) {
-                0 if last => outer.saturating_sub(u32::from(lines)),
+                0 if last => outer.inside(u32::from(lines)),
+                0 => Next::default(),
                 // It may follow on the line this one ends on.
-                line => line + u32::from(!lines),
+                line => Next::told(line + u32::from(!lines)),
             };
             match self.tree.expr(arg) {
                 Expr::Number(number) if place == Place::Mask => self.number(number, place),
@@ -366,10 +367,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if self.outgrows(id) {
                 return self.method_lines(id);
             }
-            match self.attempt(Mode::Loose, self.room(WIDTH), 0, |p| p.method(id, false))? {
+            let (room, line) = (self.room(WIDTH), |p: &mut Self| p.method(id, false));
+            match self.attempt(Mode::Loose, room, 0, line)? {
                 Tried::Kept => return Ok(()),
                 Tried::Again => {}
-                Tried::Over => return self.method_lines(id),
+                Tried::Over if self.opens => return self.method_lines(id),
+                Tried::Over => {
+                    // `a:Create(b, {` and `}):Play()` read better than two calls
+                    // on lines of their own.
+                    self.opens = true;
+                    let done = self.method(id, false);
+                    self.opens = false;
+                    return done;
+                }
             }
         }
         let Expr::Method { object, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
@@ -483,7 +493,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     // `{{` is no token.
                     let table = self.starts_with_table(arg);
                     self.byte(b'{');
-                    self.at.next = 0;
+                    self.at.next = Next::default();
                     self.grouped(table, arg)?;
                     self.byte(b'}');
                 }

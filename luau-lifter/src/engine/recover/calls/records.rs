@@ -444,7 +444,7 @@ mod tests {
         let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
             unreachable!()
         };
-        Facts::build(program, false, None).unwrap().0
+        Facts::build(program, None).unwrap()
     }
 
     fn read(facts: &Facts<'_>, helper: u32, owner: usize) -> Option<Inputs> {

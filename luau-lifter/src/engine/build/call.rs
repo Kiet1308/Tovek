@@ -4,7 +4,7 @@
 //! the function gives one anyway, or the one it is passed to takes no more.
 
 use super::*;
-use crate::{builtins, engine::print};
+use crate::{builtins, deserializer::constant::Constant, engine::print};
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
@@ -31,10 +31,12 @@ impl Builder<'_, '_> {
     /// A call put back over the copy of the function.
     pub(super) fn restored(&mut self, id: OpId, at: u32) -> Id {
         let ir = self.ir;
-        let op = ir.op(id);
         let call = &ir.restored[at as usize];
         let callee = self.called(id, call);
-        let callee = self.local(callee);
+        let mut callee = self.local(callee);
+        if let Some(name) = call.member {
+            callee = self.push(Expr::Field { base: callee, name: Text(name) }, Lines::default());
+        }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
         for argument in &call.arguments {
@@ -45,7 +47,8 @@ impl Builder<'_, '_> {
                     self.work.list.push(id);
                     continue;
                 }
-                Place::Nil => Expr::Nil,
+                Place::Nil | Place::Nothing => Expr::Nil,
+                Place::Rest => Expr::VarArg,
                 Place::Boolean(value) => value::boolean(value),
                 Place::Number(number) => Expr::Number(number),
                 Place::Integer(number) => Expr::Integer(number),
@@ -64,11 +67,11 @@ impl Builder<'_, '_> {
             && let [.., before, last] = self.work.list[base..]
             && self.tree.expr(last) == Expr::Nil
             && !self.gives_many(before)
-            && matches!(call.arguments[self.work.list.len() - base - 1], Place::Nil)
+            && matches!(call.arguments[self.work.list.len() - base - 1], Place::Nil | Place::Nothing)
         {
             self.work.list.pop();
         }
-        self.cut_last(base, Some((id, callee)), op.consumes.known());
+        self.cut_last(base, Some((id, callee)), call.arguments.last() == Some(&Place::Rest));
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };
@@ -164,13 +167,40 @@ impl Builder<'_, '_> {
     /// when a later one may have stored into the variable of an earlier one.
     fn grouped(&self, id: OpId, callee: Id, args: List) -> bool {
         let op = self.ir.op(id);
-        if op.builtin.is_some() || op.reads.len() < 3 {
+        if op.builtin.is_some() {
+            return false;
+        }
+        if !self.program.standard() {
+            // Where a host replaces the function, a fast call gives another
+            // number of results.
+            return self.program.optimized && self.imported(id).is_some_and(builtins::is_fast);
+        }
+        if op.reads.len() < 3 {
             return false;
         }
         let shared = |value: &ValueId| self.plan.var(*value).is_some_and(|var| var.shared);
         let Some(first) = self.plan.operands(op)[1..].iter().position(shared) else { return false };
         self.library(callee).is_some_and(builtins::is_fast)
             && self.tree.list(args)[first + 1..].iter().any(|&arg| !self.is_quiet(arg))
+    }
+
+    /// The path the function of a call was loaded by, whatever holds it since.
+    fn imported(&self, call: OpId) -> Option<builtins::Path<'_>> {
+        let (ir, program) = (self.ir, self.program);
+        let maker = ir.maker(*self.plan.operands(ir.op(call)).first()?)?;
+        if ir.op(maker).code != LOP_GETIMPORT {
+            return None;
+        }
+        let path = Word::from(ir.word(maker)).aux;
+        let name = |at: u32| match ir.constants.get((path >> (20 - 10 * at)) as usize & 1023) {
+            Some(&Constant::String(name)) => program.string(name),
+            _ => None,
+        };
+        match path >> 30 {
+            1 => Some((b"", name(0)?)),
+            2 => Some((name(0)?, name(1)?)),
+            _ => None,
+        }
     }
 
     /// Whether evaluating an expression runs no code of a script.

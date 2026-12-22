@@ -136,6 +136,7 @@ impl Builder<'_, '_> {
                         Chain::Select => choose(self.tree, &mut ready, base, wanted, operand, no_nan),
                         _ => {
                             let and = chain == Chain::And;
+                            decided(self.tree, &mut ready, base, and);
                             if wanted == Use::Test {
                                 without_words(self.tree, &mut ready, base, and);
                             }
@@ -175,6 +176,41 @@ fn single(tree: &Tree, id: Id) -> Id {
     match tree.expr(id) {
         Expr::One(inner) if matches!(tree.expr(inner), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg) => inner,
         _ => id,
+    }
+}
+
+/// What a constant is as a test. Only code nobody optimized tests one.
+fn known_truth(tree: &Tree, id: Id) -> Option<bool> {
+    match tree.expr(id) {
+        Expr::True | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => Some(true),
+        Expr::False | Expr::Nil => Some(false),
+        _ => None,
+    }
+}
+
+/// Takes the operands off a chain that say nothing whatever becomes of its
+/// value: `true and a`, what stands behind `false and`, and the `true` of
+/// `a == b and true`.
+fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
+    let mut kept = base;
+    for at in base..ready.len() {
+        let id = ready[at];
+        ready[kept] = id;
+        match known_truth(tree, id) {
+            Some(truth) if truth == and && at + 1 != ready.len() => {}
+            Some(truth) if truth != and => {
+                kept += 1;
+                break;
+            }
+            _ => kept += 1,
+        }
+    }
+    ready.truncate(kept);
+    if let [.., before, last] = ready[base..]
+        && tree.expr(last) == if and { Expr::True } else { Expr::False }
+        && is_boolean(tree, before)
+    {
+        ready.pop();
     }
 }
 
@@ -384,6 +420,15 @@ pub(super) fn negates_well(tree: &Tree, id: Id, no_nan: bool) -> bool {
     }
 }
 
+/// Whether `not id` reads well as a value: `a ~= b`, `not x`.
+pub(super) fn denies_well(tree: &Tree, id: Id, no_nan: bool) -> bool {
+    match tree.expr(id) {
+        Expr::And(_) | Expr::Or(_) => false,
+        Expr::Unary { op: Unary::Not, .. } | Expr::Binary { .. } => negates_simply(tree, id, Use::Value, no_nan, 0),
+        _ => true,
+    }
+}
+
 /// `not id`. As a value it is `true` or `false`.
 pub(super) fn negate(tree: &mut Tree, id: Id, wanted: Use, no_nan: bool) -> Id {
     negate_within(tree, id, wanted, no_nan, DEEP)
@@ -428,7 +473,24 @@ fn choose(tree: &mut Tree, ready: &mut Vec<Id>, base: usize, wanted: Use, operan
     let mut at = kept;
     while at > base {
         at -= 2;
-        let (test, value) = (ready[at], single(tree, ready[at + 1]));
+        let (mut test, mut value) = (ready[at], single(tree, ready[at + 1]));
+        if let Some(truth) = known_truth(tree, test) {
+            if truth {
+                other = value;
+                ready.truncate(kept);
+            }
+            continue;
+        }
+        // `if x then b else false` for `if not x then false else b`: without
+        // the `if` it would be `not not x and b`.
+        if ready.len() == kept
+            && wanted == Use::Value
+            && tree.expr(value) == Expr::False
+            && let Expr::Unary { op: Unary::Not, value: bare } = tree.expr(test)
+            && !is_boolean(tree, bare)
+        {
+            (test, value, other) = (bare, other, value);
+        }
         if ready.len() == kept
             && let Some(id) = without_if(tree, test, value, other, wanted, operand, no_nan)
         {
@@ -463,7 +525,11 @@ fn without_if(tree: &mut Tree, test: Id, value: Id, other: Id, wanted: Use, oper
         Expr::Unary { op: Unary::Not, value } => Some(value),
         _ => None,
     };
-    let same = |tree: &Tree, a: Id, b: Id| is_plain(tree, a) && tree.expr(a) == tree.expr(b);
+    let same = |tree: &Tree, a: Id, b: Id| match (tree.expr(a), tree.expr(b)) {
+        // `0` and `-0` are equal and not the same.
+        (Expr::Number(a), Expr::Number(b)) => a.to_bits() == b.to_bits(),
+        (first, second) => is_plain(tree, a) && first == second,
+    };
     match (then, or) {
         // `not a or nil` hides that there are two of them.
         (Expr::False | Expr::True, Expr::Nil) | (Expr::Nil, Expr::True) => return None,

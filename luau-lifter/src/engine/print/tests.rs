@@ -314,19 +314,15 @@ const FUNCTION: Function = Function {
     restored: 0,
 };
 
-/// The text of one value behind `return `.
+/// The text of one value behind `return `, in the style that leaves a chosen
+/// one there.
 pub(super) fn value(build: impl FnOnce(&Build) -> Id) -> String {
     let b = Build::default();
     let value = build(&b);
-    let text = b.print(&[b.give(&[value])]);
+    let mut spelling = Spelling::default();
+    spelling.compact = true;
+    let text = b.spelled(&[b.give(&[value])], &spelling);
     text.strip_prefix("return ").expect("a return").to_owned()
-}
-
-/// The text of one value as an entry of a table, without the tabs of it.
-pub(super) fn entry(build: impl FnOnce(&Build) -> Id) -> String {
-    let text = value(|b| b.record(&[("x", build(b))]));
-    let text = text.strip_prefix("{\n\tx = ").and_then(|text| text.strip_suffix(",\n}")).expect("one entry");
-    text.replace("\n\t", "\n")
 }
 
 /// The text of a program.

@@ -3,7 +3,7 @@
 //! `lab plans` shows them.
 
 use super::*;
-use crate::{engine::input::Input, op_code::OpCode};
+use crate::{deserializer::chunk::Chunk, engine::input::Input, instruction::Instruction, op_code::OpCode};
 
 const PLANS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_plans.luaubc");
 const EXITS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_exits.luaubc");
@@ -13,12 +13,8 @@ const EXITS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_exits.luaubc"
 fn said(bytes: &[u8], name: &str, change: impl FnOnce(&Ir, &mut Plan)) -> Result<(), &'static str> {
     let Ok(Input::Program(input)) = Input::read(bytes, 1, Default::default()) else { panic!("a chunk") };
     let chunk = input.into_chunk();
+    let id = named(&chunk, name);
     let program = Program::new(&chunk, 1, false);
-    let named = |id: &usize| match chunk.functions[*id].function_name {
-        0 => name.is_empty() && *id != chunk.main,
-        text => chunk.string_table[text - 1] == name.as_bytes(),
-    };
-    let id = (0..chunk.functions.len()).rev().find(named).expect("a function of this name");
     let ir = crate::engine::ssa::build(&program, ProtoId(id as u32), &[], &mut Default::default()).expect("values");
     let mut plan = decide(&program, &ir, Style::Readable, &mut Default::default()).expect("a plan");
     let mut work = Workspace::default();
@@ -26,6 +22,14 @@ fn said(bytes: &[u8], name: &str, change: impl FnOnce(&Ir, &mut Plan)) -> Result
     change(&ir, &mut plan);
     // The storage of an accepted plan is as good as new.
     check(&program, &ir, &plan, &mut work).map_err(|fault| fault.reason)
+}
+
+fn named(chunk: &Chunk, name: &str) -> usize {
+    let named = |id: &usize| match chunk.functions[*id].function_name {
+        0 => name.is_empty() && *id != chunk.main,
+        text => chunk.string_table[text - 1] == name.as_bytes(),
+    };
+    (0..chunk.functions.len()).rev().find(named).expect("a function of this name")
 }
 
 fn refused(name: &str, reason: &str, change: impl FnOnce(&Ir, &mut Plan)) {
@@ -150,6 +154,26 @@ fn closures_share_what_they_shared() {
         plan.vars[var.index()].shared = false;
     });
     refused("taken", "a function that takes what is no variable", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+}
+
+/// Bytecode no compiler makes. No plan can say it, so the fault is found in any.
+#[test]
+fn a_shared_register_is_its_own_until_it_is_closed() {
+    let changed = |name, pc: usize, change: Instruction| {
+        let Ok(Input::Program(input)) = Input::read(PLANS, 1, Default::default()) else { panic!("a chunk") };
+        let mut chunk = input.into_chunk();
+        let id = named(&chunk, name);
+        chunk.functions[id].instructions[pc] = change;
+        let program = Program::new(&chunk, 1, false);
+        let ir = crate::engine::ssa::build(&program, ProtoId(id as u32), &[], &mut Default::default()).expect("values");
+        let plan = decide(&program, &ir, Style::Readable, &mut Default::default()).expect("a plan");
+        check(&program, &ir, &plan, &mut Workspace::default()).map_err(|fault| fault.reason)
+    };
+    let word = |op_code, a, b| Instruction::BC { op_code, a, b, c: 0, aux: 0 };
+    assert_eq!(changed("shared", 12, word(LOP_NOP, 0, 0)), Err("a variable closures share that is not closed"));
+    // It shares the register it is in, which is one of those of the function
+    // it is handed to.
+    assert_eq!(changed("cell", 10, word(LOP_CAPTURE, 1, 6)), Err("a variable closures share where a function runs"));
 }
 
 #[test]

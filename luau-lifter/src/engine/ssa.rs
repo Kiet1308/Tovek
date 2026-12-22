@@ -304,6 +304,10 @@ pub(in crate::engine) struct Site {
 pub(in crate::engine) enum Place {
     Made { pc: Pc, reg: Reg },
     Entered { pc: Pc, reg: Reg },
+    /// The function never looks at it there.
+    Nothing,
+    /// All that is left are the extra arguments of the caller: `...`.
+    Rest,
     Nil,
     Boolean(bool),
     Number(f64),
@@ -323,6 +327,9 @@ pub(in crate::engine) struct Restored {
     pub start: Pc,
     pub end: Pc,
     pub callee: Callee,
+    /// The function is this field of a table nothing else is stored into, and
+    /// `callee` tells where that is made. An index as [`Place::String`] has.
+    pub member: Option<u32>,
     pub arguments: Vec<Place>,
     /// The register each result is in at `end`; [`u8::MAX`] if nothing reads it.
     pub results: Vec<Reg>,
@@ -377,8 +384,23 @@ pub(in crate::engine) struct Ir<'a> {
     pub captures: Vec<Capture>,
     pub restored: &'a [Restored],
     /// The functions made here that restored calls name, here or inside, by the
-    /// word that makes them. Each needs a variable, read here or not.
+    /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
+    /// A restored call names this function: Luau copies it there again, and what
+    /// is an upvalue here is a register then.
+    pub copied: bool,
+    /// The words that have a line of a function Luau copied.
+    pub foreign: Vec<Foreign>,
+}
+
+/// The words of a copy, and those behind it up to where the compiler set
+/// another line.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Foreign {
+    start: u32,
+    end: u32,
+    /// The lines the call may stand on.
+    lines: (u32, u32),
 }
 
 impl Ir<'_> {
@@ -456,7 +478,73 @@ impl<'a> Ir<'a> {
     }
 
     /// The line an operation starts on, 0 if unknown.
+    /// The line of an operation, 0 if nothing tells: without lines, and where a
+    /// function was copied, whose lines the copy has.
     pub fn line(&self, id: OpId) -> u32 {
+        if self.copied(id).is_some() { 0 } else { self.recorded(id) }
+    }
+
+    /// The lines an operation may stand on, for how things look: all that is
+    /// free around a call put back, so that they tell nothing.
+    pub fn about(&self, id: OpId) -> (u32, u32) {
+        self.copied(id).map_or_else(|| (self.recorded(id), self.recorded(id)), |words| words.lines)
+    }
+
+    fn copied(&self, id: OpId) -> Option<&Foreign> {
+        let pc = self.op(id).pc.0;
+        let next = self.foreign.partition_point(|words| words.end <= pc);
+        self.foreign.get(next).filter(|words| words.start <= pc)
+    }
+
+    /// A call put back stands on the line of what its arguments are made of, or
+    /// below the statement before it.
+    fn place_calls(&mut self, defined: u32) {
+        if self.lines.is_empty() {
+            return;
+        }
+        for call in self.restored {
+            // What loads its constants has the line of the function already.
+            let mut start = call.start.index();
+            let line = self.lines[start];
+            let loads = |word: Instruction| {
+                matches!(decode::Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+            };
+            while start > 0 && self.lines[start - 1] == line && loads(self.code[start - 1]) {
+                start -= 1;
+            }
+            self.foreign.push(Foreign { start: start as u32, end: call.end.0, lines: (0, 0) });
+        }
+        for at in 0..self.foreign.len() {
+            let Foreign { start, mut end, .. } = self.foreign[at];
+            let last = self.lines[end as usize - 1];
+            while self.lines.get(end as usize) == Some(&last) {
+                end += 1;
+            }
+            let next = self.foreign.get(at + 1).map_or(u32::MAX, |next| next.start);
+            end = end.min(next);
+            let id = self.by_pc[start as usize];
+            let (mut line, mut waits) = (defined + 1, false);
+            if id.0 > 0 {
+                let before = OpId(id.0 - 1);
+                let op = self.op(before);
+                waits = op.writes.len() == 1 && {
+                    let Value { reads, joined, reader, .. } = *self.value(ValueId(op.writes.start));
+                    reads == 1 && joined == 0 && reader >= id
+                };
+                line = self.about(before).0 + u32::from(!waits);
+            }
+            let below = self.lines.get(end as usize).copied().filter(|_| end < next).unwrap_or(0);
+            let lines = match below {
+                _ if below + 1 == line => (below, below),
+                _ if below > line && !waits => (line, below - 1),
+                _ => (line, line),
+            };
+            self.foreign[at] = Foreign { start, end, lines };
+        }
+    }
+
+    /// The line the compiler gave an operation, whosever it is.
+    pub fn recorded(&self, id: OpId) -> u32 {
         self.lines.get(self.op(id).pc.index()).copied().unwrap_or(0)
     }
 
@@ -629,7 +717,7 @@ impl Workspace {
             };
         }
         self.spare.push(emptied!(
-            ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures
+            ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign
         ));
     }
 }
@@ -663,19 +751,24 @@ pub(in crate::engine) fn build<'a>(
     work: &mut Workspace,
 ) -> Result<Ir<'a>, Fault> {
     let function = program.function(proto);
-    let mut spare = work.spare.pop().unwrap_or_default();
-    // Once for all functions of the chunk, instead of a little more for each.
-    let words = program.longest;
-    spare.ops.reserve(words);
-    spare.by_pc.reserve(words);
-    spare.reads.reserve(words);
-    spare.values.reserve(words);
-    work.exits.reserve(words);
+    let words = function.instructions.len();
+    // Storage that goes from function to function grows once for all of the
+    // chunk. Without any the functions are kept, and each has its own.
+    let (mut spare, most) = match work.spare.pop() {
+        Some(spare) => (spare, program.longest),
+        None => (Ir::default(), words),
+    };
+    make_room(&mut spare.ops, words, most);
+    make_room(&mut spare.by_pc, words, most);
+    make_room(&mut spare.reads, words, most);
+    make_room(&mut spare.values, words, most);
+    make_room(&mut work.exits, words, program.longest);
+    let lines = program.lines(proto);
     let ir = Ir {
         proto: proto.0,
         code: &function.instructions,
         constants: &function.constants,
-        lines: program.lines(proto),
+        lines,
         ranges: program.ranges(proto),
         parameters: function.num_parameters,
         vararg: function.is_vararg,
@@ -701,5 +794,14 @@ pub(in crate::engine) fn build<'a>(
     builder.graph()?;
     builder.values()?;
     builder.trim_ranges();
+    builder.ir.place_calls(function.line_defined as u32);
     Ok(builder.ir)
+}
+
+/// Room for `words` in an empty list, or for `most` if there is not.
+fn make_room<T>(list: &mut Vec<T>, words: usize, most: usize) {
+    if list.capacity() < words {
+        // Growing would copy what was in it.
+        *list = Vec::with_capacity(most);
+    }
 }

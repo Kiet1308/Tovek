@@ -51,6 +51,8 @@ pub(in crate::engine) enum Is<'a, V> {
     And(V),
     /// The first two operands.
     Or(V, V),
+    /// `if ... then ... else ...`: [`Values::choice`] gives its values.
+    Select,
     Other,
 }
 
@@ -61,6 +63,12 @@ pub(in crate::engine) trait Values<'a> {
     fn is(&self, value: Self::Value) -> Is<'a, Self::Value>;
 
     fn argument(&self, call: Self::Value, index: usize) -> Option<Self::Value>;
+
+    /// A value an [`Is::Select`] can give.
+    fn choice(&self, select: Self::Value, index: usize) -> Option<Self::Value>;
+
+    /// The last value of a table without keys.
+    fn last_item(&self, table: Self::Value) -> Option<Self::Value>;
 
     /// What a variable is called, if anything says so, and how sure that is.
     fn called(&self, variable: Self::Value) -> Option<(&str, u8)>;
@@ -93,6 +101,11 @@ fn own(name: impl Into<Cow<'static, str>>, rank: u8) -> Option<Own> {
 
 fn made(name: Option<String>, rank: u8) -> Option<Own> {
     own(name?, rank)
+}
+
+/// The word for what an operation gives. It says nothing of what it is for.
+fn computed(name: &'static str) -> Option<Own> {
+    Some(Own { name: name.into(), rank: 30, noun: false })
 }
 
 /// Text of the input that is short enough to be a name.
@@ -151,8 +164,35 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
             // Any other default may be no child at all.
             _ => inner(first).filter(|own| own.name != "child" || of.is(second) == Is::Nil),
         },
+        Is::Select => {
+            let mut said = None;
+            let choices = (0..).map_while(|index| of.choice(value, index));
+            for choice in choices.filter(|&choice| !constant(of, choice)) {
+                said = Some(match said {
+                    None => inner(choice)?,
+                    Some(said) => either(said, inner(choice)?)?,
+                });
+            }
+            said
+        }
         _ => None,
     }
+}
+
+fn constant<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
+    matches!(of.is(value), Is::Nil | Is::Boolean(_) | Is::Number(_) | Is::String(_))
+}
+
+/// What a variable is called that holds one thing or the other.
+pub(super) fn either(one: Own, other: Own) -> Option<Own> {
+    let rank = one.rank.min(other.rank);
+    if one.name == other.name {
+        return Some(Own { rank, ..one });
+    }
+    if !one.noun || !other.noun {
+        return None;
+    }
+    Some(Own { name: words::shared_end(&one.name, &other.name)?.into(), rank: rank.min(50), noun: true })
 }
 
 /// What a collection is called: the variable or the field that holds it, or
@@ -208,6 +248,15 @@ fn only_string<'a, S: Values<'a>>(of: &S, call: S::Value, count: usize) -> Optio
     strings.next().filter(|_| strings.next().is_none())
 }
 
+/// What a lookup asks for: its one literal string, or the end of the path
+/// `{ "Settings", "Volume" }`.
+fn asked_for<'a, S: Values<'a>>(of: &S, call: S::Value, count: usize) -> Option<&'a str> {
+    only_string(of, call, count).or_else(|| match count {
+        1 => string(of, of.last_item(of.argument(call, 0)?)),
+        _ => None,
+    })
+}
+
 /// The module a path leads to, spelled as the module is.
 fn module<'a, S: Values<'a>>(of: &S, path: S::Value) -> Option<String> {
     let name = match of.is(path) {
@@ -228,11 +277,16 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
     if known == Some(("", "require")) && count == 1 {
         return made(module(of, first?), 70).or_else(|| own("module", 50));
     }
-    // The name of the callee as the reader sees it.
+    // The name of the callee as the reader sees it. What `createRequire(script)`
+    // makes is a `require`.
+    let built = match of.is(callee) {
+        Is::Call { callee, .. } => member(of, callee).and_then(|(_, maker)| words::of_maker(maker)),
+        _ => None,
+    };
     let name = match of.is(callee) {
         Is::Variable => of.called(callee).map(|(name, _)| name),
         Is::Global(name) | Is::Field { key: name, .. } => Some(text(name)),
-        _ => None,
+        _ => built.as_deref(),
     };
     if count == 1 {
         if let Some(name) = name
@@ -276,9 +330,28 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
             return Some(own);
         }
         Some(("math", "clamp")) if count == 3 => return inner(first).or_else(|| own("clamped", 30)),
+        // Kept above or below something, a value is still what it was.
+        Some(("math", bound @ ("max" | "min"))) if count == 2 => {
+            let second = of.argument(value, 1)?;
+            return match (constant(of, first?), constant(of, second)) {
+                (false, true) => inner(first),
+                (true, false) => inner(Some(second)),
+                (false, false) => {
+                    let end = words::shared_end(&inner(first)?.name, &inner(Some(second))?.name)?;
+                    own(words::joined(bound, &end), 44)
+                }
+                _ => None,
+            };
+        }
+        Some(("math", "sin")) => return computed("sin"),
+        Some(("math", "cos")) => return computed("cos"),
+        Some(("math", "random")) => return computed("randomValue"),
+        Some(("buffer", "readu8" | "readi8")) => return own("byte", 30),
+        Some(("buffer", member)) if member.starts_with("read") => return None,
         Some(("", "assert")) => return inner(first),
         Some(("", "typeof" | "type")) if count == 1 => return own("typeName", 60),
         Some(("", "getmetatable")) => return own("metatable", 60),
+        Some(("", "pcall" | "xpcall")) => return own("success", 85),
         Some(("", "setmetatable")) => return own("object", 58),
         Some(("coroutine", "running" | "create" | "wrap")) | Some(("task", "spawn" | "defer" | "delay")) => {
             return own("thread", 60);
@@ -292,11 +365,17 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("os", "clock" | "time") | ("", "tick" | "time")) if count == 0 => return own("now", 60),
         Some(("" | "?", "useRef" | "createRef")) => return own("ref", 50),
         Some((_, "useRef" | "createRef")) => return own("ref", 50),
+        // What the context of a theme gives is the theme.
+        Some((_, "useContext")) if count == 1 => {
+            let context = inner(first).map_or("context".into(), |own| own.name);
+            let theme = context.strip_suffix("Context").filter(|rest| rest.len() > 1);
+            return theme.map_or_else(|| own("context", 40), |theme| made(words::camel(theme), 60));
+        }
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
         // The value kept under a key: `config.get(instance, "EmitDelay", 0)`.
         Some((library, "get" | "Get"))
             if !library.is_empty()
-                && let Some(name) = only_string(of, value, count).and_then(words::of_lookup) =>
+                && let Some(name) = asked_for(of, value, count).and_then(words::of_lookup) =>
         {
             return own(name, 60);
         }
@@ -318,6 +397,14 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
             }
             return constructed(of, base);
         }
+        if matches!(key, "create" | "Create") {
+            let class = match of.is(base) {
+                Is::Global(name) | Is::Field { key: name, .. } => Some(text(name)),
+                Is::Variable => of.called(base).map(|(name, _)| name),
+                _ => None,
+            };
+            return made(class.and_then(words::of_factory), 53);
+        }
     }
     let name = name.or(known.map(|(_, name)| name))?;
     let library = known.map_or("?", |(library, _)| library);
@@ -330,19 +417,27 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
             _ => described(words::result_of(name)),
         };
     }
+    if let Some(used) = words::of_hook(name) {
+        return made(words::camel(used), 54);
+    }
     if let Some(asked) = words::of_predicate(words::public(name)) {
         return made(words::camel(asked), 60);
     }
-    if words::made_by(&words::uncapitalized(words::public(name))).is_some() {
-        let made = words::of_maker(name)?;
-        // `findChild(x, "Drop")`: what it looks for says more, if anything does.
-        let rank = if matches!(made.as_str(), "child" | "descendant") { 20 } else { 60 };
+    if let Some((made, sure)) = words::maker(name) {
+        let rank = match made.as_str() {
+            // `findChild(x, "Drop")`: what it looks for says more, if anything does.
+            "child" | "descendant" => 20,
+            // Everything on a screen is one: where it is put says which.
+            "element" => 40,
+            _ if sure => 60,
+            _ => 40,
+        };
         return own(made, rank);
     }
     if known.is_none() {
         // Of a variable only a verb or a type says what it makes: `callback()`
         // does not.
-        return made(words::of_maker(name), 40).or_else(|| made(words::of_type_call(name), 41));
+        return made(words::of_type_call(name), 41);
     }
     described(words::result_of(name))
         .or_else(|| if library.is_empty() { None } else { made(words::of_callee(name), 24) })
@@ -459,10 +554,22 @@ fn method<'a, S: Values<'a>>(
             return made(words::camel(added), 60);
         }
         "format" => return own("text", 40),
+        "PointToObjectSpace" | "pointToObjectSpace" => return own("localPoint", 47),
+        "PointToWorldSpace" | "pointToWorldSpace" => return own("worldPoint", 47),
+        "VectorToObjectSpace" | "vectorToObjectSpace" => return own("localVector", 47),
+        "VectorToWorldSpace" | "vectorToWorldSpace" => return own("worldVector", 47),
+        "ToObjectSpace" | "toObjectSpace" => return own("localCFrame", 47),
+        "ToWorldSpace" | "toWorldSpace" => return own("worldCFrame", 47),
+        "WorldToScreenPoint" => return own("screenPoint", 47),
+        "WorldToViewportPoint" => return own("viewportPoint", 47),
+        "ScreenPointToRay" | "ViewportPointToRay" => return own("ray", 47),
+        "GetPartBoundsInBox" | "GetPartBoundsInRadius" | "GetPartsInPart" => return own("parts", 55),
+        "Dot" if count == 1 => return own("dot", 47),
+        "Cross" if count == 1 => return own("cross", 47),
         "sub" | "gsub" | "rep" | "reverse" => return own("text", 26),
         "split" | "Split" => return own("parts", 60),
         "lower" | "upper" if count == 0 => return inner(object).or_else(|| own("text", 26)),
-        "Get" | "get" if let Some(name) = only_string(of, value, count).and_then(words::of_lookup) => {
+        "Get" | "get" if let Some(name) = asked_for(of, value, count).and_then(words::of_lookup) => {
             return own(name, 60);
         }
         _ => {}
@@ -470,7 +577,7 @@ fn method<'a, S: Values<'a>>(
     let looks_up = ["Get", "Wait", "Find", "Load", "Fetch", "Require"].iter().any(|verb| method.starts_with(verb));
     if count == 1
         && looks_up
-        && let Some(key) = literal
+        && let Some(key) = asked_for(of, value, count)
     {
         if matches!(key, "Data" | "data") {
             return own("data", 60);
@@ -489,10 +596,12 @@ fn method<'a, S: Values<'a>>(
     {
         return made(words::camel(key), 60);
     }
-    let made = words::made_by(&words::uncapitalized(words::public(method))).is_some();
+    if let Some((made, sure)) = words::maker(method) {
+        return own(made, if sure { 54 } else { 40 });
+    }
     let name = words::of_callee(method)?;
     let noun = words::result_of(method) != Some(name.as_str()) || !words::participle(&name);
-    Some(Own { name: name.into(), rank: if made { 54 } else { 24 }, noun })
+    Some(Own { name: name.into(), rank: 24, noun })
 }
 
 /// `touchedConnection` of `part.Touched:Connect(...)`.
@@ -543,7 +652,12 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
                     name == "pos" || name.ends_with("position")
                 })
             };
-            if place(left) && place(right) { own("offset", 60) } else { None }
+            if place(left) && place(right) {
+                return own("offset", 60);
+            }
+            let (left, right) = (inner(left)?, inner(right)?);
+            let end = words::shared_end(&left.name, &right.name).filter(|end| end.len() > 3 && !super::state::vague(end))?;
+            if left.noun && right.noun { own(end + "Difference", 36) } else { None }
         }
         // A CFrame times a vector is a point, times anything else a CFrame.
         Binary::Mul if is_cframe(of, left) => {
@@ -552,7 +666,27 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
             own(if point { "position" } else { "cframe" }, 60)
         }
         Binary::Concat => own("text", 30),
+        Binary::Mod => computed("remainder"),
+        Binary::NotEqual if of.is(right) == Is::Nil => presence(inner(left)?),
+        Binary::Greater | Binary::NotEqual | Binary::Less
+            if let (Is::Length(list), Is::Number(0.0)) | (Is::Number(0.0), Is::Length(list)) =
+                (of.is(left), of.is(right)) =>
+        {
+            presence(inner(list)?)
+        }
         Binary::Div if of.is(right) == Is::Number(2.0) => halved(of, left),
+        Binary::Mul if of.is(right) == Is::Number(0.5) => halved(of, left),
+        Binary::Mul if of.is(left) == Is::Number(0.5) => halved(of, right),
+        // `health / maxHealth`.
+        Binary::Div => {
+            let (part, whole) = (inner(left)?.name, inner(right)?.name);
+            let least = ["max", "total"].iter().find_map(|word| whole.strip_prefix(word))?;
+            if words::shared_end(&part, least)?.eq_ignore_ascii_case(least) {
+                own(words::uncapitalized(least) + "Ratio", 44)
+            } else {
+                None
+            }
+        }
         Binary::Equal | Binary::NotEqual => {
             // `x.Open == true` and `x.Open ~= false` are what `Open` says; the
             // opposite tests, and one against nil, are something else.
@@ -574,6 +708,12 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
         }
         _ => None,
     }
+}
+
+/// `hasOwner` of `x.Owner ~= nil` and `hasParts` of `#parts > 0`.
+fn presence(thing: Own) -> Option<Own> {
+    let known = thing.rank >= 40 && thing.noun && words::of_predicate(&thing.name).is_none() && thing.name.len() <= 24;
+    own(words::joined("has", &thing.name), 44).filter(|_| known)
 }
 
 fn is_cframe<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
@@ -606,7 +746,7 @@ fn halved<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
     if vague || words::generated(&name) || name.len() > 32 {
         None
     } else {
-        own("half".to_owned() + &words::capitalized(&name), 36)
+        own(words::joined("half", &name), 36)
     }
 }
 
@@ -661,8 +801,8 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
 /// too long.
 pub(super) fn qualified(source: &str, name: &str) -> Option<String> {
     let (whole, part) = (source.to_ascii_lowercase(), words::public(name).to_ascii_lowercase());
-    (!whole.ends_with(&part) && !part.starts_with(&whole) && source.len() + part.len() <= 24)
-        .then(|| source.to_owned() + &words::capitalized(words::public(name)))
+    (!whole.ends_with(&part) && !whole.starts_with(&part) && !part.starts_with(&whole) && whole.len() + part.len() <= 24)
+        .then(|| words::joined(source, words::public(name)))
 }
 
 /// `folder and folder:FindFirstChild("Client")`: children every other thing
@@ -721,6 +861,8 @@ pub(in crate::engine) fn result<'a, S: Values<'a>>(of: &S, value: S::Value, slot
         _ => &[],
     };
     match names.get(slot) {
+        // Any use says more of a part of a text.
+        Some(&"match") => own("match", 30),
         Some(&word) if !word.is_empty() => own(word, 65),
         // The first is what the function is named for.
         _ if slot == 0 => name(of, value),

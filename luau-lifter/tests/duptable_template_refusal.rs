@@ -32,7 +32,8 @@ fn compiler_template_decompiles() {
     let artifact =
         try_decompile_bytecode_artifact_with_diagnostics(BYTECODE, 1, None, DecompileOptions::default())
             .expect("a compiler DUPTABLE decompiles");
-    assert!(artifact.source.contains("x = 1"), "{}", artifact.source);
+    // Nothing reads the table: Luau folded its fields into the call.
+    assert_eq!(artifact.source, "print(1, true)");
 }
 
 #[test]

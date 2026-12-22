@@ -84,7 +84,7 @@ impl Checker<'_, '_> {
         let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
         let first = (first as usize).wrapping_sub(1);
         if first < listed || first - listed > GAP {
-            return self.fault(id, "items that stand elsewhere in the list");
+            return self.fault(id, "a SETLIST index far past the array its constructor fills");
         }
         self.runs(id)?;
         let count = self.ir.op(id).reads.len() - 1;
@@ -141,24 +141,27 @@ impl Checker<'_, '_> {
             return Ok(());
         }
         let hash = if b == 0 { 0 } else { 1usize << (b - 1).min(31) };
-        // `[1] = a, [2] = b` go to the array part.
-        let mut next = 1;
-        let counted = entries.iter().filter(|&&entry| {
+        // `[1] = a, [2] = b` go to the array part, but not beside another key in
+        // brackets, nor beside items.
+        let (mut next, mut other) = (1, false);
+        for &entry in entries {
             let number = match self.ir.word(entry) {
-                Instruction::BC { op_code: LOP_SETTABLEN, c, .. } => f64::from(c) + 1.0,
+                Instruction::BC { op_code: LOP_SETTABLEN, c, .. } => Some(f64::from(c) + 1.0),
                 Instruction::BC { op_code: LOP_SETTABLE, .. } => {
                     match self.constant(self.plan.operands(self.ir.op(entry))[1]) {
-                        Some(Plain::Number(number)) => f64::from_bits(number),
-                        _ => return false,
+                        Some(Plain::Number(number)) => Some(f64::from_bits(number)),
+                        Some(Plain::String(_)) => continue,
+                        _ => None,
                     }
                 }
-                _ => return false,
+                Instruction::BC { op_code: LOP_SETLIST, .. } => None,
+                _ => continue,
             };
-            let inside = next <= array && number == f64::from(next);
+            let inside = next <= array && number == Some(f64::from(next));
             next += u32::from(inside);
-            inside
-        });
-        let hashed = keyed - counted.count();
+            other |= !inside;
+        }
+        let hashed = if other { keyed } else { keyed - (next - 1) as usize };
         if hashed > hash {
             return self.fault(table, "more entries than the table was made for");
         }

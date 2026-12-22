@@ -275,12 +275,13 @@ fn a_function_on_one_line_stays_there() {
 #[test]
 fn a_value_below_its_condition_stays_there() {
     let text = |line: u32| {
-        entry(|b| {
+        value(|b| {
             let test = b.on(3, b.not(b.global("y")));
             let shown = b.on(line, b.not(b.global("z")));
-            b.select(&[b.global("x"), b.string("v".repeat(120)), test, shown], b.number(1.0))
+            let choice = b.select(&[b.global("x"), b.string("v".repeat(120)), test, shown], b.number(1.0));
+            b.record(&[("k", choice)])
         })
     };
-    assert!(text(3).ends_with("\n\telseif not y then not z\n\telse 1"));
-    assert!(text(4).ends_with("\n\telseif not y\n\tthen not z\n\telse 1"));
+    assert!(text(3).ends_with("\n\t\telseif not y then not z\n\t\telse 1,\n}"));
+    assert!(text(4).ends_with("\n\t\telseif not y\n\t\tthen not z\n\t\telse 1,\n}"));
 }
