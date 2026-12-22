@@ -31,10 +31,12 @@ impl Builder<'_, '_> {
     /// A call put back over the copy of the function.
     pub(super) fn restored(&mut self, id: OpId, at: u32) -> Id {
         let ir = self.ir;
-        let op = ir.op(id);
         let call = &ir.restored[at as usize];
-        let callee = self.called(id, call);
-        let callee = self.local(callee);
+        let (function, holder) = self.called(id, call);
+        let mut callee = self.local(holder);
+        if let Some(name) = call.member {
+            callee = self.push(Expr::Field { base: callee, name: Text(name) }, Lines::default());
+        }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
         for argument in &call.arguments {
@@ -73,7 +75,9 @@ impl Builder<'_, '_> {
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };
-        self.push(expr, Lines::default())
+        let expr = self.push(expr, Lines::default());
+        self.tree.restored.push((expr, function));
+        expr
     }
 
     pub(super) fn gives_many(&self, id: Id) -> bool {

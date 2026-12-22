@@ -63,6 +63,7 @@ fn variables_declared_on_one_line_stay_together() {
         let on = |name: &str, line| (b.declare(&[name], &[]).0, line);
         vec![on("a", 2), on("b", 2), on("c", 3), on("d", 0), on("e", 0)]
     });
+    // Nothing says that the last two were apart.
     assert_eq!(text, "local a, b\nlocal c\nlocal d, e");
     // The last one belongs to the function.
     let text = program(|b| {

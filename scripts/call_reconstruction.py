@@ -32,7 +32,8 @@ def validate(trace, source=None):
             require(set(occurrence) == {'event_id', 'span', 'current_callee_binding'}, 'unknown occurrence evidence fields')
             require(integer(occurrence['event_id']) and occurrence['event_id'] < len(events), 'occurrence has no event')
             used.add(occurrence['event_id'])
-            require(occurrence['current_callee_binding'] in final, 'current callee is not a final binding')
+            callee = occurrence['current_callee_binding']
+            require(callee is None or callee in final, 'current callee is not a final binding')
             span = occurrence['span']
             start, end = span['start']['byte_offset'], span['end']['byte_offset']
             require(integer(start) and integer(end) and start < end, 'invalid call span')
@@ -85,7 +86,9 @@ def validate_parser_calls(trace, source, tree):
         if node is None:
             errors.append('reconstructed call span is not an exact parser call')
         else:
-            func = node['func']
-            if func['type'] != 'AstExprLocal' or tokens.get(bounds(func['location'])) != row['current_callee_binding']:
+            func, callee = node['func'], row['current_callee_binding']
+            # None: a function of a table is called through it.
+            if (func['type'] != 'AstExprIndexName' if callee is None else
+                    func['type'] != 'AstExprLocal' or tokens.get(bounds(func['location'])) != callee):
                 errors.append('reconstructed callee disagrees with parser binding')
     return errors[:20]

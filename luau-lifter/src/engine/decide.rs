@@ -8,6 +8,8 @@
 //! stands at one operation: a store, a call for nothing, the operation whose
 //! results it keeps, the last entry of a literal, the first test of a choice.
 
+pub(in crate::engine) use operands::framed;
+
 use super::{program::Program, ssa::*};
 
 mod assign;

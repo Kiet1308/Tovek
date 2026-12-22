@@ -213,6 +213,11 @@ def lexical_graph(root, source, limits=LIMITS):
                 visited_nodes=visited, functions=functions, declarations=rows, storage=[])
 
 
+# How a variable without a register is declared.
+KINDS = dict(exit_flag=('local',), counter_of_a_loop_written_out=('iteration',), result_nothing_reads=('local', 'iteration'),
+             capture_from_code_that_is_gone=('local',), function_nothing_creates=('local_function',))
+
+
 def attach_storage(graph, metadata, source):
     """Join exact identifier spans; never expand storage origins into source equality."""
     if metadata['source_sha256'] != digest(source) or graph['source_sha256'] != digest(source):
@@ -266,7 +271,7 @@ def attach_storage(graph, metadata, source):
         # Protect any recorded evidence, even when shared-storage attribution is ambiguous.
         row['protect_recorded_name'] = bool(evidence and evidence.get('origins'))
         if bid in introduced:
-            if introduced[bid] == 'exit_flag' and row['kind'] != 'local':
+            if row['kind'] not in KINDS[introduced[bid]]:
                 raise Refused('introduced_local_has_incompatible_lexical_kind')
             row['introduced'] = introduced[bid]
     return graph

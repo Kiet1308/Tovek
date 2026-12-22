@@ -178,8 +178,12 @@ impl<'a> Source<'a> {
             },
             simple => {
                 let start = self.simple(statement).first;
+                // Where a call put back may stand on any of several lines, what
+                // it gives belongs to the next statement.
+                let own = tree.lines_at(statement).last;
                 match simple {
                     _ if start == 0 => 0,
+                    Stmt::Declare { .. } if own > start && next == own + 1 => own,
                     Stmt::Call(call) => start.max(self.end(call, start, next)),
                     Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => {
                         end_of_all(values, start)

@@ -24,8 +24,7 @@ do
 \tend
 end
 
-return {
-";
+return ";
     assert!(source.contains(lost), "{source}");
     // The code of the other one is in the script already.
     assert_eq!(source.matches(":sub(1, 8)").count(), 1, "{source}");

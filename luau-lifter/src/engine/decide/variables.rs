@@ -56,7 +56,7 @@ impl Variables {
     ) {
         self.joined(ir, webs, plan);
         self.inside(ir, operands, plan);
-        self.recorded(ir, operands, webs);
+        self.recorded(ir, operands, webs, plan);
         self.direct.clear();
         if style == Style::Readable {
             assign::Finder { ir, operands, webs, plan, inner: &self.inner, direct: &mut self.direct }.find();
@@ -174,7 +174,7 @@ impl Variables {
     }
 
     /// All values of a recorded range.
-    fn recorded(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs) {
+    fn recorded(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &Plan) {
         if ir.ranges.is_empty() {
             return;
         }
@@ -182,9 +182,15 @@ impl Variables {
         self.ranged.resize(ir.ranges.len(), ValueId::NONE);
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
             // An operand of the initializer is none of them.
-            let result = matches!(value.definition, Definition::Result(_));
-            let apart = (value.joined == 0 || self.is_inner(at)) && !operands.forced[at];
-            if result && (apart || !operands.used(ir, ValueId(at as u32))) {
+            let free = !operands.forced[at];
+            let apart = match value.definition {
+                Definition::Parameter => false,
+                Definition::Result(_) => {
+                    free && (value.joined == 0 || self.is_inner(at)) || !operands.used(ir, ValueId(at as u32))
+                }
+                Definition::Join { .. } => free && plan.chosen[at].known() && self.is_inner(at),
+            };
+            if apart {
                 continue;
             }
             let first = &mut self.ranged[value.range.index()];
