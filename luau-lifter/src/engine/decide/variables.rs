@@ -96,7 +96,15 @@ impl Variables {
                 self.inner[read.index()] |=
                     operands.reader[read.index()] == choice.head && !operands.forced[read.index()];
             }
-            let first = ir.block(ir.op(choice.head).block).ops.end.max(done);
+            // The boolean of its comparison is loaded above that.
+            let (head, last) = (ir.op(choice.head).block, choice.last);
+            if let Definition::Join { block, .. } = ir.value(choice.output).definition {
+                for (&edge, &input) in ir.entries(block).iter().zip(ir.inputs(choice.output)) {
+                    let source = ir.edges[edge.index()].source;
+                    self.inner[input.index()] |= (head..=last).contains(&source) && !operands.forced[input.index()];
+                }
+            }
+            let first = ir.block(head).ops.end.max(done);
             done = done.max(ir.block(choice.last).ops.end);
             for op in ir.ops[first as usize..done.max(first) as usize].iter().filter(|op| !op.writes.is_empty()) {
                 self.inner[op.writes.range()].fill(true);
@@ -117,7 +125,8 @@ impl Variables {
         self.ranged.resize(ir.ranges.len(), ValueId::NONE);
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
             // An operand of the initializer is none of them.
-            if value.joined == 0 && !operands.forced[at] && matches!(value.definition, Definition::Result(_)) {
+            let result = matches!(value.definition, Definition::Result(_));
+            if (value.joined == 0 || self.is_inner(at)) && !operands.forced[at] && result {
                 continue;
             }
             let first = &mut self.ranged[value.range.index()];

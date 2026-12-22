@@ -139,9 +139,15 @@ fn nothing_made(op: &Op) -> Act {
 /// next value of the register is made of is an operand there:
 /// `local x = a.b.c` writes it twice.
 fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
+    if !ir.ranges[value.range.index()].native {
+        return false;
+    }
+    // `local x = a and b or c`: each operand is there for the join alone.
+    if value.joined == 1 {
+        return true;
+    }
     uses == 1
         && value.joined == 0
-        && ir.ranges[value.range.index()].native
         && ir.op(reader).writes.range().next().is_some_and(|made| {
             let made = &ir.values[made];
             (made.reg, made.range) == (value.reg, value.range)
