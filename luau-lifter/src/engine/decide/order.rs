@@ -13,7 +13,7 @@
 
 use super::{operands::frame, variables::Variables, *};
 use crate::{
-    engine::{names::own::MEANINGFUL, program::Ops},
+    engine::{names, program::Ops},
     op_code::OpCode::*,
 };
 
@@ -280,7 +280,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             Act::Place | Act::Forward => return self.value(id, id, &seen),
             // A script that asks for one result and never looks at it had a
             // variable for it, which is worth reading if it has a name of its own.
-            Act::Statement if op.writes.len() == 1 && self.named(ValueId(op.writes.start)) >= MEANINGFUL => {
+            Act::Statement if op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
                 self.keep(ValueId(op.writes.start));
                 self.plan.acts[id.index()] = Act::Store;
             }
@@ -543,9 +543,9 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.statement(end, &all)
     }
 
-    /// How sure the name is that a value gives itself.
-    pub(super) fn named(&self, value: ValueId) -> u8 {
-        named::Named { program: self.program, ir: self.ir, plan: self.plan, variables: self.variables }.rank(value)
+    /// Whether a value says what it is.
+    pub(super) fn has_name(&self, value: ValueId) -> bool {
+        names::meaningful(self.program, self.ir, value, &|_| None).is_some()
     }
 
     // ---- statements

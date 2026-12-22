@@ -10,7 +10,7 @@ use super::{
     *,
 };
 use crate::{
-    deserializer::constant::Constant, engine::names::own::MEANINGFUL, instruction::Instruction, op_code::OpCode::*,
+    deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*,
 };
 
 /// What a register says about the value in it.
@@ -196,7 +196,7 @@ impl Walk<'_, '_> {
         if ir.op(maker).closure.known() {
             return self.named_by_reader(maker, reader);
         }
-        if self.named(value) >= MEANINGFUL {
+        if self.has_name(value) {
             return false;
         }
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
