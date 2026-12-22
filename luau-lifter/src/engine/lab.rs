@@ -29,8 +29,12 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
         }),
         "holds" => {
             let program = Program::new(&chunk, key, false);
-            let slots = (0..program.protos.len() as u32).flat_map(|id| (0..program.slots(ProtoId(id)).len()).map(move |slot| (id, slot)));
-            Ok(slots.map(|(id, slot)| format!("p{id} u{slot} {:?} {:?}\n", program.holds(ProtoId(id), slot as u8), program.slots(ProtoId(id))[slot])).collect())
+            let show = |id| {
+                let slots = program.slots(ProtoId(id)).iter().enumerate();
+                let held = |at| program.holds(ProtoId(id), at as u8);
+                slots.map(|(at, slot)| format!("p{id} u{at} {:?} {slot:?}\n", held(at))).collect::<String>()
+            };
+            Ok((0..program.protos.len() as u32).map(show).collect())
         }
         "regions" => regions(&chunk, key),
         "native" => native(bytecode, key),
@@ -120,7 +124,8 @@ fn native(bytecode: &[u8], key: u8) -> Result<String, String> {
                 (None, Some(_)) => "TAKEN",
                 _ => "OTHER",
             };
-            out += &format!("{verdict} p{id} v{at} r{} {:?} line {}\n", x.reg.0, x.definition, a.maker(ssa::ValueId(at as u32)).map_or(0, |op| a.line(op)));
+            let line = a.maker(ssa::ValueId(at as u32)).map_or(0, |op| a.line(op));
+            out += &format!("{verdict} p{id} v{at} r{} {:?} line {line}\n", x.reg.0, x.definition);
         }
         workspace.recycle(a);
         workspace.recycle(b);

@@ -185,7 +185,8 @@ impl Builder<'_, '_> {
         // Nothing to do unless two give the same.
         let mut given = std::mem::take(&mut self.work.todo);
         given.clear();
-        given.extend(self.work.jumps.iter().filter(|jump| self.ir.op(jump.op).code == LOP_RETURN).map(|jump| self.given(jump.op)));
+        let returns = self.work.jumps.iter().filter(|jump| self.ir.op(jump.op).code == LOP_RETURN);
+        given.extend(returns.map(|jump| self.given(jump.op)));
         given.sort_unstable();
         let mut twice = given.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| pair[0]);
         let (some, values) = (twice.next(), twice.any(|given| given != END));
@@ -316,7 +317,8 @@ impl Builder<'_, '_> {
 
     /// Whether the compiler wrote the `return` instead of a jump to `last`, the
     /// next one that gives the same and that nothing between them passes.
-    fn stood_for_jump(&self, &Waiting { op: id, given, acts, test, exit, stood }: &Waiting, last: OpId, reached: u32) -> Stood {
+    fn stood_for_jump(&self, waiting: &Waiting, last: OpId, reached: u32) -> Stood {
+        let Waiting { op: id, given, acts, test, exit, stood } = *waiting;
         // With a label at it, it was a `return` before jumps were sent on. And
         // at the end of the outermost block nothing is left to skip.
         if stood == Stood::No || !test.known() {
@@ -336,7 +338,8 @@ impl Builder<'_, '_> {
         // Behind the loop around it nothing is left but `last`. Who stores a
         // variable and leaves says `break`, and who does nothing else too:
         // `else break end`.
-        if (given != END && self.work.variable[id.index()] || given == END && alone) && exit != NOWHERE && self.first(exit) == last {
+        let leaves = if given == END { alone } else { self.work.variable[id.index()] };
+        if leaves && exit != NOWHERE && self.first(exit) == last {
             return Stood::Yes;
         }
         // Alone in its arm: `if c then return end`.
@@ -383,10 +386,16 @@ impl Builder<'_, '_> {
     /// it behind the `return` before it is written again. The register of a
     /// value only computed to be returned is new.
     fn find_variables(&mut self) {
-        let mut touch = Touch { registers: std::mem::take(&mut self.work.touched), block: 1, at: OpId(0), found: std::mem::take(&mut self.work.variable) };
+        let mut touch = Touch {
+            registers: std::mem::take(&mut self.work.touched),
+            block: 1,
+            at: OpId(0),
+            found: std::mem::take(&mut self.work.variable),
+        };
         touch.registers.clear();
         touch.registers.resize(256, Touched::default());
-        touch.registers[..usize::from(self.function.num_parameters)].fill(Touched { block: 0, written: true, ..Touched::default() });
+        let parameter = Touched { written: true, ..Touched::default() };
+        touch.registers[..usize::from(self.function.num_parameters)].fill(parameter);
         touch.found.resize(self.ir.ops.len(), false);
         for (at, op) in self.ir.ops.iter().enumerate() {
             if self.work.lead[op.pc.index()] {

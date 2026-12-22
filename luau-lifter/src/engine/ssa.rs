@@ -474,6 +474,13 @@ impl Ir<'_> {
         }
     }
 
+    /// What a CAPTURE gives: [`crate::engine::program::Root`] names one.
+    pub fn captured(&self, word: Pc) -> Option<Capture> {
+        let op = self.op(self.by_pc[word.index()]);
+        let site = self.closures.get(op.closure.index())?;
+        self.captures[site.captures.range()].get((word.0 - op.pc.0) as usize - 1).copied()
+    }
+
     /// The function a value is, if this one makes it, through copies.
     pub fn function(&self, mut value: ValueId) -> Option<ProtoId> {
         loop {
@@ -656,7 +663,18 @@ pub(in crate::engine) fn build<'a>(
         restored,
         ..work.spare.pop().unwrap_or_default()
     };
-    let mut builder = Builder { program, function, ir, work, op: OpId::NONE, pc: Pc(0), kind: Kind::Unknown, held: Vec::new(), start: 0, unset: false };
+    let mut builder = Builder {
+        program,
+        function,
+        ir,
+        work,
+        op: OpId::NONE,
+        pc: Pc(0),
+        kind: Kind::Unknown,
+        held: Vec::new(),
+        start: 0,
+        unset: false,
+    };
     builder.decode()?;
     builder.unthread()?;
     builder.graph()?;

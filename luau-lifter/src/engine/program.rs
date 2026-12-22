@@ -543,7 +543,8 @@ impl<'a> Program<'a> {
             {
                 for local in &types.local_types {
                     // The type of a temporary is told for one operation.
-                    let first = function.instructions.get(local.start_pc).map_or(1, |&word| 1 + usize::from(opcode(word).has_aux()));
+                    let first = function.instructions.get(local.start_pc);
+                    let first = first.map_or(1, |&word| 1 + usize::from(opcode(word).has_aux()));
                     if local.end_pc > local.start_pc + first {
                         add(local.register, local.start_pc, local.end_pc, 0, true);
                     }
@@ -553,11 +554,11 @@ impl<'a> Program<'a> {
             // the shorter. A scope lists its variables in order, but the scope
             // around it comes later: of a loop's variable and one made from it
             // at the head of the body, the last one listed is the loop's.
+            const HEADERS: Ops = Ops::of(&[LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT]);
             let looped = |range: &Range| {
                 range.start.0 != 0
                     && matches!(function.instructions[range.start.index() - 1],
-                        Instruction::AD { op_code: LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT, a, .. }
-                            if range.reg.0 >= a)
+                        Instruction::AD { op_code, a, .. } if HEADERS.has(op_code) && range.reg.0 >= a)
             };
             found.sort_by_key(|(at, range)| {
                 (range.start, std::cmp::Reverse(range.end), if looped(range) { usize::MAX - at } else { *at })
