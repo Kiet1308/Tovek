@@ -214,6 +214,8 @@ pub(in crate::engine) enum What {
     /// A comment about restored calls: the count beside the function they
     /// call, zero for the one beside such a call.
     Comment(u32),
+    /// Any other comment.
+    Note,
 }
 
 /// What a comment says in full.
@@ -370,6 +372,13 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             (false, _) => self.put(&comment(calls)),
         }
         self.seen(What::Comment(calls), start);
+    }
+
+    /// A comment that is not about calls.
+    fn note(&mut self, text: &str) {
+        let start = self.out.len();
+        self.put(text);
+        self.seen(What::Note, start);
     }
 
     /// What was printed from `start` on.

@@ -244,6 +244,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
             timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)).map_err(refused)?;
         }
         if let Some(origins) = origins.as_deref_mut() {
+            origins.functions.push((first, Local(tree.locals.len() as u32)));
             trace(&ir, &plan, first, origins);
         }
         planner.recycle((ir, plan));
@@ -256,7 +257,6 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
 /// Notes where the variables of a function come from. In the tree they stand as
 /// in the plan, from `first` on.
 fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
-    origins.first.push(first);
     let local = |var: decide::VarId| Local(first.0 + var.0);
     // A choice stores what each of its arms leaves in the register.
     let mut open = Vec::new();

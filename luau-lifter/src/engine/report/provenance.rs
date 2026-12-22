@@ -11,7 +11,7 @@ fn id(local: Local) -> String {
 }
 
 impl Seen {
-    pub(super) fn trace(&self, chunk: &Chunk, places: &[usize], analysis: &mut ScriptUpvalueAnalysis) {
+    pub(super) fn trace(&self, chunk: &Chunk, places: &[FunctionPlace], analysis: &mut ScriptUpvalueAnalysis) {
         let strings = &chunk.string_table[..];
         let tree = &self.tree;
         let printed: BTreeSet<Local> = self
@@ -36,11 +36,10 @@ impl Seen {
         let mut bindings = Vec::new();
         for &local in &printed {
             let variable = tree.locals[local.index()];
-            let home = self.origins.first.partition_point(|&first| first <= local) - 1;
             let mut row = json!({
                 "binding_id": id(local), "name": self.name(strings, local),
-                "function_id": analysis.functions[places[home]].function_id,
-                "register": (!variable.invented).then_some(variable.register),
+                "function_id": places[self.home(local)].id,
+                "register": Some(variable.register).filter(|&register| register != u8::MAX),
                 "definition_pcs": stores.get(&local).map_or(&[][..], Vec::as_slice),
             });
             if let Some(range) = ranges.get(&local).filter(|range| range.name != 0) {
@@ -49,10 +48,15 @@ impl Seen {
                     "start_pc": range.start.0, "end_pc": range.end.0,
                 });
             }
-            if variable.invented {
-                // No other variable is made without a value of the bytecode.
-                row["introduced"] = json!("exit_flag");
-                introduced.push(json!({"binding_id": id(local), "role": "exit_flag"}));
+            // No other variable is made without a value of the bytecode.
+            if variable.register == u8::MAX {
+                let role = match variable {
+                    Variable { invented: true, .. } => "exit_flag",
+                    Variable { captured: true, .. } => "capture_from_code_that_is_gone",
+                    _ => "function_nothing_creates",
+                };
+                row["introduced"] = json!(role);
+                introduced.push(json!({"binding_id": id(local), "role": role}));
             }
             bindings.push(row);
         }
@@ -76,9 +80,9 @@ impl Seen {
                     },
                     "span": span(event),
                 })),
-                What::Comment(count) => {
-                    let text = print::comment(count);
+                What::Comment(_) | What::Note => {
                     let shown = self.text[event.start.byte..event.end.byte].trim_start_matches("-- ");
+                    let text = if let What::Comment(count) = event.what { print::comment(count) } else { shown.into() };
                     let mut row = json!({"text": text, "span": span(event)});
                     if shown != text {
                         row["displayed_text"] = json!(shown);
@@ -111,8 +115,8 @@ impl Seen {
             .functions
             .iter()
             .zip(places)
-            .map(|(function, &place)| json!({
-                "function_id": analysis.functions[place].function_id, "prototype": function.proto,
+            .map(|(function, place)| json!({
+                "function_id": place.id, "prototype": function.proto,
                 "instruction_count": chunk.functions[function.proto as usize].instructions.len(),
             }))
             .collect();
@@ -133,6 +137,12 @@ impl Seen {
         analysis.introduced_locals = Some(Value::Array(introduced));
         analysis.name_inference = Some(self.reasons(strings, &printed));
         analysis.source_recovery = Some(self.recorded(chunk, &printed, &ranges, &holds));
+    }
+
+    /// The function a variable is declared in.
+    fn home(&self, local: Local) -> usize {
+        let at = self.origins.functions.partition_point(|&(first, _)| first <= local) - 1;
+        if local < self.origins.functions[at].1 { at } else { 0 }
     }
 
     /// Why each variable is called what it is.
@@ -181,8 +191,7 @@ impl Seen {
         // By prototype and register, what its printed variables were recorded as.
         let mut locals: BTreeMap<(u32, u8, u32, u32), Vec<Local>> = BTreeMap::new();
         for (&local, range) in ranges.iter().filter(|(local, _)| printed.contains(local)) {
-            let home = self.origins.first.partition_point(|&first| first <= local) - 1;
-            let proto = tree.functions[home].proto;
+            let proto = tree.functions[self.home(local)].proto;
             locals.entry((proto, range.reg.0, range.start.0, range.end.0)).or_default().push(local);
         }
         let mut holders: BTreeMap<FnId, Vec<Local>> = BTreeMap::new();

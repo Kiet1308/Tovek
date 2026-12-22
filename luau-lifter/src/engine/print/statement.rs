@@ -407,7 +407,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// Functions no code makes, below what they are.
     fn lost(&mut self, body: List) -> Print {
-        self.put("-- Functions the bytecode holds but nothing creates:");
+        self.note("-- Functions the bytecode holds but nothing creates:");
         self.newline();
         self.indent();
         self.put("do");
@@ -421,7 +421,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.statement(at)?;
             self.end_site();
             if self.declared_bare(at).is_some() {
-                self.put(" -- captured from code that is gone");
+                self.byte(b' ');
+                self.note("-- captured from code that is gone");
             }
         }
         self.at.level -= 1;

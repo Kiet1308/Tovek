@@ -106,9 +106,9 @@ pub(in crate::engine) struct Seen {
 /// Where the variables of a program are in its bytecode.
 #[derive(Default)]
 pub(in crate::engine) struct Origins {
-    /// Beside [`Tree::functions`]: the first variable of each. Those of one
-    /// function stand together.
-    pub first: Vec<Local>,
+    /// Beside [`Tree::functions`]: the first variable of each and the one behind
+    /// its last. What is in none of them belongs to the script.
+    pub functions: Vec<(Local, Local)>,
     /// The words that store into a variable, in no order.
     pub stores: Vec<(Local, Pc)>,
     /// The recorded range of a variable that has one, in the order of these.
@@ -196,7 +196,8 @@ impl Seen {
         let strings = &chunk.string_table[..];
         let places = self.places(&raw);
         let mut emitted: Vec<Option<Emitted>> = raw.functions.iter().map(|_| None).collect();
-        for (function, &place) in self.tree.functions.iter().zip(&places) {
+        for (function, place) in self.tree.functions.iter().zip(&places) {
+            let Some(place) = place.index else { continue };
             let bindings = self.tree.bindings[function.captures.range()].iter().map(|&local| BindingReference {
                 binding_id: format!("local:{:016x}", local.0),
                 display_name: Some(self.name(strings, local)),
@@ -205,8 +206,8 @@ impl Seen {
         }
         for event in &self.events {
             let What::Function { function, kind, name } = &event.what else { continue };
-            let written = emitted[places[function.index()]].as_mut().expect("a function of the tree");
-            written.places.push(EmittedPlace {
+            let Some(place) = places[function.index()].index else { continue };
+            emitted[place].as_mut().expect("a function of the tree").places.push(EmittedPlace {
                 kind: match kind {
                     Kind::Anonymous => EmittedSyntaxKind::Anonymous,
                     Kind::Assigned => EmittedSyntaxKind::AssignedClosure,
@@ -227,20 +228,39 @@ impl Seen {
     }
 
     /// Beside [`Tree::functions`]: what each is in the bytecode.
-    fn places(&self, raw: &RawUpvalueAnalysis) -> Vec<usize> {
+    fn places(&self, raw: &RawUpvalueAnalysis) -> Vec<FunctionPlace> {
         let index: std::collections::HashMap<_, _> =
             raw.functions.iter().enumerate().map(|(at, function)| (function.function_id.as_str(), at)).collect();
-        let main = raw.functions.iter().position(|function| function.parent_function_id.is_none());
-        let mut places = vec![main.expect("the script"); self.tree.functions.len()];
-        for (at, function) in self.tree.functions.iter().enumerate().skip(1) {
+        let mut places: Vec<FunctionPlace> = Vec::with_capacity(self.tree.functions.len());
+        for (at, function) in self.tree.functions.iter().enumerate() {
             // The one around it stands before it.
-            let around = &raw.functions[places[function.parent.index()]];
-            let sites = &raw.prototypes[around.proto_id].closure_sites;
-            let site = sites.binary_search_by_key(&(function.pc as usize), |site| site.constructor_pc_zero_based);
-            places[at] = index[around.child_function_ids[site.expect("a closure of the bytecode")].as_str()];
+            let id = match places.get(function.parent.index()) {
+                None => format!("root:p{}", function.proto),
+                Some(around) => {
+                    let proto = self.tree.functions[function.parent.index()].proto;
+                    let sites = &raw.prototypes[proto as usize].closure_sites;
+                    let made = |site: &upvalue_analysis::ClosureSiteAnalysis| {
+                        (site.constructor_pc_zero_based, site.child_proto_id)
+                    };
+                    match sites.binary_search_by_key(&(function.pc as usize, Some(function.proto as usize)), made) {
+                        Ok(site) => format!("{}/{}:p{}", around.id, sites[site].site_id, function.proto),
+                        // Nothing makes it: it is printed for its own sake.
+                        Err(_) => format!("unused:p{}", function.proto),
+                    }
+                }
+            };
+            debug_assert_eq!(at, places.len());
+            places.push(FunctionPlace { index: index.get(id.as_str()).copied(), id });
         }
         places
     }
+}
+
+/// What a printed function is in the bytecode.
+struct FunctionPlace {
+    id: String,
+    /// In [`RawUpvalueAnalysis::functions`], which has those the script reaches.
+    index: Option<usize>,
 }
 
 fn span(event: &Event) -> DecompiledSpan {
