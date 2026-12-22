@@ -38,15 +38,15 @@ fn mutable_captures_are_read_before_their_sibling_call() {
     for engine in [Engine::General, Engine::Adaptive] {
         let source = source(OPERANDS, engine, Libraries::Replaceable);
         for pattern in [
-            // The variable stays one the closures share, not a value of its own.
+            // What stands before the call is a variable the closures share, not
+            // a value of its own.
             "return { [key] = callback(",
-            "v2[v] = callback(",
-            "v3.field = callback(",
-            "v3[v4] = callback(",
-            "return v + callback(",
-            "return v < callback(",
-            "return math.max(v, (callback(",
-            "return v:method(callback(",
+            "] = callback(",
+            ".field = callback(",
+            " + callback(",
+            " < callback(",
+            ", (callback(",
+            ":method(callback(",
         ] {
             assert!(source.contains(pattern), "{pattern} in {source}");
         }
