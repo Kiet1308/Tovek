@@ -38,7 +38,7 @@ impl Variables {
         ranges: &Ranges,
     ) {
         self.joined(ir, webs, plan);
-        self.recorded(ir, webs);
+        self.recorded(ir, operands, webs);
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
         } else if !program.exact {
@@ -73,13 +73,17 @@ impl Variables {
     }
 
     /// All values of a recorded range.
-    fn recorded(&mut self, ir: &Ir<'_>, webs: &mut Webs) {
+    fn recorded(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs) {
         if ir.ranges.is_empty() {
             return;
         }
         self.ranged.clear();
         self.ranged.resize(ir.ranges.len(), ValueId::NONE);
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
+            // An operand of the initializer is none of them.
+            if value.joined == 0 && !operands.forced[at] && matches!(value.definition, Definition::Result(_)) {
+                continue;
+            }
             let first = &mut self.ranged[value.range.index()];
             if first.known() {
                 webs.join(*first, ValueId(at as u32));
@@ -171,17 +175,19 @@ impl Variables {
             Definition::Join { .. } => !plan.chosen[old.index()].known() || operands.forced[old.index()],
             Definition::Result(op) => operands.forced[old.index()] && !matches!(ir.op(op).form, Form::For { .. }),
         };
-        variable && self.reads(ir, plan, op, old, 8)
+        variable && self.reads(ir, operands, plan, op, old, 8)
     }
 
-    /// Whether the expression an operation computes reads a value.
-    fn reads(&self, ir: &Ir<'_>, plan: &Plan, op: &Op, wanted: ValueId, depth: u32) -> bool {
+    /// Whether the expression an operation computes reads a value. What stands
+    /// in a register of its own is a variable, and not part of it.
+    fn reads(&self, ir: &Ir<'_>, operands: &Operands, plan: &Plan, op: &Op, wanted: ValueId, depth: u32) -> bool {
         ir.reads[op.reads.range()].iter().any(|&read| {
             read == wanted
                 || depth != 0
                     && ir.maker(read).is_some_and(|maker| {
                         matches!(plan.acts[maker.index()], Act::Place | Act::Forward)
-                            && self.reads(ir, plan, ir.op(maker), wanted, depth - 1)
+                            && place::evidence(ir, read, operands.reader[read.index()]) == place::Frame::Operand
+                            && self.reads(ir, operands, plan, ir.op(maker), wanted, depth - 1)
                     })
         })
     }

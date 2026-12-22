@@ -99,24 +99,24 @@ pub(in crate::engine) fn store_key(ir: &Ir<'_>, store: OpId) -> StoreKey {
 }
 
 impl Table {
-    fn new(ir: &Ir<'_>, op: OpId) -> Option<Self> {
-        let shape = match ir.word(op) {
-            Instruction::BC { op_code: LOP_NEWTABLE, b, aux, .. } => {
-                Shape::Sized { hash: if b == 0 { 0 } else { 1u32.checked_shl(u32::from(b) - 1)? }, array: aux }
+    fn new(ir: &Ir<'_>, op: OpId) -> Self {
+        let shape = match (ir.word(op), ir.constant(op)) {
+            (Instruction::BC { op_code: LOP_NEWTABLE, b, aux, .. }, _) => {
+                let hash = b.checked_sub(1).map_or(0, |log| 1u32.checked_shl(u32::from(log)).unwrap_or(u32::MAX));
+                Shape::Sized { hash, array: aux }
             }
-            _ => {
-                let waiting = match ir.constant(op)? {
-                    Constant::Table(keys) if keys.len() <= TEMPLATE => (1u64 << keys.len()) as u32 - 1,
-                    Constant::TableWithConstants(pairs) if pairs.len() <= TEMPLATE => {
-                        pairs.iter().enumerate().filter(|(_, pair)| pair.1 < 0).map(|(at, _)| 1 << at).sum()
-                    }
-                    _ => return None,
-                };
-                Shape::Template { waiting, last: 0 }
+            (_, Some(Constant::Table(keys))) if keys.len() <= TEMPLATE => {
+                Shape::Template { waiting: ((1u64 << keys.len()) - 1) as u32, last: 0 }
             }
+            (_, Some(Constant::TableWithConstants(pairs))) if pairs.len() <= TEMPLATE => {
+                let waits = pairs.iter().enumerate().filter(|(_, pair)| pair.1 < 0);
+                Shape::Template { waiting: waits.map(|(at, _)| 1 << at).sum(), last: 0 }
+            }
+            _ => Shape::Template { waiting: 0, last: 0 },
         };
+        let closed = matches!(shape, Shape::Template { waiting: 0, .. });
         let block = ir.op(op).block;
-        Some(Self { op, shape, closed: false, stores: 0, owned: 0, direct: 0, block, far: block })
+        Self { op, shape, closed, stores: 0, owned: 0, direct: 0, block, far: block }
     }
 
     /// Whether control always gets from the table to a block, and only from
@@ -258,9 +258,6 @@ impl Tables {
     /// Find the literals and take their stores from the uses of the tables.
     pub(super) fn find(&mut self, program: &Program<'_>, ir: &Ir<'_>, operands: &mut Operands, plan: &mut Plan) {
         self.collect(ir, operands, plan);
-        if self.stores.is_empty() {
-            return;
-        }
         self.sort();
         // The table made first is the outer one. One whose stores are statements
         // is a variable itself, and ends what stood around it.
@@ -276,7 +273,7 @@ impl Tables {
         }
         for (at, table) in self.tables.iter().enumerate() {
             let entries = &self.sorted[self.starts[at] as usize..][..table.owned as usize];
-            let Some(&last) = entries.last() else { continue };
+            let last = entries.last().copied().unwrap_or(table.op);
             let id = LiteralId(plan.literals.len() as u32);
             let start = plan.entries.len();
             plan.entries.extend_from_slice(entries);
@@ -342,7 +339,7 @@ impl Tables {
                     }
                 }
                 if matches!(op.code, LOP_NEWTABLE | LOP_DUPTABLE) {
-                    self.tables.extend(Table::new(ir, id));
+                    self.tables.push(Table::new(ir, id));
                 } else if act == Act::Store || act == Act::Statement && !entry || op.form == Form::Step {
                     statement = id;
                 }

@@ -14,6 +14,7 @@ mod assign;
 mod cells;
 mod flow;
 mod literals;
+mod named;
 mod operands;
 mod order;
 mod place;
