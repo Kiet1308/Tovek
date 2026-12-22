@@ -233,7 +233,9 @@ pub(super) fn method_results(method: &str) -> &'static [&'static str] {
         }
         "GetGuiInset" => &["topLeftInset", "bottomRightInset"],
         "GetUserThumbnailAsync" => &["thumbnail", "isReady"],
-        "find" => &["start", "finish"],
+        "find" => &["start", "finish", "match", "match", "match"],
+        // One for each part of the pattern in parentheses.
+        "match" => &["match", "match", "match", "match", "match", "match"],
         "gsub" => &["replaced", "count"],
         _ => &[],
     }
@@ -242,7 +244,8 @@ pub(super) fn method_results(method: &str) -> &'static [&'static str] {
 /// What a function with several results gives; `""` is no library.
 pub(super) fn library_results(library: &str, member: &str) -> &'static [&'static str] {
     match (library, member) {
-        ("string", "find") => &["start", "finish"],
+        ("string", "find") => &["start", "finish", "match", "match", "match"],
+        ("string", "match") => &["match", "match", "match", "match", "match", "match"],
         ("string", "gsub") => &["replaced", "count"],
         ("math", "modf") => &["whole", "fraction"],
         ("math", "frexp") => &["mantissa", "exponent"],
