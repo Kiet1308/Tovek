@@ -225,7 +225,7 @@ pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<R
     results.sort_unstable();
     results.dedup();
     let arguments = values.iter().map(|&value| place(ir, value)).collect();
-    Some(Restored { helper: ir.proto(), start: first, end: last, callee: Callee::Own, arguments, results, exact: true })
+    Some(Restored { helper: ir.proto(), start: first, end: last, callee: Callee::Own, arguments, results, keeps: Vec::new(), exact: true })
 }
 
 /// Compare a function with the same one where a region is a call: whatever else

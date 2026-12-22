@@ -1,17 +1,13 @@
 //! `decide`: every function planned. `plan`: the operations with what is said
-//! of each. `source`: the whole through build, names and print. With `+plain`:
-//! in the plain style.
+//! of each. With `+plain`: in the plain style.
 
 use super::Job;
 use crate::{
     deserializer::chunk::Chunk,
     engine::{
-        build,
         decide::{self, *},
-        names, print,
         program::Program,
         ssa::{self, *},
-        tree::{FnId, Tree},
     },
 };
 use std::fmt::Write;
@@ -21,7 +17,6 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     Some(match mode {
         "decide" => job.chunk(|chunk, key| planned(chunk, key, style, |_, _| Ok(String::new()))),
         "plan" => job.chunk(|chunk, key| planned(chunk, key, style, |ir, plan| Ok(told(ir, plan)))),
-        "source" => job.chunk(|chunk, key| source(chunk, key, style, job.name)),
         _ => return None,
     })
 }
@@ -55,26 +50,6 @@ fn planned(
         values.recycle(ir);
     }
     failed.map_or(Ok(out), Err)
-}
-
-fn source(chunk: &Chunk, key: u8, style: Style, script: Option<&str>) -> Result<String, String> {
-    let program = Program::new(chunk, key, false);
-    let (mut tree, mut work) = (Tree::default(), build::Workspace::default());
-    let (mut values, mut plans) = (ssa::Workspace::default(), decide::Workspace::default());
-    work.begin(&program, &mut tree);
-    let mut at = 0;
-    while at < tree.functions.len() {
-        let id = ProtoId(tree.functions[at].proto);
-        let ir = ssa::build(&program, id, &[], &mut values).map_err(|fault| said(id.0, fault))?;
-        let plan = decide(&program, &ir, style, &mut plans).map_err(|fault| said(id.0, fault))?;
-        build::function(&program, &ir, &plan, FnId(at as u32), &mut tree, &mut work)
-            .map_err(|fault| said(id.0, fault))?;
-        plans.recycle(plan);
-        values.recycle(ir);
-        at += 1;
-    }
-    let names = names::assign(&mut tree, &names::Input { chunk, script, unique: false });
-    print::print(&tree, &names, &chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
 }
 
 /// The operations of a function, each with its act, what it stores into and
