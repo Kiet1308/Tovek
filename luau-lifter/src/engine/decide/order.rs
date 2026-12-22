@@ -129,6 +129,11 @@ pub(super) struct Walk<'x, 'a> {
     next: usize,
 }
 
+/// Whether a member of an assignment stores what it makes itself.
+fn makes_value(code: crate::op_code::OpCode) -> bool {
+    !matches!(code, LOP_MOVE | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL)
+}
+
 /// What evaluates its operands and makes no value.
 const CONTROL: Ops = Ops::of(&[
     LOP_JUMPIF,
@@ -255,9 +260,13 @@ impl<'x, 'a> Walk<'x, 'a> {
     }
 
     fn operation(&mut self, id: OpId, op: &Op, act: Act) -> Result<(), Again> {
-        let mut seen = self.evaluate(id, op, act)?;
+        let mut seen = match act {
+            Act::Multiple(at) => self.assignment(at)?,
+            _ => self.evaluate(id, op, act)?,
+        };
         self.order.seen[id.index()] = seen;
         match act {
+            Act::Multiple(_) => return self.statement(id, &seen),
             Act::Literal(literal) => {
                 let last = self.plan.literals[literal.index()].last;
                 if last == id {
@@ -351,35 +360,15 @@ impl<'x, 'a> Walk<'x, 'a> {
         let mut last = None;
         for index in (from + behind..count).chain(from..from + behind.min(count)) {
             let index = if turned { 1 - index } else { index };
-            let read = ir.operands(id)[index];
-            let copied = in_frame && ir.copies_operand(id, index);
-            let (value, made) = self.operand(read);
-            self.plan.reads[reads.start + index] = value;
-            let mut seen = match made {
-                Some(made) => self.seen(made),
-                None => self.variable(value, id),
-            };
             // `in f()` is one call for all the operands.
+            let made = self.operand(ir.operands(id)[index]).1;
             if made.is_some() && made == last {
+                self.plan.reads[reads.start + index] = ir.operands(id)[index];
                 continue;
             }
             last = made;
-            let made = made.unwrap_or(From::Op(id));
-            if !copied && act != Act::Forward && self.plan.variable[value.index()].known() && seen.first != u32::MAX {
-                if seen.first < late.0 {
-                    late = (seen.first, made);
-                }
-                (seen.first, seen.last) = (u32::MAX, 0);
-            }
-            if seen.first < all.last {
-                return Err(self.split(made, all.last));
-            }
-            // `AND` and `OR` have both operands there already. Written in its
-            // place, the second would only run where the first asks for it.
-            if index == 1 && matches!(op.code, LOP_AND | LOP_OR) && seen.holds & ACTS != 0 {
-                return Err(self.bind(made));
-            }
-            all.include(&seen);
+            let copied = in_frame && ir.copies_operand(id, index) || act == Act::Forward;
+            self.take(id, index, copied, &mut all, &mut late)?;
         }
         if op.consumes.known() {
             let producer = ir.packs[op.consumes.index()].producer;
@@ -389,12 +378,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             all.include(&seen);
         }
-        if late.0 != u32::MAX {
-            if late.0 < all.last {
-                return Err(self.bind(late.1));
-            }
-            all.event(late.0);
-        }
+        self.take_late(&mut all, late)?;
         // An entry goes into a table nobody has yet: only its key can raise.
         let quiet = matches!(act, Act::Entry(_)) && !self.raises(id);
         if !quiet && !matches!(op.effect, Effect::Pure | Effect::Allocate | Effect::Control | Effect::Close(_)) {
@@ -408,6 +392,101 @@ impl<'x, 'a> Walk<'x, 'a> {
         };
         all.depth = around.max(all.depth.saturating_add(1));
         Ok(all)
+    }
+
+    /// Evaluate an operand behind what is there. `late` is the first read of a
+    /// variable that the operation makes itself, behind all its operands.
+    fn take(&mut self, id: OpId, index: usize, copied: bool, all: &mut Seen, late: &mut (u32, From)) -> Result<(), Again> {
+        let op = self.ir.op(id);
+        let (value, made) = self.operand(self.ir.operands(id)[index]);
+        self.plan.reads[op.reads.start as usize + index] = value;
+        let mut seen = match made {
+            Some(made) => self.seen(made),
+            None => self.variable(value, id),
+        };
+        let made = made.unwrap_or(From::Op(id));
+        if !copied && self.plan.variable[value.index()].known() && seen.first != u32::MAX {
+            if seen.first < late.0 {
+                *late = (seen.first, made);
+            }
+            (seen.first, seen.last) = (u32::MAX, 0);
+        }
+        if seen.first < all.last {
+            return Err(self.split(made, all.last));
+        }
+        // `AND` and `OR` have both operands there already. Written in its
+        // place, the second would only run where the first asks for it.
+        if index == 1 && matches!(op.code, LOP_AND | LOP_OR) && seen.holds & ACTS != 0 {
+            return Err(self.bind(made));
+        }
+        all.include(&seen);
+        Ok(())
+    }
+
+    fn take_late(&mut self, all: &mut Seen, late: (u32, From)) -> Result<(), Again> {
+        if late.0 < all.last {
+            return Err(self.bind(late.1));
+        }
+        if late.0 != u32::MAX {
+            all.event(late.0);
+        }
+        Ok(())
+    }
+
+    /// Tables and keys of all targets, then the values, then the stores.
+    fn assignment(&mut self, at: u32) -> Result<Seen, Again> {
+        let ir = self.ir;
+        let Multiple { stores, call } = self.plan.multiples[at as usize];
+        let nobody = (u32::MAX, From::Op(OpId::NONE));
+        let mut all = Seen { nodes: 1, ..Seen::NONE };
+        // Tables and keys in registers are read by the store itself.
+        for at in stores.range() {
+            let store = self.plan.stores[at];
+            for index in 0..if makes_value(ir.op(store).code) { 0 } else { ir.op(store).reads.len() - 1 } {
+                self.take(store, index, false, &mut all, &mut { nobody })?;
+            }
+        }
+        if call.known() {
+            all.include(&self.after(&all, From::Op(call))?);
+        }
+        for at in stores.range() {
+            let store = self.plan.stores[at];
+            let op = ir.op(store);
+            if call.known() {
+                continue;
+            } else if makes_value(op.code) {
+                self.order.seen[store.index()] = self.evaluate(store, op, Act::Store)?;
+                all.include(&self.after(&all, From::Op(store))?);
+            } else {
+                self.take(store, op.reads.len() - 1, true, &mut all, &mut { nobody })?;
+            }
+        }
+        for at in stores.range() {
+            let store = self.plan.stores[at];
+            let op = ir.op(store);
+            if op.writes.is_empty() {
+                let mut late = nobody;
+                for index in 0..op.reads.len() - 1 {
+                    let (value, made) = self.operand(ir.operands(store)[index]);
+                    let first = made.map_or_else(|| self.variable(value, store), |made| self.seen(made)).first;
+                    if self.plan.variable[value.index()].known() && first < late.0 {
+                        late = (first, made.unwrap_or(From::Op(store)));
+                    }
+                }
+                self.take_late(&mut all, late)?;
+                all.event(2 * store.0 + 1);
+            }
+            for value in op.writes.range() {
+                self.stored(store, ValueId(value as u32), &mut all);
+            }
+        }
+        Ok(all)
+    }
+
+    /// An expression, if it may be evaluated behind what is there.
+    fn after(&mut self, all: &Seen, from: From) -> Result<Seen, Again> {
+        let seen = self.seen(from);
+        if seen.first < all.last { Err(self.split(from, all.last)) } else { Ok(seen) }
     }
 
     /// What an operand means, and what makes it if that waits for the reader.
