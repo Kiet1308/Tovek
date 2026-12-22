@@ -219,6 +219,9 @@ pub(super) struct State<'a> {
     pub rounds: Vec<Round>,
     /// Shared locals of the function, and the register of each in the caller.
     pub opened: Vec<(Reg, Reg)>,
+    /// What the function leaves in those: by way out, the register of the
+    /// caller, and the value.
+    pub left: Vec<(usize, Reg, Entry<'a>)>,
     pub resume: Option<(OpId, Spot)>,
     pub assume: Option<Assume<'a>>,
     pub cost: u32,
@@ -379,6 +382,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         now.end = self.start.0;
         now.rounds.clear();
         now.opened.clear();
+        now.left.clear();
         // The values of a loop that starts here come from the one way into it.
         let ir = &self.caller.ir;
         let block = ir.op(self.start).block;
@@ -588,7 +592,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     }
 
     /// What a shared register holds at the end of a way.
-    fn content(&self, reg: Reg, mut at: At, mut way: u32) -> Option<Seen<'a>> {
+    pub fn content(&self, reg: Reg, mut at: At, mut way: u32) -> Option<Seen<'a>> {
         while way != NOWHERE && !self.caller.stored_in_block(reg, at) {
             let (edge, before) = self.now.ways[way as usize];
             (at, way) = (self.caller.behind(self.caller.ir.edges[edge.index()].source), before);
@@ -661,16 +665,37 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// What a value of the function is.
     pub fn entry(&self, value: ValueId, at: At) -> Entry<'a> {
         let held = self.helper.read(value, at);
-        let entry = self.resolve(self.entry_at(held.value));
         if held.epoch == 0 {
-            return entry;
+            return self.resolve(self.entry_at(held.value));
         }
         // The function's own variable, changed by a call: so was the caller's.
-        let since = (self.now.pairs.iter().rev()).find(|pair| pair.0.0 + 1 == held.epoch).map(|pair| pair.1.0 + 1);
-        match (entry, since) {
-            (Entry::Same(Held { value, epoch: 0 }), Some(epoch)) => Entry::Same(Held { value, epoch }),
-            _ => Entry::Unknown,
+        self.own_variable(self.helper.ir.value(held.value).reg, held.epoch).unwrap_or(Entry::Unknown)
+    }
+
+    fn own_variable(&self, reg: Reg, epoch: u32) -> Option<Entry<'a>> {
+        let &(_, theirs) = self.now.pairs.iter().rev().find(|pair| pair.0.0 + 1 == epoch)?;
+        let &(_, reg) = self.now.opened.iter().find(|pair| pair.0 == reg)?;
+        let at = At { block: self.caller.ir.op(theirs).block, upto: theirs.0 + 1 };
+        Some(Entry::Same(Held { value: self.caller.content(reg, at)?, epoch: theirs.0 + 1 }))
+    }
+
+    /// What the function's own shared variables hold at some point: the
+    /// register of the caller, and the value.
+    fn own_variables(&self, at: At) -> Option<Vec<(Reg, Entry<'a>)>> {
+        let shared = self.now.opened.iter().filter(|pair| self.helper.shared(pair.0, at));
+        shared.map(|&(ours, theirs)| {
+            let value = self.helper.content(ours, at).filter(|&value| as_unread(value).is_none())?;
+            Some((theirs, self.entry(value, at)))
+        }).collect()
+    }
+
+    /// Whether they hold the same in the caller.
+    pub fn own_variables_match(&mut self, op: OpId, spot: Spot) -> Option<()> {
+        for (reg, entry) in self.own_variables(self.helper.before(op))? {
+            let seen = self.content(reg, self.caller.before(spot.next), spot.reach)?;
+            self.unify(entry, seen)?;
         }
+        Some(())
     }
 
     fn entry_at(&self, value: ValueId) -> Entry<'a> {
@@ -905,6 +930,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 next = edge.known().then_some(edge);
             }
         }
+        let exit = self.now.exits.len();
+        let left = self.own_variables(self.helper.before(end))?;
+        self.now.left.extend(left.into_iter().map(|(reg, entry)| (exit, reg, entry)));
         let start = self.now.entries.len();
         for &value in ir.operands(end) {
             let (mut value, mut at) = (value, self.helper.before(end));
