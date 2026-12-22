@@ -67,14 +67,11 @@ enum Tried {
 /// The restored calls of a statement.
 #[derive(Clone, Copy, Default)]
 struct Site {
-    /// One starts on this line and nothing says so yet.
+    /// One starts on this line, or in a string that ends on it, and nothing
+    /// says so yet.
     due: bool,
     /// Inside a backtick string, where no comment can stand.
     quoted: bool,
-    /// One stands in such a string.
-    hidden: bool,
-    /// The statement has a comment.
-    told: bool,
 }
 
 /// What a try has to take back, beside the text.
@@ -349,17 +346,12 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
     fn site_comment(&mut self) {
         self.at.site.due = false;
-        self.at.site.told = true;
         self.comment(0);
     }
 
     /// The comment of a statement or header that ends here, if one is owed.
     fn end_site(&mut self) {
-        let site = self.at.site;
-        // shortcut: a hidden call goes without a comment where another one of
-        // the statement has it, as in the old printer; count it as `due` once
-        // the two need not agree any more.
-        if site.due || site.hidden && !site.told {
+        if self.at.site.due {
             self.site_comment();
         }
     }

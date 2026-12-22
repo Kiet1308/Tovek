@@ -291,7 +291,8 @@ fn escape(out: &mut Vec<u8>, byte: u8, next: Option<u8>) {
 /// the code behind them in another order than it runs.
 pub(super) fn hides(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}')
+        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// How many `=` the long brackets take a text can stand in as it is: prose of
