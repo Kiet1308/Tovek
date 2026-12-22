@@ -32,6 +32,8 @@ mod collapsed_conditional_stays_ssa;
 mod constructors_waiting_for_fields;
 #[path = "continue_past_final_break.rs"]
 mod continue_past_final_break;
+#[path = "copies_of_variables.rs"]
+mod copies_of_variables;
 #[path = "deinline_budget.rs"]
 mod deinline_budget;
 #[path = "deinline_declared_prefix.rs"]
