@@ -32,7 +32,7 @@ pub(super) struct Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Function,
-    /// The arm of an `if`, then what is behind its `else`.
+    /// The arm of an `if`, up to its `else`, and that up to what follows.
     Arm { split: u32, after: u32 },
     Else { after: u32 },
     Loop,
@@ -208,9 +208,8 @@ impl Checker<'_, '_> {
                     if block < split {
                         return Ok(());
                     }
-                    self.forget(frame.scope);
-                    let line = self.fresh();
-                    *self.top() = Frame { kind: Kind::Else { after }, end: after, base: line, line, since: 0, over: false, ..frame };
+                    self.close_list();
+                    self.open_list(Kind::Else { after }, after, frame.next);
                 }
                 Kind::Else { after } => {
                     if block < after {
