@@ -576,7 +576,10 @@ impl Builder<'_, '_> {
                 self.seen = Lines::default();
             }
             End::Return => {
-                let list = self.returned(op);
+                let mut list = self.returned(op);
+                if self.function == FnId(0) && self.work.open.is_empty() {
+                    list = self.module(list);
+                }
                 // Off the end of the function control returns anyway.
                 if !list.is_empty() || op.index() + 1 != self.ir.ops.len() {
                     self.draft(Stmt::Return(list), self.lines(op), 1, true);

@@ -7,6 +7,8 @@ use crate::deserializer::constant::Constant;
 /// How many `nil` a list may have between its items before nobody can have
 /// written it.
 const LONGEST_GAP: usize = 255;
+/// Luau takes 200 variables at a time.
+const VARIABLES: usize = 190;
 
 impl Builder<'_, '_> {
     pub(super) fn finish_literal(&mut self, id: LiteralId) {
@@ -145,5 +147,46 @@ impl Builder<'_, '_> {
             self.work.list.truncate(base);
         }
         List { start: start as u32, len: (self.tree.items.len() - start) as u32 }
+    }
+
+    /// A script that returns a table of functions is a module: they read best
+    /// as `function M.name()`, one below the other. What it returns then.
+    pub(super) fn module(&mut self, returned: List) -> List {
+        let &[value] = self.tree.list(returned) else { return returned };
+        let Expr::Table { items } = self.tree.expr(value) else { return returned };
+        let functions = self.tree.items[items.range()].iter();
+        let functions = functions.filter(|item| matches!(self.tree.expr(item.value), Expr::Function(_))).count();
+        let named = |item: &Item| matches!(item.key, Key::Name(name) if self.is_plain(name));
+        if functions < 2
+            || functions * 2 <= items.len as usize
+            || !self.tree.items[items.range()].iter().all(named)
+            || self.plan.vars.len() > VARIABLES
+        {
+            return returned;
+        }
+        self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
+        self.work.holds.push(NO_FUNCTION);
+        let module = Local(self.tree.locals.len() as u32 - 1);
+        // Its brackets went around all of it, so the first function that
+        // follows stands apart.
+        let mut lines = self.tree.lines_of(value);
+        for item in &self.tree.items[items.range()] {
+            if let Expr::Function(function) = self.tree.expr(item.value) {
+                lines.include(self.tree.functions[function.index()].lines);
+            }
+        }
+        let table = self.push(Expr::Table { items: List::EMPTY }, lines);
+        let (names, values) = (self.names(&[module]), self.list(&[table]));
+        self.seen = Lines::default();
+        self.draft(Stmt::Declare { names, values }, Lines::at(lines.first), 1, false);
+        for at in items.range() {
+            let Item { key: Key::Name(name), value, line } = self.tree.items[at] else { unreachable!("all are names") };
+            let base = self.local(module);
+            let target = self.push(Expr::Field { base, name }, Lines::default());
+            let (targets, values) = (self.list(&[target]), self.list(&[value]));
+            self.draft(Stmt::Assign { targets, values }, Lines::at(line), 1, false);
+        }
+        let module = self.local(module);
+        self.list(&[module])
     }
 }

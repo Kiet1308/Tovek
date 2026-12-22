@@ -279,6 +279,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("", "assert")) => return inner(first),
         Some(("", "typeof" | "type")) if count == 1 => return own("typeName", 60),
         Some(("", "getmetatable")) => return own("metatable", 60),
+        Some(("", "pcall" | "xpcall")) => return own("success", 85),
         Some(("", "setmetatable")) => return own("object", 58),
         Some(("coroutine", "running" | "create" | "wrap")) | Some(("task", "spawn" | "defer" | "delay")) => {
             return own("thread", 60);

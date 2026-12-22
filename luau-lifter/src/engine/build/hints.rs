@@ -139,7 +139,7 @@ impl Builder<'_, '_> {
         before.position(|(item, &store)| !self.is_something(item.value, store))
     }
 
-    fn is_plain(&self, name: Text) -> bool {
+    pub(super) fn is_plain(&self, name: Text) -> bool {
         crate::engine::program::is_name(self.bytes(name))
     }
 

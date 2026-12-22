@@ -422,7 +422,17 @@ fn choose(tree: &mut Tree, ready: &mut Vec<Id>, base: usize, wanted: Use, operan
     let mut at = kept;
     while at > base {
         at -= 2;
-        let (test, value) = (ready[at], single(tree, ready[at + 1]));
+        let (mut test, mut value) = (ready[at], single(tree, ready[at + 1]));
+        // `if x then b else false` for `if not x then false else b`: without
+        // the `if` it would be `not not x and b`.
+        if ready.len() == kept
+            && wanted == Use::Value
+            && tree.expr(value) == Expr::False
+            && let Expr::Unary { op: Unary::Not, value: bare } = tree.expr(test)
+            && !is_boolean(tree, bare)
+        {
+            (test, value, other) = (bare, other, value);
+        }
         if ready.len() == kept
             && let Some(id) = without_if(tree, test, value, other, wanted, operand, no_nan)
         {

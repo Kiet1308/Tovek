@@ -93,10 +93,22 @@ impl Walk<'_, '_> {
             return Some(false);
         }
         if evidence == Frame::Variable || above || ir.lines.is_empty() && self.is_held(value, reader) {
+            if self.is_snapshot(maker, reader) {
+                return None;
+            }
             let asked = Asked { maker, end, reader, value, seen: *seen };
             return self.reads_well(&asked, waits).then_some(false);
         }
         (!self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
+    }
+
+    /// Where Luau copies this function again, an upvalue is a variable that its
+    /// reader takes behind the calls in between: they may have stored into it.
+    fn is_snapshot(&self, maker: OpId, reader: OpId) -> bool {
+        let ir = self.ir;
+        ir.copied
+            && matches!(ir.op(maker).effect, Effect::ReadUpvalue(_))
+            && ir.ops[maker.index()..reader.index()].iter().any(|op| op.effect == Effect::Call)
     }
 
     fn copies_variable(&self, copy: OpId) -> bool {
@@ -428,6 +440,8 @@ pub(super) fn evidence(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
         // The fast path of a library call reads a variable where it is.
         LOP_CALL if op.form == Form::Plain => Frame::Variable,
         LOP_SETLIST | LOP_CONCAT => Frame::Open,
+        // What is made for a store comes behind its table.
+        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN if ir.operands(reader)[0] != value && reg < ir.value(ir.operands(reader)[0]).reg => Frame::Variable,
         LOP_RETURN if op.reads.len() > 1 && makes_last(ir, reader) => Frame::Operand,
         _ if op.writes.len() == 1 => match reg.cmp(&ir.values[op.writes.start as usize].reg) {
             std::cmp::Ordering::Less => Frame::Variable,

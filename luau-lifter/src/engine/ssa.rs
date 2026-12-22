@@ -379,6 +379,9 @@ pub(in crate::engine) struct Ir<'a> {
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
+    /// A restored call names this function: Luau copies it there again, and what
+    /// is an upvalue here is a register then.
+    pub copied: bool,
 }
 
 impl Ir<'_> {
