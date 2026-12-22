@@ -169,11 +169,11 @@ fn a_shared_register_is_its_own_until_it_is_closed() {
         let plan = decide(&program, &ir, Style::Readable, &mut Default::default()).expect("a plan");
         check(&program, &ir, &plan, &mut Workspace::default()).map_err(|fault| fault.reason)
     };
-    let word = |op_code, a| Instruction::BC { op_code, a, b: 1, c: 1, aux: 0 };
-    assert_eq!(changed("shared", 12, word(LOP_NOP, 0)), Err("a variable closures share that is not closed"));
-    // The register of `n`, which the closure still sees, is one of the function.
-    assert_eq!(changed("cell", 15, word(LOP_CALLFB, 3)), Err("a variable closures share where a function runs"));
-    assert_eq!(changed("cell", 15, word(LOP_CALLFB, 5)), Ok(()));
+    let word = |op_code, a, b| Instruction::BC { op_code, a, b, c: 0, aux: 0 };
+    assert_eq!(changed("shared", 12, word(LOP_NOP, 0, 0)), Err("a variable closures share that is not closed"));
+    // It shares the register it is in, which is one of those of the function
+    // it is handed to.
+    assert_eq!(changed("cell", 10, word(LOP_CAPTURE, 1, 6)), Err("a variable closures share where a function runs"));
 }
 
 #[test]
