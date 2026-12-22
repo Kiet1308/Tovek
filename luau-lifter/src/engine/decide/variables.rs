@@ -163,11 +163,12 @@ impl Variables {
         for reg in 0..ir.parameters {
             self.held[usize::from(reg)] = (ValueId(u32::from(reg)), 0);
         }
+        let parameter = |value: ValueId| ir.value(value).reg.0 < ir.parameters;
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let range = ranges.of[at];
             for join in ir.joins(BlockId(at as u32)) {
                 if !plan.chosen[join.index()].known() || operands.forced[join.index()] {
-                    self.hold(ir, ranges, webs, join, range, false);
+                    self.hold(ir, ranges, webs, join, range, false, parameter(join));
                 }
             }
             for id in block.ops.range() {
@@ -180,20 +181,25 @@ impl Variables {
                         continue;
                     }
                     let value = ValueId(value as u32);
-                    let updates = op.writes.len() == 1 && self.updates(ir, operands, plan, op, value);
-                    self.hold(ir, ranges, webs, value, range, updates);
+                    // One that is read once may stand where it is read.
+                    let stays = operands.forced[value.index()] || ir.value(value).joined != 0;
+                    let updates = stays && op.writes.len() == 1 && self.updates(ir, operands, plan, op, value);
+                    self.hold(ir, ranges, webs, value, range, updates, stays && parameter(value));
                 }
             }
         }
     }
 
     /// Put a value into its register, and join it with the variable there.
-    fn hold(&mut self, ir: &Ir<'_>, ranges: &Ranges, webs: &mut Webs, value: ValueId, range: u32, updates: bool) {
+    fn hold(&mut self, ir: &Ir<'_>, ranges: &Ranges, webs: &mut Webs, value: ValueId, range: u32, updates: bool, kept: bool) {
         let reg = ir.value(value).reg;
-        let (old, around) = self.held[usize::from(reg.0)];
+        let (mut old, mut around) = self.held[usize::from(reg.0)];
+        if kept {
+            (old, around) = (ValueId(u32::from(reg.0)), 0);
+        }
         // What a loop reads again on its next turn is not stored there.
         let same = || ranges.encloses(around, range) && (!updates || ranges.around(around) == ranges.around(range));
-        if old.known() && (updates || reg.0 < ir.parameters) && same() {
+        if old.known() && (updates || kept) && same() {
             webs.join(old, value);
             self.held[usize::from(reg.0)].0 = value;
         } else {
