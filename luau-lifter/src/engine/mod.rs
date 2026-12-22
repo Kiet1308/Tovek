@@ -6,6 +6,8 @@
 mod analysis;
 mod bridge;
 #[allow(dead_code)]
+mod calls;
+#[allow(dead_code)]
 mod decide;
 #[doc(hidden)]
 pub mod lab;

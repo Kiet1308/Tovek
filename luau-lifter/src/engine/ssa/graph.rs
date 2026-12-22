@@ -155,10 +155,12 @@ impl Builder<'_, '_> {
             let written = &mut work.written[op.block.index()];
             (first..first.saturating_add(many)).for_each(|reg| written.insert(reg));
             if let Form::Restored(at) = op.form {
-                ir.restored[at as usize].results.iter().for_each(|reg| written.insert(reg.0));
+                let call = &ir.restored[at as usize];
+                call.results.iter().for_each(|reg| written.insert(reg.0));
                 for &word in &ir.code[op.pc.index()..op.end.index()] {
                     let (first, many) = clobbered(Word::from(word));
-                    (first..first.saturating_add(many)).for_each(|reg| written.insert(reg));
+                    let changed = (first..first.saturating_add(many)).filter(|&reg| !call.keeps.contains(&Reg(reg)));
+                    changed.for_each(|reg| written.insert(reg));
                 }
             }
         }
