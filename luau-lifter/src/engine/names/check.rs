@@ -10,7 +10,8 @@ use crate::engine::tree::{Expr, FnId, Id, Key, List, Local, NONE, Stmt, Tree};
 
 /// What is wrong with the names of a tree, one line for each kind and name.
 pub(in crate::engine) fn misread(tree: &Tree, names: &Names, strings: &[&[u8]]) -> Vec<String> {
-    let mut scopes = Scopes { tree, names, strings, bound: FxHashMap::default(), declared: Vec::new(), found: Vec::new() };
+    let mut scopes =
+        Scopes { tree, names, strings, bound: FxHashMap::default(), declared: Vec::new(), found: Vec::new() };
     if !tree.functions.is_empty() {
         scopes.function(FnId(0));
     }
@@ -131,7 +132,8 @@ impl<'a> Scopes<'a> {
         match statement {
             Stmt::Declare { names, values } => {
                 // `local function f` has its name within.
-                let function = names.len == 1 && matches!(self.tree.list(values), [value]
+                let function = names.len == 1
+                    && matches!(self.tree.list(values), [value]
                     if matches!(self.tree.expr(*value), Expr::Function(_)));
                 if function {
                     self.declare(names);

@@ -145,7 +145,9 @@ impl Builder<'_, '_> {
                 LOP_LOADB if word.c != 0 => target = jump(i32::from(word.c)),
                 LOP_GETUDATAKS => op = LOP_GETTABLEKS,
                 LOP_SETUDATAKS => (op, acts) = (LOP_SETTABLEKS, acts + 1),
-                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER => acts += 1,
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER => {
+                    acts += 1;
+                }
                 LOP_CALL | LOP_CALLFB => {
                     op = LOP_CALL;
                     acts += u32::from(word.c == 1);

@@ -125,8 +125,33 @@ impl Usage {
 
 /// Names that claim little: wrong, they still mislead nobody.
 fn neutral(name: &str) -> bool {
-    matches!(name, "count" | "data" | "dt" | "err" | "i" | "id" | "index" | "item" | "key" | "kind" | "len" | "length" | "n"
-        | "name" | "result" | "size" | "state" | "success" | "text" | "value" | "x" | "y" | "z" | "path")
+    matches!(
+        name,
+        "count"
+            | "data"
+            | "dt"
+            | "err"
+            | "i"
+            | "id"
+            | "index"
+            | "item"
+            | "key"
+            | "kind"
+            | "len"
+            | "length"
+            | "n"
+            | "name"
+            | "result"
+            | "size"
+            | "state"
+            | "success"
+            | "text"
+            | "value"
+            | "x"
+            | "y"
+            | "z"
+            | "path"
+    )
 }
 
 /// What different fields and methods of a variable must reach together. Many
@@ -166,7 +191,8 @@ impl Poll {
                 self.count(name, percent);
             } else if !self.shapes.iter().any(|&(seen, ..)| seen == usage.0) {
                 self.shapes.push((usage.0, name, percent));
-                let together: u16 = self.shapes.iter().filter(|shape| shape.1 == name).map(|shape| u16::from(shape.2)).sum();
+                let together: u16 =
+                    self.shapes.iter().filter(|shape| shape.1 == name).map(|shape| u16::from(shape.2)).sum();
                 if together >= AGREED {
                     self.count(name, together.min(100) as u8);
                 }
@@ -192,9 +218,15 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             Home::Counter(_) | Home::Each(..) => b'i',
         };
         let what = if weak { what.to_ascii_uppercase() } else { what };
-        let mut poll = Poll { start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(), best: None, shapes: Vec::new() };
+        let mut poll = Poll {
+            start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(),
+            best: None,
+            shapes: Vec::new(),
+        };
         namer.poll(local, &mut poll);
-        if let Some((_, name)) = poll.best && name != namer.pool.str(named.name) {
+        if let Some((_, name)) = poll.best
+            && name != namer.pool.str(named.name)
+        {
             let name: Word = namer.pool.word(name);
             namer.named[local.index()] = Named { name, rank: super::SETTLED, noun: true };
         }
@@ -230,7 +262,8 @@ impl<'t> Namer<'t> {
         match binding.home {
             Home::Parameter(index) => self.poll_parameter(FnId(binding.function), usize::from(index), poll),
             Home::Each(statement, index) => {
-                if let Some(over) = self.iterated(statement) && let Some((name, called)) = self.leaf(over)
+                if let Some(over) = self.iterated(statement)
+                    && let Some((name, called)) = self.leaf(over)
                     && let Some(last) = words::words(name).last()
                 {
                     let usage = poll.kind("gfw").lower(last).text(if called { "()" } else { "" });
@@ -252,7 +285,8 @@ impl<'t> Namer<'t> {
                     if let Some(usage) = self.written(poll.kind("a"), callee) {
                         poll.hear(usage.next().number(used.slot.into()));
                     }
-                    if let Is::Field { base, .. } = self.is(callee) && let Some(usage) = self.written(poll.kind("ap"), base)
+                    if let Is::Field { base, .. } = self.is(callee)
+                        && let Some(usage) = self.written(poll.kind("ap"), base)
                         && let Some(usage) = self.written(usage.text("."), callee)
                     {
                         poll.hear(usage.next().number(used.slot.into()));
@@ -282,12 +316,16 @@ impl<'t> Namer<'t> {
     fn poll_parameter(&self, function: FnId, index: usize, poll: &mut Poll) {
         let parameters = &self.tree.bindings[self.tree.functions[function.index()].parameters.range()];
         // The object of a method is not counted.
-        let method = parameters.first().is_some_and(|&first| self.receivers[function.index()] != Receiver::None || self.name(first).0 == "self");
+        let method = parameters
+            .first()
+            .is_some_and(|&first| self.receivers[function.index()] != Receiver::None || self.name(first).0 == "self");
         let Some(index) = index.checked_sub(method.into()) else { return };
         let count = parameters.len() - usize::from(method);
         let place = self.census.functions[function.index()].place;
         let name = self.function_name(function).or(match place {
-            Place::Local(local) => Some(self.name(local)).filter(|&(name, rank)| rank != 0 && !words::generated(name)).map(|(name, _)| name),
+            Place::Local(local) => Some(self.name(local))
+                .filter(|&(name, rank)| rank != 0 && !words::generated(name))
+                .map(|(name, _)| name),
             _ => None,
         });
         if let Some(name) = name.filter(|name| !name.is_empty()) {
@@ -308,7 +346,8 @@ impl<'t> Namer<'t> {
                 if let Some(usage) = self.written(poll.kind("cb"), callee) {
                     poll.hear(end(usage));
                 }
-                if let Is::Field { base, .. } = self.is(callee) && let Some(usage) = self.written(poll.kind("cbp"), base)
+                if let Is::Field { base, .. } = self.is(callee)
+                    && let Some(usage) = self.written(poll.kind("cbp"), base)
                     && let Some(usage) = self.written(usage.text("."), callee)
                 {
                     poll.hear(end(usage));
@@ -335,7 +374,8 @@ impl<'t> Namer<'t> {
                 let Some(usage) = self.written(poll.kind("ic"), callee) else { return };
                 poll.hear(with(usage.next()));
                 if let Some(first) = self.argument(value, 0)
-                    && let Some(usage) = self.written(poll.kind("ica"), callee).and_then(|usage| self.written(usage.next(), first))
+                    && let Some(usage) =
+                        self.written(poll.kind("ica"), callee).and_then(|usage| self.written(usage.next(), first))
                 {
                     poll.hear(with(usage));
                 }
