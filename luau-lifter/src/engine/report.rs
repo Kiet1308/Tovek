@@ -126,9 +126,9 @@ impl Seen {
             .collect()
     }
 
-    pub fn calls(&self, strings: &[&[u8]]) -> RestoredCalls {
-        let holds = self.holds();
+    pub fn calls(&self) -> RestoredCalls {
         let (mut helpers, mut owners) = (BTreeMap::new(), BTreeMap::new());
+        let proto = |function: FnId| self.tree.functions[function.index()].proto as usize;
         // The functions around the place, and where they end.
         let mut around = vec![(usize::MAX, FnId(0))];
         for event in &self.events {
@@ -138,52 +138,31 @@ impl Seen {
             match event.what {
                 What::Function { function, .. } => around.push((event.end.byte, function)),
                 What::Call(call) => {
-                    let Expr::Call { callee, count, .. } = self.tree.expr(call) else { continue };
-                    let Expr::Local(local) = self.tree.expr(callee) else { continue };
-                    let Some(&helper) = holds.get(&local) else { continue };
-                    let proto = |function: FnId| self.tree.functions[function.index()].proto as usize;
-                    *helpers.entry((proto(helper), local)).or_default() += 1;
+                    let (helper, arguments) = self.called(call);
+                    let shown = &self.text[event.start.byte..event.end.byte];
+                    let name = shown.split('(').next().unwrap_or(shown);
+                    helpers.entry(helper).or_insert_with(|| (name.to_owned(), 0)).1 += 1;
                     let owner = around.last().map_or(FnId(0), |&(_, function)| function);
-                    *owners.entry((proto(owner), proto(helper), usize::from(count))).or_default() += 1;
+                    *owners.entry((proto(owner), proto(helper), arguments)).or_default() += 1;
                 }
                 _ => {}
             }
         }
-        let mut by_helper: Vec<_> = helpers
-            .into_iter()
-            .map(|((proto, local), calls)| HelperCalls { proto, helper: self.name(strings, local), calls })
-            .collect();
+        let by_helper = helpers.into_iter();
+        let mut by_helper: Vec<_> =
+            by_helper.map(|(function, (helper, calls))| HelperCalls { proto: proto(function), helper, calls }).collect();
         by_helper.sort_unstable();
         let by_owner = owners.into_iter();
         let by_owner = by_owner.map(|((owner, helper, arguments), calls)| OwnedCalls { owner, helper, arguments, calls });
         RestoredCalls { by_lines: self.by_lines, by_helper, by_owner: by_owner.collect() }
     }
 
-    /// The function each variable is given where one is.
-    fn holds(&self) -> BTreeMap<Local, FnId> {
-        let mut holds = BTreeMap::new();
-        for stmt in &self.tree.stmts {
-            let mut hold = |local: Local, value: Id| {
-                if let Expr::Function(function) = self.tree.expr(value) {
-                    holds.insert(local, function);
-                }
-            };
-            match *stmt {
-                Stmt::Declare { names, values } => {
-                    let names = &self.tree.bindings[names.range()];
-                    names.iter().zip(self.tree.list(values)).for_each(|(&name, &value)| hold(name, value));
-                }
-                Stmt::Assign { targets, values } => {
-                    for (&target, &value) in self.tree.list(targets).iter().zip(self.tree.list(values)) {
-                        if let Expr::Local(local) = self.tree.expr(target) {
-                            hold(local, value);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        holds
+    /// The function a restored call calls, and how many arguments are written.
+    fn called(&self, call: Id) -> (FnId, usize) {
+        let restored = &self.tree.restored;
+        let at = restored.binary_search_by_key(&call, |&(call, _)| call).expect("a call that was put back");
+        let Expr::Call { count, .. } = self.tree.expr(call) else { unreachable!("a call") };
+        (restored[at].1, usize::from(count))
     }
 
     fn name(&self, strings: &[&[u8]], local: Local) -> String {
