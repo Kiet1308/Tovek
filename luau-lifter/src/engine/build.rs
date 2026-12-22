@@ -581,18 +581,6 @@ impl Builder<'_, '_> {
     /// `drafts[body..]` is what the exits skip.
     fn close_tail(&mut self, id: TailId, start: usize, body: usize) {
         match self.plan.tails[id.index()].how {
-            // The constants stand above everything that may leave.
-            How::Hoist => {
-                let count = self.work.drafts.len() - body;
-                self.work.drafts[start..].rotate_right(count);
-            }
-            How::Unset(value) => {
-                let left = self.chosen(value);
-                let right = self.push(Expr::Nil, Lines::default());
-                let test = self.push(Expr::Binary { op: Binary::Equal, left, right }, Lines::default());
-                self.enclose_if(test, body);
-            }
-            How::Repeat => self.fail(self.op, "a statement on several ways"),
             How::Flag(var) => {
                 let value = self.local(self.work.locals[var.index()]);
                 let test = self.negate(value);

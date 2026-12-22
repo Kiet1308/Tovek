@@ -71,7 +71,6 @@ fn text(ir: &Ir<'_>, plan: &Plan) -> String {
                     open.push((tail.join.0, "}".into(), None));
                 }
                 How::Further(flag) => out += &format!("if{}{{break}}", flag.0),
-                _ => panic!("another tail"),
             }
             false
         });
@@ -86,7 +85,6 @@ fn text(ir: &Ir<'_>, plan: &Plan) -> String {
             Leave::Return(_) => "return".into(),
             Leave::Past(id) => match plan.tails[id.index()].how {
                 How::Flag(flag) | How::Further(flag) => format!("set{}", flag.0),
-                _ => panic!("another tail"),
             },
         };
         match plan.ends[at as usize] {

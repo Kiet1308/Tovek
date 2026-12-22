@@ -32,7 +32,6 @@ impl Checker<'_, '_> {
         let (flag, further) = match how {
             How::Flag(flag) => (flag, false),
             How::Further(flag) => (flag, true),
-            _ => return self.fault(at, "a jump past code"),
         };
         if self.work.vars.get(flag.index()).is_none_or(|known| known.values != 0) || tail < body || join < tail {
             return self.fault(at, "a flag that is another variable too");

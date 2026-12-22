@@ -157,13 +157,6 @@ pub(in crate::engine) struct Tail {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) enum How {
-    /// The tail only loads constants: they are stored above the body.
-    Hoist,
-    /// `if v == nil then tail end` for the variable of this join: every exit
-    /// brings it a value that is not nil.
-    Unset(ValueId),
-    /// The one statement of the tail is written on every way that gets there.
-    Repeat,
     /// `if not found then tail end`, with a flag the exits set. Several tails
     /// can have one: an exit out of more than one statement skips the rest of
     /// each. The first of them declares it, `false`, above its body.
@@ -478,7 +471,7 @@ impl Plan {
     fn make_flags(&mut self) {
         let base = self.vars.len() as u32;
         for tail in &mut self.tails {
-            let (How::Flag(var) | How::Further(var)) = &mut tail.how else { continue };
+            let (How::Flag(var) | How::Further(var)) = &mut tail.how;
             var.0 += base;
             // Their tail declares them.
             let flag = Var { home: Home::At(OpId::NONE), reg: Reg(u8::MAX), range: RangeId::NONE, shared: false, invented: true };
