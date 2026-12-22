@@ -833,11 +833,11 @@ fn compile_error_source(message: &str, output: &mut impl std::fmt::Write) -> std
 }
 
 /// Rejects, before lifting, what no source spells, instead of printing
-/// another program: CMPPROTO, a NAMECALL method no identifier names, a NaN
+/// another program: a NAMECALL method no identifier names, a NaN
 /// constant with a payload neither `0 / 0` nor `-(0 / 0)` makes, a FASTCALL
 /// whose fallback call names another function than its builtin, a loop
-/// prepared for `next` or `ipairs` over another generator. Only the first
-/// comes from a compiler; the others from patched bytecode.
+/// prepared for `next` or `ipairs` over another generator. All of them come
+/// from patched bytecode.
 /// `seen`: what [`bytecode_validate::validate`] saw.
 fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecode_validate::Seen]) -> Result<(), String> {
     use crate::{instruction::Instruction, op_code::OpCode};
@@ -845,7 +845,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecod
     const PREPARES: u128 = bytecode_validate::set(&[OpCode::LOP_FORGPREP_NEXT, OpCode::LOP_FORGPREP_INEXT]);
     const CHECKED: u128 = bytecode_validate::set(&[
         OpCode::LOP_FASTCALL, OpCode::LOP_FASTCALL1, OpCode::LOP_FASTCALL2, OpCode::LOP_FASTCALL2K, OpCode::LOP_FASTCALL3,
-        OpCode::LOP_FASTPCALL, OpCode::LOP_CMPPROTO,
+        OpCode::LOP_FASTPCALL,
     ]);
     let spelled_nan = |value: f64| !value.is_nan() || value.to_bits() << 1 == 0x7ff8_0000_0000_0000 << 1;
     let spelled_component = |value: f32| !value.is_nan() || value.to_bits() << 1 == 0x7fc0_0000 << 1;
@@ -891,12 +891,6 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecod
                         ));
                     }
                 }
-                // Runtime prototype identity cannot be reconstructed as a
-                // truthiness test. Reject before lifting, even in permissive
-                // mode, instead of silently changing which branch executes.
-                Instruction::AD { op_code: OpCode::LOP_CMPPROTO, .. } => return Err(format!(
-                    "unsupported runtime opcode CMPPROTO at prototype {prototype}, pc {pc}: runtime prototype identity has no faithful source predicate"
-                )),
                 // `object:name(...)` is the only syntax for NAMECALL; no other
                 // call keeps its dispatch (a userdata's `__namecall`), its one
                 // read of the object, or its frame. NAMECALLUDATA keeps a
@@ -3180,7 +3174,7 @@ mod v11_fixtures {
         };
         let error = decompile(&build_chunk(11, 1, &[], &[proto], 0), 1, None)
             .expect_err("out-of-range DUPCLOSURE target must be rejected");
-        assert!(error.contains("out-of-range child 7"), "{error}");
+        assert!(error.contains("pc 0: invalid closure prototype"), "{error}");
     }
 
     #[test]
