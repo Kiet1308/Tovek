@@ -566,8 +566,8 @@ impl<'t> Namer<'t> {
         let mut fill = |value: Id| -> Fill {
             let own = match self.local(value) {
                 Some(local) => {
-                    let named = self.named[local.index()];
-                    let own = Own { name: self.pool.str(named.name).to_owned().into(), rank: named.rank, noun: named.noun };
+                    let (name, rank) = self.name(local);
+                    let own = Own { name: name.to_owned().into(), rank, noun: self.named[local.index()].noun };
                     Some(own).filter(|own| own.rank > own::TYPE)
                 }
                 None => own::name(self, value),
@@ -607,8 +607,11 @@ impl<'t> Namer<'t> {
             truths += u32::from(self.bare(value) == Expr::True);
             let made = matches!(self.bare(value), Expr::Call { .. }) && matches!(self.callee(value), Some((_, "createElement")));
             elements += if made { 1 + u32::from(used.has(LOOP)) } else { 0 };
-            values.note(fill(value));
-            if let Some(key) = key {
+            // Once two have different names the rest does not count.
+            if values != Agreed::Not {
+                values.note(fill(value));
+            }
+            if let Some(key) = key && keys != Agreed::Not {
                 // `list[#list + 1] = value` has no keys.
                 let next = matches!(self.bare(key), Expr::Binary { left, .. } if matches!(self.bare(left), Expr::Unary { op: Unary::Length, .. }));
                 if !next {

@@ -202,29 +202,26 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
 }
 
 impl<'t> Namer<'t> {
-    /// The last name of a path: of a call that of its callee and `()`.
-    fn leaf(&self, value: Id) -> Option<(String, bool)> {
-        let plain = |name: &str| Some((name.to_owned(), false));
+    /// The last name of a path, and whether that is called.
+    fn leaf(&self, value: Id) -> Option<(&str, bool)> {
         match self.is(value) {
             Is::Variable => {
                 let (name, rank) = self.name(self.local(value)?);
-                if rank == 0 || name == "_" || words::generated(name) { None } else { plain(name) }
+                (rank != 0 && name != "_" && !words::generated(name)).then_some((name, false))
             }
-            Is::Global(name) | Is::Field { key: name, .. } => plain(own::text(name)),
-            Is::Call { callee, .. } => Some((self.leaf(callee).filter(|leaf| !leaf.1).map(|leaf| leaf.0)?, true)),
-            Is::Method { name, count, .. } => {
-                match (count, self.argument(value, 0).map(|first| self.is(first))) {
-                    (1, Some(Is::String(name))) => plain(own::text(name)),
-                    _ => Some((own::text(name).to_owned(), true)),
-                }
-            }
+            Is::Global(name) | Is::Field { key: name, .. } => Some((own::text(name), false)),
+            Is::Call { callee, .. } => self.leaf(callee).filter(|leaf| !leaf.1).map(|leaf| (leaf.0, true)),
+            Is::Method { name, count, .. } => match (count, self.argument(value, 0).map(|first| self.is(first))) {
+                (1, Some(Is::String(name))) => Some((own::text(name), false)),
+                _ => Some((own::text(name), true)),
+            },
             _ => None,
         }
     }
 
     fn written(&self, usage: Usage, value: Id) -> Option<Usage> {
         let (name, call) = self.leaf(value)?;
-        let usage = usage.text(&name);
+        let usage = usage.text(name);
         Some(if call { usage.text("()") } else { usage })
     }
 
@@ -233,11 +230,11 @@ impl<'t> Namer<'t> {
         match binding.home {
             Home::Parameter(index) => self.poll_parameter(FnId(binding.function), usize::from(index), poll),
             Home::Each(statement, index) => {
-                if let Some(over) = self.iterated(statement) && let Some((name, _)) = self.leaf(over)
-                    && let Some(last) = words::words(&name).last()
+                if let Some(over) = self.iterated(statement) && let Some((name, called)) = self.leaf(over)
+                    && let Some(last) = words::words(name).last()
                 {
-                    let last = if matches!(self.is(over), Is::Call { .. }) { last.to_owned() + "()" } else { last.to_owned() };
-                    poll.hear(poll.kind("gfw").lower(&last).next().number(index.into()));
+                    let usage = poll.kind("gfw").lower(last).text(if called { "()" } else { "" });
+                    poll.hear(usage.next().number(index.into()));
                 }
             }
             _ => {}

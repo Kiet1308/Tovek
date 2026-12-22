@@ -248,6 +248,58 @@ impl Builder<'_, '_> {
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
 
+    /// The values of a `return` that the jump at `from` goes to. What meets
+    /// there is what comes this way.
+    pub(super) fn returned_from(&mut self, from: OpId, id: OpId) -> List {
+        let ir = self.ir;
+        let (start, end) = (ir.op(from).block, ir.op(id).block);
+        // Between the two are only jumps.
+        let mut way = [EdgeId::NONE; 8];
+        let mut steps = 0;
+        for edge in ir.block(start).out.range() {
+            (way[0], steps) = (EdgeId(edge as u32), 1);
+            while ir.edges[way[steps - 1].index()].target != end {
+                let next = ir.block(ir.edges[way[steps - 1].index()].target);
+                if steps == way.len() || next.out.len() != 1 || next.ops.len() != 1 {
+                    steps = 0;
+                    break;
+                }
+                way[steps] = EdgeId(next.out.start);
+                steps += 1;
+            }
+            if steps != 0 {
+                break;
+            }
+        }
+        if steps == 0 {
+            self.fail(from, "a `return` the jump does not lead to");
+            return List::EMPTY;
+        }
+        let base = self.work.list.len();
+        for &read in self.plan.operands(ir.op(id)) {
+            let mut value = read;
+            for &edge in way[..steps].iter().rev() {
+                if matches!(ir.value(value).definition, Definition::Join { block, .. } if block == ir.edges[edge.index()].target) {
+                    value = ir.input(value, edge);
+                }
+            }
+            // A constant that is loaded there is written here as well.
+            if let Some(maker) = ir.maker(value)
+                && !self.plan.variable[value.index()].known()
+                && self.work.built[value.index()] == NONE
+                && matches!(ir.op(maker).code, LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK)
+            {
+                let constant = self.value(maker);
+                self.work.list.push(constant);
+                continue;
+            }
+            let value = self.chosen(value);
+            self.work.list.push(value);
+        }
+        self.cut_last(base, None);
+        self.take_list(base)
+    }
+
     /// The values of a `return`.
     pub(super) fn returned(&mut self, id: OpId) -> List {
         let base = self.work.list.len();

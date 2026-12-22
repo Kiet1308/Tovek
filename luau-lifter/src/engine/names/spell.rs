@@ -122,16 +122,21 @@ impl Speller<'_, '_> {
 
     /// Sorts the uses of globals and the recorded names by name and time.
     fn gather(&mut self) {
+        const UNSEEN: Word = Word(u32::MAX);
+        const NO_NAME: Word = Word(u32::MAX - 1);
+        let mut words = vec![UNSEEN; self.namer.strings.len() + self.namer.tree.texts.len()];
         let mut missing = false;
         let mut globals = Vec::with_capacity(self.namer.census.globals.len());
         for at in 0..self.namer.census.globals.len() {
-            let (name, time) = self.namer.census.globals[at];
-            let name = self.namer.tree.text(self.namer.strings, name);
-            if words::legal(name) {
-                let name = self.namer.pool.word(std::str::from_utf8(name).expect("letters"));
-                globals.push((name, time));
-            } else {
+            let (text, time) = self.namer.census.globals[at];
+            let word = &mut words[text.index()];
+            if *word == UNSEEN {
+                *word = self.namer.pool.spelled(text, self.namer.tree.text(self.namer.strings, text)).unwrap_or(NO_NAME);
+            }
+            if *word == NO_NAME {
                 missing = true;
+            } else {
+                globals.push((*word, time));
             }
         }
         // `getfenv(1)["not a name"]`.
@@ -243,7 +248,8 @@ impl Speller<'_, '_> {
             Is::Field { .. } => true,
             _ => false,
         };
-        let name = self.spelling(local);
+        let name = self.beside_builtins(local, named.name);
+        let name = self.namer.pool.str(name).to_owned();
         if vague(&name) || own::only_a_type(self.namer, binding.only) {
             return None;
         }
@@ -256,24 +262,32 @@ impl Speller<'_, '_> {
 
     fn guess(&mut self, local: Local) {
         let binding = self.namer.census.bindings[local.index()];
-        let mut name = self.spelling(local);
-        if matches!(binding.home, Home::Counter(_) | Home::Each(..)) && name == "i" {
-            for free in ["i", "j", "k"] {
+        let named = self.namer.named[local.index()];
+        let mut base = if named.rank == 0 {
+            self.namer.pool.word(if binding.home.is_parameter() { "p" } else { "v" })
+        } else {
+            self.beside_builtins(local, named.name)
+        };
+        if self.free(base, local, false) {
+            return self.take(local, base, None);
+        }
+        let name = self.namer.pool.str(base).to_owned();
+        if name == "i" && matches!(binding.home, Home::Counter(_) | Home::Each(..)) {
+            for free in ["j", "k"] {
                 let word = self.namer.pool.word(free);
                 if self.free(word, local, false) {
                     return self.take(local, word, None);
                 }
             }
         }
-        if name.is_empty() {
-            name = if matches!(binding.home, Home::Parameter(_)) { "p" } else { "v" }.to_owned();
+        // `Humanoid` in the head of a script, where that is taken.
+        if self.namer.keeps_spelling(local) && let Some(other) = words::camel(&name) {
+            base = self.namer.pool.word(other);
+            if self.free(base, local, false) {
+                return self.take(local, base, None);
+            }
         }
-        let mut base = self.namer.pool.word(name.clone());
-        if !self.free(base, local, false) && self.namer.keeps_spelling(local) && let Some(other) = words::camel(&name) {
-            name = other;
-            base = self.namer.pool.word(name.clone());
-        }
-        if !self.free(base, local, false) && binding.only != NONE {
+        if binding.only != NONE {
             for other in [self.private(binding.only, &name), self.qualified(binding.only, &name)].into_iter().flatten() {
                 let word = self.namer.pool.word(other);
                 if self.free(word, local, false) {
@@ -284,22 +298,18 @@ impl Speller<'_, '_> {
         self.settle(local, base, false);
     }
 
-    /// The name of a guess before it is made to fit: empty if there is none.
-    fn spelling(&mut self, local: Local) -> String {
-        let named = self.namer.named[local.index()];
-        if named.rank == 0 {
-            return String::new();
-        }
-        let name = self.namer.pool.str(named.name).to_owned();
-        let binding = self.namer.census.bindings[local.index()];
-        if !words::builtin(&name) {
+    /// A guess that is spelled like a builtin takes another word, but for
+    /// `local type = type`, which is called what it holds.
+    fn beside_builtins(&mut self, local: Local, name: Word) -> Word {
+        let text = self.namer.pool.str(name);
+        if !words::builtin(text) {
             return name;
         }
-        // `local type = type` is called what it holds.
-        if binding.only != NONE && matches!(self.namer.is(binding.only), Is::Global(global) if global == name.as_bytes()) {
+        let only = self.namer.census.bindings[local.index()].only;
+        if only != NONE && matches!(self.namer.is(only), Is::Global(global) if global == text.as_bytes()) {
             return name;
         }
-        words::beside_builtin(&name).unwrap_or(name)
+        words::beside_builtin(text).map_or(name, |other| self.namer.pool.word(other))
     }
 
     /// `_light` of `self._light`, where a visible variable is called `light`.
@@ -323,6 +333,6 @@ impl Speller<'_, '_> {
 
 /// Names a number is as good for as anything.
 fn vague(name: &str) -> bool {
-    name.is_empty() || super::weak(name) || words::generated(name)
+    super::weak(name) || words::generated(name)
         || matches!(name, "_" | "i" | "j" | "k" | "n" | "x" | "y" | "fn" | "key" | "values" | "item")
 }
