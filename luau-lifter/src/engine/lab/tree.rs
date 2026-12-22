@@ -5,7 +5,7 @@ use super::Job;
 use crate::{
     DecompileArtifact, DecompileFailure,
     deserializer::chunk::Chunk,
-    engine::{Request, bridge, print, tree},
+    engine::{Request, bridge, build::again, print, tree},
 };
 use std::cell::Cell;
 
@@ -27,13 +27,34 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         "print" => Some(printed),
         _ => return None,
     };
+    Some(match tap {
+        Some(tap) => through(job, compact, tap),
+        None => execute(job, compact),
+    })
+}
+
+/// Shows the final program of the old engine in its own way.
+pub(super) fn through(job: &Job, compact: bool, tap: Tap) -> Result<String, String> {
+    TAP.set(Some(tap));
+    let done = execute(job, compact);
+    TAP.set(None);
+    done
+}
+
+fn execute(job: &Job, compact: bool) -> Result<String, String> {
     let options = crate::DecompileOptions { compact_style: compact, ..Default::default() };
     let request = Request { script_name: job.name, settings: options.into(), ..Request::new(job.bytecode, job.key) };
-    TAP.set(tap);
     // The one comment of the old printer that has no place in the tree.
-    let done = request.execute().map(|done| done.source.replace(" -- parallel", "")).map_err(|failure| failure.message);
-    TAP.set(None);
-    Some(done)
+    request.execute().map(|done| done.source.replace(" -- parallel", "")).map_err(|failure| failure.message)
+}
+
+pub(super) fn shaped(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
+    let bridge::Bridged { mut tree, mut names, .. } = bridge::bridge(body, &chunk.string_table)?;
+    again(&mut tree, false);
+    let counter = tree::Text((chunk.string_table.len() + tree.texts.len()) as u32);
+    tree.texts.push("i".into());
+    names.of.resize(tree.locals.len(), counter);
+    print::print(&tree, &names, &chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
 }
 
 /// The new printer behind the bridge.

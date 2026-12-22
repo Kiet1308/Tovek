@@ -9,7 +9,10 @@
 //! again in their new place, one after the other. So nothing walks a finished
 //! function, and what is moved gets less nested each time.
 
+pub(in crate::engine) mod again;
 mod alike;
+#[cfg(test)]
+mod tests;
 
 use super::{select::*, *};
 use alike::{Alike, find_repeats};
@@ -64,10 +67,13 @@ impl Builder<'_, '_> {
         if empty && other == self.work.drafts.len() {
             return self.close_idle(test, head);
         }
-        let test = self.condition(test, !empty);
+        let test = self.condition(test, true);
         let line = self.arm_line(head);
-        let other = if empty { self.work.drafts.len() } else { other };
-        self.shaper().branch(test, line, arm, other);
+        if empty {
+            self.shaper().unless(test, line, arm);
+        } else {
+            self.shaper().branch(test, line, arm, other);
+        }
     }
 
     /// `if test then drafts[start..] end`, for a test no jump makes.
@@ -156,15 +162,30 @@ struct Shaper<'x> {
 impl Shaper<'_> {
     // ---- an `if`
 
-    /// `if test then drafts[arm..other] else drafts[other..] end`; the arm is
-    /// not empty.
+    /// `if test then else drafts[start..] end`.
+    fn unless(&mut self, test: Id, line: u32, start: usize) {
+        let end = self.drafts.len();
+        // `elseif x == 3 then` with nothing below it, on the way to `x == 4`.
+        if self.is_one_if(start)
+            && let Stmt::If { arms, other } = self.drafts[start].stmt
+            && (arms.len > 1 || !other.is_empty())
+            && alike(self.tree, test, self.arms[arms.range().end - 1].test)
+        {
+            return self.branch(test, line, start, start);
+        }
+        let test = negate(self.tree, test, Use::Test, self.no_nan);
+        self.branch(test, line, start, end);
+    }
+
+    /// `if test then drafts[arm..other] else drafts[other..] end`.
     fn branch(&mut self, mut test: Id, line: u32, arm: usize, mut other: usize) {
         let mut header = lines_in(self.tree, test);
         header.include(Lines::at(line));
+        let leaves = |shaper: &Self, other: usize| other > arm && shaper.drafts[other - 1].leaves;
         if other == self.drafts.len() && self.joins_inner(test, header, line, arm) {
             return;
         }
-        if other < self.drafts.len() && !self.drafts[other - 1].leaves {
+        if other > arm && other < self.drafts.len() && !leaves(self, other) {
             // The positive test first, unless that puts a short arm below a
             // long one.
             if let Expr::Unary { op: Unary::Not, value } = self.tree.expr(test)
@@ -179,7 +200,7 @@ impl Shaper<'_> {
                 other = arm + self.drafts.len() - other;
             }
         }
-        if other < self.drafts.len() && self.drafts[other - 1].leaves && self.roomy {
+        if other < self.drafts.len() && leaves(self, other) && self.roomy {
             // What follows an arm that leaves needs no `else`.
             let then = self.close(arm, other, Around::Arm);
             self.drafts[arm] = self.one_arm(test, line, header, then);
@@ -190,7 +211,7 @@ impl Shaper<'_> {
         let end = self.drafts.len();
         let mut taken = other;
         let mut alternative = List::EMPTY;
-        let mut last = self.drafts[other - 1].span.last;
+        let mut last = if other > arm { self.drafts[other - 1].span.last } else { header.last };
         while taken < end {
             let Draft { stmt: Stmt::If { other: behind, .. }, span, .. } = self.drafts[taken] else { break };
             if taken + 1 == end {
@@ -684,32 +705,46 @@ impl Shaper<'_> {
         let Some(&Draft { stmt: Stmt::If { arms: above, .. }, span, .. }) = self.done.last() else { return false };
         let known = span.known() && draft.span.known();
         // No room for an `end` between them.
-        if known && draft.span.first <= span.last {
+        if known && draft.span.first <= span.last && span.first != span.last {
             return true;
         }
-        let first = self.arms[arms.range().end - 1].test;
-        let Some(tested) = scrutinee(self.tree, first) else { return false };
-        let same = |test| scrutinee(self.tree, test).is_some_and(|other| Alike::new(self.tree).values(tested, other));
-        if !same(self.tree.arms[above.range().end - 1].test) {
+        let first = |arms: List| self.arms[arms.range().end - 1].test;
+        let tested = first(arms);
+        let last = self.tree.arms[above.range().end - 1];
+        if !alike(self.tree, last.test, tested) {
             return false;
         }
-        if !known {
+        // One line between them is an `end`, or blank above the `elseif`.
+        let between = |span: Lines, body: List, next: Lines| {
+            if self.closes(body) { 0 } else { next.first.saturating_sub(span.last) }
+        };
+        if !known || between(span, last.body, draft.span) == 0 {
             return true;
         }
-        if draft.span.first != span.last + 1 {
+        if between(span, last.body, draft.span) > 1 {
             return false;
         }
         let mut row = above.len + arms.len;
         let mut last = draft;
         for &next in self.todo.iter().rev() {
-            let Stmt::If { arms, .. } = next.stmt else { break };
-            if row >= ROW || !self.arms_leave(last.stmt) || next.span.first > last.span.last + 1 || !same(self.arms[arms.range().end - 1].test) {
+            let (Stmt::If { arms: own, .. }, Stmt::If { arms, .. }) = (last.stmt, next.stmt) else { break };
+            let body = self.arms[own.start as usize].body;
+            if row >= ROW || !self.arms_leave(last.stmt) || between(last.span, body, next.span) > 1 || !alike(self.tree, tested, first(arms)) {
                 break;
             }
             row += arms.len;
             last = next;
         }
         row >= ROW
+    }
+
+    /// Whether brackets may stand on lines of their own at the end of a block:
+    /// nothing tells their number.
+    fn closes(&self, body: List) -> bool {
+        body.last().is_some_and(|last| {
+            let Closed { span, .. } = self.closed[last];
+            span.first != span.last && matches!(self.tree.stmts[last], Stmt::Return(_) | Stmt::Call(_))
+        })
     }
 
     /// The last `if` of the body of a loop: its test, or the first parts of it,
@@ -781,6 +816,11 @@ impl Shaper<'_> {
     }
 }
 
+/// Both compare one thing with something: `x.kind == 1`, `x.kind == 2`.
+fn alike(tree: &Tree, a: Id, b: Id) -> bool {
+    scrutinee(tree, a).zip(scrutinee(tree, b)).is_some_and(|(a, b)| Alike::new(tree).values(a, b))
+}
+
 /// `x.kind` of `x.kind == 1 or ..`.
 fn scrutinee(tree: &Tree, test: Id) -> Option<Id> {
     let test = match tree.expr(test) {
@@ -789,8 +829,7 @@ fn scrutinee(tree: &Tree, test: Id) -> Option<Id> {
     };
     match tree.expr(test) {
         Expr::Binary { op: Binary::Equal, left, right }
-            if is_literal(tree, right)
-                && matches!(tree.expr(left), Expr::Local(_) | Expr::Global(_) | Expr::Field { .. } | Expr::Index { .. }) =>
+            if is_plain(tree, right) || matches!(tree.expr(right), Expr::Global(_) | Expr::Field { .. }) =>
         {
             Some(left)
         }

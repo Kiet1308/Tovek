@@ -19,6 +19,8 @@ mod table;
 mod tests;
 mod value;
 
+pub(in crate::engine) use shape::again::again;
+
 use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
 
