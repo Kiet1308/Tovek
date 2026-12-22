@@ -1623,13 +1623,29 @@ fn split_shared_loop_headers(function: &mut Function) {
                 return None;
             }
             // The inner loop leaves only into the others: its `break` and its
-            // failed condition reach the outer loop's `until`.
-            let leaves_into_others = |nodes: &FxHashSet<NodeIndex>| nodes.iter().all(|&node| {
-                function.successor_blocks(node).all(|target| {
-                    target == header || nodes.contains(&target)
-                        || distinct.iter().any(|other| *other != nodes && other.contains(&target))
-                })
-            });
+            // failed condition reach the outer loop's single post-inner-loop
+            // continuation (`until`), and every outer latch is reached through
+            // that continuation rather than through sibling `if/elseif` arms
+            // of a single multi-`continue` loop.
+            let leaves_into_others = |nodes: &FxHashSet<NodeIndex>| {
+                let mut exits = FxHashSet::default();
+                for &node in nodes {
+                    for target in function.successor_blocks(node) {
+                        if target == header || nodes.contains(&target) {
+                            continue;
+                        }
+                        if !distinct.iter().any(|other| *other != nodes && other.contains(&target)) {
+                            return false;
+                        }
+                        exits.insert(target);
+                    }
+                }
+                let mut iter = exits.into_iter();
+                let (Some(exit), None) = (iter.next(), iter.next()) else {
+                    return false;
+                };
+                distinct.iter().all(|other| *other == nodes || other.contains(&exit))
+            };
             // Of several the innermost: its back edge stands first in the code.
             let inner = distinct.iter().copied().find(|nodes| leaves_into_others(nodes))?;
             let inner_latches = latches.iter().zip(&loops).filter(|(_, nodes)| *nodes == inner).map(|(&latch, _)| latch);
@@ -3849,5 +3865,73 @@ mod fresh_closure_gate_tests {
         assert!(!may_print_shared_fresh_closures(&chunk(computed, true), false));
         let reference = makes_closure(vec![ad(LOP_LOADK, 2, 0)], bc(LOP_CAPTURE, 1, 2));
         assert!(!may_print_shared_fresh_closures(&chunk(reference, true), false));
+    }
+}
+
+#[cfg(test)]
+mod shared_loop_header_tests {
+    use super::*;
+    use cfg::block::{BlockEdge, BranchType};
+
+    #[test]
+    fn multi_continue_dispatch_loop_does_not_split_shared_header() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let header = function.new_block();
+        let arm_left = function.new_block();
+        let arm_right = function.new_block();
+        let latch_a = function.new_block();
+        let latch_b = function.new_block();
+        let latch_c = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(entry);
+        function.set_edges(entry, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(header, vec![
+            (arm_left, BlockEdge::new(BranchType::Then)),
+            (arm_right, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(arm_left, vec![
+            (latch_a, BlockEdge::new(BranchType::Then)),
+            (exit, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(arm_right, vec![
+            (latch_b, BlockEdge::new(BranchType::Then)),
+            (latch_c, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(latch_a, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(latch_b, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(latch_c, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+
+        let before = function.graph().node_count();
+        split_shared_loop_headers(&mut function);
+        assert_eq!(function.graph().node_count(), before);
+    }
+
+    #[test]
+    fn nested_repeat_while_shared_header_still_splits() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let header = function.new_block();
+        let inner_body = function.new_block();
+        let outer_until = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(entry);
+        function.set_edges(entry, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(header, vec![
+            (inner_body, BlockEdge::new(BranchType::Then)),
+            (outer_until, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(inner_body, vec![
+            (header, BlockEdge::new(BranchType::Then)),
+            (outer_until, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(outer_until, vec![
+            (exit, BlockEdge::new(BranchType::Then)),
+            (header, BlockEdge::new(BranchType::Else)),
+        ]);
+
+        let before = function.graph().node_count();
+        split_shared_loop_headers(&mut function);
+        assert_eq!(function.graph().node_count(), before + 1);
     }
 }
