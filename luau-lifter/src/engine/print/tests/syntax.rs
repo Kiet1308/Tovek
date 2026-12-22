@@ -412,6 +412,31 @@ fn length_is_no_depth() {
     std::thread::Builder::new().stack_size(512 << 10).spawn(run).unwrap().join().unwrap();
 }
 
+/// Nor is the row walked again for every call in it, which would take minutes.
+#[test]
+fn many_calls_in_a_row_take_a_moment() {
+    const COUNT: usize = 20_000;
+    let row = |link: &dyn Fn(&Build, Id, u32) -> Id| {
+        let b = Build::default();
+        let calls = (1..=COUNT as u32).fold(b.global("x"), |before, at| b.one(link(&b, before, at)));
+        let Expr::One(last) = b.0.borrow().tree.expr(calls) else { unreachable!("made above") };
+        let body = [b.run(last)];
+        b.finish(&body);
+        let start = std::time::Instant::now();
+        let text = b.with(|tree, names, strings| print(tree, names, strings, &Spelling::default(), usize::MAX));
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        text.expect("no limit").lines().count()
+    };
+    let run = move || {
+        // The arguments of the last calls stand on lines of their own.
+        assert!(row(&|b, f, _| b.call(b.field(f, "y"), &[b.global("a"), b.global("b")])) > COUNT);
+        assert_eq!(row(&|b, x, _| b.method(x, "Go", &[b.global("a"), b.global("b")])), COUNT);
+        let told = row(&|b, x, at| b.parts(b.on(at, b.method(x, "Go", &[])), &[(RECEIVER, at)]));
+        assert_eq!(told, COUNT);
+    };
+    std::thread::Builder::new().stack_size(256 << 20).spawn(run).unwrap().join().unwrap();
+}
+
 /// Luau parses no expression deeper than a thousand levels.
 #[test]
 fn the_deepest_program_fits_a_small_stack() {

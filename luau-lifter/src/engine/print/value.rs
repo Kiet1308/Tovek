@@ -80,7 +80,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Expr::Local(local) => self.local(local, Role::Read),
             Expr::Global(name) => return self.global(name),
             Expr::Field { .. } | Expr::Index { .. } => return self.path(id),
-            Expr::Call { args, count, .. } => return self.call(id, args, count, Self::call_as),
+            Expr::Call { callee, args, count, .. } => return self.call(id, Some(callee), args, count, Self::call_as),
             Expr::Method { .. } => return self.method(id, true),
             Expr::Function(_) => return self.function(id, Kind::Anonymous, 0..0),
             Expr::Table { items } => return self.table(id, items),
@@ -205,8 +205,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- calls
 
     /// Prints a call with its arguments laid out the first way that fits. A
-    /// call gets [`GROUP`] columns wherever it starts.
-    fn call(&mut self, id: Id, args: u32, count: u16, print: fn(&mut Self, Id, Layout) -> Print) -> Print {
+    /// call gets [`GROUP`] columns wherever it starts. `before`: what `print`
+    /// writes in front of the arguments, if that is more than a name.
+    fn call(
+        &mut self,
+        id: Id,
+        before: Option<Id>,
+        args: u32,
+        count: u16,
+        print: fn(&mut Self, Id, Layout) -> Print,
+    ) -> Print {
         let args = List { start: args, len: u32::from(count) };
         if self.source.arguments_on_lines(id, args) {
             if count == 1 {
@@ -224,6 +232,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if self.trying() || !breaks {
             return print(self, id, Layout::Flat);
         }
+        if before.is_some_and(|before| self.outgrows(before)) {
+            return print(self, id, Layout::Lines);
+        }
         let room = self.room(WIDTH).max(GROUP);
         if self.fits(Mode::Loose, room, 0, |p| print(p, id, Layout::Flat))? {
             return Ok(());
@@ -233,6 +244,22 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         print(self, id, Layout::Lines)
+    }
+
+    /// Whether more calls, fields and indexes follow each other than a line has
+    /// columns. Every try would go down all of them to fail.
+    fn outgrows(&self, mut id: Id) -> bool {
+        (0..WIDTH).all(|_| {
+            id = match self.tree.expr(id) {
+                Expr::One(before)
+                | Expr::Field { base: before, .. }
+                | Expr::Index { base: before, .. }
+                | Expr::Call { callee: before, .. }
+                | Expr::Method { object: before, .. } => before,
+                _ => return false,
+            };
+            true
+        })
     }
 
     fn call_as(&mut self, id: Id, layout: Layout) -> Print {
@@ -320,14 +347,17 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return self.backtick(id);
         }
         if !self.trying() && self.is_method_chain(id) {
+            if self.outgrows(id) {
+                return self.method_lines(id);
+            }
             match self.attempt(Mode::Loose, self.room(WIDTH), 0, |p| p.method(id, false))? {
                 Tried::Kept => return Ok(()),
                 Tried::Again => {}
                 Tried::Over => return self.method_lines(id),
             }
         }
-        let Expr::Method { args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
-        self.call(id, args, count, Self::method_as)
+        let Expr::Method { object, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        self.call(id, Some(object), args, count, Self::method_as)
     }
 
     fn method_as(&mut self, id: Id, layout: Layout) -> Print {
@@ -353,10 +383,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// Whether it is called on the result of another method call, and so
-    /// on, with none of them on a line of its own in the source.
+    /// on, with none of them on a line of its own in the source, as far as one
+    /// line could go.
     fn is_method_chain(&self, id: Id) -> bool {
         let mut at = id;
-        while let Expr::Method { object, name, .. } = self.tree.expr(at) {
+        for _ in 0..WIDTH {
+            let Expr::Method { object, name, .. } = self.tree.expr(at) else { break };
             if self.is_string_format(object, name) || self.source.method_below(at, object) {
                 return false;
             }
@@ -393,7 +425,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             let call = self.steps[step];
             let Expr::Method { args, count, .. } = self.tree.expr(call) else { unreachable!("a method call") };
-            self.call(call, args, count, Self::method_end)?;
+            self.call(call, None, args, count, Self::method_end)?;
         }
         self.steps.truncate(base);
         self.at.level -= 1;
