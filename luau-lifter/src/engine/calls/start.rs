@@ -524,7 +524,10 @@ impl Ahead<'_, '_> {
                         same && of != Operand::Within
                     }
                     Source::Result(maker, result) => match self.walk.path.iter().rposition(|&op| op == maker) {
-                        Some(at) => of == Operand::Result(at as u32, result),
+                        // Or it was missing in the last round of a loop.
+                        Some(at) => {
+                            of == Operand::Result(at as u32, result) || self.shape.unrolled && of == Operand::Constant
+                        }
                         None => match self.shape.gone[maker.index()] {
                             Gone::AtHome => {
                                 let own = self.shape.own[usize::from(Word::from(side.ir.word(maker)).b)];
@@ -532,9 +535,7 @@ impl Ahead<'_, '_> {
                             }
                             // The compiler did it, or it gives another operand.
                             Gone::Maybe => {
-                                self.shape.unrolled
-                                    || matches!(plain(side.ir.op(maker).code), LOP_AND | LOP_OR)
-                                    || of == Operand::Constant
+                                matches!(plain(side.ir.op(maker).code), LOP_AND | LOP_OR) || of == Operand::Constant
                             }
                             _ => true,
                         },
