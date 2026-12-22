@@ -8,6 +8,8 @@ mod bridge;
 #[allow(dead_code)]
 mod check;
 #[allow(dead_code)]
+mod build;
+#[allow(dead_code)]
 mod decide;
 #[doc(hidden)]
 pub mod lab;

@@ -159,3 +159,58 @@ pub(crate) fn builtin_paths(id: u8) -> Option<&'static [&'static str]> {
         _ => return None,
     })
 }
+
+/// A function of a library, or a global with an empty name for the library.
+pub(crate) type Path<'a> = (&'a [u8], &'a [u8]);
+
+/// Whether calls of it may take a fast path when compiled.
+pub(crate) fn is_fast((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(
+            name,
+            b"assert" | b"type" | b"typeof" | b"rawset" | b"rawget" | b"rawequal" | b"unpack" | b"select" | b"rawlen"
+                | b"getmetatable" | b"setmetatable" | b"tonumber" | b"tostring"
+        ),
+        b"math" => !matches!(name, b"random" | b"randomseed" | b"noise" | b"map"),
+        b"string" => matches!(name, b"byte" | b"char" | b"len" | b"sub"),
+        b"table" => matches!(name, b"insert" | b"unpack"),
+        b"bit32" | b"buffer" | b"vector" | b"integer" => true,
+        _ => false,
+    }
+}
+
+/// Whether it gives one result, whatever it is given.
+pub(crate) fn gives_one((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(
+            name,
+            b"type" | b"typeof" | b"rawset" | b"rawget" | b"rawequal" | b"rawlen" | b"getmetatable" | b"setmetatable"
+                | b"tonumber" | b"tostring"
+        ),
+        b"math" => !matches!(name, b"frexp" | b"modf" | b"randomseed"),
+        b"string" => matches!(name, b"char" | b"len" | b"sub" | b"format" | b"rep" | b"lower" | b"upper" | b"reverse"),
+        b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"concat" | b"find"),
+        b"bit32" => true,
+        b"buffer" => name.starts_with(b"read") || matches!(name, b"create" | b"fromstring" | b"tostring" | b"len"),
+        b"vector" => true,
+        b"integer" => true,
+        b"Vector3" => name == b"new",
+        _ => false,
+    }
+}
+
+/// How many numbers a function takes that raises unless it gets that many.
+pub(crate) fn takes((library, name): Path) -> Option<usize> {
+    match (library, name) {
+        (
+            b"math",
+            b"abs" | b"acos" | b"asin" | b"ceil" | b"cosh" | b"cos" | b"deg" | b"exp" | b"floor" | b"log10" | b"rad"
+            | b"sinh" | b"sin" | b"sqrt" | b"tanh" | b"tan" | b"sign" | b"round",
+        )
+        | (b"bit32", b"bnot") => Some(1),
+        (b"math", b"atan2" | b"fmod" | b"ldexp" | b"pow")
+        | (b"bit32", b"arshift" | b"lrotate" | b"lshift" | b"rrotate" | b"rshift") => Some(2),
+        (b"math", b"clamp") => Some(3),
+        _ => None,
+    }
+}

@@ -8,7 +8,17 @@
 //! stands at one operation: a store, a call for nothing, the operation whose
 //! results it keeps, the last entry of a literal, the first test of a choice.
 
-use super::ssa::*;
+use super::{program::Program, ssa::*};
+
+mod assign;
+mod cells;
+mod flow;
+mod literals;
+mod operands;
+mod order;
+mod place;
+mod variables;
+mod webs;
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -245,6 +255,9 @@ pub(in crate::engine) struct Plan {
     pub vars: Vec<Var>,
     /// Beside [`Ir::ops`].
     pub acts: Vec<Act>,
+    /// Beside [`Ir::ops`]: a comparison of which the second operand stands
+    /// first: `>` or `>=`, which Luau turns round.
+    pub reversed: Vec<bool>,
     pub literals: Vec<Literal>,
     pub entries: Vec<OpId>,
     pub multiples: Vec<Multiple>,
@@ -279,11 +292,24 @@ pub(in crate::engine) enum Style {
 
 /// What [`flow`] has to know about values to tell an operand from a statement.
 /// Made before it from facts alone; an order that cannot be kept adds a cut.
+/// [`Plan::acts`] stand there too, as they are if the control flow has nothing
+/// against it: `Place` for all that can be an operand, `Store` and `Statement`
+/// for all that cannot.
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Operands {
     /// Beside [`Ir::values`]: has to be a variable, whoever reads it.
     pub forced: Vec<bool>,
-    /// Beside [`Ir::ops`]: the literal a store is an entry of.
+    /// Beside [`Ir::values`]: how many operands it is. An operation that says
+    /// nothing has none, and an entry of a literal does not read the table.
+    pub uses: Vec<u32>,
+    /// Beside [`Ir::values`]: the last operation it is an operand of.
+    pub reader: Vec<OpId>,
+    /// Beside [`Ir::values`]: in a variable that closures share.
+    pub shared: Vec<bool>,
+    /// Beside [`Ir::values`]: a closure has it.
+    pub captured: Vec<bool>,
+    /// Beside [`Ir::ops`]: the literal in [`Plan::literals`] a store is an
+    /// entry of, or a table op makes.
     pub entry: Vec<LiteralId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
@@ -296,7 +322,9 @@ pub(in crate::engine) struct Range {
     /// The range around it; the function's own is its own parent.
     pub parent: u32,
     pub depth: u32,
-    /// The statement of the parent it belongs to: arms of one `if` share it.
+    /// The statement of the parent it belongs to: the first test of an `if`,
+    /// whose arms share it, the header of a `for`, the jump back of any other
+    /// loop.
     pub opener: OpId,
     pub first: BlockId,
     pub end: BlockId,
@@ -328,5 +356,84 @@ impl Plan {
 
     pub fn literal(&self, id: LiteralId) -> &[OpId] {
         &self.entries[self.literals[id.index()].entries.range()]
+    }
+}
+
+/// Storage that goes from function to function.
+#[derive(Default)]
+pub(in crate::engine) struct Workspace {
+    spare: Vec<Plan>,
+    operands: Operands,
+    ranges: Ranges,
+    flow: flow::Workspace,
+    webs: webs::Webs,
+    cells: cells::Cells,
+    tables: literals::Tables,
+    variables: variables::Variables,
+    order: order::Order,
+}
+
+impl Workspace {
+    /// Take the storage of a plan nobody needs any more.
+    pub fn recycle(&mut self, plan: Plan) {
+        self.spare.push(plan);
+    }
+
+    /// Where the blocks of the function decided last stand.
+    pub fn ranges(&self) -> &Ranges {
+        &self.ranges
+    }
+}
+
+/// Decide a function. A plan in the plain style is right by the way it is
+/// made; one that is meant to be read may still fail the checks.
+pub(in crate::engine) fn decide(
+    program: &Program<'_>,
+    ir: &Ir<'_>,
+    style: Style,
+    work: &mut Workspace,
+) -> Result<Plan, Fault> {
+    let mut plan = work.spare.pop().unwrap_or_default();
+    let ops = program.proto(ir.proto()).ops;
+    let Workspace { operands, ranges, flow, webs, cells, tables, variables, order, .. } = work;
+    operands.cut.clear();
+    operands.cut.resize(ir.blocks.len(), false);
+    loop {
+        plan.clear();
+        operands.reset(ir);
+        webs.reset(ir.values.len());
+        cells::find(ir, operands, webs, cells);
+        operands.find(ir, &mut plan);
+        if ops.any(literals::TABLES) {
+            tables.find(program, ir, operands, &mut plan);
+        }
+        flow::flow(ir, operands, flow, &mut plan, ranges)?;
+        variables.find(program, ir, style, operands, webs, &mut plan, ranges);
+        assign::find(ir, operands, variables, &mut plan);
+        variables.stores(ir, &plan);
+        let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
+        // A statement inside a condition or a chosen value ends it there. Each
+        // block is cut once at most.
+        match walk.settle() {
+            Ok(()) => break,
+            Err(order::Stop::Cut(block)) if !operands.cut[block.index()] => operands.cut[block.index()] = true,
+            Err(order::Stop::Cut(block)) => {
+                return Err(ir.op(OpId(ir.block(block).ops.start)).pc.fault("an order no source has"));
+            }
+        }
+    }
+    variables.declare(ir, ranges, &mut plan);
+    Ok(plan)
+}
+
+impl Plan {
+    fn clear(&mut self) {
+        macro_rules! emptied {
+            ($($name:ident),+) => {{ $(self.$name.clear();)+ }};
+        }
+        emptied!(
+            reads, variable, vars, acts, reversed, literals, entries, multiples, stores, scopes, nodes, choices, chosen,
+            loops, tails, ends, line
+        );
     }
 }
