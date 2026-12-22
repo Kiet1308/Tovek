@@ -256,7 +256,7 @@ impl<'a> Program<'a> {
 
     /// Whether lines tell functions apart. In a script on one line they do not.
     pub fn lines_tell(&self) -> bool {
-        self.distinct_lines != 0 && (self.protos.len() <= 3 || self.distinct_lines as usize * 2 >= self.protos.len())
+        self.distinct_lines > 1 && self.distinct_lines as usize * 2 >= self.protos.len()
     }
 
     pub fn ranges(&self, id: ProtoId) -> &[Range] {

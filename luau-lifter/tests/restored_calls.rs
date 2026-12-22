@@ -225,6 +225,20 @@ fn a_choice_with_an_upvalue_is_one_with_a_register_in_the_copy() {
     }
 }
 
+/// A copy starts with what sets up the first local of the function, not with
+/// the first operation that does something: `local value = first` stood above
+/// the call. `luau-compile --binary -O2 -g2 restored_from_the_first_local.luau`
+#[test]
+fn a_copy_starts_with_the_first_local_of_the_function() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_from_the_first_local.luaubc"), 1).execute().unwrap().source;
+    let calls = "\tlocal greeting = shout(person.name) -- inferred equivalent call\n\
+                 \tlocal chosen = pick(first, second) -- inferred equivalent call\n\
+                 \tlocal all = total(second, first) -- inferred equivalent call\n";
+    assert!(source.contains(calls), "{source}");
+    let own = "\tlocal kept = person.name\n\tprint(shout(kept), kept) -- inferred equivalent call\n";
+    assert!(source.contains(own), "{source}");
+}
+
 /// Native code records where a variable lives from above its initializer. That
 /// of a parameter of the copy was taken for one of the caller, and every
 /// argument got a variable. `luau-compile --binary -O2 -g1`.
