@@ -16,6 +16,7 @@ impl Builder<'_, '_> {
         let items = self.items(table, plan.literal(id));
         let lines = self.lines(table);
         let expr = self.push(Expr::Table { items }, lines);
+        self.note_bare(table, expr);
         if self.plan.variable[value.index()].known() {
             self.put(value, expr, last, lines);
         } else {
@@ -25,7 +26,17 @@ impl Builder<'_, '_> {
 
     /// The entries of a table: those it is made with and those `entries` store.
     pub(super) fn items(&mut self, table: OpId, entries: &[OpId]) -> List {
-        if self.ir.op(table).code == LOP_DUPTABLE { self.record(table, entries) } else { self.sized(entries) }
+        if self.ir.op(table).code == LOP_DUPTABLE {
+            return self.record(table, entries);
+        }
+        let items = self.sized(entries);
+        if let Some(at) = self.bracketed(&self.tree.items[items.range()], entries) {
+            let item = &mut self.tree.items[items.start as usize + at];
+            let Key::Name(name) = item.key else { unreachable!("all are names") };
+            item.key = Key::Value(Id(self.tree.exprs.len() as u32));
+            self.push(Expr::String(name), Lines::default());
+        }
+        items
     }
 
     /// A table copied from a template: its keys in the order of the template,

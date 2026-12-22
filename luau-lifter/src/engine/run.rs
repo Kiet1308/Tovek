@@ -138,6 +138,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
         planner.recycle((ir, plan));
         at += 1;
     }
+    build.finish(&mut tree);
     Ok(tree)
 }
 
