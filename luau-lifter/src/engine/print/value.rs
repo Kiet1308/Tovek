@@ -466,7 +466,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     _ => return false,
                 },
                 '\n' | '\r' | '\t' | '\x0C' => {}
-                c if c.is_control() => return false,
+                c if super::literal::hides(c) => return false,
                 _ => {}
             }
         }
