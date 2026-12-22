@@ -294,9 +294,14 @@ pub(super) fn of_hook(name: &str) -> Option<&str> {
 /// tools, whose name says nothing of what it creates.
 pub(super) fn of_factory(name: &str) -> Option<String> {
     let made = name.strip_suffix("Factory").or_else(|| name.strip_suffix("Builder")).unwrap_or(name);
-    let tools = ["Util", "Utils", "Utility", "Helper", "Helpers", "Service", "Manager", "Controller", "Handler", "Library",
-        "Lib", "Module", "Functions", "System", "Client", "Server", "Shared"];
-    if !type_like(made) || tools.iter().any(|end| made.ends_with(end)) { None } else { camel(made) }
+    if !type_like(made) || of_tools(made) { None } else { camel(made) }
+}
+
+/// Whether a name is that of a box of functions, not of a kind of thing.
+pub(super) fn of_tools(name: &str) -> bool {
+    ["Util", "Utils", "Utility", "Helper", "Helpers", "Service", "Manager", "Controller", "Handler", "Library", "Lib",
+        "Module", "Functions", "System", "Client", "Server", "Shared", "Cmds", "Commands", "Constants"]
+        .iter().any(|end| name.ends_with(end))
 }
 
 /// Verbs whose object is what the call gives: `getOwnPlot`, `createButton`.
@@ -365,6 +370,11 @@ pub(super) fn of_maker(callee: &str) -> Option<String> {
 /// The same, and whether the verb is one of those that always give it.
 pub(super) fn maker(callee: &str) -> Option<(String, bool)> {
     let callee = uncapitalized(public(callee));
+    // `tryGetPlayer` gives one or none.
+    let callee = match callee.strip_prefix("try").filter(|rest| rest.starts_with(upper)) {
+        Some(rest) => uncapitalized(rest),
+        None => callee,
+    };
     // `get_weight_table`.
     let callee = if callee.contains('_') && !callee.contains(upper) { of_title(&callee)? } else { callee };
     let made = made_by(&callee);
@@ -381,6 +391,9 @@ pub(super) fn of_type_call(callee: &str) -> Option<String> {
         return None;
     }
     let callee = uncapitalized(callee);
+    if acts(words(&callee).next()?) {
+        return None;
+    }
     let noun = made_by(&callee).or_else(|| of_predicate(&callee)).unwrap_or(&callee);
     let cut = ["New", "Of"].iter().find_map(|end| noun.strip_suffix(end).filter(|rest| rest.len() > 1));
     camel(cut.unwrap_or(noun))

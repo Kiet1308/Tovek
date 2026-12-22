@@ -6,7 +6,7 @@
 //! the table treat theirs.
 
 use super::{
-    Namer,
+    Namer, api,
     own::{Is, Values},
     uses::{Kind, Place, Use},
     words,
@@ -344,7 +344,8 @@ impl Script {
                     uses.iter().any(|&used| namer.member(used).is_some_and(|name| namer.text(name).starts_with('_')));
                 let kept = uses.iter().any(|used| matches!(used.kind, Kind::FieldSet | Kind::IndexSet));
                 let other = self.on_others.binary_search(&joined(owner, definition.name.0)).is_ok();
-                let by_colon = called == COLON;
+                // `emitter:Emit(5)` says nothing of an `Emit` of the script.
+                let by_colon = called == COLON && (class || !api::of_roblox(name));
                 match name {
                     "__index" | "__newindex" | "__call" | "__tostring" | "__len" | "__iter" | "__unm" | "__close" => {
                         Some(true)

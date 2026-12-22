@@ -102,6 +102,7 @@ impl<'t> Namer<'t> {
         }
         let mut found: Option<Own> = None;
         let (mut sources, mut nameless) = (0, false);
+        let mut copied = Agreed::Unseen;
         for store in self.stores(local) {
             if store.kind == Kind::Update || self.bare(store.node) == Expr::Nil {
                 continue;
@@ -110,18 +111,22 @@ impl<'t> Namer<'t> {
                 self.result(store)
             } else if self.is_constant(store.node) || self.step(local, store).is_some() {
                 continue;
+            } else if let Some(source) = self.local(store.node) {
+                // Kept aside and put back.
+                if self.local(self.census.bindings[source.index()].only) != Some(local) {
+                    let known = self.name(source).1 != 0;
+                    copied.note(known.then(|| self.named[source.index()].name));
+                }
+                continue;
             } else {
-                // `zero = class.zero`, then something else: the key names the
-                // constant, not the variable.
-                // And a hash that is kept in range is no remainder.
-                let otherwise = match self.is(store.node) {
-                    Is::Field { key, .. } => {
-                        matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default" | b"new")
-                    }
-                    Is::Binary(Binary::Mod, ..) => true,
-                    _ => false,
-                };
-                if otherwise { None } else { own::name(self, store.node) }
+                match self.is(store.node) {
+                    // `zero = class.zero`, then something else: the key names
+                    // the constant, not the variable, but for its type.
+                    Is::Field { base, key } if own::starts(key) => own::constructed(self, base),
+                    // A hash that is kept in range is no remainder.
+                    Is::Binary(Binary::Mod, ..) => None,
+                    _ => own::name(self, store.node),
+                }
             };
             sources += 1;
             match (own, &mut found) {
@@ -130,7 +135,13 @@ impl<'t> Namer<'t> {
                 (Some(own), Some(seen)) => *seen = own::either(seen.clone(), own)?,
             }
         }
-        found.filter(|_| sources == 1 || !nameless)
+        // What other variables put in only bears it out.
+        let borne_out = match copied {
+            Agreed::Unseen => true,
+            Agreed::On(name) => name.is_some_and(|name| found.as_ref().is_some_and(|own| own.name == self.pool.str(name))),
+            Agreed::Not => false,
+        };
+        found.filter(|_| borne_out && (sources == 1 || !nameless))
     }
 
     /// One of several results of a call.
@@ -185,6 +196,7 @@ impl<'t> Namer<'t> {
                     best.offer("METATABLE", 92)
                 }
                 Some(("string", "format") | ("table", "concat")) => self.message(uses, best),
+                Some(("table", "create")) => self.filled(uses, &[], best),
                 _ => {}
             },
             Expr::Binary { op: Binary::Concat, .. } => self.message(uses, best),
@@ -554,8 +566,9 @@ impl<'t> Namer<'t> {
     fn measured_against(&self, local: Local, source: Local) -> bool {
         self.census.uses(local).iter().any(|used| {
             used.kind == Kind::Operand
-                && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Sub, left, right }
-                    if self.local(left) == Some(source) && self.local(right) == Some(local))
+                && matches!(self.tree.expr(used.node),
+                    Expr::Binary { op: Binary::Sub | Binary::Equal | Binary::NotEqual, left, right }
+                        if self.local(left) == Some(source) && self.local(right) == Some(local))
         })
     }
 
@@ -583,8 +596,15 @@ impl<'t> Namer<'t> {
         let outlives = self.census.bindings[source.index()].visible > self.census.bindings[local.index()].visible;
         let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
         let (name, rank) = self.name(source);
+        let name = match name {
+            "k" => "key",
+            "i" | "j" => "index",
+            _ => name,
+        };
+        // The one before is told apart from the one there is.
+        let same = best.0.as_ref().filter(|own| own.name == name).map(|own| own.rank);
         let noun = Some(name)
-            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n" | "flag"))
+            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "n" | "flag"))
             .map(|name| {
                 let noun = ["new", "last", "currently", "current"]
                     .iter()
@@ -596,7 +616,7 @@ impl<'t> Namer<'t> {
         let mut keeps = |word: &str| {
             best.own(Some(Own {
                 name: words::joined(word, noun.unwrap_or("value")).into(),
-                rank: if noun.is_some() { 45 } else { 44 },
+                rank: same.map_or(if noun.is_some() { 45 } else { 44 }, |rank| rank.saturating_add(1)),
                 noun: noun.is_some(),
             }));
         };

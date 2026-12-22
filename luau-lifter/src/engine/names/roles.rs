@@ -277,6 +277,13 @@ impl<'t> Namer<'t> {
                     shape.more = true;
                     best.offer("vector", 22);
                 }
+                // Whose hours are asked for.
+                Kind::Operand
+                    if matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Div | Binary::IDiv, right, .. }
+                        if used.slot == 0 && matches!(self.bare(right), Expr::Number(3600.0 | 86400.0))) =>
+                {
+                    best.offer("seconds", 35);
+                }
                 // `now - lastTime < x`.
                 Kind::Operand if self.bounds_a_time(used) => best.offer("duration", 42),
                 Kind::Callee => shape.called = true,
@@ -323,7 +330,7 @@ impl<'t> Namer<'t> {
                     // What a thing is the parent of says little of a variable
                     // that holds it.
                     if key == "Parent" && !parameter {
-                        said.vague.note("parent".into());
+                        best.offer("parent", 21);
                     } else if key != "__index" {
                         said.stored_under(key);
                     }
@@ -377,7 +384,7 @@ impl<'t> Namer<'t> {
         if said.stored == Agreed::Unseen
             && let Some(name) = said.vague.on()
         {
-            best.offer(name, 31);
+            best.offer(name, if parameter { SETTLED - 1 } else { 31 });
         }
         if let Some(name) = said.stored.on() {
             best.offer(name, 48);
@@ -519,7 +526,7 @@ impl<'t> Namer<'t> {
     }
 
     /// Whether a use takes a variable for a number.
-    fn reckons(&self, used: Use) -> bool {
+    pub(super) fn reckons(&self, used: Use) -> bool {
         match used.kind {
             Kind::Operand => !matches!(
                 self.tree.expr(used.node),
