@@ -21,7 +21,7 @@ Measured on a Core Ultra 9 285K with Windows 11. On 24 threads all 46,504 script
 - **Calls come back.** The Luau compiler copies small functions into the code that calls them. V3 Beta turns more of those copies back into calls, and rolls unrolled loops back up. Each call it brings back has a comment beside it, because the game does not really call the function there and a hook will not see that place.
 - **Code keeps its shape.** Line numbers in the bytecode decide where tables, conditions and long calls break, so the code looks the way its author laid it out.
 - **Better names.** Values are named after how they are made and used, and a module after its file. Swaps fit on one line, and early returns stay early.
-- **It would rather say no.** 2,368 tests run on every change. Where Tovek cannot be sure, it says so and prints no code instead of code that might be wrong.
+- **It would rather say no.** 2,370 tests run on every change. Where Tovek cannot be sure, it says so and prints no code instead of code that might be wrong.
 - **New options.** `-o` and `--threads` work for a single file, and `--no-deinline` leaves the copies in place.
 
 ## Why it is a beta
