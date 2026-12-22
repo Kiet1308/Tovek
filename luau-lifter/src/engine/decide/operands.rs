@@ -27,6 +27,11 @@ impl Operands {
                 self.captured[value.index()] = true;
             }
         }
+        for &(_, pc) in ir.called {
+            let made = ir.op(ir.by_pc[pc.index()]).writes.start as usize;
+            self.captured[made] = true;
+            self.uses[made] = 1;
+        }
     }
 
     /// The acts of the plan as they are if the control flow has nothing

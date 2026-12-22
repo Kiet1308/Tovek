@@ -7,7 +7,7 @@
 use super::{
     build, calls, check, decide, names, print,
     program::Program,
-    ssa::{self, Fault, Ir, ProtoId, Restored},
+    ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
     tree::{FnId, Tree},
 };
 use crate::deserializer::{chunk::Chunk, constant::Constant};
@@ -52,12 +52,14 @@ struct Planner {
 type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
 
 impl Planner {
-    /// `raw`: the function without `restored` calls, if it is there already.
-    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored], raw: Option<Ir<'a>>) -> Planned<'a> {
-        let ir = match raw {
+    /// `raw`: the function without any call put back, if it is there already.
+    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, raw: Option<Ir<'a>>) -> Planned<'a> {
+        let restored = calls.recovered.calls(proto);
+        let mut ir = match raw {
             Some(ir) if restored.is_empty() => ir,
             _ => ssa::build(program, proto, restored, &mut self.values)?,
         };
+        ir.called = calls.made_in(proto);
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let plan = readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault))?;
         Ok((ir, plan))
@@ -80,6 +82,38 @@ impl Planner {
     }
 }
 
+/// The calls that are put back.
+struct Calls<'a> {
+    recovered: calls::Recovered<'a>,
+    /// The functions they name from inside another one, by the function that
+    /// makes them and the word.
+    outer: Vec<(ProtoId, Pc)>,
+}
+
+impl<'a> Calls<'a> {
+    fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
+        let mut outer = Vec::new();
+        for id in (0..program.protos.len() as u32).map(ProtoId) {
+            for call in recovered.calls(id) {
+                match call.callee {
+                    Callee::Made(_) => {}
+                    Callee::Outer { home, pc } => outer.push((home, pc)),
+                    Callee::Own => outer.extend(program.creation(id).map(|made| (made.home, made.pc))),
+                }
+            }
+        }
+        outer.sort_unstable();
+        outer.dedup();
+        Self { recovered, outer }
+    }
+
+    fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
+        let start = self.outer.partition_point(|made| made.0 < home);
+        let end = self.outer.partition_point(|made| made.0 <= home);
+        &self.outer[start..end]
+    }
+}
+
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = Program::new(chunk, settings.key, settings.replaceable);
@@ -94,12 +128,13 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
     let mut recovered = if settings.calls { calls::recover(program, &mut planner.values) } else { Default::default() };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
     let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
+    let calls = Calls::new(program, recovered);
     build.begin(program, settings.no_nan, &mut tree);
     let mut at = 0;
     while at < tree.functions.len() {
         let proto = ProtoId(tree.functions[at].proto);
         let refused = |fault| Stop::Refused(proto, fault);
-        let (ir, plan) = planner.plan(program, proto, recovered.calls(proto), raw[proto.index()].take()).map_err(refused)?;
+        let (ir, plan) = planner.plan(program, proto, &calls, raw[proto.index()].take()).map_err(refused)?;
         build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
         planner.recycle((ir, plan));
         at += 1;
