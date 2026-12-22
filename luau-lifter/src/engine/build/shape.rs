@@ -15,7 +15,7 @@ use super::{select::*, *};
 use alike::{Alike, find_repeats};
 
 #[derive(Default)]
-pub(super) struct Scratch {
+pub(in crate::engine) struct Scratch {
     /// Numbers are taken to be no NaN: `not (a < b)` is `a >= b`.
     pub no_nan: bool,
     pub select: select::Scratch,

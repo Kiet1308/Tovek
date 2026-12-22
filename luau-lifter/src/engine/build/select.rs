@@ -39,7 +39,7 @@ enum Step {
 }
 
 #[derive(Default)]
-pub(super) struct Scratch {
+pub(in crate::engine) struct Scratch {
     steps: Vec<Step>,
     ready: Vec<Id>,
 }
