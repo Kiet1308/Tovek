@@ -193,7 +193,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
     }
     build.begin(program, settings.no_nan, &mut tree);
     let mut at = 0;
-    while at < tree.functions.len() {
+    while at < tree.functions.len() || build.lost(program, &mut tree) {
         let proto = ProtoId(tree.functions[at].proto);
         let refused = |fault| Stop::Refused(proto, fault);
         // One made at two places is written at both.
@@ -211,7 +211,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
         planner.recycle((ir, plan));
         at += 1;
     }
-    build.finish(&mut tree);
+    build.finish(program, &mut tree);
     Ok(tree)
 }
 
