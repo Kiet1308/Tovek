@@ -15,7 +15,7 @@
 
 use super::{
     constant::{Const, Pool, Rule},
-    side::{Ask, At, Held, JOIN, Side, UNREAD},
+    side::{Ask, At, Held, JOIN, Side, as_unread},
 };
 use crate::{
     deserializer::constant::Constant,
@@ -94,6 +94,8 @@ pub(super) struct Spot {
     /// What the shared variables hold that the function writes, as it has it:
     /// a run of [`State::entries`].
     pub cells: u32,
+    /// Which of [`State::fields`] the function has yet to store.
+    pub missing: u64,
 }
 
 /// One way into a block of the function.
@@ -104,7 +106,8 @@ pub(super) struct Arrival {
     world: u32,
     block: BlockId,
     spot: Spot,
-    /// What its joins are on this way, a run of [`State::entries`].
+    /// What its joins and then the shared variables are on this way, a run of
+    /// [`State::entries`].
     joins: u32,
 }
 
@@ -122,12 +125,11 @@ pub(super) struct Meet {
     /// The last way into it, an index into [`State::taken`].
     taken: u32,
     /// Where the caller is, and the first of its joins.
-    place: OpId,
     next: OpId,
     joins: u32,
 }
 
-/// A join of the function.
+/// A join of the function, or a shared variable where ways meet.
 #[derive(Clone, Copy)]
 pub(super) struct Join<'a> {
     meet: u32,
@@ -208,10 +210,11 @@ pub(super) struct State<'a> {
     worlds: u32,
     /// The operations both have.
     pub pairs: Vec<(OpId, OpId)>,
+    /// Behind the last operation of the caller that is part of the copy.
+    pub end: u32,
     pub exits: Vec<Exit>,
-    /// Fields the caller's table was made with, that the function has yet to
-    /// store.
-    pub missing: Vec<(ValueId, Const<'a>, Const<'a>)>,
+    /// Fields a table of the caller is made with, that the function stores.
+    pub fields: Vec<(ValueId, Const<'a>, Const<'a>)>,
     pub rounds: Vec<Round>,
     /// Shared locals of the function, and the register of each in the caller.
     pub opened: Vec<(Reg, Reg)>,
@@ -368,7 +371,8 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         now.joins.clear();
         now.pairs.clear();
         now.exits.clear();
-        now.missing.clear();
+        now.fields.clear();
+        now.end = self.start.0;
         now.rounds.clear();
         now.opened.clear();
         // The values of a loop that starts here come from the one way into it.
@@ -384,7 +388,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         }
         let at = self.caller.before(self.start);
         let cells = self.contents(at, way);
-        self.now.resume = self.settle(self.start, way, cells).map(|spot| (OpId(0), spot));
+        self.now.resume = self.settle(self.start, way, (cells, 0)).map(|spot| (OpId(0), spot));
     }
 
     /// Whether everything was compared, or answers wait.
@@ -430,7 +434,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     }
 
     fn operation(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        if !self.now.missing.is_empty() && self.sees_unfinished(op) {
+        if spot.missing != 0 && self.sees_unfinished(op, spot.missing) {
             return None;
         }
         let word = Word::from(self.helper.ir.word(op));
@@ -495,11 +499,11 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     // ---- ways through the caller
 
     /// Go on in the caller over what only moves values.
-    fn settle(&mut self, place: OpId, way: u32, cells: u32) -> Option<Spot> {
+    fn settle(&mut self, place: OpId, way: u32, (cells, missing): (u32, u64)) -> Option<Spot> {
         let (mut next, mut reach) = (place, way);
         for _ in 0..QUIET {
             if !self.caller.alone(next) {
-                return Some(Spot { place, way, next, reach, cells });
+                return Some(Spot { place, way, next, reach, cells, missing });
             }
             let (behind, edge) = self.caller.follow(next)?;
             if edge.known() {
@@ -522,19 +526,20 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 
     /// Behind the next operation of the caller, which is that of the function.
     pub fn pass(&mut self, op: OpId, spot: Spot) -> Option<Spot> {
-        self.now.pairs.push((op, spot.next));
+        self.pair(op, spot.next);
         let (place, edge) = self.caller.follow(spot.next)?;
         let way = if edge.known() { self.take(edge, NOWHERE) } else { NOWHERE };
-        self.settle(place, way, spot.cells)
+        self.settle(place, way, (spot.cells, spot.missing))
+    }
+
+    fn pair(&mut self, ours: OpId, theirs: OpId) {
+        self.now.pairs.push((ours, theirs));
+        self.now.end = self.now.end.max(theirs.0 + 1);
     }
 
     /// Both ways on from an operation that both have.
     pub fn part(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        // A field that is still to be stored would have to be on both.
-        if !self.now.missing.is_empty() {
-            return None;
-        }
-        self.now.pairs.push((op, spot.next));
+        self.pair(op, spot.next);
         let out = |side: &Side, op: OpId| side.ir.block(side.ir.op(op).block).out;
         let (ours, theirs) = (out(self.helper, op), out(self.caller, spot.next));
         if ours.len() != theirs.len() {
@@ -543,7 +548,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         for (our, their) in ours.range().zip(theirs.range()) {
             let their = EdgeId(their as u32);
             let way = self.take(their, NOWHERE);
-            let spot = self.settle(self.caller.enter(their), way, spot.cells)?;
+            let spot = self.settle(self.caller.enter(their), way, (spot.cells, spot.missing))?;
             self.arrive(EdgeId(our as u32), spot)?;
         }
         Some(Turn::Ended)
@@ -555,11 +560,15 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         while way != NOWHERE {
             let (edge, before) = self.now.ways[way as usize];
             let Edge { source, target, .. } = caller.ir.edges[edge.index()];
-            if seen.raw.known() {
+            let Held { value, epoch } = seen.held;
+            if let Some((reg, block)) = as_unread(value) {
+                if block == target || epoch == JOIN | target.0 {
+                    seen = self.held_by(reg, caller.behind(source)).unwrap_or(seen);
+                }
+            } else if value.known() {
                 let joined = |value: ValueId| {
                     matches!(caller.ir.value(value).definition, Definition::Join { block, .. } if block == target)
                 };
-                let Held { value, epoch } = seen.held;
                 if joined(value) || epoch == JOIN | target.0 {
                     let value = if joined(value) { caller.ir.input(value, edge) } else { value };
                     seen = self.look(value, caller.behind(source));
@@ -576,8 +585,12 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             let (edge, before) = self.now.ways[way as usize];
             (at, way) = (self.caller.behind(self.caller.ir.edges[edge.index()].source), before);
         }
+        self.held_by(reg, at)
+    }
+
+    fn held_by(&self, reg: Reg, at: At) -> Option<Seen<'a>> {
         let value = self.caller.content(reg, at)?;
-        if value.0 & UNREAD != 0 {
+        if as_unread(value).is_some() {
             let held = Held { value, epoch: self.caller.noise(at) };
             return Some(Seen { raw: ValueId::NONE, held, constant: None });
         }
@@ -708,6 +721,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                 Some(())
             }
             Entry::Join(join) => {
+                // Around a loop it is asked for again: then this holds.
+                self.changes.push(Change::Join(join));
+                self.now.joins[join as usize].entry = Some(seen.constant.map_or(Entry::Same(seen.held), Entry::Own));
                 let Join { meet, index, .. } = self.now.joins[join as usize];
                 let mut taken = self.now.meets[meet as usize].taken;
                 while taken != NOWHERE {
@@ -715,8 +731,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     self.unify(self.now.entries[(joins + index) as usize], self.along(seen, reach))?;
                     taken = before;
                 }
-                self.changes.push(Change::Join(join));
-                self.now.joins[join as usize].entry = Some(seen.constant.map_or(Entry::Same(seen.held), Entry::Own));
                 Some(())
             }
             Entry::Unknown | Entry::Library(_) => None,
@@ -732,7 +746,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             let entry = if self.written & bit != 0 { Entry::Own(constant) } else { Entry::Given(constant) };
             (entry, seen.raw)
         } else {
-            if self.now.constant & bit != 0 {
+            if self.now.constant & bit != 0 || !seen.raw.known() {
                 return None;
             }
             (Entry::Same(seen.held), self.outside(seen)?)
@@ -795,19 +809,21 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             let entry = self.entry(ir.input(join, edge), self.helper.behind(source));
             self.now.entries.push(entry);
         }
+        let cells = spot.cells as usize;
+        self.now.entries.extend_from_within(cells..cells + self.cells.len());
         let head = self.now.heads[target.index()];
         if head == NOWHERE {
             self.now.arrivals.push(Arrival { world: self.now.world, block: target, spot, joins });
             return Some(());
         }
         // A loop goes round: what it began with must hold again.
-        let Meet { place, next, joins: first, .. } = self.now.meets[head as usize];
+        let Meet { next, joins: first, .. } = self.now.meets[head as usize];
         if spot.next != next {
             return None;
         }
-        self.stored_at(spot, place)?;
+        self.keep_to(spot, next)?;
         self.take_in(head, spot.reach, joins);
-        for index in 0..ir.joins(target).count() as u32 {
+        for index in 0..(ir.joins(target).count() + self.cells.len()) as u32 {
             let entry = self.now.entries[(joins + index) as usize];
             match self.now.joins[(first + index) as usize].entry {
                 None => {}
@@ -828,20 +844,14 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         self.now.taken.push(Taken { reach, joins, before });
     }
 
-    /// The shared registers hold what they should where a way meets others.
-    fn stored_at(&mut self, spot: Spot, place: OpId) -> Option<()> {
-        if self.cells.is_empty() {
-            return Some(());
-        }
-        let (mut op, mut way) = (spot.place, spot.way);
+    /// What a way passes before it meets others is part of the copy.
+    fn keep_to(&mut self, spot: Spot, place: OpId) -> Option<()> {
+        let mut op = spot.place;
         while op != place {
-            let (behind, edge) = self.caller.follow(op).filter(|_| op != spot.next)?;
-            if edge.known() {
-                way = self.take(edge, way);
-            }
-            op = behind;
+            self.now.end = self.now.end.max(op.0 + 1);
+            (op, _) = self.caller.follow(op).filter(|_| op != spot.next)?;
         }
-        self.stored(spot.cells, self.caller.before(place), way)
+        Some(())
     }
 
     /// The `return` a block leads to over what only moves values.
@@ -863,7 +873,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     /// The function ends. Each way to a `return` ends by itself: the caller
     /// goes on from each at a place of its own.
     fn leave(&mut self, end: OpId, edge: Option<EdgeId>, spot: Spot) -> Option<()> {
-        if !self.now.missing.is_empty() {
+        if spot.missing != 0 {
             return None;
         }
         let ir = &self.helper.ir;
@@ -956,46 +966,39 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             }
             return Some((first, spot));
         }
+        if here.iter().any(|arrival| arrival.spot.missing != spot.missing) {
+            return None;
+        }
         // Where the ways of the caller meet.
         let place = if looped {
-            self.loop_of(spot)?
+            spot.next
         } else {
             here[1..].iter().try_fold(spot.place, |place, other| self.meeting(place, other.spot.place))?
         };
         let meet = self.now.meets.len() as u32;
         let joins = self.now.joins.len() as u32;
-        self.now.meets.push(Meet { taken: NOWHERE, place, next: spot.next, joins });
+        self.now.meets.push(Meet { taken: NOWHERE, next: spot.next, joins });
         for arrival in &here {
-            self.stored_at(arrival.spot, place)?;
+            self.keep_to(arrival.spot, place)?;
             self.take_in(meet, arrival.spot.reach, arrival.joins);
         }
-        for (index, join) in ir.joins(block).enumerate() {
+        let mut met = Vec::new();
+        for index in 0..ir.joins(block).count() + self.cells.len() {
             let entries = here.iter().map(|arrival| self.resolve(self.now.entries[arrival.joins as usize + index]));
             let entry = entries.reduce(|a, b| if a == b { a } else { Entry::Unknown }).unwrap_or(Entry::Unknown);
             let same = !looped && entry != Entry::Unknown;
-            self.now.known[join.index()] = if same { entry } else { Entry::Join(joins + index as u32) };
+            met.push(if same { entry } else { Entry::Join(joins + index as u32) });
             self.now.joins.push(Join { meet, index: index as u32, entry: None });
+        }
+        for (join, entry) in ir.joins(block).zip(&met) {
+            self.now.known[join.index()] = *entry;
         }
         if looped {
             self.now.heads[block.index()] = meet;
         }
-        let cells = self.contents(self.caller.before(place), NOWHERE);
-        Some((first, self.settle(place, NOWHERE, cells)?))
-    }
-
-    /// Where the loop of the caller begins that a way leads into.
-    fn loop_of(&self, spot: Spot) -> Option<OpId> {
-        let ir = &self.caller.ir;
-        let mut op = spot.place;
-        loop {
-            let block = ir.op(op).block;
-            if ir.block(block).ops.start == op.0
-                && ir.entries(block).iter().any(|&edge| ir.edges[edge.index()].source >= block)
-            {
-                return Some(op);
-            }
-            (op, _) = self.caller.follow(op).filter(|_| op != spot.next)?;
-        }
+        let cells = self.now.entries.len() as u32;
+        self.now.entries.extend_from_slice(&met[met.len() - self.cells.len()..]);
+        Some((first, self.settle(place, NOWHERE, (cells, spot.missing))?))
     }
 
     /// The first operation on the way from both places.
