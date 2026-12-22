@@ -325,6 +325,7 @@ impl Checker<'_, '_> {
 
     /// The program goes from here to the start of a block.
     pub(super) fn lead(&mut self, block: u32, by: By, given: ValueId) {
+        self.goes_to(block);
         let state = self.keep();
         let first = &mut self.work.reached[block as usize];
         self.work.ways.push(Way { next: *first, state, by, given });

@@ -5,7 +5,7 @@
 //! a way through the program goes on behind the question at once, and where
 //! that ends is compared with the bytecode as for any other jump.
 
-use super::{control::Leaves, *};
+use super::*;
 
 /// A question about a flag that is still to come.
 #[derive(Clone, Copy)]
@@ -91,7 +91,6 @@ impl Checker<'_, '_> {
         let Some(&Guard { flag, rounds, .. }) = self.work.guards.get(id.index()) else {
             return self.fault(from, "a jump past code that is not there yet");
         };
-        self.leaves(Leaves::Loop);
         self.set_flag(flag, true);
         // A `break` where a loop began since then.
         Ok(if self.work.rounds.len() > rounds { self.work.rounds.last().expect("a loop").exit } else { next })
