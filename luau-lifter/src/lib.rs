@@ -2561,7 +2561,7 @@ mod v11_fixtures {
     }
 
     #[test]
-    fn variadic_entry_separates_fixed_parameters_from_open_results() {
+    fn variadic_entry_with_fixed_parameters_is_refused() {
         use crate::op_code::OpCode;
         let root = Proto {
             num_params: 2,
@@ -2574,10 +2574,9 @@ mod v11_fixtures {
             ],
             ..Default::default()
         };
-        let output = decompile(&build_chunk(6, 1, &[], &[root], 0), 1, None).unwrap();
-        assert!(output.contains("function(p, p2, ...)"), "{output}");
-        assert!(output.contains("return p, p2, ..."), "{output}");
-        assert!(output.trim_end().ends_with("end)(...)"), "{output}");
+        // `...` in a script is all of them: nothing there names the rest alone.
+        let error = decompile(&build_chunk(6, 1, &[], &[root], 0), 1, None).unwrap_err();
+        assert!(error.contains("parameters before its `...`"), "{error}");
     }
 
     #[test]
@@ -2853,12 +2852,16 @@ mod v11_fixtures {
 
     #[test]
     fn late_global_callee_without_fastpcall_stays_ordered() {
-        // Explicit late lookup keeps argument snapshots without FASTPCALL metadata too.
-        let strings = ["g", "h", "k", "pcall"];
-        let blob = build_chunk(14, 3, &strings, &[fastpcall_proto(false)], 0);
-        let out = decompile(&blob, 1, None).expect("chunk must decompile");
-        assert_ne!(out.trim(), "return pcall(g, h.k)", "got: {out}");
-        assert!(out.contains("pcall("), "got: {out}");
+        // The function is looked up behind its arguments, whose reads may change it.
+        let text = |last| {
+            let blob = build_chunk(14, 3, &["g", "h", "k", last], &[fastpcall_proto(false)], 0);
+            decompile(&blob, 1, None).expect("chunk must decompile")
+        };
+        let out = text("run");
+        let [g, k, run] = ["= g\n", "= h.k\n", "run("].map(|part| out.find(part).unwrap_or_else(|| panic!("{out}")));
+        assert!(g < k && k < run, "got: {out}");
+        // A library function is the same whenever it is looked up.
+        assert_eq!(text("pcall").trim(), "return pcall(g, h.k)");
     }
 
     #[test]
@@ -3361,7 +3364,7 @@ mod v11_fixtures {
     }
 
     #[test]
-    fn v11_newclassmember_lifts_to_field_assign() {
+    fn v11_newclassmember_is_read_and_refused() {
         // local t = {}; t.method = 5; return t
         let proto = Proto {
             max_stack: 2,
@@ -3377,8 +3380,9 @@ mod v11_fixtures {
             ..Default::default()
         };
         let blob = build_chunk(11, 1, &["method"], &[proto], 0);
-        let out = decompile(&blob, 1, None).expect("NEWCLASSMEMBER chunk must deserialize+lift");
-        assert!(out.contains("method"), "member name must appear: {out:?}");
+        // The feedback vector is read, or the message would be another one.
+        let error = decompile(&blob, 1, None).unwrap_err();
+        assert!(error.contains("pc 3: invalid NEWCLASSMEMBER"), "{error}");
     }
 
     #[test]
@@ -3451,8 +3455,8 @@ mod v11_fixtures {
             ..Default::default()
         };
         let blob = build_chunk(10, 1, &["method"], &[proto], 0);
-        let out = decompile(&blob, 1, None).expect("v10 NEWCLASSMEMBER chunk must deserialize");
-        assert!(out.contains("method"), "got: {out:?}");
+        let error = decompile(&blob, 1, None).unwrap_err();
+        assert!(error.contains("pc 3: invalid NEWCLASSMEMBER"), "{error}");
     }
 
     #[test]

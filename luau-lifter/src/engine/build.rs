@@ -310,8 +310,16 @@ impl Builder<'_, '_> {
             };
             self.tree.bindings.push(local);
         }
-        self.tree.functions[self.function.index()].parameters =
-            List { start: parameters, len: u32::from(ir.parameters) };
+        let parameters = List { start: parameters, len: u32::from(ir.parameters) };
+        if self.function == FnId(0) && ir.parameters != 0 {
+            // Nothing in a script names what it is called with.
+            let all = self.push(Expr::VarArg, Lines::default());
+            let values = self.list(&[all]);
+            self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
+        } else {
+            self.tree.functions[self.function.index()].parameters = parameters;
+        }
+        let work = &mut *self.work;
         work.written.start(ir);
         self.hint();
     }

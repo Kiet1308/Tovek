@@ -249,6 +249,10 @@ impl Builder<'_, '_> {
                         self.held[kept..self.start + usize::from(self.function.max_stack_size)].fill(UNSET);
                     }
                     LOP_GETVARARGS => produces = self.results(id, word.a, word.b, open),
+                    // The VM puts the parts together where they lie.
+                    LOP_CONCAT => (word.b..=word.c).filter(|&reg| reg != word.a).for_each(|reg| {
+                        self.held[self.start + usize::from(reg)] = UNSET;
+                    }),
                     LOP_NEWCLOSURE | LOP_DUPCLOSURE => self.closure(id, word, reads),
                     _ => {}
                 }

@@ -8,12 +8,15 @@
 //!   the variable, before anything can look at it;
 //! * the variable is declared only while no cell of the register is open, and is
 //!   not used any more once its cell is closed;
-//! * no turn of a loop begins with a cell open that it makes itself.
+//! * no turn of a loop begins with a cell open that it makes itself;
+//! * no function runs over the register while the cell is open, and none is
+//!   open at a `return`.
 //!
 //! A closure that takes a copy of a value has the variable itself in the
 //! program. So nothing may be stored in that variable from then on.
 
 use super::*;
+use crate::instruction::Instruction;
 
 /// The open cell of a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,12 @@ impl Checker<'_, '_> {
                 return self.fault(id, "another value in the register of a variable closures share");
             }
         }
+        if matches!((op.code, op.form), (LOP_CALL | LOP_NAMECALL, Form::Plain))
+            && let Instruction::BC { a: base, .. } = self.ir.word(id)
+            && self.work.cells.last().is_some_and(|cell| cell.reg.0 >= base)
+        {
+            return self.fault(id, "a variable closures share where a function runs");
+        }
         if let Effect::Close(from) = op.effect {
             self.settled_cells(id)?;
             while let Some(&Cell { reg, var, .. }) = self.work.cells.last()
@@ -173,6 +182,12 @@ impl Checker<'_, '_> {
 
     pub(super) fn settled_cells(&self, op: OpId) -> Result<(), Fault> {
         self.shows_cells(u32::MAX, op)
+    }
+
+    /// The registers of a function are gone when it returns. A cell that is still
+    /// open has another function's after that.
+    pub(super) fn closed_cells(&self, end: OpId) -> Result<(), Fault> {
+        if self.work.cells.is_empty() { Ok(()) } else { self.fault(end, "a variable closures share that is not closed") }
     }
 
     /// A variable is declared: its cell is a new one.
