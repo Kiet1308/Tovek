@@ -208,14 +208,14 @@ impl Shaper<'_> {
         if other > arm && other < self.drafts.len() && !leaves(self, other) {
             // The positive test first, unless that puts a short arm below a
             // long one.
-            if let Expr::Unary { op: Unary::Not, value } = self.tree.expr(test)
+            if is_denied(self.tree, test)
                 && !self.is_one_if(other)
                 && {
                     let (own, alternative) = (self.size(arm..other), self.size(other..self.drafts.len()));
                     alternative <= 8 || alternative <= 2 * own
                 }
             {
-                test = value;
+                test = negate(self.tree, test, Use::Test, self.no_nan);
                 self.drafts[arm..].rotate_left(other - arm);
                 other = arm + self.drafts.len() - other;
             }

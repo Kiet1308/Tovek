@@ -404,6 +404,15 @@ fn distributes(tree: &Tree, operands: List, wanted: Use, no_nan: bool) -> bool {
     operands.iter().any(|&id| negates_simply(tree, id, wanted, no_nan, DEEP)) || operands.len() <= 3 && operands.iter().all(short)
 }
 
+/// `not a`, or such alone: `not a or not b`.
+pub(super) fn is_denied(tree: &Tree, id: Id) -> bool {
+    let denied = |&id: &Id| matches!(tree.expr(id), Expr::Unary { op: Unary::Not, .. });
+    match tree.expr(id) {
+        Expr::And(list) | Expr::Or(list) => tree.list(list).iter().all(denied),
+        _ => denied(&id),
+    }
+}
+
 /// Whether every part of it says what is not so.
 pub(super) fn is_negative(tree: &Tree, id: Id) -> bool {
     match tree.expr(id) {

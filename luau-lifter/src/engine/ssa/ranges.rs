@@ -137,6 +137,8 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) 
 /// How many words can stand between the first argument of a copy and its code:
 /// the constants among the others, and room for the results.
 const LOADS: u32 = 8;
+/// How many calls among the arguments of one are looked through.
+const NESTED: usize = 8;
 
 /// Whether a range is a variable of a function whose copy a call stands for.
 fn in_copy(program: &Program<'_>, restored: &[Restored], range: &Range) -> bool {
@@ -147,6 +149,12 @@ fn in_copy(program: &Program<'_>, restored: &[Restored], range: &Range) -> bool 
     // One above the copy is a parameter if it is called so and lasts until the
     // results are moved to their places. Else it is a local of the caller.
     let Some(call) = restored.get(next) else { return false };
+    // Native code records it from where its argument begins, without a name.
+    // Another call can be part of that.
+    if range.native && range.name == 0 {
+        let around = restored[next..].iter().take_while(|call| call.start < range.end).take(NESTED);
+        return around.into_iter().any(|call| range.end.0 <= call.end.0 + call.results.len() as u32);
+    }
     let helper = program.function(call.helper);
     let named = |local: &DebugLocal| local.name_index == range.name as usize && local.register < helper.num_parameters;
     call.start.0 - range.start.0 <= LOADS
