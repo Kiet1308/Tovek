@@ -1153,9 +1153,9 @@ fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-/// Threads writing the outputs of a folder run. The file system creates files
-/// nearly one at a time, so a worker writing its own output waits there for
-/// the others' instead of decompiling.
+/// Threads writing the outputs of a folder run. Creating a file takes several
+/// times as long as decompiling the script, and most of it is waiting, so more
+/// than eight at once gain nothing.
 pub(crate) struct OutputWriter<'a> {
     jobs: std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>,
     pending: &'a std::sync::atomic::AtomicUsize,
@@ -1172,7 +1172,7 @@ impl OutputWriter<'_> {
         let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
         let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(rustc_hash::FxHashMap::default()));
         let result = std::thread::scope(|scope| {
-            for _ in 0..4 {
+            for _ in 0..8 {
                 scope.spawn(|| {
                     loop {
                         let job = queue.lock().unwrap().recv();

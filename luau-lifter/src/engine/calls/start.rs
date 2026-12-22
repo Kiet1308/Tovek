@@ -10,14 +10,14 @@
 
 use super::{
     each_line,
-    compare::{Key, callee, key, load, operand, operands, plain},
+    compare::{Key, callee, either, key, load, operand, operands, plain},
     constant::{Const, Pool},
     side::{Ask, At, Side},
 };
 use crate::{
     deserializer::{constant::Constant, function::Function},
     engine::ssa::*,
-    op_code::OpCode::*,
+    op_code::OpCode::{self, *},
 };
 
 /// How far behind the first operation to look.
@@ -377,13 +377,21 @@ impl Shape {
                     continue;
                 }
                 let (line, print, inner) = (ir.recorded(op), self.prints[op.index()], gone == Gone::AtHome);
-                let other = calls_other(side, op);
+                // What the caller may have instead.
+                let other = if calls_other(side, op) {
+                    Some((CALL, LOP_CALLFB, needs))
+                } else {
+                    either(side, op).map(|either| (of_plain(either.code), either.code, Needs { home: true, ..needs }))
+                };
                 if first {
                     let start = Start { line, print, helper, op, loops, needs, inner, class: class(ir.op(op)) };
                     starts.push(start);
-                    starts.extend(other.then_some(Start { print: CALL, class: LOP_CALLFB as u8, ..start }));
+                    starts.extend(other.map(|(print, code, needs)| Start { print, class: code as u8, needs, ..start }));
                 } else {
-                    starts[*start..=*start + usize::from(other)].iter_mut().for_each(|start| start.needs = needs);
+                    starts[*start].needs = needs;
+                    if let Some((.., needs)) = other {
+                        starts[*start + 1].needs = needs;
+                    }
                 }
                 match gone {
                     Gone::Never => continue,
@@ -427,6 +435,9 @@ impl Shape {
         walk.bound.clear();
         let constants = (0..u32::from(side.ir.parameters)).filter(|&at| start.needs.constants >> at & 1 != 0);
         walk.bound.extend(constants.map(|at| (ValueId(at), Operand::Constant)));
+        if places.first().is_some_and(|place| is_either(side, start.op, place)) {
+            return true;
+        }
         let called = self.gone[start.op.index()] == Gone::Called;
         let mut ahead = Ahead { shape: self, side, has, places, walk };
         places.is_empty() || if called { ahead.goes_on(start.op) } else { ahead.stays(start.op) }
@@ -502,7 +513,10 @@ impl Ahead<'_, '_> {
             Gone::AtHome => (!self.has.home, self.has.home),
             Gone::Called | Gone::Always => (false, true),
         };
-        stays && self.stays(op) || goes && self.can_go(op) && self.goes_on(op)
+        // What follows is left to the comparison.
+        self.has.home && is_either(self.side, op, &self.places[self.walk.path.len()])
+            || stays && self.stays(op)
+            || goes && self.can_go(op) && self.goes_on(op)
     }
 
     /// Whether the caller may lack the operation, after what it has so far: then
@@ -590,6 +604,16 @@ impl Ahead<'_, '_> {
     }
 }
 
+/// The print of a plain operation on registers.
+fn of_plain(code: OpCode) -> u64 {
+    of_key(Key { code: code as u8, small: 0, detail: [0; 3] })
+}
+
+/// Whether the caller has the whole choice an operation of the function starts.
+fn is_either(side: &Side<'_>, op: OpId, place: &Place) -> bool {
+    place.chooses && either(side, op).is_some_and(|either| place.prints[0] == of_plain(either.code))
+}
+
 /// How many operands to look at.
 const OPERANDS: usize = 4;
 
@@ -633,6 +657,8 @@ pub(super) struct Place {
     filled: bool,
     /// A call that was not put back.
     calls: bool,
+    /// `a or b`.
+    chooses: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -814,7 +840,8 @@ pub(super) fn places(side: &Side<'_>, first: OpId, (marks, functions): Upvalues<
         let calls = ir.op(op).code == LOP_CALL && !matches!(ir.op(op).form, Form::Restored(_));
         let filled = matches!(ir.op(op).code, LOP_DUPTABLE)
             && matches!(side.constant(op), Some(Constant::TableWithConstants(_)));
-        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2), of(3)], filled, calls });
+        let chooses = matches!(plain(ir.op(op).code), LOP_AND | LOP_OR);
+        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2), of(3)], filled, calls, chooses });
         ops[at] = op;
         let Some(next) = behind(side, op, functions) else { return };
         op = next;

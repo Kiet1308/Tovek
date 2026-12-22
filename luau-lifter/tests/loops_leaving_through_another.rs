@@ -63,3 +63,13 @@ fn two_repeats_and_a_while_on_one_instruction() {
         assert!(source.contains(end), "{source}");
     }
 }
+
+/// The `return` in a loop gives the same as the ones around it. A test above the
+/// loop was taken to jump to it, into the loop: refused, "a loop that ends in
+/// another statement". Compiled with `luau-compile --binary -O1 -g1`.
+#[test]
+fn a_test_above_a_loop_does_not_jump_to_the_return_in_it() {
+    let source = decompile(include_bytes!("fixtures/loop_above_a_return.luaubc"));
+    assert!(source.contains("\t\t\tv:use()\n\t\t\treturn\n\t\tend\n\telseif "), "{source}");
+    assert!(source.contains("\t\t\titem:drop()\n\t\t\treturn\n\t\tend\n\tend\nend\n"), "{source}");
+}
