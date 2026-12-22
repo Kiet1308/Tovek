@@ -6,6 +6,7 @@ local function scopes(a, ...)
 		local part = same.size.x * index
 		total += part
 	end
+	print(total)
 	local first = a and a.first or total
 	local copy = first
 	if first == nil then
