@@ -28,7 +28,7 @@ pub(super) const USUAL: [Usual; 256] = {
     let all = fill(all, Effect::Pure, Boolean, false, &[LOP_LOADB, LOP_NOT]);
     let all = fill(all, Effect::Pure, Number, false, &[LOP_LOADN]);
     let all = fill(all, Effect::Pure, Unknown, true, &[LOP_LOADK, LOP_MOVE, LOP_AND, LOP_OR]);
-    let all = fill(all, Effect::Pure, Unknown, false, &[LOP_NOP, LOP_PREPVARARGS, LOP_COVERAGE, LOP_GETVARARGS, LOP_ANDK, LOP_ORK]);
+    let all = fill(all, Effect::Pure, Unknown, false, &[LOP_NOP, LOP_GETVARARGS, LOP_ANDK, LOP_ORK]);
     let all = fill(all, Effect::Allocate, Table, false, &[LOP_NEWTABLE, LOP_DUPTABLE]);
     let all = fill(all, Effect::Allocate, Function, false, &[LOP_NEWCLOSURE, LOP_DUPCLOSURE]);
     // `__len` must give a number.

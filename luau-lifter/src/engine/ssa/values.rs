@@ -6,7 +6,7 @@
 use super::{decode::*, kinds::USUAL, operands::{Frame, operands}, *};
 
 /// A register holds the value of this number, or a join that waits for a reader
-/// ([`WAITING`] and its place in [`Workspace::joins`]), or [`UNSET`].
+/// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`].
 pub(super) type Held = u32;
 
 pub(super) const WAITING: u32 = 1 << 31;
