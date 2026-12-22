@@ -217,7 +217,7 @@ impl Namer<'_> {
             _ => false,
         };
         let named = self.named[one.index()];
-        if !taken || named.rank < SETTLED || !self.sure(named) {
+        if !taken || named.rank < 34 || !self.sure(named) {
             return None;
         }
         let from = match binding.home {
@@ -230,7 +230,8 @@ impl Namer<'_> {
         };
         let from = self.local(from).filter(|from| self.named[from.index()].rank < SETTLED)?;
         let name = self.pool.str(named.name);
-        if super::state::vague(name) {
+        // A list of instances is one of more than anything.
+        if super::state::vague(name) && name != "instance" {
             return None;
         }
         let many = words::many(name)?;
