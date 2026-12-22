@@ -43,6 +43,10 @@ const UNKNOWN: u32 = u32::MAX;
 const ROOMY: usize = 150;
 /// What a guard is worth in a loop when no line tells what the source had.
 const GUARDED: u32 = 4;
+/// So many `if`s one in the other, each the last statement of the one around,
+/// are read as guards one after the other, whatever the lines say. A script of
+/// thousands would nest deeper than Luau reads.
+const NESTED: usize = 4;
 /// So many tests of one thing in a row are a chain even where a line lies
 /// between them.
 const ROW: u32 = 4;
@@ -533,6 +537,7 @@ impl Shaper<'_> {
     fn settle(&mut self, around: Around) {
         // The last one done is an `if` without `else`, all arms of which leave.
         let mut open = false;
+        let mut deep = false;
         while let Some(draft) = self.todo.pop() {
             let Stmt::If { mut arms, other } = draft.stmt else {
                 if !open || !self.returns_test(draft) {
@@ -559,8 +564,11 @@ impl Shaper<'_> {
                     open = false;
                     continue;
                 }
-                if around == Around::Loop && self.todo.is_empty() && self.guards_rest(draft, arms) {
-                    continue;
+                if around == Around::Loop && self.todo.is_empty() {
+                    deep = deep || self.nests(arms);
+                    if self.guards_rest(draft, arms, deep) {
+                        continue;
+                    }
                 }
             }
             let leaves = self.arms_leave(arms);
@@ -909,9 +917,22 @@ impl Shaper<'_> {
         })
     }
 
+    /// Whether there are [`NESTED`] of them, the first one still open.
+    fn nests(&self, arms: List) -> bool {
+        let mut body = self.arms[arms.start as usize].body;
+        (1..NESTED).all(|_| match body.last().map(|last| self.tree.stmts[last]) {
+            Some(Stmt::If { arms, other: List::EMPTY }) if arms.len == 1 => {
+                body = self.tree.arms[arms.start as usize].body;
+                true
+            }
+            _ => false,
+        })
+    }
+
     /// The last `if` of the body of a loop: its test, or the first parts of it,
-    /// as guards, and what they guard behind them.
-    fn guards_rest(&mut self, draft: Draft, arms: List) -> bool {
+    /// as guards, and what they guard behind them. `deep`: whatever the lines
+    /// say, unless little is left.
+    fn guards_rest(&mut self, draft: Draft, arms: List, deep: bool) -> bool {
         let Arm { test, body, line } = self.arms[arms.start as usize];
         if body.is_empty() || self.leaves(body) {
             return false;
@@ -927,7 +948,11 @@ impl Shaper<'_> {
                 _ => &one,
             };
             count = operands.len();
-            if known {
+            let long = draft.size > GUARDED && negates_well(self.tree, test, self.no_nan);
+            if deep && (long || self.nests(arms)) {
+                guards.push(0..count);
+                from = count;
+            } else if known {
                 // `continue` and `end` take two lines between a test and what
                 // follows it.
                 for (at, &operand) in operands.iter().enumerate() {
@@ -947,7 +972,7 @@ impl Shaper<'_> {
                         from = at + 1;
                     }
                 }
-            } else if draft.size > GUARDED && negates_well(self.tree, test, self.no_nan) {
+            } else if long {
                 guards.push(0..1);
                 from = 1;
             }

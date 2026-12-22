@@ -35,3 +35,14 @@ fn a_table_filled_by_calls_keeps_their_order() {
         }
     }
 }
+
+/// `t[1] = nil` twice is one slot of the array part and one more of the hash
+/// part, for which no literal is made. The script was refused for it.
+#[test]
+fn a_slot_stored_twice_is_no_entry_of_a_literal() {
+    let bytecode = include_bytes!("fixtures/slot_stored_twice.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("local v = {}\n\tv[1] = nil\n\tv[1] = nil\n\tv.kind = callback(3)\n"), "{source}");
+    // Beside `[key]` Luau puts `[1]` in the hash part too.
+    assert!(source.contains("local v = {}\n\tv[1] = callback(1)\n"), "{source}");
+}
