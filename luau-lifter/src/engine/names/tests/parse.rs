@@ -26,6 +26,7 @@ pub(super) fn parse(source: &'static str) -> Parsed {
         body: List::EMPTY,
         name: 0,
         lines: Lines::default(),
+        ends: false,
         restored: 0,
     });
     let body = parser.block();

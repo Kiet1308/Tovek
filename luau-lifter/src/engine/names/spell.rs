@@ -199,7 +199,12 @@ impl Speller<'_, '_> {
             let hidden = uses
                 .get(uses.partition_point(|used| used.at < binding.visible))
                 .is_none_or(|used| used.at > binding.end);
-            if !recorded || !hidden {
+            // The object a method makes is `self` where nothing reads its own.
+            let holder = self.namer.census.bindings[name.holder as usize - 1];
+            let idle = uses.is_empty()
+                && holder.home == Home::Parameter(0)
+                && self.namer.receivers[holder.function as usize] == Receiver::Method;
+            if !(recorded || idle) || !hidden {
                 return false;
             }
         }

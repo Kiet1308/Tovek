@@ -57,6 +57,7 @@ pub(super) fn bridge(main: &Block, strings: &[&[u8]]) -> Done<Bridged> {
         body: List::EMPTY,
         name: 0,
         lines: Lines::default(),
+        ends: false,
         restored: 0,
     });
     let mut body = &main.0[..];
@@ -533,6 +534,7 @@ impl Bridge {
             vararg: function.is_variadic,
             name: self.known(function.name.as_deref())?,
             lines: lines(function.source_lines),
+            ends: false,
             restored: name.map_or(0, |name| self.decisions.calls(name.stable_id()) as u32),
             body: {
                 let outer = std::mem::replace(&mut self.methods, Methods::of(&function.body));

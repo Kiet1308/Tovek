@@ -191,7 +191,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             } else {
                 Next::default()
             };
-            let start = self.out.len();
             self.key(item)?;
             // On a line of its own, a chain too long for it hangs.
             match self.tree.expr(item.value) {
@@ -210,10 +209,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             let ended = self.at.line != line && !matches!(self.tree.expr(item.value), Expr::Table { .. });
             match rows.map_or(Start::Line, |rows| self.rows[rows + at + 1]) {
                 Start::SameLine if ended => self.line_break()?,
-                // Rows may be longer in the source than reads well, and a
-                // field behind a bracket is easy to miss.
+                // Rows may be longer in the source than reads well. Nobody
+                // writes a name behind the bracket of the entry before it.
                 Start::SameLine
-                    if self.column() <= WIDTH + 20 && (item.key == Key::Next || !self.out[start..].contains(&b'\n')) =>
+                    if self.column() <= WIDTH + 20 && (self.at.line == line || items[at + 1].key == Key::Next) =>
                 {
                     self.byte(b' ');
                     continue;
