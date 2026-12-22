@@ -26,7 +26,7 @@ mod types;
 mod uses;
 mod words;
 
-use std::{borrow::Cow, hash::Hasher};
+use std::{borrow::Cow, cell::Cell, hash::Hasher};
 
 use rustc_hash::FxHasher;
 
@@ -74,7 +74,8 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     learned::fill(&mut namer);
     let spelled = spell::spell(&mut namer, input);
     let types = types::annotations(&namer);
-    let mut texts = Texts::of(&namer.pool, &input.chunk.string_table, tree.texts.len());
+    let first = input.chunk.string_table.len() + tree.texts.len();
+    let mut texts = Texts { pool: &namer.pool, text: namer.pool.texts.clone(), first, new: Vec::new() };
     let of = spelled.names.iter().map(|&name| texts.text(name)).collect();
     // One above the index, as the tree wants it.
     let mut annotate = |text: String| {
@@ -106,13 +107,16 @@ struct Word(u32);
 /// The names in play, each once.
 struct Pool<'t> {
     names: Vec<Cow<'t, str>>,
+    /// Beside `names`: the text a name was taken from as it stands, or
+    /// [`u32::MAX`].
+    texts: Vec<u32>,
     /// Open addressing over `names`, one above the index, zero for free.
     slots: Vec<u32>,
 }
 
 impl<'t> Pool<'t> {
     fn new() -> Self {
-        Self { names: Vec::new(), slots: vec![0; 256] }
+        Self { names: Vec::with_capacity(64), texts: Vec::with_capacity(64), slots: vec![0; 256] }
     }
 
     fn slot(&self, name: &str) -> usize {
@@ -126,10 +130,6 @@ impl<'t> Pool<'t> {
         slot
     }
 
-    fn find(&self, name: &str) -> Option<Word> {
-        self.slots[self.slot(name)].checked_sub(1).map(Word)
-    }
-
     fn word(&mut self, name: impl Into<Cow<'t, str>>) -> Word {
         let name = name.into();
         let slot = self.slot(&name);
@@ -137,6 +137,7 @@ impl<'t> Pool<'t> {
             return Word(known);
         }
         self.names.push(name);
+        self.texts.push(u32::MAX);
         self.slots[slot] = self.names.len() as u32;
         let word = Word(self.names.len() as u32 - 1);
         if self.names.len() * 2 > self.slots.len() {
@@ -149,12 +150,19 @@ impl<'t> Pool<'t> {
         word
     }
 
+    /// A legal name of the input as it stands.
+    fn spelled(&mut self, text: Text, bytes: &'t [u8]) -> Option<Word> {
+        let word = self.word(std::str::from_utf8(bytes).ok().filter(|_| words::legal(bytes))?);
+        self.texts[word.0 as usize] = text.0;
+        Some(word)
+    }
+
     fn str(&self, word: Word) -> &str {
         &self.names[word.0 as usize]
     }
 }
 
-/// Finds the names in the string table of the chunk, or makes texts of them.
+/// Makes texts of the names that are no string of the chunk.
 struct Texts<'p, 't> {
     pool: &'p Pool<'t>,
     /// Beside [`Pool::names`]: the text of a name that has one.
@@ -163,17 +171,7 @@ struct Texts<'p, 't> {
     new: Vec<Box<str>>,
 }
 
-impl<'p, 't> Texts<'p, 't> {
-    fn of(pool: &'p Pool<'t>, strings: &[&[u8]], texts: usize) -> Self {
-        let mut text = vec![u32::MAX; pool.names.len()];
-        for (index, string) in strings.iter().enumerate() {
-            if let Some(word) = pool.find(own::text(string)) {
-                text[word.0 as usize] = index as u32;
-            }
-        }
-        Self { pool, text, first: strings.len() + texts, new: Vec::new() }
-    }
-
+impl Texts<'_, '_> {
     fn next(&self) -> u32 {
         (self.first + self.new.len()) as u32
     }
@@ -219,6 +217,9 @@ struct Namer<'t> {
     pool: Pool<'t>,
     /// Beside [`Tree::locals`].
     named: Vec<Named>,
+    /// Beside them: some rule asked for a name that was not known yet.
+    waits: Vec<bool>,
+    asked: Cell<bool>,
     /// Functions stored once in a global, and those stored once under a name.
     globals: Vec<(Text, FnId)>,
     fields: Vec<(Text, FnId)>,
@@ -230,6 +231,7 @@ struct Namer<'t> {
     classes: Vec<u64>,
     /// Beside [`Tree::functions`]: what the first parameter is.
     receivers: Vec<methods::Receiver>,
+    links: Vec<links::Link>,
     /// Beside [`Tree::locals`]: parameters some call passes a literal string.
     told: Vec<bool>,
 }
@@ -246,12 +248,15 @@ impl<'t> Namer<'t> {
             strings,
             pool,
             named: vec![nothing; tree.locals.len()],
+            waits: vec![false; tree.locals.len()],
+            asked: Cell::new(false),
             globals: Vec::new(),
             fields: Vec::new(),
             events: vec![NONE; tree.functions.len()],
             script: None,
             classes: Vec::new(),
             receivers: Vec::new(),
+            links: Vec::new(),
             told: vec![false; tree.locals.len()],
             census,
         };
@@ -293,6 +298,9 @@ impl<'t> Namer<'t> {
 
     fn name(&self, local: Local) -> (&str, u8) {
         let named = self.named[local.index()];
+        if named.rank < own::MEANINGFUL {
+            self.asked.set(true);
+        }
         (self.pool.str(named.name), named.rank)
     }
 
@@ -385,8 +393,7 @@ impl<'t> Namer<'t> {
                 continue;
             };
             let name = self.tree.text(self.strings, text);
-            if words::legal(name) && name != b"_" {
-                let name = self.pool.word(std::str::from_utf8(name).expect("letters"));
+            if name != b"_" && let Some(name) = self.pool.spelled(text, name) {
                 self.named[local.index()] = Named { name, rank, noun: rank == RECORDED };
             }
         }
@@ -423,9 +430,10 @@ impl<'t> Namer<'t> {
         for at in 0..self.census.order.len() {
             let local = self.census.order[at];
             let rank = self.named[local.index()].rank;
-            if rank >= if again { own::MEANINGFUL } else { FUNCTION } {
+            if rank >= if again { own::MEANINGFUL } else { FUNCTION } || again && !self.waits[local.index()] {
                 continue;
             }
+            self.asked.set(false);
             // The same evidence says more once other names are known.
             if let Some(mut own) = self.evidence(local) && own.rank >= rank {
                 if self.keeps_spelling(local)
@@ -436,6 +444,7 @@ impl<'t> Namer<'t> {
                 }
                 self.set(local, own);
             }
+            self.waits[local.index()] = self.asked.get();
         }
     }
 
