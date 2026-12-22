@@ -31,7 +31,7 @@ use compare::{Compare, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
-use start::{Operand, Shape, Start, Starts, Walk, Within, mark, places, prints};
+use start::{Needs, Operand, Shape, Start, Starts, Walk, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -477,6 +477,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let ir = &side.ir;
         let mut copies: Vec<Copy<'l>> = Vec::new();
         let mut scratch = Scratch::default();
+        let vectors = ir.constants.iter().any(|of| matches!(of, Constant::Vector(..) | Constant::VectorD(..)));
         let mut op = OpId(0);
         let mut bare = false;
         while op.index() < ir.ops.len() {
@@ -490,7 +491,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 continue;
             }
             let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
-            if let Some(copy) = self.longest((id, side), (here, after), false, again, starts, &mut scratch)
+            if let Some(copy) = self.longest((id, side, vectors), (here, after), false, again, starts, &mut scratch)
                 && self.handed(side, &copies, &copy).is_some()
             {
                 op = copy.found.end;
@@ -553,7 +554,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             {
                 continue;
             }
-            if let Some(copy) = self.longest((id, side), (here, here), true, false, starts, scratch)
+            if let Some(copy) = self.longest((id, side, false), (here, here), true, false, starts, scratch)
                 && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
             {
                 op = copy.found.end;
@@ -566,7 +567,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// `after`: where the last copy ended.
     fn longest<'l>(
         &mut self,
-        (id, side): (ProtoId, &'l Side<'l>),
+        (id, side, vectors): (ProtoId, &'l Side<'l>, bool),
         (here, after): (OpId, OpId),
         bare: bool,
         again: bool,
@@ -586,7 +587,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut known = false;
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
-            if start.helper == tried || start.within == if home { Within::Inner } else { Within::Home } {
+            let needs = start.needs;
+            if start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
             let helper =
@@ -599,7 +601,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     self.ahead = ahead;
                 }
                 let shape = self.shapes[start.helper.index()][usize::from(again)].get().expect("it has starts");
-                if !shape.goes_on(helper, start.op, home, &self.ahead, &mut self.walk) {
+                let has = Needs { home, vectors, ..Needs::default() };
+                if !shape.goes_on(helper, start, has, &self.ahead, &mut self.walk) {
                     continue;
                 }
             }
