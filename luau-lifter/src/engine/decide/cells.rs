@@ -1,0 +1,98 @@
+//! Variables that closures share. CAPTURE REF opens a cell on a register, and
+//! until CLOSEUPVALS every value written there goes into it, whoever reads it:
+//! all of them are one variable of the source. Between two closes the register
+//! holds another variable.
+
+use super::{Operands, webs::Webs};
+use crate::engine::ssa::*;
+
+#[derive(Default)]
+pub(super) struct Cells {
+    /// The registers some closure shares, in order.
+    regs: Vec<Reg>,
+    /// By block and place in `regs`: a value of the cell open at its end.
+    open: Vec<ValueId>,
+}
+
+/// Mark what is in a cell, and join the values of each.
+pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells: &mut Cells) {
+    let Cells { regs, open } = cells;
+    regs.clear();
+    regs.extend(ir.captures.iter().filter_map(|capture| match *capture {
+        Capture::Shared(value) => Some(ir.value(value).reg),
+        _ => None,
+    }));
+    if regs.is_empty() {
+        return;
+    }
+    regs.sort_unstable();
+    regs.dedup();
+    let width = regs.len();
+    open.clear();
+    open.resize(width * ir.blocks.len(), ValueId::NONE);
+    let mut enter = |held: &mut ValueId, value: ValueId, webs: &mut Webs| {
+        if held.known() {
+            webs.join(*held, value);
+        }
+        operands.shared[value.index()] = true;
+        *held = value;
+    };
+    let loops = ir.edges.iter().any(|edge| edge.kind == EdgeKind::Back);
+    let mut last = 0;
+    // What is open at the end of a loop is open at its start, seen in the next
+    // round. There are no more rounds than loops inside each other.
+    loop {
+        let mut known = 0;
+        for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
+            let id = BlockId(at as u32);
+            let start = at * width;
+            let mut held = [ValueId::NONE; 256];
+            let now = &mut held[..width];
+            for &edge in ir.entries(id) {
+                let source = ir.edges[edge.index()].source.index() * width;
+                for (now, &there) in now.iter_mut().zip(&open[source..source + width]) {
+                    if now.known() && there.known() {
+                        webs.join(*now, there);
+                    } else if there.known() {
+                        *now = there;
+                    }
+                }
+            }
+            let place = |reg: Reg| regs.binary_search(&reg).ok();
+            for join in ir.joins(id) {
+                if let Some(place) = place(ir.value(join).reg)
+                    && now[place].known()
+                {
+                    enter(&mut now[place], join, webs);
+                }
+            }
+            for op in &ir.ops[block.ops.range()] {
+                if let Effect::Close(low) = op.effect {
+                    now[regs.partition_point(|&reg| reg < low)..].fill(ValueId::NONE);
+                }
+                for value in op.writes.range() {
+                    if let Some(place) = place(ir.values[value].reg)
+                        && now[place].known()
+                    {
+                        enter(&mut now[place], ValueId(value as u32), webs);
+                    }
+                }
+                if op.closure.known() {
+                    for capture in &ir.captures[ir.closures[op.closure.index()].captures.range()] {
+                        if let Capture::Shared(value) = *capture
+                            && let Some(place) = place(ir.value(value).reg)
+                        {
+                            enter(&mut now[place], value, webs);
+                        }
+                    }
+                }
+            }
+            known += now.iter().filter(|value| value.known()).count();
+            open[start..start + width].copy_from_slice(now);
+        }
+        if !loops || known == last {
+            return;
+        }
+        last = known;
+    }
+}
