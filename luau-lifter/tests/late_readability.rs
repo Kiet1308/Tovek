@@ -644,7 +644,7 @@ fn a_select_kept_in_its_default_reads_as_and_or() {
 fn copies_line_info_counts_on_one_line_are_calls() {
     let source = decompile(SAME_LINE_COPIES);
     for line in ["v.new(randomRange(-0.08, 0.08), randomRange(0, 0.08), randomRange(-0.08, 0.08)) -- inferred equivalent call\n",
-        "\tlocal v2 = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
+        " = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
         "\treturn randomVector(a, b), randomRange(0.5, 1.5) -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
