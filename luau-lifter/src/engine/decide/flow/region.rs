@@ -307,7 +307,11 @@ impl Flow<'_, '_> {
                 self.work.reached[exit as usize] = true;
                 Leave::Break
             }
-            Way::Continue => Leave::Continue,
+            Way::Continue => {
+                let again = self.work.scopes[frame.lasting as usize].again;
+                self.work.reached[again as usize] = true;
+                Leave::Continue
+            }
             Way::Return => Leave::Return(self.returned(to)),
             Way::Next | Way::None => self.passes(at, last, to)?,
         })
@@ -433,7 +437,15 @@ impl Flow<'_, '_> {
         let ir = self.ir;
         let last = &ir.blocks[split as usize - 1];
         let past = |edge: &Edge| {
-            edge.target.0 > split && ir.block(edge.source).live && matches!(self.way(edge.target.0, frame), Way::Next | Way::None)
+            let to = edge.target.0;
+            to > split
+                && ir.block(edge.source).live
+                && match self.way(to, frame) {
+                    Way::Next | Way::None => true,
+                    // To the test of a `repeat`, which is in here.
+                    Way::Continue => to < frame.end,
+                    Way::Break | Way::Return => false,
+                }
         };
         let to = match &ir.edges[last.out.range()] {
             [edge] if last.live => past(edge).then_some(edge.target.0),

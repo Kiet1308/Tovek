@@ -368,19 +368,19 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        while let Some(tail) = self.plan.tails.get(self.next_tail).filter(|tail| tail.body <= block) {
-            let start = self.work.drafts.len();
-            if tail.join > block {
-                self.work.open.push(Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
+        // What begins here, the outer first.
+        loop {
+            let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head == block && lasting.kind != LoopKind::For);
+            let around = |tail: &&Tail| tail.body <= block && lasting.is_none_or(|lasting| tail.tail > lasting.latch);
+            if let Some(tail) = self.plan.tails.get(self.next_tail).filter(around) {
+                let start = self.work.drafts.len();
+                if tail.join > block {
+                    self.work.open.push(Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
+                }
+                self.next_tail += 1;
+                continue;
             }
-            self.next_tail += 1;
-        }
-        while let Some(&Loop { head, latch, kind }) = self.plan.loops.get(self.next_loop)
-            && head == block
-        {
-            if kind == LoopKind::For {
-                break;
-            }
+            let Some(&Loop { latch, kind, .. }) = lasting else { break };
             if let LoopKind::While { body, .. } = kind {
                 // What stands at the operations of the condition is the loop.
                 self.begin_statement(OpId(self.ir.block(body).ops.start.max(1) - 1));
