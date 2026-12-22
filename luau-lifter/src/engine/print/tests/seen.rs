@@ -33,9 +33,20 @@ fn every_line_a_restored_call_starts_on_says_so() {
     );
     let one = program(|b| vec![helper(b, 1, &[b.step("f")])]);
     assert_eq!(one, "local function helper() -- 1 equivalent call inferred from this helper\n\tf()\nend");
-    // Only its definition counts them.
-    let stored = program(|b| vec![b.assign(&[b.global("helper")], &[b.function_as(&[], &[], |f| f.restored = 3)])]);
-    assert_eq!(stored, "function helper() end");
+    // However it is written.
+    let stored = |target: fn(&Build) -> Id, unnamed| {
+        program(|b| {
+            let body = [(b.give(&[b.global("x")]).0, 1)];
+            let function = b.function_as(&[], &body, |f| {
+                (f.restored, f.unnamed, f.lines) = (3, unnamed, Lines::at(1));
+            });
+            vec![b.assign(&[target(b)], &[b.on(1, function)])]
+        })
+    };
+    let count = " -- 3 equivalent calls inferred from this helper\n\treturn x\nend";
+    assert_eq!(stored(|b| b.global("helper"), false), format!("function helper(){count}"));
+    assert_eq!(stored(|b| b.path("M.helper"), false), format!("function M.helper(){count}"));
+    assert_eq!(stored(|b| b.local("helper"), true), format!("helper = function(){count}"));
 }
 
 /// The comment is about the call, not about the function that ends the line
