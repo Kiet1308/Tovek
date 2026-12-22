@@ -541,7 +541,7 @@ impl Checker<'_, '_> {
                 self.state = NONE;
             }
         }
-        if self.ir.closures.is_empty() { Ok(()) } else { self.ahead(from, to) }
+        if self.ir.closures.is_empty() { Ok(()) } else { self.ahead(from, to, slots) }
     }
 
     /// Control goes back over `edge` to the head of a loop. `carried` is what

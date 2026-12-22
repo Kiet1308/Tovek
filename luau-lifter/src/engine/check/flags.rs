@@ -70,11 +70,6 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
-    /// Whether a question in front of a block guards nothing from `end` on.
-    pub(super) fn holds_guard(&self, block: u32, end: u32) -> bool {
-        self.work.guards.iter().any(|guard| !guard.begun && guard.at == block && guard.join <= end)
-    }
-
     /// The statements under the question that stands in front of a block. If
     /// there are several, each has the next one inside.
     pub(super) fn begin_guard(&mut self, block: u32) -> Result<(), Fault> {
@@ -87,6 +82,11 @@ impl Checker<'_, '_> {
             if at < block || frames != around || join > self.top().end {
                 let first = OpId(self.ir.blocks[at as usize].ops.start);
                 return self.fault(first, "a stretch that is skipped begins in another statement");
+            }
+            // What is skipped from here on may be all that something else jumps
+            // out of: then the question about it stands in there.
+            while self.plan.tails.get(self.next_tail).is_some_and(|tail| tail.body.0 == block && join <= tail.tail.0) {
+                self.open_tail()?;
             }
             self.work.guards[index].begun = true;
             self.guarded(join);
