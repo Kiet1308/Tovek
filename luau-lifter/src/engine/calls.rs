@@ -31,7 +31,7 @@ use compare::{Compare, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
-use start::{Shape, Start, Starts, Walk, Within, mark, places, prints};
+use start::{Operand, Shape, Start, Starts, Walk, Within, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -720,12 +720,17 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
 
     fn shape(&self, id: ProtoId, side: &Side<'_>, again: bool) -> &Shape {
         self.shapes[id.index()][usize::from(again)].get_or_init(|| {
-            let captures = self.site(id).and_then(|site| {
+            let own = self.site(id).and_then(|site| {
                 let home = self.raw(site.home)?;
-                Some(home.captures(home.ir.by_pc[site.pc.index()]))
+                let made = home.ir.by_pc[site.pc.index()];
+                Some(home.captures(made).iter().map(|&of| match of {
+                    // With calls put back values have other numbers.
+                    Capture::Value(value) if !again => Some(start::before(home, value, home.before(made))),
+                    Capture::Parent(_) => None,
+                    _ => Some(Operand::Any),
+                }).collect())
             });
-            let own: Vec<bool> = captures.unwrap_or(&[]).iter().map(|of| !matches!(of, Capture::Parent(_))).collect();
-            Shape::new(side, self.marks(id), &own)
+            Shape::new(side, self.marks(id), own.unwrap_or_default())
         })
     }
 
