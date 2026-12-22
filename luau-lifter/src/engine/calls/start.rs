@@ -15,7 +15,7 @@ use super::{
     side::{Ask, At, Side},
 };
 use crate::{
-    deserializer::constant::Constant,
+    deserializer::{constant::Constant, function::Function},
     engine::ssa::*,
     op_code::OpCode::*,
 };
@@ -52,6 +52,31 @@ fn of_constant(constant: Const<'_>) -> u64 {
 /// By upvalue of a function: the number of the variable, and the function in it
 /// as [`Functions`](super::compare::Functions) has it.
 type Upvalues<'x> = (&'x [u64], &'x [Option<(ProtoId, Pc)>]);
+
+/// What a function does, down to its constants and variables. `marks`: as for
+/// [`prints`].
+pub(super) fn likeness(function: &Function, marks: &[u64]) -> u64 {
+    let of = |all: u64, constant: &Constant| match constant {
+        Constant::Import(path) => mix(mix(all, 7), *path as u64),
+        Constant::Closure(child) => mix(mix(all, 8), *child as u64),
+        Constant::Table(keys) => keys.iter().fold(mix(all, 9), |all, &key| mix(all, key as u64)),
+        Constant::TableWithConstants(pairs) => {
+            pairs.iter().fold(mix(all, 10), |all, &(key, value)| mix(mix(all, key as u64), value as u64))
+        }
+        Constant::Vector(x, y, z, w) => [x, y, z, w].iter().fold(mix(all, 11), |all, part| mix(all, part.to_bits().into())),
+        Constant::VectorD(x, y, z, w) => [x, y, z, w].iter().fold(mix(all, 12), |all, part| mix(all, part.to_bits())),
+        scalar => mix(all, of_constant(Pool::constant(scalar))),
+    };
+    let mut all = mix(function.instructions.len() as u64, u64::from(function.num_parameters));
+    for &word in &function.instructions {
+        let Word { code, a, b, c, d, aux } = Word::from(word);
+        let fields = u64::from_le_bytes([code as u8, a, b, c, 0, 0, 0, 0]);
+        all = mix(mix(all, fields | (d as u32 as u64) << 32), u64::from(aux));
+    }
+    all = function.constants.iter().fold(all, of);
+    all = function.functions.iter().fold(all, |all, &child| mix(all, child as u64));
+    marks.iter().fold(all, |all, &mark| mix(all, mark))
+}
 
 /// What a variable is, for [`prints`] of what reads or writes an upvalue.
 pub(super) fn mark(parts: [u32; 4]) -> u64 {
