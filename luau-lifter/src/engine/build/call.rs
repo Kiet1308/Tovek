@@ -10,7 +10,7 @@ impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
         let op = *self.ir.op(id);
         let lines = self.lines(id);
-        let first = self.read(id, 0);
+        let first = self.prefix(id);
         let base = self.work.list.len();
         self.read_all(id, 1);
         if !op.consumes.known() {
@@ -76,7 +76,7 @@ impl Builder<'_, '_> {
         self.push(expr, Lines::default())
     }
 
-    fn gives_many(&self, id: Id) -> bool {
+    pub(super) fn gives_many(&self, id: Id) -> bool {
         matches!(self.tree.expr(id), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg)
     }
 

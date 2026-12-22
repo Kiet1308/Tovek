@@ -4,6 +4,7 @@ use super::*;
 
 /// A way that goes to no label a statement leads to.
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(super) struct Exit {
     pub at: u32,
     pub last: u32,
@@ -18,6 +19,12 @@ impl Flow<'_, '_> {
 
     pub(super) fn passes(&mut self, at: u32, last: u32, to: u32) -> Result<Leave, Fault> {
         self.work.exits.push(Exit { at, last, to });
+        if std::env::var_os("FLOW").is_some() {
+            eprintln!("exit {at}..{last} to {to}");
+            for frame in &self.work.frames {
+                eprintln!("   {}..{} next {} from {} behind {} body {}", frame.first, frame.end, frame.next, frame.from, frame.behind, frame.body);
+            }
+        }
         Err(self.fault(last, "a jump past code"))
     }
 

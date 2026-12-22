@@ -3,7 +3,7 @@
 //! the graph told which registers that one changes. So a join is made only
 //! where two values meet, and only if something reads it.
 
-use super::{decode::*, operands::{Frame, operands}, *};
+use super::{decode::*, kinds::USUAL, operands::{Frame, operands}, *};
 
 /// A register holds the value of this number, or a join that waits for a reader
 /// ([`WAITING`] and its place in [`Workspace::joins`]), or [`UNSET`].
@@ -33,44 +33,54 @@ struct Open {
 impl Frame for Builder<'_, '_> {
     #[inline(always)]
     fn read(&mut self, reg: u8) {
-        let held = self.work.held[self.start + usize::from(reg)];
-        let value = if held < WAITING { ValueId(held) } else { self.want(held) };
-        self.ir.reads.push(value);
+        self.take(self.held[self.start + usize::from(reg)]);
     }
 
     #[inline(always)]
     fn write(&mut self, reg: u8) {
-        let value = self.make(Reg(reg));
-        self.work.held[self.start + usize::from(reg)] = value.0;
+        let value = self.make(Reg(reg), self.kind);
+        self.held[self.start + usize::from(reg)] = value.0;
     }
 }
 
 impl Builder<'_, '_> {
+    /// The operation at hand reads a value.
+    #[inline(always)]
+    pub(super) fn take(&mut self, held: Held) {
+        if let Some(value) = self.ir.values.get_mut(held as usize) {
+            value.reads += u32::from(value.reader != self.op);
+            value.reader = self.op;
+        } else {
+            self.want(held);
+        }
+        self.ir.reads.push(ValueId(held));
+    }
+
     /// Something reads a join, or a register that holds nothing.
-    pub(super) fn want(&mut self, held: Held) -> ValueId {
+    fn want(&mut self, held: Held) {
         if held == UNSET {
             self.unset = true;
-        } else {
-            let at = held ^ WAITING;
-            let join = &mut self.work.meetings[at as usize];
-            if !join.value.known() {
-                join.value = ValueId(0);
-                self.work.wanted.push(at);
-            }
+            return;
         }
-        ValueId(held)
+        let at = held ^ WAITING;
+        let join = &mut self.work.meetings[at as usize];
+        if !join.value.known() {
+            join.value = ValueId(0);
+            self.work.wanted.push(at);
+        }
+        self.work.loose.push((self.ir.reads.len() as u32, self.op));
     }
 
     /// A result of the operation at hand.
     #[inline(always)]
-    pub(super) fn make(&mut self, reg: Reg) -> ValueId {
+    pub(super) fn make(&mut self, reg: Reg, kind: Kind) -> ValueId {
         let id = ValueId(self.ir.values.len() as u32);
         let range = self.work.active.get(usize::from(reg.0)).copied().filter(|range| {
             range.known() && self.pc < self.ir.ranges[range.index()].end
         });
         self.ir.values.push(Value {
             reg,
-            kind: Kind::Unknown,
+            kind,
             definition: Definition::Result(self.op),
             reads: 0,
             reader: OpId::NONE,
@@ -83,9 +93,11 @@ impl Builder<'_, '_> {
     pub(super) fn values(&mut self) -> Result<(), Fault> {
         let width = usize::from(self.function.max_stack_size);
         let size = width * self.ir.blocks.len();
-        if self.work.held.len() < size {
-            self.work.held.resize(size, UNSET);
+        self.held = std::mem::take(&mut self.work.held);
+        if self.held.len() < size {
+            self.held.resize(size, UNSET);
         }
+        self.work.loose.clear();
         self.work.meetings.clear();
         self.work.wanted.clear();
         self.work.next_pair = 0;
@@ -112,14 +124,19 @@ impl Builder<'_, '_> {
                 return Err(self.ir.op(producer).pc.fault("open results that nothing takes"));
             }
         }
-        self.settle(width)
+        self.ir.joins = self.ir.values.len() as u32;
+        if !self.work.wanted.is_empty() {
+            self.settle(width)?;
+        }
+        self.work.held = std::mem::take(&mut self.held);
+        Ok(())
     }
 
     /// What the registers hold where a block begins.
     fn enter(&mut self, at: usize, width: usize) {
         let work = &mut *self.work;
         let ir = &mut self.ir;
-        let (before, now) = work.held.split_at_mut(at * width);
+        let (before, now) = self.held.split_at_mut(at * width);
         let now = &mut now[..width];
         let pc = ir.ops[ir.blocks[at].ops.start as usize].pc;
         let source = |edge: &EdgeId| ir.edges[edge.index()].source.index();
@@ -175,6 +192,7 @@ impl Builder<'_, '_> {
     fn step(&mut self, id: OpId, open: &mut Option<Open>) -> Result<(), Fault> {
         let op = *self.ir.op(id);
         (self.op, self.pc) = (id, op.pc);
+        self.kind = USUAL[op.code as usize].kind;
         if op.pc.0 >= self.work.next_event {
             self.arrive(op);
         }
@@ -187,7 +205,7 @@ impl Builder<'_, '_> {
             Form::Dead => {
                 // An operand put where the plain call of a fast path wants it.
                 if op.code == LOP_MOVE {
-                    self.work.held[base] = self.work.held[self.start + usize::from(word.b)];
+                    self.held[base] = self.held[self.start + usize::from(word.b)];
                 }
             }
             Form::Restored(at) => {
@@ -198,7 +216,7 @@ impl Builder<'_, '_> {
             Form::Step => self.renew(id, base, word.code == LOP_FORNLOOP)?,
             Form::For { numeric, .. } => {
                 operands(code, &op, 0, self);
-                self.work.held[base..base + if numeric { 2 } else { 3 }].fill(UNSET);
+                self.held[base..base + if numeric { 2 } else { 3 }].fill(UNSET);
             }
             Form::Plain | Form::Boolean(_) => {
                 let call = if op.code == LOP_NAMECALL { Word::from(code[op.pc.index() + 2]) } else { word };
@@ -244,7 +262,7 @@ impl Builder<'_, '_> {
             self.work.next_pair += 1;
         }
         let made = self.ir.op(self.work.pairs[self.work.next_pair].1).writes;
-        let held = &mut self.work.held[base..];
+        let held = &mut self.held[base..];
         if held[..3] != if numeric { [UNSET, UNSET, made.start] } else { [UNSET; 3] } {
             return Err(self.pc.fault("a loop whose own registers are written"));
         }
@@ -315,7 +333,6 @@ impl Builder<'_, '_> {
     /// their numbers, in the order of their blocks and registers.
     fn settle(&mut self, width: usize) -> Result<(), Fault> {
         let (ir, work) = (&mut self.ir, &mut *self.work);
-        ir.joins = ir.values.len() as u32;
         // What a needed join reads is needed too.
         let mut next = 0;
         while let Some(&at) = work.wanted.get(next) {
@@ -323,7 +340,7 @@ impl Builder<'_, '_> {
             let Meeting { block, reg, .. } = work.meetings[at as usize];
             for &edge in &ir.into[ir.blocks[block.index()].into.range()] {
                 let source = ir.edges[edge.index()].source.index();
-                let held = work.held[source * width + usize::from(reg.0)];
+                let held = self.held[source * width + usize::from(reg.0)];
                 if held == UNSET {
                     let pc = ir.ops[ir.blocks[block.index()].ops.start as usize].pc;
                     return Err(pc.fault("a register nothing has written on one way"));
@@ -334,20 +351,18 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        if !work.wanted.is_empty() {
-            for join in &mut work.meetings {
-                if join.value.known() {
-                    join.value = ValueId(ir.values.len() as u32);
-                    ir.values.push(Value {
-                        reg: join.reg,
-                        kind: Kind::Unknown,
-                        definition: Definition::Join { block: join.block, inputs: 0 },
-                        reads: 0,
-                        reader: OpId::NONE,
-                        joined: 0,
-                        range: join.range,
-                    });
-                }
+        for join in &mut work.meetings {
+            if join.value.known() {
+                join.value = ValueId(ir.values.len() as u32);
+                ir.values.push(Value {
+                    reg: join.reg,
+                    kind: Kind::Unknown,
+                    definition: Definition::Join { block: join.block, inputs: 0 },
+                    reads: 0,
+                    reader: OpId::NONE,
+                    joined: 0,
+                    range: join.range,
+                });
             }
         }
         let value = |id: ValueId| if id.0 >= WAITING { work.meetings[(id.0 ^ WAITING) as usize].value } else { id };
@@ -356,19 +371,18 @@ impl Builder<'_, '_> {
             let start = ir.inputs.len() as u32;
             for &edge in &ir.into[ir.blocks[block.index()].into.range()] {
                 let source = ir.edges[edge.index()].source.index();
-                let input = value(ValueId(work.held[source * width + usize::from(ir.values[at].reg.0)]));
+                let input = value(ValueId(self.held[source * width + usize::from(ir.values[at].reg.0)]));
                 ir.values[input.index()].joined += 1;
                 ir.inputs.push(input);
             }
             ir.values[at].definition = Definition::Join { block, inputs: start };
         }
-        for (at, op) in ir.ops.iter().enumerate() {
-            for read in &mut ir.reads[op.reads.range()] {
-                *read = value(*read);
-                let read = &mut ir.values[read.index()];
-                read.reads += u32::from(read.reader.0 != at as u32);
-                read.reader = OpId(at as u32);
-            }
+        for &(at, op) in &work.loose {
+            let read = &mut ir.reads[at as usize];
+            *read = value(*read);
+            let join = &mut ir.values[read.index()];
+            join.reads += u32::from(join.reader != op);
+            join.reader = op;
         }
         for capture in &mut ir.captures {
             if let Capture::Value(captured) | Capture::Shared(captured) = capture {
