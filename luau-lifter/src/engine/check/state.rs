@@ -527,7 +527,6 @@ impl Checker<'_, '_> {
     /// first `slots` variables are not made anew by each turn.
     pub(super) fn enter_loop(&mut self, head: u32, latch: u32, slots: u32) -> Result<(), Fault> {
         let from = self.ir.blocks[head as usize].ops.start;
-        let to = self.ir.blocks[latch as usize].ops.end;
         for at in 0..slots as usize {
             let Slot { var, holds, .. } = self.work.now[at];
             let known = self.work.vars[var.index()];
@@ -543,7 +542,7 @@ impl Checker<'_, '_> {
                 self.state = NONE;
             }
         }
-        if self.ir.closures.is_empty() { Ok(()) } else { self.ahead(from, to, slots) }
+        if slots == 0 || self.ir.closures.is_empty() { Ok(()) } else { self.ahead(head, latch, slots) }
     }
 
     /// Control goes back over `edge` to the head of a loop. `carried` is what

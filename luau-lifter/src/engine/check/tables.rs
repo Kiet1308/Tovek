@@ -98,7 +98,8 @@ impl Checker<'_, '_> {
     }
 
     /// The entries of a table made from a template are written in its order, so
-    /// they have to be stored in that order, each of its keys once.
+    /// they have to be stored in that order. One that is there already can be
+    /// stored again: it is written a second time, where it is stored.
     fn template(&self, table: OpId, entry: OpId, from: usize) -> Result<usize, Fault> {
         let Some(Constant::String(name)) = self.key(entry) else {
             return self.fault(entry, "an entry the template has no place for");
@@ -109,7 +110,16 @@ impl Checker<'_, '_> {
             Some(Constant::TableWithConstants(pairs)) => pairs.iter().skip(from).position(|&(key, _)| is(key)),
             _ => None,
         };
-        found.map_or_else(|| self.fault(entry, "an entry the template has no place for"), |at| Ok(from + at + 1))
+        let again = || match self.ir.constant(table) {
+            Some(Constant::Table(keys)) => keys.iter().take(from).any(|&key| is(key)),
+            Some(Constant::TableWithConstants(pairs)) => pairs.iter().take(from).any(|&(key, _)| is(key)),
+            _ => false,
+        };
+        match found {
+            Some(at) => Ok(from + at + 1),
+            None if again() => Ok(from),
+            None => self.fault(entry, "an entry the template has no place for"),
+        }
     }
 
     /// The constant a keyed store stores to, where it is written as one.

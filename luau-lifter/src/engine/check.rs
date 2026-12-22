@@ -90,6 +90,9 @@ pub(in crate::engine) struct Workspace {
     alive: Vec<u32>,
     /// The first of the ways that lead there, an index into `ways`.
     reached: Vec<u32>,
+    /// Whether the turn of a loop can go on from it to the next one; made for
+    /// one loop at a time.
+    round: Vec<bool>,
     /// The choice whose first test ends it. Empty without choices.
     choices: Vec<ChoiceId>,
     // ---- by edge

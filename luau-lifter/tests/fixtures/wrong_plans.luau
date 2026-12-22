@@ -6,6 +6,10 @@ function M.order(f, g)
 	local b = g()
 	return b, a
 end
+function M.twice(f)
+	local a = f()
+	return a, a
+end
 function M.dropped(f)
 	f(1)
 	f(2)

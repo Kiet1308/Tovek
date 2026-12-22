@@ -241,10 +241,13 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
-    /// A loop begins. From its second turn on the closures it makes are there
-    /// from the start.
-    pub(super) fn ahead(&mut self, from: u32, to: u32, slots: u32) -> Result<(), Fault> {
+    /// A loop begins, from block `head` to `latch`. From its second turn on the
+    /// closures are there that a turn made on a way that goes round.
+    pub(super) fn ahead(&mut self, head: u32, latch: u32, slots: u32) -> Result<(), Fault> {
+        let from = self.ir.blocks[head as usize].ops.start;
+        let to = self.ir.blocks[latch as usize].ops.end;
         let first = self.ir.closures.partition_point(|site| site.op.0 < from);
+        let mut known = false;
         for site in self.ir.closures[first..].iter().take_while(|site| site.op.0 < to) {
             if !self.printed(site.op) {
                 continue;
@@ -256,6 +259,12 @@ impl Checker<'_, '_> {
                 if !self.work.vars.get(var.index()).is_some_and(|known| known.declared && known.slot < slots) {
                     continue;
                 }
+                if !std::mem::replace(&mut known, true) {
+                    self.goes_round(head, latch);
+                }
+                if !self.work.round[self.ir.op(site.op).block.index()] {
+                    continue;
+                }
                 if let Capture::Shared(_) = capture {
                     self.open_cell(self.ir.value(value).reg, var, site.op)?;
                 } else {
@@ -264,6 +273,26 @@ impl Checker<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    /// The blocks of a loop from where control can get to the end of a turn.
+    fn goes_round(&mut self, head: u32, latch: u32) {
+        let (round, todo) = (&mut self.work.round, &mut self.work.labels);
+        round.clear();
+        round.resize(self.ir.blocks.len(), false);
+        round[latch as usize] = true;
+        let start = todo.len();
+        todo.push(latch);
+        while todo.len() > start
+            && let Some(at) = todo.pop()
+        {
+            for &edge in self.ir.entries(BlockId(at)) {
+                let source = self.ir.edges[edge.index()].source.0;
+                if (head..=latch).contains(&source) && !std::mem::replace(&mut round[source as usize], true) {
+                    todo.push(source);
+                }
+            }
+        }
     }
 
     /// Cells that are open on any way are open.
