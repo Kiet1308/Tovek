@@ -21,6 +21,7 @@ mod side;
 
 use super::{
     CallFrames,
+    lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
 };
@@ -265,7 +266,7 @@ struct Copy<'s> {
 impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn raw(&self, id: ProtoId) -> Option<&'s Side<'a>> {
         self.raw[id.index()].get_or_init(|| {
-            let ir = ssa::build(self.program, id, &[], &mut self.work.borrow_mut()).ok()?;
+            let ir = timed(Stage::Values, || ssa::build(self.program, id, &[], &mut self.work.borrow_mut())).ok()?;
             Some(Side::new(self.program, ir))
         }).as_ref()
     }
@@ -347,7 +348,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     where
         'a: 'l,
     {
-        let ir = ssa::build(self.program, id, calls, &mut self.work.borrow_mut()).ok()?;
+        let ir = timed(Stage::Values, || ssa::build(self.program, id, calls, &mut self.work.borrow_mut())).ok()?;
         Some(Side::new(self.program, ir))
     }
 

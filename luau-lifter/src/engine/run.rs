@@ -5,7 +5,9 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide, names, print,
+    CallFrames, build, calls, check, decide,
+    lab::stages::{Stage, timed},
+    names, print,
     program::Program,
     schedule,
     ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
@@ -64,7 +66,7 @@ impl Planner {
         let restored = calls.recovered.calls(proto);
         let ir = match raw {
             Some(ir) if restored.is_empty() => Ok(ir),
-            _ => ssa::build(program, proto, restored, &mut self.values),
+            _ => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
         };
         let planned = ir.and_then(|ir| self.planned(program, calls, ir));
         if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) }
@@ -72,7 +74,7 @@ impl Planner {
 
     /// A function as Luau left it: with the code it copied.
     fn plain<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls) -> Planned<'a> {
-        let ir = ssa::build(program, proto, &[], &mut self.values)?;
+        let ir = timed(Stage::Values, || ssa::build(program, proto, &[], &mut self.values))?;
         self.planned(program, calls, ir)
     }
 
@@ -89,8 +91,8 @@ impl Planner {
     }
 
     fn checked(&mut self, program: &Program, ir: &Ir, style: decide::Style) -> Result<decide::Plan, Fault> {
-        let plan = decide::decide(program, ir, style, &mut self.plans)?;
-        match check::check(program, ir, &plan, &mut self.proofs) {
+        let plan = timed(Stage::Decide, || decide::decide(program, ir, style, &mut self.plans))?;
+        match timed(Stage::Check, || check::check(program, ir, &plan, &mut self.proofs)) {
             Ok(()) => Ok(plan),
             Err(fault) => {
                 self.plans.recycle(plan);
@@ -166,17 +168,21 @@ fn copied(
 
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
-    let program = Program::new(chunk, settings.key, settings.replaceable);
+    let program = timed(Stage::Facts, || Program::new(chunk, settings.key, settings.replaceable));
     let mut tree = tree(&program, settings, work)?;
     let strings = &chunk.string_table[..];
-    let names = names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
+    let names = timed(Stage::Names, || names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique }));
     let math = !names.of.iter().any(|&name| tree.text(strings, name) == b"math");
-    print::print(&tree, &names, strings, &spelling(&program, math), settings.longest).ok_or(Stop::TooLong)
+    timed(Stage::Print, || print::print(&tree, &names, strings, &spelling(&program, math), settings.longest)).ok_or(Stop::TooLong)
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
     let Workspace { planner, build } = work;
-    let mut recovered = if settings.calls { calls::recover(program, settings.frames, &mut planner.values) } else { Default::default() };
+    let mut recovered = if settings.calls {
+        timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
+    } else {
+        Default::default()
+    };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
     let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
     let calls = Calls::new(program, recovered);
@@ -200,13 +206,13 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, raw.get_mut(proto.index()).and_then(Option::take)));
         let (mut ir, mut plan) = planned.map_err(refused)?;
-        if let Err(fault) = build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build) {
+        if let Err(fault) = timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)) {
             if ir.restored.is_empty() {
                 return Err(refused(fault));
             }
             planner.recycle((ir, plan));
             (ir, plan) = planner.plain(program, proto, &calls).map_err(refused)?;
-            build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
+            timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)).map_err(refused)?;
         }
         planner.recycle((ir, plan));
         at += 1;
