@@ -151,7 +151,7 @@ impl Builder<'_, '_> {
             let constant = |expr| matches!(expr, Expr::Number(_) | Expr::Integer(_) | Expr::True | Expr::False);
             let held = |expr| match expr {
                 // A register both name, or a variable nothing stores into meanwhile.
-                Expr::Local(local) => !self.tree.locals[local.index()].captured || self.is_quiet(operand),
+                Expr::Local(local) => self.is_quiet(operand) || self.is_steady(local),
                 _ => false,
             };
             self.tree.expr(a) == self.tree.expr(b) && (constant(self.tree.expr(a)) || held(self.tree.expr(a)))
@@ -162,6 +162,14 @@ impl Builder<'_, '_> {
             (Expr::Local(_) | Expr::Global(_), _) => read == target,
             _ => false,
         }
+    }
+
+    /// Whether calls leave a variable of this function, or from outside, as it is
+    /// for a store that reads it twice.
+    fn is_steady(&self, local: Local) -> bool {
+        let captures = &self.tree.bindings[self.tree.functions[self.function.index()].captures.range()];
+        let slots = self.program.slots(self.ir.proto());
+        captures.iter().position(|&capture| capture == local).is_none_or(|slot| slots.get(slot).is_some_and(|slot| slot.readonly))
     }
 
     /// Something nothing takes: a call as it is, anything else for what
