@@ -54,9 +54,12 @@ impl<'t> Namer<'t> {
             // again, when something last happened.
             if binding.stores > 1 {
                 best.offer("lastTime", 61);
-            } else if self.census.uses(local).iter().any(|used| used.kind == Kind::Operand && used.slot == 1
-                && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Sub, left, .. } if self.clock(left, 0) == Some(clock)))
-            {
+            } else if self.census.uses(local).iter().any(|used| {
+                used.kind == Kind::Operand
+                    && used.slot == 1
+                    && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Sub, left, .. }
+                        if self.clock(left, 0) == Some(clock))
+            }) {
                 best.offer("startTime", 61);
             }
         }
@@ -81,7 +84,7 @@ impl<'t> Namer<'t> {
         let mut found: Option<Own> = None;
         let (mut sources, mut nameless) = (0, false);
         for store in self.stores(local) {
-            if store.kind == Kind::Update || store.node == NONE || self.bare(store.node) == Expr::Nil {
+            if store.kind == Kind::Update || self.bare(store.node) == Expr::Nil {
                 continue;
             }
             let own = if store.has(RESULT) {
@@ -182,9 +185,9 @@ impl<'t> Namer<'t> {
                 self.member_of_module(local, base, name, best);
             }
             Expr::Local(source) => {
-                let store = self.stores(local).find(|store| store.node == value).expect("the one that made it");
+                let store = self.stores(local).find(|store| self.local(store.node) == Some(source));
                 let (name, rank) = self.name(source);
-                if !store.has(DECLARED) {
+                if let Some(store) = store.filter(|store| !store.has(DECLARED)) {
                     self.copies(local, source, store.has(BREAKS) && store.has(LOOP), best);
                 } else if rank != 0 && !matches!(name, "_" | "self") && self.census.bindings[source.index()].stores == 1
                 {
@@ -287,7 +290,7 @@ impl<'t> Namer<'t> {
         let mut copied: Agreed<Local> = Agreed::Unseen;
         let (mut copies, mut searched) = (0, false);
         for store in self.stores(local) {
-            if store.kind == Kind::Set && (store.node == NONE || self.bare(store.node) == Expr::Nil) {
+            if store.kind == Kind::Set && self.bare(store.node) == Expr::Nil {
                 continue;
             }
             match self.step(local, store).filter(|_| !store.has(RESULT)) {
@@ -332,8 +335,7 @@ impl<'t> Namer<'t> {
         let all = units + added + debits + joins + others + numbers + strings + zeros + truths + falses + copies;
         let only = |kinds: u32| others == 0 && all == kinds && extreme == Agreed::Unseen;
         if units + added != 0 && only(units + added + debits + numbers + zeros) {
-            let place = self.place(local);
-            if let Some(place) = place {
+            if let Some(place) = self.place(local) {
                 best.offer(place, 46);
             } else if sums.is_empty() && debits == 0 {
                 let indexes = self.census.uses(local).iter().any(|used| used.kind == Kind::Key);
@@ -444,25 +446,12 @@ impl<'t> Namer<'t> {
             return best.offer(event, 45);
         }
         // Tested to leave, then set, and cleared later: only one at a time.
-        let guard = uses.iter().any(|used| {
-            self.guards(*used) && {
-                let sets = |truth: Expr| {
-                    uses.iter().any(|store| {
-                        store.kind == Kind::Set
-                            && !store.has(DECLARED)
-                            && store.node != NONE
-                            && self.bare(store.node) == truth
-                            && store.at > used.at
-                    })
-                };
-                uses.iter().any(|store| {
-                    store.kind == Kind::Set
-                        && store.function == used.function
-                        && store.at > used.at
-                        && store.node != NONE
-                        && self.bare(store.node) == Expr::True
-                }) && sets(Expr::False)
-            }
+        let guard = uses.iter().find(|used| self.guards(**used)).is_some_and(|guard| {
+            let later = |truth: Expr| {
+                uses.iter()
+                    .filter(move |used| used.kind == Kind::Set && used.at > guard.at && self.bare(used.node) == truth)
+            };
+            later(Expr::True).any(|store| store.function == guard.function) && later(Expr::False).next().is_some()
         });
         if guard && falses != 0 {
             return best.offer("debounce", 45);
@@ -475,9 +464,8 @@ impl<'t> Namer<'t> {
     /// `stopped`, set only by the functions connected to `Stopped`.
     fn event_of(&self, local: Local) -> Option<String> {
         let mut said = Agreed::Unseen;
-        for store in self.stores(local).filter(|store| store.node != NONE && self.bare(store.node) == Expr::True) {
-            let event = self.events[store.function as usize];
-            said.note(match if event == NONE { Expr::Nil } else { self.tree.expr(event) } {
+        for store in self.stores(local).filter(|store| self.bare(store.node) == Expr::True) {
+            said.note(match self.bare(self.events[store.function as usize]) {
                 Expr::Method { object, .. } => match self.is(object) {
                     Is::Field { key, .. } => Some(own::text(key)),
                     _ => None,
@@ -559,7 +547,7 @@ impl<'t> Namer<'t> {
             if store.kind == Kind::Update || store.has(RESULT) {
                 return None;
             }
-            if store.node != NONE && !matches!(self.bare(store.node), Expr::Nil | Expr::False | Expr::Number(_)) {
+            if !matches!(self.bare(store.node), Expr::Nil | Expr::False | Expr::Number(_)) {
                 clock.note(self.clock(store.node, depth)?);
             }
         }
@@ -575,14 +563,7 @@ impl<'t> Namer<'t> {
         // `ClassName = "Maid"`, `Name = "Sword"`, in the literal or stored later.
         let (mut class, mut name, mut dynamic) = (Agreed::Unseen, Agreed::Unseen, false);
         let mut told = |key: &str, value: Id| {
-            let text = if value == NONE {
-                None
-            } else {
-                match self.tree.expr(value) {
-                    Expr::String(text) => Some(self.text(text)),
-                    _ => None,
-                }
-            };
+            let text = self.string(value);
             match key {
                 "ClassName" => class.note(text.filter(|text| words::type_like(text))),
                 "Name" => name.note(text.and_then(words::of_title)),
@@ -595,13 +576,15 @@ impl<'t> Namer<'t> {
             }
         }
         for used in uses {
-            match (used.kind, if used.node == NONE { Expr::Nil } else { self.node(*used) }) {
-                (Kind::FieldSet, Expr::Field { name, .. }) => told(self.text(name), used.other),
-                (Kind::IndexSet, _) => dynamic = true,
+            match used.kind {
+                Kind::FieldSet if let Expr::Field { name, .. } = self.tree.expr(used.node) => {
+                    told(self.text(name), used.other);
+                }
+                Kind::IndexSet => dynamic = true,
                 _ => {}
             }
         }
-        let function = |value: Id| value != NONE && matches!(self.tree.expr(value), Expr::Function(_));
+        let function = |value: Id| matches!(self.bare(value), Expr::Function(_));
         let functions = items.iter().any(|item| function(item.value))
             || uses.iter().any(|used| used.kind == Kind::FieldSet && function(used.other));
         if let Some(Some(class)) = class.on() {
@@ -639,13 +622,6 @@ impl<'t> Namer<'t> {
             }
         }
         self.filled(uses, empty, best);
-    }
-
-    fn node(&self, used: Use) -> Expr {
-        match used.kind {
-            Kind::FieldSet | Kind::IndexSet => self.tree.expr(used.node),
-            _ => Expr::Nil,
-        }
     }
 
     /// What a table is filled with, and what is done with it then.
@@ -696,12 +672,11 @@ impl<'t> Namer<'t> {
                 }
                 _ => continue,
             };
-            fills += 1;
             looped |= used.has(LOOP);
             if self.bare(value) == Expr::Nil {
-                fills -= 1;
                 continue;
             }
+            fills += 1;
             truths += u32::from(self.bare(value) == Expr::True);
             let made = matches!(self.bare(value), Expr::Call { .. })
                 && matches!(self.callee(value), Some((_, "createElement")));
@@ -714,7 +689,8 @@ impl<'t> Namer<'t> {
                 && keys != Agreed::Not
             {
                 // `list[#list + 1] = value` has no keys.
-                let next = matches!(self.bare(key), Expr::Binary { left, .. } if matches!(self.bare(left), Expr::Unary { op: Unary::Length, .. }));
+                let next = matches!(self.bare(key), Expr::Binary { left, .. }
+                    if matches!(self.bare(left), Expr::Unary { op: Unary::Length, .. }));
                 if !next {
                     keys.note(fill(key));
                 }

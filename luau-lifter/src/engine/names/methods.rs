@@ -11,6 +11,7 @@ use super::{
     uses::{Kind, Place, Use},
     words,
 };
+use crate::deserializer::function::LBC_TYPE_ANY;
 use crate::engine::tree::{Expr, FnId, Id, Key, Local, NONE, Text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,8 +121,9 @@ impl Namer<'_> {
     }
 
     /// Whether `function a.b:name(` can stand for the store of a function: the
-    /// path is spelled in names, nobody asks the function for a name it does
-    /// not have, and its first parameter has no type to be written.
+    /// path is spelled in names, and nobody asks the function for a name it
+    /// does not have. Where the types of the parameters are recorded, that of a
+    /// `self` nobody wrote is a table and not unknown.
     fn written_with_colon(&self, id: FnId) -> bool {
         let function = &self.tree.functions[id.index()];
         let Place::Field(mut base, name) = self.census.functions[id.index()].place else { return false };
@@ -134,7 +136,8 @@ impl Namer<'_> {
                 _ => return false,
             }
         }
-        legal(name) && !function.unnamed
+        let written = self.receiver(id).and_then(|local| self.tag(local)) == Some(LBC_TYPE_ANY);
+        legal(name) && !function.unnamed && !written
     }
 
     /// The fields and methods used on a variable.

@@ -19,7 +19,7 @@ use super::{
     uses::Home,
     words,
 };
-use crate::engine::tree::{Expr, FnId, Id, Local, NONE};
+use crate::engine::tree::{FnId, Id, Local, NONE};
 
 pub(super) struct Spelled {
     /// Beside the variables of the tree.
@@ -233,8 +233,11 @@ impl Speller<'_, '_> {
         let between = if text.ends_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
         let mut number = self.name(base).next;
         loop {
-            let word = self.namer.pool.word(format!("{text}{between}{}", number + 2));
-            if self.free(word, local, false) {
+            let counted = format!("{text}{between}{}", number + 2);
+            // `Color`, `Color2`, and not `Color3`.
+            let builtin = words::builtin(&counted);
+            let word = self.namer.pool.word(counted);
+            if !builtin && self.free(word, local, false) {
                 self.name(base).next = number + 1;
                 return self.take(local, word, Some((base, number)));
             }
@@ -255,11 +258,9 @@ impl Speller<'_, '_> {
                 own::loads(self.namer, binding.only)
                     || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require"))
             }
-            Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => self
-                .namer
-                .arguments(binding.only)
-                .first()
-                .is_some_and(|&name| matches!(self.namer.tree.expr(name), Expr::String(_))),
+            Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => {
+                self.namer.arguments(binding.only).first().is_some_and(|&name| self.namer.string(name).is_some())
+            }
             Is::Field { .. } => true,
             _ => false,
         };

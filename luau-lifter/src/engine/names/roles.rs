@@ -143,6 +143,25 @@ impl Shape {
     }
 }
 
+/// The names a variable is given where it is stored.
+#[derive(Default)]
+struct Said {
+    stored: Agreed<String>,
+    /// Under a key that says too little.
+    vague: Agreed<String>,
+    callback: Agreed<String>,
+}
+
+impl Said {
+    fn stored_under(&mut self, key: &str) {
+        match words::of_key(key) {
+            Ok(name) => self.stored.note(name),
+            Err(Some(name)) => self.vague.note(name),
+            Err(None) => {}
+        }
+    }
+}
+
 /// Records of Roblox that are known by the fields they have.
 fn fields(shape: &Shape, best: &mut Best) {
     if shape.of_instance() {
@@ -161,7 +180,7 @@ fn fields(shape: &Shape, best: &mut Best) {
 }
 
 impl<'t> Namer<'t> {
-    fn string(&self, value: Id) -> Option<&'t str> {
+    pub(super) fn string(&self, value: Id) -> Option<&'t str> {
         match self.bare(value) {
             Expr::String(text) => Some(self.text(text)),
             _ => None,
@@ -173,9 +192,7 @@ impl<'t> Namer<'t> {
         let binding = &self.census.bindings[local.index()];
         let parameter = matches!(binding.home, Home::Parameter(_));
         let mut shape = Shape::default();
-        let mut stored = Agreed::Unseen;
-        let mut vague = Agreed::Unseen;
-        let mut callback = Agreed::Unseen;
+        let mut said = Said::default();
         let mut argument = Agreed::Unseen;
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
@@ -201,10 +218,8 @@ impl<'t> Namer<'t> {
                 Kind::Key => shape.key = true,
                 Kind::Callee => shape.called = true,
                 Kind::Length => shape.measured = true,
-                Kind::Iterated => {
-                    shape.iterated |=
-                        used.slot == 0 || matches!(self.census.bindings[local.index()].home, Home::Local { .. })
-                }
+                // `in next, x` goes over the second.
+                Kind::Iterated => shape.iterated |= used.slot < 2,
                 Kind::TypeTest => shape.types |= tested_type(self.text(used.text())),
                 Kind::Receiver => {
                     let Expr::Method { name, .. } = self.tree.expr(used.node) else { continue };
@@ -232,64 +247,18 @@ impl<'t> Namer<'t> {
                     }
                 }
                 Kind::Argument => {
-                    let slot = usize::from(used.slot);
-                    let words: &[&'static str] = match self.tree.expr(used.node) {
-                        Expr::Method { object, name, count, .. } => match self.text(name) {
-                            "SetAttribute" if slot == 1 => {
-                                if let Some(key) = self.string(self.arguments(used.node)[0]) {
-                                    self.stored_under(key, &mut stored, &mut vague);
-                                }
-                                &[]
-                            }
-                            "Connect" | "Once" | "ConnectParallel" if slot == 0 => {
-                                if let Is::Field { key, .. } = self.is(object)
-                                    && let Some(event) = words::kept(own::text(key))
-                                {
-                                    callback.note("on".to_owned() + &words::capitalized(&event));
-                                }
-                                &[]
-                            }
-                            "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
-                            name => api::method_arguments(name, count.into()),
-                        },
-                        Expr::Call { callee, count, .. } => {
-                            let Some((library, name)) = own::member(self, callee) else { continue };
-                            shape.iterated |=
-                                slot == 0 && library.is_empty() && matches!(name, "pairs" | "next" | "ipairs");
-                            shape.string |= slot == 0 && library == "string" && api::of_string(name);
-                            // Asked for by name, it is one.
-                            if self.told[local.index()]
-                                && library.is_empty()
-                                && match name {
-                                    "require" => true,
-                                    "pcall" => {
-                                        slot == 1 && self.is(self.arguments(used.node)[0]) == Is::Global(b"require")
-                                    }
-                                    _ => false,
-                                }
-                            {
-                                best.offer("name", 43);
-                            }
-                            match name {
-                                "innerScope" => &["outerScope"],
-                                "deriveScope" | "doCleanup" => &["scope"],
-                                "peek" => &["state"],
-                                _ => api::library_arguments(library, name, count.into()),
-                            }
-                        }
-                        _ => &[],
-                    };
-                    if let Some(word) = words.get(slot).filter(|word| !word.is_empty()) {
-                        argument.note(*word);
+                    let word = self.passed(local, used, &mut shape, &mut said, best);
+                    if !word.is_empty() {
+                        argument.note(word);
                     }
                 }
                 Kind::Stored => {
                     let key = self.text(used.text());
                     if callback_key(key) && !used.has(THROUGH) {
-                        callback.note(key.to_owned());
+                        said.callback.note(key.to_owned());
                     }
                     if key != "__index" {
-                        self.stored_under(key, &mut stored, &mut vague);
+                        said.stored_under(key);
                     }
                 }
                 Kind::Defaulted => {
@@ -321,19 +290,19 @@ impl<'t> Namer<'t> {
         {
             best.offer(name, rank);
         }
-        let function = matches!(self.is_function(local), Some(false));
-        if let Some(name) = callback.on()
-            && (parameter || function)
+        let nameless = self.function_in(local).is_some_and(|function| self.tree.functions[function.index()].name == 0);
+        if let Some(name) = said.callback.on()
+            && (parameter || nameless)
         {
             best.offer(name, 62);
         }
         self.classes(local, &classes, best);
-        if stored == Agreed::Unseen
-            && let Some(name) = vague.on()
+        if said.stored == Agreed::Unseen
+            && let Some(name) = said.vague.on()
         {
             best.offer(name, 31);
         }
-        if let Some(name) = stored.on() {
+        if let Some(name) = said.stored.on() {
             best.offer(name, 48);
         }
         // A name of something is no Instance, whatever else is said of it.
@@ -364,17 +333,53 @@ impl<'t> Namer<'t> {
         }
     }
 
-    fn stored_under(&self, key: &str, stored: &mut Agreed<String>, vague: &mut Agreed<String>) {
-        match words::of_key(key) {
-            Ok(name) => stored.note(name),
-            Err(Some(name)) => vague.note(name),
-            Err(None) => {}
-        }
-    }
-
-    /// Whether a variable holds a function, and whether that has a name.
-    fn is_function(&self, local: Local) -> Option<bool> {
-        self.function_in(local).map(|function| self.tree.functions[function.index()].name != 0)
+    /// The documented word for the place a variable is passed at, `""` for
+    /// none; and what else the call says of it.
+    fn passed(&self, local: Local, used: Use, shape: &mut Shape, said: &mut Said, best: &mut Best) -> &'static str {
+        let slot = usize::from(used.slot);
+        let words: &[&'static str] = match self.tree.expr(used.node) {
+            Expr::Method { object, name, count, .. } => match self.text(name) {
+                "SetAttribute" if slot == 1 => {
+                    if let Some(key) = self.string(self.arguments(used.node)[0]) {
+                        said.stored_under(key);
+                    }
+                    &[]
+                }
+                "Connect" | "Once" | "ConnectParallel" if slot == 0 => {
+                    if let Is::Field { key, .. } = self.is(object)
+                        && let Some(event) = words::kept(own::text(key))
+                    {
+                        said.callback.note("on".to_owned() + &words::capitalized(&event));
+                    }
+                    &[]
+                }
+                "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
+                name => api::method_arguments(name, count.into()),
+            },
+            Expr::Call { callee, count, .. } => {
+                let Some((library, name)) = own::member(self, callee) else { return "" };
+                let global = library.is_empty();
+                shape.iterated |= slot == 0 && global && matches!(name, "pairs" | "next" | "ipairs");
+                shape.string |= slot == 0 && library == "string" && api::of_string(name);
+                // Loaded by what some call passes as text, it is a name.
+                let loads = global && name == "require"
+                    || global
+                        && name == "pcall"
+                        && slot == 1
+                        && self.is(self.arguments(used.node)[0]) == Is::Global(b"require");
+                if loads && self.told[local.index()] {
+                    best.offer("name", 43);
+                }
+                match name {
+                    "innerScope" => &["outerScope"],
+                    "deriveScope" | "doCleanup" => &["scope"],
+                    "peek" => &["state"],
+                    _ => api::library_arguments(library, name, count.into()),
+                }
+            }
+            _ => &[],
+        };
+        words.get(slot).copied().unwrap_or_default()
     }
 
     /// The classes a variable is tested for: the one, what several have in
