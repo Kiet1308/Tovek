@@ -50,7 +50,7 @@ const DOT: u8 = 2;
 pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Tables) {
     let mut receivers = vec![Receiver::None; namer.tree.functions.len()];
     let mut definitions = definitions(namer);
-    let script = Script::of(namer);
+    let script = Script::of(namer, !definitions.is_empty());
     let mut members: Vec<_> = definitions
         .iter()
         .map(|definition| (joined(definition.owner, definition.name.0), definition.function))
@@ -220,10 +220,11 @@ struct Script {
 }
 
 impl Script {
-    fn of(namer: &Namer<'_>) -> Self {
+    /// `judged`: there are functions to ask of.
+    fn of(namer: &Namer<'_>, judged: bool) -> Self {
         let tree = namer.tree;
         let mut script = Self {
-            called: vec![0; namer.strings.len() + tree.texts.len()],
+            called: vec![0; if judged { namer.strings.len() + tree.texts.len() } else { 0 }],
             on_others: Vec::new(),
             classes: Vec::new(),
             components: Vec::new(),
@@ -238,11 +239,11 @@ impl Script {
                 continue;
             }
             match namer.is(only) {
-                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(b"setmetatable") => {
+                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global("setmetatable") => {
                     objects.push((local, namer.path(namer.arguments(super::bare(tree, only))[1])));
                 }
-                Is::Method { name: b"extend", .. } => script.components.push(local_path(local)),
-                Is::Call { callee, .. } if matches!(namer.is(callee), Is::Field { key: b"extend", .. }) => {
+                Is::Method { name: "extend", .. } => script.components.push(local_path(local)),
+                Is::Call { callee, .. } if matches!(namer.is(callee), Is::Field { key: "extend", .. }) => {
                     script.components.push(local_path(local));
                 }
                 _ => {}
@@ -251,7 +252,7 @@ impl Script {
         for &(call, _) in &namer.census.calls {
             if let Expr::Call { callee, .. } = tree.expr(call)
                 && let &[object, meta] = namer.arguments(call)
-                && namer.is(callee) == Is::Global(b"setmetatable")
+                && namer.is(callee) == Is::Global("setmetatable")
                 && let Some(class) = namer.path(meta)
             {
                 script.classes.push(class);
@@ -274,7 +275,7 @@ impl Script {
             namer.members(object, &mut fields);
             script.made_with.extend(fields.iter().map(|&field| (class, field)));
         }
-        for &(call, _) in &namer.census.calls {
+        for &(call, _) in namer.census.calls.iter().filter(|_| judged) {
             match tree.expr(call) {
                 Expr::Method { name, .. } => script.called[name.index()] |= COLON,
                 Expr::Call { callee, .. } => {
@@ -300,7 +301,7 @@ impl Script {
         }
         for &(target, value) in &namer.census.stores {
             if let Expr::Field { base, name } = tree.expr(target)
-                && tree.text(namer.strings, name) == b"__index"
+                && namer.text(name) == "__index"
             {
                 script.classes.extend(namer.path(base));
                 script.classes.extend(namer.path(value));
@@ -437,9 +438,9 @@ impl Namer<'_> {
     /// type to be written is no `self`.
     fn can_be_self(&self, local: Local) -> bool {
         let variable = &self.tree.locals[local.index()];
-        let recorded = variable.debug.checked_sub(1).map(|name| self.tree.text(self.strings, Text(name)));
+        let recorded = variable.debug.checked_sub(1).map(|name| self.text(Text(name)));
         self.census.bindings[local.index()].stores == 1
-            && recorded.is_none_or(|name| name == b"self")
+            && recorded.is_none_or(|name| name == "self")
             && self.annotation(local).is_none()
     }
 
