@@ -5,7 +5,7 @@
 use super::{BatchLimits, Mutex, files};
 use crate::{
     DecompileFailure,
-    engine::{Request, budget::Expansion, driver, input::Input, isolated},
+    engine::{Request, budget::Expansion, request, input::Input, isolated},
     prof, profile,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -70,7 +70,7 @@ impl<'a> Ready<'a> {
     }
 
     fn run(self, limits: BatchLimits) -> Output {
-        isolated(|| driver::run(self.request, limits.request, None, Some(self.input)))
+        isolated(|| request::run(self.request, limits.request, None, Some(self.input)))
             .map(|result| result.source)
             .map_err(|error| error.message)
     }

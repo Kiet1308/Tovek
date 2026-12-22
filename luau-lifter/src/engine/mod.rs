@@ -35,6 +35,7 @@ mod observe;
 mod plan;
 mod present;
 mod recover;
+mod request;
 #[allow(dead_code)]
 mod run;
 pub(crate) mod schedule;
@@ -215,7 +216,7 @@ impl<'a> Request<'a> {
         if let Some(report) = report.as_deref_mut() {
             *report = EngineReport::default();
         }
-        isolated(|| driver::run(self, limits, report, None))
+        isolated(|| request::run(self, limits, report, None))
     }
 }
 

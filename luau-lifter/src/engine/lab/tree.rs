@@ -5,7 +5,7 @@ use super::Job;
 use crate::{
     DecompileArtifact, DecompileFailure,
     deserializer::chunk::Chunk,
-    engine::{Request, bridge, print, tree},
+    engine::{Request, bridge, driver, print, tree},
 };
 use std::cell::Cell;
 
@@ -39,7 +39,7 @@ pub(super) fn tapped(job: &Job, compact: bool, tap: Option<Tap>) -> Result<Strin
         Request { script_name: job.name, settings: options.into(), analysis: seen, ..Request::new(job.bytecode, job.key) };
     TAP.set(tap);
     // The one comment of the old printer that has no place in the tree.
-    let done = request.execute().map(|done| done.source.replace(" -- parallel", "")).map_err(|failure| failure.message);
+    let done = driver::run(request, Default::default(), None, None).map(|done| done.source.replace(" -- parallel", "")).map_err(|failure| failure.message);
     TAP.set(None);
     done
 }
