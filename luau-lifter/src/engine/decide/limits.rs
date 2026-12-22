@@ -215,5 +215,15 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     for choice in &plan.choices {
         touch(plan.variable[choice.output.index()], choice.head);
     }
+    // A function that calls put back name can be called by every closure made
+    // behind it.
+    for &(_, pc) in ir.called {
+        let var = plan.variable[ir.op(ir.by_pc[pc.index()]).writes.start as usize];
+        let range = lives.get(var.index()).map_or(0, |life| life.range);
+        let inside = |site: &&Site| ranges.encloses(range, ranges.of[ir.op(site.op).block.index()]);
+        if let (Some(life), Some(site)) = (lives.get_mut(var.index()), ir.closures.iter().rev().find(inside)) {
+            life.end = life.end.max(lift(site.op, range));
+        }
+    }
     lives
 }
