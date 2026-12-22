@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Tovek Changelog</title>
-  <meta name="description" content="Every Tovek release since V2, each with its own release notes: Tovek V2.7, where more inlined helpers come back and every known edge case decompiles exactly, then V2.6, V2.5, V2.1 and V2.">
-  <meta name="theme-color" content="#0e100d">
+  <meta name="description" content="Every Tovek release since V2, each with its own release notes: Tovek V3 Beta, a new core that is up to 50 times faster, then V2.7, V2.6, V2.5, V2.1 and V2.">
+  <meta name="theme-color" content="#020504">
   <meta property="og:title" content="Tovek Changelog">
-  <meta property="og:description" content="Release notes for every Tovek release since V2, up to Tovek V2.7.">
+  <meta property="og:description" content="Release notes for every Tovek release since V2, up to Tovek V3 Beta.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://kiet1308.github.io/Tovek/changelog.html">
-  <link rel="icon" href="assets/favicon.svg?v=2" type="image/svg+xml">
+  <link rel="icon" href="changelog/v3-beta/art/icon.svg" type="image/svg+xml">
   <script>
     // Old links such as changelog.html#evaluation pointed into the V2 notes, which now live on their own page.
     (function () {
@@ -22,44 +22,50 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Instrument+Sans:wght@400..700&family=Martian+Mono:wdth,wght@75..112.5,400..600&family=Source+Serif+4:opsz,wght@8..60,400..600&family=Google+Sans:wght@400..500&family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,600..800&family=Geist+Mono:wght@500&display=swap">
-  <link rel="stylesheet" href="assets/releases.css?v=4">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400..600&family=Google+Sans:wght@400..500&family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,600..800&family=Geist+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="assets/releases.css?v=5">
   <link rel="stylesheet" href="changelog/v2.6/cover.css">
-  <link rel="prefetch" href="changelog/v2.7/">
+  <link rel="prefetch" href="changelog/v3-beta/">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
-<div class="grain" aria-hidden="true"></div>
 
 <header class="top" id="top">
-  <a class="brand" href="index.html" aria-label="Tovek overview">
-    <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#c6f135"/><path fill="#141513" d="M6.5 5h19A1.5 1.5 0 0 1 27 6.5v3A1.5 1.5 0 0 1 25.5 11H20v8h-8v-8H6.5A1.5 1.5 0 0 1 5 9.5v-3A1.5 1.5 0 0 1 6.5 5zM12 20h3v3h-3zM17 20h3v3h-3zM17 24h3v3h-3z"/></svg></span>
-    <span class="brand-name">tovek</span>
-  </a>
-  <nav class="tabs" aria-label="Pages">
-    <a class="tab" href="index.html">Overview</a>
-    <a class="tab" href="changelog.html" aria-current="page">Changelog</a>
-  </nav>
-  <div class="top-actions">
-    <a class="link-quiet" href="https://github.com/Kiet1308/Tovek">GitHub ↗</a>
-    <a class="btn" href="https://github.com/Kiet1308/Tovek/releases/tag/v2.7"><span class="pip" aria-hidden="true"></span>Download V2.7</a>
-  </div>
+  <a class="mark" href="index.html" aria-label="Tovek, to the home page"><svg viewBox="0 0 36 34" aria-hidden="true"><path d="M4 1.5h28A2.5 2.5 0 0 1 34.5 4v5.5A2.5 2.5 0 0 1 32 12h-7.5v12.5h-13V12H4a2.5 2.5 0 0 1-2.5-2.5V4A2.5 2.5 0 0 1 4 1.5z"/><path class="b" d="M12 27.5h3.200v3.200H12zM16.800 28.800h2.600v2.600h-2.600zM21.200 27.5h3v3h-3z"/></svg><span>TOVEK</span></a>
+  <nav aria-label="Main"><a href="index.html#how">How it works</a><a href="index.html#speed">Speed</a><a href="dix/">DIX</a><a href="changelog.html" aria-current="page">All releases</a><a href="https://github.com/Kiet1308/Tovek">GitHub</a></nav>
+  <a class="btn" href="index.html#get">Download</a>
 </header>
 
 <main id="main">
   <section class="intro" aria-labelledby="title">
-    <p class="eyebrow" data-reveal><span>Release notes</span><span class="r"></span><span>Since V2</span></p>
-    <h1 id="title" data-reveal style="--d:80">Change<em>log.</em></h1>
-    <p data-reveal style="--d:180">What’s new in each Tovek release, and how much faster, sturdier and clearer it got.</p>
+    <h1 id="title" data-reveal>Every release.</h1>
+    <p data-reveal style="--d:100">What’s new in each Tovek release since V2, and how much faster, sturdier and clearer it got.</p>
   </section>
 
   <section class="releases" aria-label="Releases">
-    <a class="release" href="changelog/v2.7/" data-reveal>
-      <div class="cover cover--v27" aria-hidden="true">
-        <div class="cover-inner"><img src="changelog/v2.7/cover.jpg" alt="" width="1200" height="900" loading="eager" decoding="async"></div>
+    <a class="release release--v3" href="changelog/v3-beta/" data-reveal>
+      <div class="cover cover--v3" aria-hidden="true">
+        <div class="cover-inner"><img src="changelog/v3-beta/cover.jpg" alt="" width="1200" height="900" loading="eager" decoding="async"></div>
       </div>
       <div class="body">
-        <p class="meta"><span class="badge">Latest</span><time datetime="2026-11-02">November 2, 2026</time></p>
+        <p class="meta"><span class="badge">Latest</span><time datetime="2026-12-24">December 24, 2026</time></p>
+        <h2>Tovek V3 Beta</h2>
+        <h3>A new core. It understands a script first and writes it once, so the code reads better and comes out up to 50 times faster.</h3>
+        <ul>
+          <li><span>Slowest script in 13&nbsp;games</span><b>73&nbsp;ms <small>from 3,690</small></b></li>
+          <li><span>Rebuilt helper calls, 13&nbsp;games</span><b>74,843 <small>from 56,263</small></b></li>
+          <li><span>DIX, our open benchmark</span><b>89.4 <small>from 77.4</small></b></li>
+        </ul>
+        <div class="foot-row"><span class="style">Read the release notes</span><span class="go" aria-hidden="true">↗</span></div>
+      </div>
+    </a>
+
+    <a class="release" href="changelog/v2.7/" data-reveal>
+      <div class="cover cover--v27" aria-hidden="true">
+        <div class="cover-inner"><img src="changelog/v2.7/cover.jpg" alt="" width="1200" height="900" loading="lazy" decoding="async"></div>
+      </div>
+      <div class="body">
+        <p class="meta"><span class="badge quiet">V2.7</span><time datetime="2026-11-02">November 2, 2026</time></p>
         <h2>Tovek V2.7</h2>
         <h3>More of what Luau inlined comes back as calls, and every edge case we have found decompiles exactly.</h3>
         <ul>
@@ -173,13 +179,13 @@
       <a href="index.html">Overview</a>
       <a href="changelog.html" aria-current="page">Changelog</a>
       <a href="https://github.com/Kiet1308/Tovek">GitHub ↗</a>
-      <a href="https://github.com/Kiet1308/Tovek/releases/tag/v2.7">Releases ↗</a>
+      <a href="https://github.com/Kiet1308/Tovek/releases">Releases ↗</a>
       <a href="https://discord.gg/phY6VUDSF7">Discord ↗</a>
     </nav>
   </div>
   <div class="foot-bottom">
     <span>© 2026 Tovek · <a href="https://github.com/Kiet1308/Tovek/blob/main/LICENSE.txt">MIT licensed</a></span>
-    <span>Tovek V2.7 · November 2026</span>
+    <span>Tovek V3 Beta · December 2026</span>
   </div>
 </footer>
 
