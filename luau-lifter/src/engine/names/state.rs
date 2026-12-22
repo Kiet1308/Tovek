@@ -49,6 +49,12 @@ impl<'t> Namer<'t> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
+        if best.rank() == 0
+            && binding.stores != 0
+            && self.stores(local).all(|store| !store.has(RESULT) && self.is_truth(store.node, 0))
+        {
+            best.offer("flag", 19);
+        }
         if let Some(clock) = self.clock_in(local, 0) {
             // Read once and subtracted, it is when something started; read
             // again, when something last happened.
@@ -62,6 +68,18 @@ impl<'t> Namer<'t> {
             }) {
                 best.offer("startTime", 61);
             }
+        }
+    }
+
+    /// Whether a value is true or false, whatever is in it.
+    fn is_truth(&self, value: Id, depth: u32) -> bool {
+        match self.bare(value) {
+            Expr::True | Expr::False | Expr::Unary { op: Unary::Not, .. } => true,
+            Expr::Binary { op, .. } => op < Binary::Concat,
+            Expr::And(list) | Expr::Or(list) if depth < 8 => {
+                self.tree.list(list).iter().all(|&value| self.is_truth(value, depth + 1))
+            }
+            _ => false,
         }
     }
 
@@ -500,7 +518,7 @@ impl<'t> Namer<'t> {
         let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
         let (name, rank) = self.name(source);
         let noun = Some(name)
-            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n"))
+            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n" | "flag"))
             .map(|name| {
                 let noun = ["new", "last", "currently", "current"]
                     .iter()
@@ -762,7 +780,7 @@ impl<'t> Namer<'t> {
             best.offer("children", 48);
         }
         if values == Agreed::On(Fill::Connection) {
-            best.offer("connections", 52);
+            best.offer("connections", 47);
         }
         if truths == fills {
             match word(keys) {
@@ -775,8 +793,8 @@ impl<'t> Namer<'t> {
             match word(keys)
                 .filter(|&key| key != value && !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase()))
             {
-                Some(key) => best.offer(format!("{many}By{}", words::capitalized(key)), 53),
-                None => best.offer(many, 52),
+                Some(key) => best.offer(format!("{many}By{}", words::capitalized(key)), 47),
+                None => best.offer(many, 47),
             }
         } else if matches!(values, Agreed::On(Fill::Changed)) {
             best.offer("values", 30);

@@ -93,6 +93,9 @@ pub(in crate::engine) const MEANINGFUL: u8 = 45;
 /// The rank of a type that names a value only by its kind.
 pub(super) const TYPE: u8 = 20;
 
+/// That of `parent`: enough for a variable, less than any other key.
+pub(super) const PARENT: u8 = 59;
+
 const DEEPEST: usize = 16;
 
 fn own(name: impl Into<Cow<'static, str>>, rank: u8) -> Option<Own> {
@@ -138,7 +141,8 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
             if let (Is::Global(library), "create" | "new") = (of.is(base), key) {
                 return made(words::camel(&(key.to_owned() + &words::capitalized(text(library)))), 60);
             }
-            made(words::camel(key), 60)
+            // The parent of a tool may be known for what it is.
+            made(words::camel(key), if key == "Parent" { PARENT } else { 60 })
         }
         Is::Index { base, key } => {
             if (of.is(base), of.is(key)) == (Is::Global(b"_G"), Is::Global(b"script")) {
@@ -384,14 +388,14 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
     }
     if let Is::Field { base, key } = of.is(callee) {
         let key = text(key);
-        if key == "new"
+        if matches!(key, "new" | "New")
             || key.starts_with("from")
             || key.starts_with("From")
             || matches!(key, "Angles" | "lookAt" | "lookAlong")
         {
             // `Instance.new("Part")` is a part, `Color3.new(...)` a color.
-            if key == "new"
-                && let Some(name) = string(of, first).and_then(words::camel)
+            if matches!(key, "new" | "New")
+                && let Some(name) = string(of, first).filter(|name| words::legal(name.as_bytes())).and_then(words::camel)
             {
                 return own(name, 60);
             }
@@ -434,13 +438,16 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         };
         return own(made, rank);
     }
+    if let Some(done) = words::of_change(name) {
+        return own(done, 40);
+    }
     if known.is_none() {
         // Of a variable only a verb or a type says what it makes: `callback()`
         // does not.
         return made(words::of_type_call(name), 41);
     }
     described(words::result_of(name))
-        .or_else(|| if library.is_empty() { None } else { made(words::of_callee(name), 24) })
+        .or_else(|| if library.is_empty() { None } else { given(name) })
 }
 
 fn described(result: Option<&'static str>) -> Option<Own> {
@@ -543,7 +550,11 @@ fn method<'a, S: Values<'a>>(
         "Raycast" => return own("raycastResult", 60),
         // `Create` is a common constructor: only that of TweenService makes one.
         "Create" if tweens(of, object) => return own("tween", 60),
-        "FindFirstChild" | "WaitForChild" if count != 0 => return own("child", 50),
+        // `players:FindFirstChild(name)`.
+        "FindFirstChild" | "WaitForChild" if count != 0 => {
+            let one = collection(of, object).and_then(|many| words::singular(&many));
+            return own(one.map_or("child".into(), Cow::from), 50);
+        }
         // A container gives back what it was given: `trove:Add(Instance.new("Part"))`.
         "Add" | "add" | "Give" | "give" => return inner(first?),
         "Wait"
@@ -599,8 +610,22 @@ fn method<'a, S: Values<'a>>(
     if let Some((made, sure)) = words::maker(method) {
         return own(made, if sure { 54 } else { 40 });
     }
-    let name = words::of_callee(method)?;
-    let noun = words::result_of(method) != Some(name.as_str()) || !words::participle(&name);
+    // `template:Clone():SetName("x")` hands the clone on.
+    if count != 0 && ["Set", "With"].iter().any(|verb| method.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper))) {
+        return inner(object).map(|own| Own { rank: own.rank.min(40), ..own });
+    }
+    if let Some(done) = words::of_change(method) {
+        return own(done, 40);
+    }
+    given(method)
+}
+
+/// The name of a callee read as what it gives.
+fn given(callee: &str) -> Option<Own> {
+    let name = words::of_callee(callee)?;
+    // `merged` of `mergeDeep` says what was done, `computed` of `Computed` what
+    // it is.
+    let noun = !words::participle(&name) || callee.to_ascii_lowercase().ends_with(&name);
     Some(Own { name: name.into(), rank: 24, noun })
 }
 

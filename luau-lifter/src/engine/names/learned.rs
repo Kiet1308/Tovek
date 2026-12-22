@@ -182,7 +182,7 @@ fn numeric(name: &str) -> bool {
             | "ms"
             | "number"
             | "offset"
-            | "pos"
+            | "position"
             | "radius"
             | "scale"
             | "seconds"
