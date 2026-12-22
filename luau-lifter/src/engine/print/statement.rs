@@ -57,7 +57,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     Some(Join::Names(count) | Join::Shift(count)) => count,
                 };
             line = if next < range.end { self.source.first(next) } else { 0 };
-            self.at.next = if next < range.end { line } else { outer.saturating_sub(1) };
+            self.at.next = if next < range.end { Next::told(line) } else { outer.inside(1) };
             // A statement in a function stands in the middle of another one.
             let site = std::mem::take(&mut self.at.site);
             self.indent();
@@ -599,10 +599,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.header_ends();
             // The other arm follows. An `elseif` has no line above its test.
             self.at.next = match arms.get(at + 1).map(|next| self.source.arm(next)) {
-                Some(0) => 0,
-                Some(line) => line + 1,
+                Some(0) => Next::default(),
+                Some(line) => Next::told(line + 1),
                 None if other.is_empty() => outer,
-                None => self.source.first(other.start as usize),
+                None => Next::told(self.source.first(other.start as usize)),
             };
             self.nested(arm.body)?;
             self.at.next = outer;
@@ -881,11 +881,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         self.line_break()?;
-        let next = std::mem::take(&mut self.at.next);
+        let (next, on_line) = (std::mem::take(&mut self.at.next), std::mem::take(&mut self.at.on_line));
         self.at.level += 1;
         self.block(function.body)?;
         self.at.level -= 1;
         self.at.next = next;
+        self.at.on_line = on_line;
         self.line_break()?;
         self.indent();
         self.put("end");

@@ -1,9 +1,10 @@
-//! How vector constants print. Sources, compiled with Luau c2ec0d4e5ca5 at
+//! How vector constants print: in place, as the constructor the library of the
+//! chunk has. Sources, compiled with Luau c2ec0d4e5ca5 at
 //! `--binary -O2 -g1`:
 //!
 //! vector_spelling_proof (`--vector-lib=Vector3 --vector-ctor=new`): the
 //! FASTCALL of the vector builtin in `offset` falls back to `Vector3.new`,
-//! which proves the compiler configuration, not an immutable runtime member.
+//! which says how Luau was asked to compile it, not that every VM has it.
 //!     local function offset(x) return Vector3.new(x, 1, 2) end
 //!     local base = Vector3.new(4, 1, 2)
 //!     local down = -Vector3.new(0, 10, 0)
@@ -17,7 +18,7 @@
 //!     local down = -Vector3.new(0, 10, 0)
 //!     print(base, down)
 //!
-//! vector_spelling_inline (no vector options; keeps the snapshot):
+//! vector_spelling_inline (no vector options):
 //!     local base = vector.create(4, 1, 2)
 //!     local function lift(v) return v + vector.create(0, 0.5, 0) end
 //!     print(lift(base))
@@ -35,11 +36,9 @@ fn decompile(bytecode: &[u8], key: u8) -> String {
 }
 
 #[test]
-fn a_vector3_new_fallback_keeps_the_constructor_snapshot() {
+fn a_vector3_new_fallback_proves_no_constructor() {
     let source = decompile(PROOF, 1);
-    assert!(source.starts_with("local createVector = vector.create"), "{source}");
-    assert!(source.contains("createVector(4, 1, 2)"), "{source}");
-    assert!(source.contains("createVector(-0, -10, -0)"), "{source}");
+    assert!(source.contains("print(vector.create(4, 1, 2), vector.create(-0, -10, -0), "), "{source}");
     assert!(!source.contains("Vector3.new(4, 1, 2)"), "{source}");
 }
 
@@ -47,16 +46,13 @@ fn a_vector3_new_fallback_keeps_the_constructor_snapshot() {
 fn roblox_client_bytecode_spells_constants_as_vector3_new() {
     let source = decompile(ROBLOX, 203);
     assert!(source.contains("print(Vector3.new(4, 1, 2), -Vector3.new(0, 10, 0))"), "{source}");
-    assert!(!source.contains("createVector"), "{source}");
+    assert!(!source.contains("vector.create"), "{source}");
 }
 
 #[test]
-fn other_chunks_keep_the_constructor_snapshot() {
-    // Code outside the chunk may replace a function's environment after it
-    // loaded; a constant must not look the constructor up when it runs.
+fn other_chunks_say_vector_create() {
     let source = decompile(INLINE, 1);
-    assert!(source.starts_with("local createVector = vector.create"), "{source}");
-    assert!(source.contains("createVector(0, 0.5, 0)") && !source.contains("Vector3"), "{source}");
+    assert!(source.contains("\treturn p + vector.create(0, 0.5, 0)\n") && !source.contains("Vector3"), "{source}");
 }
 
 #[test]

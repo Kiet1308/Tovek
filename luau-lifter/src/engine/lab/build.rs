@@ -14,9 +14,10 @@ thread_local! { static WORK: RefCell<Workspace> = RefCell::default(); }
 static TIME: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
+    let (mode, with) = mode.split_once('+').unwrap_or((mode, ""));
     (mode == "new").then(|| {
         job.chunk(|chunk, key| {
-            let settings = Settings { key, script: job.name, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique: false, longest: usize::MAX };
+            let settings = Settings { key, script: job.name, calls: with != "raw", frames: Default::default(), replaceable: with == "replaceable", no_nan: false, unique: false, longest: usize::MAX };
             let start = Instant::now();
             // What a panic leaves behind is no good for the next file.
             let mut work = WORK.take();

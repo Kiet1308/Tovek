@@ -150,6 +150,8 @@ mod source_layout;
 mod source_locals;
 #[path = "tables_filled_by_stores.rs"]
 mod tables_filled_by_stores;
+#[path = "tables_on_lines.rs"]
+mod tables_on_lines;
 #[path = "template_repeated_key.rs"]
 mod template_repeated_key;
 #[path = "traceback_helper_kept.rs"]

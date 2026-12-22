@@ -85,9 +85,31 @@ struct State {
     line: usize,
     /// Bytes of the line that belong to the character before them.
     wide: usize,
-    /// The source line of what follows the value being printed, or zero.
-    next: u32,
+    /// What follows the value being printed.
+    next: Next,
+    /// In a table the source has on one line, with all it holds.
+    on_line: bool,
     site: Site,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Next {
+    /// The source line it starts on, or zero.
+    line: u32,
+    /// Its own words have that line. Else it is what stands further out, with
+    /// a line for each bracket and `end` between, and it may start below that.
+    told: bool,
+}
+
+impl Next {
+    fn told(line: u32) -> Self {
+        Self { line, told: line != 0 }
+    }
+
+    /// What follows inside of it, with brackets on so many lines between.
+    fn inside(self, brackets: u32) -> Self {
+        Self { line: self.line.saturating_sub(brackets), told: self.told && brackets == 0 }
+    }
 }
 
 /// An operand of a chain with the operator before it, spaces around, and
@@ -114,6 +136,8 @@ struct Printer<'a, const SEEN: bool> {
     budget: usize,
     /// Everything tried so far would print the same for good.
     steady: bool,
+    /// Tables open, also those the source has on one line.
+    opens: bool,
     /// Counts the restored calls printed.
     restored: u32,
     compact: bool,
@@ -274,6 +298,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             limit,
             budget: limit,
             steady: true,
+            opens: false,
             restored: 0,
             compact: false,
             events: Vec::new(),
