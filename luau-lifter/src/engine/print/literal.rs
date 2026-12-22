@@ -330,7 +330,26 @@ pub(super) fn is_legal(name: &[u8]) -> bool {
 fn is_keyword(name: &[u8]) -> bool {
     matches!(
         name,
-        b"and" | b"break" | b"do" | b"else" | b"elseif" | b"end" | b"false" | b"for" | b"function" | b"if" | b"in"
-            | b"local" | b"nil" | b"not" | b"or" | b"repeat" | b"return" | b"then" | b"true" | b"until" | b"while"
+        b"and"
+            | b"break"
+            | b"do"
+            | b"else"
+            | b"elseif"
+            | b"end"
+            | b"false"
+            | b"for"
+            | b"function"
+            | b"if"
+            | b"in"
+            | b"local"
+            | b"nil"
+            | b"not"
+            | b"or"
+            | b"repeat"
+            | b"return"
+            | b"then"
+            | b"true"
+            | b"until"
+            | b"while"
     )
 }

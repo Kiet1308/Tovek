@@ -31,7 +31,12 @@ const ATOM: u8 = 9;
 
 fn strength(op: Binary) -> u8 {
     match op {
-        Binary::Equal | Binary::NotEqual | Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual => COMPARISON,
+        Binary::Equal
+        | Binary::NotEqual
+        | Binary::Less
+        | Binary::LessEqual
+        | Binary::Greater
+        | Binary::GreaterEqual => COMPARISON,
         Binary::Concat => CONCAT,
         Binary::Add | Binary::Sub => 5,
         Binary::Mul | Binary::Div | Binary::IDiv | Binary::Mod => 6,
@@ -139,7 +144,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let (a, b) = (self.strength_of(left, place), self.strength_of(right, place));
         let from_right = matches!(op, Binary::Concat | Binary::Pow);
         // `(a == b) == c` and `(not a) == b` need none, but the reader does.
-        let unclear = own == COMPARISON && (a == COMPARISON || matches!(self.tree.expr(left), Expr::Unary { op: Unary::Not, .. }));
+        let unclear = own == COMPARISON
+            && (a == COMPARISON || matches!(self.tree.expr(left), Expr::Unary { op: Unary::Not, .. }));
         (a < own || a == own && from_right || unclear, b < own || b == own && !from_right)
     }
 
@@ -271,7 +277,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             self.at.next = match starts.at(at + 1) {
                 0 if last => outer.saturating_sub(u32::from(lines)),
-                0 => 0,
                 // It may follow on the line this one ends on.
                 line => line + u32::from(!lines),
             };
@@ -407,42 +412,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- backtick strings
 
     fn is_string_format(&self, object: Id, name: Text) -> bool {
-        matches!(self.tree.expr(object), Expr::String(_)) && self.text_of(name) == b"format"
+        is_string_format(self.tree, self.strings, object, name)
     }
 
-    /// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
-    /// placeholder takes any value, and every one has its argument.
     fn is_backtick(&self, id: Id) -> bool {
-        let Expr::Method { object, name, args, count } = self.tree.expr(id) else { return false };
-        if !self.is_string_format(object, name) {
-            return false;
-        }
-        let args = self.tree.list(List { start: args, len: u32::from(count) });
-        // An open last argument may give no value, which `format` refuses.
-        if args.last().is_some_and(|&last| match self.tree.expr(last) {
-            Expr::Call { marks, .. } => !marks.single,
-            Expr::Method { .. } | Expr::VarArg => true,
-            _ => false,
-        }) {
-            return false;
-        }
-        let Expr::String(text) = self.tree.expr(object) else { return false };
-        let Ok(text) = std::str::from_utf8(self.text_of(text)) else { return false };
-        let mut places = 0;
-        let mut rest = text.chars();
-        while let Some(c) = rest.next() {
-            match c {
-                '%' => match rest.next() {
-                    Some('%') => {}
-                    Some('*') => places += 1,
-                    _ => return false,
-                },
-                '\n' | '\r' | '\t' | '\x0C' => {}
-                c if c.is_control() => return false,
-                _ => {}
-            }
-        }
-        places == args.len()
+        is_backtick(self.tree, self.strings, id)
     }
 
     fn backtick(&mut self, id: Id) -> Print {
@@ -562,7 +536,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// An operand on one line, without its operator.
     fn single(&mut self, operand: Operand) -> Print {
-        let Expr::Number(number) = self.tree.expr(operand.value) else { return self.grouped(operand.grouped, operand.value) };
+        let Expr::Number(number) = self.tree.expr(operand.value) else {
+            return self.grouped(operand.grouped, operand.value);
+        };
         if operand.grouped {
             self.byte(b'(');
         }
@@ -734,10 +710,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if at != 0 {
                 self.keyword(" elseif ", lines)?;
             }
-            let mut split = lines && (at == 0 || {
-                let (test, value) = (self.source.of(test).last, self.source.of(value).first);
-                test != 0 && test < value
-            });
+            let mut split = lines
+                && (at == 0 || {
+                    let (test, value) = (self.source.of(test).last, self.source.of(value).first);
+                    test != 0 && test < value
+                });
             if lines && !split {
                 let beside = |p: &mut Self| {
                     p.part(test)?;
@@ -771,4 +748,43 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn part(&mut self, id: Id) -> Print {
         self.grouped(matches!(self.tree.expr(id), Expr::Select { .. }), id)
     }
+}
+
+fn is_string_format(tree: &Tree, strings: &[&[u8]], object: Id, name: Text) -> bool {
+    matches!(tree.expr(object), Expr::String(_)) && tree.text(strings, name) == b"format"
+}
+
+/// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
+/// placeholder takes any value, and every one has its argument.
+pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> bool {
+    let Expr::Method { object, name, args, count } = tree.expr(id) else { return false };
+    if !is_string_format(tree, strings, object, name) {
+        return false;
+    }
+    let args = tree.list(List { start: args, len: u32::from(count) });
+    // An open last argument may give no value, which `format` refuses.
+    if args.last().is_some_and(|&last| match tree.expr(last) {
+        Expr::Call { marks, .. } => !marks.single,
+        Expr::Method { .. } | Expr::VarArg => true,
+        _ => false,
+    }) {
+        return false;
+    }
+    let Expr::String(text) = tree.expr(object) else { return false };
+    let Ok(text) = std::str::from_utf8(tree.text(strings, text)) else { return false };
+    let mut places = 0;
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '%' => match rest.next() {
+                Some('%') => {}
+                Some('*') => places += 1,
+                _ => return false,
+            },
+            '\n' | '\r' | '\t' | '\x0C' => {}
+            c if c.is_control() => return false,
+            _ => {}
+        }
+    }
+    places == args.len()
 }

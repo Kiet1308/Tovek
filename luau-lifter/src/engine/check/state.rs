@@ -17,6 +17,9 @@ use crate::deserializer::constant::Constant;
 const NIL: u32 = u32::MAX - 1;
 /// One value or another, or none.
 const LOST: u32 = u32::MAX;
+/// What a flag holds, which is no value of the bytecode.
+const SET: u32 = u32::MAX - 2;
+const UNSET: u32 = u32::MAX - 3;
 /// The rest is the place of a [`Token`]. All else is the number of a value.
 const TOKEN: u32 = 1 << 31;
 
@@ -135,6 +138,7 @@ impl Checker<'_, '_> {
         match held {
             LOST => false,
             NIL => self.constant(wanted) == Some(Plain::Nil),
+            SET | UNSET => false,
             _ if held & TOKEN != 0 => {
                 let token = self.work.tokens[(held ^ TOKEN) as usize];
                 let right = !token.broken && self.holds(token.before, wanted);
@@ -147,7 +151,7 @@ impl Checker<'_, '_> {
 
     /// What is held, once the loops that are over count no more.
     fn settled(&self, mut held: u32) -> u32 {
-        while held & TOKEN != 0 && held < NIL {
+        while held & TOKEN != 0 && held < UNSET {
             let token = self.work.tokens[(held ^ TOKEN) as usize];
             if !token.settled {
                 break;
@@ -237,7 +241,10 @@ impl Checker<'_, '_> {
         }
         if known.shared != NONE {
             let op = self.kept_in_cell(var, value, from)?;
-            self.happens(values::when(op) + values::STORED, op)?;
+            // All results of one operation are there at once.
+            if self.clock.done != values::when(op) + values::STORED {
+                self.happens(values::when(op) + values::STORED, op)?;
+            }
         }
         if known.plain {
             return Ok(());
@@ -257,6 +264,30 @@ impl Checker<'_, '_> {
         if !known.plain && known.declared {
             self.work.now[known.slot as usize].holds = LOST;
             self.state = NONE;
+        }
+    }
+
+    pub(super) fn set_flag(&mut self, flag: VarId, set: bool) {
+        let slot = self.work.vars[flag.index()].slot;
+        self.work.now[slot as usize].holds = if set { SET } else { UNSET };
+        self.state = NONE;
+    }
+
+    /// Whether a flag is set, if that is known.
+    pub(super) fn flag(&mut self, flag: VarId) -> Option<bool> {
+        let mut held = self.work.now[self.work.vars[flag.index()].slot as usize].holds;
+        while held & TOKEN != 0 && held < UNSET {
+            let token = &mut self.work.tokens[(held ^ TOKEN) as usize];
+            if token.broken {
+                return None;
+            }
+            token.used = true;
+            held = token.before;
+        }
+        match held {
+            SET => Some(true),
+            UNSET => Some(false),
+            _ => None,
         }
     }
 
@@ -294,6 +325,7 @@ impl Checker<'_, '_> {
 
     /// The program goes from here to the start of a block.
     pub(super) fn lead(&mut self, block: u32, by: By, given: ValueId) {
+        self.goes_to(block);
         let state = self.keep();
         let first = &mut self.work.reached[block as usize];
         self.work.ways.push(Way { next: *first, state, by, given });
@@ -372,7 +404,6 @@ impl Checker<'_, '_> {
         if !known.declared {
             return bad();
         }
-        self.places(block);
         let mut way = first;
         while let Some(&Way { next, state, by, given }) = self.work.ways.get(way as usize) {
             way = next;
@@ -391,12 +422,12 @@ impl Checker<'_, '_> {
                     self.holds(holds, wanted)
                 }
                 By::Blocks(from, to) => {
-                    let inputs = self.ir.inputs(join).iter().zip(self.ir.entries(BlockId(block)));
+                    // They stand in the order of the blocks they come from.
+                    let entries = self.ir.entries(BlockId(block));
+                    let above = |last: u32| entries.partition_point(|edge| self.ir.edges[edge.index()].source.0 < last);
                     let mut all = true;
-                    for (&input, edge) in inputs {
-                        if (from..=to).contains(&self.ir.edges[edge.index()].source.0) {
-                            all &= self.holds(holds, self.work.copies[input.index()].from);
-                        }
+                    for &input in &self.ir.inputs(join)[above(from)..above(to + 1)] {
+                        all &= self.holds(holds, self.work.copies[input.index()].from);
                     }
                     all
                 }
@@ -410,17 +441,6 @@ impl Checker<'_, '_> {
             self.state = NONE;
         }
         Ok(())
-    }
-
-    /// Number the ways into a block, for [`Self::input`].
-    fn places(&mut self, block: u32) {
-        let work = &mut *self.work;
-        if work.place.is_empty() {
-            work.place.resize(self.ir.edges.len(), 0);
-        }
-        for (at, edge) in self.ir.entries(BlockId(block)).iter().enumerate() {
-            work.place[edge.index()] = at as u32;
-        }
     }
 
     fn input(&self, join: ValueId, edge: EdgeId) -> ValueId {
@@ -452,7 +472,6 @@ impl Checker<'_, '_> {
         let mut step = |checker: &mut Self, over: EdgeId| {
             let at = checker.ir.edges[over.index()].target;
             if value != given && matches!(checker.ir.value(value).definition, Definition::Join { block, .. } if block == at) {
-                checker.places(at.0);
                 value = checker.input(value, over);
             }
         };
@@ -497,7 +516,6 @@ impl Checker<'_, '_> {
     pub(super) fn go_round(&mut self, edge: EdgeId, carried: u32, start: u32) -> Result<(), Fault> {
         let end = self.ir.edges[edge.index()].source;
         let bad = |checker: &Self| checker.fault(checker.ir.end(end), "a variable that a turn of a loop leaves with another value");
-        let mut placed = false;
         for at in carried as usize..self.work.carried.len() {
             let (slot, head) = self.work.carried[at];
             let holds = self.settled(self.work.now[slot as usize].holds);
@@ -506,17 +524,12 @@ impl Checker<'_, '_> {
                 if holds != head && holds != self.settled(token.before) {
                     self.work.tokens[(head ^ TOKEN) as usize].broken = true;
                     if token.used {
-                        if std::env::var_os("TRACE").is_some() { eprintln!("var {:?} token {} holds {holds} before {}", self.work.slots[slot as usize], head ^ TOKEN, self.settled(token.before)); }
                         return bad(self);
                     }
                 }
                 continue;
             }
-            if !std::mem::replace(&mut placed, true) {
-                self.places(self.ir.edges[edge.index()].target.0);
-            }
             let input = self.input(ValueId(head), edge);
-            if std::env::var_os("TRACE").is_some() { eprintln!("var {:?} join {head} holds {holds} input {input:?}", self.work.slots[slot as usize]); }
             if !self.holds(holds, self.work.copies[input.index()].from) {
                 return bad(self);
             }

@@ -109,7 +109,7 @@ impl<'a> Pool<'a> {
         matches!(builtin, 2..=13 | 16..=19 | 21..=32 | 35 | 36 | 38..=41 | 43..=48 | 55 | 56 | 89)
     }
 
-    pub fn constant(constant: &'a Constant) -> Const<'a> {
+    pub fn constant(constant: &Constant) -> Const<'_> {
         match constant {
             Constant::Nil => Const::Nil,
             &Constant::Boolean(value) => Const::Boolean(value),
@@ -129,7 +129,7 @@ impl<'a> Pool<'a> {
     }
 
     /// The constant of a text, new or not. None for bytes that are no text.
-    pub fn intern(&mut self, text: &[u8]) -> Option<Const<'a>> {
+    pub fn intern<'c>(&mut self, text: &[u8]) -> Option<Const<'c>> {
         let strings = &self.program.chunk.string_table;
         let known = self.known.get_or_insert_with(|| {
             strings.iter().enumerate().rev().map(|(at, text)| (text.to_vec(), at as u32)).collect()
@@ -145,7 +145,7 @@ impl<'a> Pool<'a> {
     }
 
     /// What the operation gives, if the compiler does it on such operands.
-    pub fn fold(&mut self, rule: Rule, operands: &[Const<'a>]) -> Option<Const<'a>> {
+    pub fn fold<'c>(&mut self, rule: Rule, operands: &[Const<'c>]) -> Option<Const<'c>> {
         let number = |at: usize| operands.get(at)?.as_number();
         let code = match rule {
             Rule::Code(code) => code,
@@ -199,7 +199,7 @@ impl<'a> Pool<'a> {
     }
 
     /// `.X` of a constant vector.
-    fn field(&self, vector: Const<'a>, key: Const<'a>) -> Option<Const<'a>> {
+    fn field<'c>(&self, vector: Const<'c>, key: Const<'c>) -> Option<Const<'c>> {
         let (Const::Other(vector), Const::String(key)) = (vector, key) else { return None };
         let parts = match *vector {
             Constant::Vector(x, y, z, _) => [x, y, z].map(f64::from),
@@ -215,7 +215,7 @@ impl<'a> Pool<'a> {
         Some(Const::number(parts[at]))
     }
 
-    fn library(&mut self, builtin: u8, operands: &[Const<'a>]) -> Option<Const<'a>> {
+    fn library<'c>(&mut self, builtin: u8, operands: &[Const<'c>]) -> Option<Const<'c>> {
         if let 40 | 44 = builtin {
             // `typeof` of a vector depends on the host.
             let name: &[u8] = match operands.first()? {
@@ -307,13 +307,13 @@ impl<'a> Pool<'a> {
 
     /// The operand at `at` that makes the operation give `result`, the others
     /// known. Not proven: whoever asks folds it forward.
-    pub fn invert(
+    pub fn invert<'c>(
         &mut self,
         rule: Rule,
-        operands: &[Option<Const<'a>>],
+        operands: &[Option<Const<'c>>],
         at: usize,
-        result: Const<'a>,
-    ) -> Option<Const<'a>> {
+        result: Const<'c>,
+    ) -> Option<Const<'c>> {
         if let (Rule::Text(_) | Rule::Code(LOP_CONCAT), Const::String(result)) = (rule, result) {
             let mut sides = [Vec::new(), Vec::new()];
             let mut add = |operand: usize, text: Vec<u8>| sides[usize::from(operand > at)].extend(text);

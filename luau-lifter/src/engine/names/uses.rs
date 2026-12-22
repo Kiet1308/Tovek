@@ -105,7 +105,9 @@ pub(super) enum Home {
     Nowhere,
     Parameter(u16),
     /// `top`: a statement of the script itself, not in a block or function.
-    Local { top: bool },
+    Local {
+        top: bool,
+    },
     /// Of the `for` that is this statement.
     Counter(u32),
     Each(u32, u16),
@@ -128,8 +130,6 @@ pub(super) struct Binding {
     /// variable once more than written; and the value if it is only one.
     pub stores: u32,
     pub only: Id,
-    /// How many variables are declared as a field of it.
-    pub apart: u32,
     /// The literal all stores into its field `Name` give it.
     pub title: Agreed<Option<Text>>,
     first: u32,
@@ -210,18 +210,25 @@ fn kept(tree: &Tree, strings: &[&[u8]], value: Id) -> Option<Local> {
         Expr::Or(list) => local(tree.list(list)[0]),
         Expr::Select { arms, other } => {
             let &[test, then] = tree.list(arms) else { return None };
-            let Expr::Binary { op: op @ (Binary::Equal | Binary::NotEqual), left, right } = tree.expr(test) else { return None };
+            let Expr::Binary { op: op @ (Binary::Equal | Binary::NotEqual), left, right } = tree.expr(test) else {
+                return None;
+            };
             let value = if op == Binary::Equal { other } else { then };
-            (tree.expr(right) == Expr::Nil && local(left).is_some()).then(|| local(value)).flatten()
+            (tree.expr(right) == Expr::Nil && local(left).is_some())
+                .then(|| local(value))
+                .flatten()
                 .filter(|&kept| Some(kept) == local(left))
         }
         Expr::Call { callee, args, count, .. } if count != 0 => {
             let known = match tree.expr(callee) {
                 Expr::Global(name) => matches!(tree.text(strings, name), b"assert" | b"tonumber" | b"tostring"),
                 Expr::Field { base, name } => match tree.expr(base) {
-                    Expr::Global(library) => matches!((tree.text(strings, library), tree.text(strings, name)),
-                        (b"table", b"clone" | b"freeze") | (b"string", b"lower" | b"upper")
-                        | (b"math", b"max" | b"min" | b"clamp" | b"floor" | b"abs" | b"round")),
+                    Expr::Global(library) => matches!(
+                        (tree.text(strings, library), tree.text(strings, name)),
+                        (b"table", b"clone" | b"freeze")
+                            | (b"string", b"lower" | b"upper")
+                            | (b"math", b"max" | b"min" | b"clamp" | b"floor" | b"abs" | b"round")
+                    ),
                     _ => false,
                 },
                 _ => false,
@@ -235,7 +242,15 @@ fn kept(tree: &Tree, strings: &[&[u8]], value: Id) -> Option<Local> {
 impl<'t> Census<'t> {
     pub fn of(tree: &'t Tree, strings: &'t [&'t [u8]]) -> Self {
         let nowhere = Binding {
-            home: Home::Nowhere, function: 0, visible: 0, end: 0, stores: 0, only: NONE, apart: 0, title: Agreed::Unseen, first: 0, count: 0,
+            home: Home::Nowhere,
+            function: 0,
+            visible: 0,
+            end: 0,
+            stores: 0,
+            only: NONE,
+            title: Agreed::Unseen,
+            first: 0,
+            count: 0,
         };
         let mut census = Self {
             tree,
@@ -422,7 +437,9 @@ impl<'t> Census<'t> {
                 for (index, &target) in targets.iter().enumerate() {
                     let value = values.get(index).copied().unwrap_or(NONE);
                     match tree.expr(target) {
-                        Expr::Local(local) => self.assigned(local, node, index, targets.len(), values, if breaks { BREAKS } else { 0 }),
+                        Expr::Local(local) => {
+                            self.assigned(local, node, index, targets.len(), values, if breaks { BREAKS } else { 0 })
+                        }
                         _ => self.target(target, value),
                     }
                 }
@@ -515,7 +532,10 @@ impl<'t> Census<'t> {
     /// Which value target `index` of `count` gets.
     fn assigned(&mut self, local: Local, node: Id, index: usize, count: usize, values: &[Id], flags: u8) {
         let Some(last) = values.len().checked_sub(1) else { return self.set(local, NONE, node, 0, flags) };
-        let open = matches!(self.tree.expr(bare(self.tree, values[last])), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg);
+        let open = matches!(
+            self.tree.expr(bare(self.tree, values[last])),
+            Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg
+        );
         if index < last || index == last && !(open && count > values.len()) {
             self.set(local, values[index], node, 0, flags);
         } else if open {
@@ -531,11 +551,6 @@ impl<'t> Census<'t> {
             let binding = &mut self.bindings[local.index()];
             binding.stores += 1;
             binding.only = if binding.stores == 1 && flags & RESULT == 0 { bare(self.tree, value) } else { NONE };
-            if flags & DECLARED != 0 && let Expr::Field { base, .. } = self.tree.expr(value)
-                && let Expr::Local(taken) = self.tree.expr(base)
-            {
-                self.bindings[taken.index()].apart += 1;
-            }
         }
     }
 
@@ -543,11 +558,15 @@ impl<'t> Census<'t> {
     fn target(&mut self, target: Id, value: Id) {
         match self.tree.expr(target) {
             Expr::Field { base, name } => {
-                if let Expr::Local(local) = self.tree.expr(base) && self.tree.text(self.strings, name) == b"Name" {
-                    self.bindings[local.index()].title.note(match if value == NONE { Expr::Nil } else { self.tree.expr(value) } {
-                        Expr::String(title) => Some(title),
-                        _ => None,
-                    });
+                if let Expr::Local(local) = self.tree.expr(base)
+                    && self.tree.text(self.strings, name) == b"Name"
+                {
+                    self.bindings[local.index()].title.note(
+                        match if value == NONE { Expr::Nil } else { self.tree.expr(value) } {
+                            Expr::String(title) => Some(title),
+                            _ => None,
+                        },
+                    );
                 }
                 self.operand(base, Kind::FieldSet, target, value, 0, 0);
             }
@@ -602,7 +621,13 @@ impl<'t> Census<'t> {
         let id = bare(self.tree, id);
         match self.tree.expr(id) {
             Expr::Local(local) => self.note(local, kind, node, other, slot, flags),
-            Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => {}
+            Expr::Nil
+            | Expr::True
+            | Expr::False
+            | Expr::VarArg
+            | Expr::Number(_)
+            | Expr::Integer(_)
+            | Expr::String(_) => {}
             _ => self.stack.push(id),
         }
     }
@@ -735,7 +760,8 @@ impl<'t> Census<'t> {
     }
 
     fn type_test(&mut self, call: Id, name: Id) {
-        if let (Expr::Call { callee, args, count: 1, .. }, Expr::String(name)) = (self.tree.expr(call), self.tree.expr(name))
+        if let (Expr::Call { callee, args, count: 1, .. }, Expr::String(name)) =
+            (self.tree.expr(call), self.tree.expr(name))
             && let Expr::Local(local) = self.tree.expr(self.tree.args[args as usize])
             && (self.is_global(callee, b"typeof") || self.is_global(callee, b"type"))
         {
@@ -751,11 +777,14 @@ impl<'t> Census<'t> {
             while let Expr::Field { base, .. } = self.tree.expr(path) {
                 path = base;
             }
-            if let Expr::Local(local) = self.tree.expr(path) && path != self.tree.args[args as usize] {
+            if let Expr::Local(local) = self.tree.expr(path)
+                && path != self.tree.args[args as usize]
+            {
                 self.note(local, Kind::Imports, NONE, NONE, 0, 0);
             }
         }
-        if count == 2 && self.is_global(callee, b"assert")
+        if count == 2
+            && self.is_global(callee, b"assert")
             && let Expr::String(message) = self.tree.expr(self.tree.args[args as usize + 1])
         {
             let mut found = None;

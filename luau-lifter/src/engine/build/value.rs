@@ -154,7 +154,12 @@ impl Builder<'_, '_> {
             LOP_GETIMPORT => return self.import(id, word.aux, lines),
             LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => self.path(id, word),
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, lines),
-            LOP_NEWTABLE | LOP_DUPTABLE => Expr::Table { items: self.items(id, &[]) },
+            LOP_NEWTABLE | LOP_DUPTABLE => {
+                let items = self.items(id, &[]);
+                let table = self.push(Expr::Table { items }, lines);
+                self.note_bare(id, table);
+                return table;
+            }
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_CONCAT => {
                 let base = self.work.list.len();

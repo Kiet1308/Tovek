@@ -4,7 +4,7 @@
 //! the function gives one anyway, or the one it is passed to takes no more.
 
 use super::*;
-use crate::builtins;
+use crate::{builtins, engine::print};
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
@@ -13,9 +13,7 @@ impl Builder<'_, '_> {
         let first = self.prefix(id);
         let base = self.work.list.len();
         self.read_all(id, 1);
-        if !op.consumes.known() {
-            self.cut_last(base, (op.code == LOP_CALL).then_some((id, first)));
-        }
+        self.cut_last(base, (op.code == LOP_CALL).then_some((id, first)), op.consumes.known());
         let list = self.take_list(base);
         let count = list.len as u16;
         let expr = if op.code == LOP_NAMECALL {
@@ -33,6 +31,7 @@ impl Builder<'_, '_> {
     /// A call put back over the copy of the function.
     pub(super) fn restored(&mut self, id: OpId, at: u32) -> Id {
         let ir = self.ir;
+        let op = ir.op(id);
         let call = &ir.restored[at as usize];
         let callee = self.called(id, call.callee);
         let callee = self.local(callee);
@@ -69,7 +68,7 @@ impl Builder<'_, '_> {
         {
             self.work.list.pop();
         }
-        self.cut_last(base, Some((id, callee)));
+        self.cut_last(base, Some((id, callee)), op.consumes.known());
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };
@@ -81,18 +80,25 @@ impl Builder<'_, '_> {
     }
 
     /// Cuts the last of the waiting values from `base` on to one result, if
-    /// the source would give more of them there. `within`: the call they are
-    /// the arguments of, and its function.
-    pub(super) fn cut_last(&mut self, base: usize, within: Option<(OpId, Id)>) {
+    /// the source would give more of them there; not if it is `open`. `within`:
+    /// the call they are the arguments of, and its function.
+    pub(super) fn cut_last(&mut self, base: usize, within: Option<(OpId, Id)>, open: bool) {
         let count = self.work.list.len() - base;
         let Some(&last) = self.work.list[base..].last() else { return };
-        if self.gives_many(last)
-            && !self.is_single(last)
-            && !within.is_some_and(|(_, callee)| self.takes_no_more(callee, count))
-            || within.is_some_and(|(call, _)| self.gives_many(last) && self.copies_early(call, last))
-        {
+        if !self.gives_many(last) {
+            return;
+        }
+        let single = self.is_single(last);
+        // `` `a{b}` `` instead of `("a%*"):format(b)`, which is one value too.
+        let backtick = single && print::is_backtick(self.tree, &self.program.chunk.string_table, last);
+        let bare = open
+            || (single || within.is_some_and(|(_, callee)| self.takes_no_more(callee, count)))
+                && !within.is_some_and(|(call, _)| self.copies_early(call, last));
+        if !bare || backtick {
             let one = self.push(Expr::One(last), Lines::default());
             *self.work.list.last_mut().expect("it was there") = one;
+        } else if single && let Expr::Call { marks, .. } = &mut self.tree.exprs[last.index()] {
+            marks.single = true;
         }
     }
 
@@ -139,7 +145,7 @@ impl Builder<'_, '_> {
 
     /// The path of a library function that nobody can replace; the library is
     /// empty for a global.
-    fn library(&self, callee: Id) -> Option<builtins::Path<'_>> {
+    pub(super) fn library(&self, callee: Id) -> Option<builtins::Path<'_>> {
         match self.tree.expr(callee) {
             Expr::Global(name) => self.program.fixed_global(name.index() + 1).then(|| (&b""[..], self.bytes(name))),
             Expr::Field { base, name } => {
@@ -168,7 +174,7 @@ impl Builder<'_, '_> {
     }
 
     /// Whether evaluating an expression runs no code of a script.
-    fn is_quiet(&self, id: Id) -> bool {
+    pub(super) fn is_quiet(&self, id: Id) -> bool {
         match self.tree.expr(id) {
             Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
             | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) | Expr::Function(_) => true,

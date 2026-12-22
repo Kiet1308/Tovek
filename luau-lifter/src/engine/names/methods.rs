@@ -11,6 +11,7 @@ use super::{
     uses::{Kind, Place, Use},
     words,
 };
+use crate::deserializer::function::LBC_TYPE_ANY;
 use crate::engine::tree::{Expr, FnId, Id, Key, Local, NONE, Text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,17 +56,19 @@ pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Vec<u64>) {
 
 fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
     let functions = namer.census.functions.iter().enumerate();
-    let mut definitions: Vec<_> = functions.filter_map(|(index, made)| {
-        let function = FnId(index as u32);
-        let (owner, name, entry) = match made.place {
-            // `t[k].name`: a table nothing else is known of.
-            Place::Field(base, name) => (namer.path(base).unwrap_or(u64::from(base.0)), name, false),
-            // Until the variable of the table is known: the table itself.
-            Place::Entry(table, name) => (u64::from(table.0), name, true),
-            _ => return None,
-        };
-        (namer.tree.functions[index].parameters.len != 0).then_some(Definition { owner, name, function, entry })
-    }).collect();
+    let mut definitions: Vec<_> = functions
+        .filter_map(|(index, made)| {
+            let function = FnId(index as u32);
+            let (owner, name, entry) = match made.place {
+                // `t[k].name`: a table nothing else is known of.
+                Place::Field(base, name) => (namer.path(base).unwrap_or(u64::from(base.0)), name, false),
+                // Until the variable of the table is known: the table itself.
+                Place::Entry(table, name) => (u64::from(table.0), name, true),
+                _ => return None,
+            };
+            (namer.tree.functions[index].parameters.len != 0).then_some(Definition { owner, name, function, entry })
+        })
+        .collect();
     if definitions.iter().any(|definition| definition.entry) {
         let tables = namer.census.order.iter().filter_map(|&local| {
             let only = namer.census.bindings[local.index()].only;
@@ -118,8 +121,9 @@ impl Namer<'_> {
     }
 
     /// Whether `function a.b:name(` can stand for the store of a function: the
-    /// path is spelled in names, nobody asks the function for a name it does
-    /// not have, and its first parameter has no type to be written.
+    /// path is spelled in names, and nobody asks the function for a name it
+    /// does not have. Where the types of the parameters are recorded, that of a
+    /// `self` nobody wrote is a table and not unknown.
     fn written_with_colon(&self, id: FnId) -> bool {
         let function = &self.tree.functions[id.index()];
         let Place::Field(mut base, name) = self.census.functions[id.index()].place else { return false };
@@ -132,7 +136,8 @@ impl Namer<'_> {
                 _ => return false,
             }
         }
-        legal(name) && !function.unnamed
+        let written = self.receiver(id).and_then(|local| self.tag(local)) == Some(LBC_TYPE_ANY);
+        legal(name) && !function.unnamed && !written
     }
 
     /// The fields and methods used on a variable.
@@ -239,10 +244,16 @@ impl Script {
                     script.called[name.index()] |= DOT;
                     let Some(&first) = namer.arguments(call).first() else { continue };
                     let own = match namer.local(first) {
-                        Some(local) => namer.census.bindings[local.index()].home.is_parameter() || objects.binary_search(&local).is_ok(),
+                        Some(local) => {
+                            namer.census.bindings[local.index()].home.is_parameter()
+                                || objects.binary_search(&local).is_ok()
+                        }
                         None => false,
                     };
-                    if !own && let Some(path) = namer.path(base) && namer.path(first) != Some(path) {
+                    if !own
+                        && let Some(path) = namer.path(base)
+                        && namer.path(first) != Some(path)
+                    {
                         script.on_others.push(joined(path, name.0));
                     }
                 }
@@ -250,7 +261,9 @@ impl Script {
             }
         }
         for &(target, value) in &namer.census.stores {
-            if let Expr::Field { base, name } = tree.expr(target) && tree.text(namer.strings, name) == b"__index" {
+            if let Expr::Field { base, name } = tree.expr(target)
+                && tree.text(namer.strings, name) == b"__index"
+            {
                 script.classes.extend(namer.path(base));
                 script.classes.extend(namer.path(value));
             }
@@ -284,15 +297,21 @@ impl Script {
             } else {
                 let receiver = receiver.expect("asked just now");
                 let uses = namer.census.uses(receiver);
-                let sibling = uses.iter().any(|&used| used.kind == Kind::Receiver
-                    && namer.member(used).is_some_and(|name| names.binary_search(&name).is_ok()));
-                let private = uses.iter().any(|&used| namer.member(used).is_some_and(|name| namer.text(name).starts_with('_')));
+                let sibling = uses.iter().any(|&used| {
+                    used.kind == Kind::Receiver
+                        && namer.member(used).is_some_and(|name| names.binary_search(&name).is_ok())
+                });
+                let private =
+                    uses.iter().any(|&used| namer.member(used).is_some_and(|name| namer.text(name).starts_with('_')));
                 let kept = uses.iter().any(|used| matches!(used.kind, Kind::FieldSet | Kind::IndexSet));
                 let other = self.on_others.binary_search(&joined(owner, definition.name.0)).is_ok();
                 let by_colon = called == COLON;
                 match name {
-                    "__index" | "__newindex" | "__call" | "__tostring" | "__len" | "__iter" | "__unm" | "__close" => Some(true),
-                    "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow" | "__concat" => Some(false),
+                    "__index" | "__newindex" | "__call" | "__tostring" | "__len" | "__iter" | "__unm" | "__close" => {
+                        Some(true)
+                    }
+                    "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow"
+                    | "__concat" => Some(false),
                     "new" | "New" | "create" | "Create" if !by_colon => Some(false),
                     _ if by_colon || sibling && (class || !other) => {
                         proven = true;
@@ -311,7 +330,10 @@ impl Script {
                     _ => None,
                 }
             };
-            if answer == Some(true) && !name.starts_with("__") && let Some(receiver) = receiver {
+            if answer == Some(true)
+                && !name.starts_with("__")
+                && let Some(receiver) = receiver
+            {
                 namer.members(receiver, &mut shared);
             }
             takes.push(answer);
@@ -324,18 +346,25 @@ impl Script {
         // That two functions call a third is no sign of an object.
         shared.retain(|field| names.binary_search(field).is_err());
         shared.sort_unstable();
-        group.iter().zip(takes).map(|(definition, takes)| takes.unwrap_or_else(|| {
-            let receiver = namer.receiver(definition.function).expect("one without has its answer");
-            let uses = namer.census.uses(receiver);
-            if uses.is_empty() {
-                return proven;
-            }
-            let name = namer.text(definition.name);
-            let of_any = ["is", "Is", "from", "From"].iter().any(|verb| name.strip_prefix(verb)
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase())));
-            uses.iter().any(|&used| namer.member(used).is_some_and(|name| shared.binary_search(&name).is_ok()))
-                || class && !of_any && uses.iter().any(|used| matches!(used.kind, Kind::Index | Kind::IndexSet))
-        })).collect()
+        group
+            .iter()
+            .zip(takes)
+            .map(|(definition, takes)| {
+                takes.unwrap_or_else(|| {
+                    let receiver = namer.receiver(definition.function).expect("one without has its answer");
+                    let uses = namer.census.uses(receiver);
+                    if uses.is_empty() {
+                        return proven;
+                    }
+                    let name = namer.text(definition.name);
+                    let of_any = ["is", "Is", "from", "From"].iter().any(|verb| {
+                        name.strip_prefix(verb).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                    });
+                    uses.iter().any(|&used| namer.member(used).is_some_and(|name| shared.binary_search(&name).is_ok()))
+                        || class && !of_any && uses.iter().any(|used| matches!(used.kind, Kind::Index | Kind::IndexSet))
+                })
+            })
+            .collect()
     }
 }
 
@@ -350,7 +379,8 @@ impl Namer<'_> {
     fn can_be_self(&self, local: Local) -> bool {
         let variable = &self.tree.locals[local.index()];
         let recorded = variable.debug.checked_sub(1).map(|name| self.tree.text(self.strings, Text(name)));
-        self.census.bindings[local.index()].stores == 1 && recorded.is_none_or(|name| name == b"self")
+        self.census.bindings[local.index()].stores == 1
+            && recorded.is_none_or(|name| name == b"self")
             && self.annotation(local).is_none()
     }
 
@@ -358,9 +388,16 @@ impl Namer<'_> {
     /// object, whatever else is known of it.
     fn has_private(&self, function: FnId) -> bool {
         matches!(self.census.functions[function.index()].place, Place::Field(..) | Place::Entry(..))
-            && self.receiver(function).is_some_and(|local| self.can_be_self(local) && self.census.uses(local).iter()
-                .any(|&used| used.kind == Kind::Field && self.member(used).is_some_and(|name| {
-                    self.text(name).strip_prefix('_').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
-                })))
+            && self.receiver(function).is_some_and(|local| {
+                self.can_be_self(local)
+                    && self.census.uses(local).iter().any(|&used| {
+                        used.kind == Kind::Field
+                            && self.member(used).is_some_and(|name| {
+                                self.text(name)
+                                    .strip_prefix('_')
+                                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                            })
+                    })
+            })
     }
 }

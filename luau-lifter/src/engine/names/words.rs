@@ -184,11 +184,16 @@ pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
     let name = if stem.len() >= 2 && !keyword(stem) { stem.to_owned() } else { name };
     if VAGUE_KEYS.contains(&name.as_str()) {
         Err(Some(name))
-    } else if name.len() < 2 || shouts(key) {
+    } else if name.len() < 2 && !part(&name) || shouts(key) {
         Err(None)
     } else {
         Ok(name)
     }
+}
+
+/// The letters everybody has for an axis, a side, a color or the time.
+fn part(letter: &str) -> bool {
+    matches!(letter, "x" | "y" | "z" | "w" | "h" | "r" | "g" | "b" | "t")
 }
 
 /// `EXTREMELY_DANGEROUS_usedAsValue`: a warning, no name.

@@ -14,9 +14,28 @@ const BOOLEAN: u32 = 2;
 const NUMBER: u32 = 4;
 const STRING: u32 = 8;
 /// By bit, in the order they are written.
-const TYPES: [&str; 20] = ["nil", "boolean", "number", "string", "vector", "Vector3", "Vector2", "Color3", "UDim2", "UDim",
-    "CFrame", "ColorSequence", "ColorSequenceKeypoint", "NumberSequence", "NumberSequenceKeypoint", "NumberRange",
-    "TweenInfo", "BrickColor", "Rect", "Ray"];
+const TYPES: [&str; 20] = [
+    "nil",
+    "boolean",
+    "number",
+    "string",
+    "vector",
+    "Vector3",
+    "Vector2",
+    "Color3",
+    "UDim2",
+    "UDim",
+    "CFrame",
+    "ColorSequence",
+    "ColorSequenceKeypoint",
+    "NumberSequence",
+    "NumberSequenceKeypoint",
+    "NumberRange",
+    "TweenInfo",
+    "BrickColor",
+    "Rect",
+    "Ray",
+];
 
 #[derive(Default)]
 pub(super) struct Annotations {
@@ -28,7 +47,10 @@ pub(super) fn annotations(namer: &Namer<'_>) -> Annotations {
     let mut annotations = Annotations::default();
     // A global is what the host put there if the script stores nothing in it
     // and does not reach for its environment.
-    let environment = namer.census.globals.iter()
+    let environment = namer
+        .census
+        .globals
+        .iter()
         .any(|&(name, _)| matches!(namer.tree.text(namer.strings, name), b"getfenv" | b"setfenv"));
     let mut defined: Vec<_> = namer.census.defined.iter().map(|&(name, _)| name).collect();
     defined.sort_unstable();
@@ -40,7 +62,9 @@ pub(super) fn annotations(namer: &Namer<'_>) -> Annotations {
             }
         }
         // The script itself has no place for a type.
-        if index != 0 && let Some(name) = result(namer, FnId(index as u32), &trusted) {
+        if index != 0
+            && let Some(name) = result(namer, FnId(index as u32), &trusted)
+        {
             annotations.results.push((FnId(index as u32), name));
         }
     }
@@ -96,7 +120,10 @@ fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option
     let returns = namer.census.returns(id);
     let count = returns.first()?.1.len as usize;
     // Every way out gives as many; falling off the end gives none.
-    if count == 0 || namer.census.functions[id.index()].falls || returns.iter().any(|(_, values)| values.len as usize != count) {
+    if count == 0
+        || namer.census.functions[id.index()].falls
+        || returns.iter().any(|(_, values)| values.len as usize != count)
+    {
         return None;
     }
     let mut types = vec![0; count];
@@ -105,16 +132,26 @@ fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option
             *known |= proven(namer.tree, namer.strings, value, trusted, 0)?;
         }
     }
-    let written: Vec<String> = types.into_iter().map(|bits| {
-        let names: Vec<_> = TYPES.iter().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0).map(|(_, name)| *name).collect();
-        names.join(" | ")
-    }).collect();
+    let written: Vec<String> = types
+        .into_iter()
+        .map(|bits| {
+            let names: Vec<_> =
+                TYPES.iter().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0).map(|(_, name)| *name).collect();
+            names.join(" | ")
+        })
+        .collect();
     Some(if count == 1 { written[0].clone() } else { format!("({})", written.join(", ")) })
 }
 
 /// The types a value can have, as bits, if all of them are known. `trusted`
 /// says of a global whether it is the library it is named after.
-pub(in crate::engine) fn proven(tree: &Tree, strings: &[&[u8]], id: Id, trusted: &dyn Fn(Text) -> bool, depth: u32) -> Option<u32> {
+pub(in crate::engine) fn proven(
+    tree: &Tree,
+    strings: &[&[u8]],
+    id: Id,
+    trusted: &dyn Fn(Text) -> bool,
+    depth: u32,
+) -> Option<u32> {
     if depth == 64 {
         return None;
     }
@@ -129,24 +166,39 @@ pub(in crate::engine) fn proven(tree: &Tree, strings: &[&[u8]], id: Id, trusted:
         Expr::Unary { op, value } => match op {
             Unary::Not => Some(BOOLEAN),
             Unary::Minus => inner(value).filter(|&kind| kind == NUMBER),
-            Unary::Length if matches!(tree.expr(value), Expr::Table { .. }) || inner(value) == Some(STRING) => Some(NUMBER),
+            Unary::Length if matches!(tree.expr(value), Expr::Table { .. }) || inner(value) == Some(STRING) => {
+                Some(NUMBER)
+            }
             Unary::Length => None,
         },
         Expr::Binary { op, left, right } => match op {
-            Binary::Equal | Binary::NotEqual | Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual => Some(BOOLEAN),
+            Binary::Equal
+            | Binary::NotEqual
+            | Binary::Less
+            | Binary::LessEqual
+            | Binary::Greater
+            | Binary::GreaterEqual => Some(BOOLEAN),
             Binary::Concat => ((inner(left)? | inner(right)?) & !(STRING | NUMBER) == 0).then_some(STRING),
             _ => (inner(left)? == NUMBER && inner(right)? == NUMBER).then_some(NUMBER),
         },
-        Expr::And(list) | Expr::Or(list) => tree.list(list).iter().try_fold(0, |kinds, &value| Some(kinds | inner(value)?)),
-        Expr::Select { arms, other } => {
-            tree.list(arms).iter().skip(1).step_by(2).try_fold(inner(other)?, |kinds, &value| Some(kinds | inner(value)?))
+        Expr::And(list) | Expr::Or(list) => {
+            tree.list(list).iter().try_fold(0, |kinds, &value| Some(kinds | inner(value)?))
         }
+        Expr::Select { arms, other } => tree
+            .list(arms)
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .try_fold(inner(other)?, |kinds, &value| Some(kinds | inner(value)?)),
         Expr::Call { callee, args, count, .. } => {
             let first = (count != 0).then(|| tree.expr(tree.args[args as usize]));
             match tree.expr(callee) {
-                Expr::Global(function) if trusted(function) => library(b"", name(function), first == first.filter(|first| {
-                    matches!(first, Expr::String(text) if name(*text) == b"#")
-                }) && first.is_some()),
+                Expr::Global(function) if trusted(function) => library(
+                    b"",
+                    name(function),
+                    first == first.filter(|first| matches!(first, Expr::String(text) if name(*text) == b"#"))
+                        && first.is_some(),
+                ),
                 Expr::Field { base, name: function } => match tree.expr(base) {
                     Expr::Global(table) if trusted(table) => library(name(table), name(function), false),
                     _ => None,
@@ -154,7 +206,9 @@ pub(in crate::engine) fn proven(tree: &Tree, strings: &[&[u8]], id: Id, trusted:
                 _ => None,
             }
         }
-        Expr::Method { object, name: method, .. } if inner(object) == Some(STRING) => library(b"string", name(method), false),
+        Expr::Method { object, name: method, .. } if inner(object) == Some(STRING) => {
+            library(b"string", name(method), false)
+        }
         _ => None,
     }
 }
@@ -163,29 +217,57 @@ pub(in crate::engine) fn proven(tree: &Tree, strings: &[&[u8]], id: Id, trusted:
 fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
     let of = |name: &str| TYPES.iter().position(|kind| *kind == name).map(|bit| 1 << bit);
     match (table, name) {
-        (b"math", b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"cos" | b"cosh" | b"deg" | b"exp" | b"floor"
+        (
+            b"math",
+            b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"cos" | b"cosh" | b"deg" | b"exp" | b"floor"
             | b"fmod" | b"log" | b"log10" | b"max" | b"min" | b"pow" | b"rad" | b"random" | b"sin" | b"sinh" | b"sqrt"
-            | b"tan" | b"tanh" | b"clamp" | b"sign" | b"round" | b"noise" | b"lerp" | b"map")
-        | (b"string", b"len") | (b"os", b"clock") | (b"", b"tick") => Some(NUMBER),
+            | b"tan" | b"tanh" | b"clamp" | b"sign" | b"round" | b"noise" | b"lerp" | b"map",
+        )
+        | (b"string", b"len")
+        | (b"os", b"clock")
+        | (b"", b"tick") => Some(NUMBER),
         (b"", b"select") if counts => Some(NUMBER),
         (b"string", b"format" | b"sub" | b"rep" | b"lower" | b"upper" | b"reverse" | b"char")
         | (b"", b"tostring" | b"type" | b"typeof") => Some(STRING),
         (b"vector", b"create") => of("vector"),
-        (b"Vector3" | b"Vector2" | b"UDim" | b"ColorSequence" | b"ColorSequenceKeypoint" | b"NumberSequence"
-            | b"NumberSequenceKeypoint" | b"NumberRange" | b"TweenInfo" | b"Rect" | b"Ray", b"new")
+        (
+            b"Vector3"
+            | b"Vector2"
+            | b"UDim"
+            | b"ColorSequence"
+            | b"ColorSequenceKeypoint"
+            | b"NumberSequence"
+            | b"NumberSequenceKeypoint"
+            | b"NumberRange"
+            | b"TweenInfo"
+            | b"Rect"
+            | b"Ray",
+            b"new",
+        )
         | (b"Color3", b"new" | b"fromRGB" | b"fromHSV" | b"fromHex")
         | (b"UDim2", b"new" | b"fromScale" | b"fromOffset")
-        | (b"CFrame", b"new" | b"lookAt" | b"Angles" | b"fromEulerAnglesXYZ" | b"fromEulerAnglesYXZ" | b"fromOrientation"
-            | b"fromAxisAngle" | b"fromMatrix")
-        | (b"BrickColor", b"new" | b"random" | b"White" | b"Black" | b"Red" | b"Green" | b"Blue" | b"Gray" | b"DarkGray"
-            | b"Yellow") => of(text(table)),
+        | (
+            b"CFrame",
+            b"new"
+            | b"lookAt"
+            | b"Angles"
+            | b"fromEulerAnglesXYZ"
+            | b"fromEulerAnglesYXZ"
+            | b"fromOrientation"
+            | b"fromAxisAngle"
+            | b"fromMatrix",
+        )
+        | (
+            b"BrickColor",
+            b"new" | b"random" | b"White" | b"Black" | b"Red" | b"Green" | b"Blue" | b"Gray" | b"DarkGray" | b"Yellow",
+        ) => of(text(table)),
         _ => None,
     }
 }
 
 impl Namer<'_> {
     /// The recorded type of a parameter.
-    fn tag(&self, local: Local) -> Option<u8> {
+    pub(super) fn tag(&self, local: Local) -> Option<u8> {
         let binding = &self.census.bindings[local.index()];
         let Home::Parameter(index) = binding.home else { return None };
         let function = &self.tree.functions[binding.function as usize];

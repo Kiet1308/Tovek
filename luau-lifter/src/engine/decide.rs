@@ -318,6 +318,8 @@ pub(in crate::engine) struct Operands {
     pub entry: Vec<LiteralId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
+    /// Stores into tables that are no entries, nor is what follows them.
+    pub closes: Vec<OpId>,
 }
 
 /// A stretch of the program in which a variable can be declared: the function,
@@ -388,6 +390,7 @@ impl Workspace {
     pub fn uncut(&mut self, ir: &Ir<'_>) {
         self.operands.cut.clear();
         self.operands.cut.resize(ir.blocks.len(), false);
+        self.operands.closes.clear();
     }
 
     pub fn operands(&self) -> &Operands {
@@ -414,20 +417,33 @@ pub(in crate::engine) fn decide(
         control(program, ir, work, &mut plan)?;
         let Workspace { operands, ranges, webs, variables, order, .. } = &mut *work;
         variables.find(program, ir, style, operands, webs, &mut plan, ranges);
-        assign::find(ir, operands, variables, &mut plan);
-        variables.stores(ir, &plan);
         let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
-        // A statement inside a condition or a chosen value ends it there. Each
-        // block is cut once at most.
-        match walk.settle() {
-            Ok(()) => break,
-            Err(order::Stop::Cut(block)) if !operands.cut[block.index()] => operands.cut[block.index()] = true,
-            Err(order::Stop::Cut(block)) => {
+        walk.settle();
+        if order.stuck {
+            return Err(Pc(0).fault("an order no statements can have"));
+        }
+        // A statement inside a condition or a chosen value ends it there, and
+        // one inside a literal can end that. Each does so once.
+        if order.cuts.is_empty() && order.closes.is_empty() {
+            break;
+        }
+        order.cuts.sort_unstable();
+        order.cuts.dedup();
+        for &block in &order.cuts {
+            if std::mem::replace(&mut operands.cut[block.index()], true) {
                 return Err(ir.op(OpId(ir.block(block).ops.start)).pc.fault("an order no source has"));
             }
         }
+        order.closes.sort_unstable();
+        order.closes.dedup();
+        for &entry in &order.closes {
+            match operands.closes.binary_search(&entry) {
+                Ok(_) => return Err(ir.op(entry).pc.fault("an order no literal has")),
+                Err(at) => operands.closes.insert(at, entry),
+            }
+        }
     }
-    work.variables.declare(ir, &work.ranges, &mut plan);
+    work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
     plan.make_flags();
     Ok(plan)
 }

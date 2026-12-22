@@ -38,7 +38,9 @@ impl<'t> Namer<'t> {
         let only = binding.only;
         best.own(self.agreed(local));
         // `frame.Name = "Left"`, and nothing else.
-        if let Agreed::On(Some(title)) = binding.title && let Some(name) = words::of_title(self.text(title)) {
+        if let Agreed::On(Some(title)) = binding.title
+            && let Some(name) = words::of_title(self.text(title))
+        {
             best.offer(name, 75);
         }
         if only != NONE {
@@ -52,9 +54,12 @@ impl<'t> Namer<'t> {
             // again, when something last happened.
             if binding.stores > 1 {
                 best.offer("lastTime", 61);
-            } else if self.census.uses(local).iter().any(|used| used.kind == Kind::Operand && used.slot == 1
-                && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Sub, left, .. } if self.clock(left, 0) == Some(clock)))
-            {
+            } else if self.census.uses(local).iter().any(|used| {
+                used.kind == Kind::Operand
+                    && used.slot == 1
+                    && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Sub, left, .. }
+                        if self.clock(left, 0) == Some(clock))
+            }) {
                 best.offer("startTime", 61);
             }
         }
@@ -79,7 +84,7 @@ impl<'t> Namer<'t> {
         let mut found: Option<Own> = None;
         let (mut sources, mut nameless) = (0, false);
         for store in self.stores(local) {
-            if store.kind == Kind::Update || store.node == NONE || self.bare(store.node) == Expr::Nil {
+            if store.kind == Kind::Update || self.bare(store.node) == Expr::Nil {
                 continue;
             }
             let own = if store.has(RESULT) {
@@ -115,12 +120,21 @@ impl<'t> Namer<'t> {
         let pair = &self.tree.bindings[names.range()];
         let (other, rank) = self.name(*pair.get(1 - usize::from(store.slot))?);
         let name = if store.slot == 0 {
-            other.strip_prefix("set").filter(|rest| rest.starts_with(words::upper) && *rest != "State").and_then(words::camel)
+            other
+                .strip_prefix("set")
+                .filter(|rest| rest.starts_with(words::upper) && *rest != "State")
+                .and_then(words::camel)
         } else {
-            Some(other).filter(|other| rank >= super::SETTLED && *other != "state").and_then(|state| words::kept(&("set".to_owned() + &words::capitalized(state))))
+            Some(other)
+                .filter(|other| rank >= super::SETTLED && *other != "state")
+                .and_then(|state| words::kept(&("set".to_owned() + &words::capitalized(state))))
         };
         // Open to what the next round knows of the other one.
-        Some(name.map_or(Own { rank: own::MEANINGFUL - 1, ..own }, |name| Own { name: name.into(), rank: 95, noun: true }))
+        Some(name.map_or(Own { rank: own::MEANINGFUL - 1, ..own }, |name| Own {
+            name: name.into(),
+            rank: 95,
+            noun: true,
+        }))
     }
 
     /// What the one value of a variable is worth beside its own name.
@@ -134,9 +148,13 @@ impl<'t> Namer<'t> {
                         best.offer("self", 59);
                     }
                 }
-                Some(("table", "freeze")) if let Expr::Table { items } = self.bare(self.arguments(value)[0])
-                    && let [item] = &self.tree.items[items.range()]
-                    && matches!(item.key, Key::Name(name) if self.text(name) == "__index") => best.offer("METATABLE", 92),
+                Some(("table", "freeze"))
+                    if let Expr::Table { items } = self.bare(self.arguments(value)[0])
+                        && let [item] = &self.tree.items[items.range()]
+                        && matches!(item.key, Key::Name(name) if self.text(name) == "__index") =>
+                {
+                    best.offer("METATABLE", 92)
+                }
                 Some(("string", "format") | ("table", "concat")) => self.message(uses, best),
                 _ => {}
             },
@@ -144,7 +162,10 @@ impl<'t> Namer<'t> {
             Expr::Method { name, .. } if self.text(name) == "format" => self.message(uses, best),
             // `now - lastTime`.
             Expr::Binary { op: Binary::Sub, left, right } => {
-                if let Some(clock) = self.clock(left, 0) && let Some(base) = self.local(right) && self.clock_in(base, 0) == Some(clock) {
+                if let Some(clock) = self.clock(left, 0)
+                    && let Some(base) = self.local(right)
+                    && self.clock_in(base, 0) == Some(clock)
+                {
                     best.offer("elapsed", 61);
                 }
             }
@@ -152,9 +173,11 @@ impl<'t> Namer<'t> {
                 let folders = std::iter::successors(Some(value), |&id| match self.tree.expr(id) {
                     Expr::Field { base, name } if self.text(name) == "Parent" => Some(base),
                     _ => None,
-                }).last();
+                })
+                .last();
                 let far = self.text(name) == "Parent" && matches!(self.tree.expr(base), Expr::Field { .. });
-                if far && folders.is_some_and(|root| self.is(root) == Is::Global(b"script"))
+                if far
+                    && folders.is_some_and(|root| self.is(root) == Is::Global(b"script"))
                     && uses.iter().filter(|used| used.kind == Kind::Imports).count() >= 2
                 {
                     best.offer("Package", 92);
@@ -162,37 +185,17 @@ impl<'t> Namer<'t> {
                 self.member_of_module(local, base, name, best);
             }
             Expr::Local(source) => {
-                let store = self.stores(local).find(|store| store.node == value).expect("the one that made it");
+                let store = self.stores(local).find(|store| self.local(store.node) == Some(source));
                 let (name, rank) = self.name(source);
-                if !store.has(DECLARED) {
+                if let Some(store) = store.filter(|store| !store.has(DECLARED)) {
                     self.copies(local, source, store.has(BREAKS) && store.has(LOOP), best);
-                } else if rank != 0 && !matches!(name, "_" | "self") && self.census.bindings[source.index()].stores == 1 {
+                } else if rank != 0 && !matches!(name, "_" | "self") && self.census.bindings[source.index()].stores == 1
+                {
                     best.offer(name.to_owned(), rank.min(60) - 1);
                 }
             }
             _ => {}
         }
-        if own::loads(self, value) && own::member(self, value).is_none() && self.callee(value) != Some(("", "require")) {
-            // A module of roblox-ts that is only taken apart.
-            let apart = self.census.bindings[local.index()].apart as usize;
-            if apart != 0 && apart + 1 == uses.len() && let Some(path) = self.arguments(value).last().and_then(|&path| self.imported(path)) {
-                best.offer(path, 76);
-            }
-        }
-    }
-
-    /// The name `_react` of a module of roblox-ts, from its path.
-    fn imported(&self, mut path: Id) -> Option<String> {
-        while let Expr::Field { base, .. } = self.tree.expr(path) {
-            path = base;
-        }
-        let path = match self.tree.expr(path) {
-            Expr::Call { .. } => *self.arguments(path).last()?,
-            _ => path,
-        };
-        let Expr::String(path) = self.tree.expr(path) else { return None };
-        let name: String = self.text(path).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-        words::legal(name.as_bytes()).then(|| "_".to_owned() + &name)
     }
 
     /// `local New = Fusion.New`: a field of a loaded module keeps its spelling
@@ -200,8 +203,10 @@ impl<'t> Namer<'t> {
     fn member_of_module(&self, local: Local, base: Id, name: Text, best: &mut Best) {
         let name = self.text(name);
         let module = self.local(base).map_or(base, |module| self.census.bindings[module.index()].only);
-        if name.starts_with(words::upper) && self.census.bindings[local.index()].home == (Home::Local { top: true })
-            && module != NONE && own::loads(self, module)
+        if name.starts_with(words::upper)
+            && self.census.bindings[local.index()].home == (Home::Local { top: true })
+            && module != NONE
+            && own::loads(self, module)
             && let Some(name) = words::kept(name)
         {
             best.offer(name, 75);
@@ -210,9 +215,11 @@ impl<'t> Namer<'t> {
 
     /// Text that is made to be shown is a message.
     fn message(&self, uses: &[Use], best: &mut Best) {
-        if uses.iter().any(|used| used.kind == Kind::Argument && used.slot == 0
-            && matches!(self.callee(used.node), Some(("", "error" | "warn" | "print"))))
-        {
+        if uses.iter().any(|used| {
+            used.kind == Kind::Argument
+                && used.slot == 0
+                && matches!(self.callee(used.node), Some(("", "error" | "warn" | "print")))
+        }) {
             best.offer("message", 62);
         }
     }
@@ -221,8 +228,9 @@ impl<'t> Namer<'t> {
     /// constructor. `by` is the call that gives it the metatable.
     fn is_built(&self, local: Local, by: Id) -> bool {
         let function = self.census.bindings[local.index()].function;
-        function != 0 && (self.census.uses(local).iter().any(|used| used.kind == Kind::Returned)
-            || self.census.returns(FnId(function)).iter().any(|(_, values)| self.tree.list(*values) == [by]))
+        function != 0
+            && (self.census.uses(local).iter().any(|used| used.kind == Kind::Returned)
+                || self.census.returns(FnId(function)).iter().any(|(_, values)| self.tree.list(*values) == [by]))
     }
 
     // ---- roles of variables that change
@@ -242,7 +250,13 @@ impl<'t> Namer<'t> {
         }
         match self.bare(store.node) {
             Expr::Binary { op, left, right } if op >= Binary::Concat => {
-                if is(left) { Some(binary(op, true, right)) } else if is(right) { Some(binary(op, false, left)) } else { None }
+                if is(left) {
+                    Some(binary(op, true, right))
+                } else if is(right) {
+                    Some(binary(op, false, left))
+                } else {
+                    None
+                }
             }
             Expr::Unary { op: Unary::Minus, value } if is(value) => Some(Step::Same),
             Expr::Field { base, .. } | Expr::Index { base, .. } if is(base) => Some(Step::Same),
@@ -276,7 +290,7 @@ impl<'t> Namer<'t> {
         let mut copied: Agreed<Local> = Agreed::Unseen;
         let (mut copies, mut searched) = (0, false);
         for store in self.stores(local) {
-            if store.kind == Kind::Set && (store.node == NONE || self.bare(store.node) == Expr::Nil) {
+            if store.kind == Kind::Set && self.bare(store.node) == Expr::Nil {
                 continue;
             }
             match self.step(local, store).filter(|_| !store.has(RESULT)) {
@@ -287,7 +301,9 @@ impl<'t> Namer<'t> {
                 Some(Step::Extreme(kind, value)) if !self.is_constant(value) => {
                     extreme.note(kind);
                     noun.note(match self.local(value) {
-                        Some(source) => Some(self.name(source)).filter(|&(name, rank)| rank != 0 && !vague(name)).map(|(name, _)| name.to_owned()),
+                        Some(source) => Some(self.name(source))
+                            .filter(|&(name, rank)| rank != 0 && !vague(name))
+                            .map(|(name, _)| name.to_owned()),
                         None => own::name(self, value).map(|own| own.name.into_owned()),
                     });
                 }
@@ -295,7 +311,9 @@ impl<'t> Namer<'t> {
                 None => match self.bare(store.node) {
                     _ if store.has(RESULT) => others += 1,
                     Expr::Number(_) => numbers += 1,
-                    Expr::Unary { op: Unary::Minus, value } if self.is_constant(value) || self.is_huge(value) => numbers += 1,
+                    Expr::Unary { op: Unary::Minus, value } if self.is_constant(value) || self.is_huge(value) => {
+                        numbers += 1
+                    }
                     Expr::Field { .. } if self.is_huge(store.node) => numbers += 1,
                     Expr::String(_) => strings += 1,
                     Expr::True => {
@@ -317,35 +335,58 @@ impl<'t> Namer<'t> {
         let all = units + added + debits + joins + others + numbers + strings + zeros + truths + falses + copies;
         let only = |kinds: u32| others == 0 && all == kinds && extreme == Agreed::Unseen;
         if units + added != 0 && only(units + added + debits + numbers + zeros) {
-            let place = self.place(local);
-            if let Some(place) = place {
+            if let Some(place) = self.place(local) {
                 best.offer(place, 46);
             } else if sums.is_empty() && debits == 0 {
                 let indexes = self.census.uses(local).iter().any(|used| used.kind == Kind::Key);
                 // A loop below it that counts is the better `i`.
                 let binding = &self.census.bindings[local.index()];
                 let counters = &self.census.counters;
-                let shared = counters.get(counters.partition_point(|&at| at < binding.visible)).is_some_and(|&at| at < binding.end);
-                best.offer(if !indexes { "count" } else if shared { "index" } else { "i" }, 46);
+                let shared = counters
+                    .get(counters.partition_point(|&at| at < binding.visible))
+                    .is_some_and(|&at| at < binding.end);
+                best.offer(
+                    if !indexes {
+                        "count"
+                    } else if shared {
+                        "index"
+                    } else {
+                        "i"
+                    },
+                    46,
+                );
             } else {
                 // What only ever adds the time of a frame is the time gone by.
-                let frames = !sums.is_empty() && units == 0 && sums.iter().all(|&value| self.local(value)
-                    .is_some_and(|value| matches!(self.name(value).0, "dt" | "deltaTime")));
+                let frames = !sums.is_empty()
+                    && units == 0
+                    && sums.iter().all(|&value| {
+                        self.local(value).is_some_and(|value| matches!(self.name(value).0, "dt" | "deltaTime"))
+                    });
                 best.offer(if frames { "elapsed" } else { "sum" }, if zeros != 0 { 61 } else { 40 });
             }
         }
         if joins != 0 && only(joins + strings) {
             best.offer("text", 30);
         }
-        if let Some(kind) = extreme.on() && others + units + truths + falses + strings + copies + joins == 0 && sums.is_empty() {
+        if let Some(kind) = extreme.on()
+            && others + units + truths + falses + strings + copies + joins == 0
+            && sums.is_empty()
+        {
             let noun = noun.on().flatten().unwrap_or_else(|| "value".to_owned());
-            let name = if noun.to_ascii_lowercase().starts_with(kind) { noun } else { kind.to_owned() + &words::capitalized(&noun) };
+            let name = if noun.to_ascii_lowercase().starts_with(kind) {
+                noun
+            } else {
+                kind.to_owned() + &words::capitalized(&noun)
+            };
             best.offer(name, 44);
         }
         if truths + falses != 0 && only(truths + falses) {
             self.flag(local, truths, falses, found, best);
         }
-        if copies != 0 && only(copies + numbers + strings + truths + falses) && let Some(source) = copied.on() {
+        if copies != 0
+            && only(copies + numbers + strings + truths + falses)
+            && let Some(source) = copied.on()
+        {
             self.copies(local, source, searched, best);
         }
     }
@@ -356,31 +397,38 @@ impl<'t> Namer<'t> {
 
     /// Reads and writes at a place of a buffer or string.
     fn place(&self, local: Local) -> Option<&'static str> {
-        self.census.uses(local).iter().filter(|used| used.kind == Kind::Argument && used.slot == 1).find_map(|used| {
-            match self.callee(used.node)? {
+        self.census
+            .uses(local)
+            .iter()
+            .filter(|used| used.kind == Kind::Argument && used.slot == 1)
+            .find_map(|used| match self.callee(used.node)? {
                 ("buffer", _) => Some("offset"),
                 ("string", "sub" | "byte") => Some("pos"),
                 _ => None,
-            }
-        }).or_else(|| self.census.uses(local).iter().find_map(|used| match (used.kind, used.slot) {
-            (Kind::Argument, 2) => match self.callee(used.node)? {
-                ("string", "find") => Some("pos"),
-                _ => None,
-            },
-            (Kind::Argument, 0) => match self.tree.expr(used.node) {
-                Expr::Method { name, .. } if matches!(self.text(name), "sub" | "byte") => Some("pos"),
-                _ => None,
-            },
-            _ => None,
-        }))
+            })
+            .or_else(|| {
+                self.census.uses(local).iter().find_map(|used| match (used.kind, used.slot) {
+                    (Kind::Argument, 2) => match self.callee(used.node)? {
+                        ("string", "find") => Some("pos"),
+                        _ => None,
+                    },
+                    (Kind::Argument, 0) => match self.tree.expr(used.node) {
+                        Expr::Method { name, .. } if matches!(self.text(name), "sub" | "byte") => Some("pos"),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+            })
     }
 
     fn is_zero(&self, value: Id) -> bool {
         match self.bare(value) {
             Expr::Vector(at) => self.tree.vectors[at as usize].iter().all(|part| *part == 0.0),
             Expr::Field { .. } => matches!(own::member(self, value), Some(("Vector3" | "Vector2" | "vector", "zero"))),
-            Expr::Call { .. } => matches!(self.callee(value), Some(("Vector3" | "Vector2", "new") | ("vector", "create")))
-                && self.arguments(value).iter().all(|&part| self.bare(part) == Expr::Number(0.0)),
+            Expr::Call { .. } => {
+                matches!(self.callee(value), Some(("Vector3" | "Vector2", "new") | ("vector", "create")))
+                    && self.arguments(value).iter().all(|&part| self.bare(part) == Expr::Number(0.0))
+            }
             _ => false,
         }
     }
@@ -392,15 +440,18 @@ impl<'t> Namer<'t> {
         if truths != 0 && found == truths {
             return best.offer("found", 45);
         }
-        if truths != 0 && let Some(event) = self.event_of(local) {
+        if truths != 0
+            && let Some(event) = self.event_of(local)
+        {
             return best.offer(event, 45);
         }
         // Tested to leave, then set, and cleared later: only one at a time.
-        let guard = uses.iter().any(|used| self.guards(*used) && {
-            let sets = |truth: Expr| uses.iter().any(|store| store.kind == Kind::Set && !store.has(DECLARED)
-                && store.node != NONE && self.bare(store.node) == truth && store.at > used.at);
-            uses.iter().any(|store| store.kind == Kind::Set && store.function == used.function && store.at > used.at
-                && store.node != NONE && self.bare(store.node) == Expr::True) && sets(Expr::False)
+        let guard = uses.iter().find(|used| self.guards(**used)).is_some_and(|guard| {
+            let later = |truth: Expr| {
+                uses.iter()
+                    .filter(move |used| used.kind == Kind::Set && used.at > guard.at && self.bare(used.node) == truth)
+            };
+            later(Expr::True).any(|store| store.function == guard.function) && later(Expr::False).next().is_some()
         });
         if guard && falses != 0 {
             return best.offer("debounce", 45);
@@ -413,9 +464,8 @@ impl<'t> Namer<'t> {
     /// `stopped`, set only by the functions connected to `Stopped`.
     fn event_of(&self, local: Local) -> Option<String> {
         let mut said = Agreed::Unseen;
-        for store in self.stores(local).filter(|store| store.node != NONE && self.bare(store.node) == Expr::True) {
-            let event = self.events[store.function as usize];
-            said.note(match if event == NONE { Expr::Nil } else { self.tree.expr(event) } {
+        for store in self.stores(local).filter(|store| self.bare(store.node) == Expr::True) {
+            said.note(match self.bare(self.events[store.function as usize]) {
                 Expr::Method { object, .. } => match self.is(object) {
                     Is::Field { key, .. } => Some(own::text(key)),
                     _ => None,
@@ -426,26 +476,47 @@ impl<'t> Namer<'t> {
         said.on().flatten().filter(|event| event.ends_with("ed")).and_then(words::camel)
     }
 
-    /// A variable that keeps what another one held.
+    /// A variable that keeps what another one held: the smallest one a loop
+    /// has seen, the last one, or what the loop looked for.
     fn copies(&self, local: Local, source: Local, searched: bool, best: &mut Best) {
-        let compared = self.census.uses(local).iter().any(|used| used.kind == Kind::Operand
-            && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right }
-                if self.local(left) == Some(source) || self.local(right) == Some(source)));
-        if !searched && !compared {
-            return;
+        let (mut compared, mut least, mut most) = (false, false, false);
+        for used in self.census.uses(local).iter().filter(|used| used.kind == Kind::Operand) {
+            let Expr::Binary { op, left, right } = self.tree.expr(used.node) else { continue };
+            if self.local(if used.slot == 0 { right } else { left }) != Some(source) {
+                continue;
+            }
+            match op {
+                Binary::Equal | Binary::NotEqual => compared = true,
+                // `if size < smallest then smallest = size`.
+                Binary::Less | Binary::LessEqual => (least, most) = (least || used.slot == 1, most || used.slot == 0),
+                Binary::Greater | Binary::GreaterEqual => {
+                    (least, most) = (least || used.slot == 0, most || used.slot == 1)
+                }
+                _ => {}
+            }
         }
+        // Made in a turn of a loop and kept behind it.
+        let outlives = self.census.bindings[source.index()].visible > self.census.bindings[local.index()].visible;
+        let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
         let (name, rank) = self.name(source);
-        let noun = Some(name).filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n"))
+        let noun = Some(name)
+            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n"))
             .map(|name| {
-                let noun = ["new", "last", "current"].iter().find_map(|word| name.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
+                let noun = ["new", "last", "current"]
+                    .iter()
+                    .find_map(|word| name.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
                 if name == "now" { "Time".to_owned() } else { words::capitalized(noun.unwrap_or(name)) }
             });
-        if searched {
-            best.offer("found".to_owned() + &noun.unwrap_or_default(), 35);
-        } else {
+        // Without a noun it waits for one.
+        let sure = if noun.is_some() { 45 } else { 44 };
+        let noun = noun.as_deref();
+        if least != most {
+            best.offer(if least { "min" } else { "max" }.to_owned() + noun.unwrap_or("Value"), sure);
+        } else if compared && !searched {
             let kept = if self.census.bindings[local.index()].stores == 1 { "previous" } else { "last" };
-            // Without a noun it waits for one.
-            best.offer(kept.to_owned() + noun.as_deref().unwrap_or("Value"), if noun.is_some() { 45 } else { 44 });
+            best.offer(kept.to_owned() + noun.unwrap_or("Value"), sure);
+        } else if searched || outlives && kept && noun.is_some() {
+            best.offer("found".to_owned() + noun.unwrap_or_default(), 35);
         }
     }
 
@@ -476,7 +547,7 @@ impl<'t> Namer<'t> {
             if store.kind == Kind::Update || store.has(RESULT) {
                 return None;
             }
-            if store.node != NONE && !matches!(self.bare(store.node), Expr::Nil | Expr::False | Expr::Number(_)) {
+            if !matches!(self.bare(store.node), Expr::Nil | Expr::False | Expr::Number(_)) {
                 clock.note(self.clock(store.node, depth)?);
             }
         }
@@ -492,10 +563,7 @@ impl<'t> Namer<'t> {
         // `ClassName = "Maid"`, `Name = "Sword"`, in the literal or stored later.
         let (mut class, mut name, mut dynamic) = (Agreed::Unseen, Agreed::Unseen, false);
         let mut told = |key: &str, value: Id| {
-            let text = if value == NONE { None } else { match self.tree.expr(value) {
-                Expr::String(text) => Some(self.text(text)),
-                _ => None,
-            } };
+            let text = self.string(value);
             match key {
                 "ClassName" => class.note(text.filter(|text| words::type_like(text))),
                 "Name" => name.note(text.and_then(words::of_title)),
@@ -508,46 +576,52 @@ impl<'t> Namer<'t> {
             }
         }
         for used in uses {
-            match (used.kind, if used.node == NONE { Expr::Nil } else { self.node(*used) }) {
-                (Kind::FieldSet, Expr::Field { name, .. }) => told(self.text(name), used.other),
-                (Kind::IndexSet, _) => dynamic = true,
+            match used.kind {
+                Kind::FieldSet if let Expr::Field { name, .. } = self.tree.expr(used.node) => {
+                    told(self.text(name), used.other);
+                }
+                Kind::IndexSet => dynamic = true,
                 _ => {}
             }
         }
-        let function = |value: Id| value != NONE && matches!(self.tree.expr(value), Expr::Function(_));
+        let function = |value: Id| matches!(self.bare(value), Expr::Function(_));
         let functions = items.iter().any(|item| function(item.value))
             || uses.iter().any(|used| used.kind == Kind::FieldSet && function(used.other));
         if let Some(Some(class)) = class.on() {
             // Without functions it is a record of one, not the class.
             best.offer(if functions { class.to_owned() } else { words::uncapitalized(class) }, 92);
         }
-        if let Some(Some(name)) = name.on() && !dynamic {
+        if let Some(Some(name)) = name.on()
+            && !dynamic
+        {
             best.offer(name, 75);
         }
-        if uses.iter().any(|used| used.kind == Kind::Argument && used.slot == 0
-            && self.callee(used.node) == Some(("", "setmetatable")) && self.is_built(local, used.node))
-        {
+        if uses.iter().any(|used| {
+            used.kind == Kind::Argument
+                && used.slot == 0
+                && self.callee(used.node) == Some(("", "setmetatable"))
+                && self.is_built(local, used.node)
+        }) {
             best.offer("self", 59);
         }
         // `{ __mode = "k" }` is a metatable and no class.
-        if functions && self.is_class(local) || empty && (self.is_class(local) || uses.iter().any(|used| used.kind == Kind::Receiver)) {
+        if functions && self.is_class(local)
+            || empty && (self.is_class(local) || uses.iter().any(|used| used.kind == Kind::Receiver))
+        {
             best.offer("class", 34);
         }
         if functions {
             // `return { Penalty = class }`.
-            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && self.text(used.text()) != "__index");
-            if let Some(used) = stored.next() && stored.next().is_none() && words::type_like(self.text(used.text())) {
+            let mut stored =
+                uses.iter().filter(|used| used.kind == Kind::Stored && self.text(used.text()) != "__index");
+            if let Some(used) = stored.next()
+                && stored.next().is_none()
+                && words::type_like(self.text(used.text()))
+            {
                 best.offer(self.text(used.text()).to_owned(), 97);
             }
         }
         self.filled(uses, empty, best);
-    }
-
-    fn node(&self, used: Use) -> Expr {
-        match used.kind {
-            Kind::FieldSet | Kind::IndexSet => self.tree.expr(used.node),
-            _ => Expr::Nil,
-        }
     }
 
     /// What a table is filled with, and what is done with it then.
@@ -598,22 +672,25 @@ impl<'t> Namer<'t> {
                 }
                 _ => continue,
             };
-            fills += 1;
             looped |= used.has(LOOP);
             if self.bare(value) == Expr::Nil {
-                fills -= 1;
                 continue;
             }
+            fills += 1;
             truths += u32::from(self.bare(value) == Expr::True);
-            let made = matches!(self.bare(value), Expr::Call { .. }) && matches!(self.callee(value), Some((_, "createElement")));
+            let made = matches!(self.bare(value), Expr::Call { .. })
+                && matches!(self.callee(value), Some((_, "createElement")));
             elements += if made { 1 + u32::from(used.has(LOOP)) } else { 0 };
             // Once two have different names the rest does not count.
             if values != Agreed::Not {
                 values.note(fill(value));
             }
-            if let Some(key) = key && keys != Agreed::Not {
+            if let Some(key) = key
+                && keys != Agreed::Not
+            {
                 // `list[#list + 1] = value` has no keys.
-                let next = matches!(self.bare(key), Expr::Binary { left, .. } if matches!(self.bare(left), Expr::Unary { op: Unary::Length, .. }));
+                let next = matches!(self.bare(key), Expr::Binary { left, .. }
+                    if matches!(self.bare(left), Expr::Unary { op: Unary::Length, .. }));
                 if !next {
                     keys.note(fill(key));
                 }
@@ -637,8 +714,12 @@ impl<'t> Namer<'t> {
                 Some(key) => best.offer(key.to_owned() + "Set", 44),
                 None => best.offer("set", 32),
             }
-        } else if let Some(value) = word(values) && let Some(many) = words::plural(value) {
-            match word(keys).filter(|&key| key != value && !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase())) {
+        } else if let Some(value) = word(values)
+            && let Some(many) = words::plural(value)
+        {
+            match word(keys)
+                .filter(|&key| key != value && !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase()))
+            {
                 Some(key) => best.offer(format!("{many}By{}", words::capitalized(key)), 53),
                 None => best.offer(many, 52),
             }
@@ -648,10 +729,16 @@ impl<'t> Namer<'t> {
         if looped && uses.iter().any(|used| used.kind == Kind::Returned && !used.has(THROUGH)) {
             best.offer("result", 33);
         }
-        if empty && !uses.iter().any(|used| matches!(used.kind, Kind::Field | Kind::FieldSet)) && uses.iter().any(|used| used.kind == Kind::Index) {
+        if empty
+            && !uses.iter().any(|used| matches!(used.kind, Kind::Field | Kind::FieldSet))
+            && uses.iter().any(|used| used.kind == Kind::Index)
+        {
             if uses.iter().any(|used| used.kind == Kind::Length) {
                 best.offer("entries", 27);
-            } else if uses.iter().any(|used| used.kind == Kind::Iterated || used.kind == Kind::Argument && matches!(self.callee(used.node), Some(("", "pairs")))) {
+            } else if uses.iter().any(|used| {
+                used.kind == Kind::Iterated
+                    || used.kind == Kind::Argument && matches!(self.callee(used.node), Some(("", "pairs")))
+            }) {
                 best.offer("valuesByKey", 27);
             }
         }
@@ -660,6 +747,10 @@ impl<'t> Namer<'t> {
 
 /// A name that says nothing of the things in a table.
 fn vague(name: &str) -> bool {
-    words::generated(name) || super::weak(name) || matches!(name, "_" | "i" | "j" | "k" | "n" | "x" | "y" | "fn" | "key" | "values" | "item"
-        | "self" | "v" | "len" | "count")
+    words::generated(name)
+        || super::weak(name)
+        || matches!(
+            name,
+            "_" | "i" | "j" | "k" | "n" | "x" | "y" | "fn" | "key" | "values" | "item" | "self" | "v" | "len" | "count"
+        )
 }

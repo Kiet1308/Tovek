@@ -7,6 +7,7 @@
 //!   it, and [`groups`]: a condition asks what the jumps ask;
 //! * [`state`]: a variable that is read holds the value the operation read, on
 //!   every way to that place;
+//! * [`flags`]: what a jump past code skips is skipped by the program;
 //! * [`values`]: what a script can notice happens once and in the order of the
 //!   operations, and [`tables`]: so do the entries of a literal;
 //! * [`cells`]: a variable that closures share is the register they share, and
@@ -19,6 +20,7 @@
 
 mod cells;
 mod control;
+mod flags;
 mod groups;
 mod state;
 mod tables;
@@ -91,7 +93,7 @@ pub(in crate::engine) struct Workspace {
     /// The choice whose first test ends it. Empty without choices.
     choices: Vec<ChoiceId>,
     // ---- by edge
-    /// Its place among the ways into its target.
+    /// Its place among the ways into its target. Empty without joins.
     place: Vec<u32>,
     // ---- in order
     ways: Vec<state::Way>,
@@ -100,6 +102,8 @@ pub(in crate::engine) struct Workspace {
     kept_cells: Vec<cells::Cell>,
     frames: Vec<control::Frame>,
     rounds: Vec<control::Round>,
+    /// Beside [`Plan::tails`], as far as they began.
+    guards: Vec<flags::Guard>,
     scope: Vec<VarId>,
     now: Vec<state::Slot>,
     slots: Vec<VarId>,
@@ -137,6 +141,7 @@ struct Checker<'x, 'a> {
     next_before: usize,
     next_scope: usize,
     next_loop: usize,
+    next_tail: usize,
     next_join: u32,
     /// The state `now` is, if it was kept and nothing changed since.
     state: u32,
@@ -184,6 +189,7 @@ pub(in crate::engine) fn check(
         next_before: 0,
         next_scope: 0,
         next_loop: 0,
+        next_tail: 0,
         next_join: ir.joins,
         state: NONE,
         shares: false,
@@ -246,8 +252,16 @@ impl Checker<'_, '_> {
         macro_rules! emptied {
             ($($name:ident),+) => {$( work.$name.clear(); )+};
         }
-        emptied!(copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, scope, now, slots, cells,
+        emptied!(copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, slots, cells,
             tokens, carried, steps, labels, exits, through);
+        if ir.joins as usize != ir.values.len() {
+            work.place.resize(ir.edges.len(), 0);
+            for block in &ir.blocks {
+                for (at, edge) in ir.into[block.into.range()].iter().enumerate() {
+                    work.place[edge.index()] = at as u32;
+                }
+            }
+        }
         work.copies.extend((0..ir.values.len() as u32).map(|value| Copied { from: ValueId(value), at: OpId::NONE }));
         for (at, block) in ir.blocks.iter().enumerate().rev() {
             work.alive[at] = if block.live { at as u32 } else { work.alive[at + 1] };
@@ -307,6 +321,14 @@ impl Checker<'_, '_> {
             }
         }
         work.before.sort_unstable();
+        for tail in &plan.tails {
+            // Nothing jumps out of a stretch behind its end.
+            if let (How::Flag(flag) | How::Further(flag), Some(end)) = (tail.how, ir.blocks.get(tail.tail.index()))
+                && let Some(known) = work.vars.get_mut(flag.index())
+            {
+                known.stored = known.stored.max(end.ops.start);
+            }
+        }
         if !plan.choices.is_empty() {
             work.choices.resize(blocks, ChoiceId::NONE);
             for (at, choice) in plan.choices.iter().enumerate() {
@@ -326,7 +348,8 @@ impl Checker<'_, '_> {
 
     /// Everything that is there was said, once.
     fn finish(&mut self) -> Result<(), Fault> {
-        if self.next_loop != self.plan.loops.len() || self.next_scope != self.plan.scopes.len() {
+        let guarded = self.work.guards.iter().all(|guard| guard.begun);
+        if self.next_loop != self.plan.loops.len() || self.next_tail != self.plan.tails.len() || !guarded || self.next_scope != self.plan.scopes.len() {
             return Err(Pc(0).fault("a loop or a `do` that stands nowhere"));
         }
         if self.acted != self.acting {

@@ -5,7 +5,8 @@
 
 use super::{names::Names, tree::*};
 use ast::{
-    Assign, Block, Call, Closure, Index, LValue, Literal, MethodCall, RValue, RcLocal, Select, Statement, Table, TableShape,
+    Assign, Block, Call, Closure, Index, LValue, Literal, MethodCall, RValue, RcLocal, Select, Statement, Table,
+    TableShape,
     formatter::{Decisions, Methods},
     node_origins, source_lines,
 };
@@ -263,7 +264,9 @@ impl Bridge {
             return Ok((Stmt::Compound { op: operator(binary.operation).expect("no `and`"), target, value }, own));
         }
         let defined = match (&assign.left[..], &assign.right[..]) {
-            ([target], [RValue::Closure(closure)]) => (!closure.function.lock().unnamed && !is_callback(target)).then_some((target, closure)),
+            ([target], [RValue::Closure(closure)]) => {
+                (!closure.function.lock().unnamed && !is_callback(target)).then_some((target, closure))
+            }
             _ => None,
         };
         let targets = assign.left.iter().map(|target| self.target(target, defined.is_none())).collect::<Done<_>>()?;
@@ -347,7 +350,8 @@ impl Bridge {
     }
 
     fn literal(&mut self, literal: &Literal) -> Done<Expr> {
-        let wide = |part: f32| if part.is_finite() { part.to_string().parse().expect("a number") } else { f64::from(part) };
+        let wide =
+            |part: f32| if part.is_finite() { part.to_string().parse().expect("a number") } else { f64::from(part) };
         let vector = match *literal {
             Literal::Nil => return Ok(Expr::Nil),
             Literal::Boolean(true) => return Ok(Expr::True),
@@ -443,7 +447,9 @@ impl Bridge {
             };
             let line = tag.and_then(|tag| stored.get(&tag).copied()).unwrap_or(0);
             let new = match key {
-                Some(RValue::Literal(Literal::String(name))) if at >= 32 || bracketed & 1 << at == 0 => Key::Name(self.text(name)?),
+                Some(RValue::Literal(Literal::String(name))) if at >= 32 || bracketed & 1 << at == 0 => {
+                    Key::Name(self.text(name)?)
+                }
                 Some(key) if !positional => Key::Value(self.value(key)?),
                 _ => Key::Next,
             };
