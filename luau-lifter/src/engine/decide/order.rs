@@ -288,7 +288,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             Act::Place | Act::Forward => return self.value(id, id, &seen),
             // A script that asks for one result and never looks at it had a
             // variable for it, which is worth reading if it has a name of its own.
-            Act::Statement if op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
+            Act::Statement if self.style != Style::Tight && op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
                 self.keep(ValueId(op.writes.start), id);
                 self.plan.acts[id.index()] = Act::Store;
             }

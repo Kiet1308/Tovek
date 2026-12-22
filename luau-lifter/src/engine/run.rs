@@ -85,7 +85,9 @@ impl Planner {
         ir.called = calls.made_in(ir.proto());
         ir.copied = calls.helpers.get(ir.proto().index()) == Some(&true);
         let readable = self.checked(program, &ir, decide::Style::Readable);
-        match readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault)) {
+        let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
+        let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
+        match plan.or_else(|fault| other(fault, decide::Style::Plain, self)) {
             Ok(plan) => Ok((ir, plan)),
             Err(fault) => {
                 self.values.recycle(ir);

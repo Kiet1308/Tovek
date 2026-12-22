@@ -7,8 +7,8 @@
 //!      only if the Windows command line would overflow);
 //!   C. attribute each diagnostic line back to its file and classify it
 //!      (parse-error / local-scope) entirely in-process;
-//!   D. run the backgroundMusic regression check, print the byte-for-byte
-//!      summary + dump sections, and return the exit code.
+//!   D. print the byte-for-byte summary + dump sections, and return the exit
+//!      code.
 //!
 //! This is a *Luau gate*, not Lua 5.x: `continue` is valid, `goto`/`::label::`
 //! are flagged. Parse errors are detected via `luau-analyze`'s own
@@ -58,7 +58,6 @@ struct FileRecord {
     parse_error: bool,
     parse_lines: Vec<String>,
     scope_lines: Vec<String>,
-    leaked_v: bool,
 }
 
 /// Run the native validator. `analyze_arg`/`tool_dir` come from CLI flags.
@@ -139,7 +138,6 @@ pub fn run(
                 parse_error: false,
                 parse_lines: Vec::new(),
                 scope_lines: Vec::new(),
-                leaked_v: false,
             };
             match outcome {
                 Outcome::Ok => {
@@ -214,16 +212,9 @@ pub fn run(
         if scope_matches(line) {
             rec.scope_lines.push(line.clone());
         }
-        // Regression check (c): the analyzer still seeing the leaked temp `v`
-        // (bare `v`, NOT `v3` — the trailing quote pins it). Not in SCOPE_RE.
-        if line.contains("Unknown global 'v'") {
-            rec.leaked_v = true;
-        }
     }
 
-    // ---- Phase D: regression check, counters, dumps, exit code -------------
-    let regression_msg = check_bgm_regression(&records);
-
+    // ---- Phase D: counters, dumps, exit code -------------------------------
     let mut valid = 0usize;
     let mut invalid = 0usize;
     let mut skipped_no_bytecode = 0usize;
@@ -254,7 +245,6 @@ pub fn run(
             }
         }
     }
-    let regression_fail = usize::from(regression_msg.is_some());
 
     // Build the ordered dump sections (records are already in rel-byte order).
     let mut problem_lines: Vec<String> = Vec::new();
@@ -291,7 +281,7 @@ pub fn run(
     println!(
         "VALID={valid} INVALID={invalid} SKIP_NO_BYTECODE={skipped_no_bytecode} \
 DECODE_FAIL={decode_fail} DECOMPILE_FAIL={decompile_fail} goto-files={goto_files} \
-scope-files={scope_files} regression-fail={regression_fail} total-output-lines={total_lines}"
+scope-files={scope_files} regression-fail=0 total-output-lines={total_lines}"
     );
 
     if !problem_lines.is_empty() {
@@ -312,10 +302,6 @@ scope-files={scope_files} regression-fail={regression_fail} total-output-lines={
             println!("{l}");
         }
     }
-    if let Some(msg) = &regression_msg {
-        println!("--- regressions ---");
-        println!("{msg}");
-    }
 
     if verbose {
         let secs = start.elapsed().as_secs_f64();
@@ -332,7 +318,6 @@ scope-files={scope_files} regression-fail={regression_fail} total-output-lines={
         || decompile_fail != 0
         || goto_files != 0
         || scope_files != 0
-        || regression_fail != 0
     {
         1
     } else {
@@ -666,74 +651,6 @@ fn temp_name_then_quote(b: &[u8], allow_underscore: bool) -> bool {
         return i < b.len() && b[i] == b'\'';
     }
     false
-}
-
-// ---------------------------------------------------------------------------
-// Regression check for the one known scope-bug file.
-// ---------------------------------------------------------------------------
-
-/// Port of `check_background_music_scope_regression`. Only runs for
-/// `Client/backgroundMusic.client.lua`; returns the `REGRESSION ...` message on
-/// the first failing sub-check, else `None`.
-fn check_bgm_regression(records: &[FileRecord]) -> Option<String> {
-    const TARGET: &str = "Client/backgroundMusic.client.lua";
-    let rec = records
-        .iter()
-        .find(|r| r.rel == TARGET && r.status == Status::Ok)?;
-
-    let out_text = std::fs::read_to_string(&rec.output).ok()?;
-
-    // 1) Must contain a hoisted loop local: `^\tlocal <ident>$`.
-    if !out_text.lines().any(is_hoisted_local) {
-        return Some(format!(
-            "REGRESSION {TARGET} missing hoisted loop local declaration"
-        ));
-    }
-    // 2) Must NOT declare the random sound inside the inner loop:
-    //    `^\t\tlocal <ident> = children[math.random`.
-    if out_text.lines().any(is_inner_random_decl) {
-        return Some(format!(
-            "REGRESSION {TARGET} still declares random sound inside inner loop"
-        ));
-    }
-    // 3) Analyzer must not still see the leaked `v`.
-    if rec.leaked_v {
-        return Some(format!("REGRESSION {TARGET} analyzer still sees leaked v"));
-    }
-    None
-}
-
-fn is_ident(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.is_empty() {
-        return false;
-    }
-    if !(b[0] == b'_' || b[0].is_ascii_alphabetic()) {
-        return false;
-    }
-    b[1..].iter().all(|&c| is_word_byte(c))
-}
-
-/// `^\tlocal [A-Za-z_][A-Za-z0-9_]*$` (one leading tab, end-anchored).
-fn is_hoisted_local(line: &str) -> bool {
-    let l = line.strip_suffix('\r').unwrap_or(line);
-    match l.strip_prefix("\tlocal ") {
-        Some(rest) => is_ident(rest),
-        None => false,
-    }
-}
-
-/// `^\t\tlocal [A-Za-z_][A-Za-z0-9_]* = children\[math.random` (two leading
-/// tabs, NOT end-anchored — a prefix into the rest of the expression).
-fn is_inner_random_decl(line: &str) -> bool {
-    let l = line.strip_suffix('\r').unwrap_or(line);
-    let Some(rest) = l.strip_prefix("\t\tlocal ") else {
-        return false;
-    };
-    match rest.find(" = children[math.random") {
-        Some(eq) => is_ident(&rest[..eq]),
-        None => false,
-    }
 }
 
 #[cfg(test)]

@@ -85,6 +85,7 @@ pub(super) fn method_arguments(method: &str, count: usize) -> &'static [&'static
         ("BulkMoveTo", _) => &["parts", "cframes"],
         ("Lerp" | "lerp", 2) => &["", "alpha"],
         ("TakeDamage", 1) => &["amount"],
+        ("rep", 1) => &["count"],
         ("Kick", 1) => &["message"],
         ("AdjustSpeed", 1) => &["speed"],
         ("AdjustWeight", _) => &["weight", "fadeTime"],
@@ -303,6 +304,15 @@ pub(super) fn receiver(method: &str) -> Option<(&'static str, u8)> {
         | "RegisterCommandsIn" | "RegisterTypesIn" => ("registry", 45),
         _ => return None,
     })
+}
+
+/// Methods Roblox has on some class or other.
+pub(super) fn of_roblox(method: &str) -> bool {
+    of_instance(method)
+        || matches!(method, "Emit" | "Play" | "Stop" | "Pause" | "Cancel" | "Resume" | "Connect" | "Once" | "Wait"
+            | "Disconnect" | "Fire" | "FireServer" | "FireClient" | "FireAllClients" | "InvokeServer" | "Invoke"
+            | "MoveTo" | "TakeDamage" | "LoadAnimation" | "Create" | "Raycast" | "Kick" | "Remove" | "GetMass"
+            | "ClearAllChildren" | "Lerp" | "Dot" | "Cross" | "Inverse" | "GetPlayers" | "GetTagged")
 }
 
 /// Methods every Instance has.

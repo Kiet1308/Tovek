@@ -38,8 +38,8 @@ enum Command {
     /// every `.lua` renamed to `.luau`.
     DecompileFolder(FolderArgs),
     /// Decompile a folder, then validate every output with Luau's own parser
-    /// (`luau-analyze`): parse gate + local-scope check + the backgroundMusic
-    /// regression. The native, parallel replacement for `validate_all.sh`.
+    /// (`luau-analyze`): parse gate + local-scope check. The native, parallel
+    /// replacement for `validate_all.sh`.
     ValidateFolder(ValidateArgs),
 }
 

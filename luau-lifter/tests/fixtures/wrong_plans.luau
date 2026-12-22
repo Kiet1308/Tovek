@@ -367,4 +367,8 @@ function M.many(f, g)
 	f(g(204), 1)
 	f(g(205), 1)
 end
+function M.lesser(f, b)
+	local a = f()
+	return if a < b then 1 else a
+end
 return M
