@@ -417,8 +417,6 @@ pub(in crate::engine) fn decide(
         control(program, ir, work, &mut plan)?;
         let Workspace { operands, ranges, webs, variables, order, .. } = &mut *work;
         variables.find(program, ir, style, operands, webs, &mut plan, ranges);
-        assign::find(ir, operands, variables, &mut plan);
-        variables.stores(ir, &plan);
         let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
         walk.settle();
         if order.stuck {

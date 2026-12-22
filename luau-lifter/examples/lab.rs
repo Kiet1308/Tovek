@@ -67,7 +67,7 @@ fn main() {
     }
     let done = all(&args[1]);
     if let Some(folder) = args.get(3) {
-        for (at, out) in done.iter().enumerate() {
+        for (at, out) in done.iter().enumerate().filter(|(_, out)| out.as_ref().map_or(true, |text| !text.is_empty())) {
             let path = format!("{folder}/{at:05}_{}.luau", files[at].0.replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
             fs::create_dir_all(folder).unwrap();
             fs::write(path, out.as_ref().map_or_else(|error| format!("-- ERROR {error}\n"), Clone::clone)).unwrap();
