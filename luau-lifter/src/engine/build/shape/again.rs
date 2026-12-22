@@ -16,12 +16,14 @@ pub(in crate::engine) fn again(tree: &mut Tree, no_nan: bool) {
             todo: &mut work.shape.todo,
             done: &mut work.shape.done,
             lists: &mut work.shape.lists,
+            above: UNKNOWN,
             no_nan,
             roomy: true,
         };
         let body = shaper.tree.functions[at].body;
         shaper.block(body);
         let end = shaper.drafts.len();
+        shaper.above = shaper.tree.functions[at].lines.first;
         let body = shaper.close(0, end, Around::Function).list;
         shaper.drafts.clear();
         shaper.arms.clear();
