@@ -170,7 +170,7 @@ pub(super) fn frame(ir: &Ir<'_>, reader: OpId) -> Option<(u8, usize)> {
 }
 
 /// Whether a value stands in its place in the frame of its reader.
-pub(super) fn framed(ir: &Ir<'_>, reader: OpId, value: ValueId) -> bool {
+pub(in crate::engine) fn framed(ir: &Ir<'_>, reader: OpId, value: ValueId) -> bool {
     let reg = ir.value(value).reg.0;
     match ir.op(reader).form {
         Form::For { .. } => true,
