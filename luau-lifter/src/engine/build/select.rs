@@ -9,6 +9,9 @@
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// What becomes of a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Use {
