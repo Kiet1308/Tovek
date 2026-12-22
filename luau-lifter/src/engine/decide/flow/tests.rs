@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    deserializer::chunk::Chunk,
+    deserializer::{chunk::Chunk, function::Function},
     engine::{
         calls,
         decide::{self, control},
@@ -26,8 +26,11 @@ fn read(bytes: &[u8]) -> Chunk<'_> {
 /// Plan the function called so, derive its edges again and outline it. A lone
 /// letter is a statement or a test: `s`, `t`.
 fn outline(bytes: &[u8], name: &str, put_back: bool) -> String {
-    let chunk = read(bytes);
-    let program = Program::new(&chunk, 1, false);
+    outline_of(&read(bytes), name, put_back)
+}
+
+fn outline_of(chunk: &Chunk<'_>, name: &str, put_back: bool) -> String {
+    let program = Program::new(chunk, 1, false);
     let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
     let id = ProtoId((0..program.protos.len() as u32).find(named).expect("a function of this name"));
     let mut values = ssa::Workspace::default();
@@ -198,6 +201,32 @@ fn of_loops_that_begin_together_the_inner_has_the_test() {
 #[test]
 fn a_loop_nothing_goes_round_stays_one() {
     shape("goes_round_never", "while(t){return}return");
+}
+
+/// `return x[1] and 1 or y[1]` in a `while true`, whose jump back was sent on to
+/// where `or` goes on: the other way into the `return` is one from outside.
+#[test]
+fn a_loop_jumped_into_that_nothing_goes_round_is_none() {
+    let mut chunk = read(SHAPES);
+    let named = |function: &Function| chunk.string_table.get(function.function_name.wrapping_sub(1)) == Some(&&b"goes_round_never"[..]);
+    let id = chunk.functions.iter().position(named).expect("a function of this name");
+    let word = |op_code, a, b, c| Instruction::BC { op_code, a, b, c, aux: 0 };
+    let jump = |op_code, a, d| Instruction::AD { op_code, a, d, aux: 0 };
+    let function = &mut chunk.functions[id];
+    (function.num_parameters, function.max_stack_size) = (2, 4);
+    (function.line_gap_log2, function.line_info_delta, function.abs_line_info_delta) = (None, None, None);
+    function.instructions = vec![
+        word(LOP_GETTABLEN, 3, 0, 0),
+        jump(LOP_JUMPIF, 3, 1),
+        jump(LOP_JUMP, 0, 2),
+        jump(LOP_LOADN, 2, 1),
+        jump(LOP_JUMP, 0, 1),
+        word(LOP_GETTABLEN, 2, 1, 0),
+        word(LOP_RETURN, 2, 2, 0),
+        jump(LOP_JUMPBACK, 0, -3),
+        word(LOP_RETURN, 0, 1, 0),
+    ];
+    assert_eq!(outline_of(&chunk, "goes_round_never", false), "if(t){}else{}return");
 }
 
 #[test]
