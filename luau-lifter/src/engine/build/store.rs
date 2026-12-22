@@ -1,0 +1,348 @@
+//! Operations that are statements, and values that go to variables.
+
+use super::*;
+
+impl Builder<'_, '_> {
+    /// Says what an operation says in the program.
+    pub(super) fn act(&mut self, id: OpId) {
+        match self.plan.acts[id.index()] {
+            Act::Nothing | Act::Forward => {}
+            Act::Place => {
+                let value = self.value(id);
+                self.hold(id, value);
+            }
+            Act::Store => self.store(id),
+            Act::Literal(literal) | Act::Entry(literal) => {
+                if self.plan.literals[literal.index()].last == id {
+                    self.finish_literal(literal);
+                }
+            }
+            Act::Statement => self.statement(id),
+            Act::Compound { read } => self.compound(id, read),
+            Act::Multiple(at) => self.multiple(id, at),
+        }
+    }
+
+    /// Keeps what an operation gives for its reader.
+    fn hold(&mut self, id: OpId, value: Id) {
+        let op = self.ir.op(id);
+        for at in op.writes.range() {
+            self.work.built[at] = value;
+        }
+        if op.writes.is_empty() && op.produces.known() {
+            self.work.packs[op.produces.index()] = value;
+        }
+    }
+
+    /// The variable a result goes to: one of its own if nothing reads it.
+    pub(super) fn stored_in(&mut self, value: ValueId) -> Local {
+        match self.plan.variable[value.index()] {
+            VarId::NONE => {
+                self.work.holds.push(NO_FUNCTION);
+                self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
+                Local(self.tree.locals.len() as u32 - 1)
+            }
+            var => self.work.locals[var.index()],
+        }
+    }
+
+    fn declares(&self, value: ValueId, at: OpId) -> bool {
+        self.plan.var(value).is_some_and(|var| var.home == Home::At(at))
+    }
+
+    /// The results of an operation go to their variables.
+    fn store(&mut self, id: OpId) {
+        let ir = self.ir;
+        let op = ir.op(id);
+        let lines = self.lines(id);
+        let named = |value: usize| self.plan.variable[value].known();
+        let Some(last) = op.writes.range().rev().find(|&value| named(value)) else {
+            let value = self.value(id);
+            return self.discard(value, lines);
+        };
+        let writes = op.writes.start as usize..last + 1;
+        if let [first] = [writes.start]
+            && first == last
+        {
+            let value = ValueId(first as u32);
+            let made = self.value(id);
+            return self.put(value, made, id, lines);
+        }
+        // `local` takes all of the results or none.
+        let declares = writes.clone().all(|value| !named(value) || self.declares(ValueId(value as u32), id));
+        let value = self.value(id);
+        let values = self.list(&[value]);
+        if declares {
+            let start = self.tree.bindings.len();
+            for at in writes {
+                let local = self.stored_in(ValueId(at as u32));
+                self.tree.bindings.push(local);
+            }
+            let names = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
+            return self.draft(Stmt::Declare { names, values }, lines, 1, false);
+        }
+        let base = self.work.list.len();
+        for at in writes {
+            let known = named(at);
+            let at = ValueId(at as u32);
+            let local = self.stored_in(at);
+            if !known || self.declares(at, id) {
+                self.declare_alone(local);
+            }
+            self.tree.locals[local.index()].assigned = true;
+            let target = self.local(local);
+            self.work.list.push(target);
+        }
+        let targets = self.take_list(base);
+        self.draft(Stmt::Assign { targets, values }, lines, 1, false);
+    }
+
+    /// Stores into the variable of a value with the statement at `at`.
+    pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
+        let var = self.plan.variable[value.index()];
+        let local = self.work.locals[var.index()];
+        let only = self.work.stores[var.index()] == 1;
+        match self.tree.expr(expr) {
+            Expr::Function(function) => {
+                self.work.holder[function.index()] = local;
+                if only {
+                    self.work.holds[local.index()] = function;
+                }
+            }
+            Expr::Number(number) if only && !self.work.numbers.is_empty() => self.work.numbers[var.index()] = number,
+            _ => {}
+        }
+        if self.declares(value, at) {
+            let names = self.names(&[local]);
+            // A nil that nothing reads only says that the variable is there.
+            let silent = self.tree.expr(expr) == Expr::Nil && self.ir.value(value).reads == 0;
+            let values = if silent { List::EMPTY } else { self.list(&[expr]) };
+            if self.work.bare.is_some() {
+                self.note_table(local, expr, values);
+            }
+            return self.draft(Stmt::Declare { names, values }, lines, 1, false);
+        }
+        self.tree.locals[local.index()].assigned = true;
+        self.assign(Expr::Local(local), expr, lines);
+    }
+
+    /// `target = value`, or `target op= operand` where the value is made of
+    /// what the target holds.
+    fn assign(&mut self, target: Expr, value: Id, lines: Lines) {
+        if let Expr::Binary { op, left, right } = self.tree.expr(value)
+            && op >= Binary::Concat
+            && self.is_place(self.tree.expr(left), target, right)
+        {
+            return self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
+        }
+        self.note_store(target);
+        let target = self.push(target, Lines::default());
+        let (targets, values) = (self.list(&[target]), self.list(&[value]));
+        self.draft(Stmt::Assign { targets, values }, lines, 1, false);
+    }
+
+    /// Whether `target` is where `read` got its value from, whatever computing
+    /// `operand` does in between.
+    fn is_place(&self, read: Expr, target: Expr, operand: Id) -> bool {
+        let same = |a: Id, b: Id| {
+            let constant = |expr| matches!(expr, Expr::Number(_) | Expr::Integer(_) | Expr::True | Expr::False);
+            let held = |expr| match expr {
+                // A register both name, or a variable nothing stores into meanwhile.
+                Expr::Local(local) => !self.tree.locals[local.index()].captured || self.is_quiet(operand),
+                _ => false,
+            };
+            self.tree.expr(a) == self.tree.expr(b) && (constant(self.tree.expr(a)) || held(self.tree.expr(a)))
+        };
+        match (read, target) {
+            (Expr::Field { base: a, name }, Expr::Field { base: b, name: other }) => name == other && same(a, b),
+            (Expr::Index { base: a, key }, Expr::Index { base: b, key: other }) => same(a, b) && same(key, other),
+            (Expr::Local(_) | Expr::Global(_), _) => read == target,
+            _ => false,
+        }
+    }
+
+    /// Something nothing takes: a call as it is, anything else for what
+    /// evaluating it may do.
+    pub(super) fn discard(&mut self, value: Id, lines: Lines) {
+        let stmt = match self.tree.expr(value) {
+            Expr::Call { .. } | Expr::Method { .. } => Stmt::Call(value),
+            _ => {
+                self.work.holds.push(NO_FUNCTION);
+                self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
+                let names = self.names(&[Local(self.tree.locals.len() as u32 - 1)]);
+                Stmt::Declare { names, values: self.list(&[value]) }
+            }
+        };
+        self.draft(stmt, lines, 1, false);
+    }
+
+    /// A store, or a call for nothing.
+    fn statement(&mut self, id: OpId) {
+        let lines = self.lines(id);
+        let op = self.ir.op(id);
+        match op.code {
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
+                let target = self.target(id);
+                let value = self.read(id, op.reads.len() - 1);
+                self.assign(target, value, lines);
+            }
+            LOP_MOVE => self.store(id),
+            _ => {
+                let value = self.value(id);
+                self.discard(value, lines);
+            }
+        }
+    }
+
+    /// What a store writes to.
+    fn target(&mut self, id: OpId) -> Expr {
+        let ir = self.ir;
+        let word = Word::from(ir.word(id));
+        match ir.op(id).code {
+            LOP_SETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
+            LOP_SETUPVAL => {
+                let local = self.upvalue(word.b);
+                self.tree.locals[local.index()].assigned = true;
+                Expr::Local(local)
+            }
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN => self.path(id, word),
+            LOP_MOVE => {
+                let local = self.stored_in(ValueId(ir.op(id).writes.start));
+                self.tree.locals[local.index()].assigned = true;
+                Expr::Local(local)
+            }
+            _ => {
+                self.fail(id, "a store into nothing");
+                Expr::Nil
+            }
+        }
+    }
+
+    /// `base[key] op= operand`. The base is evaluated once: where the old
+    /// value is read.
+    fn compound(&mut self, id: OpId, read: OpId) {
+        let mut lines = self.lines(read);
+        lines.include(self.lines(id));
+        let op = self.ir.op(id);
+        let value = self.read(id, op.reads.len() - 1);
+        match self.tree.expr(value) {
+            Expr::Binary { op, left, right } if op >= Binary::Concat => {
+                self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
+            }
+            _ => self.fail(id, "a store that is no compound assignment"),
+        }
+    }
+
+    /// Several stores as one statement, said at the last of them.
+    fn multiple(&mut self, id: OpId, at: u32) {
+        let plan = self.plan;
+        let Multiple { stores, call } = plan.multiples[at as usize];
+        let stores = &plan.stores[stores.range()];
+        let of = |builder: &Self, store: OpId| ValueId(builder.ir.op(store).writes.start);
+        let declares = stores.iter().all(|&store| {
+            !self.ir.op(store).writes.is_empty() && (self.declares(of(self, store), id) || self.declares(of(self, store), store))
+        });
+        let base = self.work.list.len();
+        for &store in stores {
+            let target = if Multiple::makes(self.ir, store) {
+                let local = self.stored_in(of(self, store));
+                self.tree.locals[local.index()].assigned = true;
+                Expr::Local(local)
+            } else {
+                self.target(store)
+            };
+            let target = self.push(target, Lines::default());
+            self.work.list.push(target);
+        }
+        let targets = self.take_list(base);
+        if call.known() {
+            let value = self.work.built[self.ir.op(call).writes.start as usize];
+            if value == NONE {
+                return self.fail(id, "results nothing gives");
+            }
+            self.work.list.push(value);
+        } else {
+            for &store in stores {
+                let value = if Multiple::makes(self.ir, store) {
+                    self.value(store)
+                } else {
+                    self.read(store, self.ir.op(store).reads.len() - 1)
+                };
+                self.work.list.push(value);
+            }
+            // As many values as targets: each is one.
+        }
+        let values = self.take_list(base);
+        let lines = self.lines(if call.known() { call } else { id });
+        if declares {
+            let start = self.tree.bindings.len();
+            for &store in stores {
+                let local = self.stored_in(of(self, store));
+                self.tree.locals[local.index()].assigned = self.work.stores.get(self.plan.variable[of(self, store).index()].index()).is_some_and(|&stores| stores > 1);
+                self.tree.bindings.push(local);
+            }
+            let names = List { start: start as u32, len: stores.len() as u32 };
+            return self.draft(Stmt::Declare { names, values }, lines, 1, false);
+        }
+        self.draft(Stmt::Assign { targets, values }, lines, 1, false);
+    }
+
+    /// The values of a `return` that `test` goes to, which begins at `from`.
+    /// What meets there is what comes this way.
+    pub(super) fn returned_from(&mut self, from: OpId, test: NodeId, id: OpId) -> List {
+        let ir = self.ir;
+        let first = ir.op(from).block;
+        let last = if test.known() { self.last_of(test) } else { first };
+        // The edges to it. Between its source and the `return` are only jumps.
+        let mut way = [EdgeId::NONE; 8];
+        let end = ir.op(id).block;
+        let steps = (first.0..=last.0).flat_map(|block| ir.block(BlockId(block)).out.range()).find_map(|edge| {
+            way[0] = EdgeId(edge as u32);
+            let mut steps = 1;
+            loop {
+                let next = ir.edges[way[steps - 1].index()].target;
+                if next == end {
+                    return Some(steps);
+                }
+                let next = ir.blocks.get(next.index()).filter(|next| next.out.len() == 1 && next.ops.len() == 1)?;
+                *way.get_mut(steps)? = EdgeId(next.out.start);
+                steps += 1;
+            }
+        });
+        let Some(steps) = steps else {
+            self.fail(from, "a `return` the jump does not lead to");
+            return List::EMPTY;
+        };
+        let base = self.work.list.len();
+        for &read in self.plan.operands(ir.op(id)) {
+            let mut value = read;
+            for &edge in way[..steps].iter().rev() {
+                if matches!(ir.value(value).definition, Definition::Join { block, .. } if block == ir.edges[edge.index()].target) {
+                    value = ir.input(value, edge);
+                }
+            }
+            // A constant that is loaded there is written here as well.
+            if let Some(maker) = ir.maker(value)
+                && !self.plan.variable[value.index()].known()
+                && self.work.built[value.index()] == NONE
+                && matches!(ir.op(maker).code, LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK)
+            {
+                let constant = self.value(maker);
+                self.work.list.push(constant);
+                continue;
+            }
+            let value = self.chosen(value);
+            self.work.list.push(value);
+        }
+        self.cut_last(base, None, false);
+        self.take_list(base)
+    }
+
+    /// The values of a `return`.
+    pub(super) fn returned(&mut self, id: OpId) -> List {
+        let base = self.work.list.len();
+        self.read_all(id, 0);
+        self.cut_last(base, None, self.ir.op(id).consumes.known());
+        self.take_list(base)
+    }
+}

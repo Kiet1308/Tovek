@@ -1,0 +1,145 @@
+//! Functions made in functions. Whatever a closure takes from outside is a
+//! variable of the tree already when it is made, so the function inside is
+//! written later with its upvalues known. It is written once for every place
+//! that makes it: they may give it different variables.
+
+use super::*;
+use crate::deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE};
+
+/// Puts a function into the tree whose body is still to be written.
+pub(super) fn declare(
+    program: &Program,
+    tree: &mut Tree,
+    work: &mut Workspace,
+    proto: ProtoId,
+    parent: FnId,
+    pc: Pc,
+    captures: List,
+) -> FnId {
+    let id = FnId(tree.functions.len() as u32);
+    let function = program.function(proto);
+    let mut lines = Lines::default();
+    if !program.lines(proto).is_empty() {
+        lines.include(Lines::at(function.line_defined as u32));
+        program.lines(proto).iter().for_each(|&line| lines.include(Lines::at(line)));
+    }
+    tree.functions.push(Function {
+        proto: proto.0,
+        parent,
+        pc: pc.0,
+        method: false,
+        native: function.flags & LPF_NATIVE_FUNCTION != 0,
+        unnamed: function.function_name == 0 && reads_names(program),
+        parameters: List::EMPTY,
+        captures,
+        returns: 0,
+        vararg: function.is_vararg,
+        body: List::EMPTY,
+        name: function.function_name as u32,
+        lines,
+        restored: 0,
+    });
+    work.holder.push(NO_LOCAL);
+    id
+}
+
+/// Whether the script asks functions for their names.
+fn reads_names(program: &Program) -> bool {
+    let texts = program.texts;
+    texts.debug && texts.info && texts.name_query && program.key != 203 && program.chunk.functions.iter().any(|f| f.function_name != 0)
+}
+
+pub(super) fn is_native(program: &Program) -> bool {
+    program.function(program.main()).flags & LPF_NATIVE_MODULE != 0
+}
+
+impl Builder<'_, '_> {
+    /// The variable behind an upvalue of this function.
+    pub(super) fn upvalue(&mut self, slot: u8) -> Local {
+        let captures = self.tree.functions[self.function.index()].captures;
+        if u32::from(slot) >= captures.len {
+            self.fail(self.op, "an upvalue nothing gives");
+            return Local(0);
+        }
+        self.tree.bindings[captures.start as usize + usize::from(slot)]
+    }
+
+    pub(super) fn closure(&mut self, op: OpId, site: SiteId, lines: Lines) -> Id {
+        let site = self.ir.closures[site.index()];
+        let start = self.tree.bindings.len();
+        for at in site.captures.range() {
+            let local = match self.ir.captures[at] {
+                Capture::Value(value) | Capture::Shared(value) => match self.plan.variable[value.index()] {
+                    VarId::NONE => {
+                        self.fail(op, "a captured value without a variable");
+                        continue;
+                    }
+                    var => self.work.locals[var.index()],
+                },
+                Capture::Parent(slot) => self.upvalue(slot),
+            };
+            self.tree.locals[local.index()].captured = true;
+            self.tree.bindings.push(local);
+        }
+        let captures = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
+        let pc = self.ir.op(op).pc;
+        let child = declare(self.program, self.tree, self.work, site.child, self.function, pc, captures);
+        // One that holds itself is named by the variable it does that with.
+        let own = self.ir.op(op).writes.start;
+        let itself = |capture: &Capture| matches!(*capture, Capture::Value(value) | Capture::Shared(value) if value.0 == own);
+        self.tree.functions[child.index()].unnamed &= !self.ir.captures[site.captures.range()].iter().any(itself);
+        self.push(Expr::Function(child), lines)
+    }
+
+    /// The function a closure made at `pc` of `home` is, and the variable that
+    /// holds it, seen from here.
+    fn made(&self, home: FnId, pc: Pc) -> Option<(FnId, Local)> {
+        // A function is written when all before it are, and declares those it
+        // makes in the order of its code.
+        let at = self.tree.functions[1..].binary_search_by_key(&(home, pc.0), |made| (made.parent, made.pc)).ok()?;
+        let holder = self.work.holder[at + 1];
+        (holder != NO_LOCAL).then_some((FnId(at as u32 + 1), holder))
+    }
+
+    /// The function a restored call names.
+    pub(super) fn called(&mut self, op: OpId, callee: Callee) -> Local {
+        let functions = &self.tree.functions;
+        let found = match callee {
+            Callee::Made(pc) => self.made(self.function, pc),
+            Callee::Own => {
+                let own = functions[self.function.index()];
+                self.made(own.parent, Pc(own.pc))
+            }
+            Callee::Outer { home, pc } => {
+                let mut around = self.function;
+                loop {
+                    around = functions[around.index()].parent;
+                    if functions[around.index()].proto == home.0 {
+                        break self.made(around, pc);
+                    }
+                    if around == FnId(0) {
+                        break None;
+                    }
+                }
+            }
+        };
+        let Some((function, holder)) = found else {
+            self.fail(op, "a function without a name to call it by");
+            return Local(0);
+        };
+        self.tree.functions[function.index()].restored += 1;
+        if !matches!(callee, Callee::Made(_)) {
+            self.tree.locals[holder.index()].captured = true;
+        }
+        holder
+    }
+
+    /// The prototype every call through this expression runs.
+    pub(super) fn known(&self, callee: Id) -> Option<ProtoId> {
+        let Expr::Local(local) = self.tree.expr(callee) else { return None };
+        match self.work.holds[local.index()] {
+            NO_FUNCTION | hints::EMPTY_TABLE => None,
+            function => Some(ProtoId(self.tree.functions[function.index()].proto)),
+        }
+    }
+}

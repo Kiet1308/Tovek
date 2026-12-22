@@ -15,6 +15,18 @@ enum Join {
     Shift(usize),
 }
 
+/// Where a chosen value goes.
+#[derive(Clone, Copy)]
+enum Taker {
+    Declared(Local),
+    /// A name path or a variable.
+    Stored(Id),
+    Returned,
+}
+
+/// A store of two simple values on one line gets this much room.
+const STORE: usize = 72;
+
 /// What a function is defined as.
 #[derive(Clone, Copy)]
 enum Name {
@@ -38,11 +50,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 }
             }
             let join = self.join(at..range.end);
-            let next = at + match join {
-                None => 1,
-                Some(Join::Function) => 2,
-                Some(Join::Names(count) | Join::Shift(count)) => count,
-            };
+            let next = at
+                + match join {
+                    None => 1,
+                    Some(Join::Function) => 2,
+                    Some(Join::Names(count) | Join::Shift(count)) => count,
+                };
             line = if next < range.end { self.source.first(next) } else { 0 };
             self.at.next = if next < range.end { line } else { outer.saturating_sub(1) };
             // A statement in a function stands in the middle of another one.
@@ -51,7 +64,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             match join {
                 None => self.statement(at)?,
                 Some(Join::Function) => {
-                    let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) = (self.tree.stmts[at], self.tree.stmts[at + 1])
+                    let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) =
+                        (self.tree.stmts[at], self.tree.stmts[at + 1])
                     else {
                         unreachable!("joined as a function")
                     };
@@ -93,7 +107,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if self.source.known()
             && bare(at)
             && at + 1 < end
-            && !bare(at + 1)
             && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
         {
             return blank;
@@ -104,7 +117,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// Control flow and functions read better with blank lines around them.
     fn is_large(&self, at: usize) -> bool {
         match self.tree.stmts[at] {
-            Stmt::If { .. } | Stmt::Do(_) | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. } => true,
+            Stmt::If { .. }
+            | Stmt::Do(_)
+            | Stmt::While { .. }
+            | Stmt::Repeat { .. }
+            | Stmt::Count { .. }
+            | Stmt::Each { .. } => true,
             Stmt::Declare { values, .. } | Stmt::Assign { values, .. } => {
                 self.tree.list(values).iter().any(|&value| matches!(self.tree.expr(value), Expr::Function(_)))
             }
@@ -116,7 +134,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// to the same.
     fn declared_bare(&self, at: usize) -> Option<List> {
         let Stmt::Declare { names, values } = self.tree.stmts[at] else { return None };
-        let bare = values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
+        let bare =
+            values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
         bare.then_some(names)
     }
 
@@ -130,10 +149,15 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 let line = self.tree.lines_at(start).first;
                 let mut width = 0;
                 let count = range.clone().take_while(|&at| {
-                    line != 0 && self.tree.lines_at(at).first == line && self.declared_bare(at).is_some_and(|names| {
-                        width += self.tree.bindings[names.range()].iter().map(|&name| self.name(name).len() + 2).sum::<usize>();
-                        names.len == 1 && width <= SHORT_NAMES
-                    })
+                    line != 0
+                        && self.tree.lines_at(at).first == line
+                        && self.declared_bare(at).is_some_and(|names| {
+                            width += self.tree.bindings[names.range()]
+                                .iter()
+                                .map(|&name| self.name(name).len() + 2)
+                                .sum::<usize>();
+                            names.len == 1 && width <= SHORT_NAMES
+                        })
                 });
                 let count = count.count();
                 // The last of them may belong to the function after it.
@@ -150,10 +174,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if at + 1 >= end {
             return false;
         }
-        let (Some(names), Stmt::Assign { targets, values }) = (self.declared_bare(at), self.tree.stmts[at + 1]) else { return false };
+        let (Some(names), Stmt::Assign { targets, values }) = (self.declared_bare(at), self.tree.stmts[at + 1]) else {
+            return false;
+        };
         match (&self.tree.bindings[names.range()], self.tree.list(targets), self.tree.list(values)) {
             (&[name], &[target], &[value]) => {
-                self.tree.expr(target) == Expr::Local(name) && matches!(self.tree.expr(value), Expr::Function(_))
+                self.tree.expr(target) == Expr::Local(name) && self.names_its_function(value)
             }
             _ => false,
         }
@@ -182,7 +208,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             let Some((to, from)) = copy(at) else { break };
             let name = self.name(from);
             width += self.name(to).len() + name.len() + if count == 0 { 3 } else { 4 };
-            if to != chain[count] || width > SHORT_NAMES || chain[..=count].iter().any(|&old| old == from || self.name(old) == name) {
+            if to != chain[count]
+                || width > SHORT_NAMES
+                || chain[..=count].iter().any(|&old| old == from || self.name(old) == name)
+            {
                 break;
             }
             count += 1;
@@ -206,7 +235,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             for at in range.clone() {
                 let Stmt::Assign { targets, values } = self.tree.stmts[at] else { unreachable!("joined as copies") };
                 let side = if role == Role::Target { targets } else { values };
-                let Expr::Local(local) = self.tree.expr(self.tree.list(side)[0]) else { unreachable!("joined as copies") };
+                let Expr::Local(local) = self.tree.expr(self.tree.list(side)[0]) else {
+                    unreachable!("joined as copies")
+                };
                 self.comma(at != range.start);
                 self.local(local, role);
             }
@@ -260,7 +291,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 Some(last) => self.tree.args[last],
                 None => return false,
             },
-            Stmt::Compound { op, target, value } if self.groups(op, target, value).1 => return true,
             Stmt::Compound { value, .. } => value,
             _ => return false,
         };
@@ -268,9 +298,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         loop {
             id = match self.tree.expr(id) {
                 Expr::Number(number) => return self.spelling.of(number, place).may_be_called(number),
-                Expr::Nil | Expr::True | Expr::False | Expr::Integer(_) | Expr::String(_) | Expr::Table { .. }
-                | Expr::Function(_) | Expr::VarArg => return false,
-                Expr::Unary { op, value } if !self.unary_groups(op, value) => value,
+                Expr::Nil
+                | Expr::True
+                | Expr::False
+                | Expr::Integer(_)
+                | Expr::String(_)
+                | Expr::Table { .. }
+                | Expr::Function(_)
+                | Expr::VarArg => return false,
+                Expr::Unary { op, value } if !self.unary_groups(op, value) => {
+                    place = Place::Alone;
+                    value
+                }
                 Expr::Binary { op, left, right } if !self.groups(op, left, right).1 => {
                     place = Place::of(op);
                     right
@@ -280,6 +319,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     if self.strength_of(last, Place::Alone) <= self.strength_of(id, Place::Alone) {
                         return true;
                     }
+                    place = Place::Alone;
                     last
                 }
                 _ => return true,
@@ -291,6 +331,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// A statement from here on, on the line that is already begun.
     fn statement(&mut self, at: usize) -> Print {
+        if !self.trying()
+            && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
+        {
+            return self.chosen(taker, arms, other);
+        }
         match self.tree.stmts[at] {
             Stmt::Declare { names, values } => return self.declare(names, values, self.declared_bare(at).is_some()),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
@@ -300,11 +345,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.put("= ");
                 return self.hanging(value);
             }
-            Stmt::Call(call) => return match self.tree.expr(call) {
-                // A string is no statement.
-                Expr::Method { .. } => self.method(call, false),
-                _ => self.value(call),
-            },
+            Stmt::Call(call) => {
+                return match self.tree.expr(call) {
+                    // A string is no statement.
+                    Expr::Method { .. } => self.method(call, false),
+                    _ => self.value(call),
+                };
+            }
             Stmt::If { arms, other } => return self.branch(arms, other),
             Stmt::Do(body) => {
                 self.put("do");
@@ -353,6 +400,154 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Stmt::Break => self.put("break"),
             Stmt::Continue => self.put("continue"),
         }
+        Ok(())
+    }
+
+    // ---- chosen values
+
+    /// A statement that is all about one `if` expression and could be an `if`
+    /// itself.
+    fn choice(&self, stmt: Stmt) -> Option<(Taker, List, Id)> {
+        let tree = self.tree;
+        let (taker, values) = match stmt {
+            Stmt::Declare { names, values } if names.len == 1 => (Taker::Declared(tree.bindings[names.start as usize]), values),
+            Stmt::Assign { targets, values } if targets.len == 1 => {
+                let target = tree.list(targets)[0];
+                // Nothing of the target is evaluated before the value.
+                let simple = |id| matches!(tree.expr(id), Expr::Local(_));
+                match tree.expr(target) {
+                    Expr::Local(_) => {}
+                    Expr::Field { base, .. } if simple(base) => {}
+                    _ => return None,
+                }
+                (Taker::Stored(target), values)
+            }
+            Stmt::Return(values) => (Taker::Returned, values),
+            _ => return None,
+        };
+        let &[value] = tree.list(values) else { return None };
+        let Expr::Select { arms, other } = tree.expr(value) else { return None };
+        if let Taker::Declared(local) = taker {
+            // Luau may use a closure again that holds what is stored once.
+            let Variable { captured, assigned, .. } = tree.locals[local.index()];
+            if captured && !assigned || self.names_itself(local, value) {
+                return None;
+            }
+        }
+        Some((taker, arms, other))
+    }
+
+    /// Whether the name of a variable means another one in its own value.
+    fn names_itself(&self, local: Local, value: Id) -> bool {
+        let name = self.name(local);
+        let mut open = vec![value];
+        while let Some(id) = open.pop() {
+            match self.tree.expr(id) {
+                Expr::Local(other) if self.name(other) == name => return true,
+                Expr::Global(other) if self.text_of(other) == name => return true,
+                Expr::Function(_) => return true,
+                _ => self.tree.operands(id, &mut |operand| open.push(operand)),
+            }
+        }
+        false
+    }
+
+    /// On one line if that reads well, else as an `if`.
+    fn chosen(&mut self, taker: Taker, arms: List, other: Id) -> Print {
+        let values = self.tree.list(arms).iter().skip(1).step_by(2);
+        let simple = |id: Id| match self.tree.expr(id) {
+            Expr::Binary { left, right, .. } => self.tree.is_leaf(left) && self.tree.is_leaf(right),
+            _ => self.tree.is_leaf(id),
+        };
+        let mut lines = self.source.of(other);
+        self.tree.list(arms).iter().for_each(|&part| lines.include(self.source.of(part)));
+        let room = match taker {
+            Taker::Stored(_) if !self.compact && (!lines.known() || lines.first != lines.last) => {
+                if values.chain([&other]).all(|&value| simple(value)) { STORE } else { 0 }
+            }
+            _ => ONE_LINE,
+        };
+        let on_line = |p: &mut Self| {
+            match taker {
+                Taker::Declared(local) => {
+                    p.put("local ");
+                    p.local(local, Role::Declaration);
+                    p.put(" = ");
+                }
+                Taker::Stored(target) => {
+                    p.target(target)?;
+                    p.put(" = ");
+                }
+                Taker::Returned => p.put("return "),
+            }
+            p.select(arms, other, false)
+        };
+        if self.fits(Mode::Strict, self.room(room), 0, on_line)? {
+            return Ok(());
+        }
+        let outer = std::mem::take(&mut self.at.next);
+        if let Taker::Declared(local) = taker {
+            self.put("local ");
+            self.local(local, Role::Declaration);
+            self.newline();
+            self.indent();
+        }
+        for (at, arm) in self.tree.list(arms).chunks(2).enumerate() {
+            if at != 0 {
+                self.indent();
+                self.put("else");
+            }
+            self.condition("if ", arm[0], " then")?;
+            self.header_ends();
+            self.at.level += 1;
+            self.gives(taker, arm[1])?;
+            self.at.level -= 1;
+        }
+        self.indent();
+        if let Taker::Returned = taker {
+            self.put("end");
+            self.newline();
+            self.gives(taker, other)?;
+        } else {
+            self.put("else");
+            self.newline();
+            self.at.level += 1;
+            self.gives(taker, other)?;
+            self.at.level -= 1;
+            self.indent();
+            self.put("end");
+            self.newline();
+        }
+        // The caller ends the line.
+        self.out.pop();
+        self.at.next = outer;
+        Ok(())
+    }
+
+    /// A line that stores one of the values or returns it.
+    fn gives(&mut self, taker: Taker, value: Id) -> Print {
+        let site = std::mem::take(&mut self.at.site);
+        self.indent();
+        match taker {
+            Taker::Declared(local) => {
+                self.local(local, Role::Target);
+                self.put(" = ");
+                self.hanging(value)?;
+            }
+            Taker::Stored(target) => {
+                self.target(target)?;
+                self.put(" = ");
+                self.hanging(value)?;
+            }
+            Taker::Returned => {
+                self.put("return ");
+                // One result, as the whole gives.
+                if self.gives_many(value) { self.grouped(true, value)? } else { self.hanging(value)? }
+            }
+        }
+        self.end_site();
+        self.at.site = site;
+        self.newline();
         Ok(())
     }
 
@@ -424,14 +619,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// `next, t, nil` is `next, t`. A call before the nils gives one value.
     fn iterated(&mut self, values: List) -> Print {
         let all = self.tree.list(values);
-        let shown = all.iter().rposition(|&value| self.tree.expr(value) != Expr::Nil).map_or(1, |last| last + 1).min(all.len());
+        let shown =
+            all.iter().rposition(|&value| self.tree.expr(value) != Expr::Nil).map_or(1, |last| last + 1).min(all.len());
         for (at, &value) in all[..shown].iter().enumerate() {
             self.comma(at != 0);
             let last = at + 1 == shown;
             if last && shown == all.len() {
-                self.filling_value(value)?;
+                self.last_value(value)?;
             } else {
-                let many = matches!(self.tree.expr(self.tree.bare(value)), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg);
+                let many = matches!(
+                    self.tree.expr(self.tree.bare(value)),
+                    Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg
+                );
                 self.grouped(last && many && !self.gives_one_list(value), value)?;
             }
         }
@@ -544,7 +743,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if matches!(self.tree.expr(value), Expr::Function(_)) && at < targets {
                 self.function(value, Kind::Assigned, spans.get(at).cloned().unwrap_or_default())?;
             } else if at + 1 == values.len() && targets > values.len() {
-                self.filling_value(value)?;
+                self.last_value(value)?;
             } else if targets == 1 && values.len() == 1 {
                 self.hanging(value)?;
             } else {
@@ -569,7 +768,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let Expr::Function(function) = self.tree.expr(value) else { return false };
         match self.tree.expr(target) {
             Expr::Local(_) => return self.tree.functions[function.index()].name != 0,
-            Expr::Field { name, .. } if matches!(self.text_of(name), b"OnClientInvoke" | b"OnServerInvoke" | b"OnIncomingMessage") => {
+            Expr::Field { name, .. }
+                if matches!(self.text_of(name), b"OnClientInvoke" | b"OnServerInvoke" | b"OnIncomingMessage") =>
+            {
                 return false;
             }
             _ => {}
@@ -623,13 +824,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.comment(function.restored);
         }
         self.body(function)?;
+        self.seen(What::Function { function: id, kind, name: named }, start);
         if counted && function.body.is_empty() {
             self.comment(function.restored);
-        }
-        // Without the comment: it is none of the function.
-        if SEEN {
-            let end = if counted && function.body.is_empty() { self.events.last().map_or(0, |event| event.1.start - 1) } else { self.out.len() };
-            self.events.push((What::Function { function: id, kind, name: named }, start..end));
         }
         Ok(())
     }

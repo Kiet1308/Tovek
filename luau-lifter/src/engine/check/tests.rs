@@ -1,0 +1,264 @@
+//! Small functions, their plans, and what the checks say when one thing in a
+//! plan is wrong. The numbers are those of `tests/fixtures/wrong_plans.luau`:
+//! `lab plans` shows them.
+
+use super::*;
+use crate::{engine::input::Input, op_code::OpCode};
+
+const PLANS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_plans.luaubc");
+const EXITS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_exits.luaubc");
+
+/// Plans a function, sees that the plan is accepted, and gives what is said to
+/// it after the change.
+fn said(bytes: &[u8], name: &str, change: impl FnOnce(&Ir, &mut Plan)) -> Result<(), &'static str> {
+    let Ok(Input::Program(input)) = Input::read(bytes, 1, Default::default()) else { panic!("a chunk") };
+    let chunk = input.into_chunk();
+    let program = Program::new(&chunk, 1, false);
+    let named = |id: &usize| match chunk.functions[*id].function_name {
+        0 => name.is_empty() && *id != chunk.main,
+        text => chunk.string_table[text - 1] == name.as_bytes(),
+    };
+    let id = (0..chunk.functions.len()).rev().find(named).expect("a function of this name");
+    let ir = crate::engine::ssa::build(&program, ProtoId(id as u32), &[], &mut Default::default()).expect("values");
+    let mut plan = decide(&program, &ir, Style::Readable, &mut Default::default()).expect("a plan");
+    let mut work = Workspace::default();
+    assert_eq!(check(&program, &ir, &plan, &mut work), Ok(()), "{name} as planned");
+    change(&ir, &mut plan);
+    // The storage of an accepted plan is as good as new.
+    check(&program, &ir, &plan, &mut work).map_err(|fault| fault.reason)
+}
+
+fn refused(name: &str, reason: &str, change: impl FnOnce(&Ir, &mut Plan)) {
+    assert_eq!(said(PLANS, name, change), Err(reason), "{name}");
+}
+
+/// The nth operation of a kind.
+fn nth(ir: &Ir, code: OpCode, nth: usize) -> OpId {
+    let mut of = ir.ops.iter().enumerate().filter(|(_, op)| op.code == code && op.form != Form::Dead);
+    OpId(of.nth(nth).expect("an operation of this kind").0 as u32)
+}
+
+fn made(ir: &Ir, op: OpId) -> ValueId {
+    ValueId(ir.op(op).writes.start)
+}
+
+/// A value with a variable stands at its reader.
+fn place(ir: &Ir, plan: &mut Plan, op: OpId) {
+    plan.variable[made(ir, op).index()] = VarId::NONE;
+    if plan.acts[op.index()] == Act::Store {
+        plan.acts[op.index()] = Act::Place;
+    }
+}
+
+/// A copy is seen through.
+fn forward(ir: &Ir, plan: &mut Plan, op: OpId) {
+    let (copy, of) = (made(ir, op), plan.operands(ir.op(op))[0]);
+    place(ir, plan, op);
+    plan.acts[op.index()] = Act::Forward;
+    plan.reads.iter_mut().filter(|read| **read == copy).for_each(|read| *read = of);
+}
+
+/// One variable for the values of two operations.
+fn join(ir: &Ir, plan: &mut Plan, first: OpId, second: OpId) {
+    let [into, gone] = [first, second].map(|op| plan.variable[made(ir, op).index()]);
+    plan.variable.iter_mut().filter(|var| **var == gone).for_each(|var| *var = into);
+}
+
+#[test]
+fn what_happens_happens_once_and_in_order() {
+    refused("order", "operations in another order", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+    refused("dropped", "an operation the program leaves out", |ir, plan| {
+        plan.acts[nth(ir, LOP_CALL, 1).index()] = Act::Nothing;
+    });
+    refused("lazy", "an operation that runs under another condition", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+    refused("eager", "an operand that may not run", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+    refused("grown", "an operation that runs twice", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+    refused("once", "an operation that runs in another loop", |ir, plan| place(ir, plan, nth(ir, LOP_NEWTABLE, 0)));
+}
+
+#[test]
+fn a_variable_holds_what_is_read() {
+    refused("order", "an operand that is another value", |ir, plan| {
+        let reads = ir.op(nth(ir, LOP_RETURN, 0)).reads.range();
+        plan.reads.swap(reads.start, reads.start + 1);
+    });
+    // `old` is `x` of the turn before.
+    refused("snapshot", "a variable that holds another value where it is read", |ir, plan| {
+        forward(ir, plan, nth(ir, LOP_MOVE, 3));
+    });
+    // It is `x` of before the loop.
+    refused("outside", "a variable that holds another value where it is read", |ir, plan| {
+        forward(ir, plan, nth(ir, LOP_MOVE, 1));
+    });
+    // Right in the first turn, but not in the second.
+    refused("mixed", "a variable that a turn of a loop leaves with another value", |ir, plan| {
+        join(ir, plan, nth(ir, LOP_CALL, 0), nth(ir, LOP_CALL, 2));
+    });
+    refused("turn", "a variable that a turn of a loop leaves with another value", |ir, plan| {
+        let last = nth(ir, LOP_MOVE, 3);
+        plan.variable[made(ir, last).index()] = VarId(plan.vars.len() as u32);
+        plan.vars.push(Var { home: Home::At(last), ..plan.vars[1] });
+    });
+    refused("returned", "a variable that does not get its value on every way", |ir, plan| {
+        let stored = made(ir, nth(ir, LOP_MOVE, 1));
+        plan.variable[stored.index()] = VarId(plan.vars.len() as u32);
+        plan.vars.push(Var { home: Home::At(nth(ir, LOP_MOVE, 1)), ..plan.vars[1] });
+    });
+    refused("scope", "a variable that is read where it is not in scope", |ir, plan| {
+        let first = nth(ir, LOP_CALL, 0);
+        plan.scopes.push(Scope { first, last: first });
+    });
+    refused("returned", "a parameter that is declared elsewhere", |ir, plan| {
+        plan.vars[plan.variable[1].index()].home = Home::At(nth(ir, LOP_CALL, 0));
+    });
+}
+
+#[test]
+fn closures_share_what_they_shared() {
+    // The closure would see `b`.
+    refused("taken", "a store into a variable a closure has taken", |ir, plan| {
+        join(ir, plan, nth(ir, LOP_CALL, 0), nth(ir, LOP_CALL, 2));
+    });
+    // One `n` for all turns, but Luau makes a cell for each, and uses its
+    // register for something else in between.
+    refused("cell", "another value in the register of a variable closures share", |ir, plan| {
+        let var = plan.variable[made(ir, nth(ir, LOP_CALL, 0)).index()];
+        plan.vars[var.index()].home = Home::Before(nth(ir, LOP_FORNPREP, 0));
+    });
+    // `old` is `n` before the call that may change it.
+    // `b` is no value the cell of `n` ever has.
+    refused("shared", "a variable that holds another value where it is read", |ir, plan| {
+        let call = nth(ir, LOP_CALL, 0);
+        plan.acts[nth(ir, LOP_LOADN, 0).index()] = Act::Nothing;
+        let var = plan.variable[made(ir, nth(ir, LOP_LOADN, 0)).index()];
+        plan.vars[var.index()].home = Home::Before(call);
+    });
+    refused("shared", "something read after it may have changed", |ir, plan| forward(ir, plan, nth(ir, LOP_MOVE, 1)));
+    refused("shared", "a variable closures share without a mark", |ir, plan| {
+        let var = plan.variable[made(ir, nth(ir, LOP_LOADN, 0)).index()];
+        plan.vars[var.index()].shared = false;
+    });
+    refused("taken", "a function that takes what is no variable", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+}
+
+#[test]
+fn control_goes_where_it_went() {
+    let last = |plan: &Plan| NodeId(plan.nodes.len() as u32 - 1);
+    refused("both", "a test that asks for another operand", |_, plan| {
+        let Node::And(a, b) = plan.nodes[last(plan).index()] else { panic!("an `and`") };
+        *plan.nodes.last_mut().expect("it") = Node::Or(a, b);
+    });
+    refused("arms", "a jump to another place", |_, plan| {
+        let End::If { test, .. } = &mut plan.ends[0] else { panic!("an `if`") };
+        plan.nodes.push(Node::Not(*test));
+        *test = NodeId(plan.nodes.len() as u32 - 1);
+    });
+    refused("arms", "a jump to another place", |_, plan| {
+        let End::If { split, after, .. } = &mut plan.ends[0] else { panic!("an `if`") };
+        *after = *split;
+    });
+    refused("leave", "a jump to another place", |_, plan| {
+        let End::Leave { how, .. } = &mut plan.ends[1] else { panic!("a `break`") };
+        *how = Leave::Continue;
+    });
+    refused("lasting", "a condition of no loop", |_, plan| plan.loops[0].kind = LoopKind::Forever);
+    refused("lasting", "a condition of no loop", |_, plan| plan.loops.clear());
+    refused("lasting", "a test the program does not have", |_, plan| plan.ends[1] = End::Next);
+    refused("lasting", "a statement in the condition of a loop", |ir, plan| {
+        let asked = nth(ir, LOP_CALL, 0);
+        plan.acts[asked.index()] = Act::Store;
+        plan.variable[made(ir, asked).index()] = VarId(plan.vars.len() as u32);
+        plan.vars.push(Var { home: Home::At(asked), ..plan.vars[0] });
+    });
+}
+
+#[test]
+fn a_chosen_value_is_the_one_of_its_way() {
+    refused("pick", "a jump inside an expression", |_, plan| {
+        let node = plan.nodes.last_mut().expect("a choice");
+        let Node::Select(test, a, b) = *node else { panic!("a choice") };
+        *node = Node::Select(test, b, a);
+    });
+    refused("pick", "a chosen value that is another one", |_, plan| {
+        for node in &mut plan.nodes {
+            if let Node::Value { value, .. } = node {
+                *value = ValueId(3);
+            }
+        }
+    });
+    refused("pick", "a choice that is not written where it begins", |_, plan| plan.ends[0] = End::Operand);
+}
+
+#[test]
+fn a_literal_has_its_entries_in_order() {
+    refused("fields", "a literal with its entries in another order", |_, plan| plan.entries.swap(0, 1));
+    refused("fields", "an operation the program leaves out", |_, plan| {
+        plan.literals[0].entries.start += 1;
+    });
+    // `{ f(), x = 1 }` has one value of `f`.
+    refused("open", "open results in the middle of a table", |ir, plan| {
+        let store = nth(ir, LOP_SETTABLEKS, 0);
+        plan.entries.push(store);
+        plan.literals[0].entries.end += 1;
+        plan.literals[0].last = store;
+        plan.acts[store.index()] = Act::Entry(LiteralId(0));
+        let var = plan.variable[made(ir, nth(ir, LOP_NEWTABLE, 0)).index()];
+        plan.vars[var.index()].home = Home::At(store);
+    });
+}
+
+/// `a, b = b, a` as one statement, whatever the planner makes of it today.
+fn swapped(ir: &Ir, plan: &mut Plan) {
+    let (first, second) = (nth(ir, LOP_MOVE, 1), nth(ir, LOP_MOVE, 2));
+    if plan.multiples.is_empty() {
+        forward(ir, plan, nth(ir, LOP_MOVE, 0));
+        plan.stores.extend([first, second]);
+        plan.multiples.push(Multiple { stores: Span::between(0, 2), call: OpId::NONE });
+        plan.acts[first.index()] = Act::Nothing;
+        plan.acts[second.index()] = Act::Multiple(0);
+    }
+}
+
+#[test]
+fn several_targets_take_their_values_first() {
+    assert_eq!(said(PLANS, "swap", swapped), Ok(()));
+    // `a = b  b = a`
+    refused("swap", "a variable that holds another value where it is read", |ir, plan| {
+        swapped(ir, plan);
+        plan.acts[nth(ir, LOP_MOVE, 1).index()] = Act::Store;
+        plan.acts[nth(ir, LOP_MOVE, 2).index()] = Act::Store;
+    });
+    refused("swap", "an assignment with its stores in another order", |ir, plan| {
+        swapped(ir, plan);
+        plan.stores.swap(0, 1);
+    });
+    // `t[f()] += g()`: the key once.
+    refused("grown", "no compound assignment", |ir, plan| {
+        let store = nth(ir, LOP_SETTABLE, 0);
+        plan.acts[store.index()] = Act::Compound { read: nth(ir, LOP_ADD, 0) };
+    });
+}
+
+#[test]
+fn a_jump_past_code_skips_it() {
+    let exits = |reason, change: fn(&Ir, &mut Plan)| assert_eq!(said(EXITS, "", change), Err(reason));
+    exits("a jump to another place", |_, plan| plan.ends[2] = End::Leave { how: Leave::Break, test: NodeId::NONE });
+    exits("a jump to another place", |_, plan| plan.tails[0].tail.0 += 1);
+    exits("a flag that is another variable too", |_, plan| {
+        let How::Flag(flag) = &mut plan.tails[0].how else { panic!("a flag") };
+        *flag = plan.variable[0];
+    });
+}
+
+#[test]
+fn a_function_has_two_hundred_names() {
+    refused("many", "more variables at once than a function can have", |ir, plan| {
+        for at in 0..ir.ops.len() {
+            if ir.ops[at].code == LOP_CALL && plan.acts[at] == Act::Place {
+                plan.acts[at] = Act::Store;
+                plan.variable[ir.ops[at].writes.start as usize] = VarId(plan.vars.len() as u32);
+                plan.vars.push(Var { home: Home::At(OpId(at as u32)), ..plan.vars[0] });
+            }
+        }
+    });
+}

@@ -1,0 +1,403 @@
+//! Which functions take the thing they belong to as their first parameter.
+//! `function T.m(self, y)` and `function T:m(y)` compile to the same bytes and
+//! calls are separate nodes, so a wrong answer here is only a matter of style.
+//! The evidence is what the whole script does: how it calls a function of that
+//! name, and whether the function treats its first parameter as the others of
+//! the table treat theirs.
+
+use super::{
+    Namer,
+    own::{Is, Values},
+    uses::{Kind, Place, Use},
+    words,
+};
+use crate::deserializer::function::LBC_TYPE_ANY;
+use crate::engine::tree::{Expr, FnId, Id, Key, Local, NONE, Text};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Receiver {
+    #[default]
+    None,
+    /// Called `self`, but not written with a colon.
+    Named,
+    Method,
+}
+
+struct Definition {
+    owner: u64,
+    name: Text,
+    function: FnId,
+    /// Written in a table constructor.
+    entry: bool,
+}
+
+const COLON: u8 = 1;
+const DOT: u8 = 2;
+
+/// Beside [`crate::engine::tree::Tree::functions`]; and the paths to all classes.
+pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Vec<u64>) {
+    let mut receivers = vec![Receiver::None; namer.tree.functions.len()];
+    let mut definitions = definitions(namer);
+    let script = Script::of(namer);
+    definitions.sort_by_key(|definition| definition.owner);
+    for group in definitions.chunk_by(|a, b| a.owner == b.owner) {
+        for (definition, takes) in group.iter().zip(script.judge(namer, group)) {
+            receivers[definition.function.index()] = if !takes && !namer.has_private(definition.function) {
+                Receiver::None
+            } else if takes && namer.written_with_colon(definition.function) {
+                Receiver::Method
+            } else {
+                Receiver::Named
+            };
+        }
+    }
+    (receivers, script.classes)
+}
+
+fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
+    let functions = namer.census.functions.iter().enumerate();
+    let mut definitions: Vec<_> = functions
+        .filter_map(|(index, made)| {
+            let function = FnId(index as u32);
+            let (owner, name, entry) = match made.place {
+                // `t[k].name`: a table nothing else is known of.
+                Place::Field(base, name) => (namer.path(base).unwrap_or(u64::from(base.0)), name, false),
+                // Until the variable of the table is known: the table itself.
+                Place::Entry(table, name) => (u64::from(table.0), name, true),
+                _ => return None,
+            };
+            (namer.tree.functions[index].parameters.len != 0).then_some(Definition { owner, name, function, entry })
+        })
+        .collect();
+    if definitions.iter().any(|definition| definition.entry) {
+        let tables = namer.census.order.iter().filter_map(|&local| {
+            let only = namer.census.bindings[local.index()].only;
+            (only != NONE && matches!(namer.tree.expr(only), Expr::Table { .. })).then(|| (only, local_path(local)))
+        });
+        let fields = namer.census.stores.iter().filter_map(|&(target, value)| {
+            if matches!(namer.tree.expr(value), Expr::Table { .. }) { Some((value, namer.path(target)?)) } else { None }
+        });
+        let mut owners: Vec<(Id, u64)> = tables.chain(fields).collect();
+        owners.sort_unstable();
+        for definition in definitions.iter_mut().filter(|definition| definition.entry) {
+            if let Ok(at) = owners.binary_search_by_key(&definition.owner, |&(table, _)| u64::from(table.0)) {
+                definition.owner = owners[at].1;
+            }
+        }
+    }
+    definitions
+}
+
+/// A number for the thing a path of names leads to: far above that of any
+/// table without a name.
+fn joined(path: u64, name: u32) -> u64 {
+    (path.rotate_left(5) ^ u64::from(name)).wrapping_mul(0x517c_c1b7_2722_0a95) | 1 << 63
+}
+
+fn local_path(local: Local) -> u64 {
+    joined(1, local.0)
+}
+
+impl Namer<'_> {
+    pub(super) fn is_class(&self, local: Local) -> bool {
+        self.classes.binary_search(&local_path(local)).is_ok()
+    }
+
+    fn path(&self, id: Id) -> Option<u64> {
+        let mut names = Vec::new();
+        let mut at = id;
+        let root = loop {
+            match self.bare(at) {
+                Expr::Local(local) => break local_path(local),
+                Expr::Global(name) => break joined(2, name.0),
+                Expr::Field { base, name } => {
+                    names.push(name);
+                    at = base;
+                }
+                _ => return None,
+            }
+        };
+        Some(names.iter().rev().fold(root, |path, name| joined(path, name.0)))
+    }
+
+    /// Whether `function a.b:name(` can stand for the store of a function: the
+    /// path is spelled in names, and nobody asks the function for a name it
+    /// does not have. Where the types of the parameters are recorded, that of a
+    /// `self` nobody wrote is a table and not unknown.
+    fn written_with_colon(&self, id: FnId) -> bool {
+        let function = &self.tree.functions[id.index()];
+        let Place::Field(mut base, name) = self.census.functions[id.index()].place else { return false };
+        let legal = |name| words::legal(self.tree.text(self.strings, name));
+        loop {
+            match self.tree.expr(base) {
+                Expr::Field { base: next, name } if legal(name) => base = next,
+                Expr::Local(_) => break,
+                Expr::Global(name) if legal(name) => break,
+                _ => return false,
+            }
+        }
+        let written = self.receiver(id).and_then(|local| self.tag(local)) == Some(LBC_TYPE_ANY);
+        legal(name) && !function.unnamed && !written
+    }
+
+    /// The fields and methods used on a variable.
+    fn members(&self, local: Local, fields: &mut Vec<Text>) {
+        fields.extend(self.census.uses(local).iter().filter_map(|&used| self.member(used)));
+    }
+
+    fn member(&self, used: Use) -> Option<Text> {
+        match (used.kind, if used.node == NONE { return None } else { used.node }) {
+            (Kind::Field | Kind::FieldSet, node) => match self.tree.expr(node) {
+                Expr::Field { name, .. } => Some(name),
+                _ => None,
+            },
+            (Kind::Receiver, node) => match self.tree.expr(node) {
+                Expr::Method { name, .. } => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn entries(&self, table: Id, fields: &mut Vec<Text>) {
+        if let Expr::Table { items } = self.bare(table) {
+            fields.extend(self.tree.items[items.range()].iter().filter_map(|item| match item.key {
+                Key::Name(name) => Some(name),
+                _ => None,
+            }));
+        }
+    }
+}
+
+/// What the calls and stores of the script say of its tables.
+struct Script {
+    /// By text: how functions of that name are called.
+    called: Vec<u8>,
+    /// Functions of a table called on something else, by the path to them.
+    on_others: Vec<u64>,
+    classes: Vec<u64>,
+    components: Vec<u64>,
+    /// The fields objects of a class are made with.
+    made_with: Vec<(u64, Text)>,
+}
+
+impl Script {
+    fn of(namer: &Namer<'_>) -> Self {
+        let tree = namer.tree;
+        let mut script = Self {
+            called: vec![0; namer.strings.len() + tree.texts.len()],
+            on_others: Vec::new(),
+            classes: Vec::new(),
+            components: Vec::new(),
+            made_with: Vec::new(),
+        };
+        // Objects: what `setmetatable` gave a class.
+        let mut objects = Vec::new();
+        let mut fields = Vec::new();
+        for &(call, _) in &namer.census.calls {
+            if let Expr::Call { callee, .. } = tree.expr(call)
+                && let &[object, meta] = namer.arguments(call)
+                && namer.is(callee) == Is::Global(b"setmetatable")
+                && let Some(class) = namer.path(meta)
+            {
+                script.classes.push(class);
+                fields.clear();
+                namer.entries(object, &mut fields);
+                if let Some(object) = namer.local(object) {
+                    objects.push(object);
+                    let only = namer.census.bindings[object.index()].only;
+                    if only != NONE {
+                        namer.entries(only, &mut fields);
+                    }
+                    namer.members(object, &mut fields);
+                }
+                script.made_with.extend(fields.iter().map(|&field| (class, field)));
+            }
+        }
+        for &local in &namer.census.order {
+            let only = namer.census.bindings[local.index()].only;
+            if only == NONE {
+                continue;
+            }
+            match namer.is(only) {
+                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(b"setmetatable") => {
+                    objects.push(local);
+                    if let Some(class) = namer.path(namer.arguments(super::bare(tree, only))[1]) {
+                        fields.clear();
+                        namer.members(local, &mut fields);
+                        script.made_with.extend(fields.iter().map(|&field| (class, field)));
+                    }
+                }
+                Is::Method { name: b"extend", .. } => script.components.push(local_path(local)),
+                Is::Call { callee, .. } if matches!(namer.is(callee), Is::Field { key: b"extend", .. }) => {
+                    script.components.push(local_path(local));
+                }
+                _ => {}
+            }
+        }
+        objects.sort_unstable();
+        for &(call, _) in &namer.census.calls {
+            match tree.expr(call) {
+                Expr::Method { name, .. } => script.called[name.index()] |= COLON,
+                Expr::Call { callee, .. } => {
+                    let Expr::Field { base, name } = tree.expr(callee) else { continue };
+                    script.called[name.index()] |= DOT;
+                    let Some(&first) = namer.arguments(call).first() else { continue };
+                    let own = match namer.local(first) {
+                        Some(local) => {
+                            namer.census.bindings[local.index()].home.is_parameter()
+                                || objects.binary_search(&local).is_ok()
+                        }
+                        None => false,
+                    };
+                    if !own
+                        && let Some(path) = namer.path(base)
+                        && namer.path(first) != Some(path)
+                    {
+                        script.on_others.push(joined(path, name.0));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &(target, value) in &namer.census.stores {
+            if let Expr::Field { base, name } = tree.expr(target)
+                && tree.text(namer.strings, name) == b"__index"
+            {
+                script.classes.extend(namer.path(base));
+                script.classes.extend(namer.path(value));
+            }
+        }
+        for made in &namer.census.indexed {
+            script.classes.extend(namer.path(*made));
+        }
+        script.classes.sort_unstable();
+        script.components.sort_unstable();
+        script.made_with.sort_unstable();
+        script.on_others.sort_unstable();
+        script
+    }
+
+    /// Which functions of one table are methods.
+    fn judge(&self, namer: &Namer<'_>, group: &[Definition]) -> Vec<bool> {
+        let owner = group[0].owner;
+        let component = self.components.binary_search(&owner).is_ok();
+        let class = component || self.classes.binary_search(&owner).is_ok();
+        let mut takes: Vec<Option<bool>> = Vec::with_capacity(group.len());
+        let mut names: Vec<Text> = group.iter().map(|definition| definition.name).collect();
+        names.sort_unstable();
+        let mut proven = false;
+        let mut shared: Vec<Text> = Vec::new();
+        for definition in group {
+            let name = namer.text(definition.name);
+            let receiver = namer.receiver(definition.function);
+            let called = self.called[definition.name.index()];
+            let answer = if !receiver.is_some_and(|local| namer.can_be_self(local)) {
+                Some(false)
+            } else {
+                let receiver = receiver.expect("asked just now");
+                let uses = namer.census.uses(receiver);
+                let sibling = uses.iter().any(|&used| {
+                    used.kind == Kind::Receiver
+                        && namer.member(used).is_some_and(|name| names.binary_search(&name).is_ok())
+                });
+                let private =
+                    uses.iter().any(|&used| namer.member(used).is_some_and(|name| namer.text(name).starts_with('_')));
+                let kept = uses.iter().any(|used| matches!(used.kind, Kind::FieldSet | Kind::IndexSet));
+                let other = self.on_others.binary_search(&joined(owner, definition.name.0)).is_ok();
+                let by_colon = called == COLON;
+                match name {
+                    "__index" | "__newindex" | "__call" | "__tostring" | "__len" | "__iter" | "__unm" | "__close" => {
+                        Some(true)
+                    }
+                    "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow"
+                    | "__concat" => Some(false),
+                    "new" | "New" | "create" | "Create" if !by_colon => Some(false),
+                    _ if by_colon || sibling && (class || !other) => {
+                        proven = true;
+                        Some(true)
+                    }
+                    _ if (kept || private) && !other && !definition.entry => {
+                        proven |= class;
+                        Some(true)
+                    }
+                    "getDerivedStateFromProps" | "validateProps" if component => Some(false),
+                    _ if component => {
+                        proven = true;
+                        Some(true)
+                    }
+                    _ if other => Some(false),
+                    _ => None,
+                }
+            };
+            if answer == Some(true)
+                && !name.starts_with("__")
+                && let Some(receiver) = receiver
+            {
+                namer.members(receiver, &mut shared);
+            }
+            takes.push(answer);
+        }
+        if takes.iter().all(Option::is_some) || !(class || proven && !group.iter().all(|definition| definition.entry)) {
+            return takes.into_iter().map(|takes| takes == Some(true)).collect();
+        }
+        let made_with = &self.made_with[self.made_with.partition_point(|&(class, _)| class < owner)..];
+        shared.extend(made_with.iter().take_while(|&&(class, _)| class == owner).map(|&(_, field)| field));
+        // That two functions call a third is no sign of an object.
+        shared.retain(|field| names.binary_search(field).is_err());
+        shared.sort_unstable();
+        group
+            .iter()
+            .zip(takes)
+            .map(|(definition, takes)| {
+                takes.unwrap_or_else(|| {
+                    let receiver = namer.receiver(definition.function).expect("one without has its answer");
+                    let uses = namer.census.uses(receiver);
+                    if uses.is_empty() {
+                        return proven;
+                    }
+                    let name = namer.text(definition.name);
+                    let of_any = ["is", "Is", "from", "From"].iter().any(|verb| {
+                        name.strip_prefix(verb).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                    });
+                    uses.iter().any(|&used| namer.member(used).is_some_and(|name| shared.binary_search(&name).is_ok()))
+                        || class && !of_any && uses.iter().any(|used| matches!(used.kind, Kind::Index | Kind::IndexSet))
+                })
+            })
+            .collect()
+    }
+}
+
+impl Namer<'_> {
+    pub(super) fn receiver(&self, function: FnId) -> Option<Local> {
+        let parameters = self.tree.functions[function.index()].parameters;
+        self.tree.bindings[parameters.range()].first().copied()
+    }
+
+    /// A parameter that is stored into again, was called something else or has a
+    /// type to be written is no `self`.
+    fn can_be_self(&self, local: Local) -> bool {
+        let variable = &self.tree.locals[local.index()];
+        let recorded = variable.debug.checked_sub(1).map(|name| self.tree.text(self.strings, Text(name)));
+        self.census.bindings[local.index()].stores == 1
+            && recorded.is_none_or(|name| name == b"self")
+            && self.annotation(local).is_none()
+    }
+
+    /// A function in a field whose first parameter has private fields takes an
+    /// object, whatever else is known of it.
+    fn has_private(&self, function: FnId) -> bool {
+        matches!(self.census.functions[function.index()].place, Place::Field(..) | Place::Entry(..))
+            && self.receiver(function).is_some_and(|local| {
+                self.can_be_self(local)
+                    && self.census.uses(local).iter().any(|&used| {
+                        used.kind == Kind::Field
+                            && self.member(used).is_some_and(|name| {
+                                self.text(name)
+                                    .strip_prefix('_')
+                                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                            })
+                    })
+            })
+    }
+}

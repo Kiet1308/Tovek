@@ -31,7 +31,12 @@ const ATOM: u8 = 9;
 
 fn strength(op: Binary) -> u8 {
     match op {
-        Binary::Equal | Binary::NotEqual | Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual => COMPARISON,
+        Binary::Equal
+        | Binary::NotEqual
+        | Binary::Less
+        | Binary::LessEqual
+        | Binary::Greater
+        | Binary::GreaterEqual => COMPARISON,
         Binary::Concat => CONCAT,
         Binary::Add | Binary::Sub => 5,
         Binary::Mul | Binary::Div | Binary::IDiv | Binary::Mod => 6,
@@ -75,7 +80,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Expr::Local(local) => self.local(local, Role::Read),
             Expr::Global(name) => return self.global(name),
             Expr::Field { .. } | Expr::Index { .. } => return self.path(id),
-            Expr::Call { args, count, .. } => return self.call(id, args, count, Self::call_as),
+            Expr::Call { callee, args, count, .. } => return self.call(id, Some(callee), args, count, Self::call_as),
             Expr::Method { .. } => return self.method(id, true),
             Expr::Function(_) => return self.function(id, Kind::Anonymous, 0..0),
             Expr::Table { items } => return self.table(id, items),
@@ -107,7 +112,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- parentheses
 
     /// A call, a method call or `...`.
-    fn gives_many(&self, id: Id) -> bool {
+    pub(super) fn gives_many(&self, id: Id) -> bool {
         matches!(self.tree.expr(id), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg)
     }
 
@@ -139,7 +144,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let (a, b) = (self.strength_of(left, place), self.strength_of(right, place));
         let from_right = matches!(op, Binary::Concat | Binary::Pow);
         // `(a == b) == c` and `(not a) == b` need none, but the reader does.
-        let unclear = own == COMPARISON && (a == COMPARISON || matches!(self.tree.expr(left), Expr::Unary { op: Unary::Not, .. }));
+        let unclear = own == COMPARISON
+            && (a == COMPARISON || matches!(self.tree.expr(left), Expr::Unary { op: Unary::Not, .. }));
         (a < own || a == own && from_right || unclear, b < own || b == own && !from_right)
     }
 
@@ -199,8 +205,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- calls
 
     /// Prints a call with its arguments laid out the first way that fits. A
-    /// call gets [`GROUP`] columns wherever it starts.
-    fn call(&mut self, id: Id, args: u32, count: u16, print: fn(&mut Self, Id, Layout) -> Print) -> Print {
+    /// call gets [`GROUP`] columns wherever it starts. `before`: what `print`
+    /// writes in front of the arguments, if that is more than a name.
+    fn call(
+        &mut self,
+        id: Id,
+        before: Option<Id>,
+        args: u32,
+        count: u16,
+        print: fn(&mut Self, Id, Layout) -> Print,
+    ) -> Print {
         let args = List { start: args, len: u32::from(count) };
         if self.source.arguments_on_lines(id, args) {
             if count == 1 {
@@ -218,6 +232,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if self.trying() || !breaks {
             return print(self, id, Layout::Flat);
         }
+        if before.is_some_and(|before| self.outgrows(before)) {
+            return print(self, id, Layout::Lines);
+        }
         let room = self.room(WIDTH).max(GROUP);
         if self.fits(Mode::Loose, room, 0, |p| print(p, id, Layout::Flat))? {
             return Ok(());
@@ -227,6 +244,22 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         print(self, id, Layout::Lines)
+    }
+
+    /// Whether more calls, fields and indexes follow each other than a line has
+    /// columns. Every try would go down all of them to fail.
+    fn outgrows(&self, mut id: Id) -> bool {
+        (0..WIDTH).all(|_| {
+            id = match self.tree.expr(id) {
+                Expr::One(before)
+                | Expr::Field { base: before, .. }
+                | Expr::Index { base: before, .. }
+                | Expr::Call { callee: before, .. }
+                | Expr::Method { object: before, .. } => before,
+                _ => return false,
+            };
+            true
+        })
     }
 
     fn call_as(&mut self, id: Id, layout: Layout) -> Print {
@@ -271,7 +304,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             self.at.next = match starts.at(at + 1) {
                 0 if last => outer.saturating_sub(u32::from(lines)),
-                0 => 0,
                 // It may follow on the line this one ends on.
                 line => line + u32::from(!lines),
             };
@@ -297,23 +329,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         Ok(())
     }
 
-    /// The last argument, list entry or returned value, where a call gives all
-    /// its results. A hooked `string.format` may give several there, which a
-    /// backtick string would not.
+    /// The last argument, list entry, returned value or value for more targets
+    /// than there are values: where a call gives all its results. A hooked
+    /// `string.format` may give several there, which a backtick string would
+    /// not.
     pub(super) fn last_value(&mut self, id: Id) -> Print {
         match self.tree.expr(id) {
             Expr::Method { .. } => self.method(id, false),
             Expr::One(value) => self.grouped(!self.gives_many(value) || !self.is_backtick(value), value),
-            _ => self.value(id),
-        }
-    }
-
-    /// The last value for more targets than there are values: a call fills
-    /// them all.
-    pub(super) fn filling_value(&mut self, id: Id) -> Print {
-        match self.tree.expr(id) {
-            Expr::One(value) if matches!(self.tree.expr(value), Expr::Method { .. }) => self.method(value, false),
-            Expr::Method { .. } => self.method(id, false),
             _ => self.value(id),
         }
     }
@@ -324,14 +347,17 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return self.backtick(id);
         }
         if !self.trying() && self.is_method_chain(id) {
+            if self.outgrows(id) {
+                return self.method_lines(id);
+            }
             match self.attempt(Mode::Loose, self.room(WIDTH), 0, |p| p.method(id, false))? {
                 Tried::Kept => return Ok(()),
                 Tried::Again => {}
                 Tried::Over => return self.method_lines(id),
             }
         }
-        let Expr::Method { args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
-        self.call(id, args, count, Self::method_as)
+        let Expr::Method { object, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        self.call(id, Some(object), args, count, Self::method_as)
     }
 
     fn method_as(&mut self, id: Id, layout: Layout) -> Print {
@@ -357,10 +383,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// Whether it is called on the result of another method call, and so
-    /// on, with none of them on a line of its own in the source.
+    /// on, with none of them on a line of its own in the source, as far as one
+    /// line could go.
     fn is_method_chain(&self, id: Id) -> bool {
         let mut at = id;
-        while let Expr::Method { object, name, .. } = self.tree.expr(at) {
+        for _ in 0..WIDTH {
+            let Expr::Method { object, name, .. } = self.tree.expr(at) else { break };
             if self.is_string_format(object, name) || self.source.method_below(at, object) {
                 return false;
             }
@@ -397,7 +425,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             let call = self.steps[step];
             let Expr::Method { args, count, .. } = self.tree.expr(call) else { unreachable!("a method call") };
-            self.call(call, args, count, Self::method_end)?;
+            self.call(call, None, args, count, Self::method_end)?;
         }
         self.steps.truncate(base);
         self.at.level -= 1;
@@ -407,42 +435,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- backtick strings
 
     fn is_string_format(&self, object: Id, name: Text) -> bool {
-        matches!(self.tree.expr(object), Expr::String(_)) && self.text_of(name) == b"format"
+        is_string_format(self.tree, self.strings, object, name)
     }
 
-    /// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
-    /// placeholder takes any value, and every one has its argument.
     fn is_backtick(&self, id: Id) -> bool {
-        let Expr::Method { object, name, args, count } = self.tree.expr(id) else { return false };
-        if !self.is_string_format(object, name) {
-            return false;
-        }
-        let args = self.tree.list(List { start: args, len: u32::from(count) });
-        // An open last argument may give no value, which `format` refuses.
-        if args.last().is_some_and(|&last| match self.tree.expr(last) {
-            Expr::Call { marks, .. } => !marks.single,
-            Expr::Method { .. } | Expr::VarArg => true,
-            _ => false,
-        }) {
-            return false;
-        }
-        let Expr::String(text) = self.tree.expr(object) else { return false };
-        let Ok(text) = std::str::from_utf8(self.text_of(text)) else { return false };
-        let mut places = 0;
-        let mut rest = text.chars();
-        while let Some(c) = rest.next() {
-            match c {
-                '%' => match rest.next() {
-                    Some('%') => {}
-                    Some('*') => places += 1,
-                    _ => return false,
-                },
-                '\n' | '\r' | '\t' | '\x0C' => {}
-                c if c.is_control() => return false,
-                _ => {}
-            }
-        }
-        places == args.len()
+        is_backtick(self.tree, self.strings, id)
     }
 
     fn backtick(&mut self, id: Id) -> Print {
@@ -562,7 +559,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// An operand on one line, without its operator.
     fn single(&mut self, operand: Operand) -> Print {
-        let Expr::Number(number) = self.tree.expr(operand.value) else { return self.grouped(operand.grouped, operand.value) };
+        let Expr::Number(number) = self.tree.expr(operand.value) else {
+            return self.grouped(operand.grouped, operand.value);
+        };
         if operand.grouped {
             self.byte(b'(');
         }
@@ -727,17 +726,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// `lines`: every keyword starts a line, but a short `elseif` keeps its
     /// value beside it unless the source had it below.
-    fn select(&mut self, arms: List, other: Id, lines: bool) -> Print {
+    pub(super) fn select(&mut self, arms: List, other: Id, lines: bool) -> Print {
         self.put("if ");
         for (at, arm) in self.tree.list(arms).chunks(2).enumerate() {
             let (test, value) = (arm[0], arm[1]);
             if at != 0 {
                 self.keyword(" elseif ", lines)?;
             }
-            let mut split = lines && (at == 0 || {
-                let (test, value) = (self.source.of(test).last, self.source.of(value).first);
-                test != 0 && test < value
-            });
+            let mut split = lines
+                && (at == 0 || {
+                    let (test, value) = (self.source.of(test).last, self.source.of(value).first);
+                    test != 0 && test < value
+                });
             if lines && !split {
                 let beside = |p: &mut Self| {
                     p.part(test)?;
@@ -771,4 +771,43 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn part(&mut self, id: Id) -> Print {
         self.grouped(matches!(self.tree.expr(id), Expr::Select { .. }), id)
     }
+}
+
+fn is_string_format(tree: &Tree, strings: &[&[u8]], object: Id, name: Text) -> bool {
+    matches!(tree.expr(object), Expr::String(_)) && tree.text(strings, name) == b"format"
+}
+
+/// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
+/// placeholder takes any value, and every one has its argument.
+pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> bool {
+    let Expr::Method { object, name, args, count } = tree.expr(id) else { return false };
+    if !is_string_format(tree, strings, object, name) {
+        return false;
+    }
+    let args = tree.list(List { start: args, len: u32::from(count) });
+    // An open last argument may give no value, which `format` refuses.
+    if args.last().is_some_and(|&last| match tree.expr(last) {
+        Expr::Call { marks, .. } => !marks.single,
+        Expr::Method { .. } | Expr::VarArg => true,
+        _ => false,
+    }) {
+        return false;
+    }
+    let Expr::String(text) = tree.expr(object) else { return false };
+    let Ok(text) = std::str::from_utf8(tree.text(strings, text)) else { return false };
+    let mut places = 0;
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        match c {
+            '%' => match rest.next() {
+                Some('%') => {}
+                Some('*') => places += 1,
+                _ => return false,
+            },
+            '\n' | '\r' | '\t' | '\x0C' => {}
+            c if c.is_control() => return false,
+            _ => {}
+        }
+    }
+    places == args.len()
 }

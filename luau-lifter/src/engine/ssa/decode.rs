@@ -1,7 +1,7 @@
 //! Words to operations. What Luau writes as one step becomes one operation, and
 //! where a jump goes is written down beside it, as the word it lands on.
 
-use super::{labels::Loop, *};
+use super::{kinds::USUAL, labels::Loop, *};
 
 /// The fields of a word, whatever its layout.
 #[derive(Clone, Copy)]
@@ -16,6 +16,7 @@ pub(in crate::engine) struct Word {
 }
 
 impl From<Instruction> for Word {
+    #[inline]
     fn from(instruction: Instruction) -> Self {
         match instruction {
             Instruction::BC { op_code, a, b, c, aux } => Self { code: op_code, a, b, c, d: 0, aux },
@@ -31,6 +32,24 @@ const JUMPS: Ops = Ops::of(&[
     LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_FORNPREP,
     LOP_FORNLOOP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_FORGLOOP,
 ]);
+
+/// How many words an operation takes if it stands for itself and there is
+/// nothing to see to: no jump, no words that belong to it, no other name.
+const PLAIN: [u8; 256] = {
+    let plain = [
+        LOP_LOADNIL, LOP_LOADN, LOP_LOADK, LOP_MOVE, LOP_GETGLOBAL, LOP_GETUPVAL, LOP_CLOSEUPVALS, LOP_GETIMPORT,
+        LOP_GETTABLE, LOP_GETTABLEKS, LOP_GETTABLEN, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV,
+        LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK, LOP_SUBRK, LOP_DIVRK, LOP_AND, LOP_OR,
+        LOP_ANDK, LOP_ORK, LOP_CONCAT, LOP_NOT, LOP_MINUS, LOP_LENGTH, LOP_NEWTABLE, LOP_DUPTABLE, LOP_SETLIST,
+        LOP_GETVARARGS,
+    ];
+    let (mut sizes, mut at) = ([0; 256], 0);
+    while at < plain.len() {
+        sizes[plain[at] as usize] = 1 + plain[at].has_aux() as u8;
+        at += 1;
+    }
+    sizes
+};
 
 /// No jump, or no word.
 pub(super) const NOWHERE: u32 = u32::MAX;
@@ -73,20 +92,29 @@ impl Builder<'_, '_> {
         if entry {
             self.push(0, 0, LOP_NOP, Form::Dead, NOWHERE);
         }
-        let mut regions = self.ir.restored.iter().enumerate().peekable();
+        let mut region = 0;
+        let mut next_region = self.ir.restored.first().map_or(usize::MAX, |region| region.start.index());
         let mut fast: Option<Fast> = None;
         // Where the JUMPX before this word goes.
         let mut far = None;
         let mut acts = 0;
         let mut pc = 0;
         while pc < code.len() {
-            if let Some((at, region)) = regions.next_if(|(_, region)| region.start.index() <= pc) {
-                let end = region.end.index();
-                if region.start.index() != pc || end <= pc || end >= code.len() {
+            if pc >= next_region {
+                let end = self.ir.restored[region].end.index();
+                if next_region != pc || end <= pc || end >= code.len() {
                     return Err(Pc(pc as u32).fault("a call over words that are no copy"));
                 }
-                self.push(pc, end, LOP_CALL, Form::Restored(at as u32), NOWHERE);
+                self.push(pc, end, LOP_CALL, Form::Restored(region as u32), NOWHERE);
                 (pc, fast, acts) = (end, None, acts + 1);
+                region += 1;
+                next_region = self.ir.restored.get(region).map_or(usize::MAX, |region| region.start.index());
+                continue;
+            }
+            let plain = usize::from(PLAIN[opcode(code[pc]) as usize]);
+            if plain != 0 && fast.is_none() {
+                self.push(pc, pc + plain, opcode(code[pc]), Form::Plain, NOWHERE);
+                pc += plain;
                 continue;
             }
             let here = Pc(pc as u32);
@@ -117,7 +145,9 @@ impl Builder<'_, '_> {
                 LOP_LOADB if word.c != 0 => target = jump(i32::from(word.c)),
                 LOP_GETUDATAKS => op = LOP_GETTABLEKS,
                 LOP_SETUDATAKS => (op, acts) = (LOP_SETTABLEKS, acts + 1),
-                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER => acts += 1,
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER => {
+                    acts += 1;
+                }
                 LOP_CALL | LOP_CALLFB => {
                     op = LOP_CALL;
                     acts += u32::from(word.c == 1);
@@ -141,8 +171,8 @@ impl Builder<'_, '_> {
                         && let [Instruction::E { op_code: LOP_JUMPX, e }, over, ..] = code[pc + 1..]
                         && matches!(over, Instruction::AD { op_code, d: -2, .. } if JUMPS.has(op_code))
                     {
-                        (form, end) = (Form::Dead, pc + 2);
-                        self.push(pc, end, op, form, NOWHERE);
+                        end = pc + 2;
+                        self.push(pc, end, LOP_NOP, Form::Dead, NOWHERE);
                         (far, pc) = (Some((pc + 2).wrapping_add_signed(e as isize) as u32), end);
                         continue;
                     }
@@ -194,6 +224,10 @@ impl Builder<'_, '_> {
                 self.work.lead[target as usize] = true;
             }
             let id = self.push(pc, end, op, form, target);
+            if form == Form::Step {
+                let start = self.step_start(id);
+                self.work.lead[start] = true;
+            }
             self.ir.ops[id.index()].builtin = builtin;
             match op {
                 LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => self.work.headers.push(id),
@@ -204,6 +238,7 @@ impl Builder<'_, '_> {
                 _ => {}
             }
             if target != NOWHERE || op == LOP_RETURN {
+                self.work.lead[end] = true;
                 self.work.jumps.push(Jump { op: id, acts });
                 acts += u32::from(matches!(form, Form::For { .. } | Form::Plain) && !matches!(op, LOP_JUMP | LOP_LOADB));
             }
@@ -215,6 +250,18 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Where the block of a step begins: at the longer jump it was given, which
+    /// is where a `continue` goes.
+    pub(super) fn step_start(&self, step: OpId) -> usize {
+        let ir = &self.ir;
+        let pc = ir.op(step).pc.index();
+        match step.0.checked_sub(1).map(|before| ir.op(OpId(before))) {
+            // It is the only one that has a JUMPX in it.
+            Some(before) if before.end.0 == before.pc.0 + 2 && opcode(ir.code[pc - 1]) == LOP_JUMPX => before.pc.index(),
+            _ => pc,
+        }
+    }
+
     pub(super) fn decode(&mut self) -> Result<(), Fault> {
         self.words(false)?;
         if self.work.loops.iter().any(|lasting| lasting.head == 0) {
@@ -223,6 +270,7 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
+    #[inline(always)]
     fn push(&mut self, pc: usize, end: usize, code: OpCode, form: Form, target: u32) -> OpId {
         let ir = &mut self.ir;
         let id = OpId(ir.ops.len() as u32);
@@ -231,7 +279,7 @@ impl Builder<'_, '_> {
             end: Pc(end as u32),
             block: BlockId(0),
             code,
-            effect: Effect::Pure,
+            effect: if form == Form::Dead { Effect::Pure } else { USUAL[code as usize].effect },
             form,
             reads: Span::default(),
             writes: Span::default(),
@@ -240,7 +288,9 @@ impl Builder<'_, '_> {
             closure: SiteId::NONE,
             builtin: None,
         });
-        ir.by_pc.resize(end, id);
+        for _ in pc..end {
+            ir.by_pc.push(id);
+        }
         self.work.exits.push(target);
         id
     }

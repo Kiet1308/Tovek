@@ -1,0 +1,292 @@
+//! Variables that closures share. In the bytecode a closure shares a register:
+//! from the first CAPTURE REF on whatever is written there goes into the cell,
+//! until CLOSEUPVALS gives the register back. In the program it shares a
+//! variable, from one run of its declaration to the next. Both are the same if
+//!
+//! * every closure that shares the register shares this variable;
+//! * while the cell is open, all that is written into the register is stored in
+//!   the variable, before anything can look at it;
+//! * the variable is declared only while no cell of the register is open, and is
+//!   not used any more once its cell is closed;
+//! * no turn of a loop begins with a cell open that it makes itself.
+//!
+//! A closure that takes a copy of a value has the variable itself in the
+//! program. So nothing may be stored in that variable from then on.
+
+use super::*;
+
+/// The open cell of a register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Cell {
+    reg: Reg,
+    var: VarId,
+    /// 1 above the operation that wrote a value the variable does not have
+    /// yet.
+    owed: u32,
+}
+
+/// Two variables have it, each on one way.
+const BOTH: VarId = VarId(u32::MAX - 1);
+
+impl Checker<'_, '_> {
+    /// The variables that closures take or share.
+    pub(super) fn captures(&mut self) -> Result<(), Fault> {
+        for site in &self.ir.closures {
+            if site.captures.len() > UPVALUES {
+                return self.fault(site.op, "a function that takes more variables than it can have");
+            }
+            if !self.printed(site.op) {
+                continue;
+            }
+            for &capture in &self.ir.captures[site.captures.range()] {
+                let (Capture::Value(value) | Capture::Shared(value)) = capture else { continue };
+                let var = self.plan.variable[self.work.copies[value.index()].from.index()];
+                let Some(known) = self.work.vars.get_mut(var.index()) else {
+                    return self.fault(site.op, "a function that takes what is no variable");
+                };
+                if let Capture::Value(_) = capture {
+                    known.copied = site.op.0;
+                    continue;
+                }
+                let reg = self.ir.value(value).reg;
+                if known.shared != NONE && known.cell != reg {
+                    return self.fault(site.op, "one variable for the cells of two registers");
+                }
+                // Calls are written another way where one is an argument.
+                if !self.plan.vars[var.index()].shared {
+                    return self.fault(site.op, "a variable closures share without a mark");
+                }
+                (known.shared, known.cell, known.plain) = (site.op.0, reg, false);
+                self.shares = true;
+            }
+        }
+        // A call put back in a function inside names this one, whenever it runs.
+        for &(_, pc) in self.ir.called {
+            let made = self.ir.by_pc[pc.index()];
+            let var = self.plan.variable[self.ir.op(made).writes.start as usize];
+            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1) {
+                return self.fault(made, "a function that is called by a name it does not keep");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the program makes a closure. One that nothing reads is left out,
+    /// and nobody can tell what it took.
+    fn printed(&self, closure: OpId) -> bool {
+        self.plan.acts[closure.index()] != Act::Nothing && self.ir.block(self.ir.op(closure).block).live
+    }
+
+    /// The bytecode has run this operation. The program may run it later.
+    pub(super) fn passes(&mut self, id: OpId) -> Result<(), Fault> {
+        if !self.shares {
+            return Ok(());
+        }
+        let op = self.ir.op(id);
+        for at in op.writes.range() {
+            let value = ValueId(at as u32);
+            let Some(cell) = self.cell(self.ir.value(value).reg) else { continue };
+            let var = self.work.cells[cell].var;
+            let from = self.work.copies[at].from;
+            let stored = self.plan.variable[from.index()] == var;
+            let there = stored && {
+                let known = self.work.vars[var.index()];
+                known.declared && self.work.now[known.slot as usize].holds == from.0
+            };
+            if there {
+                self.work.cells[cell].owed = 0;
+            } else if stored {
+                self.work.cells[cell].owed = id.0 + 1;
+            } else if !self.partial(op, value, var) {
+                return self.fault(id, "another value in the register of a variable closures share");
+            }
+        }
+        if let Effect::Close(from) = op.effect {
+            self.settled_cells(id)?;
+            while let Some(&Cell { reg, var, .. }) = self.work.cells.last()
+                && reg >= from
+            {
+                self.work.cells.pop();
+                self.state = NONE;
+                if var != BOTH {
+                    self.close(var, id);
+                }
+            }
+        }
+        if op.closure.known() && self.printed(id) {
+            let site = self.ir.closures[op.closure.index()];
+            for &capture in &self.ir.captures[site.captures.range()] {
+                if let Capture::Shared(value) = capture {
+                    let from = self.work.copies[value.index()].from;
+                    let var = self.plan.variable[from.index()];
+                    let reg = self.ir.value(value).reg;
+                    // The variable is the register from here on, so it has to
+                    // hold the same already.
+                    if self.cell(reg).is_none() {
+                        self.look(var, from, id)?;
+                    }
+                    self.open_cell(reg, var, id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `x = a and b` computes `a` in the register of `x`, as it will again.
+    fn partial(&self, op: &Op, value: ValueId, var: VarId) -> bool {
+        let is = |id: &ChoiceId| {
+            let output = self.plan.choices[id.index()].output;
+            self.plan.variable[output.index()] == var && self.ir.inputs(output).contains(&value)
+        };
+        self.choice_at(op.block.0).is_some_and(|id| is(&id)) || self.choosing.known() && is(&self.choosing)
+    }
+
+    fn cell(&self, reg: Reg) -> Option<usize> {
+        self.work.cells.iter().position(|cell| cell.reg == reg)
+    }
+
+    fn open_cell(&mut self, reg: Reg, var: VarId, at: OpId) -> Result<(), Fault> {
+        match self.cell(reg) {
+            Some(cell) if self.work.cells[cell].var == var => Ok(()),
+            Some(_) => self.fault(at, "two variables for one cell"),
+            None => {
+                // The register had a cell for it before, and this is another.
+                let known = self.work.vars[var.index()];
+                if known.declared && self.work.now[known.slot as usize].done != 0 {
+                    return self.fault(at, "one variable for two cells of a register");
+                }
+                let place = self.work.cells.partition_point(|cell| cell.reg < reg);
+                self.work.cells.insert(place, Cell { reg, var, owed: 0 });
+                self.state = NONE;
+                Ok(())
+            }
+        }
+    }
+
+    /// Nobody can look at a cell before the variable has what it holds.
+    pub(super) fn shows_cells(&self, time: u32, op: OpId) -> Result<(), Fault> {
+        if self.work.cells.iter().any(|cell| cell.owed != 0 && values::when(OpId(cell.owed - 1)) < time) {
+            return self.fault(op, "a shared variable that gets its value too late");
+        }
+        Ok(())
+    }
+
+    pub(super) fn settled_cells(&self, op: OpId) -> Result<(), Fault> {
+        self.shows_cells(u32::MAX, op)
+    }
+
+    /// A variable is declared: its cell is a new one.
+    pub(super) fn renewed(&self, var: VarId, at: OpId) -> Result<(), Fault> {
+        if self.cell(self.work.vars[var.index()].cell).is_some() {
+            return self.fault(at, "a variable that is made anew while closures share its register");
+        }
+        Ok(())
+    }
+
+    /// The operation that writes a stored value into the cell.
+    pub(super) fn kept_in_cell(&mut self, var: VarId, value: ValueId, from: OpId) -> Result<OpId, Fault> {
+        let reg = self.work.vars[var.index()].cell;
+        let Some(cell) = self.cell(reg) else { return Ok(from) };
+        self.work.cells[cell].owed = 0;
+        if self.ir.value(value).reg == reg {
+            return Ok(self.ir.maker(value).unwrap_or(from));
+        }
+        // A copy behind it brings it there.
+        for at in from.0 + 1..self.ir.ops.len() as u32 {
+            let op = self.ir.op(OpId(at));
+            if op.code == LOP_MOVE
+                && op.writes.range().any(|made| {
+                    self.work.copies[made].from == value && self.ir.values[made].reg == reg
+                })
+            {
+                return Ok(OpId(at));
+            }
+            if values::acts(op) {
+                break;
+            }
+        }
+        self.fault(from, "a shared variable with a value its register never has")
+    }
+
+    /// What a closure takes. It reads copies now; what it shares it only knows.
+    pub(super) fn captured(&mut self, id: OpId) -> Result<(), Fault> {
+        let op = self.ir.op(id);
+        let captures = self.ir.closures[op.closure.index()].captures;
+        let mut index = op.reads.start as usize;
+        for &capture in &self.ir.captures[captures.range()] {
+            let (Capture::Value(raw) | Capture::Shared(raw)) = capture else { continue };
+            let wanted = self.plan.reads[index];
+            index += 1;
+            let copied = matches!(capture, Capture::Value(_));
+            let var = self.plan.variable[wanted.index()];
+            let known = self.work.vars[var.index()];
+            if copied && known.shared != NONE {
+                return self.fault(id, "a function that takes a copy of what others change");
+            }
+            if raw.0 == op.writes.start {
+                // It has itself once the statement has stored it.
+                if self.plan.acts[id.index()] != Act::Store || self.at != id || self.plan.variable[raw.index()] != var {
+                    return self.fault(id, "a function that has itself where it is not stored");
+                }
+                if copied {
+                    self.own = var;
+                }
+                continue;
+            }
+            if copied {
+                self.look(var, wanted, id)?;
+                self.close(var, id);
+            } else if !known.declared {
+                return self.fault(id, "a function that shares a variable that is not there");
+            }
+        }
+        Ok(())
+    }
+
+    /// A loop begins. From its second turn on the closures it makes are there
+    /// from the start.
+    pub(super) fn ahead(&mut self, from: u32, to: u32) -> Result<(), Fault> {
+        let first = self.ir.closures.partition_point(|site| site.op.0 < from);
+        for site in self.ir.closures[first..].iter().take_while(|site| site.op.0 < to) {
+            if !self.printed(site.op) {
+                continue;
+            }
+            for &capture in &self.ir.captures[site.captures.range()] {
+                let (Capture::Value(value) | Capture::Shared(value)) = capture else { continue };
+                let var = self.plan.variable[self.work.copies[value.index()].from.index()];
+                // Those the loop declares are new on every turn.
+                if !self.work.vars.get(var.index()).is_some_and(|known| known.declared) {
+                    continue;
+                }
+                if let Capture::Shared(_) = capture {
+                    self.open_cell(self.ir.value(value).reg, var, site.op)?;
+                } else {
+                    self.close(var, site.op);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cells that are open on any way are open.
+    pub(super) fn meet_cells(&mut self, others: Span) {
+        let work = &mut *self.work;
+        for &other in &work.kept_cells[others.range()] {
+            let place = work.cells.partition_point(|cell| cell.reg < other.reg);
+            match work.cells.get_mut(place).filter(|cell| cell.reg == other.reg) {
+                Some(cell) if cell.var != other.var => cell.var = BOTH,
+                Some(_) => {}
+                None => work.cells.insert(place, other),
+            }
+        }
+    }
+
+    /// At the end of a turn no cell is open that was not at its start.
+    pub(super) fn same_cells(&self, start: Span, end: OpId) -> Result<(), Fault> {
+        let start = &self.work.kept_cells[start.range()];
+        if self.work.cells.iter().all(|cell| start.contains(cell)) {
+            return Ok(());
+        }
+        self.fault(end, "a variable that all turns of a loop share but each one makes anew")
+    }
+}

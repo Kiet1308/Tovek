@@ -41,8 +41,16 @@ impl<'a> Source<'a> {
             let mut lines = tree.expr_lines[at];
             let mut end = PLAIN;
             match *expr {
-                Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
-                | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) => {}
+                Expr::Nil
+                | Expr::True
+                | Expr::False
+                | Expr::VarArg
+                | Expr::Number(_)
+                | Expr::Integer(_)
+                | Expr::String(_)
+                | Expr::Vector(_)
+                | Expr::Local(_)
+                | Expr::Global(_) => {}
                 Expr::Function(function) => {
                     lines.include(from(tree.functions[function.index()].lines, lines.first));
                     end = ASK;
@@ -173,7 +181,9 @@ impl<'a> Source<'a> {
                 match simple {
                     _ if start == 0 => 0,
                     Stmt::Call(call) => start.max(self.end(call, start, next)),
-                    Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => end_of_all(values, start),
+                    Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => {
+                        end_of_all(values, start)
+                    }
                     Stmt::Compound { value, .. } => {
                         let start = start.max(tree.lines_at(statement).last);
                         start.max(self.end(value, start, next))
@@ -265,7 +275,9 @@ impl<'a> Source<'a> {
                     id = first;
                 }
                 Expr::Table { items } => return end.max(self.end_of_table(id, items, start, next)),
-                Expr::Function(function) => return end.max(self.end_of_function(&self.tree.functions[function.index()], start, next)),
+                Expr::Function(function) => {
+                    return end.max(self.end_of_function(&self.tree.functions[function.index()], start, next));
+                }
                 Expr::Field { base: value, .. } | Expr::Unary { value, .. } | Expr::One(value) => id = value,
                 Expr::Binary { op: Binary::Concat, left, right } => {
                     end = end.max(self.end(left, start, next));
@@ -368,14 +380,17 @@ impl<'a> Source<'a> {
             return false;
         }
         let object = self.tree.bare(object);
-        let (Expr::Call { args, count, .. } | Expr::Method { args, count, .. }) = self.tree.expr(object) else { return false };
+        let (Expr::Call { args, count, .. } | Expr::Method { args, count, .. }) = self.tree.expr(object) else {
+            return false;
+        };
         // Entries without lines hide where a constructor ends.
-        let last = List { start: args, len: u32::from(count) }.last();
-        if last.is_some_and(|last| matches!(self.tree.expr(self.tree.args[last]), Expr::Table { .. })) {
+        let args = List { start: args, len: u32::from(count) };
+        if args.last().is_some_and(|last| matches!(self.tree.expr(self.tree.args[last]), Expr::Table { .. })) {
             return false;
         }
-        let (start, line) = (self.of(object).first, self.tree.lines_of(call).first);
-        start != 0 && line != 0 && line > self.end(object, start, line)
+        let (start, line) = (self.tree.lines_of(object).last, self.tree.lines_of(call).first);
+        // What the object is called on ends above it.
+        start != 0 && line != 0 && line > self.end_of_arguments(object, args, start, line)
     }
 
     // ---- tables
@@ -404,7 +419,10 @@ impl<'a> Source<'a> {
                 (0, _) => {
                     if at >= run.0 {
                         let known = (at..items.len()).find(|&known| items[known].line != 0);
-                        run = (known.unwrap_or(items.len()), known.is_some_and(|known| items[known].line <= end + (known - at) as u32));
+                        run = (
+                            known.unwrap_or(items.len()),
+                            known.is_some_and(|known| items[known].line <= end + (known - at) as u32),
+                        );
                     }
                     if run.1 { end } else { end + 1 }
                 }
@@ -429,7 +447,9 @@ impl<'a> Source<'a> {
     /// How many `[key] = nil` stand before the entries of a table whose stores
     /// all have lines but theirs.
     fn padding(&self, items: &[Item]) -> usize {
-        let pads = |item: &&Item| matches!(item.key, Key::Value(_)) && item.line == 0 && self.tree.expr(item.value) == Expr::Nil;
+        let pads = |item: &&Item| {
+            matches!(item.key, Key::Value(_)) && item.line == 0 && self.tree.expr(item.value) == Expr::Nil
+        };
         items.iter().take_while(pads).count()
     }
 
@@ -458,7 +478,9 @@ impl<'a> Source<'a> {
         for item in items {
             match self.tree.expr(item.value) {
                 // The store of an entry below the first line carries its own.
-                Expr::Local(_) | Expr::Global(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Unary { .. } => return Some(false),
+                Expr::Local(_) | Expr::Global(_) | Expr::Field { .. } | Expr::Index { .. } | Expr::Unary { .. } => {
+                    return Some(false);
+                }
                 _ => constant = constant && next > start && self.tree.is_constant(item.value),
             }
         }
@@ -509,11 +531,17 @@ impl Tree {
     pub(super) fn is_literal(&self, id: Id) -> bool {
         matches!(
             self.expr(id),
-            Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
+            Expr::Nil
+                | Expr::True
+                | Expr::False
+                | Expr::Number(_)
+                | Expr::Integer(_)
+                | Expr::String(_)
+                | Expr::Vector(_)
         )
     }
 
-    fn is_leaf(&self, id: Id) -> bool {
+    pub(super) fn is_leaf(&self, id: Id) -> bool {
         self.is_literal(id) || matches!(self.expr(id), Expr::Local(_) | Expr::Global(_) | Expr::VarArg)
     }
 
