@@ -32,7 +32,6 @@ impl Checker<'_, '_> {
         let (flag, further) = match how {
             How::Flag(flag) => (flag, false),
             How::Further(flag) => (flag, true),
-            _ => return self.fault(at, "a jump past code"),
         };
         let other = |flag: &Var| flag.home != Home::At(OpId::NONE);
         if self.plan.vars.get(flag.index()).is_none_or(other) || self.work.vars[flag.index()].values != 0 || tail < body || join < tail {
