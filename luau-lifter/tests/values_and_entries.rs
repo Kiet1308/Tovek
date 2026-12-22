@@ -64,9 +64,10 @@ fn a_loop_left_at_once_is_still_a_loop() {
 #[test]
 fn a_power_the_vm_computed_keeps_its_last_bit() {
     outputs(include_bytes!("fixtures/computed_powers.luaubc"), |source| {
-        assert!(source.contains("print(-0.5039302255187422, "), "{source}");
+        // The variable is stored again, so the VM computes this one as well.
+        assert!(source.contains("v = (-(v / math.pi)) ^ 3\n"), "{source}");
         // `sqrt(-0)`, and a power both make the same of.
-        assert!(source.contains("print(-0, v3)\n") && source.contains("print(v3 ^ 3)"), "{source}");
+        assert!(source.contains("v2 ^= 0.5\n") && source.contains("v3 ^= 3\n"), "{source}");
     });
 }
 
