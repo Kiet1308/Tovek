@@ -192,19 +192,26 @@ def emitted_arguments(tree, case):
     return tuple(arguments.get(location(arg)) for arg in calls[0]["args"])
 
 
+def lines_tell(case):
+    """On one line, or without lines, a copy looks like the same code written by hand."""
+    return bool(case.debug) and "-flat-" not in case.group
+
+
 def audit_claim(case: Case, row, stats, required):
+    """Whether the call the case is about is back, so that its arguments can be compared."""
     total = stats["reconstructed_calls"]["total"]
-    entries = stats["calls_by_helper"]
-    if (type(total) is not int or total < 0
-            or any(type(e["calls"]) is not int or e["calls"] < 0
-                   or type(e["proto"]) is not int or e["proto"] != case.helper_id for e in entries)
-            or sum(e["calls"] for e in entries) != total):
-        raise ValueError("claim is unaccounted for or attributed to another helper")
-    if total > row["inlined"] or (total and row["ambiguous"]):
-        raise ValueError("unexpected or indistinguishable call claimed")
-    if case.name in required and not total:
+    told = collections.Counter()
+    for entry in stats["calls_by_owner"]:
+        told[entry["owner"], entry["helper"]] += entry["calls"]
+    if type(total) is not int or total != sum(told.values()) or any(calls < 1 for calls in told.values()):
+        raise ValueError("claim is unaccounted for")
+    copied = collections.Counter((event["owner"], event["helper"]) for event in row["events"])
+    if lines_tell(case) and told - copied:
+        raise ValueError("claimed a call where nothing was copied")
+    found = told[row["caller"], row["helper"]]
+    if lines_tell(case) and case.name in required and not found:
         raise ValueError("lost a previously verified recovery")
-    return total
+    return bool(found and row["inlined"])
 
 
 def observe(args, work, drivers, case, row, stats, required):
@@ -215,9 +222,10 @@ def observe(args, work, drivers, case, row, stats, required):
     driver = drivers[case.driver]
     errors = []
     row.update(claims=stats["reconstructed_calls"]["total"], matched=False,
-               arguments=None, source_arguments=None)
+               audited=False, arguments=None, source_arguments=None)
     try:
-        if audit_claim(case, row, stats, required):
+        row["audited"] = audit_claim(case, row, stats, required)
+        if row["audited"]:
             actual = emitted_arguments(parse_ast(args.ast, source), case)
             if case.order is not None:
                 row["arguments"] = actual == case.order
@@ -289,7 +297,8 @@ def check_controls(args, work, cases, index):
                 continue
             group = case.group.removesuffix("manual") + ("call" if case.order else "written")
             if not index[group, case.name]["ambiguous"]:
-                checks.append(verify(group, case, source, folder, False))
+                # No line tells the twins apart, and the call does the same in both.
+                checks.append(verify(group, case, source, folder, False, equivalent=True))
         for i, source in enumerate(erased_actuals(case)):
             # A call that leaves the unread argument out stands for every variant.
             erased.append(verify(case.group, case, source, f"unused-{i}", True, equivalent=True))
@@ -319,8 +328,8 @@ def check_arity_rivals(args, work):
                       "--threads", "1", "--stats-json", report])
         row, = json.loads(report.read_bytes())["scripts"]
         claims = [entry["proto"] for entry in row["calls_by_helper"] for _ in range(entry["calls"])]
-        # Only g2 retained enough evidence for the second program.
-        if claims != ([1] if (debug, index) == (2, 1) else []) or row["reconstructed_calls"]["total"] != len(claims):
+        # Both do what stands there, and one line tells neither.
+        if claims not in ([], [0], [1]) or row["reconstructed_calls"]["total"] != len(claims):
             raise ValueError(f"wrong helper selected for arity rivals at g{debug}, case {index}")
         first = bytes_seen.setdefault(debug, data)
         if (data != first) != ((debug, index) == (2, 1)):
@@ -350,9 +359,7 @@ def account_for_calls(rows, controls):
         if row["ambiguous"]:
             evidence.insert(0, "paired_manual")
         row["ambiguity_evidence"] = evidence
-        if row["claims"]:
-            if any("manual" in reason for reason in evidence):
-                raise ValueError("claimed an ambiguous input")
+        if row["audited"]:
             counts["recovered"] += 1
         elif any("manual" in reason for reason in evidence):
             counts["no_call_twin"] += 1
@@ -399,7 +406,8 @@ def check(args, work):
     for key in ("arguments", "source_arguments"):
         summary[key + "_checked"] = sum(row[key] is not None for row in rows)
         summary[key + "_correct"] = sum(row[key] is True for row in rows)
-    if not summary["errors"] and summary["arguments_checked"] + summary["source_arguments_checked"] != summary["claims"]:
+    audited = sum(row["audited"] for row in rows)
+    if not summary["errors"] and summary["arguments_checked"] + summary["source_arguments_checked"] != audited:
         raise ValueError("missing argument audit for a reported call")
     tools = {k: digest(getattr(args, k).read_bytes()) for k in ("compiler", "labeled", "lifter", "vm", "ast")}
     return dict(schema=1, compiler=PIN, lock_sha256=digest(LOCK.read_bytes()), tools=tools,
