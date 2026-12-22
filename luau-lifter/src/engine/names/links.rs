@@ -103,8 +103,14 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         let parameters = &tree.bindings[tree.functions[function.index()].parameters.range()];
         for (index, &parameter) in parameters.iter().enumerate().skip(skipped) {
             let argument = arguments.get(index - skipped).copied();
-            if kind == RESTORED && argument.is_some_and(|value| matches!(namer.bare(value), Expr::String(_) | Expr::Number(_)
-                | Expr::True | Expr::False | Expr::Nil)) {
+            if kind == RESTORED
+                && argument.is_some_and(|value| {
+                    matches!(
+                        namer.bare(value),
+                        Expr::String(_) | Expr::Number(_) | Expr::True | Expr::False | Expr::Nil
+                    )
+                })
+            {
                 continue;
             }
             let wanted = namer.named[parameter.index()].rank < SETTLED;
@@ -113,10 +119,12 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 votes[parameter.index()][usize::from(guess)].hear(kind, said);
             }
             if let Some(local) = argument.and_then(|value| namer.local(value))
-                && namer.named[local.index()].rank < SETTLED && namer.census.bindings[local.index()].stores <= 1
+                && namer.named[local.index()].rank < SETTLED
+                && namer.census.bindings[local.index()].stores <= 1
                 && !guess
                 && let named = namer.named[parameter.index()]
-                && named.rank > TYPE && namer.sure(named)
+                && named.rank > TYPE
+                && namer.sure(named)
             {
                 votes[local.index()][2].hear(WRITTEN, Some(named));
             }
@@ -134,11 +142,15 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         for (vote, highest) in [(passed, 49), (filled, 30), (guessed, 24)] {
             // That two are of a kind says less than any name.
             let held = if best.noun || best.rank == 0 { best.rank } else { TYPE };
-            if let Some(Some(name)) = vote.said.on() && vote.rank.min(highest) > held {
+            if let Some(Some(name)) = vote.said.on()
+                && vote.rank.min(highest) > held
+            {
                 best = Named { name, rank: vote.rank.min(highest), noun: vote.noun };
             }
         }
-        if let Some(own) = namer.returned(local) && own.rank > best.rank {
+        if let Some(own) = namer.returned(local)
+            && own.rank > best.rank
+        {
             best = Named { name: namer.pool.word(own.name), rank: own.rank, noun: own.noun };
         }
         if best != known {
@@ -192,7 +204,8 @@ impl Namer<'_> {
         // `getScanRoots` returns `roots` on every path: they are scan roots.
         let binding = &self.census.bindings[local.index()];
         let Home::Local { .. } = binding.home else { return None };
-        if let Some(used) = self.census.uses(local).iter().find(|used| used.kind == Kind::Returned && used.other == Id(1))
+        if let Some(used) =
+            self.census.uses(local).iter().find(|used| used.kind == Kind::Returned && used.other == Id(1))
             && self.always_returned(FnId(used.function), local)
             && let Some(name) = self.function_name(FnId(used.function)).and_then(words::of_maker)
         {
@@ -291,8 +304,12 @@ impl<'t> Values<'t> for Filled<'_, 't> {
     type Value = Id;
 
     fn is(&self, value: Id) -> Is<'t, Id> {
-        let given = self.namer.local(value).and_then(|local| self.parameters.iter().position(|&parameter| parameter == local))
-            .and_then(|at| self.arguments.get(at)).map(|&argument| self.namer.is(argument));
+        let given = self
+            .namer
+            .local(value)
+            .and_then(|local| self.parameters.iter().position(|&parameter| parameter == local))
+            .and_then(|at| self.arguments.get(at))
+            .map(|&argument| self.namer.is(argument));
         given.filter(|given| matches!(given, Is::String(_))).unwrap_or_else(|| self.namer.is(value))
     }
 

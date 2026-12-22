@@ -463,9 +463,12 @@ impl Parser {
             self.names.push(text);
             parameters.push(("self", Local(self.tree.locals.len() as u32 - 1)));
         }
+        let mut vararg = false;
         self.want("(");
         while !self.eat(")") {
-            if !self.eat("...") {
+            if self.eat("...") {
+                vararg = true;
+            } else {
                 parameters.push(self.declare());
             }
             self.eat(",");
@@ -476,7 +479,7 @@ impl Parser {
         let body = self.block();
         self.want("end");
         self.scope.truncate(depth);
-        self.tree.functions[id.index()] = Function { parameters, body, name, ..self.tree.functions[0] };
+        self.tree.functions[id.index()] = Function { parameters, vararg, body, name, ..self.tree.functions[0] };
         self.push(Expr::Function(id))
     }
 }

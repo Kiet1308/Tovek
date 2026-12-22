@@ -17,7 +17,10 @@ use crate::{
 /// What `value` calls itself, if that is worth a variable. `known` says what a
 /// value without an operation is called: a parameter, a join, an upvalue.
 pub(in crate::engine) fn meaningful(
-    program: &Program<'_>, ir: &Ir<'_>, value: ValueId, known: &dyn Fn(ValueId) -> Option<&'static str>,
+    program: &Program<'_>,
+    ir: &Ir<'_>,
+    value: ValueId,
+    known: &dyn Fn(ValueId) -> Option<&'static str>,
 ) -> Option<Own> {
     let registers = Registers { program, ir, known };
     let own = match ir.maker(value).map(|op| (op, ir.op(op).writes)) {
@@ -100,7 +103,9 @@ impl<'a> Registers<'_, 'a> {
                 return match (self.ir.op(id).code, self.ir.word(id)) {
                     (LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ, _) => Is::Binary(op, read(0), read(1)),
                     (LOP_JUMPXEQKS | LOP_JUMPXEQKN, _) => Is::Binary(op, read(0), Part::Constant(id)),
-                    (LOP_JUMPXEQKB, Instruction::AD { aux, .. }) => Is::Binary(op, read(0), Part::Boolean(aux & 1 != 0)),
+                    (LOP_JUMPXEQKB, Instruction::AD { aux, .. }) => {
+                        Is::Binary(op, read(0), Part::Boolean(aux & 1 != 0))
+                    }
                     _ => Is::Other,
                 };
             }
@@ -120,10 +125,14 @@ impl<'a> Registers<'_, 'a> {
             (LOP_GETUPVAL, _) => Is::Variable,
             (LOP_GETTABLEKS, _) => Is::Field { base: read(0), key: self.key(id) },
             (LOP_GETTABLE, _) => Is::Index { base: read(0), key: read(1) },
-            (LOP_GETTABLEN, Instruction::BC { c, .. }) => Is::Index { base: read(0), key: Part::Number(f64::from(c) + 1.0) },
+            (LOP_GETTABLEN, Instruction::BC { c, .. }) => {
+                Is::Index { base: read(0), key: Part::Number(f64::from(c) + 1.0) }
+            }
             (LOP_CALL, _) => Is::Call { callee: read(0), count },
             (LOP_NAMECALL, _) => Is::Method { object: read(0), name: self.key(id), count },
-            (LOP_NEWCLOSURE | LOP_DUPCLOSURE, _) if op.closure.known() => self.named(self.ir.closures[op.closure.index()].child),
+            (LOP_NEWCLOSURE | LOP_DUPCLOSURE, _) if op.closure.known() => {
+                self.named(self.ir.closures[op.closure.index()].child)
+            }
             (LOP_NEWTABLE | LOP_DUPTABLE, _) => Is::Table,
             (LOP_GETVARARGS, _) => Is::Rest,
             (LOP_LENGTH, _) => Is::Length(read(0)),

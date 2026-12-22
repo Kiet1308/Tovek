@@ -12,7 +12,7 @@
 pub(in crate::engine) mod again;
 mod alike;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{select::*, *};
 use alike::{Alike, find_repeats};
@@ -21,6 +21,9 @@ use alike::{Alike, find_repeats};
 pub(in crate::engine) struct Scratch {
     /// Numbers are taken to be no NaN: `not (a < b)` is `a >= b`.
     pub no_nan: bool,
+    /// The line of the header of the block that closes next, zero for the first
+    /// of a script; [`UNKNOWN`] unless somebody tells.
+    pub above: u32,
     pub select: select::Scratch,
     /// The arms of the `if`s among the drafts. Those of one are a run, the last
     /// one first: a chain of `elseif` grows at its front.
@@ -33,6 +36,8 @@ pub(in crate::engine) struct Scratch {
     lists: Vec<List>,
 }
 
+/// No line of the source.
+const UNKNOWN: u32 = u32::MAX;
 /// With more variables than this in a function nothing leaves a scope for a
 /// wider one: Luau takes 200 at a time.
 const ROOMY: usize = 150;
@@ -56,6 +61,7 @@ impl Builder<'_, '_> {
             todo: &mut shape.todo,
             done: &mut shape.done,
             lists: &mut shape.lists,
+            above: std::mem::replace(&mut shape.above, UNKNOWN),
             no_nan: shape.no_nan,
             roomy: self.plan.vars.len() <= ROOMY,
         }
@@ -120,6 +126,9 @@ impl Builder<'_, '_> {
 
     /// Moves `drafts[start..]` into the tree.
     pub(super) fn close_block(&mut self, start: usize, around: Around) -> List {
+        if around == Around::Function {
+            self.work.shape.above = self.tree.functions[self.function.index()].lines.first;
+        }
         let mut shaper = self.shaper();
         let end = shaper.drafts.len();
         let body = shaper.close(start, end, around).list;
@@ -155,6 +164,8 @@ struct Shaper<'x> {
     todo: &'x mut Vec<Draft>,
     done: &'x mut Vec<Draft>,
     lists: &'x mut Vec<List>,
+    /// See [`Scratch::above`].
+    above: u32,
     no_nan: bool,
     roomy: bool,
 }
@@ -202,6 +213,7 @@ impl Shaper<'_> {
         }
         if other < self.drafts.len() && leaves(self, other) && self.roomy {
             // What follows an arm that leaves needs no `else`.
+            self.above = header.last;
             let then = self.close(arm, other, Around::Arm);
             self.drafts[arm] = self.one_arm(test, line, header, then);
             self.drafts.drain(arm + 1..other);
@@ -229,6 +241,7 @@ impl Shaper<'_> {
             taken += 1;
         }
         let rest = if taken < end { Some(self.close(taken, end, Around::Arm)) } else { None };
+        self.above = header.last;
         let then = self.close(arm, other, Around::Arm);
         let mut span = self.with_end(header, then);
         let mut size = 1 + then.size;
@@ -245,6 +258,15 @@ impl Shaper<'_> {
             leaves &= rest.leaves;
         }
         let run = self.run(other, taken);
+        // `elseif not a then break else .. end` is `elseif a then .. else break`.
+        if rest.is_some()
+            && let Some(last) = self.arms.get_mut(run)
+            && last.body.len == 1
+            && is_negative(self.tree, last.test)
+        {
+            last.test = negate(self.tree, last.test, Use::Test, self.no_nan);
+            std::mem::swap(&mut last.body, &mut alternative);
+        }
         self.arms.push(Arm { test, body: then.list, line });
         let arms = List { start: run as u32, len: (self.arms.len() - run) as u32 };
         self.drafts.truncate(arm);
@@ -382,9 +404,12 @@ impl Shaper<'_> {
     /// A loop around `drafts[start..]`; `test` is its condition.
     fn enclose(&mut self, start: usize, around: Around, test: Id, stmt: impl FnOnce(List) -> Stmt) {
         let end = self.drafts.len();
+        let header = if test == NONE { Lines::default() } else { lines_in(self.tree, test) };
+        if around == Around::Loop && header.known() {
+            self.above = header.last;
+        }
         let body = self.close(start, end, around);
         self.drafts.truncate(start);
-        let header = if test == NONE { Lines::default() } else { lines_in(self.tree, test) };
         let mut span = header;
         span.include(if around == Around::Loop { self.with_end(header, body) } else { body.span });
         self.drafts.push(Draft { stmt: stmt(body.list), lines: Lines::default(), span, size: body.size + 1, leaves: false });
@@ -492,7 +517,8 @@ impl Shaper<'_> {
             self.tree.stmt_lines.push(lines);
             self.closed.push(Closed { span, size, leaves });
         }
-        if again && let Some(list) = find_repeats(self.tree, self.closed, body.list) {
+        let above = std::mem::replace(&mut self.above, UNKNOWN);
+        if again && let Some(list) = find_repeats(self.tree, self.closed, body.list, above) {
             body.list = list;
             body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
         }

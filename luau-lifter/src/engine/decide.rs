@@ -235,8 +235,10 @@ pub(in crate::engine) struct Literal {
 /// `a, b = b, a`, `t.x, u = f()`: stores that are one statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Multiple {
-    /// The stores in order, a run of [`Plan::stores`]. A MOVE stores into the
-    /// variable of its result, a SET* into its table.
+    /// The stores as they are written, a run of [`Plan::stores`]; the statement
+    /// stands at the last of them by operation. A MOVE stores into the
+    /// variable of its result, a SET* into its table, and any other operation
+    /// stores what it makes itself.
     pub stores: Span,
     /// The call whose results they take, or none if each has a value.
     pub call: OpId,
@@ -347,6 +349,15 @@ pub(in crate::engine) struct Ranges {
     pub of: Vec<u32>,
 }
 
+impl Multiple {
+    /// Whether a store makes its value itself.
+    pub fn makes(ir: &Ir<'_>, store: OpId) -> bool {
+        use crate::op_code::OpCode::*;
+        let op = ir.op(store);
+        op.writes.len() == 1 && op.code != LOP_MOVE
+    }
+}
+
 impl Plan {
     pub fn operands(&self, op: &Op) -> &[ValueId] {
         &self.reads[op.reads.range()]
@@ -417,10 +428,11 @@ pub(in crate::engine) fn decide(
         control(program, ir, work, &mut plan)?;
         let Workspace { operands, ranges, webs, variables, order, .. } = &mut *work;
         variables.find(program, ir, style, operands, webs, &mut plan, ranges);
-        assign::find(ir, operands, variables, &mut plan);
-        variables.stores(ir, &plan);
         let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
         walk.settle();
+        if order.stuck {
+            return Err(Pc(0).fault("an order no statements can have"));
+        }
         // A statement inside a condition or a chosen value ends it there, and
         // one inside a literal can end that. Each does so once.
         if order.cuts.is_empty() && order.closes.is_empty() {

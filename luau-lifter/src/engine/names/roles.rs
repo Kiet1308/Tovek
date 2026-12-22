@@ -3,13 +3,13 @@
 //! when all uses it looks at agree, and a word that only tells the kind of
 //! thing (`list`, `callback`) stands below everything that names it.
 
+use super::api;
 use super::{
     Agreed, Best, Namer,
     own::{self, Is, Own, TYPE, Values},
     uses::{Home, Kind, LEAVES, Place, THROUGH, Use},
     words,
 };
-use super::api;
 use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
@@ -42,8 +42,17 @@ fn field(name: &str) -> u32 {
         "UserId" => USER_ID,
         "DisplayName" => DISPLAY_NAME,
         "Keypoints" => KEYPOINTS,
-        "Archivable" | "AncestryChanged" | "ChildAdded" | "ChildRemoved" | "DescendantAdded" | "DescendantRemoving"
-        | "Destroying" | "PrimaryPart" | "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "Humanoid" => ONLY_INSTANCE,
+        "Archivable"
+        | "AncestryChanged"
+        | "ChildAdded"
+        | "ChildRemoved"
+        | "DescendantAdded"
+        | "DescendantRemoving"
+        | "Destroying"
+        | "PrimaryPart"
+        | "AssemblyLinearVelocity"
+        | "AssemblyAngularVelocity"
+        | "Humanoid" => ONLY_INSTANCE,
         "ClassName" => ONLY_INSTANCE | PROPERTY,
         "Parent" => PARENT,
         "CFrame" => PROPERTY | CFRAME,
@@ -126,7 +135,9 @@ impl Shape {
     }
 
     fn note(&mut self, field: Text) {
-        if !self.different.contains(&Some(field)) && let Some(free) = self.different.iter_mut().find(|seen| seen.is_none()) {
+        if !self.different.contains(&Some(field))
+            && let Some(free) = self.different.iter_mut().find(|seen| seen.is_none())
+        {
             *free = Some(field);
         }
     }
@@ -190,7 +201,10 @@ impl<'t> Namer<'t> {
                 Kind::Key => shape.key = true,
                 Kind::Callee => shape.called = true,
                 Kind::Length => shape.measured = true,
-                Kind::Iterated => shape.iterated |= used.slot == 0 || matches!(self.census.bindings[local.index()].home, Home::Local { .. }),
+                Kind::Iterated => {
+                    shape.iterated |=
+                        used.slot == 0 || matches!(self.census.bindings[local.index()].home, Home::Local { .. })
+                }
                 Kind::TypeTest => shape.types |= tested_type(self.text(used.text())),
                 Kind::Receiver => {
                     let Expr::Method { name, .. } = self.tree.expr(used.node) else { continue };
@@ -203,11 +217,18 @@ impl<'t> Namer<'t> {
                         "IsA" => classes.extend(first.and_then(|first| self.string(first))),
                         "New" if first.is_some_and(|first| self.string(first).is_some()) => best.offer("scope", 50),
                         // What takes a function or a new thing to keep cleans up.
-                        "Add" if first.is_some_and(|first| matches!(self.bare(first),
-                            Expr::Function(_) | Expr::Call { .. } | Expr::Method { .. })) => best.offer("maid", 41),
-                        _ => if let Some((name, rank)) = api::receiver(name) {
-                            best.offer(name, rank);
-                        },
+                        "Add"
+                            if first.is_some_and(|first| {
+                                matches!(self.bare(first), Expr::Function(_) | Expr::Call { .. } | Expr::Method { .. })
+                            }) =>
+                        {
+                            best.offer("maid", 41)
+                        }
+                        _ => {
+                            if let Some((name, rank)) = api::receiver(name) {
+                                best.offer(name, rank);
+                            }
+                        }
                     }
                 }
                 Kind::Argument => {
@@ -233,14 +254,20 @@ impl<'t> Namer<'t> {
                         },
                         Expr::Call { callee, count, .. } => {
                             let Some((library, name)) = own::member(self, callee) else { continue };
-                            shape.iterated |= slot == 0 && library.is_empty() && matches!(name, "pairs" | "next" | "ipairs");
+                            shape.iterated |=
+                                slot == 0 && library.is_empty() && matches!(name, "pairs" | "next" | "ipairs");
                             shape.string |= slot == 0 && library == "string" && api::of_string(name);
                             // Asked for by name, it is one.
-                            if self.told[local.index()] && library.is_empty() && match name {
-                                "require" => true,
-                                "pcall" => slot == 1 && self.is(self.arguments(used.node)[0]) == Is::Global(b"require"),
-                                _ => false,
-                            } {
+                            if self.told[local.index()]
+                                && library.is_empty()
+                                && match name {
+                                    "require" => true,
+                                    "pcall" => {
+                                        slot == 1 && self.is(self.arguments(used.node)[0]) == Is::Global(b"require")
+                                    }
+                                    _ => false,
+                                }
+                            {
                                 best.offer("name", 43);
                             }
                             match name {
@@ -281,34 +308,48 @@ impl<'t> Namer<'t> {
                 Kind::Limit => match self.tree.stmts[used.node.index()] {
                     _ if used.slot == 0 => {}
                     Stmt::Count { .. } if used.slot == 2 => best.offer("step", 30),
-                    Stmt::Count { from, step, .. } if self.bare(from) == Expr::Number(1.0) && step == NONE => best.offer("count", 30),
+                    Stmt::Count { from, step, .. } if self.bare(from) == Expr::Number(1.0) && step == NONE => {
+                        best.offer("count", 30)
+                    }
                     _ => best.offer("limit", 30),
                 },
                 _ => {}
             }
         }
-        if let Some((name, rank)) = checked.on() && parameter {
+        if let Some((name, rank)) = checked.on()
+            && parameter
+        {
             best.offer(name, rank);
         }
         let function = matches!(self.is_function(local), Some(false));
-        if let Some(name) = callback.on() && (parameter || function) {
+        if let Some(name) = callback.on()
+            && (parameter || function)
+        {
             best.offer(name, 62);
         }
         self.classes(local, &classes, best);
-        if stored == Agreed::Unseen && let Some(name) = vague.on() {
+        if stored == Agreed::Unseen
+            && let Some(name) = vague.on()
+        {
             best.offer(name, 31);
         }
         if let Some(name) = stored.on() {
             best.offer(name, 48);
         }
         // A name of something is no Instance, whatever else is said of it.
-        if let Some(word) = argument.on() && !shape.of_instance() && shape.types.count_ones() < 2 {
+        if let Some(word) = argument.on()
+            && !shape.of_instance()
+            && shape.types.count_ones() < 2
+        {
             let kind = matches!(word, "list" | "value" | "text" | "callback" | "instance");
-            best.offer(word, match binding.home {
-                Home::Each(..) | Home::Counter(_) => 50,
-                Home::Local { .. } if kind => 32,
-                _ => 43,
-            });
+            best.offer(
+                word,
+                match binding.home {
+                    Home::Each(..) | Home::Counter(_) => 50,
+                    Home::Local { .. } if kind => 32,
+                    _ => 43,
+                },
+            );
         }
         fields(&shape, best);
         if parameter {
@@ -316,7 +357,9 @@ impl<'t> Namer<'t> {
         } else if shape.instance && !shape.string {
             best.offer("instance", 34);
         }
-        if best.rank() < TYPE && let Some(word) = self.type_word(local) {
+        if best.rank() < TYPE
+            && let Some(word) = self.type_word(local)
+        {
             best.offer(word, TYPE);
         }
     }
@@ -382,7 +425,9 @@ impl<'t> Namer<'t> {
             best.offer("options", 33);
         }
         let sequence = shape.measured || shape.counted;
-        if !shape.scalar() && shape.defaults == 0 && !sequence
+        if !shape.scalar()
+            && shape.defaults == 0
+            && !sequence
             && (shape.any(ONLY_INSTANCE) || shape.has(PARENT | PROPERTY) || shape.has(CFRAME | PLACED))
         {
             best.offer("instance", 34);
@@ -422,7 +467,9 @@ impl<'t> Namer<'t> {
         let place = self.census.functions[id.index()].place;
         let name = self.function_name(id).unwrap_or_default();
         let event = self.events[id.index()];
-        if event != NONE && let Expr::Method { object, .. } = self.tree.expr(event) {
+        if event != NONE
+            && let Expr::Method { object, .. } = self.tree.expr(event)
+        {
             let words = match self.is(object) {
                 Is::Field { key, .. } => api::event_parameters(own::text(key)),
                 Is::Method { name, .. } => api::signal_parameters(own::text(name)),
@@ -435,7 +482,8 @@ impl<'t> Namer<'t> {
         let meta: &[&str] = match name {
             "__index" => &["self", "key"],
             "__newindex" => &["self", "key", "value"],
-            "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow" | "__concat" => &["a", "b"],
+            "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow"
+            | "__concat" => &["a", "b"],
             _ => &[],
         };
         if let Some(word) = meta.get(index).filter(|word| **word != "self") {
@@ -464,9 +512,14 @@ impl<'t> Namer<'t> {
                 _ => &[],
             };
             // `use` is what the first is used for: called, no more.
-            if usize::from(slot) + 1 == self.arguments(call).len() && let Some(word) = words.get(index)
-                && !self.census.uses(parameters[0]).iter().any(|used| matches!(used.kind, Kind::Field | Kind::FieldSet
-                    | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::Receiver))
+            if usize::from(slot) + 1 == self.arguments(call).len()
+                && let Some(word) = words.get(index)
+                && !self.census.uses(parameters[0]).iter().any(|used| {
+                    matches!(
+                        used.kind,
+                        Kind::Field | Kind::FieldSet | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::Receiver
+                    )
+                })
             {
                 best.offer(*word, 46);
             }
@@ -479,10 +532,15 @@ impl<'t> Namer<'t> {
         {
             best.own(Some(Own { name: ["a", "b"][index].into(), rank: 35, noun: false }));
         }
-        if let &[from, to, share] = parameters && self.blends(id, from, to, share) {
+        if let &[from, to, share] = parameters
+            && self.blends(id, from, to, share)
+        {
             best.offer(["a", "b", "t"][index], 46);
         }
-        if let Some(name) = words::of_setter(name) && index + 1 == parameters.len() && parameters.len() <= 2 {
+        if let Some(name) = words::of_setter(name)
+            && index + 1 == parameters.len()
+            && parameters.len() <= 2
+        {
             best.offer(name, 25);
         }
     }
@@ -496,7 +554,9 @@ impl<'t> Namer<'t> {
         for used in self.census.uses(local) {
             match used.kind {
                 Kind::Field if let Expr::Field { name, .. } = self.tree.expr(used.node) => shape.note(name),
-                Kind::Callee | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::FieldSet | Kind::Receiver => return false,
+                Kind::Callee | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::FieldSet | Kind::Receiver => {
+                    return false;
+                }
                 _ => {}
             }
         }
@@ -528,7 +588,8 @@ impl<'t> Namer<'t> {
             Some(uses)
         };
         uses(first).is_some_and(|done| !done.is_empty() && uses(second) == Some(done))
-            && self.type_word(first) == self.type_word(second) && self.annotation(first) == self.annotation(second)
+            && self.type_word(first) == self.type_word(second)
+            && self.annotation(first) == self.annotation(second)
     }
 
     /// `return a + (b - a) * t`.
@@ -576,8 +637,11 @@ impl<'t> Namer<'t> {
         if index == 0 {
             let counts = self.callee(first) == Some(("", "ipairs"))
                 || self.children(statement).is_some()
-                || self.census.uses(local).iter().any(|used| used.kind == Kind::Operand && matches!(self.tree.expr(used.node),
-                    Expr::Binary { op, .. } if !matches!(op, Binary::Equal | Binary::NotEqual | Binary::Concat)));
+                || self.census.uses(local).iter().any(|used| {
+                    used.kind == Kind::Operand
+                        && matches!(self.tree.expr(used.node),
+                    Expr::Binary { op, .. } if !matches!(op, Binary::Equal | Binary::NotEqual | Binary::Concat))
+                });
             best.offer(if counts { "i" } else { "k" }, 30);
         }
         if index != 1 {
@@ -585,7 +649,9 @@ impl<'t> Namer<'t> {
         }
         if let Some(child) = self.children(statement) {
             best.offer(child, 45);
-        } else if let Some(over) = self.iterated(statement) && let Some(collection) = own::collection(self, over) {
+        } else if let Some(over) = self.iterated(statement)
+            && let Some(collection) = own::collection(self, over)
+        {
             if words::bare_collection(&collection) {
                 best.offer("item", 26);
             } else if let Some(name) = words::element(&collection) {

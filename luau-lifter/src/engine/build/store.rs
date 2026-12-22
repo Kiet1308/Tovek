@@ -71,23 +71,24 @@ impl Builder<'_, '_> {
         // `local` takes all of the results or none.
         let declares = writes.clone().all(|value| !named(value) || self.declares(ValueId(value as u32), id));
         let value = self.value(id);
-        let start = self.tree.bindings.len();
-        for at in writes {
-            let at = ValueId(at as u32);
-            let local = self.stored_in(at);
-            if !declares && (self.declares(at, id) || !self.plan.variable[at.index()].known()) {
-                self.declare_alone(local);
-            }
-            self.tree.bindings.push(local);
-        }
-        let names = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
         let values = self.list(&[value]);
         if declares {
+            let start = self.tree.bindings.len();
+            for at in writes {
+                let local = self.stored_in(ValueId(at as u32));
+                self.tree.bindings.push(local);
+            }
+            let names = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
             return self.draft(Stmt::Declare { names, values }, lines, 1, false);
         }
         let base = self.work.list.len();
-        for at in names.range() {
-            let local = self.tree.bindings[at];
+        for at in writes {
+            let known = named(at);
+            let at = ValueId(at as u32);
+            let local = self.stored_in(at);
+            if !known || self.declares(at, id) {
+                self.declare_alone(local);
+            }
             self.tree.locals[local.index()].assigned = true;
             let target = self.local(local);
             self.work.list.push(target);
@@ -211,11 +212,17 @@ impl Builder<'_, '_> {
         let stores = &plan.stores[stores.range()];
         let of = |builder: &Self, store: OpId| ValueId(builder.ir.op(store).writes.start);
         let declares = stores.iter().all(|&store| {
-            self.ir.op(store).code == LOP_MOVE && (self.declares(of(self, store), id) || self.declares(of(self, store), store))
+            !self.ir.op(store).writes.is_empty() && (self.declares(of(self, store), id) || self.declares(of(self, store), store))
         });
         let base = self.work.list.len();
         for &store in stores {
-            let target = self.target(store);
+            let target = if Multiple::makes(self.ir, store) {
+                let local = self.stored_in(of(self, store));
+                self.tree.locals[local.index()].assigned = true;
+                Expr::Local(local)
+            } else {
+                self.target(store)
+            };
             let target = self.push(target, Lines::default());
             self.work.list.push(target);
         }
@@ -228,7 +235,11 @@ impl Builder<'_, '_> {
             self.work.list.push(value);
         } else {
             for &store in stores {
-                let value = self.read(store, self.ir.op(store).reads.len() - 1);
+                let value = if Multiple::makes(self.ir, store) {
+                    self.value(store)
+                } else {
+                    self.read(store, self.ir.op(store).reads.len() - 1)
+                };
                 self.work.list.push(value);
             }
             // As many values as targets: each is one.
@@ -296,7 +307,7 @@ impl Builder<'_, '_> {
             let value = self.chosen(value);
             self.work.list.push(value);
         }
-        self.cut_last(base, None);
+        self.cut_last(base, None, false);
         self.take_list(base)
     }
 
@@ -304,9 +315,7 @@ impl Builder<'_, '_> {
     pub(super) fn returned(&mut self, id: OpId) -> List {
         let base = self.work.list.len();
         self.read_all(id, 0);
-        if !self.ir.op(id).consumes.known() {
-            self.cut_last(base, None);
-        }
+        self.cut_last(base, None, self.ir.op(id).consumes.known());
         self.take_list(base)
     }
 }
