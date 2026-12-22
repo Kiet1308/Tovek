@@ -315,6 +315,13 @@ impl<'a> Program<'a> {
         self.libraries && self.globals[name - 1] & (LIBRARY | WRITTEN) == LIBRARY
     }
 
+    /// Whether a global is the library of that name, also where nothing names
+    /// it yet.
+    pub fn is_library(&self, name: &[u8]) -> bool {
+        self.libraries
+            && self.chunk.string_table.iter().zip(&self.globals).all(|(&global, bits)| bits & WRITTEN == 0 || global != name)
+    }
+
     /// Library functions keep the signatures they have at load.
     pub fn standard(&self) -> bool {
         self.libraries

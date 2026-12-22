@@ -31,6 +31,8 @@ mod observe;
 mod plan;
 mod present;
 mod recover;
+#[allow(dead_code)]
+mod run;
 pub(crate) mod schedule;
 mod scratch;
 pub use schedule::BatchLimits;

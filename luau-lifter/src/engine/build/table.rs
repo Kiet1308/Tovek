@@ -10,9 +10,10 @@ const LONGEST_GAP: usize = 255;
 
 impl Builder<'_, '_> {
     pub(super) fn finish_literal(&mut self, id: LiteralId) {
-        let Literal { table, last, .. } = self.plan.literals[id.index()];
+        let plan = self.plan;
+        let Literal { table, last, .. } = plan.literals[id.index()];
         let value = ValueId(self.ir.op(table).writes.start);
-        let items = if self.ir.op(table).code == LOP_DUPTABLE { self.record(id) } else { self.sized(id) };
+        let items = self.items(table, plan.literal(id));
         let lines = self.lines(table);
         let expr = self.push(Expr::Table { items }, lines);
         if self.plan.variable[value.index()].known() {
@@ -22,11 +23,15 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The entries of a table: those it is made with and those `entries` store.
+    pub(super) fn items(&mut self, table: OpId, entries: &[OpId]) -> List {
+        if self.ir.op(table).code == LOP_DUPTABLE { self.record(table, entries) } else { self.sized(entries) }
+    }
+
     /// A table copied from a template: its keys in the order of the template,
     /// with the constants it has and the values that are stored.
-    fn record(&mut self, id: LiteralId) -> List {
-        let (ir, plan) = (self.ir, self.plan);
-        let table = plan.literals[id.index()].table;
+    fn record(&mut self, table: OpId, entries: &[OpId]) -> List {
+        let ir = self.ir;
         let start = self.tree.items.len();
         match ir.constant(table) {
             Some(Constant::Table(keys)) => keys.iter().for_each(|&key| self.field(table, key, None)),
@@ -39,7 +44,7 @@ impl Builder<'_, '_> {
         }
         let end = self.tree.items.len();
         let mut next = start;
-        for &store in plan.literal(id) {
+        for &store in entries {
             let key = match self.key(store) {
                 Key::Name(name) => name,
                 _ => {
@@ -89,9 +94,8 @@ impl Builder<'_, '_> {
     }
 
     /// A table made with a size: stores and lists as they come.
-    fn sized(&mut self, id: LiteralId) -> List {
-        let (ir, plan) = (self.ir, self.plan);
-        let entries = plan.literal(id);
+    fn sized(&mut self, entries: &[OpId]) -> List {
+        let ir = self.ir;
         let start = self.tree.items.len();
         let mut listed = 0;
         for (at, &store) in entries.iter().enumerate() {
