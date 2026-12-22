@@ -12,7 +12,10 @@
 //! goes on from there. Every repair makes one more statement.
 
 use super::{operands::frame, variables::Variables, *};
-use crate::{engine::program::Ops, op_code::OpCode::*};
+use crate::{
+    engine::{names::own::MEANINGFUL, program::Ops},
+    op_code::OpCode::*,
+};
 
 /// What is known about an expression once it is there.
 #[derive(Clone, Copy, Debug)]
@@ -123,9 +126,23 @@ pub(super) struct Walk<'x, 'a> {
 
 /// What evaluates its operands and makes no value.
 const CONTROL: Ops = Ops::of(&[
-    LOP_JUMPIF, LOP_JUMPIFNOT, LOP_JUMPIFEQ, LOP_JUMPIFLE, LOP_JUMPIFLT, LOP_JUMPIFNOTEQ, LOP_JUMPIFNOTLE,
-    LOP_JUMPIFNOTLT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_RETURN, LOP_FORNPREP, LOP_FORGPREP,
-    LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT,
+    LOP_JUMPIF,
+    LOP_JUMPIFNOT,
+    LOP_JUMPIFEQ,
+    LOP_JUMPIFLE,
+    LOP_JUMPIFLT,
+    LOP_JUMPIFNOTEQ,
+    LOP_JUMPIFNOTLE,
+    LOP_JUMPIFNOTLT,
+    LOP_JUMPXEQKNIL,
+    LOP_JUMPXEQKB,
+    LOP_JUMPXEQKN,
+    LOP_JUMPXEQKS,
+    LOP_RETURN,
+    LOP_FORNPREP,
+    LOP_FORGPREP,
+    LOP_FORGPREP_NEXT,
+    LOP_FORGPREP_INEXT,
 ]);
 
 impl<'x, 'a> Walk<'x, 'a> {
@@ -262,8 +279,8 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             Act::Place | Act::Forward => return self.value(id, id, &seen),
             // A script that asks for one result and never looks at it had a
-            // variable for it, which is worth reading if it is a module.
-            Act::Statement if op.writes.len() == 1 && (self.is_module(id) || self.named(ValueId(op.writes.start)) >= named::MODULE) => {
+            // variable for it, which is worth reading if it has a name of its own.
+            Act::Statement if op.writes.len() == 1 && self.named(ValueId(op.writes.start)) >= MEANINGFUL => {
                 self.keep(ValueId(op.writes.start));
                 self.plan.acts[id.index()] = Act::Store;
             }
@@ -315,7 +332,8 @@ impl<'x, 'a> Walk<'x, 'a> {
         let turned = self.plan.reversed[id.index()];
         // The function of a library call is read behind the arguments.
         let behind = usize::from(op.code == LOP_CALL && op.builtin.is_some());
-        let in_frame = frame(ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN;
+        let in_frame =
+            frame(ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN;
         // The first variable the operation reads in its register: it does that
         // itself, behind all the operands.
         let mut late = (u32::MAX, From::Op(id));
@@ -570,7 +588,9 @@ impl<'x, 'a> Walk<'x, 'a> {
             let breaks = |other: &Seen| other.first < seen.last || other.expires <= id;
             let open = match from {
                 From::Op(maker) => match self.plan.acts[maker.index()] {
-                    Act::Literal(literal) if end == maker && self.plan.literals[literal.index()].last != end => Some(literal),
+                    Act::Literal(literal) if end == maker && self.plan.literals[literal.index()].last != end => {
+                        Some(literal)
+                    }
                     _ => None,
                 },
                 From::Choice(_) => None,
@@ -645,7 +665,9 @@ impl<'x, 'a> Walk<'x, 'a> {
         };
         match from {
             From::Op(maker) => match self.plan.acts[maker.index()] {
-                Act::Literal(literal) => self.plan.literal(literal).iter().for_each(|&entry| reads(entry, 1, &mut parts)),
+                Act::Literal(literal) => {
+                    self.plan.literal(literal).iter().for_each(|&entry| reads(entry, 1, &mut parts))
+                }
                 _ => reads(maker, 0, &mut parts),
             },
             From::Choice(choice) => {

@@ -67,7 +67,8 @@ fn source(chunk: &Chunk, key: u8, style: Style, script: Option<&str>) -> Result<
         let id = ProtoId(tree.functions[at].proto);
         let ir = ssa::build(&program, id, &[], &mut values).map_err(|fault| said(id.0, fault))?;
         let plan = decide(&program, &ir, style, &mut plans).map_err(|fault| said(id.0, fault))?;
-        build::function(&program, &ir, &plan, FnId(at as u32), &mut tree, &mut work).map_err(|fault| said(id.0, fault))?;
+        build::function(&program, &ir, &plan, FnId(at as u32), &mut tree, &mut work)
+            .map_err(|fault| said(id.0, fault))?;
         plans.recycle(plan);
         values.recycle(ir);
         at += 1;

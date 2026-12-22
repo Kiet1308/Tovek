@@ -63,7 +63,9 @@ impl Operands {
                     // `in f()`: the last operands of the header.
                     if given.known()
                         && matches!(ir.op(given).form, Form::For { numeric: false, .. })
-                        && op.writes.range().all(|value| self.uses[value] == 1 && self.reader[value] == given && ir.values[value].joined == 0)
+                        && op.writes.range().all(|value| {
+                            self.uses[value] == 1 && self.reader[value] == given && ir.values[value].joined == 0
+                        })
                         && ir.operands(given)[3 - count.min(3)] == first
                     {
                         Act::Place
@@ -117,9 +119,9 @@ impl Operands {
 
 fn nothing_made(op: &Op) -> Act {
     match op.code {
-        LOP_CLOSEUPVALS | LOP_JUMP | LOP_JUMPBACK | LOP_RETURN | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE
-        | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
-        | LOP_JUMPXEQKN | LOP_JUMPXEQKS => Act::Nothing,
+        LOP_CLOSEUPVALS | LOP_JUMP | LOP_JUMPBACK | LOP_RETURN | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ
+        | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
+        | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => Act::Nothing,
         _ => Act::Statement,
     }
 }

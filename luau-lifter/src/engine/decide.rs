@@ -12,7 +12,7 @@ use super::{program::Program, ssa::*};
 
 mod assign;
 mod cells;
-mod flow;
+pub(in crate::engine) mod flow;
 mod literals;
 mod named;
 mod operands;

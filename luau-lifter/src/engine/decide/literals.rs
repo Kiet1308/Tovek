@@ -46,8 +46,14 @@ struct Table {
 #[derive(Clone, Copy)]
 enum Shape {
     /// The places in the template that wait, and the last one filled.
-    Template { waiting: u32, last: u8 },
-    Sized { hash: u32, array: u32 },
+    Template {
+        waiting: u32,
+        last: u8,
+    },
+    Sized {
+        hash: u32,
+        array: u32,
+    },
 }
 
 /// A value that is made and not yet read for the last time.
@@ -190,10 +196,14 @@ impl Table {
             return owned.max(direct.min(owned + room));
         }
         if hash == 0 {
-            let counted = stores[..direct].iter().zip(1..).take_while(|(store, at)| key(store) == StoreKey::Number(f64::from(*at)));
+            let counted = stores[..direct]
+                .iter()
+                .zip(1..)
+                .take_while(|(store, at)| key(store) == StoreKey::Number(f64::from(*at)));
             return if array > 0.0 && counted.count() as f64 >= array { array as usize } else { 0 };
         }
-        let listed = |store: &OpId| matches!(key(store), StoreKey::Number(at) if at >= 1.0 && at <= array && at.fract() == 0.0);
+        let listed =
+            |store: &OpId| matches!(key(store), StoreKey::Number(at) if at >= 1.0 && at <= array && at.fract() == 0.0);
         let hashed = stores[..direct].iter().filter(|store| !listed(store)).count();
         if hashed <= hash / 2 {
             return 0;
@@ -330,7 +340,8 @@ impl Tables {
                     while self.pending.last().is_some_and(|value| value.last <= id) {
                         self.pending.pop();
                     }
-                    let direct = statement <= table.op && self.pending.last().is_none_or(|value| value.made <= table.op);
+                    let direct =
+                        statement <= table.op && self.pending.last().is_none_or(|value| value.made <= table.op);
                     if store && index == 0 && !reads[1..].contains(&read) && table.store(ir, id, direct) {
                         self.stores.push((LiteralId(found as u32), id));
                         entry = true;

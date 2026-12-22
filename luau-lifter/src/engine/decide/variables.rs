@@ -107,7 +107,9 @@ impl Variables {
                     Definition::Result(op) => {
                         matches!(ir.op(op).form, Form::For { .. })
                             || matches!(plan.acts[op.index()], Act::Nothing | Act::Statement)
-                            || !operands.forced[at] && value.joined == 0 && place::next(ir, plan, op, operands.reader[at])
+                            || !operands.forced[at]
+                                && value.joined == 0
+                                && place::next(ir, plan, op, operands.reader[at])
                     }
                 };
             if own {
@@ -216,9 +218,7 @@ impl Variables {
                         Home::At(op),
                     ),
                 },
-                Definition::Join { .. } => {
-                    (!plan.chosen[at].known() || operands.forced[at], Home::At(OpId::NONE))
-                }
+                Definition::Join { .. } => (!plan.chosen[at].known() || operands.forced[at], Home::At(OpId::NONE)),
             };
             if !own && self.counts[root.index()] < 2 {
                 continue;
@@ -254,7 +254,9 @@ impl Variables {
             }
             for (at, value) in ir.values[..ir.joins as usize].iter().enumerate() {
                 let var = plan.variable[at];
-                if var.known() && let Definition::Result(op) = value.definition {
+                if var.known()
+                    && let Definition::Result(op) = value.definition
+                {
                     visit(var, stands(plan, op));
                 }
             }

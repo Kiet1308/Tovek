@@ -34,9 +34,6 @@ pub(super) struct Named<'x, 'a> {
     pub variables: &'x Variables,
 }
 
-/// From here on the name is that of a module the value loads.
-pub(super) const MODULE: u8 = 70;
-
 impl<'a> Named<'_, 'a> {
     /// How sure the name is that a value gives itself.
     pub(super) fn rank(&self, value: ValueId) -> u8 {
@@ -83,7 +80,9 @@ impl<'a> Named<'_, 'a> {
         let binary = |op, second| Is::Binary(op, read(0), second);
         if at.form != Form::Plain {
             return match at.form {
-                Form::Boolean(comparison) if at.reads.len() == 2 && matches!(at.code, LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ) => {
+                Form::Boolean(comparison)
+                    if at.reads.len() == 2 && matches!(at.code, LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ) =>
+                {
                     binary(if comparison.negate { Binary::NotEqual } else { Binary::Equal }, read(1))
                 }
                 _ => Is::Other,

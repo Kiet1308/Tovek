@@ -9,7 +9,9 @@ use super::{
     order::*,
     *,
 };
-use crate::{deserializer::constant::Constant, engine::names::own::MEANINGFUL, instruction::Instruction, op_code::OpCode::*};
+use crate::{
+    deserializer::constant::Constant, engine::names::own::MEANINGFUL, instruction::Instruction, op_code::OpCode::*,
+};
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +45,10 @@ impl Walk<'_, '_> {
         if forwards && self.copies_variable(maker) {
             return Some(false);
         }
-        if made != read && !self.plan.straight(made, read) || seen.depth >= DEEP || self.reads_badly(maker, reader, value, seen) {
+        if made != read && !self.plan.straight(made, read)
+            || seen.depth >= DEEP
+            || self.reads_badly(maker, reader, value, seen)
+        {
             return None;
         }
         if self.style == Style::Plain {
@@ -94,7 +99,9 @@ impl Walk<'_, '_> {
             LOP_GETTABLEKS if first => {
                 let field = ir.op(reader).writes.start as usize;
                 let next = self.operands.reader[field];
-                next.known() && matches!(ir.op(next).code, LOP_CALL | LOP_NAMECALL) && ir.operands(next).first() == Some(&ValueId(field as u32))
+                next.known()
+                    && matches!(ir.op(next).code, LOP_CALL | LOP_NAMECALL)
+                    && ir.operands(next).first() == Some(&ValueId(field as u32))
             }
             _ => false,
         };
@@ -108,7 +115,8 @@ impl Walk<'_, '_> {
         match ir.op(maker).code {
             LOP_NEWTABLE | LOP_DUPTABLE => true,
             LOP_MOVE => ir.maker(ir.operands(maker)[0]).is_some_and(|made| {
-                matches!(ir.op(made).code, LOP_NEWTABLE | LOP_DUPTABLE) && !self.plan.var(ir.operands(maker)[0]).is_some()
+                matches!(ir.op(made).code, LOP_NEWTABLE | LOP_DUPTABLE)
+                    && !self.plan.var(ir.operands(maker)[0]).is_some()
             }),
             _ => false,
         }
@@ -117,7 +125,9 @@ impl Walk<'_, '_> {
     /// F1, but that `x = v + b` into an old `x` below says nothing.
     fn frame(&self, value: ValueId, reader: OpId) -> Frame {
         let op = self.ir.op(reader);
-        let stores = op.writes.len() == 1 && op.code != LOP_MOVE && self.variables.takes_several(self.plan.variable[op.writes.start as usize]);
+        let stores = op.writes.len() == 1
+            && op.code != LOP_MOVE
+            && self.variables.takes_several(self.plan.variable[op.writes.start as usize]);
         match evidence(self.ir, value, reader) {
             Frame::Operand if stores && !framed(self.ir, reader, value) => Frame::Open,
             evidence => evidence,
@@ -186,7 +196,7 @@ impl Walk<'_, '_> {
         if ir.op(maker).closure.known() {
             return self.named_by_reader(maker, reader);
         }
-        if self.is_module(maker) || self.named(value) >= MEANINGFUL {
+        if self.named(value) >= MEANINGFUL {
             return false;
         }
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
@@ -234,18 +244,18 @@ impl Walk<'_, '_> {
     }
 
     /// `require(...)` and `:GetService(...)`: what a script starts with.
-    pub(super) fn is_module(&self, maker: OpId) -> bool {
+    fn is_module(&self, maker: OpId) -> bool {
         let ir = self.ir;
-        let named = |op: OpId, wanted: &[u8]| {
-            matches!(ir.constant(op), Some(&Constant::String(name)) if self.program.string(name) == Some(wanted))
-        };
+        let named = |op: OpId, wanted: &[u8]| matches!(ir.constant(op), Some(&Constant::String(name)) if self.program.string(name) == Some(wanted));
         match ir.op(maker).code {
             LOP_NAMECALL => named(maker, b"GetService"),
-            LOP_CALL if ir.op(maker).form == Form::Plain => ir.maker(ir.operands(maker)[0]).is_some_and(|callee| match ir.op(callee).code {
-                LOP_GETGLOBAL => named(callee, b"require"),
-                LOP_GETIMPORT => self.import(callee) == Some(b"require"),
-                _ => false,
-            }),
+            LOP_CALL if ir.op(maker).form == Form::Plain => {
+                ir.maker(ir.operands(maker)[0]).is_some_and(|callee| match ir.op(callee).code {
+                    LOP_GETGLOBAL => named(callee, b"require"),
+                    LOP_GETIMPORT => self.import(callee) == Some(b"require"),
+                    _ => false,
+                })
+            }
             _ => false,
         }
     }
@@ -275,7 +285,9 @@ impl Walk<'_, '_> {
                     // `getmetatable(x).__index = y` says it all.
                     let callee = ir.maker(ir.operands(maker)[0]);
                     let of_library = ir.op(maker).code == LOP_CALL
-                        && callee.is_some_and(|callee| ir.op(callee).code == LOP_GETIMPORT && self.import(callee) == Some(b"getmetatable"));
+                        && callee.is_some_and(|callee| {
+                            ir.op(callee).code == LOP_GETIMPORT && self.import(callee) == Some(b"getmetatable")
+                        });
                     return !of_library;
                 }
                 LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => {
@@ -296,33 +308,32 @@ impl Walk<'_, '_> {
 pub(super) fn next(ir: &Ir<'_>, plan: &Plan, end: OpId, reader: OpId) -> bool {
     ir.op(end).block == ir.op(reader).block
         && ir.ops[end.index() + 1..reader.index()].iter().zip(end.index() + 1..).all(|(op, at)| {
-            matches!(op.effect, Effect::Pure | Effect::Allocate) && matches!(plan.acts[at], Act::Nothing | Act::Forward | Act::Place)
+            matches!(op.effect, Effect::Pure | Effect::Allocate)
+                && matches!(plan.acts[at], Act::Nothing | Act::Forward | Act::Place)
         })
 }
 
 /// F1: the register of a value against those of its reader.
 pub(super) fn evidence(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
     let reg = ir.value(value).reg;
-        let op = ir.op(reader);
-        if framed(ir, reader, value) {
-            return Frame::Operand;
-        }
-        match op.code {
-            LOP_NAMECALL => {
-                let object = ir.operands(reader).first() == Some(&value);
-                let same = frame(ir, reader).is_some_and(|(base, _)| base == reg.0.saturating_add(2));
-                if object && same { Frame::Operand } else { Frame::Variable }
-            }
-            // The fast path of a library call reads a variable where it is.
-            LOP_CALL if op.form == Form::Plain => Frame::Variable,
-            LOP_SETLIST | LOP_CONCAT => Frame::Open,
-            _ if op.writes.len() == 1 => {
-                match reg.cmp(&ir.values[op.writes.start as usize].reg) {
-                    std::cmp::Ordering::Less => Frame::Variable,
-                    std::cmp::Ordering::Equal => Frame::Open,
-                    std::cmp::Ordering::Greater => Frame::Operand,
-                }
-            }
-            _ => Frame::Open,
-        }
+    let op = ir.op(reader);
+    if framed(ir, reader, value) {
+        return Frame::Operand;
     }
+    match op.code {
+        LOP_NAMECALL => {
+            let object = ir.operands(reader).first() == Some(&value);
+            let same = frame(ir, reader).is_some_and(|(base, _)| base == reg.0.saturating_add(2));
+            if object && same { Frame::Operand } else { Frame::Variable }
+        }
+        // The fast path of a library call reads a variable where it is.
+        LOP_CALL if op.form == Form::Plain => Frame::Variable,
+        LOP_SETLIST | LOP_CONCAT => Frame::Open,
+        _ if op.writes.len() == 1 => match reg.cmp(&ir.values[op.writes.start as usize].reg) {
+            std::cmp::Ordering::Less => Frame::Variable,
+            std::cmp::Ordering::Equal => Frame::Open,
+            std::cmp::Ordering::Greater => Frame::Operand,
+        },
+        _ => Frame::Open,
+    }
+}
