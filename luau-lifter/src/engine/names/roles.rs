@@ -238,12 +238,7 @@ impl<'t> Namer<'t> {
         let (mut optional, mut read) = (0, 0);
         let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
-            shape.more |= !self.reckons(used);
-            if let Some(member) = self.member_text(used)
-                && let Some(owner) = api::owner(member)
-            {
-                owners.note(owner);
-            }
+            shape.more = shape.more || parameter && !self.reckons(used);
             match used.kind {
                 Kind::Inner => {
                     shape.inner |= used.slot;
@@ -255,8 +250,13 @@ impl<'t> Namer<'t> {
                 }
                 Kind::Field | Kind::FieldSet => {
                     if let Expr::Field { name, .. } = self.tree.expr(used.node) {
-                        shape.titled &= self.text(name).starts_with(words::upper);
-                        let field = field(self.text(name));
+                        let text = self.text(name);
+                        let titled = text.starts_with(words::upper);
+                        if titled && let Some(owner) = api::owner(text) {
+                            owners.note(owner);
+                        }
+                        shape.titled &= titled;
+                        let field = field(text);
                         shape.fields |= field;
                         shape.axes &= field & (AXIS_X | AXIS_Y | AXIS_Z) != 0;
                         shape.note(name);
@@ -297,6 +297,9 @@ impl<'t> Namer<'t> {
                     let Expr::Method { name, .. } = self.tree.expr(used.node) else { continue };
                     let name = self.text(name);
                     let first = self.arguments(used.node).first().copied();
+                    if let Some(owner) = api::owner(name) {
+                        owners.note(owner);
+                    }
                     shape.instance |= api::of_instance(name);
                     shape.string |= api::of_string(name);
                     shape.object |= !api::of_instance(name) && !api::of_string(name) && !api::of_value(name);
@@ -432,16 +435,6 @@ impl<'t> Namer<'t> {
         }
     }
 
-    /// The field or the method of a variable a use is of.
-    fn member_text(&self, used: Use) -> Option<&'t str> {
-        match (used.kind, self.done(used)) {
-            (Kind::Field | Kind::FieldSet, Expr::Field { name, .. }) | (Kind::Receiver, Expr::Method { name, .. }) => {
-                Some(self.text(name))
-            }
-            _ => None,
-        }
-    }
-
     /// The documented word for the place a variable is passed at, `""` for
     /// none; and what else the call says of it.
     fn passed(&self, local: Local, used: Use, shape: &mut Shape, said: &mut Said, best: &mut Best) -> &'static str {
@@ -456,7 +449,7 @@ impl<'t> Namer<'t> {
                 }
                 "Connect" | "Once" | "ConnectParallel" if slot == 0 => {
                     if let Is::Field { key, .. } = self.is(object)
-                        && let Some(event) = words::kept(own::text(key))
+                        && let Some(event) = words::kept(key)
                     {
                         said.callback.note("on".to_owned() + &words::capitalized(&event));
                     }
@@ -493,7 +486,7 @@ impl<'t> Namer<'t> {
                     || global
                         && name == "pcall"
                         && slot == 1
-                        && self.is(self.arguments(used.node)[0]) == Is::Global(b"require");
+                        && self.is(self.arguments(used.node)[0]) == Is::Global("require");
                 if loads && self.told[local.index()] {
                     best.offer("name", 43);
                 }
@@ -719,8 +712,8 @@ impl<'t> Namer<'t> {
             && let Expr::Method { object, .. } = self.tree.expr(event)
         {
             let words = match self.is(object) {
-                Is::Field { key, .. } => api::event_parameters(own::text(key)),
-                Is::Method { name, .. } => api::signal_parameters(own::text(name)),
+                Is::Field { key, .. } => api::event_parameters(key),
+                Is::Method { name, .. } => api::signal_parameters(name),
                 _ => &[],
             };
             if let Some(word) = words.get(index).filter(|word| !word.is_empty()) {
@@ -741,13 +734,13 @@ impl<'t> Namer<'t> {
             let maker = match self.tree.expr(call) {
                 Expr::Method { name, .. } => self.text(name),
                 Expr::Call { callee, .. } => match self.is(callee) {
-                    Is::Field { base, key: b"sort" } if self.is(base) == Is::Global(b"table") => {
+                    Is::Field { base, key: "sort" } if self.is(base) == Is::Global("table") => {
                         if let Some(word) = ["a", "b"].get(index) {
                             best.offer(*word, 45);
                         }
                         ""
                     }
-                    Is::Field { key, .. } => own::text(key),
+                    Is::Field { key, .. } => key,
                     _ => self.called(callee).map_or("", |(name, _)| name),
                 },
                 _ => "",
@@ -876,8 +869,8 @@ impl<'t> Namer<'t> {
 
     fn children(&self, statement: u32) -> Option<&'static str> {
         match self.is(self.iterated(statement)?) {
-            Is::Method { name: b"GetChildren", .. } => Some("child"),
-            Is::Method { name: b"GetDescendants", .. } => Some("descendant"),
+            Is::Method { name: "GetChildren", .. } => Some("child"),
+            Is::Method { name: "GetDescendants", .. } => Some("descendant"),
             _ => None,
         }
     }

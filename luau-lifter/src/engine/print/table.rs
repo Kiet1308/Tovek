@@ -12,8 +12,11 @@ const FEW: usize = 3;
 const SHORT_CALL: usize = 30;
 /// More entries than this in one row do not read well.
 const LONG_ROW: usize = 40;
-/// A list of so many plain numbers is data, and goes in even rows.
-const DATA: usize = 32;
+/// So many plain numbers may share the line, one below the other in the source
+/// or not: nobody reads down a column of them.
+const NUMBERS: usize = 16;
+/// A string of so many bytes is a word that others may stand beside.
+const WORD: usize = 16;
 
 impl<const SEEN: bool> Printer<'_, SEEN> {
     pub(super) fn table(&mut self, id: Id, items: List) -> Print {
@@ -22,9 +25,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         let source = self.rows.len();
+        let numbers = self.is_numbers(items);
         let spread = match self.source.rows(id, items, self.told(), &mut self.rows) {
-            Some(true) => return self.open(items, Some(source)),
-            None => self.source.spreads(id, items, self.at.next.line),
+            Some(true) if !(numbers && self.is_column(source)) => return self.open(items, Some(source)),
+            Some(true) => None,
+            None => self.source.spreads(id, items, self.at.next.line).filter(|&spread| !(spread && numbers)),
             on_line => on_line,
         };
         if spread == Some(true) {
@@ -41,14 +46,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn laid_out(&mut self, items: List, on_line: bool) -> Print {
         let entries = &self.tree.items[items.range()];
         let list = entries.iter().all(|item| item.key == Key::Next);
-        let short = entries.len() <= if list { SHORT_LIST } else { SHORT_FIELDS }
-            && entries.iter().all(|item| {
-                (match item.key {
-                    Key::Next => list,
-                    Key::Name(_) => true,
-                    Key::Value(key) => self.is_atomic(key),
-                }) && self.is_atomic(item.value)
-            });
+        let numbers = list && self.is_numbers(items);
+        let short = numbers && entries.len() <= NUMBERS
+            || entries.len() <= if list { SHORT_LIST } else { SHORT_FIELDS }
+                && entries.iter().all(|item| {
+                    (match item.key {
+                        Key::Next => list,
+                        Key::Name(_) => true,
+                        Key::Value(key) => self.is_atomic(key),
+                    }) && self.is_atomic(item.value)
+                });
         let few = list
             && entries.len() <= FEW
             && !entries.iter().any(|item| matches!(self.tree.expr(item.value), Expr::Table { .. }));
@@ -170,9 +177,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         // Whether the lines of the entries tell where the next one stands.
         let mut told = rows.is_some();
         let readable = |rows: &[Start]| rows.split(|start| *start != Start::SameLine).all(|row| row.len() < LONG_ROW);
-        if items.len() >= DATA && !(told && readable(&self.rows[base..])) {
+        if items.len() > FEW && !(told && readable(&self.rows[base..])) {
             let even = self.rows.len();
-            if self.even_rows(items) {
+            let values = items.iter().map(|item| (item.key == Key::Next).then_some(item.value));
+            let values = values.collect::<Option<Vec<_>>>();
+            if let Some(columns) = values.and_then(|values| self.columns(&values)) {
+                let start = |at| if at % columns == 0 { Start::Line } else { Start::SameLine };
+                self.rows.extend((0..items.len()).map(start));
                 (rows, told) = (Some(even), false);
             }
         }
@@ -265,30 +276,43 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
-    /// The most columns every row of a list of plain numbers fits in.
-    fn even_rows(&mut self, items: &[Item]) -> bool {
-        if !items.iter().all(|item| {
-            item.key == Key::Next && matches!(self.tree.expr(item.value), Expr::Number(_) | Expr::Integer(_))
-        }) {
-            return false;
+    /// Whether a list holds plain numbers and nothing else.
+    fn is_numbers(&self, items: List) -> bool {
+        self.tree.items[items.range()].iter().all(|item| item.key == Key::Next && self.is_number(item.value))
+    }
+
+    pub(super) fn is_number(&self, id: Id) -> bool {
+        matches!(self.tree.expr(id), Expr::Number(_) | Expr::Integer(_))
+    }
+
+    /// Whether every entry starts a line. If so nothing is left of `rows`.
+    fn is_column(&mut self, rows: usize) -> bool {
+        let column = self.rows[rows..].iter().all(|start| *start != Start::SameLine);
+        if column {
+            self.rows.truncate(rows);
         }
-        let mut widths = Vec::with_capacity(items.len());
+        column
+    }
+
+    /// The most columns that plain numbers, or words, stand in below each other
+    /// a level deeper: as many in every row if there are such.
+    pub(super) fn columns(&mut self, values: &[Id]) -> Option<usize> {
+        let words = |id: &Id| matches!(self.tree.expr(*id), Expr::String(text) if self.text_of(text).len() <= WORD);
+        if !values.iter().all(|&id| self.is_number(id)) && !values.iter().all(words) {
+            return None;
+        }
+        let mut widths = Vec::with_capacity(values.len());
         let start = self.out.len();
-        for item in items {
-            match self.tree.expr(item.value) {
-                Expr::Number(number) => self.number(number, Place::Alone),
-                Expr::Integer(number) => self.integer(number),
-                _ => unreachable!("a list of numbers"),
-            }
+        for &value in values {
+            // A word and nothing that could break.
+            let _ = self.value(value);
             widths.push(self.out.len() - start + ", ".len());
             self.out.truncate(start);
         }
         let room = (WIDTH + 1).saturating_sub(4 * (self.at.level + 1));
-        let columns = [16, 12, 8, 6, 4, 3, 2]
-            .into_iter()
-            .find(|&columns| widths.chunks(columns).all(|row| row.iter().sum::<usize>() <= room));
-        let Some(columns) = columns else { return false };
-        self.rows.extend((0..items.len()).map(|at| if at % columns == 0 { Start::Line } else { Start::SameLine }));
-        true
+        let fits = |columns: usize| widths.chunks(columns).all(|row| row.iter().sum::<usize>() <= room);
+        let most = [16, 12, 10, 8, 6, 5, 4, 3, 2].into_iter().find(|&columns| fits(columns))?;
+        let even = (most.div_ceil(2)..=most).rev().find(|columns| values.len() % columns == 0);
+        Some(even.unwrap_or(most))
     }
 }

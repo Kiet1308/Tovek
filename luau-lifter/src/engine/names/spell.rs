@@ -140,7 +140,7 @@ impl Speller<'_, '_> {
             self.block("vector");
             self.block("Vector3");
         }
-        let mut recorded: Vec<_> = self
+        let recorded: Vec<_> = self
             .namer
             .census
             .order
@@ -150,17 +150,27 @@ impl Speller<'_, '_> {
                 (named.rank >= FUNCTION).then(|| (named.name, self.namer.census.bindings[local.index()].visible))
             })
             .collect();
-        globals.sort_unstable();
-        recorded.sort_unstable();
-        for (at, &(name, _)) in globals.iter().enumerate() {
-            let run = &mut self.name(name).globals;
-            *run = (at as u32 - run.1, run.1 + 1);
+        self.globals = self.by_name(&globals, |name| &mut name.globals);
+        self.recorded = self.by_name(&recorded, |name| &mut name.recorded);
+    }
+
+    /// The events of each name side by side, still in the order they come in.
+    fn by_name(&mut self, events: &[(Word, u32)], run: fn(&mut Name) -> &mut (u32, u32)) -> Vec<(Word, u32)> {
+        for &(name, _) in events {
+            run(self.name(name)).1 += 1;
         }
-        for (at, &(name, _)) in recorded.iter().enumerate() {
-            let run = &mut self.name(name).recorded;
-            *run = (at as u32 - run.1, run.1 + 1);
+        // The first place is no event: a run that starts there is not placed.
+        let mut placed = vec![(Word(0), 0); events.len() + 1];
+        let mut free = 1;
+        for &event in events {
+            let run = run(self.name(event.0));
+            if run.0 == 0 {
+                (run.0, free, run.1) = (free, free + run.1, 0);
+            }
+            placed[(run.0 + run.1) as usize] = event;
+            run.1 += 1;
         }
-        (self.globals, self.recorded) = (globals, recorded);
+        placed
     }
 
     /// Keeps a global free in the whole file: it is printed without a node.
@@ -258,7 +268,7 @@ impl Speller<'_, '_> {
                 own::loads(self.namer, binding.only)
                     || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require"))
             }
-            Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => {
+            Is::Method { name: "GetService" | "WaitForChild" | "FindFirstChild" | "FindFirstAncestor", .. } => {
                 self.namer.arguments(binding.only).first().is_some_and(|&name| self.namer.string(name).is_some())
             }
             Is::Field { .. } => true,
@@ -297,7 +307,7 @@ impl Speller<'_, '_> {
             }
         }
         // `Humanoid` in the head of a script, where that is taken.
-        if self.namer.keeps_spelling(local)
+        if self.namer.kept_spelling(local).is_some()
             && let Some(other) = words::camel(&name)
         {
             base = self.namer.pool.word(other);
@@ -325,7 +335,7 @@ impl Speller<'_, '_> {
             return name;
         }
         let only = self.namer.census.bindings[local.index()].only;
-        if only != NONE && matches!(self.namer.is(only), Is::Global(global) if global == text.as_bytes()) {
+        if only != NONE && matches!(self.namer.is(only), Is::Global(global) if global == text) {
             return name;
         }
         words::beside_builtin(text).map_or(name, |other| self.namer.pool.word(other))
@@ -338,7 +348,7 @@ impl Speller<'_, '_> {
             _ => value,
         };
         let Is::Field { key, .. } = self.namer.is(field) else { return None };
-        let key = own::text(key);
+        let key = key;
         (words::public(key) != key && words::camel(key).as_deref() == Some(name)).then(|| "_".to_owned() + name)
     }
 

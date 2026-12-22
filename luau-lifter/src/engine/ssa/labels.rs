@@ -247,7 +247,10 @@ impl Builder<'_, '_> {
             let mut arms = 0;
             let mut sure = false;
             let mut written = false;
-            for earlier in waiting[start..].iter_mut().filter(|earlier| earlier.given == given) {
+            // Nothing above a loop jumps into it.
+            self.go_on(&mut around, &mut next, op.pc.0);
+            let inside = around.last().map_or(OpId(0), |lasting| self.ir.by_pc[lasting.head as usize]);
+            for earlier in waiting[start..].iter_mut().filter(|earlier| earlier.given == given && earlier.op >= inside) {
                 if self.ir.op(earlier.op).code == LOP_RETURN {
                     if earlier.stood != Stood::Yes {
                         earlier.stood = self.stood_for_jump(earlier, id, acts);
@@ -266,7 +269,7 @@ impl Builder<'_, '_> {
             let mut left = start;
             for index in start..waiting.len() {
                 let earlier = waiting[index];
-                if earlier.given != given {
+                if earlier.given != given || earlier.op < inside {
                     waiting[left] = earlier;
                     left += 1;
                     continue;
@@ -285,7 +288,6 @@ impl Builder<'_, '_> {
             }
             waiting.truncate(left);
             if op.end.index() < self.ir.code.len() {
-                self.go_on(&mut around, &mut next, op.pc.0);
                 let exit = around.last().map_or(NOWHERE, |lasting| lasting.end);
                 waiting.push(Waiting { op: id, given, acts, test: passing, exit, stood });
             }
@@ -343,9 +345,9 @@ impl Builder<'_, '_> {
         let before = above(id);
         let alone = self.work.exits[before.index()] != NOWHERE && ir.op(before).form != Form::Step;
         // Behind the loop around it nothing is left but `last`. Who stores a
-        // variable and leaves says `break`, and who does nothing else too:
-        // `else break end`.
-        let leaves = if given == END { alone } else { self.work.variable[id.index()] };
+        // variable and leaves says `break`, and who does nothing else in an
+        // `else` too. For `if c then break end` the test itself would jump.
+        let leaves = if given == END { alone && ir.op(before).code == LOP_JUMP } else { self.work.variable[id.index()] };
         if leaves && exit != NOWHERE && self.first(exit) == last {
             return Stood::Yes;
         }

@@ -92,6 +92,8 @@ pub(in crate::engine) struct Workspace {
     /// By variable: what it is in the tree, and how many values it takes.
     locals: Vec<Local>,
     stores: Vec<u32>,
+    /// By variable: how many operations read it.
+    reads: Vec<u32>,
     /// By variable, in a function that has powers: the number it always is, or
     /// NaN.
     numbers: Vec<f64>,
@@ -173,7 +175,7 @@ impl Workspace {
         self.holder.clear();
         self.tables.clear();
         self.hints.clear();
-        self.folded.clear();
+        self.folded.begin(program);
         self.lost.clear(program.protos.len());
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
@@ -246,6 +248,9 @@ pub(in crate::engine) fn function<'a>(
         mark.restore(tree, work);
         return Err(fault);
     }
+    if function == FnId(0) {
+        work.folded.script(tree);
+    }
     tree.functions[function.index()].body = body;
     let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
     for &(_, called) in &tree.restored[calls..] {
@@ -268,17 +273,22 @@ impl Builder<'_, '_> {
         work.packs.resize(ir.packs.len(), NONE);
         work.stores.clear();
         work.stores.resize(plan.vars.len(), 0);
-        for variable in &plan.variable {
+        work.reads.clear();
+        work.reads.resize(plan.vars.len(), 0);
+        for (variable, value) in plan.variable.iter().zip(&ir.values) {
             if variable.known() {
                 work.stores[variable.index()] += 1;
+                work.reads[variable.index()] += value.reads;
             }
         }
+        work.shape.once.clear();
+        work.shape.first = self.tree.exprs.len();
         work.numbers.clear();
         if program.proto(ir.proto()).ops.has(LOP_POWK) {
             work.numbers.resize(plan.vars.len(), f64::NAN);
         }
         work.locals.clear();
-        work.folded.start(ir, &self.tree.bindings[self.tree.functions[self.function.index()].captures.range()]);
+        work.folded.start(program, ir, self.tree, self.function);
         work.before.clear();
         work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;
@@ -295,12 +305,15 @@ impl Builder<'_, '_> {
             });
             work.holds.push(NO_FUNCTION);
             work.locals.push(local);
+            if work.reads[at] == 1 && work.stores[at] > 1 && recorded == 0 && !var.shared && !var.invented {
+                work.shape.once.push(local);
+            }
             if let Home::Before(op) = var.home {
                 let steps = ir.op(op).form == Form::Step;
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
-        for &(_, pc) in ir.called {
+        for &Named { pc, .. } in ir.called {
             let made = ir.op(ir.by_pc[pc.index()]);
             if !made.closure.known()
                 && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())

@@ -319,6 +319,16 @@ pub(in crate::engine) enum Place {
     Constant(ProtoId, u32),
 }
 
+/// A function that restored calls name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::engine) struct Named {
+    /// Where it is made: the function and the word.
+    pub home: ProtoId,
+    pub pc: Pc,
+    /// All of those calls stand in `home` itself.
+    pub here: bool,
+}
+
 /// A call to put back over the words `start..end`, which are a copy of
 /// `helper`. Control enters the copy at `start` only and leaves it at `end`.
 #[derive(Clone, Debug, PartialEq)]
@@ -385,7 +395,7 @@ pub(in crate::engine) struct Ir<'a> {
     pub restored: &'a [Restored],
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them, or the table they are in. Each needs a variable, read here or not.
-    pub called: &'a [(ProtoId, Pc)],
+    pub called: &'a [Named],
     /// A restored call names this function: Luau copies it there again, and what
     /// is an upvalue here is a register then.
     pub copied: bool,

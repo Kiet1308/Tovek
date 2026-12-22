@@ -22,7 +22,7 @@ pub(super) enum Frame {
 /// An expression without a name stands in place up to this many nodes, in a
 /// statement of up to that many.
 const SHORT: u16 = 8;
-const STATEMENT: u16 = 24;
+const STATEMENT: u16 = 16;
 
 /// Deeper expressions are split.
 const DEEP: u8 = 100;
@@ -56,7 +56,7 @@ impl Walk<'_, '_> {
             return steady.then_some(false);
         }
         if self.operands.seen_through(value) {
-            return None;
+            return (ir.op(maker).code == LOP_GETUPVAL).then_some(false);
         }
         if made != read && !self.plan.straight(made, read) {
             // A constant says the same wherever it is written, and so does a
@@ -94,16 +94,24 @@ impl Walk<'_, '_> {
                 return Some(false);
             }
         }
+        // `local b = a` alone reads `a`: one name is enough.
+        if ir.op(reader).code == LOP_MOVE && self.plan.acts[reader.index()] == Act::Store && !ir.op(maker).closure.known() {
+            return Some(false);
+        }
         let mut evidence = self.frame(value, reader);
-        // `x = f()` moves the result down to `x`.
-        if forwards && evidence == Frame::Open {
+        // `x = f()` moves the result down to `x`. A function that was copied
+        // moves what it returns as well: `t.Name = f()` needs no name for it.
+        // It has the line of its `return`, too.
+        let put_back = forwards
+            && ir.maker(ir.operands(maker)[0]).is_some_and(|made| matches!(ir.op(made).form, Form::Restored(_)));
+        if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
             evidence = Frame::Variable;
         }
         let waits = self.top(end).copied();
         if evidence == Frame::Operand || waits.is_some_and(|waiting| waiting.pending > end) {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
-        let (line, below) = (ir.line(maker), ir.line(reader));
+        let (line, below) = (if put_back { 0 } else { ir.line(maker) }, ir.line(reader));
         let above = line != 0 && below != 0 && line < self.first_line(reader, below, maker);
         // A condition holds no statement but in its first block.
         if self.in_condition(made) {
@@ -116,7 +124,8 @@ impl Walk<'_, '_> {
             let asked = Asked { maker, end, reader, value, seen: *seen };
             return self.reads_well(&asked, waits).then_some(false);
         }
-        (!self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
+        // A script calls its modules by a name, unless a line tells otherwise.
+        (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
     }
 
     /// Where Luau copies this function again, an upvalue is a variable that its
@@ -284,6 +293,10 @@ impl Walk<'_, '_> {
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
         }
+        // `a.b():C()` is long enough before something else is done with it.
+        if self.is_method_of_call(maker) && ir.op(reader).code == LOP_NAMECALL && ir.operands(reader)[0] == value {
+            return false;
+        }
         // An interpolated string shows values, it does not make them.
         if seen.holds & ACTS != 0 && self.is_text(reader) {
             return false;
@@ -331,33 +344,9 @@ impl Walk<'_, '_> {
         {
             maker = copied;
         }
-        let op = ir.op(maker);
-        match (op.code, op.form) {
-            (_, Form::Restored(at)) => !ir.restored[at as usize].exact,
-            (LOP_NAMECALL, _) => true,
-            (LOP_CALL, _) => !ir.maker(ir.operands(maker)[0]).is_some_and(|callee| {
-                self.library(callee).is_some_and(builtins::gives_one)
-            }),
-            _ => false,
-        }
-    }
-
-    /// The library function an import is, if nobody can change it.
-    fn library(&self, load: OpId) -> Option<builtins::Path<'_>> {
-        let Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } = self.ir.word(load) else { return None };
-        let function = self.program.function(self.ir.proto());
-        if !self.program.fixed_import(function, path) {
-            return None;
-        }
-        let name = |at: u32| match self.ir.constants.get((path >> at & 1023) as usize) {
-            Some(&Constant::String(name)) => self.program.string(name),
-            _ => None,
-        };
-        match path >> 30 {
-            1 => Some((b"", name(20)?)),
-            2 => Some((name(20)?, name(10)?)),
-            _ => None,
-        }
+        ir.op(maker).effect == Effect::Call
+            && matches!(ir.op(maker).code, LOP_CALL | LOP_NAMECALL)
+            && !gives_one(self.program, ir, maker)
     }
 
     /// `pairs((f()))`: the last operand of a call would give all it has, and so
@@ -394,9 +383,21 @@ impl Walk<'_, '_> {
             && ir.operands(reader).last() == Some(&value)
     }
 
-    /// `` `a{b}` `` is a call of `format` on the text.
-    fn is_text(&self, reader: OpId) -> bool {
+    /// `f():Name()`
+    fn is_method_of_call(&self, maker: OpId) -> bool {
         let ir = self.ir;
+        ir.op(maker).code == LOP_NAMECALL
+            && ir.maker(ir.operands(maker)[0]).is_some_and(|object| {
+                ir.op(object).effect == Effect::Call && self.plan.acts[object.index()] == Act::Place
+            })
+    }
+
+    /// `` `a{b}` `` is a call of `format` on the text.
+    fn is_text(&self, mut reader: OpId) -> bool {
+        let ir = self.ir;
+        while self.plan.acts[reader.index()] == Act::Forward {
+            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+        }
         ir.op(reader).code == LOP_NAMECALL
             && matches!(ir.constant(reader), Some(&Constant::String(name)) if self.program.string(name) == Some(b"format"))
             && ir.maker(ir.operands(reader)[0]).is_some_and(|object| ir.op(object).code == LOP_LOADK)
@@ -490,6 +491,35 @@ impl Walk<'_, '_> {
 
 fn is_constant(ir: &Ir<'_>, op: OpId) -> bool {
     matches!(ir.op(op).code, LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+}
+
+/// Whether a call gives one result, whatever it is asked for.
+pub(super) fn gives_one(program: &Program<'_>, ir: &Ir<'_>, call: OpId) -> bool {
+    let op = ir.op(call);
+    match (op.code, op.form) {
+        (_, Form::Restored(at)) => ir.restored[at as usize].exact,
+        (LOP_CALL, _) => ir.maker(ir.operands(call)[0]).is_some_and(|callee| {
+            library(program, ir, callee).is_some_and(builtins::gives_one)
+        }),
+        _ => false,
+    }
+}
+
+/// The library function an import is, if nobody can change it.
+pub(super) fn library<'a>(program: &Program<'a>, ir: &Ir<'_>, load: OpId) -> Option<builtins::Path<'a>> {
+    let Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
+    if !program.fixed_import(program.function(ir.proto()), path) {
+        return None;
+    }
+    let name = |at: u32| match ir.constants.get((path >> at & 1023) as usize) {
+        Some(&Constant::String(name)) => program.string(name),
+        _ => None,
+    };
+    match path >> 30 {
+        1 => Some((b"", name(20)?)),
+        2 => Some((name(20)?, name(10)?)),
+        _ => None,
+    }
 }
 
 /// Whether nothing that can be noticed stands between a value and its reader,

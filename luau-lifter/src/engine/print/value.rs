@@ -234,9 +234,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     ) -> Print {
         let args = List { start: args, len: u32::from(count) };
         if self.source.arguments_on_lines(id, args) {
-            if count == 1 {
-                // One argument below the call reads as well beside it.
-                if !self.trying() && self.fits(Mode::Strict, self.room(ONE_LINE), 0, |p| print(p, id, Layout::Flat))? {
+            let numbers = self.tree.list(args).iter().all(|&arg| self.is_number(arg));
+            let words = count <= WORDS && self.tree.list(args).iter().all(|&arg| self.is_word(arg));
+            if count == 1 || numbers || words {
+                // One argument below the call reads as well beside it, and so
+                // do numbers and a few words.
+                let room = self.room(if count == 1 || numbers { ONE_LINE } else { WORDS_WIDTH });
+                if !self.trying() && self.fits(Mode::Strict, room, 0, |p| print(p, id, Layout::Flat))? {
                     return Ok(());
                 }
                 self.steady = false;
@@ -261,6 +265,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         print(self, id, Layout::Lines)
+    }
+
+    /// A name, a literal or a path: `Enum.EasingStyle.Sine`.
+    fn is_word(&self, mut id: Id) -> bool {
+        while let Expr::Field { base, .. } = self.tree.expr(id) {
+            id = base;
+        }
+        self.tree.is_leaf(id)
     }
 
     /// Whether more calls, fields and indexes follow each other than a line has
@@ -313,9 +325,15 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.at.level += 1;
         }
         let args = self.tree.list(args);
+        // Rows of numbers: a position and three axes, if there are twelve.
+        let columns = match args.len() {
+            12 if lines && args.iter().all(|&arg| self.is_number(arg)) => 3,
+            4.. if lines && place != Place::Mask => self.columns(args).unwrap_or(1),
+            _ => 1,
+        };
         for (at, &arg) in args.iter().enumerate() {
             let last = at + 1 == args.len();
-            if lines {
+            if lines && at % columns == 0 {
                 self.indent();
             }
             self.at.next = match starts.at(at + 1) {
@@ -333,7 +351,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             if !last {
                 self.byte(b',');
-                if lines { self.line_break()? } else { self.byte(b' ') }
+                if lines && (at + 1) % columns == 0 { self.line_break()? } else { self.byte(b' ') }
             }
         }
         self.at.next = outer;

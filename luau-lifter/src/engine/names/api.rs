@@ -270,6 +270,7 @@ pub(super) fn owner(member: &str) -> Option<&'static str> {
         "WalkSpeed" | "HipHeight" | "JumpPower" | "JumpHeight" | "MoveDirection" | "FloorMaterial" | "MoveToFinished"
         | "ChangeState" | "SetStateEnabled" | "EquipTool" | "UnequipTools" => "humanoid",
         "HumanoidRootPart" => "character",
+        "CharacterAdded" | "CharacterRemoving" | "PlayerGui" | "PlayerScripts" | "leaderstats" => "player",
         "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "AssemblyMass" | "TouchEnded" | "CanCollide" | "Anchored"
         | "SetNetworkOwner" | "ApplyImpulse" | "BrickColor" => "part",
         "PrimaryPart" | "SetPrimaryPartCFrame" | "GetExtentsSize" => "model",

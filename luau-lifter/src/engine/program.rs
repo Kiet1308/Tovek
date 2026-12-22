@@ -800,6 +800,11 @@ mod tests {
             assert_eq!(program.lines(id("step"))[0], 5);
             assert!(program.lines_tell() && !program.proto(id("numbers")).shares_lines);
         });
+        // No script is so long: arrays by line would take gigabytes.
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        chunk.functions[0].abs_line_info_delta.as_mut().unwrap()[0] = 1 << 30;
+        assert!(Program::new(&chunk, 1, false).lines(ProtoId(0)).iter().all(|&line| line == 0));
         // The third function on the lines of the first.
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
         let mut chunk = read.into_chunk();

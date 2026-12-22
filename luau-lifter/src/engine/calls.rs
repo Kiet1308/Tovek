@@ -529,9 +529,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         })
     }
 
-    /// The table a function is written in, and the name there. Luau copies those
-    /// too if nothing is stored into the table later on.
-    fn member(&self, id: ProtoId) -> Option<(Pc, u32)> {
+    /// The table a function is written in, the name there, and the last word of
+    /// the constructor. Luau copies those too if nothing is stored into the
+    /// table later on.
+    fn member(&self, id: ProtoId) -> Option<(Pc, u32, Pc)> {
         let creation = self.site(id)?;
         let home = self.raw(creation.home)?;
         let ir = &home.ir;
@@ -557,7 +558,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
         }
         (ir.op(reader).code == LOP_SETTABLEKS && stored == value && self.stays(home, table, last))
-            .then(|| (ir.op(maker).pc, name as u32 - 1))
+            .then(|| (ir.op(maker).pc, name as u32 - 1, ir.op(last).pc))
     }
 
     /// Whether a value has a register of its own behind an operation.
@@ -911,17 +912,21 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// stays what it is.
     fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
         let Some(&creation) = self.site(helper) else { return false };
+        // A table has a name behind its constructor, and the functions in there
+        // cannot call each other through it.
+        let named = if self.has_name(helper) { Some(creation.pc) } else { self.member(helper).map(|member| member.2) };
+        let Some(named) = named else { return false };
         // Code nothing leads to makes none.
-        let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.op(op).closure.known());
+        let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
-            return made(side, creation.pc).is_some_and(|made| side.dominates(made, op));
+            return made(side, named).is_some_and(|made| side.dominates(made, op));
         }
         let mut inner = caller;
         loop {
             let Some(&site) = self.site(inner) else { return false };
             if site.home == creation.home {
                 let Some(home) = self.raw(site.home) else { return false };
-                return made(home, creation.pc).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
+                return made(home, named).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
             }
             inner = site.home;
         }
@@ -1042,7 +1047,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         for copy in copies {
             let creation = self.site(copy.helper)?;
             let member = if self.has_name(copy.helper) { None } else { self.member(copy.helper) };
-            let pc = member.map_or(creation.pc, |(table, _)| table);
+            let pc = member.map_or(creation.pc, |(table, ..)| table);
             let home = creation.home;
             let callee = if home == ir.proto() { Callee::Made(pc) } else { Callee::Outer { home, pc } };
             let start = ir.op(copy.found.start).pc;

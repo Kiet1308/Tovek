@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
                         Node::Value { value, .. } => {
                             let id = self.chosen(value);
                             self.mark_single(id);
-                            ready.push(id);
+                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
                         }
                         Node::Not(node) => {
                             steps.push(Step::Negate(wanted));
@@ -218,8 +218,13 @@ fn decided(tree: &Tree, ready: &mut Vec<Id>, base: usize, and: bool) {
     }
 }
 
-/// What only its truth counts of: `a` of `a or false`.
-fn tested(tree: &mut Tree, id: Id) -> Id {
+/// What only its truth counts of: `a` of `a or false`, and of `not not a`.
+fn tested(tree: &mut Tree, mut id: Id) -> Id {
+    while let Expr::Unary { op: Unary::Not, value } = tree.expr(id)
+        && let Expr::Unary { op: Unary::Not, value } = tree.expr(value)
+    {
+        id = value;
+    }
     let (and, operands) = match tree.expr(id) {
         Expr::And(operands) => (true, operands),
         Expr::Or(operands) => (false, operands),
@@ -406,6 +411,15 @@ fn distributes(tree: &Tree, operands: List, wanted: Use, no_nan: bool) -> bool {
         )
     };
     operands.iter().any(|&id| negates_simply(tree, id, wanted, no_nan, DEEP)) || operands.len() <= 3 && operands.iter().all(short)
+}
+
+/// `not a`, or such alone: `not a or not b`.
+pub(super) fn is_denied(tree: &Tree, id: Id) -> bool {
+    let denied = |&id: &Id| matches!(tree.expr(id), Expr::Unary { op: Unary::Not, .. });
+    match tree.expr(id) {
+        Expr::And(list) | Expr::Or(list) => tree.list(list).iter().all(denied),
+        _ => denied(&id),
+    }
 }
 
 /// Whether every part of it says what is not so.

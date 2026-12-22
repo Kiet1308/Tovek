@@ -7,7 +7,7 @@
 //! that means two things.
 
 use super::{webs::Webs, *};
-use crate::op_code::OpCode::LOP_MOVE;
+use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
 
 /// What the opcodes of Roblox's bytecode are multiplied with.
 const ROBLOX: u8 = 203;
@@ -25,6 +25,8 @@ pub(super) struct Variables {
     partial: Vec<(ValueId, BlockId, BlockId)>,
     /// By register: what it held last, and the range that was written in.
     held: Vec<(ValueId, u32)>,
+    /// The same for what is read once, which may be no variable.
+    passing: Vec<(ValueId, u32)>,
     /// By first value: the variable of all that belong together.
     names: Vec<VarId>,
     /// By variable: how many values it takes.
@@ -35,6 +37,8 @@ pub(super) struct Variables {
     stores: Vec<(VarId, OpId)>,
     /// Copies whose variable had the value before them.
     direct: Vec<OpId>,
+    /// By first value: the last store into the variable.
+    last: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
     copied: Vec<(ValueId, ValueId)>,
     // ---- where they are declared, by variable
@@ -78,8 +82,8 @@ impl Variables {
         }
     }
 
-    /// `local b = a`, if neither is ever stored again and no closure shares
-    /// one: two names for one thing.
+    /// `local b = a`, if neither is stored again behind it and no closure
+    /// shares one: two names for one thing.
     fn copies(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
         self.counts.clear();
         for (at, op) in ir.ops.iter().enumerate() {
@@ -88,7 +92,15 @@ impl Variables {
             }
             if self.counts.is_empty() {
                 self.counts.resize(ir.values.len(), 0);
-                (0..ir.values.len() as u32).for_each(|value| self.counts[webs.root(ValueId(value)).index()] += 1);
+                self.last.clear();
+                self.last.resize(ir.values.len(), OpId(0));
+                for value in (0..ir.values.len() as u32).map(ValueId) {
+                    let root = webs.root(value).index();
+                    self.counts[root] += 1;
+                    if let Some(store) = ir.maker(value) {
+                        self.last[root] = self.last[root].max(store);
+                    }
+                }
             }
             let (copy, of) = (ValueId(op.writes.start), ir.reads[op.reads.start as usize]);
             let steady = |webs: &mut Webs, value: ValueId| {
@@ -97,7 +109,16 @@ impl Variables {
                     && !matches!(ir.value(value).definition, Definition::Join { .. })
             };
             let named = operands.forced[of.index()] || ir.value(of).definition == Definition::Parameter;
-            if named && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) && steady(webs, of) {
+            let named = named && steady(webs, of);
+            // Stored for the last time above. A closure would see what a loop
+            // stores on its next turn.
+            let root = webs.root(of).index();
+            let done = self.counts[root] > 1
+                && self.last[root].index() < at
+                && !operands.shared[of.index()]
+                && !operands.captured[copy.index()]
+                && !plan.chosen[of.index()].known();
+            if (named || done) && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) {
                 plan.acts[at] = Act::Nothing;
                 self.copied.push((copy, of));
             }
@@ -267,6 +288,8 @@ impl Variables {
         for reg in 0..ir.parameters {
             self.held[usize::from(reg)] = (ValueId(u32::from(reg)), 0);
         }
+        self.passing.clear();
+        self.passing.resize(256, (ValueId::NONE, 0));
         // No register from here on holds anything.
         let mut top = usize::from(ir.parameters);
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
@@ -300,12 +323,23 @@ impl Variables {
                         && operands.reader[value].known()
                         && !self.is_inner(value)
                         && !self.part[at];
+                    if self.replaces(program, ir, operands, plan, ranges, OpId(id as u32), range, keeps) {
+                        operands.forced[value] = true;
+                        // So the one before was a variable.
+                        let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
+                        if !self.held[reg].0.known() {
+                            operands.forced[passing.0.index()] = true;
+                            self.held[reg] = passing;
+                        }
+                    }
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
                     let once = !operands.forced[value] && ir.values[value].joined == 0;
                     if self.is_inner(value) || once && !operands.seen_through(ValueId(value as u32)) {
                         self.held[reg.min(top)..top].fill((ValueId::NONE, 0));
                         top = top.min(reg);
+                        let statement = !self.is_inner(value) && !self.part[at] && op.writes.len() == 1;
+                        self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
                         continue;
                     }
                     let computed = (op.writes.len() == 1).then_some((op, plan));
@@ -316,6 +350,52 @@ impl Variables {
                 }
             }
         }
+    }
+
+    /// `x = f(x)`: whether a value read once is a store all the same. It lands
+    /// in the register of the variable it is made of, where no operand would be.
+    /// Where a register goes to the next variable at once, only the copy of a
+    /// result says so: a new variable would have it where the call left it.
+    fn replaces(
+        &self,
+        program: &Program<'_>,
+        ir: &Ir<'_>,
+        operands: &Operands,
+        plan: &Plan,
+        ranges: &Ranges,
+        id: OpId,
+        range: u32,
+        keeps: bool,
+    ) -> bool {
+        let op = ir.op(id);
+        let value = op.writes.start as usize;
+        if op.writes.len() != 1 || operands.uses[value] != 1 || ir.values[value].joined != 0 {
+            return false;
+        }
+        let reg = usize::from(ir.values[value].reg.0);
+        let held = self.held[reg];
+        // Only a call leaves its result above the variable it is for.
+        let copied = (op.code == LOP_MOVE).then(|| ir.operands(id)[0]);
+        let call = copied.and_then(|copied| ir.maker(copied)).filter(|&made| {
+            ir.op(made).effect == Effect::Call && ir.op(made).writes.len() == 1
+        });
+        let moved = call.is_some();
+        let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
+        let reader = operands.reader[value];
+        old.known()
+            && !self.is_inner(value)
+            && !self.part[op.block.index()]
+            && !operands.captured[value]
+            && !(operands.captured[old.index()] && !operands.shared[old.index()])
+            && ranges.encloses(around, range)
+            && ranges.around(around) == ranges.around(range)
+            // `return f(x)`, if that is all the same.
+            && !(ir.op(reader).code == LOP_RETURN
+                && ir.op(reader).reads.len() == 1
+                && call.is_none_or(|call| place::gives_one(program, ir, call)))
+            && ((keeps || moved) && self.reads(ir, operands, plan, op, old, 8)
+                // `x = f()`
+                || keeps && moved && held.0.known())
     }
 
     /// Put a value into its register, and join it with the variable there if
