@@ -54,17 +54,7 @@ pub(super) fn beside_builtin(name: &str) -> Option<String> {
     (!builtin(&other)).then_some(other)
 }
 
-pub(super) fn keyword(name: &str) -> bool {
-    matches!(name, "and" | "break" | "do" | "else" | "elseif" | "end" | "false" | "for" | "function" | "goto" | "if"
-        | "in" | "local" | "nil" | "not" | "or" | "repeat" | "return" | "then" | "true" | "until" | "while")
-}
-
-/// Whether bytes of the input are a name as they stand.
-pub(in crate::engine) fn legal(name: &[u8]) -> bool {
-    name.first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
-        && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-        && !keyword(std::str::from_utf8(name).unwrap_or_default())
-}
+pub(super) use crate::engine::program::is_name as legal;
 
 pub(super) fn upper(c: char) -> bool {
     c.is_ascii_uppercase()
@@ -121,7 +111,7 @@ pub(super) fn public(name: &str) -> &str {
 
 /// A name no guess may have.
 pub(super) fn taken(name: &str) -> bool {
-    matches!(name, "_" | "self") || keyword(name)
+    matches!(name, "_" | "self") || !legal(name.as_bytes())
 }
 
 /// The variable that holds the `Player`.
@@ -593,7 +583,7 @@ pub(super) fn family(class: &str) -> &str {
 
 /// The module of a script name: the last part of a path, `init` read as its
 /// folder, without the endings of files. Part of the cache key.
-pub(in crate::engine) fn script_module_hint(script: &str) -> Option<String> {
+pub fn script_module_hint(script: &str) -> Option<String> {
     fn stem(mut name: &str) -> &str {
         while let Some((rest, end)) = name.rsplit_once('.')
             && matches!(end.to_ascii_lowercase().as_str(), "lua" | "luau" | "client" | "server" | "module")

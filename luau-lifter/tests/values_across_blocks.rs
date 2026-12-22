@@ -21,7 +21,7 @@
 //! `value_between_loop_arms` with `-O2 -g1`.
 
 use luau_lifter::{
-    Request,
+    DecompileOptions, Request,
     engine::{Engine, EngineReport},
 };
 
@@ -54,7 +54,7 @@ fn a_chosen_value_is_an_operand_of_the_chain_around_it() {
 fn a_loop_changes_the_variable_a_closure_holds_later() {
     outputs(include_bytes!("fixtures/variable_changed_before_its_capture.luaubc"), |source| {
         assert!(source.contains("\tfor index = 1, math.min(#text, 4) do\n\t\ttext ..= piece\n\tend\n\ttext = second\n"), "{source}");
-        assert!(source.contains("\tfor _ in { total } do\n\t\treport(limit)\n"), "{source}");
+        assert!(source.contains("\tfor key in { total } do\n\t\treport(limit)\n"), "{source}");
         assert_eq!(source.matches("local ").count(), 4, "{source}");
     });
 }
@@ -68,8 +68,8 @@ fn an_item_a_test_chooses_stands_in_its_list() {
     outputs(include_bytes!("fixtures/list_items_chosen_by_a_test.luaubc"), |source| {
         assert!(source.contains("local first = { make(), \"x\", if ready then yes else no }\n"), "{source}");
         assert!(source.contains("local second = { config.a, ready and yes or no, config.b }\n"), "{source}");
-        assert!(source.contains("local third = {\n\t1,\n\t[1] = 5,\n\t2,\n\tif ready then yes else no,\n}\n"), "{source}");
-        assert!(source.contains("local fourth = {\n\t1,\n\t2,\n\t[7] = 1000,\n\tif ready then yes else no,\n\t5,\n}\n"), "{source}");
+        assert!(source.contains("local third = { 1, [1] = 5, 2, if ready then yes else no }\n"), "{source}");
+        assert!(source.contains("local fourth = { 1, 2, [7] = 1000, if ready then yes else no, 5 }\n"), "{source}");
     });
 }
 
@@ -80,8 +80,8 @@ fn an_item_a_test_chooses_stands_in_its_list() {
 #[test]
 fn a_key_in_the_register_of_an_ended_local_is_no_store_into_it() {
     outputs(include_bytes!("fixtures/key_in_the_register_of_an_ended_local.luaubc"), |source| {
-        assert!(source.contains("\t[1] = 5e-324,\n\t\"x\",\n\tk = 3,\n\tmore(),\n}\n"), "{source}");
-        assert!(source.contains("\t[1] = 5e-324,\n\t\"x\",\n\t[\"nil\"] = tostring(true),\n\tmore(4, 0),\n}\n"), "{source}");
+        assert!(source.contains("[1] = 5e-324, \"x\", k = 3, more() }\n"), "{source}");
+        assert!(source.contains("[1] = 5e-324, \"x\", [\"nil\"] = tostring(true), more(4, 0) }\n"), "{source}");
     });
 }
 
@@ -153,8 +153,8 @@ fn a_loop_beside_the_capture_changes_the_same_variable() {
 #[test]
 fn items_above_two_tables_are_no_stores_into_ended_locals() {
     outputs(include_bytes!("fixtures/two_tables_after_a_block.luaubc"), |source| {
-        assert!(source.contains(" = {\n\tmake() == 1,\n\t2,\n\t[1] = 5e-324,\n\t\"x\",\n\tk = 3,\n\tmore(),\n}\n"), "{source}");
-        assert!(source.contains("\tmore(1, 2) == true,\n\tselect(\"#\", ...),\n\t[1] = 5e-324,\n\t\"x\",\n\t[\"nil\"] = tostring(true),\n\tmore(4, 0),\n}\n"), "{source}");
+        assert!(source.contains(" = { make() == 1, 2, [1] = 5e-324, \"x\", k = 3, more() }\n"), "{source}");
+        assert!(source.contains(", more(1, 2) == true, select(\"#\", ...), [1] = 5e-324, \"x\", [\"nil\"] = tostring(true), more(4, 0) }\n"), "{source}");
     });
 }
 
@@ -165,7 +165,7 @@ fn items_above_two_tables_are_no_stores_into_ended_locals() {
 #[test]
 fn a_string_of_two_lines_is_the_operand_of_its_method() {
     outputs(include_bytes!("fixtures/method_of_a_long_string.luaubc"), |source| {
-        assert!(source.contains("\t[1.5] = (\"long\\nstring\"):sub(3, 3),"), "{source}");
+        assert!(source.contains(" [1.5] = (\"long\\nstring\"):sub(3, 3), "), "{source}");
         assert!(!source.contains("constructorValue"), "{source}");
         assert!(source.contains("local text = \"kept\"\nreport(text)\ntext = text:sub(2, 3)\n"), "{source}");
     });
@@ -176,8 +176,8 @@ fn a_string_of_two_lines_is_the_operand_of_its_method() {
 #[test]
 fn a_loop_beside_the_capture_needs_no_line_information() {
     outputs(include_bytes!("fixtures/loop_beside_a_capture_without_lines.luaubc"), |source| {
-        assert!(source.contains("\t\tfor _ = 1, math.min(#v, 4) do\n\t\t\tv ..= piece\n\t\tend\n"), "{source}");
-        assert!(source.trim_end().ends_with("report(v)"), "{source}");
+        assert!(source.contains("\t\tfor _ = 1, math.min(#b, 4) do\n\t\t\tb ..= piece\n\t\tend\n"), "{source}");
+        assert!(source.trim_end().ends_with("report(b)"), "{source}");
     });
 }
 
@@ -192,17 +192,15 @@ fn closures_in_two_arms_hold_one_variable() {
 }
 
 /// Inside `if value == "a"` the value is known, which printed `"a" == "b"`,
-/// `nil ~= nil` and `check("a")`. It decides the tests it can; the others,
-/// and every other read, keep the variable.
+/// `nil ~= nil` and `check("a")`. The variable stands in every test and call.
 #[test]
-fn a_known_value_decides_a_test_or_stays_a_variable() {
+fn a_known_value_stays_a_variable() {
     outputs(include_bytes!("fixtures/tests_of_a_known_value.luaubc"), |source| {
         assert!(source.contains("\t\tif p == \"b\" then\n\t\t\treport(p2)\n\t\tend\n"), "{source}");
-        assert!(source.contains("\n\t\treport(\"same\")\n"), "{source}");
+        assert!(source.contains("\t\tif p == \"a\" then\n\t\t\treport(\"same\")\n"), "{source}");
         assert!(source.contains("\t\tif check(p) then\n\t\t\treport(p < p2)\n"), "{source}");
-        assert!(source.contains("\tif p == nil then\n\t\treport(\"nil\")\n\tend\n"), "{source}");
-        assert!(!source.contains("never"), "{source}");
-        assert!(source.contains("\t\t\tv = false\n\t\telse\n\t\t\tlocal v2 = p2[key]\n\t\t\tv = shaped(v2, v2)\n\t\tend\n"), "{source}");
+        assert!(source.contains("\tif p == nil then\n\t\tif p ~= nil then\n\t\t\treport(\"never\")\n\t\tend\n"), "{source}");
+        assert!(source.contains("\t\t\tv = false\n\t\telseif p == \"attribute\" then\n\t\t\tlocal v2 = p2[key]\n\t\t\tv = shaped(v2, v2)\n"), "{source}");
     });
 }
 
@@ -232,11 +230,12 @@ fn a_jump_with_one_target_chooses_nothing() {
 /// A panic where a method call is lifted: with the helper, the call of it and
 /// a method call on one line, the call that ends the method call was taken
 /// for a copy of `make(first, second)`, and the call of the helper put in
-/// between NAMECALL and its CALL.
+/// between NAMECALL and its CALL. What `apply` did is a call of `build`, which
+/// Luau copied as well.
 #[test]
 fn the_call_of_a_method_is_no_copy_of_a_helper() {
     outputs(include_bytes!("fixtures/method_call_on_a_helper_line.luaubc"), |source| {
-        assert!(source.contains("\tapply(build, p, p2) -- inferred equivalent call\n\tsignal.Touched:Connect(function(_) end)\n"), "{source}");
+        assert!(source.contains("\tbuild(p, p2) -- inferred equivalent call\n\tsignal.Touched:Connect(function(_) end)\n"), "{source}");
     });
 }
 
@@ -277,15 +276,20 @@ fn a_second_name_of_a_loop_variable_is_the_same_variable() {
 }
 
 /// `if on and first(list)`, with `first` inlined and returning from a loop in
-/// a loop, becomes a loop that runs one arm a turn: one arm calls, the next
-/// tests the value. That value was declared in the loop, so it was nil again
-/// by the time it was tested.
+/// a loop. What it returned was declared in the loop, so it was nil again by
+/// the time it was tested.
 #[test]
-fn a_value_one_turn_leaves_for_the_next_is_declared_above_the_loop() {
+fn a_value_a_loop_leaves_behind_is_declared_above_it() {
     outputs(include_bytes!("fixtures/value_between_loop_arms.luaubc"), |source| {
-        let loops = source.split("\twhile v >= 1 and v <= 3 do\n").skip(1).collect::<Vec<_>>();
-        assert_eq!(loops.len(), 2, "{source}");
-        assert!(loops.iter().all(|body| body.starts_with("\t\tif v == 1 then\n")), "{source}");
-        assert_eq!(source.matches("\tlocal v2\n").count(), 2, "{source}");
+        assert!(source.contains("if callback and first(items) then true else false -- inferred equivalent call\n"), "{source}");
+        assert!(source.contains("\tif p and first(items) then -- inferred equivalent call\n"), "{source}");
     });
+    let mut job = Request::new(include_bytes!("fixtures/value_between_loop_arms.luaubc"), 1);
+    job.settings = DecompileOptions { no_deinline: true, ..Default::default() }.into();
+    let source = job.execute().unwrap().source;
+    let copies = source.split("\t\tlocal foundItem\n\n\t\trepeat\n").skip(1).collect::<Vec<_>>();
+    assert_eq!(copies.len(), 2, "{source}");
+    for copy in copies {
+        assert!(copy.contains("\t\t\t\tfoundItem = item\n") && copy.contains("\n\t\tif foundItem then\n"), "{source}");
+    }
 }

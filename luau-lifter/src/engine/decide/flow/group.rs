@@ -720,13 +720,8 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// The line of an operation, 0 if unknown. A call that was put back, and a
-    /// jump right behind it, have a line of the function that was copied.
     fn line(&self, id: OpId) -> u32 {
-        let ir = self.ir;
-        let copied = |id: OpId| matches!(ir.op(id).form, Form::Restored(_));
-        let jumps = ir.op(id).writes.is_empty() && id == ir.end(ir.op(id).block);
-        if copied(id) || jumps && id.0 > 0 && copied(OpId(id.0 - 1)) { 0 } else { ir.line(id) }
+        self.ir.line(id)
     }
 
     /// Whether a block begins on a line, as far as one can tell.

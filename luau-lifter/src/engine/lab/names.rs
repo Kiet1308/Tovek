@@ -24,7 +24,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let settings = super::build::settings(if guess { "misread" } else { mode }, "misread", job)?;
     Some(job.chunk(|chunk, _| {
         let program = Program::new(chunk, settings.key, false);
-        let (tree, names) = run::named(&program, &settings, &mut Workspace::default()).map_err(super::build::refusal)?;
+        let (tree, names) = run::named(&program, &settings, &mut Workspace::default(), None).map_err(super::build::refusal)?;
         if guess {
             return Ok(guesses(tree, chunk));
         }

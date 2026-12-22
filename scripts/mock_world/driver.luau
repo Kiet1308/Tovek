@@ -95,7 +95,7 @@ local function value(path, key, static)
 end
 
 local function clean(s)
-	s = gsub(s, "%f[%w][sd]:%d+: ", "")
+	s = gsub(s, "%f[%w][sd]:%-?%d+: ", "")
 	s = gsub(s, "missing argument (#%d+ to '%w+') %((%w+) expected%)", "invalid argument %1 (%2 expected, got nil)")
 	-- The compiler turns `2 * x` around where it knows `x` for a number.
 	s = gsub(s, "%((%w+)%) on (%w+) and (%w+)", function(operation, a, b)
@@ -106,7 +106,7 @@ local function clean(s)
 	end)
 	-- Where a table or a userdata lies in memory is no behaviour of the script.
 	s = gsub(s, "(%l+: 0x)%x+", "%1")
-	return (gsub(s, "%f[%w][sd]:%d+:", "s:N:"))
+	return (gsub(s, "%f[%w][sd]:%-?%d+:", "s:N:"))
 end
 
 -- The whole content of a table as one number, for the parts a trace line leaves out.
@@ -755,7 +755,7 @@ R.debug = setmetatable({
 	end,
 })
 R.getfenv = function()
-	return proxy("getfenv()", true)
+	return env
 end
 R.setfenv = function(f)
 	return f

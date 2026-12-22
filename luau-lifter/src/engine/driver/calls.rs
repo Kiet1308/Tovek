@@ -12,7 +12,7 @@ pub(super) fn recover(
     helpers: Helpers,
     lineage: &mut Lineage,
     functions: ast::functions::Chunk,
-    report: Option<&mut crate::engine::EngineReport>,
+    report: Option<&mut crate::engine::observe::EngineReport>,
 ) -> Option<ast::functions::Chunk> {
     let Helpers {
         mut chunk_orphans,

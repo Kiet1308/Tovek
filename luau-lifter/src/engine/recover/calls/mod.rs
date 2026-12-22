@@ -121,8 +121,8 @@ struct Choice {
 
 impl Choice {
     /// Called only after an observer has reserved a decision slot.
-    fn explain(&self, prototype: usize) -> crate::engine::HelperMatch {
-        use crate::engine::{HelperArgument, HelperMatch};
+    fn explain(&self, prototype: usize) -> crate::engine::observe::HelperMatch {
+        use crate::engine::observe::{HelperArgument, HelperMatch};
         let (evidence, embedded_pcs, child_prototype) = match self.evidence {
             evidence::Evidence::PrivateLine => ("private_line", None, None),
             evidence::Evidence::InnerParameter => ("inner_parameter", None, None),
@@ -233,7 +233,7 @@ fn declarations(body: &Block, facts: &Facts<'_>) -> Vec<Declaration> {
 // Record only numeric identities. An observer never holds an AST node
 // or invokes a solver, and never changes the order of the competitors.
 struct Audit<'a> {
-    report: Option<&'a mut crate::engine::EngineReport>,
+    report: Option<&'a mut crate::engine::observe::EngineReport>,
     declarations: &'a [Declaration],
 }
 
@@ -475,7 +475,7 @@ pub(in crate::engine) fn nested(body: &Block, facts: &Facts<'_>) -> usize {
 pub(in crate::engine) fn whole_functions(
     body: &mut Block,
     facts: &Facts<'_>,
-    report: Option<&mut crate::engine::EngineReport>,
+    report: Option<&mut crate::engine::observe::EngineReport>,
 ) -> usize {
     let chunk = &facts.chunk;
     let decls = declarations(body, facts);

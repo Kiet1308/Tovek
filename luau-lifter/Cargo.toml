@@ -49,13 +49,10 @@ dhat-heap = []
 panic-handled = []
 # Optional counters in the benchmark_api example; ordinary binaries are unchanged.
 allocation-counts = []
+# `lab new` tells the time of each stage of the core.
+stage-times = []
 # Attribute initial string copies and subsequent AST clones by pipeline phase.
 byte-storage-trace = ["ast/byte-storage-trace"]
-phase-allocation-trace = ["ast/phase-allocation-trace"]
 
 [[test]]
 name = "all"
-
-[[example]]
-name = "profile_allocations"
-required-features = ["phase-allocation-trace"]

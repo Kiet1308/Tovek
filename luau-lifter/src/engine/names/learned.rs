@@ -5,7 +5,7 @@
 //! repositories agree on are listed; still each is a guess.
 
 use super::{
-    Named, Namer, Word,
+    Named, Namer, Reason, Word,
     methods::Receiver,
     own::{self, Is, Values},
     uses::{DECLARED, Home, Kind, Place, RESULT},
@@ -284,7 +284,7 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             && name != namer.pool.str(named.name)
         {
             let name: Word = namer.pool.word(name);
-            namer.named[local.index()] = Named { name, rank: super::SETTLED, noun: true };
+            namer.named[local.index()] = Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit };
         }
     }
 }

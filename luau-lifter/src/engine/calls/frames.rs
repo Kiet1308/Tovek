@@ -31,6 +31,9 @@ pub(super) fn seen<'x, 'a: 'x>(
     relaxed: bool,
 ) -> Option<Seen> {
     let ids = || (0..count).map(ProtoId);
+    let ops = |side: &'x Side<'a>| {
+        (0..side.ir.ops.len() as u32).map(OpId).filter(|&op| side.ir.block(side.ir.op(op).block).live)
+    };
     let mut seen = vec![false; count as usize];
     // How far each looks, with the functions it calls, and those that anybody
     // may call.
@@ -39,7 +42,7 @@ pub(super) fn seen<'x, 'a: 'x>(
     for id in ids() {
         // One that cannot be built is not known.
         let side = sides(id)?;
-        for op in (0..side.ir.ops.len() as u32).map(OpId) {
+        for op in ops(side) {
             let member = match member(side, op) {
                 Some(Some(member)) => member,
                 Some(None) => continue,
@@ -75,7 +78,7 @@ pub(super) fn seen<'x, 'a: 'x>(
     let (mut calls, mut handed) = (Vec::new(), vec![false; count as usize]);
     for id in ids() {
         let side = sides(id)?;
-        for op in (0..side.ir.ops.len() as u32).map(OpId) {
+        for op in ops(side) {
             let code = side.ir.op(op).code;
             for (index, &value) in side.ir.operands(op).iter().enumerate() {
                 let known = callee(id, side, value, op);

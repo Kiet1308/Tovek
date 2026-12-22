@@ -16,6 +16,9 @@ pub(in crate::engine) struct Spelling {
     pub vector: Constructor,
     /// Hexadecimal for the numbers `bit32` takes for their bits.
     pub masks: bool,
+    /// The compact style: a value that tests choose is an `if` expression
+    /// however long it gets.
+    pub compact: bool,
     /// Numerator and denominator by the bits of the magnitude.
     fractions: FxHashMap<u64, (u64, u64)>,
 }
@@ -77,7 +80,7 @@ pub(super) enum Spelled {
 impl Spelling {
     /// `numbers`: every number constant of the program.
     pub fn new(math: bool, vector: Constructor, masks: bool, numbers: impl IntoIterator<Item = f64>) -> Self {
-        Self { math, vector, masks, fractions: fractions(numbers) }
+        Self { math, vector, masks, compact: false, fractions: fractions(numbers) }
     }
 
     pub(super) fn of(&self, number: f64, place: Place) -> Spelled {

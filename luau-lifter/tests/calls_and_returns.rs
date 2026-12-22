@@ -71,7 +71,7 @@ fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
     outputs(include_bytes!("fixtures/key_read_before_a_call.luaubc"), |source| {
         assert_eq!(source.matches("local v3 = v\n").count(), 1, "{source}");
         assert_eq!(source.matches("v2[v3] = invoke(change)\n").count(), 1, "{source}");
-        assert_ne!(source.contains("\tinner() --"), source.contains("\t\tv2[v] = invoke(change)\n"), "{source}");
+        assert!(source.contains("\tinner() -- inferred equivalent call\n"), "{source}");
     });
 }
 
@@ -81,8 +81,8 @@ fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
 fn a_shared_table_takes_the_entries_between_its_items() {
     outputs(include_bytes!("fixtures/entries_of_a_shared_table.luaubc"), |source| {
         let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("{ [1] = size(), { 3, \"x\" }, [2] = 1, tail(1), tail(2), }"), "{source}");
-        assert!(flat.contains("{ tail(1) + 1, { 0 }, [1] = size(), tail(2), }"), "{source}");
+        assert!(flat.contains("{ [1] = size(), { 3, \"x\" }, [2] = 1, tail(1), tail(2) }"), "{source}");
+        assert!(flat.contains("{ tail(1) + 1, { 0 }, [1] = size(), tail(2) }"), "{source}");
     });
 }
 
@@ -96,7 +96,7 @@ fn an_if_with_nothing_in_it_is_still_one() {
         assert!(source.contains("\t\tif v < 3 then\n\t\tend\n"), "{source}");
         assert!(source.contains(" = value.open == nil or value.open\n"), "{source}");
         // `not not flag` is a boolean, `flag` need not be one.
-        assert!(source.contains("if p2 then true else false") || source.contains("p2 and true or false"), "{source}");
+        assert!(source.contains("if p2 then true else false"), "{source}");
         assert!(source.contains("if p2 then value.other else false"), "{source}");
     });
 }
@@ -138,7 +138,7 @@ fn results_nothing_reads_have_no_name() {
 #[test]
 fn a_constructor_on_the_only_line_stays_whole() {
     outputs(include_bytes!("fixtures/minified_open_cells.luaubc"), |source| {
-        assert!(source.contains("\t\t\t\tv4 = { [2] = p, [3] = key }\n\t\t\t\tv3[key] = v4\n"), "{source}");
+        assert!(source.contains("\t\t\t\tv3 = { [2] = p, [3] = key }\n\t\t\t\tv2[key] = v3\n"), "{source}");
     });
 }
 
@@ -164,7 +164,7 @@ fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
 #[test]
 fn a_table_for_a_shared_variable_is_filled_before_it_goes_there() {
     outputs(include_bytes!("fixtures/table_for_a_shared_variable.luaubc"), |source| {
-        assert!(source.contains("\t\t\t[2] = 1,\n\t\t\ttail(1),\n\t\t\ttail(2),\n\t\t}\n"), "{source}");
+        assert!(source.contains(", [2] = 1, tail(1), tail(2) }\n"), "{source}");
     });
 }
 

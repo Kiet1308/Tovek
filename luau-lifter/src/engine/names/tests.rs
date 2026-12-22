@@ -680,7 +680,7 @@ fn misread_names_are_found() {
                 Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
             })
             .collect();
-        assert_eq!(misread(&program.tree, &Names { of }, &program.strings).join("; "), found, "{source}");
+        assert_eq!(misread(&program.tree, &Names { of, ..Names::default() }, &program.strings).join("; "), found, "{source}");
     }
 }
 
