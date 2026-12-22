@@ -190,7 +190,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 // Rows may be longer in the source than reads well. Nobody
                 // writes a name behind the bracket of the entry before it.
                 Start::SameLine
-                    if self.column() <= WIDTH + 20 && (self.at.line == line || items[at + 1].key == Key::Next) =>
+                    if self.column() <= WIDTH + 20
+                        && (items[at + 1].key == Key::Next || self.at.line == line && !self.is_open(&items[at + 1])) =>
                 {
                     self.byte(b' ');
                     continue;
@@ -210,6 +211,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.indent();
         self.byte(b'}');
         Ok(())
+    }
+
+    /// Whether an entry goes over several lines in the source.
+    fn is_open(&self, item: &Item) -> bool {
+        let lines = self.source.of(item.value);
+        lines.first != lines.last
     }
 
     /// `name = `, or nothing for a list item.
