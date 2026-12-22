@@ -425,6 +425,11 @@ impl<'a> Side<'a> {
         })
     }
 
+    /// A string by its number in a constant.
+    pub fn text(&self, index: usize) -> Option<&'a [u8]> {
+        self.program.string(index)
+    }
+
     // ---- operations in one form
 
     /// The arguments of a call that was put back.
