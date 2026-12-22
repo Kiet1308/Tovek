@@ -303,6 +303,13 @@ impl Walk<'_, '_> {
         let ir = self.ir;
         let child = ir.closures[ir.op(closure).closure.index()].child;
         let name = self.program.function(child).function_name;
+        // What stood above the table it is listed in stays there: the table is
+        // a list of names then.
+        if let Act::Entry(literal) = self.plan.acts[reader.index()]
+            && self.plan.literals[literal.index()].table > closure
+        {
+            return false;
+        }
         name != 0
             && matches!(ir.op(reader).code, LOP_SETTABLEKS | LOP_SETGLOBAL)
             && matches!(ir.constant(reader), Some(&Constant::String(stored)) if stored == name)
@@ -396,6 +403,14 @@ pub(super) fn next(ir: &Ir<'_>, plan: &Plan, end: OpId, reader: OpId) -> bool {
     constant && plan.straight(made, read) || made == read && (end.index() + 1..reader.index()).all(quiet)
 }
 
+/// Whether a `return` makes the last of its values itself. Then it makes or
+/// copies all of them; only variables in a row are returned where they are.
+/// It has the line of what it made.
+fn makes_last(ir: &Ir<'_>, id: OpId) -> bool {
+    let above = ir.ops[..id.index()].iter().rposition(|op| op.form != Form::Dead);
+    ir.op(id).consumes.known() || ir.line(id) != 0 && above.is_some_and(|above| ir.line(OpId(above as u32)) == ir.line(id))
+}
+
 /// F1: the register of a value against those of its reader.
 pub(super) fn evidence(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
     let reg = ir.value(value).reg;
@@ -413,6 +428,7 @@ pub(super) fn evidence(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
         // The fast path of a library call reads a variable where it is.
         LOP_CALL if op.form == Form::Plain => Frame::Variable,
         LOP_SETLIST | LOP_CONCAT => Frame::Open,
+        LOP_RETURN if op.reads.len() > 1 && makes_last(ir, reader) => Frame::Operand,
         _ if op.writes.len() == 1 => match reg.cmp(&ir.values[op.writes.start as usize].reg) {
             std::cmp::Ordering::Less => Frame::Variable,
             std::cmp::Ordering::Equal => Frame::Open,
