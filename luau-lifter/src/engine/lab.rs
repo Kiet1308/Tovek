@@ -125,6 +125,10 @@ fn seen_alike(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     if text != old.replace(" -- parallel", "") {
         return Err("another text than the old one".into());
     }
+    if text != old {
+        // Nothing stands behind that comment where it does here.
+        return Ok(text);
+    }
     let position =
         |at: SourcePosition| Position { byte: at.byte_offset, line: at.line_one_based, column: at.column_one_based };
     let ends = |span: SourceSpan| (position(span.start), position(span.end));
