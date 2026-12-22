@@ -16,6 +16,8 @@ pub(in crate::engine) fn again(tree: &mut Tree, no_nan: bool) {
             todo: &mut work.shape.todo,
             done: &mut work.shape.done,
             lists: &mut work.shape.lists,
+            once: &[],
+            first: 0,
             above: UNKNOWN,
             no_nan,
             roomy: true,

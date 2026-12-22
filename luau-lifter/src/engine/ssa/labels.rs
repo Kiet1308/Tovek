@@ -247,7 +247,10 @@ impl Builder<'_, '_> {
             let mut arms = 0;
             let mut sure = false;
             let mut written = false;
-            for earlier in waiting[start..].iter_mut().filter(|earlier| earlier.given == given) {
+            // Nothing above a loop jumps into it.
+            self.go_on(&mut around, &mut next, op.pc.0);
+            let inside = around.last().map_or(OpId(0), |lasting| self.ir.by_pc[lasting.head as usize]);
+            for earlier in waiting[start..].iter_mut().filter(|earlier| earlier.given == given && earlier.op >= inside) {
                 if self.ir.op(earlier.op).code == LOP_RETURN {
                     if earlier.stood != Stood::Yes {
                         earlier.stood = self.stood_for_jump(earlier, id, acts);
@@ -266,7 +269,7 @@ impl Builder<'_, '_> {
             let mut left = start;
             for index in start..waiting.len() {
                 let earlier = waiting[index];
-                if earlier.given != given {
+                if earlier.given != given || earlier.op < inside {
                     waiting[left] = earlier;
                     left += 1;
                     continue;
@@ -285,7 +288,6 @@ impl Builder<'_, '_> {
             }
             waiting.truncate(left);
             if op.end.index() < self.ir.code.len() {
-                self.go_on(&mut around, &mut next, op.pc.0);
                 let exit = around.last().map_or(NOWHERE, |lasting| lasting.end);
                 waiting.push(Waiting { op: id, given, acts, test: passing, exit, stood });
             }
