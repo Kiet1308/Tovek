@@ -171,3 +171,22 @@ fn a_constant_that_a_copy_loads_is_no_call_of_another_function() {
     assert!(source.contains("v[i] = put(p) -- inferred equivalent call"), "{source}");
     assert!(!source.contains("once(0)"), "{source}");
 }
+
+/// `luau-compile --binary -O2 -g1 --fflags=false restored_other_side.luau`
+#[test]
+fn what_the_compiler_decides_anew_for_each_copy_makes_no_difference() {
+    const OTHER_SIDE: &[u8] = include_bytes!("fixtures/restored_other_side.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(OTHER_SIDE, 1, None, Default::default())
+        .expect("fixture decompiles");
+    let run = &source[source.find("local function run(").expect("the caller")..];
+    for call in [
+        // Nobody takes what it returns, so the copies do not load it.
+        "\tsetMuted(true) -- inferred equivalent call\n\tsetMuted(state.muted) -- inferred equivalent call\n",
+        // `copyOf` is called in `check`, and copied for constants in its copies.
+        "\tcheck(100, \"text\") -- inferred equivalent call\n\tcheck(state) -- inferred equivalent call\n",
+        // Nil is what a function gives that returns nothing.
+        "\tstate.items = clear(state.items) -- inferred equivalent call\n",
+    ] {
+        assert!(run.contains(call), "{call}\n{source}");
+    }
+}

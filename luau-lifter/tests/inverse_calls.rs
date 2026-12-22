@@ -57,7 +57,7 @@ fn project_method_return_and_keep_an_eager_callback() {
     let bytes = include_bytes!("fixtures/inlined_results.luaubc");
     let source = recover(bytes, false, true);
     for text in [
-        "return (send(a, b))",
+        "return (send(object, b))",
         "return choose(p, callback(p2))",
         "return optional(p)",
     ] {
