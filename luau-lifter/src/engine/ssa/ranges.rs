@@ -67,8 +67,12 @@ impl Builder<'_, '_> {
         }
         made.sort_unstable();
         for variable in made.chunk_by(|a, b| a.0 == b.0) {
-            for pair in variable.windows(2) {
-                if !goes_into(ir, pair[0].2, pair[1].2) {
+            let mut meeting = 0;
+            for (at, pair) in variable.windows(2).enumerate() {
+                while meeting <= at || variable.get(meeting).is_some_and(|made| ir.maker(made.2).is_some()) {
+                    meeting += 1;
+                }
+                if !goes_into(ir, pair[0].2, pair[1].2, variable.get(meeting).map(|made| made.2)) {
                     break;
                 }
                 ir.values[pair[0].2.index()].range = RangeId::NONE;
@@ -78,10 +82,18 @@ impl Builder<'_, '_> {
 }
 
 /// Whether a value of a register is a part of the expression that computes the
-/// next one.
-fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId) -> bool {
+/// next one. `meeting`: the next join of the register.
+fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) -> bool {
     let value = ir.value(id);
     let next_maker = ir.maker(next);
+    // A numeric loop whose variable is written copies it first.
+    let counter = |copy: &Op| {
+        let from = ir.maker(ir.reads[copy.reads.start as usize]);
+        from.is_some_and(|from| ir.op(from).code == LOP_FORNPREP)
+    };
+    if ir.maker(id).is_some_and(|maker| ir.op(maker).code == LOP_MOVE && counter(ir.op(maker))) {
+        return false;
+    }
     if value.reads == 1 {
         let block = |op: OpId| ir.op(op).block;
         let test = ir.op(value.reader);
@@ -112,16 +124,11 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId) -> bool {
         return reader == maker;
     }
     // The value of an arm: another way leads around it to where they meet.
-    let Definition::Result(maker) = value.definition else { return false };
-    value.reads == 0 && value.joined != 0 && {
-        let from = ir.op(maker).block;
-        let meets = |join: &Value| matches!(join.definition, Definition::Join { .. }) && join.range == value.range;
-        let behind = ir.values[ir.joins as usize..].iter().filter(|join| meets(join)).filter_map(|join| match join.definition {
-            Definition::Join { block, .. } if block > from => Some(block),
-            _ => None,
-        });
-        behind.min().is_some_and(|to| {
-            (from.0 + 1..=to.0).any(|at| ir.entries(BlockId(at)).iter().any(|edge| ir.edges[edge.index()].source < from))
-        })
-    }
+    let (Definition::Result(maker), Some(meeting)) = (value.definition, meeting) else { return false };
+    let Definition::Join { block: to, .. } = ir.value(meeting).definition else { return false };
+    let from = ir.op(maker).block;
+    value.reads == 0
+        && value.joined != 0
+        && (from.0 + 1..=to.0)
+            .any(|at| ir.entries(BlockId(at)).iter().any(|edge| ir.edges[edge.index()].source < from))
 }

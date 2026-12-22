@@ -252,6 +252,11 @@ impl<'a> Program<'a> {
         self.chunk.string_table.get(index.checked_sub(1)?).copied()
     }
 
+    /// What the source calls a function.
+    pub fn name(&self, id: ProtoId) -> Option<&'a [u8]> {
+        self.string(self.function(id).function_name)
+    }
+
     /// Where a function is made in the code it was written in. Copies of the
     /// code around it make it elsewhere too.
     pub fn creation(&self, id: ProtoId) -> Option<&Creation> {
@@ -620,4 +625,85 @@ fn is_library(name: &[u8]) -> bool {
         | b"NumberSequenceKeypoint" | b"NumberRange" | b"UDim" | b"UDim2" | b"Rect" | b"Ray" | b"Region3"
         | b"Region3int16" | b"BrickColor" | b"TweenInfo" | b"Random" | b"DateTime" | b"PhysicalProperties" | b"Font"
         | b"Faces" | b"Axes" | b"PathWaypoint" | b"RaycastParams" | b"OverlapParams" | b"SharedTable" | b"Content")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::input::Input;
+
+    fn with(bytes: &[u8], look: impl FnOnce(&Program<'_>, &dyn Fn(&str) -> ProtoId)) {
+        let Ok(Input::Program(program)) = Input::read(bytes, 1, Default::default()) else { panic!("no program") };
+        let chunk = program.into_chunk();
+        let program = Program::new(&chunk, 1, false);
+        look(&program, &|name| {
+            let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
+            ProtoId((0..program.protos.len() as u32).find(named).expect("a function of this name"))
+        });
+    }
+
+    const SHAPES: &[u8] = include_bytes!("../../tests/fixtures/ssa_shapes.luaubc");
+
+    #[test]
+    fn upvalues_are_followed_to_the_variables_they_are() {
+        with(SHAPES, |program, id| {
+            let (step, library, reset) = (id("step"), id("library"), id("reset"));
+            let main = program.main();
+            // `count` is written, by both functions that have it.
+            for writer in [step, reset] {
+                let slot = program.slots(writer)[0];
+                assert!(slot.written && !slot.readonly && slot.root.unwrap().shared);
+                assert_eq!(program.holds(writer, 0), None);
+            }
+            assert_eq!(program.slots(step)[0].root.unwrap().reg, program.slots(reset)[0].root.unwrap().reg);
+            // `lib`, then `step`.
+            let slots = program.slots(library);
+            assert!(slots.iter().all(|slot| slot.readonly && !slot.written && slot.root.unwrap().home == main));
+            assert_eq!((program.holds(library, 0), program.holds(library, 1)), (None, Some(step)));
+            assert_eq!(program.parent(library), Some(main));
+            assert!(program.made_once(library) && program.creation(main).is_none());
+            assert!(program.proto(id("operands")).returns_one && !program.proto(id("written")).returns_one);
+        });
+    }
+
+    #[test]
+    fn a_library_is_fixed_until_the_chunk_writes_it() {
+        with(SHAPES, |program, _| {
+            let main = program.function(program.main());
+            let imports: Vec<_> = main.instructions.iter().filter_map(|word| match *word {
+                Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => Some(program.fixed_import(main, aux)),
+                _ => None,
+            }).collect();
+            // `math` and `shared`.
+            assert_eq!(imports, [true, true]);
+        });
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        assert!(!Program::new(&chunk, 1, true).standard());
+        let math = chunk.string_table.iter().position(|text| *text == b"math").unwrap() + 1;
+        assert!(Program::new(&chunk, 1, false).fixed_library(math));
+        // One store makes this one anybody's, and no other.
+        let main = &mut chunk.functions[12];
+        main.constants.push(Constant::String(math));
+        let store = Instruction::BC { op_code: LOP_SETGLOBAL, a: 0, b: 0, c: 0, aux: main.constants.len() as u32 - 1 };
+        main.instructions.extend([store, Instruction::BC { op_code: LOP_NOP, a: 0, b: 0, c: 0, aux: 0 }]);
+        let program = Program::new(&chunk, 1, false);
+        assert!(!program.fixed_library(math) && program.standard());
+        chunk.string_table.push(b"getfenv");
+        assert!(!Program::new(&chunk, 1, false).standard());
+    }
+
+    #[test]
+    fn lines_tell_which_functions_may_hold_a_copy() {
+        with(SHAPES, |program, id| {
+            assert_eq!(program.lines(id("step"))[0], 5);
+            assert!(program.lines_tell() && !program.proto(id("numbers")).shares_lines);
+        });
+        // The third function on the lines of the first.
+        let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
+        let mut chunk = read.into_chunk();
+        let step = chunk.functions[0].abs_line_info_delta.clone();
+        chunk.functions[2].abs_line_info_delta = step;
+        assert!(Program::new(&chunk, 1, false).protos[2].shares_lines);
+    }
 }

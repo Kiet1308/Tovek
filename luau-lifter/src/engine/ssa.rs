@@ -17,6 +17,8 @@ pub(in crate::engine) mod oracle;
 mod operands;
 mod ranges;
 mod restore;
+#[cfg(test)]
+mod tests;
 mod values;
 
 use super::program::{Ops, Program, Range, opcode};
