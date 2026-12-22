@@ -31,7 +31,7 @@ fn outline(bytes: &[u8], name: &str, put_back: bool) -> String {
     let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
     let id = ProtoId((0..program.protos.len() as u32).find(named).expect("a function of this name"));
     let mut values = ssa::Workspace::default();
-    let calls = if put_back { calls::recover(&program, &mut values) } else { Default::default() };
+    let calls = if put_back { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
     let ir = ssa::build(&program, id, calls.calls(id), &mut values).expect("it can be built");
     let (mut work, mut plan) = (decide::Workspace::default(), Plan::default());
     work.uncut(&ir);
