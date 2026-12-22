@@ -427,8 +427,18 @@ impl Builder<'_, '_> {
                     if block < tail.tail {
                         break;
                     }
-                    let body = *body.get_or_insert(self.work.drafts.len());
+                    let begins = self.work.drafts.len();
+                    let body = *body.get_or_insert(begins);
                     if block < tail.join {
+                        // Those around it that begin here have it inside.
+                        for open in self.work.open.iter_mut().rev() {
+                            match open {
+                                Open::Tail { id, body, .. } if self.plan.tails[id.index()].tail <= block => {
+                                    body.get_or_insert(begins);
+                                }
+                                _ => break,
+                            }
+                        }
                         break;
                     }
                     self.work.open.pop();

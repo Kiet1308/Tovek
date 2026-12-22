@@ -25,13 +25,12 @@ const TOKEN: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Slot {
+    pub var: VarId,
     pub holds: u32,
     /// 1 above the operation since when nothing may be stored in it any more: a
     /// closure has taken a copy, or its cell was closed. 0 if there is none.
     pub done: u32,
 }
-
-const EMPTY: Slot = Slot { holds: NIL, done: 0 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Token {
@@ -74,7 +73,6 @@ pub(super) struct Way {
 
 #[derive(Clone, Copy)]
 pub(super) enum By {
-    /// One edge. If it leads to an empty block, all those behind it as well.
     Edge(EdgeId),
     /// All edges from the blocks of a choice.
     Blocks(u32, u32),
@@ -186,8 +184,7 @@ impl Checker<'_, '_> {
         known.declared = true;
         if !known.plain {
             known.slot = self.work.now.len() as u32;
-            self.work.now.push(EMPTY);
-            self.work.slots.push(var);
+            self.work.now.push(Slot { var, holds: NIL, done: 0 });
             self.state = NONE;
         }
         if self.work.vars[var.index()].shared != NONE { self.renewed(var, at) } else { Ok(()) }
@@ -210,7 +207,6 @@ impl Checker<'_, '_> {
             known.declared = false;
             if !known.plain {
                 self.work.now.pop();
-                self.work.slots.pop();
                 self.state = NONE;
             }
         }
@@ -328,6 +324,34 @@ impl Checker<'_, '_> {
         *first = self.work.ways.len() as u32 - 1;
     }
 
+    /// The program goes from here to the start of a block, where the bytecode
+    /// takes an edge to an empty one before it. What is joined on the way there
+    /// is joined for the variables too.
+    pub(super) fn lead_over(&mut self, mut edge: EdgeId, block: u32, given: ValueId) {
+        let before = self.work.now.clone();
+        loop {
+            let at = self.ir.edges[edge.index()].target;
+            if at.0 == block {
+                break;
+            }
+            for join in self.ir.joins(at) {
+                let var = self.plan.variable[join.index()];
+                let Some(&known) = self.work.vars.get(var.index()).filter(|known| known.declared && !known.plain) else { continue };
+                let input = self.work.copies[self.input(join, edge).index()].from;
+                if self.holds(self.work.now[known.slot as usize].holds, input, known.shared != NONE) {
+                    self.work.now[known.slot as usize].holds = join.0;
+                    self.state = NONE;
+                }
+            }
+            edge = EdgeId(self.ir.block(at).out.start);
+        }
+        self.lead(block, By::Edge(edge), given);
+        if self.work.now != before {
+            self.work.now = before;
+            self.state = NONE;
+        }
+    }
+
     /// The program is at the start of a block: put together what is known from
     /// all the ways that lead there. False if none does.
     pub(super) fn arrive(&mut self, block: u32) -> Result<bool, Fault> {
@@ -338,11 +362,10 @@ impl Checker<'_, '_> {
         self.clock = clock;
         // Nothing to do where the program just goes on.
         if state != self.state || next != NONE {
-            let work = &mut *self.work;
-            for (at, slot) in work.now.iter_mut().enumerate() {
-                // What was declared on the way here is not there on a way past it.
-                *slot = work.kept[slots.range()].get(at).copied().unwrap_or(Slot { holds: LOST, done: 0 });
+            for at in 0..self.work.now.len() {
+                self.work.now[at] = self.arriving(slots, at);
             }
+            let work = &mut *self.work;
             if self.shares {
                 work.cells.clear();
                 work.cells.extend_from_slice(&work.kept_cells[cells.range()]);
@@ -354,10 +377,10 @@ impl Checker<'_, '_> {
             let State { slots, cells, clock } = self.work.states[state as usize];
             for at in 0..self.work.now.len() {
                 let now = self.work.now[at];
-                let other = self.work.kept[slots.range()].get(at).copied().unwrap_or(Slot { holds: LOST, done: 0 });
+                let other = self.arriving(slots, at);
                 if now != other {
                     let done = if now.done == 0 || other.done == 0 { now.done | other.done } else { now.done.min(other.done) };
-                    self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done };
+                    self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done, ..now };
                 }
             }
             if self.shares {
@@ -374,6 +397,18 @@ impl Checker<'_, '_> {
             }
         }
         Ok(true)
+    }
+
+    /// What a variable holds on a way. A way over the question about a flag goes
+    /// past the declaration of the next flag, which stands right above it. Else
+    /// only the `continue` of a `repeat` goes past one, and there nothing is.
+    fn arriving(&self, slots: Span, at: usize) -> Slot {
+        let var = self.work.now[at].var;
+        match self.work.kept[slots.range()].get(at) {
+            Some(slot) if slot.var == var => *slot,
+            _ if self.work.vars[var.index()].values == 0 => Slot { var, holds: UNSET, done: 0 },
+            _ => Slot { var, holds: LOST, done: 0 },
+        }
     }
 
     /// The joins of a block. Those of the blocks before are behind us.
@@ -410,11 +445,12 @@ impl Checker<'_, '_> {
                 continue;
             }
             let slots = self.work.states[state as usize].slots;
-            let Some(&Slot { holds, .. }) = self.work.kept[slots.range()].get(known.slot as usize) else { return bad() };
+            let there = self.work.kept[slots.range()].get(known.slot as usize).filter(|slot| slot.var == var);
+            let Some(&Slot { holds, .. }) = there else { return bad() };
             let right = match by {
                 _ if given == join => holds == join.0,
                 By::Edge(edge) => {
-                    let wanted = self.over(join, edge, block, given)?;
+                    let wanted = self.work.copies[self.input(join, edge).index()].from;
                     self.holds(holds, wanted, known.shared != NONE)
                 }
                 By::Blocks(from, to) => {
@@ -489,9 +525,8 @@ impl Checker<'_, '_> {
         let from = self.ir.blocks[head as usize].ops.start;
         let to = self.ir.blocks[latch as usize].ops.end;
         for at in 0..slots as usize {
-            let var = self.work.slots[at];
+            let Slot { var, holds, .. } = self.work.now[at];
             let known = self.work.vars[var.index()];
-            let holds = self.work.now[at].holds;
             let joined = holds < TOKEN
                 && matches!(self.ir.values[holds as usize].definition, Definition::Join { block, .. } if block.0 == head);
             if joined {
@@ -504,7 +539,7 @@ impl Checker<'_, '_> {
                 self.state = NONE;
             }
         }
-        if self.ir.closures.is_empty() { Ok(()) } else { self.ahead(from, to) }
+        if self.ir.closures.is_empty() { Ok(()) } else { self.ahead(from, to, slots) }
     }
 
     /// Control goes back over `edge` to the head of a loop. `carried` is what
@@ -526,7 +561,7 @@ impl Checker<'_, '_> {
                 continue;
             }
             let input = self.input(ValueId(head), edge);
-            let shared = self.work.vars[self.work.slots[slot as usize].index()].shared != NONE;
+            let shared = self.work.vars[self.work.now[slot as usize].var.index()].shared != NONE;
             if !self.holds(holds, self.work.copies[input.index()].from, shared) {
                 return bad(self);
             }
