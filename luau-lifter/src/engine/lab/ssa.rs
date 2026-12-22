@@ -23,6 +23,17 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
             Ok(format!("{shared} of {} functions on lines of others\n", program.protos.len()))
         },
         "ssa" => |chunk, key| functions(chunk, key, |_, _| Ok(String::new())),
+        "ssa-warm" => |chunk, key| {
+            thread_local!(static WORK: std::cell::RefCell<Workspace> = Default::default());
+            let program = Program::new(chunk, key, false);
+            WORK.with_borrow_mut(|work| {
+                for id in 0..chunk.functions.len() as u32 {
+                    let ir = ssa::build(&program, ProtoId(id), &[], work).map_err(|fault| fault.reason)?;
+                    work.recycle(ir);
+                }
+                Ok(String::new())
+            })
+        },
         "ssa-check" => |chunk, key| {
             functions(chunk, key, |_, ir| {
                 oracle::check(ir, &chunk.functions[ir.proto as usize]).map(|()| String::new())

@@ -429,7 +429,7 @@ const _: () = assert!(
 );
 
 /// The operations whose next word belongs to them, one bit each.
-const AUX: u128 = {
+pub(crate) const AUX: u128 = {
     use OpCode::*;
     let with = [
         LOP_GETGLOBAL, LOP_SETGLOBAL, LOP_GETIMPORT, LOP_GETTABLEKS, LOP_SETTABLEKS,
