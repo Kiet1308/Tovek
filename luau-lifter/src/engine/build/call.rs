@@ -145,7 +145,7 @@ impl Builder<'_, '_> {
 
     /// The path of a library function that nobody can replace; the library is
     /// empty for a global.
-    fn library(&self, callee: Id) -> Option<builtins::Path<'_>> {
+    pub(super) fn library(&self, callee: Id) -> Option<builtins::Path<'_>> {
         match self.tree.expr(callee) {
             Expr::Global(name) => self.program.fixed_global(name.index() + 1).then(|| (&b""[..], self.bytes(name))),
             Expr::Field { base, name } => {
@@ -174,7 +174,7 @@ impl Builder<'_, '_> {
     }
 
     /// Whether evaluating an expression runs no code of a script.
-    fn is_quiet(&self, id: Id) -> bool {
+    pub(super) fn is_quiet(&self, id: Id) -> bool {
         match self.tree.expr(id) {
             Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
             | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) | Expr::Function(_) => true,

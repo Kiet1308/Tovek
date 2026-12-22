@@ -93,7 +93,7 @@ pub(in crate::engine) struct Workspace {
     /// The choice whose first test ends it. Empty without choices.
     choices: Vec<ChoiceId>,
     // ---- by edge
-    /// Its place among the ways into its target.
+    /// Its place among the ways into its target. Empty without joins.
     place: Vec<u32>,
     // ---- in order
     ways: Vec<state::Way>,
@@ -254,6 +254,14 @@ impl Checker<'_, '_> {
         }
         emptied!(copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, slots, cells,
             tokens, carried, steps, labels, exits, through);
+        if ir.joins as usize != ir.values.len() {
+            work.place.resize(ir.edges.len(), 0);
+            for block in &ir.blocks {
+                for (at, edge) in ir.into[block.into.range()].iter().enumerate() {
+                    work.place[edge.index()] = at as u32;
+                }
+            }
+        }
         work.copies.extend((0..ir.values.len() as u32).map(|value| Copied { from: ValueId(value), at: OpId::NONE }));
         for (at, block) in ir.blocks.iter().enumerate().rev() {
             work.alive[at] = if block.live { at as u32 } else { work.alive[at + 1] };
@@ -332,7 +340,7 @@ impl Checker<'_, '_> {
                 *there = ChoiceId(at as u32);
             }
         }
-        if !ir.captures.is_empty() {
+        if !ir.captures.is_empty() || !ir.called.is_empty() {
             self.captures()?;
         }
         Ok(())

@@ -97,6 +97,30 @@ impl Oracle<'_, '_> {
                 }
                 return Ok(());
             }
+            Form::Restored(at) => {
+                let call = &ir.restored[at as usize];
+                let mut pc = op.pc.index();
+                while pc < op.end.index() {
+                    let known = accesses(ir.code, pc, None, &mut |access, reg| {
+                        if access == Access::Write && !call.keeps.contains(&Reg(reg)) {
+                            held[usize::from(reg)] = vec![UNWRITTEN];
+                        }
+                    });
+                    let code = Word::from(ir.code[pc]).code;
+                    ensure!(known || matches!(code, LOP_JUMPX | LOP_RETURN | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_CALL | LOP_CALLFB
+                        | LOP_SETLIST), "pc {pc}: unknown operands");
+                    pc += 1 + usize::from(code.has_aux());
+                }
+                ensure!(call.results.len() == op.writes.len(), "pc {}: other results", op.pc.0);
+                for (value, &reg) in op.writes.range().zip(&call.results) {
+                    ensure!(ir.values[value].reg == reg && ir.values[value].definition == Definition::Result(id),
+                        "v{value} is no result");
+                    if reg.0 != u8::MAX {
+                        held[usize::from(reg.0)] = vec![value as u32];
+                    }
+                }
+                return Ok(());
+            }
             _ => {}
         }
         let top = op.consumes.known().then(|| {
@@ -175,7 +199,12 @@ fn place(ir: &Ir<'_>, id: ValueId) -> Place {
 /// every register they write, or none if control enters or leaves elsewhere.
 pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<Restored> {
     let (first, last) = (ir.op(start).pc, ir.op(end).pc);
-    if first == last {
+    // It has words, and control gets behind it.
+    if first == last || !ir.block(ir.op(end).block).live {
+        return None;
+    }
+    let across = |pack: &Pack| pack.producer < start && pack.consumer.known() && pack.consumer >= end;
+    if ir.packs.iter().any(across) {
         return None;
     }
     let inside = |pc: usize| (first.index()..last.index()).contains(&pc);
@@ -287,7 +316,7 @@ fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
         match word.code {
             LOP_NOP | LOP_COVERAGE | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
             | LOP_FASTCALL3 | LOP_FASTPCALL => pc += 1 + usize::from(word.code.has_aux()),
-            LOP_JUMP | LOP_JUMPX if word.d >= 0 => pc += 1 + word.d as usize,
+            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d) > pc => pc = target(ir, pc, word.d),
             LOP_RETURN => return (if word.b == 1 { 0 } else { u32::from(word.a) }, 1 << 16 | u32::from(word.b)),
             _ => return (pc as u32, 0),
         }
@@ -441,6 +470,14 @@ pub(in crate::engine) fn check(ir: &Ir<'_>, function: &Function) -> Result<(), S
                 count.1 = id;
                 Ok(())
             })?;
+            if let Form::Restored(_) = ir.op(id).form {
+                // It names its arguments by where they are made.
+                for value in reads.by_ref() {
+                    let count = &mut counts[value.index()];
+                    count.0 += u32::from(count.1 != id);
+                    count.1 = id;
+                }
+            }
             ensure!(reads.next().is_none(), "pc {pc}: a read too many");
         }
     }

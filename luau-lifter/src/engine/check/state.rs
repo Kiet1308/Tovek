@@ -131,21 +131,23 @@ impl Checker<'_, '_> {
         first == second && !changes(first) || self.constant(first).is_some_and(|a| self.constant(second) == Some(a))
     }
 
-    fn holds(&mut self, held: u32, wanted: ValueId) -> bool {
+    /// Whether what a variable holds is a value. One that closures share may be
+    /// changed since, so there an equal value is not enough: it has to be the
+    /// one that was stored.
+    fn holds(&mut self, held: u32, wanted: ValueId, shared: bool) -> bool {
         if held == wanted.0 {
             return true;
         }
         match held {
-            LOST => false,
+            LOST | SET | UNSET => false,
             NIL => self.constant(wanted) == Some(Plain::Nil),
-            SET | UNSET => false,
             _ if held & TOKEN != 0 => {
                 let token = self.work.tokens[(held ^ TOKEN) as usize];
-                let right = !token.broken && self.holds(token.before, wanted);
+                let right = !token.broken && self.holds(token.before, wanted, shared);
                 self.work.tokens[(held ^ TOKEN) as usize].used |= right;
                 right
             }
-            _ => self.alike(ValueId(held), wanted),
+            _ => !shared && self.alike(ValueId(held), wanted),
         }
     }
 
@@ -220,16 +222,10 @@ impl Checker<'_, '_> {
         if !known.declared {
             return self.fault(reader, "a variable that is read where it is not in scope");
         }
-        if !known.plain && !self.holds(self.work.now[known.slot as usize].holds, wanted) {
+        if !known.plain && !self.holds(self.work.now[known.slot as usize].holds, wanted, known.shared != NONE) {
             return self.fault(reader, "a variable that holds another value where it is read");
         }
         Ok(())
-    }
-
-    /// Whether a declared variable holds a value.
-    pub(super) fn has(&mut self, var: VarId, wanted: ValueId) -> bool {
-        let known = self.work.vars[var.index()];
-        known.declared && (known.plain || self.holds(self.work.now[known.slot as usize].holds, wanted))
     }
 
     /// `from`: the operation that puts it into the register.
@@ -325,6 +321,7 @@ impl Checker<'_, '_> {
 
     /// The program goes from here to the start of a block.
     pub(super) fn lead(&mut self, block: u32, by: By, given: ValueId) {
+        self.goes_to(block);
         let state = self.keep();
         let first = &mut self.work.reached[block as usize];
         self.work.ways.push(Way { next: *first, state, by, given });
@@ -341,11 +338,10 @@ impl Checker<'_, '_> {
         self.clock = clock;
         // Nothing to do where the program just goes on.
         if state != self.state || next != NONE {
-            let work = &mut *self.work;
-            for (at, slot) in work.now.iter_mut().enumerate() {
-                // What was declared on the way here is not there on a way past it.
-                *slot = work.kept[slots.range()].get(at).copied().unwrap_or(Slot { holds: LOST, done: 0 });
+            for at in 0..self.work.now.len() {
+                self.work.now[at] = self.arriving(slots, at);
             }
+            let work = &mut *self.work;
             if self.shares {
                 work.cells.clear();
                 work.cells.extend_from_slice(&work.kept_cells[cells.range()]);
@@ -357,7 +353,7 @@ impl Checker<'_, '_> {
             let State { slots, cells, clock } = self.work.states[state as usize];
             for at in 0..self.work.now.len() {
                 let now = self.work.now[at];
-                let other = self.work.kept[slots.range()].get(at).copied().unwrap_or(Slot { holds: LOST, done: 0 });
+                let other = self.arriving(slots, at);
                 if now != other {
                     let done = if now.done == 0 || other.done == 0 { now.done | other.done } else { now.done.min(other.done) };
                     self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done };
@@ -377,6 +373,17 @@ impl Checker<'_, '_> {
             }
         }
         Ok(true)
+    }
+
+    /// What a variable holds on a way. A way over the question about a flag goes
+    /// past the declaration of the next flag, which stands right above it. Else
+    /// only the `continue` of a `repeat` goes past one, and there nothing is.
+    fn arriving(&self, slots: Span, at: usize) -> Slot {
+        let missing = || {
+            let flag = self.work.vars[self.work.slots[at].index()].values == 0;
+            Slot { holds: if flag { UNSET } else { LOST }, done: 0 }
+        };
+        self.work.kept[slots.range()].get(at).copied().unwrap_or_else(missing)
     }
 
     /// The joins of a block. Those of the blocks before are behind us.
@@ -403,7 +410,6 @@ impl Checker<'_, '_> {
         if !known.declared {
             return bad();
         }
-        self.places(block);
         let mut way = first;
         while let Some(&Way { next, state, by, given }) = self.work.ways.get(way as usize) {
             way = next;
@@ -419,15 +425,15 @@ impl Checker<'_, '_> {
                 _ if given == join => holds == join.0,
                 By::Edge(edge) => {
                     let wanted = self.over(join, edge, block, given)?;
-                    self.holds(holds, wanted)
+                    self.holds(holds, wanted, known.shared != NONE)
                 }
                 By::Blocks(from, to) => {
-                    let inputs = self.ir.inputs(join).iter().zip(self.ir.entries(BlockId(block)));
+                    // They stand in the order of the blocks they come from.
+                    let entries = self.ir.entries(BlockId(block));
+                    let above = |last: u32| entries.partition_point(|edge| self.ir.edges[edge.index()].source.0 < last);
                     let mut all = true;
-                    for (&input, edge) in inputs {
-                        if (from..=to).contains(&self.ir.edges[edge.index()].source.0) {
-                            all &= self.holds(holds, self.work.copies[input.index()].from);
-                        }
+                    for &input in &self.ir.inputs(join)[above(from)..above(to + 1)] {
+                        all &= self.holds(holds, self.work.copies[input.index()].from, known.shared != NONE);
                     }
                     all
                 }
@@ -441,17 +447,6 @@ impl Checker<'_, '_> {
             self.state = NONE;
         }
         Ok(())
-    }
-
-    /// Number the ways into a block, for [`Self::input`].
-    fn places(&mut self, block: u32) {
-        let work = &mut *self.work;
-        if work.place.is_empty() {
-            work.place.resize(self.ir.edges.len(), 0);
-        }
-        for (at, edge) in self.ir.entries(BlockId(block)).iter().enumerate() {
-            work.place[edge.index()] = at as u32;
-        }
     }
 
     fn input(&self, join: ValueId, edge: EdgeId) -> ValueId {
@@ -483,7 +478,6 @@ impl Checker<'_, '_> {
         let mut step = |checker: &mut Self, over: EdgeId| {
             let at = checker.ir.edges[over.index()].target;
             if value != given && matches!(checker.ir.value(value).definition, Definition::Join { block, .. } if block == at) {
-                checker.places(at.0);
                 value = checker.input(value, over);
             }
         };
@@ -528,7 +522,6 @@ impl Checker<'_, '_> {
     pub(super) fn go_round(&mut self, edge: EdgeId, carried: u32, start: u32) -> Result<(), Fault> {
         let end = self.ir.edges[edge.index()].source;
         let bad = |checker: &Self| checker.fault(checker.ir.end(end), "a variable that a turn of a loop leaves with another value");
-        let mut placed = false;
         for at in carried as usize..self.work.carried.len() {
             let (slot, head) = self.work.carried[at];
             let holds = self.settled(self.work.now[slot as usize].holds);
@@ -542,11 +535,9 @@ impl Checker<'_, '_> {
                 }
                 continue;
             }
-            if !std::mem::replace(&mut placed, true) {
-                self.places(self.ir.edges[edge.index()].target.0);
-            }
             let input = self.input(ValueId(head), edge);
-            if !self.holds(holds, self.work.copies[input.index()].from) {
+            let shared = self.work.vars[self.work.slots[slot as usize].index()].shared != NONE;
+            if !self.holds(holds, self.work.copies[input.index()].from, shared) {
                 return bad(self);
             }
         }

@@ -101,17 +101,25 @@ impl Builder<'_, '_> {
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
         let local = self.work.locals[var.index()];
-        if let Expr::Function(function) = self.tree.expr(expr) {
-            self.work.holder[function.index()] = local;
-            if self.work.stores[var.index()] == 1 {
-                self.work.holds[local.index()] = function;
+        let only = self.work.stores[var.index()] == 1;
+        match self.tree.expr(expr) {
+            Expr::Function(function) => {
+                self.work.holder[function.index()] = local;
+                if only {
+                    self.work.holds[local.index()] = function;
+                }
             }
+            Expr::Number(number) if only && !self.work.numbers.is_empty() => self.work.numbers[var.index()] = number,
+            _ => {}
         }
         if self.declares(value, at) {
             let names = self.names(&[local]);
             // A nil that nothing reads only says that the variable is there.
             let silent = self.tree.expr(expr) == Expr::Nil && self.ir.value(value).reads == 0;
             let values = if silent { List::EMPTY } else { self.list(&[expr]) };
+            if self.work.bare.is_some() {
+                self.note_table(local, expr, values);
+            }
             return self.draft(Stmt::Declare { names, values }, lines, 1, false);
         }
         self.tree.locals[local.index()].assigned = true;
@@ -121,16 +129,36 @@ impl Builder<'_, '_> {
     /// `target = value`, or `target op= operand` where the value is made of
     /// what the target holds.
     fn assign(&mut self, target: Expr, value: Id, lines: Lines) {
-        if matches!(target, Expr::Local(_) | Expr::Global(_))
-            && let Expr::Binary { op, left, right } = self.tree.expr(value)
+        if let Expr::Binary { op, left, right } = self.tree.expr(value)
             && op >= Binary::Concat
-            && self.tree.expr(left) == target
+            && self.is_place(self.tree.expr(left), target, right)
         {
             return self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
         }
+        self.note_store(target);
         let target = self.push(target, Lines::default());
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
+    }
+
+    /// Whether `target` is where `read` got its value from, whatever computing
+    /// `operand` does in between.
+    fn is_place(&self, read: Expr, target: Expr, operand: Id) -> bool {
+        let same = |a: Id, b: Id| {
+            let constant = |expr| matches!(expr, Expr::Number(_) | Expr::Integer(_) | Expr::True | Expr::False);
+            let held = |expr| match expr {
+                // A register both name, or a variable nothing stores into meanwhile.
+                Expr::Local(local) => !self.tree.locals[local.index()].captured || self.is_quiet(operand),
+                _ => false,
+            };
+            self.tree.expr(a) == self.tree.expr(b) && (constant(self.tree.expr(a)) || held(self.tree.expr(a)))
+        };
+        match (read, target) {
+            (Expr::Field { base: a, name }, Expr::Field { base: b, name: other }) => name == other && same(a, b),
+            (Expr::Index { base: a, key }, Expr::Index { base: b, key: other }) => same(a, b) && same(key, other),
+            (Expr::Local(_) | Expr::Global(_), _) => read == target,
+            _ => false,
+        }
     }
 
     /// Something nothing takes: a call as it is, anything else for what
@@ -259,33 +287,32 @@ impl Builder<'_, '_> {
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
 
-    /// The values of a `return` that the jump at `from` goes to. What meets
-    /// there is what comes this way.
-    pub(super) fn returned_from(&mut self, from: OpId, id: OpId) -> List {
+    /// The values of a `return` that `test` goes to, which begins at `from`.
+    /// What meets there is what comes this way.
+    pub(super) fn returned_from(&mut self, from: OpId, test: NodeId, id: OpId) -> List {
         let ir = self.ir;
-        let (start, end) = (ir.op(from).block, ir.op(id).block);
-        // Between the two are only jumps.
+        let first = ir.op(from).block;
+        let last = if test.known() { self.last_of(test) } else { first };
+        // The edges to it. Between its source and the `return` are only jumps.
         let mut way = [EdgeId::NONE; 8];
-        let mut steps = 0;
-        for edge in ir.block(start).out.range() {
-            (way[0], steps) = (EdgeId(edge as u32), 1);
-            while ir.edges[way[steps - 1].index()].target != end {
-                let next = ir.block(ir.edges[way[steps - 1].index()].target);
-                if steps == way.len() || next.out.len() != 1 || next.ops.len() != 1 {
-                    steps = 0;
-                    break;
+        let end = ir.op(id).block;
+        let steps = (first.0..=last.0).flat_map(|block| ir.block(BlockId(block)).out.range()).find_map(|edge| {
+            way[0] = EdgeId(edge as u32);
+            let mut steps = 1;
+            loop {
+                let next = ir.edges[way[steps - 1].index()].target;
+                if next == end {
+                    return Some(steps);
                 }
-                way[steps] = EdgeId(next.out.start);
+                let next = ir.blocks.get(next.index()).filter(|next| next.out.len() == 1 && next.ops.len() == 1)?;
+                *way.get_mut(steps)? = EdgeId(next.out.start);
                 steps += 1;
             }
-            if steps != 0 {
-                break;
-            }
-        }
-        if steps == 0 {
+        });
+        let Some(steps) = steps else {
             self.fail(from, "a `return` the jump does not lead to");
             return List::EMPTY;
-        }
+        };
         let base = self.work.list.len();
         for &read in self.plan.operands(ir.op(id)) {
             let mut value = read;

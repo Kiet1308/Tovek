@@ -184,11 +184,16 @@ pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
     let name = if stem.len() >= 2 && !keyword(stem) { stem.to_owned() } else { name };
     if VAGUE_KEYS.contains(&name.as_str()) {
         Err(Some(name))
-    } else if name.len() < 2 || shouts(key) {
+    } else if name.len() < 2 && !part(&name) || shouts(key) {
         Err(None)
     } else {
         Ok(name)
     }
+}
+
+/// The letters everybody has for an axis, a side, a color or the time.
+fn part(letter: &str) -> bool {
+    matches!(letter, "x" | "y" | "z" | "w" | "h" | "r" | "g" | "b" | "t")
 }
 
 /// `EXTREMELY_DANGEROUS_usedAsValue`: a warning, no name.
@@ -214,7 +219,8 @@ pub(super) fn of_lookup(key: &str) -> Option<String> {
 pub(super) fn of_title(title: &str) -> Option<String> {
     let mut parts = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty());
     let first = parts.next()?.to_owned();
-    camel(&parts.fold(first, |name, part| name + &capitalized(part))).filter(|name| name.len() > 1 && name.len() <= 32 && !name.starts_with('_'))
+    camel(&parts.fold(first, |name, part| name + &capitalized(part)))
+        .filter(|name| name.len() > 1 && name.len() <= 32 && !name.starts_with('_'))
 }
 
 /// What loads a module by its name.
@@ -514,7 +520,9 @@ pub(in crate::engine) fn script_module_hint(script: &str) -> Option<String> {
     if name.eq_ignore_ascii_case("init") {
         name = parts.next().map_or("", |part| stem(part.trim()));
     }
-    if matches!(name.to_ascii_lowercase().as_str(), "" | "init" | "client" | "server" | "script" | "localscript" | "modulescript") {
+    if matches!(name.to_ascii_lowercase().as_str(), "" | "init" | "client" | "server" | "script" | "localscript"
+        | "modulescript")
+    {
         return None;
     }
     let name: String = name.split(|c: char| !c.is_ascii_alphanumeric()).map(capitalized).collect();

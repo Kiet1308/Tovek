@@ -60,6 +60,14 @@ impl Checker<'_, '_> {
                 self.shares = true;
             }
         }
+        // A call put back in a function inside names this one, whenever it runs.
+        for &(_, pc) in self.ir.called {
+            let made = self.ir.by_pc[pc.index()];
+            let var = self.plan.variable[self.ir.op(made).writes.start as usize];
+            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1) {
+                return self.fault(made, "a function that is called by a name it does not keep");
+            }
+        }
         Ok(())
     }
 
@@ -109,8 +117,15 @@ impl Checker<'_, '_> {
             let site = self.ir.closures[op.closure.index()];
             for &capture in &self.ir.captures[site.captures.range()] {
                 if let Capture::Shared(value) = capture {
-                    let var = self.plan.variable[self.work.copies[value.index()].from.index()];
-                    self.open_cell(self.ir.value(value).reg, var, id)?;
+                    let from = self.work.copies[value.index()].from;
+                    let var = self.plan.variable[from.index()];
+                    let reg = self.ir.value(value).reg;
+                    // The variable is the register from here on, so it has to
+                    // hold the same already.
+                    if self.cell(reg).is_none() {
+                        self.look(var, from, id)?;
+                    }
+                    self.open_cell(reg, var, id)?;
                 }
             }
         }

@@ -23,6 +23,13 @@ pub(super) fn acts(op: &Op) -> bool {
     op.effect.acts() && !matches!(op.effect, Effect::Control | Effect::Close(_)) && op.form != Form::Dead
 }
 
+/// Whether an assignment has a variable among its targets twice. Which one
+/// is stored last is nothing Luau promises.
+pub(super) fn twice(targets: &[VarId]) -> bool {
+    let known = |at: usize| targets[at].known() && targets[..at].contains(&targets[at]);
+    (1..targets.len()).any(known)
+}
+
 impl Checker<'_, '_> {
     /// Something happens that can be noticed, after all that happened so far.
     pub(super) fn happens(&mut self, time: u32, op: OpId) -> Result<(), Fault> {
@@ -252,6 +259,10 @@ impl Checker<'_, '_> {
                     return self.fault(id, "a store of nothing");
                 }
                 self.run(id)?;
+                let targets = &self.plan.variable[op.writes.range()];
+                if targets.len() > 1 && twice(targets) {
+                    return self.fault(id, "one variable for two results of a call");
+                }
                 self.names(id)?;
                 for value in op.writes.range() {
                     let value = ValueId(value as u32);

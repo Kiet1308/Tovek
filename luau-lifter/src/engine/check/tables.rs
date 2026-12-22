@@ -270,6 +270,16 @@ impl Checker<'_, '_> {
                 }
             }
         }
+        let target = |&store: &OpId| match (ir.op(store).code, ir.word(store)) {
+            (LOP_MOVE, _) => plan.variable[moved(store).index()].0,
+            // Behind all variables of the function.
+            (LOP_SETUPVAL, Instruction::BC { b, .. }) => plan.vars.len() as u32 + u32::from(b),
+            _ => NONE,
+        };
+        let targets: Vec<VarId> = stores.iter().map(target).map(VarId).collect();
+        if values::twice(&targets) {
+            return self.fault(id, "one variable for two results of a call");
+        }
         // `local a, b = b, a`: all of them begin here or none does.
         let mut begin = 0;
         for &store in stores.iter().filter(|&&store| !ir.op(store).writes.is_empty()) {

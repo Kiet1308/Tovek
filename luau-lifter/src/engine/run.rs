@@ -83,14 +83,14 @@ impl Planner {
 }
 
 /// The calls that are put back.
-struct Calls<'a> {
-    recovered: calls::Recovered<'a>,
+pub(in crate::engine) struct Calls<'a> {
+    pub recovered: calls::Recovered<'a>,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<(ProtoId, Pc)>,
 }
 
 impl<'a> Calls<'a> {
-    fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
+    pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
         let mut named = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
@@ -106,7 +106,7 @@ impl<'a> Calls<'a> {
         Self { recovered, named }
     }
 
-    fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
+    pub fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
         let start = self.named.partition_point(|made| made.0 < home);
         let end = self.named.partition_point(|made| made.0 <= home);
         &self.named[start..end]
@@ -138,6 +138,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
         planner.recycle((ir, plan));
         at += 1;
     }
+    build.finish(&mut tree);
     Ok(tree)
 }
 

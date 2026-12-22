@@ -267,7 +267,7 @@ fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
 
 impl Namer<'_> {
     /// The recorded type of a parameter.
-    fn tag(&self, local: Local) -> Option<u8> {
+    pub(super) fn tag(&self, local: Local) -> Option<u8> {
         let binding = &self.census.bindings[local.index()];
         let Home::Parameter(index) = binding.home else { return None };
         let function = &self.tree.functions[binding.function as usize];

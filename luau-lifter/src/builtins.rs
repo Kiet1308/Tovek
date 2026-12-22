@@ -199,6 +199,23 @@ pub(crate) fn gives_one((library, name): Path) -> bool {
     }
 }
 
+/// Whether it gives something, never nil, or raises. For Roblox's constructors
+/// by their names.
+pub(crate) fn makes((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(name, b"type" | b"typeof" | b"setmetatable" | b"tostring" | b"rawlen" | b"rawequal"),
+        b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"pack" | b"concat"),
+        b"string" => name == b"split" || gives_one((library, name)),
+        b"os" => matches!(name, b"time" | b"date" | b"clock"),
+        b"math" | b"bit32" | b"vector" | b"buffer" | b"integer" => gives_one((library, name)),
+        b"coroutine" => matches!(name, b"create" | b"wrap"),
+        b"debug" | b"task" | b"utf8" => false,
+        _ => {
+            name.starts_with(b"new") || name.starts_with(b"from") || matches!(name, b"Angles" | b"lookAt" | b"now" | b"identity")
+        }
+    }
+}
+
 /// How many numbers a function takes that raises unless it gets that many.
 pub(crate) fn takes((library, name): Path) -> Option<usize> {
     match (library, name) {

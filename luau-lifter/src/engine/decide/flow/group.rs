@@ -250,7 +250,7 @@ impl Flow<'_, '_> {
                     return None;
                 }
                 // `local x = f()` and below it `if not x then x = g() end`.
-                if ir.line(maker) < ir.line(test) && ir.line(maker) != 0 {
+                if self.line(maker) < self.line(test) && self.line(maker) != 0 {
                     return None;
                 }
             }
@@ -262,7 +262,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether a block holds nothing but its last operation.
-    fn alone(&self, block: u32) -> bool {
+    pub(super) fn alone(&self, block: u32) -> bool {
         let ops = self.ir.blocks[block as usize].ops;
         self.ir.ops[ops.start as usize..ops.end as usize - 1].iter().all(|op| op.form == Form::Dead)
     }
@@ -302,8 +302,8 @@ impl Flow<'_, '_> {
     /// `local x = true` on a line of its own above `if a == b then`. An operand
     /// further down in a chain is loaded on the line of the one before.
     fn declares(&self, load: OpId, test: OpId) -> bool {
-        let line = self.ir.line(load);
-        line != 0 && line < self.ir.line(test) && (load.0 == 0 || self.ir.line(OpId(load.0 - 1)) != line)
+        let line = self.line(load);
+        line != 0 && line < self.line(test) && (load.0 == 0 || self.line(OpId(load.0 - 1)) != line)
     }
 
     /// Whether all of these make values that something up to `test` reads once.
@@ -420,6 +420,10 @@ impl Flow<'_, '_> {
                 best = part;
             }
             part = folded;
+            // An arm without statements: what follows is no operand.
+            if part.last == next && self.skips(next) {
+                break;
+            }
         }
         match part.exit {
             Exit::Partial(_) => {
@@ -506,7 +510,7 @@ impl Flow<'_, '_> {
                 };
                 let other = if truth { no } else { yes };
                 if self.skips(next) {
-                    // An operand that is constant leaves only its jump.
+                    // An empty arm, or an operand that is constant.
                     let onward = Goal::plain(EdgeId(self.ir.blocks[next as usize].out.start));
                     let (to, over) = (self.target(onward.edge), self.target(other.edge));
                     if over != next + 1 || self.meets(over, to) {
@@ -535,8 +539,8 @@ impl Flow<'_, '_> {
                             Exit::Value { tree, edge, join, tests: true }
                         } else if self.target(other.edge) == below.last + 1 && self.target(edge) != below.last + 1 {
                             let test = if truth { tree } else { self.not(tree) };
-                            let line = self.line(next);
-                            let line = if line == self.ir.line(self.end(part.last)) { line } else { NONE };
+                            let line = self.line(self.end(part.last));
+                            let line = if self.stands_on(next, line) { line } else { NONE };
                             Exit::Partial(Partial { test, value, edge, join, rest: other.edge, truth: self.truth(value), line })
                         } else {
                             return None;
@@ -605,7 +609,7 @@ impl Flow<'_, '_> {
                     && left.value.known()
                 {
                     // Without a line to tell, only what `and` and `or` can say.
-                    all.tall |= if left.line == 0 { left.truth != Some(true) } else { left.line != self.line(next) };
+                    all.tall |= if left.line == 0 { left.truth != Some(true) } else { !self.stands_on(next, left.line) };
                 }
                 Some(all)
             }
@@ -682,7 +686,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether a block is only a jump forwards.
-    fn skips(&self, block: u32) -> bool {
+    pub(super) fn skips(&self, block: u32) -> bool {
         let ir = self.ir;
         let (op, out) = (ir.op(self.end(block)), ir.blocks[block as usize].out);
         op.code == LOP_JUMP && self.target(EdgeId(out.start)) > block && self.alone(block)
@@ -713,10 +717,20 @@ impl Flow<'_, '_> {
         }
     }
 
-    /// The line a block starts on.
-    fn line(&self, block: u32) -> u32 {
+    /// The line of an operation, 0 if unknown. A call that was put back, and a
+    /// jump right behind it, have a line of the function that was copied.
+    fn line(&self, id: OpId) -> u32 {
+        let ir = self.ir;
+        let copied = |id: OpId| matches!(ir.op(id).form, Form::Restored(_));
+        let jumps = ir.op(id).writes.is_empty() && id == ir.end(ir.op(id).block);
+        if copied(id) || jumps && id.0 > 0 && copied(OpId(id.0 - 1)) { 0 } else { ir.line(id) }
+    }
+
+    /// Whether a block begins on a line, as far as one can tell.
+    fn stands_on(&self, block: u32, line: u32) -> bool {
         let mut ops = self.ir.blocks[block as usize].ops.range().map(|at| OpId(at as u32));
-        ops.find(|id| self.plan.acts[id.index()] != Act::Nothing || self.end(block) == *id).map_or(0, |id| self.ir.line(id))
+        let first = ops.find(|&id| self.plan.acts[id.index()] != Act::Nothing || self.end(block) == id);
+        first.map(|id| self.line(id)).is_none_or(|first| first == 0 || first == line)
     }
 
     /// Whether an operand beside a joined value, or the table it goes into, was

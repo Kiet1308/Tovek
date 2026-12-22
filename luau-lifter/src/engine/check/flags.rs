@@ -5,7 +5,7 @@
 //! a way through the program goes on behind the question at once, and where
 //! that ends is compared with the bytecode as for any other jump.
 
-use super::{control::Leaves, *};
+use super::*;
 
 /// A question about a flag that is still to come.
 #[derive(Clone, Copy)]
@@ -34,7 +34,8 @@ impl Checker<'_, '_> {
             How::Further(flag) => (flag, true),
             _ => return self.fault(at, "a jump past code"),
         };
-        if self.work.vars.get(flag.index()).is_none_or(|known| known.values != 0) || tail < body || join < tail {
+        let other = |flag: &Var| flag.home != Home::At(OpId::NONE);
+        if self.plan.vars.get(flag.index()).is_none_or(other) || self.work.vars[flag.index()].values != 0 || tail < body || join < tail {
             return self.fault(at, "a flag that is another variable too");
         }
         if join.0 > self.top().end {
@@ -69,6 +70,11 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
+    /// Whether a question in front of a block guards nothing from `end` on.
+    pub(super) fn holds_guard(&self, block: u32, end: u32) -> bool {
+        self.work.guards.iter().any(|guard| !guard.begun && guard.at == block && guard.join <= end)
+    }
+
     /// The statements under the question that stands in front of a block.
     pub(super) fn begin_guard(&mut self, block: u32) -> Result<(), Fault> {
         for index in (0..self.work.guards.len()).rev() {
@@ -86,15 +92,18 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
+    /// Whether a jump past a tail is a `break`: a loop began since then.
+    pub(super) fn breaks(&self, id: TailId) -> bool {
+        self.work.rounds.len() > self.work.guards[id.index()].rounds
+    }
+
     /// `flag = true` at a jump. Gives where the program goes on from there.
     pub(super) fn exit_past(&mut self, id: TailId, from: OpId, next: u32) -> Result<u32, Fault> {
-        let Some(&Guard { flag, rounds, .. }) = self.work.guards.get(id.index()) else {
+        let Some(&Guard { flag, .. }) = self.work.guards.get(id.index()) else {
             return self.fault(from, "a jump past code that is not there yet");
         };
-        self.leaves(Leaves::Loop);
         self.set_flag(flag, true);
-        // A `break` where a loop began since then.
-        Ok(if self.work.rounds.len() > rounds { self.work.rounds.last().expect("a loop").exit } else { next })
+        Ok(if self.breaks(id) { self.work.rounds.last().expect("a loop").exit } else { next })
     }
 
     /// Where control goes on in front of a block, over all questions there.

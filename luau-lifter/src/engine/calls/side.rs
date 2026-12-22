@@ -31,51 +31,76 @@ pub(super) struct At {
     pub upto: u32,
 }
 
+const DEEP: usize = 16;
+
 /// Two ways meet with different answers; the rest is the block.
 pub(super) const JOIN: u32 = 1 << 31;
-/// A value nothing reads by itself: what meets in a register at a block.
-pub(super) const UNREAD: u32 = 1 << 30;
+/// What meets in a register at a block where nothing reads it by itself.
+fn unread(reg: Reg, block: BlockId) -> ValueId {
+    ValueId(1 << 30 | u32::from(reg.0) << 20 | block.0)
+}
+
+/// The register and the block, if a value is one of [`unread`].
+pub(super) fn as_unread(value: ValueId) -> Option<(Reg, BlockId)> {
+    (value.0 >> 30 == 1).then_some((Reg((value.0 >> 20) as u8), BlockId(value.0 & 0xf_ffff)))
+}
 
 /// Which of some operations ran last, wherever control is.
 pub(super) struct Last {
-    /// In order, repeats allowed.
-    events: Vec<u32>,
+    /// Operations in order with what [`Self::at`] tells behind them.
+    events: Vec<(u32, u32)>,
     entered: Vec<u32>,
 }
 
 impl Last {
-    fn of(ir: &Ir<'_>, events: Vec<u32>) -> Self {
+    fn of(ir: &Ir<'_>, events: impl Iterator<Item = u32>) -> Self {
+        Self::telling(ir, events.map(|op| (op, op + 1)).collect())
+    }
+
+    fn telling(ir: &Ir<'_>, events: Vec<(u32, u32)>) -> Self {
         let mut this = Self { events, entered: vec![0; ir.blocks.len()] };
         if this.events.is_empty() {
             return this;
         }
-        for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
-            let here = JOIN | at as u32;
-            let mut last = None;
-            for &edge in ir.entries(BlockId(at as u32)) {
-                let source = ir.edges[edge.index()].source;
-                let end = ir.block(source).ops.end;
-                let from = if source.index() < at {
-                    this.at(ir, At { block: source, upto: end })
-                } else if this.events.partition_point(|&event| event < block.ops.start)
-                    == this.events.partition_point(|&event| event < end)
-                {
-                    continue;
-                } else {
-                    here
-                };
-                last = Some(if last.is_none_or(|last| last == from) { from } else { here });
+        // First as if no loop went round, then with what the jumps back bring,
+        // until nothing changes: a walk for each depth of loops and two.
+        for walk in 0.. {
+            let mut changed = false;
+            for at in (0..ir.blocks.len()).filter(|&at| ir.blocks[at].live) {
+                let here = JOIN | at as u32;
+                let mut last = None;
+                for &edge in ir.entries(BlockId(at as u32)) {
+                    let source = ir.edges[edge.index()].source;
+                    if source.index() >= at && walk == 0 {
+                        changed = true;
+                        continue;
+                    }
+                    let from = this.at(ir, At { block: source, upto: ir.block(source).ops.end });
+                    // What was here before goes round.
+                    if from != here {
+                        last = Some(if last.is_none_or(|last| last == from) { from } else { here });
+                    }
+                }
+                // Loops deeper than any script has them are each a place to meet.
+                let last = if walk > DEEP && this.entered[at] != last.unwrap_or(0) { here } else { last.unwrap_or(0) };
+                changed |= this.entered[at] != last;
+                this.entered[at] = last;
             }
-            this.entered[at] = last.unwrap_or(0);
+            if !changed || walk > 2 * DEEP {
+                break;
+            }
         }
         this
     }
 
+    fn count(&self, upto: u32) -> usize {
+        self.events.partition_point(|event| event.0 < upto)
+    }
+
     /// 0 if none did, the operation counted from one, or [`JOIN`].
     pub fn at(&self, ir: &Ir<'_>, at: At) -> u32 {
-        let count = self.events.partition_point(|&event| event < at.upto);
-        match count.checked_sub(1).map(|last| self.events[last]) {
-            Some(event) if event >= ir.block(at.block).ops.start => event + 1,
+        match self.count(at.upto).checked_sub(1).map(|last| self.events[last]) {
+            Some((op, tells)) if op >= ir.block(at.block).ops.start => tells,
             _ => self.entered[at.block.index()],
         }
     }
@@ -83,7 +108,7 @@ impl Last {
 
 /// A register that closures share while it holds one of its variables.
 struct Cell {
-    /// Where it is captured, and where its variable ends.
+    /// Whether some closure has the variable in it.
     captured: Last,
     closed: Last,
     written: Last,
@@ -131,38 +156,32 @@ impl<'a> Side<'a> {
         let (_, cell) = self.cells.iter().find(|cell| cell.0 == reg)?;
         Some(cell.get_or_init(|| {
             let ir = &self.ir;
-            let captured = (0..ir.ops.len() as u32).filter(|&op| {
-                let id = OpId(op);
-                match ir.op(id).effect {
-                    Effect::Close(from) => from <= reg,
-                    _ => self.captures(id).iter().any(|capture| {
-                        matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg)
-                    }),
-                }
+            let ops = 0..ir.ops.len() as u32;
+            let closes = |op: u32| matches!(ir.op(OpId(op)).effect, Effect::Close(from) if from <= reg);
+            let captures = |op: u32| {
+                let captures = self.captures(OpId(op));
+                captures.iter().any(|capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg))
+            };
+            let captured = ops.clone().filter_map(|op| match captures(op) {
+                true => Some((op, 1)),
+                false => closes(op).then_some((op, 0)),
             });
             let written = ir.values[..ir.joins as usize].iter().filter(|value| value.reg == reg);
             let written = written.filter_map(|value| match value.definition {
                 Definition::Result(op) => Some(op.0),
                 _ => None,
             });
-            let closed = (0..ir.ops.len() as u32).filter(|&op| {
-                matches!(ir.op(OpId(op)).effect, Effect::Close(from) if from <= reg)
-            });
             Cell {
-                captured: Last::of(ir, captured.collect()),
-                closed: Last::of(ir, closed.collect()),
-                written: Last::of(ir, written.collect()),
+                captured: Last::telling(ir, captured.collect()),
+                closed: Last::of(ir, ops.filter(|&op| closes(op))),
+                written: Last::of(ir, written),
             }
         }))
     }
 
     /// Whether closures share what a register holds at some point.
     pub fn shared(&self, reg: Reg, at: At) -> bool {
-        self.cell(reg).is_some_and(|cell| match cell.captured.at(&self.ir, at) {
-            0 => false,
-            last if last >= JOIN => true,
-            last => !matches!(self.ir.op(OpId(last - 1)).effect, Effect::Close(_)),
-        })
+        self.cell(reg).is_some_and(|cell| cell.captured.at(&self.ir, at) != 0)
     }
 
     /// Which of the variables that share a register it holds: the last scope
@@ -175,7 +194,7 @@ impl<'a> Side<'a> {
     pub fn noise(&self, at: At) -> u32 {
         let last = self.noise.get_or_init(|| {
             let ids = (0..self.ir.ops.len() as u32).filter(|&op| self.noisy(OpId(op)));
-            Last::of(&self.ir, ids.collect())
+            Last::of(&self.ir, ids)
         });
         last.at(&self.ir, at)
     }
@@ -269,7 +288,7 @@ impl<'a> Side<'a> {
     }
 
     /// What a register that closures share holds at some point: a value, or
-    /// [`UNREAD`] and the block where some meet that nothing reads.
+    /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
         let last = self.cell(reg)?.written.at(&self.ir, at);
         if last == 0 {
@@ -280,7 +299,7 @@ impl<'a> Side<'a> {
             return made.rfind(|&value| self.ir.values[value].reg == reg).map(|value| ValueId(value as u32));
         }
         let block = BlockId(last ^ JOIN);
-        Some(self.ir.joins(block).find(|&join| self.ir.value(join).reg == reg).unwrap_or(ValueId(UNREAD | block.0)))
+        Some(self.ir.joins(block).find(|&join| self.ir.value(join).reg == reg).unwrap_or(unread(reg, block)))
     }
 
     /// Whether the register is written in the block before some point.

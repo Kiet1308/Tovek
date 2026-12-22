@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use self::parse::{Parsed, parse};
 use super::{Input, Names, assign, misread, words};
 use crate::{
-    deserializer::chunk::Chunk,
+    deserializer::{chunk::Chunk, function::*},
     engine::tree::{FnId, Text},
 };
 
@@ -19,11 +19,19 @@ struct Done {
 }
 
 fn run(source: &'static str, script: Option<&str>, unique: bool) -> Done {
+    run_typed(source, script, unique, &[])
+}
+
+/// With the recorded types of the parameters of the first functions.
+fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[&[u8]]) -> Done {
     let mut program = parse(source);
+    for (index, function) in program.tree.functions.iter_mut().skip(1).take(types.len()).enumerate() {
+        function.proto = index as u32;
+    }
     let chunk = Chunk {
         version: 14,
         string_table: program.strings.clone(),
-        functions: Vec::new(),
+        functions: types.iter().map(|types| prototype(types)).collect(),
         main: 0,
         userdata_type_names: Vec::new(),
     };
@@ -32,6 +40,28 @@ fn run(source: &'static str, script: Option<&str>, unique: bool) -> Done {
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
     Done { program, names, took }
+}
+
+fn prototype(types: &[u8]) -> Function {
+    Function {
+        max_stack_size: 0,
+        num_parameters: types.len() as u8,
+        num_upvalues: 0,
+        is_vararg: false,
+        flags: 0,
+        instructions: Vec::new(),
+        constants: Vec::new(),
+        functions: Vec::new(),
+        line_defined: 0,
+        function_name: 0,
+        line_gap_log2: None,
+        line_info_delta: None,
+        abs_line_info_delta: None,
+        has_debug_info: false,
+        debug_locals: Vec::new(),
+        debug_upvalue_name_indices: Vec::new(),
+        type_info: Some(FunctionTypeInfo { parameter_types: types.to_vec(), ..FunctionTypeInfo::default() }),
+    }
 }
 
 impl Done {
@@ -209,6 +239,7 @@ fn variables_that_change_have_a_role() {
         ("local a = 0 while x do print(buffer.readu8(b, a)) a += 4 end", "offset"),
         ("local a = 0 for _, b in x do a = math.max(a, b.Size) end print(a)", "maxSize _ v"),
         ("local a = 0 a = math.max(a, 1) print(a)", "v"),
+        ("for _, b in x do local a if b then a = (f()) end print(a) end", "_ v v2"),
         ("local a = \"\" for _, b in x do a = a .. b end print(a)", "text _ v"),
         ("local a = os.clock() f() print(os.clock() - a)", "startTime"),
         ("local a = 0 local function f() if os.clock() - a > 1 then a = os.clock() end end f()", "lastTime f"),
@@ -279,6 +310,7 @@ fn a_parameter_is_what_it_is_stored_as() {
         ("function f(a) x.id = tonumber(a) end", "id"),
         ("function f(a) x.left = a x.right = a end", "p"),
         ("function f(a) x.Value = a end", "value"),
+        ("function f(a, b, c) return { x = a, y = b, q = c } end", "x y p"),
         ("function f(a) x:SetAttribute(\"Level\", a) end", "level"),
         ("function f(a) assert(a, \"No serviceBag\") end", "serviceBag"),
         ("function f(a) return { onClose = a } end", "onClose"),
@@ -453,6 +485,7 @@ fn guesses_never_hide_each_other() {
         "part part2 part2",
     );
     check("do local a = x.Part print(a) end local b = y.Part print(b)", "part part");
+    check("local a, b, c = M.Color, N.Color, O.Color print(a, b, c)", "Color color color2");
     check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 v4 v4");
 }
 
@@ -666,7 +699,32 @@ fn objects_of_constructors() {
     check("local a = setmetatable({}, T) return f(a)", "object");
 }
 
+/// Luau records a table for the `self` nobody wrote, and nothing for one that
+/// was written without a type.
+#[test]
+fn a_written_self_keeps_its_dot() {
+    let source = "local T = {} function T.m(a, b) a.x = b end";
+    let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
+    assert_eq!(methods(LBC_TYPE_TABLE), "m");
+    assert_eq!(methods(LBC_TYPE_ANY), "");
+    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "v self x");
+}
+
 // ---- types
+
+#[test]
+fn recorded_types_are_written_where_they_are_whole() {
+    let optional = LBC_TYPE_BOOLEAN | LBC_TYPE_OPTIONAL_BIT;
+    let done = run_typed("function f(a, b, c) end", None, false, &[&[optional, LBC_TYPE_TABLE, LBC_TYPE_VECTOR]]);
+    let types = done.program.tree.locals.iter().map(|local| match local.annotation {
+        0 => "",
+        text => done.text(Text(text - 1)),
+    });
+    assert_eq!(types.collect::<Vec<_>>(), ["boolean?", "", "Vector3"]);
+    // A count that does not fit says nothing.
+    let done = run_typed("function f(a, b) end", None, false, &[&[LBC_TYPE_NUMBER]]);
+    assert!(done.program.tree.locals.iter().all(|local| local.annotation == 0));
+}
 
 #[track_caller]
 fn check_returns(source: &'static str, expected: &str) {

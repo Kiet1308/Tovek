@@ -15,7 +15,7 @@ use crate::{
 /// How often a loop that the compiler wrote out may run.
 const ROUNDS: u32 = 32;
 
-impl<'x, 'a> Compare<'x, 'a> {
+impl<'a> Compare<'_, 'a, '_> {
     /// The operands of an operation of the function.
     fn entries(&self, op: OpId) -> Vec<Entry<'a>> {
         (0..operands(self.helper, op)).map(|index| self.resolve(self.operand(op, index))).collect()
@@ -236,7 +236,8 @@ impl<'x, 'a> Compare<'x, 'a> {
                 if !same {
                     return None;
                 }
-                self.template(op, spot)?;
+                let missing = spot.missing | self.template(op, spot)?;
+                let spot = Spot { missing, ..spot };
                 let entry = self.made(spot.next, 0);
                 self.write(op, 0, entry);
                 return self.pass(op, spot).map(Turn::On);
@@ -247,8 +248,9 @@ impl<'x, 'a> Compare<'x, 'a> {
         if let Some(turn) = self.fold(op, code, &entries, same, spot) {
             return turn;
         }
-        if code == LOP_SETTABLE && !self.now.missing.is_empty() && self.fills(&entries)? {
-            return Some(Turn::On(spot));
+        if code == LOP_SETTABLE && spot.missing != 0 && let Some(field) = self.fills(&entries, spot.missing) {
+            self.unify(entries[2], constant_seen(self.now.fields[field].2))?;
+            return Some(Turn::On(Spot { missing: spot.missing & !(1 << field), ..spot }));
         }
         if !same {
             return None;
@@ -550,8 +552,8 @@ impl<'x, 'a> Compare<'x, 'a> {
     // ---- tables
 
     /// `{ x = a, y = 2 }`: the template of the caller has the constants that
-    /// arguments are.
-    fn template(&mut self, op: OpId, spot: Spot) -> Option<()> {
+    /// arguments are. Tells which fields the function has yet to store.
+    fn template(&mut self, op: OpId, spot: Spot) -> Option<u64> {
         let fields = |ir: &Ir<'a>, op: OpId| -> Option<Vec<(Const<'a>, Option<Const<'a>>)>> {
             let at = |index: usize| ir.constants.get(index).map(Pool::constant);
             match ir.constant(op)? {
@@ -565,37 +567,39 @@ impl<'x, 'a> Compare<'x, 'a> {
         };
         let (ours, theirs) = (fields(&self.helper.ir, op)?, fields(&self.caller.ir, spot.next)?);
         let table = ValueId(self.caller.ir.op(spot.next).writes.start);
+        let mut missing = 0;
         for (our, their) in ours.into_iter().zip(theirs) {
             match (our, their) {
                 ((key, value), (other, given)) if key != other || value.is_some() && value != given => return None,
-                ((key, None), (_, Some(given))) => self.now.missing.push((table, key, given)),
+                ((key, None), (_, Some(given))) => {
+                    missing |= 1u64.checked_shl(self.now.fields.len() as u32)?;
+                    self.now.fields.push((table, key, given));
+                }
                 _ => {}
             }
         }
-        Some(())
+        Some(missing)
     }
 
-    /// Whether a store is of a field the table of the caller has from the start.
-    fn fills(&mut self, entries: &[Entry<'a>]) -> Option<bool> {
+    /// The field a store is of, if the table of the caller has it from the start.
+    fn fills(&self, entries: &[Entry<'a>], missing: u64) -> Option<usize> {
         let (Entry::Same(Held { value: table, epoch: 0 }), Some(key)) = (entries[0], self.known(entries[1])) else {
-            return Some(false);
+            return None;
         };
-        let Some(at) = self.now.missing.iter().position(|&(of, field, _)| of == table && field == key) else {
-            return Some(false);
-        };
-        let (.., value) = self.now.missing.remove(at);
-        self.unify(entries[2], constant_seen(value))?;
-        Some(true)
+        let mut fields = self.now.fields.iter().enumerate();
+        Some(fields.find(|&(at, &(of, field, _))| missing >> at & 1 != 0 && of == table && field == key)?.0)
     }
 
     /// Whether an operation reads a table that lacks fields so far, for more
     /// than to store in it.
-    pub(super) fn sees_unfinished(&self, op: OpId) -> bool {
+    pub(super) fn sees_unfinished(&self, op: OpId, missing: u64) -> bool {
         let ir = &self.helper.ir;
         let stores = plain(ir.op(op).code) == LOP_SETTABLE;
+        let tables = |held: Held| {
+            self.now.fields.iter().enumerate().any(|(at, field)| missing >> at & 1 != 0 && field.0 == held.value)
+        };
         ir.operands(op).iter().skip(usize::from(stores)).any(|&value| {
-            let entry = self.entry(value, self.helper.before(op));
-            matches!(entry, Entry::Same(held) if self.now.missing.iter().any(|missing| missing.0 == held.value))
+            matches!(self.entry(value, self.helper.before(op)), Entry::Same(held) if tables(held))
         })
     }
 
@@ -688,8 +692,7 @@ impl<'x, 'a> Compare<'x, 'a> {
         self.write(header, 0, Entry::Given(Const::number(index)));
         // Loops inside begin anew.
         let blocks = self.helper.ir.op(header).block.index() + 1..=self.helper.ir.op(self.step_of(header)).block.index();
-        self.now.heads[blocks.clone()].fill(OpId::NONE);
-        self.now.last_taken[blocks].fill(NOWHERE);
+        self.now.heads[blocks].fill(NOWHERE);
         self.arrive(body, spot)?;
         Some(Turn::Ended)
     }
