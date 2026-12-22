@@ -208,6 +208,24 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
     }
 }
 
+/// Native code records where a variable lives from above its initializer. That
+/// of a parameter of the copy was taken for one of the caller, and every
+/// argument got a variable. `luau-compile --binary -O2 -g1`.
+#[test]
+fn the_variable_of_a_parameter_in_native_code_is_none_of_the_caller() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_in_native_code.luaubc"), 1).execute().unwrap().source;
+    for lines in [
+        "\tif isRed(p.right) then -- inferred equivalent call\n\t\tp = lean(p, \"right\") -- inferred equivalent call\n",
+        "\tif isRed(p.left) and isRed(p.left.left) then -- inferred equivalent call\n",
+        "pretty and \"\\n\" .. indent(data.mark, data.width, data.depth) or \"\" -- inferred equivalent call\n",
+    ] {
+        assert!(source.contains(lines), "{lines}\n{source}");
+    }
+    // One the caller goes on with is its own.
+    let width = source.split(" = data.width * 2\n").next().unwrap().rsplit("local ").next().unwrap();
+    assert!(source.contains(&format!("indent(data.mark, {width}, 1) -- inferred equivalent call\n")), "{source}");
+}
+
 /// `bind(player.Character)`, whose copy holds one of `reset()`: what that stores
 /// in the variables closures share is what they hold behind the outer call too.
 /// "a register nothing has written": without it the closure behind the copy took

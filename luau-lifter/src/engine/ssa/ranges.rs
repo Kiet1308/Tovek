@@ -30,7 +30,7 @@ impl Builder<'_, '_> {
         while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= op.pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= op.pc || in_copy(ir.restored, range) {
+            if range.owner != id || range.end <= op.pc || in_copy(ir.restored, ir.ranges, id) {
                 continue;
             }
             work.active[usize::from(range.reg.0)] = id;
@@ -134,7 +134,20 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) 
 }
 
 /// Whether a range is a variable of a function whose copy a call stands for.
-fn in_copy(restored: &[Restored], range: &Range) -> bool {
+fn in_copy(restored: &[Restored], ranges: &[Range], id: RangeId) -> bool {
+    let range = &ranges[id.index()];
     let above = restored.partition_point(|call| call.start <= range.start);
-    above != 0 && range.end <= restored[above - 1].end
+    if above != 0 && range.end <= restored[above - 1].end {
+        return true;
+    }
+    // A parameter: its range starts above what makes the argument. That of a
+    // variable the caller hands over is another one, around it.
+    let argument = |call: &Restored| {
+        call.start < range.end
+            && call.arguments.iter().any(|place| matches!(*place, Place::Made { reg, .. } if reg == range.reg))
+            && !(ranges[id.index() + 1..].iter())
+                .take_while(|other| other.start < call.end)
+                .any(|other| other.owner == id && other.start >= call.start)
+    };
+    range.native && restored.get(restored.partition_point(|call| call.end < range.end)).is_some_and(argument)
 }
