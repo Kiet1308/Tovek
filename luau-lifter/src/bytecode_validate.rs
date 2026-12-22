@@ -287,12 +287,36 @@ pub(crate) struct Seen {
     pub ops: u128,
     /// An operation takes or gives as many values as there are.
     opens: bool,
+    /// A method has a name no source calls it by.
+    pub odd_method: bool,
 }
 
 impl Seen {
-    pub fn any(self, of: &[OpCode]) -> bool {
-        of.iter().any(|&code| self.ops >> code as u8 & 1 != 0)
+    pub fn any(self, of: u128) -> bool {
+        self.ops & of != 0
     }
+}
+
+/// A set of operations, for [`Seen::any`].
+pub(crate) const fn set(codes: &[OpCode]) -> u128 {
+    let (mut set, mut at) = (0, 0);
+    while at < codes.len() {
+        set |= 1 << codes[at] as u8;
+        at += 1;
+    }
+    set
+}
+
+const GENERIC: u128 = set(&[LOP_FORGPREP, LOP_FORGPREP_INEXT, LOP_FORGPREP_NEXT, LOP_FORGLOOP]);
+
+/// The words the operations start at.
+pub(crate) fn starts(code: &[Instruction]) -> impl Iterator<Item = usize> {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let pc = next;
+        next += usize::from(LOOK[Word::from(*code.get(pc)?).code as usize].words);
+        Some(pc)
+    })
 }
 
 /// Words that belong to the one at `pc`: nothing may jump there.
@@ -366,6 +390,7 @@ impl<'c> Checker<'c> {
             }
             if look.more {
                 seen.opens |= self.more(code, pc, word)?;
+                seen.odd_method |= matches!(word.code, LOP_NAMECALL | LOP_NAMECALLUDATA) && !self.spells_method(word);
             }
             pc += usize::from(look.words);
         }
@@ -378,7 +403,7 @@ impl<'c> Checker<'c> {
                 return Err(self.error(whole.pc, if method { "method call" } else { "closure capture list" }));
             }
         }
-        if seen.any(&[LOP_FORGPREP, LOP_FORGPREP_INEXT, LOP_FORGPREP_NEXT, LOP_FORGLOOP]) {
+        if seen.any(GENERIC) {
             self.generic_loops(code)?;
         }
         if seen.opens {
@@ -396,6 +421,18 @@ impl<'c> Checker<'c> {
             }
         }
         Ok(seen)
+    }
+
+    /// NAMECALLUDATA keeps a userdata atom in the high half of its key.
+    fn spells_method(&self, word: Word) -> bool {
+        let key = if word.code == LOP_NAMECALLUDATA { word.aux & 0xffff } else { word.aux };
+        match self.function.constants[key as usize] {
+            Constant::String(name) => {
+                let name = name.checked_sub(1).and_then(|name| self.chunk.string_table.get(name));
+                name.is_some_and(|name| crate::engine::is_name(name))
+            }
+            _ => false,
+        }
     }
 
     fn is_target(&self, pc: usize) -> bool {
@@ -609,17 +646,11 @@ impl<'c> Checker<'c> {
         Ok(false)
     }
 
-    /// The words an operation starts at.
-    fn starts(code: &[Instruction]) -> impl Iterator<Item = usize> {
-        let next = |&pc: &usize| Some(pc + usize::from(LOOK[Word::from(code[pc]).code as usize].words)).filter(|&pc| pc < code.len());
-        std::iter::successors(Some(0), next)
-    }
-
     /// One header for each step of a generic loop, by the rule for longer jumps
     /// that the lifter has.
     fn generic_loops(&self, code: &[Instruction]) -> Result<(), String> {
         let mut paired = vec![false; code.len()];
-        for pc in Self::starts(code) {
+        for pc in starts(code) {
             if let Instruction::AD { op_code: LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, d, .. } = code[pc] {
                 let step = loop_jump_target(code, pc, d);
                 let of = |base: u8| {
@@ -631,7 +662,7 @@ impl<'c> Checker<'c> {
                 }
             }
         }
-        for pc in Self::starts(code) {
+        for pc in starts(code) {
             if matches!(code[pc], Instruction::AD { op_code: LOP_FORGLOOP, .. }) && !paired[pc] {
                 return Err(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id));
             }
@@ -643,7 +674,7 @@ impl<'c> Checker<'c> {
     /// single expression; a branch cannot supply it from another path.
     fn open_lists(&self, code: &[Instruction]) -> Result<(), String> {
         let mut top = None;
-        for pc in Self::starts(code) {
+        for pc in starts(code) {
             if self.is_target(pc) {
                 top = None;
             }

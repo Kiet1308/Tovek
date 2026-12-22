@@ -3,19 +3,21 @@
 //! in a single scan there. Forward edges go through an iterative graph walk.
 
 use crate::{
-    bytecode_validate::Seen,
+    bytecode_validate::{Seen, set},
     deserializer::{self, constant::Constant, function::Function},
     engine::budget::Expansion,
     instruction::Instruction,
     op_code::OpCode::{LOP_DUPCLOSURE, LOP_NEWCLOSURE},
 };
 
+const CLOSURES: u128 = set(&[LOP_NEWCLOSURE, LOP_DUPCLOSURE]);
+
 /// `seen`: what each of them has, if somebody looked.
 pub(crate) fn validate_graph(functions: &[Function], main: usize, seen: &[Seen]) -> Result<Expansion, String> {
     let mut sizes = Vec::with_capacity(functions.len());
     for (index, f) in functions.iter().enumerate() {
         if f.functions.iter().all(|&id| id < index)
-            && let Some(size) = measure(f, &sizes, seen.get(index).is_none_or(|seen| seen.any(&[LOP_NEWCLOSURE, LOP_DUPCLOSURE])))
+            && let Some(size) = measure(f, &sizes, seen.get(index).is_none_or(|seen| seen.any(CLOSURES)))
         {
             sizes.push(size);
         } else {
