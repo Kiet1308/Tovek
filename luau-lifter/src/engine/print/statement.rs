@@ -149,8 +149,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 let line = self.tree.lines_at(start).first;
                 let mut width = 0;
                 let count = range.clone().take_while(|&at| {
-                    line != 0
-                        && self.tree.lines_at(at).first == line
+                    self.tree.lines_at(at).first == line
                         && self.declared_bare(at).is_some_and(|names| {
                             width += self.tree.bindings[names.range()]
                                 .iter()
@@ -332,6 +331,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// A statement from here on, on the line that is already begun.
     fn statement(&mut self, at: usize) -> Print {
         if !self.trying()
+            && !self.spelling.compact
             && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
         {
             return self.chosen(taker, arms, other);
@@ -353,6 +353,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 };
             }
             Stmt::If { arms, other } => return self.branch(arms, other),
+            Stmt::Do(body) if self.tree.lost.contains(&at) => return self.lost(body),
             Stmt::Do(body) => {
                 self.put("do");
                 self.newline();
@@ -400,6 +401,33 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Stmt::Break => self.put("break"),
             Stmt::Continue => self.put("continue"),
         }
+        Ok(())
+    }
+
+    /// Functions no code makes, below what they are.
+    fn lost(&mut self, body: List) -> Print {
+        self.note("-- Functions the bytecode holds but nothing creates:");
+        self.newline();
+        self.indent();
+        self.put("do");
+        self.at.level += 1;
+        for at in body.range() {
+            self.newline();
+            if at != body.start as usize && !matches!(self.tree.stmts[at - 1], Stmt::Declare { values, .. } if values.is_empty()) {
+                self.newline();
+            }
+            self.indent();
+            self.statement(at)?;
+            self.end_site();
+            if self.declared_bare(at).is_some() {
+                self.byte(b' ');
+                self.note("-- captured from code that is gone");
+            }
+        }
+        self.at.level -= 1;
+        self.newline();
+        self.indent();
+        self.put("end");
         Ok(())
     }
 
@@ -462,7 +490,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let mut lines = self.source.of(other);
         self.tree.list(arms).iter().for_each(|&part| lines.include(self.source.of(part)));
         let room = match taker {
-            Taker::Stored(_) if !self.compact && (!lines.known() || lines.first != lines.last) => {
+            Taker::Stored(_) if !lines.known() || lines.first != lines.last => {
                 if values.chain([&other]).all(|&value| simple(value)) { STORE } else { 0 }
             }
             _ => ONE_LINE,

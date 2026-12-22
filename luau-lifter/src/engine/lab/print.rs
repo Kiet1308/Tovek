@@ -100,6 +100,7 @@ pub(super) fn seen_alike(chunk: &Chunk, body: &ast::Block) -> Result<String, Str
             What::Call(_) => calls.push(ends),
             What::Variable { local, role } => variables.push((bindings[local.index()], role, ends)),
             What::Comment(calls) => comments.push((print::comment(calls), ends)),
+            What::Note => {}
         }
     }
     let old_functions: Vec<_> = occurrences

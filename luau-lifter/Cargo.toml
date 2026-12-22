@@ -53,11 +53,6 @@ allocation-counts = []
 stage-times = []
 # Attribute initial string copies and subsequent AST clones by pipeline phase.
 byte-storage-trace = ["ast/byte-storage-trace"]
-phase-allocation-trace = ["ast/phase-allocation-trace"]
 
 [[test]]
 name = "all"
-
-[[example]]
-name = "profile_allocations"
-required-features = ["phase-allocation-trace"]

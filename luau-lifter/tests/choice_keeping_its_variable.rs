@@ -2,7 +2,7 @@
 //! compiles no instruction for the side that keeps `x`, and the new core
 //! printed one anyway: `if c then x = x else x = e end`, 142 times in the
 //! game corpus. The side that keeps the variable is now no statement, and a
-//! variable tested for itself reads `x = x or e` or `x = x and e`.
+//! variable tested for itself reads `x = x or e`, or `if x then x = e end`.
 //!
 //! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
 
@@ -23,8 +23,8 @@ fn the_side_that_keeps_the_variable_is_no_statement() {
 }
 
 #[test]
-fn a_variable_tested_for_itself_is_an_or_or_an_and() {
+fn a_variable_tested_for_itself_takes_a_default() {
     let source = decompile();
     assert!(source.contains("\toptions = options or {}\n"), "{source}");
-    assert!(source.contains("\tsize = size and size * 2\n"), "{source}");
+    assert!(source.contains("\tif size then size *= 2 end\n"), "{source}");
 }

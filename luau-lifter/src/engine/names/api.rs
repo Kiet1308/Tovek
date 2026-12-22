@@ -150,6 +150,7 @@ pub(super) fn library_arguments(library: &str, member: &str, count: usize) -> &'
         ("string", "format", _) => &["formatString"],
         ("Instance", "new", _) => &["className", "parent"],
         ("CFrame", "new", 1) => &["position"],
+        ("", "unpack", 3) | ("table", "unpack", 3) => &["list", "first", "last"],
         ("", "ipairs" | "unpack", _) => &["list"],
         ("", "error", _) => &["message"],
         ("", "require", _) => &["moduleScript"],

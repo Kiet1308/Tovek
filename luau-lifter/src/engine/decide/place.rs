@@ -175,6 +175,10 @@ impl Walk<'_, '_> {
     fn is_held(&self, value: ValueId, reader: OpId) -> bool {
         let ir = self.ir;
         let reg = ir.value(value).reg;
+        // What the reader makes takes its place.
+        if ir.op(reader).writes.range().any(|written| ir.values[written].reg == reg) {
+            return false;
+        }
         let end = ir.block(ir.op(reader).block).ops.end as usize;
         let mut lowest = None;
         for op in ir.ops[reader.index()..end].iter().skip(1).take(24) {

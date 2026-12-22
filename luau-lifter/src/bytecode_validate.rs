@@ -38,6 +38,20 @@ fn template(id: usize, pc: usize, constants: &[Constant], index: usize) -> Resul
     Ok(())
 }
 
+/// Where the loop instruction at `pc` jumping by `offset` lands. A target
+/// too far for the 16-bit offset is reached through a trampoline Luau emits
+/// right before the instruction: `JUMP +1; JUMPX target; <instruction>`.
+pub(crate) fn loop_jump_target(instructions: &[Instruction], pc: usize, offset: i16) -> usize {
+    let target = ((pc + 1) as isize + offset as isize) as usize;
+    let trampoline = target + 1 == pc
+        && target.checked_sub(1).and_then(|skip| instructions.get(skip))
+            .is_some_and(|skip| matches!(skip, Instruction::AD { op_code: LOP_JUMP, d: 1, .. }));
+    match instructions.get(target) {
+        Some(&Instruction::E { op_code: LOP_JUMPX, e }) if trampoline => ((target + 1) as isize + e as isize) as usize,
+        _ => target,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,7 +448,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         let mut paired = vec![false; if generic_loops { code.len() } else { 0 }];
         for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
             if let Instruction::AD { op_code: LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, d, .. } = code[pc] {
-                let step = crate::lifter::loop_jump_target(code, pc, d);
+                let step = loop_jump_target(code, pc, d);
                 match code.get(step) {
                     Some(Instruction::AD { op_code: LOP_FORGLOOP, a: base, .. })
                         if *base == a && starts[step] && !paired[step] => paired[step] = true,

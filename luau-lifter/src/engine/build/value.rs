@@ -139,6 +139,7 @@ impl Builder<'_, '_> {
         }
         let expr = match op.code {
             LOP_MOVE => return self.read(id, 0),
+            LOP_GETVARARGS if self.function == FnId(0) && self.ir.parameters != 0 => return self.rest(lines),
             LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_GETVARARGS => {
                 let leaf = match op.code {
                     LOP_LOADNIL => Expr::Nil,
@@ -277,6 +278,17 @@ impl Builder<'_, '_> {
                 }
             }
         }
+    }
+
+    /// What a script was given behind its parameters: `...` is all of it.
+    fn rest(&mut self, lines: Lines) -> Id {
+        let name = Text((self.program.chunk.string_table.len() + self.tree.texts.len()) as u32);
+        self.tree.texts.push("select".into());
+        let callee = self.push(Expr::Global(name), Lines::default());
+        let first = self.push(Expr::Number(f64::from(self.ir.parameters) + 1.0), Lines::default());
+        let all = self.push(Expr::VarArg, Lines::default());
+        let args = self.list(&[first, all]).start;
+        self.push(Expr::Call { callee, args, count: 2, marks: CallMarks::default() }, lines)
     }
 
     fn import(&mut self, id: OpId, path: u32, lines: Lines) -> Id {

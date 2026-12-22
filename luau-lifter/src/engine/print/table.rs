@@ -164,6 +164,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.indent();
         for (at, item) in items.iter().enumerate() {
             let last = at + 1 == items.len();
+            let line = self.at.line;
             self.at.next = if last {
                 outer.saturating_sub(1)
             } else if told {
@@ -185,7 +186,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if last {
                 break;
             }
+            // Nobody looks for an entry behind the `end` of the one before.
+            let ended = self.at.line != line && !matches!(self.tree.expr(item.value), Expr::Table { .. });
             match rows.map_or(Start::Line, |rows| self.rows[rows + at + 1]) {
+                Start::SameLine if ended => self.line_break()?,
                 // Rows may be longer in the source than reads well.
                 Start::SameLine if self.column() <= WIDTH + 20 => {
                     self.byte(b' ');

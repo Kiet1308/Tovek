@@ -13,6 +13,7 @@ mod closure;
 mod folded;
 mod hints;
 mod lines;
+mod lost;
 mod select;
 mod shape;
 mod store;
@@ -116,6 +117,7 @@ pub(in crate::engine) struct Workspace {
     holder: Vec<Local>,
     /// The functions the restored calls of this function name.
     called: Vec<FnId>,
+    lost: lost::Lost,
 }
 
 /// How long the arrays of a tree are.
@@ -164,6 +166,7 @@ impl Workspace {
         self.holder.clear();
         self.hints.clear();
         self.folded.clear();
+        self.lost.clear(program.protos.len());
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
         // So that the lines are not empty where the chunk has some.
@@ -174,8 +177,9 @@ impl Workspace {
     }
 
     /// Ends the tree when all its functions are written.
-    pub fn finish(&mut self, tree: &mut Tree) {
+    pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        self.finish_lost(tree, program.chunk.string_table.len());
     }
 }
 
@@ -310,9 +314,16 @@ impl Builder<'_, '_> {
             };
             self.tree.bindings.push(local);
         }
-        self.tree.functions[self.function.index()].parameters =
-            List { start: parameters, len: u32::from(ir.parameters) };
         work.written.start(ir);
+        let parameters = List { start: parameters, len: u32::from(ir.parameters) };
+        if self.function != FnId(0) {
+            self.tree.functions[self.function.index()].parameters = parameters;
+        } else if ir.parameters != 0 {
+            // A script has no list to name them in.
+            let all = self.push(Expr::VarArg, Lines::default());
+            let values = self.list(&[all]);
+            self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
+        }
         self.hint();
     }
 
@@ -323,7 +334,9 @@ impl Builder<'_, '_> {
             return;
         }
         let first = self.program.chunk.string_table.len();
-        for typed in crate::typed_local_hints_from_bytecode(types, &self.program.chunk.userdata_type_names) {
+        for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
+            let name = crate::type_hint_from_bytecode(typed.type_tag, &self.program.chunk.userdata_type_names);
+            let Some(name) = name else { continue };
             // It begins at its initializer, or right behind it.
             let made = |pc: usize| {
                 let op = self.ir.op(*self.ir.by_pc.get(pc)?);
@@ -336,7 +349,7 @@ impl Builder<'_, '_> {
                 let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(typed.name.into());
+                    self.tree.texts.push(name.into());
                 }
             }
         }

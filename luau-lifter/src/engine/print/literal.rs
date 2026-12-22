@@ -2,6 +2,7 @@
 
 use super::spelling::{Constructor, Spelled};
 use super::*;
+use crate::engine::program::is_name;
 
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
@@ -23,7 +24,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     }
 
     pub(super) fn is_legal(&self, name: Text) -> bool {
-        is_legal(self.text_of(name))
+        is_name(self.text_of(name))
     }
 
     pub(super) fn global(&mut self, name: Text) -> Print {
@@ -329,39 +330,4 @@ fn long_brackets(text: &[u8]) -> Option<usize> {
     }
     let equals = taken.trailing_ones() as usize;
     (equals <= 16).then_some(equals)
-}
-
-/// Whether a name can be written without brackets.
-pub(super) fn is_legal(name: &[u8]) -> bool {
-    let [first, rest @ ..] = name else { return false };
-    (first.is_ascii_alphabetic() || *first == b'_')
-        && rest.iter().all(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && !(name.len() <= 8 && is_keyword(name))
-}
-
-fn is_keyword(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"and"
-            | b"break"
-            | b"do"
-            | b"else"
-            | b"elseif"
-            | b"end"
-            | b"false"
-            | b"for"
-            | b"function"
-            | b"if"
-            | b"in"
-            | b"local"
-            | b"nil"
-            | b"not"
-            | b"or"
-            | b"repeat"
-            | b"return"
-            | b"then"
-            | b"true"
-            | b"until"
-            | b"while"
-    )
 }

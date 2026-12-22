@@ -417,7 +417,7 @@ fn duplicate_groups(work: &[crate::decompile_core::Work], payloads: &[Option<(u6
             continue;
         };
         let context = (*payload, item.kind == crate::decompile_core::WorkKind::RawBytecode,
-            ast::name_locals::script_module_hint(&item.rel));
+            luau_lifter::engine::script_module_hint(&item.rel));
         let group = *contexts.entry(context).or_insert_with(|| {
             groups.push(Vec::new());
             groups.len() - 1
