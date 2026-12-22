@@ -107,6 +107,22 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     finish(results)
 }
 
+/// How many threads the functions of a script are worth.
+pub(super) fn workers(functions: usize, words: usize) -> usize {
+    if words < crate::PARALLEL_INSTRUCTIONS || functions < 2 {
+        return 1;
+    }
+    let pressure = FILE_PRESSURE.get();
+    let capacity = rayon::current_num_threads();
+    // With files waiting, prefer file-level parallelism. Permit a
+    // large straggler to lend its functions to idle workers.
+    if pressure >= capacity && words < 8 * crate::PARALLEL_INSTRUCTIONS {
+        1
+    } else {
+        capacity.min(functions)
+    }
+}
+
 /// Process an owned set of functions in cost order while preserving the
 /// original occurrence number for stable local IDs and diagnostics.
 pub(super) fn functions<T: Send, R: Send>(
@@ -115,19 +131,7 @@ pub(super) fn functions<T: Send, R: Send>(
     weight: impl Fn(&T) -> usize,
     run: impl Fn((usize, T)) -> R + Sync,
 ) -> Vec<R> {
-    let workers = if words < crate::PARALLEL_INSTRUCTIONS || inputs.len() < 2 {
-        1
-    } else {
-        let pressure = FILE_PRESSURE.get();
-        let capacity = rayon::current_num_threads();
-        // With files waiting, prefer file-level parallelism. Permit a
-        // large straggler to lend its functions to idle workers.
-        if pressure >= capacity && words < 8 * crate::PARALLEL_INSTRUCTIONS {
-            1
-        } else {
-            capacity.min(inputs.len())
-        }
-    };
+    let workers = workers(inputs.len(), words);
     if workers <= 1 {
         return inputs.into_iter().enumerate().map(run).collect();
     }

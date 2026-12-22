@@ -33,6 +33,13 @@ impl Hints {
         self.listed.clear();
     }
 
+    /// Forgets what is said of the variables from `local` on.
+    pub fn forget(&mut self, local: Local) {
+        self.empty.retain(|&(other, _)| other < local);
+        self.fields.retain(|&(other, _)| other < local);
+        self.listed.retain(|&other| other < local);
+    }
+
     /// Hides the tables whose size would be guessed: `local t = ({})`.
     pub fn finish(&mut self, tree: &mut Tree) {
         self.fields.sort_unstable();

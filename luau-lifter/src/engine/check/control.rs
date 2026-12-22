@@ -6,7 +6,11 @@
 //! edge is led on once and every block is part of one statement, the program
 //! has the control flow of the bytecode and no other.
 
-use super::{state::By, groups::{Exit, Goal}, *};
+use super::{
+    groups::{Exit, Goal},
+    state::By,
+    *,
+};
 
 /// Statements that stand between two places, one list of the source.
 #[derive(Clone, Copy)]
@@ -32,9 +36,14 @@ pub(super) struct Frame {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Function,
-    /// The arm of an `if`, then what is behind its `else`.
-    Arm { split: u32, after: u32 },
-    Else { after: u32 },
+    /// The arm of an `if`, up to its `else`, and that up to what follows.
+    Arm {
+        split: u32,
+        after: u32,
+    },
+    Else {
+        after: u32,
+    },
     Loop,
     /// `do ... end` up to the statement at this operation.
     Scope(OpId),
@@ -149,22 +158,26 @@ impl Checker<'_, '_> {
         let Edge { source, target, .. } = self.ir.edges[edge.index()];
         self.led += 1;
         let to = if self.work.guards.is_empty() { to } else { self.past_guards(to, self.ir.end(source))? };
+        if target.0 == to {
+            self.lead(to, By::Edge(edge), given);
+            return Ok(());
+        }
         let mut at = target.0;
         while at != to && self.ir.lands(BlockId(at)) != at && self.ir.block(BlockId(at)).out.len() == 1 {
             at = self.ir.successors(BlockId(at))[0].target.0;
         }
         if at == to {
-            self.lead(to, By::Edge(edge), given);
+            self.lead_over(edge, to, given);
             return Ok(());
         }
-        // Both are, or lead over, empty blocks on the way to one place. Where that is a
-        // `return`, only the empty one is the same whatever comes there.
+        // Both are, or lead over, empty blocks on the way to one place. Where
+        // that is a `return`, only the empty one is the same whatever comes.
         let lands = self.ir.lands(target);
         if lands != self.ir.lands(BlockId(to)) || lands > END {
             return self.fault(self.ir.end(source), "a jump to another place");
         }
         if lands < END {
-            self.lead(lands, By::Edge(edge), given);
+            self.lead_over(edge, lands, given);
         }
         self.work.through.push(to);
         Ok(())
@@ -175,7 +188,11 @@ impl Checker<'_, '_> {
     fn empty(&mut self, at: u32) -> Result<(), Fault> {
         let last = self.ir.end(BlockId(at));
         let &[Edge { target, .. }] = self.ir.successors(BlockId(at)) else {
-            return if self.plan.ends[at as usize] == End::Return { Ok(()) } else { self.fault(last, "a `return` that is not written") };
+            return if self.plan.ends[at as usize] == End::Return {
+                Ok(())
+            } else {
+                self.fault(last, "a `return` that is not written")
+            };
         };
         let to = match self.plan.ends[at as usize] {
             End::Next => self.onward(at + 1),
@@ -204,9 +221,8 @@ impl Checker<'_, '_> {
                     if block < split {
                         return Ok(());
                     }
-                    self.forget(frame.scope);
-                    let line = self.fresh();
-                    *self.top() = Frame { kind: Kind::Else { after }, end: after, base: line, line, since: 0, over: false, ..frame };
+                    self.close_list();
+                    self.open_list(Kind::Else { after }, after, frame.next);
                 }
                 Kind::Else { after } => {
                     if block < after {
@@ -222,7 +238,11 @@ impl Checker<'_, '_> {
                 }
                 Kind::Scope(last) => {
                     if self.at < last {
-                        return if block < frame.end { Ok(()) } else { self.fault(last, "a `do` that ends in another statement") };
+                        return if block < frame.end {
+                            Ok(())
+                        } else {
+                            self.fault(last, "a `do` that ends in another statement")
+                        };
                     }
                     self.close_scope();
                 }
@@ -243,7 +263,9 @@ impl Checker<'_, '_> {
                         self.top().over &= block < round.at.latch.0;
                         return Ok(());
                     }
-                    if round.stage == Stage::Test || matches!(round.at.kind, LoopKind::Repeat { .. }) && round.stage != Stage::Tested {
+                    if round.stage == Stage::Test
+                        || matches!(round.at.kind, LoopKind::Repeat { .. }) && round.stage != Stage::Tested
+                    {
                         return self.fault(round.step, "a loop without its condition");
                     }
                     self.work.rounds.pop();
@@ -293,11 +315,6 @@ impl Checker<'_, '_> {
     fn block(&mut self, at: u32) -> Result<u32, Fault> {
         let block = *self.ir.block(BlockId(at));
         if !self.work.guards.is_empty() {
-            // What is skipped from here on may be all that something else
-            // jumps out of: then the question about it stands in there.
-            while self.plan.tails.get(self.next_tail).is_some_and(|tail| tail.body.0 == at && self.holds_guard(at, tail.tail.0)) {
-                self.open_tail()?;
-            }
             self.begin_guard(at)?;
         }
         if !self.arrive(at)? {
@@ -320,6 +337,7 @@ impl Checker<'_, '_> {
         if let Some(&Round { at: lasting, state: NONE, .. }) = self.work.rounds.last() {
             self.begin_loop(lasting)?;
         }
+        self.stand_at(at);
         // What begins here, the outer first.
         loop {
             let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head.0 <= at);
@@ -361,7 +379,8 @@ impl Checker<'_, '_> {
 
     /// The `do` blocks and lone declarations above the statement at `op`.
     fn begin(&mut self, op: OpId) -> Result<(), Fault> {
-        while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op) {
+        while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op)
+        {
             self.next_scope += 1;
             if first != op || last < op {
                 return self.fault(op, "a `do` that begins in another statement");
@@ -397,9 +416,9 @@ impl Checker<'_, '_> {
     /// can have some above it in its block, if nothing jumps to the condition.
     fn may_stand(&mut self, op: OpId) -> Result<(), Fault> {
         match self.work.rounds.last() {
-            Some(&Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. }) => {
-                self.fault(op, "a statement in the condition of a loop")
-            }
+            Some(
+                &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },
+            ) => self.fault(op, "a statement in the condition of a loop"),
             _ => Ok(()),
         }
     }
@@ -420,7 +439,7 @@ impl Checker<'_, '_> {
             let Some(&(_, var)) = self.work.before.get(index).filter(|before| before.0 == step) else { break };
             self.declare(var, step)?;
         }
-        let (stage, end, again) = match kind {
+        let (stage, end, on) = match kind {
             LoopKind::While { body, .. } => {
                 if !(head < body && body <= latch) {
                     return self.fault(step, "a loop without its condition");
@@ -432,21 +451,33 @@ impl Checker<'_, '_> {
                 if !(head <= from && from < latch) {
                     return self.fault(step, "a loop without its condition");
                 }
-                let again = self.work.alive[from.index()];
-                if from == head { (Stage::Until, latch.0, again) } else { (Stage::Body, from.0, again) }
+                let on = self.work.alive[from.index()];
+                if from == head { (Stage::Until, latch.0, on) } else { (Stage::Body, from.0, on) }
             }
             _ => (Stage::Body, latch.0, latch.0),
         };
         let exit = self.onward(latch.0 + 1);
-        self.turns += 1;
-        self.open_list(Kind::Loop, end, if end == latch.0 { end } else { again });
+        // If nothing goes round there is one turn, and no other to think of.
+        let again = self.ir.block(latch).live;
+        let line = self.top().line;
+        let turn = if again {
+            self.turns += 1;
+            self.turns
+        } else {
+            self.work.rounds.last().map_or(1, |round| round.turn)
+        };
+        self.open_list(Kind::Loop, end, if end == latch.0 { end } else { on });
+        if !again && matches!(kind, LoopKind::Forever | LoopKind::Repeat { .. }) {
+            let top = self.top();
+            (top.base, top.line) = (line, line);
+        }
         self.work.rounds.push(Round {
             at,
             stage,
             exit,
-            again,
+            again: on,
             step,
-            turn: self.turns,
+            turn,
             slots: self.work.now.len() as u32,
             carried: 0,
             state: NONE,
@@ -459,7 +490,6 @@ impl Checker<'_, '_> {
     fn begin_loop(&mut self, Loop { head, latch, .. }: Loop) -> Result<(), Fault> {
         let carried = self.work.carried.len() as u32;
         let slots = self.round().slots;
-        // If nothing goes round there is one turn, and no other to think of.
         if self.ir.block(latch).live {
             self.enter_loop(head.0, latch.0, slots)?;
         }
@@ -473,7 +503,8 @@ impl Checker<'_, '_> {
     /// with the next.
     fn header(&mut self, at: u32, header: OpId) -> Result<u32, Fault> {
         let bad = "a header without its loop";
-        let (Form::For { step, .. }, Some(&lasting)) = (self.ir.op(header).form, self.plan.loops.get(self.next_loop)) else {
+        let (Form::For { step, .. }, Some(&lasting)) = (self.ir.op(header).form, self.plan.loops.get(self.next_loop))
+        else {
             return self.fault(header, bad);
         };
         let &[skip, enter] = self.ir.successors(BlockId(at)) else { return self.fault(header, bad) };
@@ -668,7 +699,9 @@ impl Checker<'_, '_> {
             matches!(checker.ir.value(kept).definition, Definition::Join { block, .. }
                 if block == checker.ir.edges[edge.index()].target)
         };
-        self.at = self.at.max(self.work.exits.last().map_or(OpId(0), |exit| self.ir.end(self.ir.edges[exit.edge.index()].source)));
+        self.at = self
+            .at
+            .max(self.work.exits.last().map_or(OpId(0), |exit| self.ir.end(self.ir.edges[exit.edge.index()].source)));
         for joined in [true, false] {
             if !joined {
                 if !kept.known() {
@@ -691,7 +724,8 @@ impl Checker<'_, '_> {
         let (end, kept) = self.condition(test, at)?;
         let begins = self.work.alive[end as usize + 1];
         let top = *self.top();
-        if !(end < arm && arm <= split && split <= after && after <= top.end) || self.work.alive[arm as usize] != begins {
+        if !(end < arm && arm <= split && split <= after && after <= top.end) || self.work.alive[arm as usize] != begins
+        {
             return self.fault(self.ir.end(BlockId(at)), "an `if` that ends in another statement");
         }
         let behind = self.onward(after);
@@ -786,7 +820,11 @@ impl Checker<'_, '_> {
         };
         // Where nothing is returned there is nothing to compare but the way.
         if reads.is_empty() {
-            return if self.ir.same(self.ir.edges[edge.index()].target, block) { Ok(()) } else { self.fault(source, "a jump to another place") };
+            return if self.ir.same(self.ir.edges[edge.index()].target, block) {
+                Ok(())
+            } else {
+                self.fault(source, "a jump to another place")
+            };
         }
         for index in reads.range() {
             let wanted = self.over(self.ir.reads[index], edge, block.0, given)?;

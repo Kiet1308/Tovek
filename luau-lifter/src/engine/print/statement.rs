@@ -508,6 +508,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.put("end");
             self.newline();
             self.gives(taker, other)?;
+        } else if matches!(taker, Taker::Declared(_)) && self.tree.expr(other) == Expr::Nil {
+            self.put("end");
+            self.newline();
         } else {
             self.put("else");
             self.newline();

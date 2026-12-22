@@ -102,6 +102,9 @@ impl Builder<'_, '_> {
         let var = self.plan.variable[value.index()];
         let local = self.work.locals[var.index()];
         let only = self.work.stores[var.index()] == 1;
+        if only && self.program.exact {
+            self.work.folded.note(local, self.tree.expr(expr));
+        }
         match self.tree.expr(expr) {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;

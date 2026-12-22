@@ -1,8 +1,8 @@
 //! Statements and expressions that are several operations: a table with its
 //! entries, `a[b] += c`, `a, b = b, a`.
 
-use super::*;
 use super::state::Plain;
+use super::*;
 use crate::{deserializer::constant::Constant, instruction::Instruction};
 
 /// So many `nil` can stand between two items of a list.
@@ -179,8 +179,24 @@ impl Checker<'_, '_> {
         let maker = ir.maker(value).filter(|&maker| {
             let op = ir.op(maker);
             plan.acts[maker.index()] == Act::Place
-                && matches!(op.code, LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_ADDK
-                    | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_CONCAT)
+                && matches!(
+                    op.code,
+                    LOP_ADD
+                        | LOP_SUB
+                        | LOP_MUL
+                        | LOP_DIV
+                        | LOP_MOD
+                        | LOP_POW
+                        | LOP_IDIV
+                        | LOP_ADDK
+                        | LOP_SUBK
+                        | LOP_MULK
+                        | LOP_DIVK
+                        | LOP_MODK
+                        | LOP_POWK
+                        | LOP_IDIVK
+                        | LOP_CONCAT
+                )
                 && ir.maker(plan.operands(op)[0]) == Some(read)
         });
         let Some(maker) = maker.filter(|_| {
@@ -231,7 +247,9 @@ impl Checker<'_, '_> {
         for &store in stores {
             match ir.op(store).code {
                 _ if Multiple::makes(ir, store) && !call.known() => {
-                    if !plan.variable[moved(store).index()].known() || matches!(ir.op(store).form, Form::Dead | Form::For { .. }) {
+                    if !plan.variable[moved(store).index()].known()
+                        || matches!(ir.op(store).form, Form::Dead | Form::For { .. })
+                    {
                         return self.fault(store, "an assignment to nothing");
                     }
                 }

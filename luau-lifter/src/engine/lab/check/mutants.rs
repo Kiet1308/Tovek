@@ -40,7 +40,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
     macro_rules! pick {
         ($list:expr) => {{
             let count = $list.len();
-            if count == 0 { return None; }
+            if count == 0 {
+                return None;
+            }
             dice.below(count)
         }};
     }
@@ -69,8 +71,14 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             let at = pick!(plan.reads);
             let was = plan.reads[at];
             let reg = ir.value(was).reg;
-            let same: Vec<u32> = (0..ir.values.len() as u32).filter(|&value| ir.values[value as usize].reg == reg && value != was.0).collect();
-            let other = if same.is_empty() || dice.below(4) == 0 { dice.below(ir.values.len()) as u32 } else { same[dice.below(same.len())] };
+            let same: Vec<u32> = (0..ir.values.len() as u32)
+                .filter(|&value| ir.values[value as usize].reg == reg && value != was.0)
+                .collect();
+            let other = if same.is_empty() || dice.below(4) == 0 {
+                dice.below(ir.values.len()) as u32
+            } else {
+                same[dice.below(same.len())]
+            };
             plan.reads[at] = ValueId(other);
             done("read another value", format!("read {at} v{} v{other}", was.0))
         }
@@ -78,7 +86,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             // Two reads of one operation change places.
             let at = pick!(ir.ops);
             let reads = ir.ops[at].reads.range();
-            if reads.len() < 2 { return None; }
+            if reads.len() < 2 {
+                return None;
+            }
             let (a, b) = (reads.start + dice.below(reads.len()), reads.start + dice.below(reads.len()));
             plan.reads.swap(a, b);
             done("swap reads", format!("op {at}: {a} {b}"))
@@ -86,14 +96,22 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         7 | 8 => {
             let at = pick!(plan.variable);
             let was = plan.variable[at];
-            plan.variable[at] = if dice.below(4) == 0 || plan.vars.is_empty() { VarId::NONE } else { VarId(dice.below(plan.vars.len()) as u32) };
+            plan.variable[at] = if dice.below(4) == 0 || plan.vars.is_empty() {
+                VarId::NONE
+            } else {
+                VarId(dice.below(plan.vars.len()) as u32)
+            };
             done("another variable", format!("v{at} x{} x{}", was.0, plan.variable[at].0))
         }
         9 | 10 => {
             // One variable for two, as a planner would join them.
-            if plan.vars.len() < 2 { return None; }
+            if plan.vars.len() < 2 {
+                return None;
+            }
             let (a, b) = (VarId(dice.below(plan.vars.len()) as u32), VarId(dice.below(plan.vars.len()) as u32));
-            if a == b || plan.vars[a.index()].reg != plan.vars[b.index()].reg && dice.below(4) != 0 { return None; }
+            if a == b || plan.vars[a.index()].reg != plan.vars[b.index()].reg && dice.below(4) != 0 {
+                return None;
+            }
             let (a, b) = (a.min(b), a.max(b));
             plan.variable.iter_mut().filter(|var| **var == b).for_each(|var| *var = a);
             plan.vars[a.index()].shared |= plan.vars[b.index()].shared;
@@ -102,7 +120,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         11 | 12 => {
             let at = pick!(plan.vars);
             let was = plan.vars[at].home;
-            let near = |op: OpId, dice: &mut Dice| OpId((op.0 as i64 + dice.below(9) as i64 - 4).clamp(0, ops as i64 - 1) as u32);
+            let near = |op: OpId, dice: &mut Dice| {
+                OpId((op.0 as i64 + dice.below(9) as i64 - 4).clamp(0, ops as i64 - 1) as u32)
+            };
             plan.vars[at].home = match (was, dice.below(3)) {
                 (Home::At(op), 0) => Home::Before(op),
                 (Home::At(op) | Home::Before(op), 1) => Home::Before(near(op, dice)),
@@ -119,7 +139,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         14 | 15 => {
             let at = pick!(plan.literals);
             let entries = plan.literals[at].entries;
-            if entries.is_empty() { return None; }
+            if entries.is_empty() {
+                return None;
+            }
             let what = dice.below(4);
             match what {
                 0 => plan.literals[at].entries.end -= 1,
@@ -131,7 +153,10 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
                     plan.literals[at].last = last.unwrap_or(plan.literals[at].table);
                 }
                 _ => {
-                    let (a, b) = (entries.start as usize + dice.below(entries.len()), entries.start as usize + dice.below(entries.len()));
+                    let (a, b) = (
+                        entries.start as usize + dice.below(entries.len()),
+                        entries.start as usize + dice.below(entries.len()),
+                    );
                     plan.entries.swap(a, b);
                 }
             }
@@ -141,9 +166,14 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             // One more store into the literal.
             let at = pick!(plan.literals);
             let Literal { table, last, entries } = plan.literals[at];
-            if entries.end as usize != plan.entries.len() || last.index() + 1 >= ops { return None; }
+            if entries.end as usize != plan.entries.len() || last.index() + 1 >= ops {
+                return None;
+            }
             let table = ValueId(ir.op(table).writes.start);
-            let next = (last.0 + 1..ops as u32).find(|&op| ir.ops[op as usize].effect == Effect::Store && plan.operands(&ir.ops[op as usize]).first() == Some(&table))?;
+            let next = (last.0 + 1..ops as u32).find(|&op| {
+                ir.ops[op as usize].effect == Effect::Store
+                    && plan.operands(&ir.ops[op as usize]).first() == Some(&table)
+            })?;
             plan.entries.push(OpId(next));
             plan.literals[at].entries.end += 1;
             plan.literals[at].last = OpId(next);
@@ -153,13 +183,22 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         17 => {
             let at = pick!(plan.multiples);
             let stores = plan.multiples[at].stores;
-            let (a, b) = (stores.start as usize + dice.below(stores.len()), stores.start as usize + dice.below(stores.len()));
+            let (a, b) =
+                (stores.start as usize + dice.below(stores.len()), stores.start as usize + dice.below(stores.len()));
             plan.stores.swap(a, b);
             done("swap stores", format!("multiple {at}"))
         }
         18 => {
             let at = dice.below(ops);
-            if !matches!(ir.ops[at].code, crate::op_code::OpCode::LOP_JUMPIFLT | crate::op_code::OpCode::LOP_JUMPIFNOTLT | crate::op_code::OpCode::LOP_JUMPIFLE | crate::op_code::OpCode::LOP_JUMPIFNOTLE) { return None; }
+            if !matches!(
+                ir.ops[at].code,
+                crate::op_code::OpCode::LOP_JUMPIFLT
+                    | crate::op_code::OpCode::LOP_JUMPIFNOTLT
+                    | crate::op_code::OpCode::LOP_JUMPIFLE
+                    | crate::op_code::OpCode::LOP_JUMPIFNOTLE
+            ) {
+                return None;
+            }
             plan.reversed.resize(ops, false);
             plan.reversed[at] ^= true;
             done("reversed", format!("{at}"))
@@ -167,7 +206,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         19 | 20 | 21 => {
             let at = pick!(plan.ends);
             let was = plan.ends[at];
-            if !ir.blocks[at].live { return None; }
+            if !ir.blocks[at].live {
+                return None;
+            }
             plan.ends[at] = match was {
                 End::Leave { how, test } => match dice.below(3) {
                     0 => End::Leave { how: if how == Leave::Break { Leave::Continue } else { Leave::Break }, test },
@@ -181,7 +222,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
                     3 => End::If { test, arm, split, after: split },
                     _ => End::Leave { how: *[Leave::Break, Leave::Continue].get(dice.below(2))?, test },
                 },
-                End::Next if dice.below(2) == 0 => End::Leave { how: *[Leave::Break, Leave::Continue].get(dice.below(2))?, test: NodeId::NONE },
+                End::Next if dice.below(2) == 0 => {
+                    End::Leave { how: *[Leave::Break, Leave::Continue].get(dice.below(2))?, test: NodeId::NONE }
+                }
                 End::Next => End::Return,
                 End::Choose(_) | End::Operand | End::For | End::Header | End::Step | End::Return => End::Next,
                 End::Idle(test) => End::Leave { how: Leave::Break, test },
@@ -212,18 +255,24 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             let was = plan.loops[at];
             let is = &mut plan.loops[at];
             match dice.below(4) {
-                0 => is.kind = match was.kind {
-                    LoopKind::While { .. } | LoopKind::Repeat { .. } => LoopKind::Forever,
-                    LoopKind::Forever => LoopKind::For,
-                    LoopKind::For => LoopKind::Forever,
-                },
+                0 => {
+                    is.kind = match was.kind {
+                        LoopKind::While { .. } | LoopKind::Repeat { .. } => LoopKind::Forever,
+                        LoopKind::Forever => LoopKind::For,
+                        LoopKind::For => LoopKind::Forever,
+                    }
+                }
                 1 => is.latch = BlockId(nudge(was.latch.0, dice).min(blocks - 1)),
                 2 => is.head = BlockId(nudge(was.head.0, dice).min(blocks - 1)),
-                _ => is.kind = match was.kind {
-                    LoopKind::While { test, body } => LoopKind::While { test, body: BlockId(nudge(body.0, dice)) },
-                    LoopKind::Repeat { test, from } => LoopKind::Repeat { test, from: BlockId(nudge(from.0, dice)) },
-                    _ => return None,
-                },
+                _ => {
+                    is.kind = match was.kind {
+                        LoopKind::While { test, body } => LoopKind::While { test, body: BlockId(nudge(body.0, dice)) },
+                        LoopKind::Repeat { test, from } => {
+                            LoopKind::Repeat { test, from: BlockId(nudge(from.0, dice)) }
+                        }
+                        _ => return None,
+                    }
+                }
             }
             done("loop", format!("{was:?} {:?}", plan.loops[at]))
         }
@@ -256,34 +305,60 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             let at = pick!(plan.variable);
             let value = ValueId(at as u32);
             let maker = ir.maker(value)?;
-            if ir.op(maker).writes.len() != 1 || matches!(ir.op(maker).form, Form::For { .. }) { return None; }
+            if ir.op(maker).writes.len() != 1 || matches!(ir.op(maker).form, Form::For { .. }) {
+                return None;
+            }
             if plan.variable[at].known() {
                 plan.variable[at] = VarId::NONE;
-                if plan.acts[maker.index()] == Act::Store { plan.acts[maker.index()] = Act::Place; }
+                if plan.acts[maker.index()] == Act::Store {
+                    plan.acts[maker.index()] = Act::Place;
+                }
             } else {
-                if plan.acts[maker.index()] == Act::Forward { return None; }
+                if plan.acts[maker.index()] == Act::Forward {
+                    return None;
+                }
                 plan.variable[at] = VarId(plan.vars.len() as u32);
                 let at = match plan.acts[maker.index()] {
                     Act::Literal(id) => plan.literals[id.index()].last,
                     _ => maker,
                 };
-                plan.vars.push(Var { home: Home::At(at), reg: ir.value(value).reg, range: RangeId::NONE, shared: false, invented: false });
-                if plan.acts[maker.index()] == Act::Place { plan.acts[maker.index()] = Act::Store; }
+                plan.vars.push(Var {
+                    home: Home::At(at),
+                    reg: ir.value(value).reg,
+                    range: RangeId::NONE,
+                    shared: false,
+                    invented: false,
+                });
+                if plan.acts[maker.index()] == Act::Place {
+                    plan.acts[maker.index()] = Act::Store;
+                }
             }
             done("place or name", format!("v{at} {}", plan.variable[at].0))
         }
         34 | 35 => {
             // Another copy that is seen through, or one less.
             let at = act(dice)?;
-            if ir.ops[at].code != crate::op_code::OpCode::LOP_MOVE || plan.variable[ir.ops[at].writes.start as usize].known() { return None; }
+            if ir.ops[at].code != crate::op_code::OpCode::LOP_MOVE
+                || plan.variable[ir.ops[at].writes.start as usize].known()
+            {
+                return None;
+            }
             let of = plan.reads[ir.ops[at].reads.start as usize];
             let made = ValueId(ir.ops[at].writes.start);
             if plan.acts[at] == Act::Forward {
                 plan.acts[at] = Act::Store;
                 plan.variable[made.index()] = VarId(plan.vars.len() as u32);
-                plan.vars.push(Var { home: Home::At(OpId(at as u32)), reg: ir.value(made).reg, range: RangeId::NONE, shared: false, invented: false });
+                plan.vars.push(Var {
+                    home: Home::At(OpId(at as u32)),
+                    reg: ir.value(made).reg,
+                    range: RangeId::NONE,
+                    shared: false,
+                    invented: false,
+                });
                 for (seen, read) in plan.reads.iter_mut().zip(&ir.reads) {
-                    if *read == made { *seen = made; }
+                    if *read == made {
+                        *seen = made;
+                    }
                 }
             } else {
                 plan.acts[at] = Act::Forward;
@@ -294,7 +369,9 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
         36 => {
             // A variable is not copied before it changes.
             let at = act(dice)?;
-            if ir.ops[at].code != crate::op_code::OpCode::LOP_MOVE || plan.acts[at] != Act::Store { return None; }
+            if ir.ops[at].code != crate::op_code::OpCode::LOP_MOVE || plan.acts[at] != Act::Store {
+                return None;
+            }
             let made = ValueId(ir.ops[at].writes.start);
             let of = plan.reads[ir.ops[at].reads.start as usize];
             plan.acts[at] = Act::Forward;
@@ -306,14 +383,19 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
             // The second result goes where the first one does.
             let ops: Vec<_> = ir.ops.iter().filter(|op| op.writes.len() > 1).collect();
             let writes = ops.get(dice.below(ops.len()))?.writes;
-            let (a, b) = (writes.start as usize + dice.below(writes.len()), writes.start as usize + dice.below(writes.len()));
-            if a == b || !plan.variable[a].known() { return None; }
+            let (a, b) =
+                (writes.start as usize + dice.below(writes.len()), writes.start as usize + dice.below(writes.len()));
+            if a == b || !plan.variable[a].known() {
+                return None;
+            }
             plan.variable[b] = plan.variable[a];
             done("two results", format!("v{a} v{b}"))
         }
         _ => {
             let (a, b) = (dice.below(plan.vars.len()), dice.below(plan.vars.len()));
-            if a == b || plan.vars.is_empty() { return None; }
+            if a == b || plan.vars.is_empty() {
+                return None;
+            }
             let home = plan.vars[a].home;
             plan.vars[a].home = plan.vars[b].home;
             plan.vars[b].home = home;
@@ -327,8 +409,8 @@ fn copy(plan: &Plan) -> Plan {
         ($($name:ident),+ $(,)?) => { Plan { $($name: plan.$name.clone(),)+ } };
     }
     copied!(
-        reads, variable, vars, acts, reversed, literals, entries, multiples, stores, scopes, nodes, choices, chosen, loops, tails,
-        ends, line,
+        reads, variable, vars, acts, reversed, literals, entries, multiples, stores, scopes, nodes, choices, chosen,
+        loops, tails, ends, line,
     )
 }
 
@@ -343,11 +425,13 @@ fn text(program: &Program, all: &[Planned], other: Option<(usize, &Plan)>) -> Re
         let proto = tree.functions[at].proto as usize;
         let (ir, plan) = &all[proto];
         let plan = other.filter(|other| other.0 == proto).map_or(plan, |other| other.1);
-        build::function(program, ir, plan, FnId(at as u32), &mut tree, &mut work).map_err(|fault| format!("build: {}", fault.reason))?;
+        build::function(program, ir, plan, FnId(at as u32), &mut tree, &mut work)
+            .map_err(|fault| format!("build: {}", fault.reason))?;
         at += 1;
     }
     let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false });
-    print::print(&tree, &names, &program.chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
+    print::print(&tree, &names, &program.chunk.string_table, &print::Spelling::default(), usize::MAX)
+        .ok_or("too long".into())
 }
 
 pub(super) fn run(chunk: &Chunk, key: u8, name: &str, bytecode: &[u8]) -> Result<String, String> {
@@ -387,7 +471,9 @@ pub(super) fn run(chunk: &Chunk, key: u8, name: &str, bytecode: &[u8]) -> Result
             }
             let place = || format!("{name} p{id}: {what}");
             // A panic is no answer: the planner may be wrong in any way.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check::check(&program, ir, &wrong, &mut checks)));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check::check(&program, ir, &wrong, &mut checks)
+            }));
             let Ok(checked) = checked else {
                 checks = check::Workspace::default();
                 note(format!("{kind}: panic"), place);
@@ -397,7 +483,8 @@ pub(super) fn run(chunk: &Chunk, key: u8, name: &str, bytecode: &[u8]) -> Result
                 note(format!("{kind}: refused"), String::new);
                 continue;
             }
-            let printed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| text(&program, &all, Some((id, &wrong)))));
+            let printed =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| text(&program, &all, Some((id, &wrong)))));
             match printed {
                 Ok(Ok(text)) if text == right => note(format!("{kind}: the same text"), String::new),
                 Ok(Ok(text)) => {

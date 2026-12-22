@@ -273,11 +273,8 @@ impl Flow<'_, '_> {
         let ir = self.ir;
         let taken = EdgeId(ir.blocks[block as usize].out.start);
         let load = |value: ValueId| {
-            let load = ir.maker(value)?;
-            match ir.word(load) {
-                Instruction::BC { op_code: LOP_LOADB, b, c: 0, .. } if self.handed(value, 0) => Some((load, b != 0)),
-                _ => None,
-            }
+            let truth = self.boolean(value).filter(|_| self.handed(value, 0))?;
+            Some((ir.maker(value)?, truth))
         };
         let (join, value, (load, truth)) =
             self.brings(taken).find_map(|(join, value)| Some((join, value, load(value)?)))?;
@@ -692,6 +689,16 @@ impl Flow<'_, '_> {
         op.code == LOP_JUMP && self.target(EdgeId(out.start)) > block && self.alone(block)
     }
 
+    /// The boolean an operation loads and goes on.
+    fn boolean(&self, value: ValueId) -> Option<bool> {
+        let load = self.ir.maker(value)?;
+        match self.ir.word(load) {
+            // Of a call that was put back this is only the first word.
+            Instruction::BC { b, .. } if self.ir.op(load).code == LOP_LOADB => Some(b != 0),
+            _ => None,
+        }
+    }
+
     /// Whether two edges into one block bring every join but one the same.
     fn brings_same(&self, a: EdgeId, b: EdgeId, except: ValueId) -> bool {
         self.target(a) == self.target(b)
@@ -704,10 +711,7 @@ impl Flow<'_, '_> {
             Node::Value { value, .. } => match self.ir.value(value).kind {
                 Kind::Nil => Some(false),
                 Kind::Number | Kind::String | Kind::Table | Kind::Function => Some(true),
-                Kind::Boolean => match self.ir.word(self.ir.maker(value)?) {
-                    Instruction::BC { op_code: LOP_LOADB, b, .. } => Some(b != 0),
-                    _ => None,
-                },
+                Kind::Boolean => self.boolean(value),
                 Kind::Unknown => None,
             },
             Node::Or(_, last) => self.truth(last).filter(|&truth| truth),

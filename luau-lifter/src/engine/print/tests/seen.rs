@@ -67,9 +67,19 @@ fn a_statement_that_goes_on_below_says_it_above() {
     assert_eq!(bracket, format!("helper();{SITE}\n(f or g)()"));
 }
 
-/// No comment can stand in a backtick string, nor in a long one.
+/// No comment can stand in a backtick string, nor in a long one: it stands
+/// where the line goes on to its end.
 #[test]
 fn a_call_in_a_string_says_it_at_the_end() {
+    let lines = program(|b| {
+        let string = |b: &Build| b.one(b.method(b.string("a%*"), "format", &[b.one(b.restored("helper", &[]))]));
+        let one = || b.number(1.0);
+        let call = b.one(b.restored("helper", &[]));
+        let entries = [("a", string(b)), ("b", one()), ("c", call), ("d", one()), ("e", one())];
+        vec![b.assign(&[b.global("x")], &[b.record(&entries)])]
+    });
+    let expected = "x = {\n\ta = `a{helper()}`,SITE\n\tb = 1,\n\tc = helper(),SITE\n\td = 1,\n\te = 1,\n}";
+    assert_eq!(lines, expected.replace("SITE", SITE));
     let text = program(|b| {
         let call = b.one(b.restored("helper", &[]));
         let string = b.one(b.method(b.string("a%*"), "format", &[call]));

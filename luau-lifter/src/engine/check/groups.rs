@@ -188,8 +188,8 @@ impl Checker<'_, '_> {
             return self.skip(id);
         }
         // An empty one is a place that jumps were sent past already.
-        let goes_on = block.out.len() == 1
-            && (block.lands != at || self.ir.successors(BlockId(at))[0].target.0 == next);
+        let goes_on =
+            block.out.len() == 1 && (block.lands != at || self.ir.successors(BlockId(at))[0].target.0 == next);
         if !goes_on {
             return self.fault(self.ir.end(BlockId(at)), "a jump inside an expression");
         }
@@ -212,7 +212,8 @@ impl Checker<'_, '_> {
         let Choice { head, last, output, .. } = self.plan.choices[id.index()];
         let head = self.ir.op(head).block;
         let next = self.work.alive.get(last.index() + 1).copied().unwrap_or(NONE);
-        let joins = matches!(self.ir.values[output.index()].definition, Definition::Join { block, .. } if block.0 == next);
+        let joins =
+            matches!(self.ir.values[output.index()].definition, Definition::Join { block, .. } if block.0 == next);
         if self.plan.variable[output.index()].known() || !joins || last <= head {
             return self.fault(self.ir.end(head), "a chosen value that is not there where the program goes on");
         }
@@ -255,7 +256,8 @@ impl Checker<'_, '_> {
             let alone = match self.plan.acts[op] {
                 Act::Nothing | Act::Place | Act::Forward => true,
                 Act::Literal(literal) | Act::Entry(literal) => {
-                    let table = self.plan.literals.get(literal.index()).map(|literal| self.ir.op(literal.table).writes.start);
+                    let table =
+                        self.plan.literals.get(literal.index()).map(|literal| self.ir.op(literal.table).writes.start);
                     table.is_some_and(|table| !self.plan.variable[table as usize].known())
                 }
                 _ => false,
@@ -288,7 +290,8 @@ impl Checker<'_, '_> {
             return self.fault(op, "a condition that tests nothing");
         };
         self.run(op)?;
-        let tested = matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT).then(|| self.plan.operands(self.ir.op(op))[0]);
+        let tested =
+            matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT).then(|| self.plan.operands(self.ir.op(op))[0]);
         for (edge, truth) in [(out.start, taken), (out.start + 1, !taken)] {
             let edge = EdgeId(edge);
             let goal = if truth { yes } else { no };
@@ -361,7 +364,7 @@ impl Checker<'_, '_> {
 
     /// The way leads to the join, and what it takes there is this value.
     fn brings(&mut self, edge: EdgeId, output: ValueId, given: Given) -> Result<(), Fault> {
-        let there = self.arriving(edge, output)?;
+        let there = self.taken(edge, output)?;
         let right = match given {
             Given::Value(value) => self.alike(there, value),
             Given::Truth(truth) => self.constant(there) == Some(Plain::Boolean(truth)),
@@ -372,7 +375,7 @@ impl Checker<'_, '_> {
         self.fault(self.ir.end(self.ir.edges[edge.index()].source), "a chosen value that is another one")
     }
 
-    fn arriving(&mut self, edge: EdgeId, output: ValueId) -> Result<ValueId, Fault> {
+    fn taken(&mut self, edge: EdgeId, output: ValueId) -> Result<ValueId, Fault> {
         match self.ir.values.get(output.index()).map(|output| output.definition) {
             Some(Definition::Join { block, .. }) => self.over(output, edge, block.0, ValueId::NONE),
             _ => self.fault(self.ir.end(self.ir.edges[edge.index()].source), "a value for no join"),
