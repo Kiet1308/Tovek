@@ -9,6 +9,8 @@ mod decide;
 #[doc(hidden)]
 pub mod lab;
 #[allow(dead_code)]
+mod names;
+#[allow(dead_code)]
 mod ssa;
 #[allow(dead_code)]
 mod tree;

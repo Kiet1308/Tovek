@@ -1,0 +1,544 @@
+//! What a variable is for, told by what is done with it: the field it is
+//! stored under, the argument it fills, the methods it has. A rule speaks only
+//! when all uses it looks at agree, and a word that only tells the kind of
+//! thing (`list`, `callback`) stands below everything that names it.
+
+use super::{
+    Agreed, Best, Namer,
+    own::{self, Is, TYPE, Values},
+    uses::{Home, Kind, LEAVES, Place, THROUGH, Use},
+    words,
+};
+use super::api;
+use crate::engine::tree::{Binary, Expr, FnId, Id, List, Local, NONE, Stmt, Text};
+
+/// `onClose`, `setVisible`: a field that takes a function to call.
+fn callback_key(key: &str) -> bool {
+    ["on", "set"].iter().any(|verb| key.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper)))
+}
+
+/// The things a type test can tell apart.
+fn tested_type(name: &str) -> u8 {
+    match name {
+        "nil" => 0,
+        "string" => 1,
+        "number" => 2,
+        "Instance" => 4,
+        "function" => 8,
+        "table" => 16,
+        _ => 32,
+    }
+}
+const STRING: u8 = 1;
+const NUMBER: u8 = 2;
+const INSTANCE: u8 = 4;
+const FUNCTION: u8 = 8;
+const TABLE: u8 = 16;
+
+/// Everything the uses of one variable say of the kind of thing it is.
+#[derive(Default)]
+struct Shape {
+    fields: Vec<Text>,
+    types: u8,
+    defaults: u8,
+    instance: bool,
+    string: bool,
+    /// Has a method no Instance, string or value type of Roblox has.
+    object: bool,
+    called: bool,
+    written: bool,
+    indexed: bool,
+    counted: bool,
+    iterated: bool,
+    measured: bool,
+    key: bool,
+}
+
+impl Shape {
+    fn scalar(&self) -> bool {
+        self.string || (self.types | self.defaults) & (STRING | NUMBER) != 0
+    }
+
+    fn of_instance(&self) -> bool {
+        self.instance || self.types & INSTANCE != 0
+    }
+}
+
+impl<'t> Namer<'t> {
+    fn string(&self, value: Id) -> Option<&'t str> {
+        match self.bare(value) {
+            Expr::String(text) => Some(self.text(text)),
+            _ => None,
+        }
+    }
+
+    /// The documented word for the place a variable is passed at.
+    fn argument_word(&self, used: Use) -> &'static str {
+        let slot = usize::from(used.slot);
+        let words = match self.tree.expr(used.node) {
+            Expr::Method { object, name, count, .. } => match self.text(name) {
+                "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
+                name => api::method_arguments(name, count.into()),
+            },
+            Expr::Call { count, .. } => match self.callee(used.node) {
+                Some((_, "innerScope")) if slot == 0 => return "outerScope",
+                Some((_, "deriveScope" | "doCleanup")) if slot == 0 => return "scope",
+                Some((_, "peek")) if slot == 0 => return "state",
+                Some((library, name)) => api::library_arguments(library, name, count.into()),
+                None => &[],
+            },
+            _ => &[],
+        };
+        words.get(slot).copied().unwrap_or_default()
+    }
+
+    /// `print`, `ipairs`: the global function a variable is passed to.
+    fn passed_to(&self, used: Use) -> &'t str {
+        match self.callee(used.node) {
+            Some(("", name)) => name,
+            _ => "",
+        }
+    }
+
+    /// Offers all names the uses of a variable give it.
+    pub(super) fn used(&self, local: Local, best: &mut Best) {
+        let binding = &self.census.bindings[local.index()];
+        let variable = &self.tree.locals[local.index()];
+        let parameter = matches!(binding.home, Home::Parameter(_));
+        let mut shape = Shape::default();
+        let mut stored = Agreed::Unseen;
+        let mut vague = Agreed::Unseen;
+        let mut callback = Agreed::Unseen;
+        let mut argument = Agreed::Unseen;
+        let mut checked = Agreed::Unseen;
+        let mut classes = Vec::new();
+        for &used in self.census.uses(local) {
+            match used.kind {
+                Kind::Field | Kind::FieldSet => {
+                    if let Expr::Field { name, .. } = self.tree.expr(used.node) {
+                        shape.fields.push(name);
+                    }
+                    shape.written |= used.kind == Kind::FieldSet;
+                }
+                Kind::Index | Kind::IndexSet => {
+                    shape.indexed = true;
+                    if let Expr::Index { key, .. } = self.tree.expr(used.node) {
+                        shape.counted |= match self.bare(key) {
+                            Expr::Number(_) => true,
+                            Expr::Local(key) => matches!(self.census.bindings[key.index()].home, Home::Counter(_)),
+                            _ => false,
+                        };
+                    }
+                }
+                Kind::Key => shape.key = true,
+                Kind::Callee => shape.called = true,
+                Kind::Length => shape.measured = true,
+                Kind::Iterated => shape.iterated |= used.slot == 0 || matches!(self.census.bindings[local.index()].home, Home::Local { .. }),
+                Kind::TypeTest => shape.types |= tested_type(self.text(used.text())),
+                Kind::Receiver => {
+                    let Expr::Method { name, .. } = self.tree.expr(used.node) else { continue };
+                    let name = self.text(name);
+                    let first = self.arguments(used.node).first().copied();
+                    shape.instance |= api::of_instance(name);
+                    shape.string |= api::of_string(name);
+                    shape.object |= !api::of_instance(name) && !api::of_string(name) && !api::of_value(name);
+                    match name {
+                        "IsA" => classes.extend(first.and_then(|first| self.string(first))),
+                        "New" if first.is_some_and(|first| self.string(first).is_some()) => best.offer("scope", 50),
+                        // What takes a function or a new thing to keep cleans up.
+                        "Add" if first.is_some_and(|first| matches!(self.bare(first),
+                            Expr::Function(_) | Expr::Call { .. } | Expr::Method { .. })) => best.offer("maid", 41),
+                        _ => if let Some((name, rank)) = api::receiver(name) {
+                            best.offer(name, rank);
+                        },
+                    }
+                }
+                Kind::Argument => {
+                    match self.passed_to(used) {
+                        "pairs" | "next" | "ipairs" if used.slot == 0 => shape.iterated = true,
+                        // Asked for by name, it is one.
+                        "require" if self.told[local.index()] => best.offer("name", 43),
+                        "pcall" if used.slot == 1 && self.told[local.index()]
+                            && self.is(self.arguments(used.node)[0]) == Is::Global(b"require") => best.offer("name", 43),
+                        _ => {}
+                    }
+                    if let Some(("string", name)) = self.callee(used.node) {
+                        shape.string |= used.slot == 0 && api::of_string(name);
+                    }
+                    if let Expr::Method { object, name, .. } = self.tree.expr(used.node) {
+                        match self.text(name) {
+                            "SetAttribute" if used.slot == 1 => {
+                                if let Some(key) = self.string(self.arguments(used.node)[0]) {
+                                    self.stored_under(key, &mut stored, &mut vague);
+                                }
+                            }
+                            "Connect" | "Once" | "ConnectParallel" if used.slot == 0 => {
+                                if let Is::Field { key, .. } = self.is(object)
+                                    && let Some(event) = words::kept(own::text(key))
+                                {
+                                    callback.note("on".to_owned() + &words::capitalized(&event));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let word = self.argument_word(used);
+                    if !word.is_empty() {
+                        argument.note(word);
+                    }
+                }
+                Kind::Stored => {
+                    let key = self.text(used.text());
+                    if callback_key(key) && !used.has(THROUGH) {
+                        callback.note(key.to_owned());
+                    }
+                    if key != "__index" {
+                        self.stored_under(key, &mut stored, &mut vague);
+                    }
+                }
+                Kind::Defaulted => {
+                    shape.defaults |= match self.bare(used.node) {
+                        Expr::Number(_) => NUMBER,
+                        Expr::String(_) => STRING,
+                        Expr::Table { items: List::EMPTY } => TABLE,
+                        _ => 0,
+                    };
+                }
+                Kind::Checked => {
+                    if let Some(said) = words::of_message(self.text(used.text())) {
+                        checked.note(said);
+                    }
+                }
+                Kind::Limit => match self.tree.stmts[used.node.index()] {
+                    _ if used.slot == 0 => {}
+                    Stmt::Count { .. } if used.slot == 2 => best.offer("step", 30),
+                    Stmt::Count { from, step, .. } if self.bare(from) == Expr::Number(1.0) && step == NONE => best.offer("count", 30),
+                    _ => best.offer("limit", 30),
+                },
+                _ => {}
+            }
+        }
+        if let Some((name, rank)) = checked.on() && parameter {
+            best.offer(name, rank);
+        }
+        let function = matches!(self.is_function(local), Some(false));
+        if let Some(name) = callback.on() && (parameter || function) {
+            best.offer(name, 62);
+        }
+        self.classes(local, &classes, best);
+        if let Some(name) = stored.on() {
+            best.offer(name, 48);
+        } else if stored == Agreed::Unseen && let Some(name) = vague.on() {
+            best.offer(name, 31);
+        }
+        // A name of something is no Instance, whatever else is said of it.
+        if let Some(word) = argument.on() && !shape.of_instance() && shape.types.count_ones() < 2 {
+            let kind = matches!(word, "list" | "value" | "text" | "callback" | "instance");
+            best.offer(word, match binding.home {
+                Home::Each(..) | Home::Counter(_) => 50,
+                Home::Local { .. } if kind => 32,
+                _ => 43,
+            });
+        }
+        shape.fields.sort_unstable();
+        shape.fields.dedup();
+        self.fields(&shape, best);
+        if parameter {
+            self.kind(local, &shape, best);
+        }
+        if variable.hint != 0 {
+            best.offer(self.text(Text(variable.hint - 1)).to_owned(), TYPE);
+        }
+    }
+
+    fn stored_under(&self, key: &str, stored: &mut Agreed<String>, vague: &mut Agreed<String>) {
+        match words::of_key(key) {
+            Ok(name) => stored.note(name),
+            Err(Some(name)) => vague.note(name),
+            Err(None) => {}
+        }
+    }
+
+    /// Whether a variable holds a function, and whether that has a name.
+    fn is_function(&self, local: Local) -> Option<bool> {
+        self.function_in(local).map(|function| self.tree.functions[function.index()].name != 0)
+    }
+
+    /// The classes a variable is tested for: the one, what several have in
+    /// common, or only that it is an Instance.
+    fn classes(&self, local: Local, classes: &[&str], best: &mut Best) {
+        let Some((&first, rest)) = classes.split_first() else { return };
+        if rest.iter().all(|class| words::of_class(class) == words::of_class(first)) {
+            if let Some(name) = words::of_class(first) {
+                best.offer(name, 55);
+            }
+        } else if rest.iter().all(|class| words::family(class) == words::family(first)) {
+            best.offer(words::family(first).to_owned(), 56);
+        } else {
+            let child = match self.census.bindings[local.index()].home {
+                Home::Each(statement, 1) => self.children(statement),
+                _ => None,
+            };
+            best.offer(child.unwrap_or("instance"), if child.is_some() { 56 } else { 41 });
+        }
+    }
+
+    /// Records of Roblox that are known by the fields they have.
+    fn fields(&self, shape: &Shape, best: &mut Best) {
+        if shape.fields.len() < 2 || shape.of_instance() {
+            return;
+        }
+        let has = |names: &[&str]| shape.fields.iter().filter(|&&field| names.contains(&self.text(field))).count();
+        let input = has(&["UserInputType"]) == 1 && has(&["UserInputState", "KeyCode"]) != 0;
+        let tween = has(&["RepeatCount", "Reverses"]) == 2 && has(&["Time", "DelayTime", "EasingStyle"]) != 0
+            || has(&["EasingStyle", "EasingDirection"]) == 2 && has(&["Time", "DelayTime", "RepeatCount"]) != 0;
+        let ray = has(&["Instance", "Normal", "Material", "Position"]) == 4;
+        match (input, tween, ray) {
+            (true, false, false) => best.offer("input", 61),
+            (false, true, false) => best.offer("tweenInfo", 61),
+            (false, false, true) => best.offer("raycastResult", 61),
+            (false, false, false) => {}
+            // Parts of several: none of them.
+            _ => best.offer("data", 61),
+        }
+    }
+
+    /// The kind of thing a parameter is that nothing names.
+    fn kind(&self, local: Local, shape: &Shape, best: &mut Best) {
+        let has = |name: &str| shape.fields.iter().any(|&field| self.text(field) == name);
+        let some = |names: &[&str]| shape.fields.iter().filter(|&&field| names.contains(&self.text(field))).count();
+        let typed = shape.types & (STRING | NUMBER);
+        if shape.types.count_ones() > 1 {
+            let callable = shape.called && shape.types & !(FUNCTION | TABLE) == 0 && !shape.instance;
+            return best.offer(if callable { "callback" } else { "value" }, 34);
+        }
+        if has("Character") || has("UserId") && has("DisplayName") {
+            return best.offer("player", 44);
+        }
+        if shape.instance {
+            if typed == 0 {
+                best.offer("instance", 34);
+            }
+            return;
+        }
+        if shape.types & INSTANCE != 0 {
+            return best.offer("instance", 34);
+        }
+        if shape.types & FUNCTION != 0 {
+            return best.offer("callback", 32);
+        }
+        if has("Keypoints") {
+            best.offer("sequence", 40);
+        }
+        if shape.defaults == TABLE {
+            best.offer("options", 33);
+        }
+        let sequence = shape.measured || shape.counted;
+        const ONLY_INSTANCES: [&str; 12] = ["ClassName", "Archivable", "AncestryChanged", "ChildAdded", "ChildRemoved",
+            "DescendantAdded", "DescendantRemoving", "Destroying", "PrimaryPart", "AssemblyLinearVelocity",
+            "AssemblyAngularVelocity", "Humanoid"];
+        const PROPERTIES: [&str; 20] = ["Name", "Position", "CFrame", "Size", "Anchored", "Transparency", "Visible",
+            "Enabled", "Color", "Material", "CanCollide", "Text", "Adornee", "Orientation", "Rotation", "Velocity",
+            "Massless", "CanQuery", "CanTouch", "ClassName"];
+        if !shape.scalar() && shape.defaults == 0 && !sequence
+            && (some(&ONLY_INSTANCES) != 0 || has("Parent") && some(&PROPERTIES) != 0
+                || has("CFrame") && (has("Position") || has("Size")))
+        {
+            best.offer("instance", 34);
+        }
+        if shape.scalar() {
+            return best.offer("value", 32);
+        }
+        if shape.fields.is_empty() && (sequence || shape.iterated) {
+            best.offer(if sequence { "list" } else { "items" }, 32);
+        }
+        if shape.called {
+            return best.offer("callback", 31);
+        }
+        // The bytecode records only types that are no tables.
+        let typed = self.tree.locals[local.index()].hint != 0;
+        if !typed && !sequence && !shape.iterated {
+            if shape.object {
+                best.offer("object", 28);
+            }
+            if shape.fields.len() >= if shape.written { 2 } else { 3 } {
+                let word = if shape.written { "state" } else { "data" };
+                best.offer(if has(word) { "object" } else { word }, 27);
+            }
+        }
+        if shape.key && shape.fields.is_empty() && !shape.indexed {
+            best.offer("key", 18);
+        }
+    }
+
+    /// What the function says of its parameter: the event it is connected to,
+    /// the metamethod it is, the call it is passed to.
+    pub(super) fn parameter(&self, local: Local, index: usize, best: &mut Best) {
+        let binding = &self.census.bindings[local.index()];
+        let id = FnId(binding.function);
+        let function = &self.tree.functions[id.index()];
+        let parameters = &self.tree.bindings[function.parameters.range()];
+        let place = self.census.functions[id.index()].place;
+        let name = self.function_name(id).unwrap_or_default();
+        let event = self.events[id.index()];
+        if event != NONE && let Expr::Method { object, .. } = self.tree.expr(event) {
+            let words = match self.is(object) {
+                Is::Field { key, .. } => api::event_parameters(own::text(key)),
+                Is::Method { name, .. } => api::signal_parameters(own::text(name)),
+                _ => &[],
+            };
+            if let Some(word) = words.get(index).filter(|word| !word.is_empty()) {
+                best.offer(*word, 50);
+            }
+        }
+        let meta: &[&str] = match name {
+            "__index" => &["self", "key"],
+            "__newindex" => &["self", "key", "value"],
+            "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow" | "__concat" => &["a", "b"],
+            _ => &[],
+        };
+        if let Some(word) = meta.get(index).filter(|word| **word != "self") {
+            best.offer(*word, 50);
+        }
+        if let Place::Argument(call, slot) = place {
+            match self.tree.expr(call) {
+                Expr::Call { .. } if self.callee(call) == Some(("table", "sort")) => {
+                    if let Some(word) = ["a", "b"].get(index) {
+                        best.offer(*word, 45);
+                    }
+                }
+                Expr::Method { name, .. } => {
+                    let words: &[&str] = match (self.text(name), slot) {
+                        ("Computed", 0) => &["use", "scope"],
+                        ("ForPairs", 1) => &["use", "scope", "key", "value"],
+                        ("ForKeys", 1) => &["use", "scope", "key"],
+                        ("ForValues", 1) => &["use", "scope", "value"],
+                        _ => &[],
+                    };
+                    // `use` is what the first is used for: called, no more.
+                    if let Some(word) = words.get(index)
+                        && self.census.uses(parameters[0]).iter().all(|used| used.kind == Kind::Callee || used.kind == Kind::Other)
+                    {
+                        best.offer(*word, 46);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if index == 0 && self.component(id, local, name) {
+            best.offer("props", 50);
+        }
+        if let [first, second] = *parameters
+            && self.alike(first, second)
+        {
+            best.offer(["a", "b"][index], 35);
+        }
+        if let Some(name) = words::of_setter(name) && index + 1 == parameters.len() && parameters.len() <= 2 {
+            best.offer(name, 25);
+        }
+    }
+
+    /// Whether a function renders an element from the record it is passed.
+    fn component(&self, function: FnId, local: Local, name: &str) -> bool {
+        let mut fields = Vec::new();
+        for used in self.census.uses(local) {
+            match used.kind {
+                Kind::Field if let Expr::Field { name, .. } = self.tree.expr(used.node) => fields.push(name),
+                Kind::Callee | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::FieldSet | Kind::Receiver => return false,
+                _ => {}
+            }
+        }
+        fields.sort_unstable();
+        fields.dedup();
+        !fields.is_empty() && (fields.len() >= 3 || words::type_like(name))
+            && self.census.calls.iter().any(|&(call, within)| within == function.0 && match self.tree.expr(call) {
+                Expr::Call { callee, .. } => matches!(own::member(self, callee), Some((_, "createElement"))),
+                _ => false,
+            })
+    }
+
+    /// Whether the same is done with both of two parameters: they are two of a
+    /// kind, and nothing tells which is which.
+    fn alike(&self, first: Local, second: Local) -> bool {
+        let uses = |local| {
+            let mut uses = Vec::new();
+            for used in self.census.uses(local) {
+                let what = match (used.kind, if used.node == NONE { Expr::Nil } else { self.done(*used) }) {
+                    (Kind::Set | Kind::Update | Kind::Callee, _) => return None,
+                    (Kind::Operand, Expr::Binary { op, .. }) => op as u32,
+                    (Kind::Field | Kind::FieldSet, Expr::Field { name, .. })
+                    | (Kind::Receiver, Expr::Method { name, .. })
+                    | (Kind::Argument, Expr::Method { name, .. }) => name.0,
+                    (Kind::Argument, Expr::Call { callee, .. }) => match self.bare(callee) {
+                        Expr::Local(callee) => callee.0,
+                        Expr::Global(name) | Expr::Field { name, .. } => name.0,
+                        _ => return None,
+                    },
+                    _ => 0,
+                };
+                uses.push((used.kind as u8, what));
+            }
+            uses.sort_unstable();
+            Some(uses)
+        };
+        match uses(first) {
+            Some(done) if !done.is_empty() => uses(second) == Some(done),
+            _ => false,
+        }
+    }
+
+    fn done(&self, used: Use) -> Expr {
+        match used.kind {
+            Kind::Operand | Kind::Field | Kind::FieldSet | Kind::Receiver | Kind::Argument => self.tree.expr(used.node),
+            _ => Expr::Nil,
+        }
+    }
+
+    /// The thing a `for ... in` goes over, behind `pairs`.
+    pub(super) fn iterated(&self, statement: u32) -> Option<Id> {
+        let Stmt::Each { values, .. } = self.tree.stmts[statement as usize] else { return None };
+        let values = self.tree.list(values);
+        Some(match self.callee(super::uses::bare(self.tree, values[0])) {
+            Some(("", "pairs" | "ipairs" | "next")) => *self.arguments(values[0]).first()?,
+            _ if values.len() > 1 && own::member(self, values[0]) == Some(("", "next")) => values[1],
+            _ => values[0],
+        })
+    }
+
+    fn children(&self, statement: u32) -> Option<&'static str> {
+        match self.is(self.iterated(statement)?) {
+            Is::Method { name: b"GetChildren", .. } => Some("child"),
+            Is::Method { name: b"GetDescendants", .. } => Some("descendant"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn element(&self, local: Local, statement: u32, index: u16, best: &mut Best) {
+        let Stmt::Each { values, .. } = self.tree.stmts[statement as usize] else { return };
+        let first = self.tree.list(values)[0];
+        if index == 0 {
+            let counts = self.callee(super::uses::bare(self.tree, first)) == Some(("", "ipairs"))
+                || self.children(statement).is_some()
+                || self.census.uses(local).iter().any(|used| used.kind == Kind::Operand && matches!(self.tree.expr(used.node),
+                    Expr::Binary { op, .. } if !matches!(op, Binary::Equal | Binary::NotEqual | Binary::Concat)));
+            best.offer(if counts { "i" } else { "k" }, 30);
+        }
+        if index != 1 {
+            return;
+        }
+        if let Some(child) = self.children(statement) {
+            best.offer(child, 45);
+        } else if let Some(over) = self.iterated(statement) && let Some(collection) = own::collection(self, over) {
+            if words::bare_collection(&collection) {
+                best.offer("item", 26);
+            } else if let Some(name) = words::element(&collection) {
+                best.offer(name, 47);
+            }
+        }
+    }
+
+    /// Whether a variable is tested in an `if` that leaves at once.
+    pub(super) fn guards(&self, used: Use) -> bool {
+        used.kind == Kind::Tested && used.has(LEAVES)
+    }
+}

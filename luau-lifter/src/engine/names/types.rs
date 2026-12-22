@@ -1,0 +1,199 @@
+//! The types that are written: of a parameter what the bytecode records and
+//! the source therefore said, of a function what every `return` proves. Names
+//! and recorded hints prove nothing, and an unknown value leaves the function
+//! without a type: a wrong one misleads and fails strict checks.
+
+use super::{Input, Namer, own::text, uses::Home};
+use crate::{
+    deserializer::function::*,
+    engine::tree::{Binary, Expr, FnId, Id, Local, Text, Tree, Unary},
+};
+
+const NIL: u32 = 1;
+const BOOLEAN: u32 = 2;
+const NUMBER: u32 = 4;
+const STRING: u32 = 8;
+/// By bit, in the order they are written.
+const TYPES: [&str; 20] = ["nil", "boolean", "number", "string", "vector", "Vector3", "Vector2", "Color3", "UDim2", "UDim",
+    "CFrame", "ColorSequence", "ColorSequenceKeypoint", "NumberSequence", "NumberSequenceKeypoint", "NumberRange",
+    "TweenInfo", "BrickColor", "Rect", "Ray"];
+
+#[derive(Default)]
+pub(super) struct Annotations {
+    pub parameters: Vec<(Local, String)>,
+    pub results: Vec<(FnId, String)>,
+}
+
+pub(super) fn annotations(namer: &Namer<'_>, input: &Input<'_>) -> Annotations {
+    let mut annotations = Annotations::default();
+    for (index, function) in namer.tree.functions.iter().enumerate() {
+        let recorded = input.chunk.functions.get(function.proto as usize).and_then(|proto| proto.type_info.as_ref());
+        if let Some(types) = recorded.map(|info| &info.parameter_types)
+            && types.len() == function.parameters.len as usize
+        {
+            for (&tag, at) in types.iter().zip(function.parameters.range()) {
+                if let Some(name) = parameter(tag, input) {
+                    annotations.parameters.push((namer.tree.bindings[at], name));
+                }
+            }
+        }
+        if let Some(name) = result(namer, FnId(index as u32)) {
+            annotations.results.push((FnId(index as u32), name));
+        }
+    }
+    annotations
+}
+
+/// Only types the bytecode keeps whole: of a table or a function it knows no
+/// more than that.
+fn parameter(tag: u8, input: &Input<'_>) -> Option<String> {
+    let name = match tag & !LBC_TYPE_OPTIONAL_BIT {
+        LBC_TYPE_NIL => return Some("nil".to_owned()),
+        LBC_TYPE_BOOLEAN => "boolean",
+        LBC_TYPE_NUMBER => "number",
+        LBC_TYPE_STRING => "string",
+        LBC_TYPE_VECTOR => "Vector3",
+        LBC_TYPE_BUFFER => "buffer",
+        LBC_TYPE_THREAD => "thread",
+        tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
+            let index = tag - LBC_TYPE_TAGGED_USERDATA_BASE;
+            let (_, name) = input.chunk.userdata_type_names.iter().find(|(at, _)| *at == index)?;
+            if !super::words::legal(name) {
+                return None;
+            }
+            text(name)
+        }
+        _ => return None,
+    };
+    Some(name.to_owned() + if tag & LBC_TYPE_OPTIONAL_BIT != 0 { "?" } else { "" })
+}
+
+/// What a recorded type calls a parameter nothing else names.
+pub(super) fn hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
+    Some(match tag & !LBC_TYPE_OPTIONAL_BIT {
+        LBC_TYPE_BOOLEAN => "flag".to_owned(),
+        LBC_TYPE_VECTOR => "vector3".to_owned(),
+        LBC_TYPE_BUFFER => "buf".to_owned(),
+        LBC_TYPE_THREAD => "thread".to_owned(),
+        LBC_TYPE_FUNCTION => "callback".to_owned(),
+        tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
+            let (_, name) = names.iter().find(|(at, _)| *at == tag - LBC_TYPE_TAGGED_USERDATA_BASE)?;
+            match text(name) {
+                "Color3" => "color".to_owned(),
+                "UDim2" | "UDim" => "udim".to_owned(),
+                "NumberRange" => "range".to_owned(),
+                name => super::words::camel(name)?,
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn result(namer: &Namer<'_>, id: FnId) -> Option<String> {
+    let returns = namer.census.returns(id);
+    let count = returns.first()?.1.len as usize;
+    // Every way out gives as many; falling off the end gives none.
+    if count == 0 || namer.census.functions[id.index()].falls || returns.iter().any(|(_, values)| values.len as usize != count) {
+        return None;
+    }
+    let mut types = vec![0; count];
+    for (_, values) in returns {
+        for (known, &value) in types.iter_mut().zip(namer.tree.list(*values)) {
+            *known |= proven(namer.tree, namer.strings, value, &|name| namer.trusted(name), 0)?;
+        }
+    }
+    let written: Vec<String> = types.into_iter().map(|bits| {
+        let names: Vec<_> = TYPES.iter().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0).map(|(_, name)| *name).collect();
+        names.join(" | ")
+    }).collect();
+    Some(if count == 1 { written[0].clone() } else { format!("({})", written.join(", ")) })
+}
+
+impl Namer<'_> {
+    /// Whether a global is what the host put there: the script stores nothing
+    /// in it and does not reach for its environment.
+    fn trusted(&self, name: Text) -> bool {
+        !self.census.environment && !self.census.defined.iter().any(|&(defined, _)| defined == name)
+    }
+}
+
+/// The types a value can have, as bits, if all of them are known. `trusted`
+/// says of a global whether it is the library it is named after.
+pub(in crate::engine) fn proven(tree: &Tree, strings: &[&[u8]], id: Id, trusted: &dyn Fn(Text) -> bool, depth: u32) -> Option<u32> {
+    if depth == 64 {
+        return None;
+    }
+    let inner = |id| proven(tree, strings, id, trusted, depth + 1);
+    let name = |text| tree.text(strings, text);
+    match tree.expr(id) {
+        Expr::Nil => Some(NIL),
+        Expr::True | Expr::False => Some(BOOLEAN),
+        Expr::Number(_) => Some(NUMBER),
+        Expr::String(_) => Some(STRING),
+        Expr::One(value) => inner(value),
+        Expr::Unary { op, value } => match op {
+            Unary::Not => Some(BOOLEAN),
+            Unary::Minus => inner(value).filter(|&kind| kind == NUMBER),
+            Unary::Length if matches!(tree.expr(value), Expr::Table { .. }) || inner(value) == Some(STRING) => Some(NUMBER),
+            Unary::Length => None,
+        },
+        Expr::Binary { op, left, right } => match op {
+            Binary::Equal | Binary::NotEqual | Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual => Some(BOOLEAN),
+            Binary::Concat => ((inner(left)? | inner(right)?) & !(STRING | NUMBER) == 0).then_some(STRING),
+            _ => (inner(left)? == NUMBER && inner(right)? == NUMBER).then_some(NUMBER),
+        },
+        Expr::And(list) | Expr::Or(list) => tree.list(list).iter().try_fold(0, |kinds, &value| Some(kinds | inner(value)?)),
+        Expr::Select { arms, other } => {
+            tree.list(arms).iter().skip(1).step_by(2).try_fold(inner(other)?, |kinds, &value| Some(kinds | inner(value)?))
+        }
+        Expr::Call { callee, args, count, .. } => {
+            let first = (count != 0).then(|| tree.expr(tree.args[args as usize]));
+            match tree.expr(callee) {
+                Expr::Global(function) if trusted(function) => library(b"", name(function), first == first.filter(|first| {
+                    matches!(first, Expr::String(text) if name(*text) == b"#")
+                }) && first.is_some()),
+                Expr::Field { base, name: function } => match tree.expr(base) {
+                    Expr::Global(table) if trusted(table) => library(name(table), name(function), false),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        Expr::Method { object, name: method, .. } if inner(object) == Some(STRING) => library(b"string", name(method), false),
+        _ => None,
+    }
+}
+
+/// What a function of a library gives: one value of one type, or it raises.
+fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
+    let of = |name: &str| TYPES.iter().position(|kind| *kind == name).map(|bit| 1 << bit);
+    match (table, name) {
+        (b"math", b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"cos" | b"cosh" | b"deg" | b"exp" | b"floor"
+            | b"fmod" | b"log" | b"log10" | b"max" | b"min" | b"pow" | b"rad" | b"random" | b"sin" | b"sinh" | b"sqrt"
+            | b"tan" | b"tanh" | b"clamp" | b"sign" | b"round" | b"noise" | b"lerp" | b"map")
+        | (b"string", b"len") | (b"os", b"clock") | (b"", b"tick") => Some(NUMBER),
+        (b"", b"select") if counts => Some(NUMBER),
+        (b"string", b"format" | b"sub" | b"rep" | b"lower" | b"upper" | b"reverse" | b"char")
+        | (b"", b"tostring" | b"type" | b"typeof") => Some(STRING),
+        (b"vector", b"create") => of("vector"),
+        (b"Vector3" | b"Vector2" | b"UDim" | b"ColorSequence" | b"ColorSequenceKeypoint" | b"NumberSequence"
+            | b"NumberSequenceKeypoint" | b"NumberRange" | b"TweenInfo" | b"Rect" | b"Ray", b"new")
+        | (b"Color3", b"new" | b"fromRGB" | b"fromHSV" | b"fromHex")
+        | (b"UDim2", b"new" | b"fromScale" | b"fromOffset")
+        | (b"CFrame", b"new" | b"lookAt" | b"Angles" | b"fromEulerAnglesXYZ" | b"fromEulerAnglesYXZ" | b"fromOrientation"
+            | b"fromAxisAngle" | b"fromMatrix")
+        | (b"BrickColor", b"new" | b"random" | b"White" | b"Black" | b"Red" | b"Green" | b"Blue" | b"Gray" | b"DarkGray"
+            | b"Yellow") => of(text(table)),
+        _ => None,
+    }
+}
+
+/// Whether a parameter is of a type a colon could not write.
+pub(super) fn is_typed(namer: &Namer<'_>, input: &Input<'_>, local: Local) -> bool {
+    let binding = &namer.census.bindings[local.index()];
+    let Home::Parameter(index) = binding.home else { return false };
+    let function = &namer.tree.functions[binding.function as usize];
+    input.chunk.functions.get(function.proto as usize).and_then(|proto| proto.type_info.as_ref())
+        .filter(|info| info.parameter_types.len() == function.parameters.len as usize)
+        .is_some_and(|info| parameter(info.parameter_types[usize::from(index)], input).is_some())
+}
