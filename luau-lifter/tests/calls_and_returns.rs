@@ -81,8 +81,8 @@ fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
 fn a_shared_table_takes_the_entries_between_its_items() {
     outputs(include_bytes!("fixtures/entries_of_a_shared_table.luaubc"), |source| {
         let flat = source.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("{ [1] = size(), { 3, \"x\" }, [2] = 1, tail(1), tail(2), }"), "{source}");
-        assert!(flat.contains("{ tail(1) + 1, { 0 }, [1] = size(), tail(2), }"), "{source}");
+        assert!(flat.contains("{ [1] = size(), { 3, \"x\" }, [2] = 1, tail(1), tail(2) }"), "{source}");
+        assert!(flat.contains("{ tail(1) + 1, { 0 }, [1] = size(), tail(2) }"), "{source}");
     });
 }
 
@@ -164,7 +164,7 @@ fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
 #[test]
 fn a_table_for_a_shared_variable_is_filled_before_it_goes_there() {
     outputs(include_bytes!("fixtures/table_for_a_shared_variable.luaubc"), |source| {
-        assert!(source.contains("\t\t\t[2] = 1,\n\t\t\ttail(1),\n\t\t\ttail(2),\n\t\t}\n"), "{source}");
+        assert!(source.contains(", [2] = 1, tail(1), tail(2) }\n"), "{source}");
     });
 }
 

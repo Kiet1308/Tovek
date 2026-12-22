@@ -126,7 +126,7 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = os.clock() print(a)", "now"),
         ("local a = x.Open == true print(a)", "open"),
         ("local a = x.Open == false print(a)", "v"),
-        ("local a = x.Open ~= nil print(a)", "v"),
+        ("local a = x.Owner ~= nil print(a)", "hasOwner"),
         ("local a = kind == Enum.FillDirection.Horizontal print(a)", "isHorizontal"),
         ("local a = kind == Enum.KeyCode.A print(a)", "isKeyCodeA"),
         ("local a = config:Get(\"EmitDelay\") print(a)", "emitDelay"),
@@ -611,7 +611,7 @@ fn misread_names_are_found() {
                 Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
             })
             .collect();
-        assert_eq!(misread(&program.tree, &Names { of }, &program.strings).join("; "), found, "{source}");
+        assert_eq!(misread(&program.tree, &Names { of, ..Names::default() }, &program.strings).join("; "), found, "{source}");
     }
 }
 

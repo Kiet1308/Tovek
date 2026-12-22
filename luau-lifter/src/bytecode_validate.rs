@@ -28,14 +28,26 @@ fn template(id: usize, pc: usize, constants: &[Constant], index: usize) -> Resul
             return Err(error("template key is not an earlier scalar constant"));
         }
         if let Some(Ok(value)) = value.map(usize::try_from)
-            && value < index
-            && !matches!(constants.get(value), Some(Constant::Nil))
-            && !scalar(value)
+            && (value >= index || !matches!(constants[value], Constant::Nil) && !scalar(value))
         {
-            return Err(error("template value is not a scalar constant"));
+            return Err(error("template value is not an earlier scalar constant"));
         }
     }
     Ok(())
+}
+
+/// Where the loop instruction at `pc` jumping by `offset` lands. A target
+/// too far for the 16-bit offset is reached through a trampoline Luau emits
+/// right before the instruction: `JUMP +1; JUMPX target; <instruction>`.
+pub(crate) fn loop_jump_target(instructions: &[Instruction], pc: usize, offset: i16) -> usize {
+    let target = ((pc + 1) as isize + offset as isize) as usize;
+    let trampoline = target + 1 == pc
+        && target.checked_sub(1).and_then(|skip| instructions.get(skip))
+            .is_some_and(|skip| matches!(skip, Instruction::AD { op_code: LOP_JUMP, d: 1, .. }));
+    match instructions.get(target) {
+        Some(&Instruction::E { op_code: LOP_JUMPX, e }) if trampoline => ((target + 1) as isize + e as isize) as usize,
+        _ => target,
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +179,10 @@ mod tests {
 }
 
 pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
+    let main = &chunk.functions[chunk.main];
+    if main.num_upvalues != 0 || main.num_parameters != 0 {
+        return Err("the main function has upvalues or parameters, which nothing gives it".into());
+    }
     for (id, function) in chunk.functions.iter().enumerate() {
         let code = &function.instructions;
         if code.is_empty() {
@@ -196,6 +212,10 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         if function.num_parameters > function.max_stack_size {
             return Err(format!("prototype {id}: parameters exceed register stack"));
         }
+        let prepared = matches!(code[0], Instruction::BC { op_code: LOP_PREPVARARGS, a, .. } if a == function.num_parameters);
+        if function.is_vararg != prepared {
+            return Err(format!("prototype {id}: arguments without PREPVARARGS, or the other way round"));
+        }
         // Branch destinations, for instruction groups that must not be entered midway.
         let mut targets = vec![false; code.len()];
         for (pc, instruction) in code.iter().enumerate().filter(|(pc, _)| starts[*pc]) {
@@ -222,6 +242,11 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                 | Constant::Integer(_) | Constant::String(_) | Constant::Vector(..)
                 | Constant::VectorD(..) => Ok(()),
                 _ => Err(error("literal constant")),
+            };
+            // Arithmetic takes the bits of its constant for a number.
+            let number = |index: usize| match constant(index)? {
+                Constant::Number(_) => Ok(()),
+                _ => Err(error("number constant")),
             };
             let mut target = |offset: isize| match (pc + 1).checked_add_signed(offset) {
                 Some(to) if starts.get(to) == Some(&true) => {
@@ -321,9 +346,22 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                     let (a, b, c) = (usize::from(a), usize::from(b), usize::from(c));
                     match op_code {
                         LOP_BREAK => return Err(error("debugger BREAK (original instruction unavailable)")),
+                        LOP_PREPVARARGS if pc != 0 => return Err(error("PREPVARARGS")),
                         LOP_NOP | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1
                         | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {}
-                        LOP_LOADNIL | LOP_NEWTABLE => reg(a)?,
+                        LOP_NEWCLASSMEMBER => {
+                            reg(a)?;
+                            reg(c)?;
+                            string(aux as usize)?;
+                        }
+                        LOP_LOADNIL => reg(a)?,
+                        LOP_NEWTABLE => {
+                            reg(a)?;
+                            // The VM raises an error instead of making a larger one.
+                            if b > 27 || aux > 1 << 26 {
+                                return Err(error("table size"));
+                            }
+                        }
                         LOP_LOADKX => {
                             reg(a)?;
                             literal(aux as usize)?;
@@ -391,6 +429,10 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                             }
                         }
                         LOP_RETURN | LOP_GETVARARGS => {
+                            // An open list may start above the last register.
+                            if b == 0 && a > usize::from(function.max_stack_size) {
+                                return Err(error("register"));
+                            }
                             if b > 1 {
                                 reg(a + b - 2)?;
                             }
@@ -404,15 +446,19 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                                 reg(b + c - 2)?;
                             }
                         }
-                        LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK
-                        | LOP_ANDK | LOP_ORK | LOP_IDIVK => {
+                        LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK => {
+                            reg(a)?;
+                            reg(b)?;
+                            number(c)?;
+                        }
+                        LOP_ANDK | LOP_ORK => {
                             reg(a)?;
                             reg(b)?;
                             literal(c)?;
                         }
                         LOP_SUBRK | LOP_DIVRK => {
                             reg(a)?;
-                            literal(b)?;
+                            number(b)?;
                             reg(c)?;
                         }
                         LOP_GETTABLE | LOP_SETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV
@@ -434,7 +480,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         let mut paired = vec![false; if generic_loops { code.len() } else { 0 }];
         for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
             if let Instruction::AD { op_code: LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, d, .. } = code[pc] {
-                let step = crate::lifter::loop_jump_target(code, pc, d);
+                let step = loop_jump_target(code, pc, d);
                 match code.get(step) {
                     Some(Instruction::AD { op_code: LOP_FORGLOOP, a: base, .. })
                         if *base == a && starts[step] && !paired[step] => paired[step] = true,

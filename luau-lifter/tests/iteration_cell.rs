@@ -33,20 +33,16 @@ fn compiler_closed_iteration_cell_structures() {
     assert!(!artifact.source.contains("controlFlowState"));
 }
 
+/// Without the close all turns share one cell: a variable above the loop.
 #[test]
-fn missing_or_wrong_close_never_reaches_legacy() {
+fn a_missing_or_wrong_close_leaves_one_variable_for_all_turns() {
     for replacement in [[0, 0, 0, 0], [11, 6, 0, 0]] {
         let mut bytecode = BYTECODE.to_vec();
         bytecode[CLOSE_OFFSET..CLOSE_OFFSET + 4].copy_from_slice(&replacement);
-        let failure =
-            try_decompile_bytecode_artifact_with_diagnostics(&bytecode, 1, None, strict())
-                .expect_err("an open loop-result cell cannot become a fresh source binding");
-        assert!(
-            failure
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "source_like_unsafe_CapturedLoopResultRef"),
-            "{failure:?}"
-        );
+        let artifact = try_decompile_bytecode_artifact_with_diagnostics(&bytecode, 1, None, strict())
+            .expect("a shared cell has a source form");
+        let (above, inside) = artifact.source.split_once("\nfor ").expect("the loop");
+        assert!(above.contains("\nlocal v\n"), "{}", artifact.source);
+        assert!(inside.contains("\n\tv = v2 + 1\n") && inside.contains("return v\n"), "{}", artifact.source);
     }
 }

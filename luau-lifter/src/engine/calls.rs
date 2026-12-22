@@ -18,17 +18,20 @@ mod ends;
 mod frames;
 mod operation;
 mod side;
+mod start;
 
 use super::{
     CallFrames,
+    lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
 };
 use crate::{deserializer::constant::Constant, op_code::OpCode::*};
-use compare::{BARE, Compare, Key, Scratch, Variable, key, load, operand, plain};
+use compare::{Compare, Functions, Scratch, Variable, calls_other, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
+use start::{Needs, Operand, Shape, Start, Starts, Walk, mark, places, prints_there};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -65,18 +68,6 @@ const MOST_UPVALUES: usize = 200;
 /// How deep calls in calls are put back.
 const DEPTH: usize = 6;
 
-/// An operation a copy of a function can start with.
-#[derive(Clone, Copy)]
-struct Start<'a> {
-    line: u32,
-    key: Key,
-    /// A constant it has whatever the arguments are.
-    constant: Option<Const<'a>>,
-    helper: ProtoId,
-    /// Loops that start before it.
-    loops: u32,
-}
-
 pub(in crate::engine) fn recover<'a>(
     program: &'a Program<'a>,
     frames: CallFrames,
@@ -101,7 +92,7 @@ pub(in crate::engine) fn recover<'a>(
     if banned.contains(&true) {
         (calls, texts, unsaid, _) = find(program, (frames, lines), work, &raw, &banned);
     }
-    say(&mut calls, unsaid);
+    say(&mut calls, unsaid, |helper| raw[helper.index()].get().and_then(Option::as_ref).is_some_and(is_flag));
     let mut counts = vec![0; count];
     for call in calls.iter().flatten() {
         counts[call.helper.index()] += 1;
@@ -135,7 +126,11 @@ fn find<'a>(
             sites: sites(program),
             variables: raw.iter().map(|_| OnceCell::new()).collect(),
             slots: raw.iter().map(|_| OnceCell::new()).collect(),
-            outer: Starts { lines, all: Vec::new() },
+            marks: raw.iter().map(|_| OnceCell::new()).collect(),
+            shapes: raw.iter().map(|_| Default::default()).collect(),
+            outer: Starts::new(lines),
+            walk: Walk::default(),
+            ahead: Vec::new(),
             pool: Pool::new(program),
             unsaid: Vec::new(),
         };
@@ -148,9 +143,10 @@ fn find<'a>(
 }
 
 /// Arguments that are nil, or `false` where a test for truth is all that tells:
-/// `setVisible(false)` goes with `setVisible(true)`, but an option that is
-/// seldom given is left out.
-fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
+/// `setVisible(false)` goes with `setVisible(true)`, and with a function whose
+/// first parameter is nothing but tested. An option that is seldom given is
+/// left out.
+fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>, flag: impl Fn(ProtoId) -> bool) {
     unsaid.retain(|place| {
         calls[place.caller.index()].iter().any(|call| (call.start, call.helper) == (place.start, place.helper))
     });
@@ -161,7 +157,7 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
             let of = calls.iter().flatten().filter(|call| call.helper == helper);
             of.filter(|call| call.arguments.get(index) == Some(&ssa::Place::Boolean(true))).count()
         };
-        if same.len() <= given() {
+        if index == 0 && flag(helper) || same.len() <= given() {
             for place in same {
                 let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
                 call.expect("it is there").arguments[index] = ssa::Place::Boolean(false);
@@ -169,8 +165,17 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>) {
         }
     }
     for call in calls.iter_mut().flatten() {
-        while call.arguments.last() == Some(&ssa::Place::Nil) {
+        // The first stays: it says that the function takes something.
+        while call.arguments.len() > 1 && call.arguments.last() == Some(&ssa::Place::Nil) {
             call.arguments.pop();
+        }
+    }
+    // Unless nothing says it was there.
+    for place in unsaid.iter().filter(|place| place.index == 0) {
+        let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
+        let arguments = &mut call.expect("it is there").arguments;
+        if arguments[..] == [ssa::Place::Nil] {
+            arguments.clear();
         }
     }
 }
@@ -190,38 +195,6 @@ enum Identity {
     Value(ProtoId, Held),
     /// A register, and the last scope that ended in it before.
     Cell(ProtoId, Reg, u32),
-}
-
-/// How copies can start, by line, or by operation where lines tell nothing.
-struct Starts<'l> {
-    lines: bool,
-    all: Vec<Start<'l>>,
-}
-
-impl<'l> Starts<'l> {
-    fn add(&mut self, mut starts: Vec<Start<'l>>) {
-        self.all.append(&mut starts);
-        if self.lines {
-            self.all.sort_by_key(|start| start.line);
-        } else {
-            self.all.sort_by_key(|start| start.key);
-        }
-    }
-
-    fn at(&self, key: Key, line: u32) -> &[Start<'l>] {
-        if self.lines {
-            return self.on_line(line);
-        }
-        let from = self.all.partition_point(|start| start.key < key);
-        let count = self.all[from..].partition_point(|start| start.key == key);
-        &self.all[from..from + count]
-    }
-
-    fn on_line(&self, line: u32) -> &[Start<'l>] {
-        let from = self.all.partition_point(|start| start.line < line);
-        let count = self.all[from..].partition_point(|start| start.line == line);
-        &self.all[from..from + count]
-    }
 }
 
 fn sites(program: &Program<'_>) -> Vec<Option<Creation>> {
@@ -250,8 +223,15 @@ struct Finder<'r, 's, 'a, 'w> {
     variables: Vec<OnceCell<Vec<Option<Identity>>>>,
     /// By upvalue of each function: the first that is the same variable.
     slots: Vec<OnceCell<Vec<u8>>>,
+    /// By upvalue of each function: one number for each variable.
+    marks: Vec<OnceCell<Vec<u64>>>,
+    /// How each function goes on, as it is and with its calls put back.
+    shapes: Vec<[OnceCell<Shape>; 2]>,
     /// How those with calls can start.
-    outer: Starts<'r>,
+    outer: Starts,
+    walk: Walk,
+    /// What the caller does from the place on that is looked at.
+    ahead: Vec<start::Place>,
     pool: Pool<'a>,
     unsaid: Vec<Unsaid>,
 }
@@ -265,7 +245,7 @@ struct Copy<'s> {
 impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn raw(&self, id: ProtoId) -> Option<&'s Side<'a>> {
         self.raw[id.index()].get_or_init(|| {
-            let ir = ssa::build(self.program, id, &[], &mut self.work.borrow_mut()).ok()?;
+            let ir = timed(Stage::Values, || ssa::build(self.program, id, &[], &mut self.work.borrow_mut())).ok()?;
             Some(Side::new(self.program, ir))
         }).as_ref()
     }
@@ -304,66 +284,79 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         };
         let Some(seen) = seen else { return };
         let helpers: Vec<bool> = helpers.iter().zip(seen).map(|(&helper, seen)| helper && !seen).collect();
-        let starts_of = |this: &Self, id: ProtoId, side| {
-            let mut starts = this.starts(side, id);
-            starts.retain(|start| if this.lines { copied(start.line, id) } else { start.key != BARE });
+        let starts_of = |this: &Self, id: ProtoId, side: &Side<'_>, again| {
+            let (mut starts, vanishes) = this.shape(id, side, again).starts(side, id);
+            if this.lines && vanishes {
+                let mut bare = Vec::new();
+                each_line(side.ir.lines, |line| bare.push(Start::bare(line, id)));
+                starts.splice(0..0, bare);
+            }
+            starts.retain(|start| !this.lines || copied(start.line, id));
             starts
         };
-        let mut starts = Starts { lines: self.lines, all: Vec::new() };
-        let mut all = Vec::new();
+        let mut starts = Starts::new(self.lines);
         for id in ids().filter(|id| helpers[id.index()]) {
             if let Some(side) = self.raw(id) {
-                all.append(&mut starts_of(self, id, side));
+                starts.add(starts_of(self, id, side, false));
             }
         }
-        starts.add(all);
         if starts.all.is_empty() {
             return;
         }
         let lines = self.lines;
-        for id in ids().filter(|&id| !lines || program.proto(id).shares_lines) {
-            if !self.shows(id, &starts) {
+        for id in ids() {
+            let calls = if lines && !program.proto(id).shares_lines { None } else { self.calls_of(id, &starts) };
+            let calls = calls.map(|calls| self.calls[id.index()].get_or_init(|| calls));
+            if !helpers[id.index()] {
                 continue;
             }
-            let Some(side) = self.raw(id) else { continue };
-            let copies = self.scan(id, side, false, &starts);
-            if copies.is_empty() {
-                continue;
-            }
-            let Some(calls) = self.restored(side, &[], &copies) else { continue };
-            let calls = self.outer_calls(id, calls);
-            let calls = self.calls[id.index()].get_or_init(|| calls);
-            if helpers[id.index()] {
-                let side = self.again[id.index()].get_or_init(|| self.build(id, calls));
-                if let Some(side) = side {
-                    let starts = starts_of(self, id, side);
-                    self.outer.add(starts);
-                }
+            let side = match calls {
+                Some(calls) => self.again[id.index()].get_or_init(|| self.build(id, calls)).as_ref(),
+                // The compiler may have copied what it calls, along with it.
+                None => self.raw(id).filter(|side| {
+                    (0..side.ir.ops.len() as u32).any(|op| calls_other(side, OpId(op)))
+                }).map(|side| side as &Side<'_>),
+            };
+            if let Some(side) = side {
+                let starts = starts_of(self, id, side, true);
+                self.outer.add(starts);
             }
         }
+    }
+
+    fn calls_of(&mut self, id: ProtoId, starts: &Starts) -> Option<Vec<Restored>> {
+        if !self.shows(id, starts) {
+            return None;
+        }
+        let side = self.raw(id)?;
+        let copies = self.scan(id, side, false, starts);
+        if copies.is_empty() {
+            return None;
+        }
+        let calls = self.restored(side, &[], &copies)?;
+        Some(self.outer_calls(id, calls))
     }
 
     fn build<'l>(&self, id: ProtoId, calls: &'l [Restored]) -> Option<Side<'l>>
     where
         'a: 'l,
     {
-        let ir = ssa::build(self.program, id, calls, &mut self.work.borrow_mut()).ok()?;
+        let ir = timed(Stage::Values, || ssa::build(self.program, id, calls, &mut self.work.borrow_mut())).ok()?;
         Some(Side::new(self.program, ir))
     }
 
     /// Whether a function has code on a line where a copy can start.
-    fn shows(&self, id: ProtoId, starts: &Starts<'_>) -> bool {
+    fn shows(&self, id: ProtoId, starts: &Starts) -> bool {
         let mut some = !self.lines && !starts.all.is_empty();
         each_line(self.program.lines(id), |line| {
-            some |= self.lines && starts.on_line(line).iter().any(|start| start.helper < id);
+            some |= starts.on_line(line).any(|start| start.helper < id);
         });
         some
     }
 
     /// Calls in place of copies that hold calls already, inner ones first.
     fn outer_calls(&mut self, id: ProtoId, mut calls: Vec<Restored>) -> Vec<Restored> {
-        let none = Starts { lines: self.lines, all: Vec::new() };
-        let outer = std::mem::replace(&mut self.outer, none);
+        let outer = std::mem::replace(&mut self.outer, Starts::new(self.lines));
         for _ in 0..DEPTH {
             if !self.shows(id, &outer) {
                 break;
@@ -446,9 +439,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     }
 
     /// Whether code like that of a function is hardly ever written twice: it
-    /// has names, texts, functions or variables of its own. And whether it can
-    /// be called at all: a register that is free again right away held no local
-    /// function.
+    /// has names, texts, functions or variables of its own.
     fn stands_out(&self, id: ProtoId) -> bool {
         let Some(side) = self.raw(id) else { return false };
         let ir = &side.ir;
@@ -464,19 +455,42 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 _ => u32::from(matches!(side.constant(op), Some(Constant::String(_)))),
             };
         }
-        count >= 2 && {
-            let Some(creation) = self.site(id) else { return false };
-            let Some(home) = self.raw(creation.home) else { return false };
-            let made = home.ir.by_pc[creation.pc.index()];
-            let reg = home.ir.value(ValueId(home.ir.op(made).writes.start)).reg;
-            let behind = &home.ir.ops[made.index() + 1..];
-            let first = behind.iter().find_map(|op| {
-                let frame = matches!(op.code, LOP_CALL | LOP_NAMECALL).then(|| Word::from(home.ir.code[op.pc.index()]).a);
-                let writes = home.ir.values[op.writes.range()].iter().map(|value| value.reg.0);
-                writes.chain(frame).filter(|&written| written >= reg.0).min()
-            });
-            first != Some(reg.0)
+        count >= 2
+    }
+
+    /// Whether there is a name to call a function by. One that is handed to a
+    /// call or stored right away was in a register that is free again behind
+    /// that.
+    fn has_name(&self, id: ProtoId) -> bool {
+        let Some(creation) = self.site(id) else { return false };
+        let Some(home) = self.raw(creation.home) else { return false };
+        let ir = &home.ir;
+        let made = ir.by_pc[creation.pc.index()];
+        if !ir.op(made).closure.known() {
+            return false;
         }
+        let value = ValueId(ir.op(made).writes.start);
+        // Closures capture variables, and what nothing reads was one.
+        let captured = |capture: &Capture| matches!(*capture, Capture::Value(of) | Capture::Shared(of) if of == value);
+        if ir.value(value).reads == 0 || ir.captures.iter().any(captured) {
+            return true;
+        }
+        let reg = ir.value(value).reg.0;
+        for op in &ir.ops[made.index() + 1..] {
+            if op.code == LOP_CALL && op.form != Form::Dead && Word::from(ir.code[op.pc.index()]).a <= reg {
+                return false;
+            }
+            let writes = ir.values[op.writes.range()].iter().map(|value| value.reg.0);
+            if let Some(next) = writes.filter(|&written| written >= reg).min() {
+                return next > reg;
+            }
+        }
+        // `function t.f() .. end` at the end of the code.
+        let next = ir.ops[made.index() + 1..].iter().position(|op| op.form != Form::Dead);
+        next.is_none_or(|next| {
+            let next = OpId((made.index() + 1 + next) as u32);
+            ir.recorded(next) != ir.recorded(made) || !matches!(plain(ir.op(next).code), LOP_SETTABLE | LOP_SETGLOBAL)
+        })
     }
 
     /// Whether the compiler may have copied a function, and the copy can be
@@ -488,70 +502,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
             && (self.lines || self.stands_out(id))
-    }
-
-    /// The operations a copy can start with, whatever its arguments are: those
-    /// behind others that may leave nothing.
-    fn starts<'l>(&self, side: &'l Side<'l>, helper: ProtoId) -> Vec<Start<'l>> {
-        let ir = &side.ir;
-        let mut starts = Vec::new();
-        if (0..ir.ops.len() as u32).all(|op| vanishes(side, OpId(op))) {
-            let bare = |line| Start { line, key: BARE, constant: None, helper, loops: 0 };
-            each_line(ir.lines, |line| starts.push(bare(line)));
-        }
-        let mut seen = vec![false; ir.ops.len()];
-        let mut todo = vec![(OpId(0), 0)];
-        let mut budget = 256;
-        while let Some((op, loops)) = todo.pop() {
-            budget -= 1;
-            if budget == 0 {
-                break;
-            }
-            if std::mem::replace(&mut seen[op.index()], true) {
-                continue;
-            }
-            let code = plain(ir.op(op).code);
-            let mut go = |edge: EdgeId, counted: bool| {
-                let target = ir.edges[edge.index()].target;
-                let begins = ir.entries(target).iter().any(|&edge| ir.edges[edge.index()].source >= target);
-                todo.push((side.enter(edge), loops + u32::from(begins && counted)));
-            };
-            let mut absent = side.alone(op);
-            if !absent {
-                if code == LOP_RETURN {
-                    continue;
-                }
-                let constant = match code {
-                    LOP_GETTABLE | LOP_SETTABLE | LOP_JUMPIFEQ | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN
-                    | LOP_JUMPXEQKS => match operand(side, op, 1) {
-                        Err(constant) => Some(constant),
-                        Ok(value) => load(side, side.read(value, side.before(op)).value),
-                    },
-                    _ => None,
-                };
-                starts.push(Start { line: ir.line(op), key: key(side, op), constant, helper, loops });
-                let out = ir.block(ir.op(op).block).out;
-                if side.question(op).is_some_and(|question| question.value.is_none()) {
-                    out.range().for_each(|edge| go(EdgeId(edge as u32), true));
-                    continue;
-                }
-                if code == LOP_FORNPREP {
-                    go(EdgeId(out.start + 1), false);
-                    continue;
-                }
-                absent = match code {
-                    LOP_GETUPVAL | LOP_SETUPVAL | LOP_NOT | LOP_AND | LOP_OR | LOP_MINUS | LOP_LENGTH | LOP_CONCAT
-                    | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_NAMECALL
-                    | LOP_GETTABLE => true,
-                    LOP_GETIMPORT | LOP_CALL => ir.op(op).builtin.is_some_and(Pool::folds),
-                    _ => side.question(op).is_some(),
-                };
-            }
-            if absent && let Some((next, edge)) = side.follow(op) {
-                if edge.known() { go(edge, true) } else { todo.push((next, loops)) }
-            }
-        }
-        starts
+            && self.has_name(id)
     }
 
     /// Every copy in a function, from its start on. `again`: of functions with
@@ -561,7 +512,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         id: ProtoId,
         side: &'l Side<'l>,
         again: bool,
-        starts: &Starts<'l>,
+        starts: &Starts,
     ) -> Vec<Copy<'l>>
     where
         'r: 'l,
@@ -569,20 +520,21 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let ir = &side.ir;
         let mut copies: Vec<Copy<'l>> = Vec::new();
         let mut scratch = Scratch::default();
+        let vectors = ir.constants.iter().any(|of| matches!(of, Constant::Vector(..) | Constant::VectorD(..)));
         let mut op = OpId(0);
         let mut bare = false;
         while op.index() < ir.ops.len() {
             let here = op;
             op.0 += 1;
             if side.alone(here) {
-                bare |= self.lines && starts.on_line(ir.line(here)).iter().any(|start| start.key == BARE);
+                bare |= starts.on_line(ir.recorded(here)).any(|start| start.is_bare());
                 continue;
             }
             if !ir.block(ir.op(here).block).live {
                 continue;
             }
             let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
-            if let Some(copy) = self.longest((id, side), (here, after), key(side, here), again, starts, &mut scratch)
+            if let Some(copy) = self.longest((id, side, vectors), (here, after), false, again, starts, &mut scratch)
                 && self.handed(side, &copies, &copy).is_some()
             {
                 op = copy.found.end;
@@ -607,7 +559,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn bare<'l>(
         &mut self,
         (id, side): (ProtoId, &'l Side<'l>),
-        starts: &Starts<'l>,
+        starts: &Starts,
         copies: &mut Vec<Copy<'l>>,
         scratch: &mut Scratch<'l>,
     ) where
@@ -619,9 +571,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let at = spans.partition_point(|span| span.1 <= op);
             spans.get(at).filter(|span| span.0 <= op).map(|span| span.1)
         };
-        let begins = |op: OpId| op.0 == 0 || ir.line(OpId(op.0 - 1)) != ir.line(op);
+        let begins = |op: OpId| op.0 == 0 || ir.recorded(OpId(op.0 - 1)) != ir.recorded(op);
         let ops = (0..ir.ops.len() as u32).map(OpId);
-        let own = ops.filter(|&op| begins(op) && !side.alone(op) && copied(op).is_none()).map(|op| ir.line(op));
+        let own = ops.filter(|&op| begins(op) && !side.alone(op) && copied(op).is_none()).map(|op| ir.recorded(op));
         let mut own: Vec<u32> = own.chain([self.program.function(id).line_defined as u32]).collect();
         own.sort_unstable();
         // Whether an operation of the caller has the line by now.
@@ -641,11 +593,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 || there.form != Form::Plain
                 || there.writes.len() != 1
                 || fallback(side, here)
-                || own.binary_search(&ir.line(here)).is_ok()
+                || own.binary_search(&ir.recorded(here)).is_ok()
             {
                 continue;
             }
-            if let Some(copy) = self.longest((id, side), (here, here), BARE, false, starts, scratch)
+            if let Some(copy) = self.longest((id, side, false), (here, here), true, false, starts, scratch)
                 && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
             {
                 op = copy.found.end;
@@ -658,11 +610,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// `after`: where the last copy ended.
     fn longest<'l>(
         &mut self,
-        (id, side): (ProtoId, &'l Side<'l>),
+        (id, side, vectors): (ProtoId, &'l Side<'l>, bool),
         (here, after): (OpId, OpId),
-        own: Key,
+        bare: bool,
         again: bool,
-        starts: &Starts<'l>,
+        starts: &Starts,
         scratch: &mut Scratch<'l>,
     ) -> Option<Copy<'l>>
     where
@@ -670,18 +622,43 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     {
         let mut best: Option<Copy<'l>> = None;
         let mut tried = ProtoId::NONE;
-        let starts = starts.at(own, side.ir.line(here));
-        for start in starts.iter().filter(|start| start.key == own && start.helper < id) {
-            if start.helper == tried || !fits(side, here, start) || !self.visible(id, side, start.helper, here) {
+        let line = side.ir.recorded(here);
+        if self.lines && starts.on_line(line).next().is_none() {
+            return None;
+        }
+        let own = if bare { [0; 3] } else { prints_there(side, here, self.marks(id), again) };
+        let mut known = false;
+        for start in starts.at(line, own).filter(|start| start.helper < id) {
+            let home = self.site(start.helper).is_some_and(|site| site.home == id);
+            let needs = start.needs;
+            if start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
+                continue;
+            }
+            let helper =
+                match self.again[start.helper.index()].get().filter(|_| again) {
+                    Some(side) => side.as_ref(),
+                    None => self.raw(start.helper).map(|side| side as &Side<'_>),
+                };
+            let Some(helper) = helper else { continue };
+            if !bare {
+                if !std::mem::replace(&mut known, true) {
+                    let mut ahead = std::mem::take(&mut self.ahead);
+                    places(side, here, self.marks(id), again.then(|| self.functions(id)).as_deref(), &mut ahead);
+                    self.ahead = ahead;
+                }
+                let shape = self.shapes[start.helper.index()][usize::from(again)].get().expect("it has starts");
+                let has = Needs { home, vectors, ..Needs::default() };
+                if !shape.goes_on(helper, start, has, &self.ahead, &mut self.walk) {
+                    continue;
+                }
+            }
+            if !self.visible(id, side, start.helper, here) {
                 continue;
             }
             tried = start.helper;
-            let helper =
-                if again { self.again[start.helper.index()].get().and_then(Option::as_ref) } else { self.raw(start.helper) };
-            let Some(helper) = helper else { continue };
             let Some(first) = begin(side, here, start.loops, after) else { continue };
-            let kind = (start.loops != 0, own == BARE);
-            let Some(found) = self.compare((id, side, first), (start.helper, helper), kind, scratch) else { continue };
+            let kind = (start.loops != 0, bare);
+            let Some(found) = self.compare((id, side, first), (start.helper, helper, again), kind, scratch) else { continue };
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -705,7 +682,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn compare<'l>(
         &mut self,
         (caller, side, start): (ProtoId, &'l Side<'l>, OpId),
-        (helper, ours): (ProtoId, &'l Side<'l>),
+        (helper, ours, again): (ProtoId, &'l Side<'l>, bool),
         kind: (bool, bool),
         scratch: &mut Scratch<'l>,
     ) -> Option<Found<'l>>
@@ -714,29 +691,27 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     {
         let places = self.places(caller, side, helper)?;
         let slots = self.slots(caller).to_vec();
-        let parameters = u32::from(ours.ir.parameters);
-        let written = ours.ir.values[parameters as usize..].iter().fold(0u64, |written, value| {
-            if u32::from(value.reg.0) < parameters { written | 1 << value.reg.0 } else { written }
-        });
-        let mut compare = Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), kind, scratch);
+        let written = self.shapes[helper.index()][usize::from(again)].get().expect("it has starts").written;
+        let functions = |id| if again { self.functions(id) } else { Vec::new() };
+        let (our, their) = (functions(helper), functions(caller));
+        let raw = self.raw;
+        let ignored = move |id: ProtoId| {
+            let Some(Some(side)) = raw[id.index()].get() else { return 0 };
+            let unread = |at: &u8| {
+                let value = side.ir.value(ValueId(u32::from(*at)));
+                value.reads == 0 && value.joined == 0
+            };
+            (0..side.ir.parameters.min(64)).filter(unread).fold(0, |all, at| all | 1 << at)
+        };
+        let functions = Functions { ours: &our, theirs: &their, ignored: &ignored };
+        let mut compare =
+            Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), functions, kind, scratch);
         let lines = &ours.ir.lines;
         let span = (lines.iter().copied().filter(|&line| line != 0).min(), lines.iter().copied().max());
         let lines = span.0.zip(span.1).filter(|_| self.lines);
         let mut found = compare.run(|compare| compare.finish(lines));
         if let Some((found, size)) = &mut found {
             found.size = *size;
-            // Whether `false` would have left the same code as nil.
-            for at in 0..found.arguments.len() {
-                if let Handed::Unsaid = found.arguments[at] {
-                    compare.given = Some((at as u8, Const::Boolean(false)));
-                    let same = compare.run(|compare| compare.finish(lines)).is_some_and(|(other, _)| {
-                        (other.end, &other.results) == (found.end, &found.results)
-                    });
-                    if !same {
-                        found.arguments[at] = Handed::Constant(Const::Nil);
-                    }
-                }
-            }
         }
         compare.recycle(scratch);
         Some(found?.0)
@@ -774,6 +749,49 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             };
             variables.iter().enumerate().map(first).collect()
         })
+    }
+
+    /// Two upvalues have the same number if they are one variable.
+    fn marks(&self, id: ProtoId) -> &[u64] {
+        self.marks[id.index()].get_or_init(|| {
+            let captures = self.site(id).map_or(&[][..], |site| {
+                self.raw(site.home).map_or(&[], |home| home.captures(home.ir.by_pc[site.pc.index()]))
+            });
+            self.variables(id).iter().enumerate().map(|(slot, &variable)| match (variable, captures.get(slot)) {
+                (Some(Identity::Value(home, held)), _) => mark([home.0, 0, held.value.0, held.epoch]),
+                (Some(Identity::Cell(home, reg, opening)), _) => mark([home.0, 1, u32::from(reg.0), opening]),
+                (None, Some(&Capture::Parent(slot))) => {
+                    self.marks(self.site(id).expect("it has captures").home)[usize::from(slot)]
+                }
+                (None, _) => mark([id.0, 2, slot as u32, 0]),
+            }).collect()
+        })
+    }
+
+    fn shape(&self, id: ProtoId, side: &Side<'_>, again: bool) -> &Shape {
+        self.shapes[id.index()][usize::from(again)].get_or_init(|| {
+            let own = self.site(id).and_then(|site| {
+                let home = self.raw(site.home)?;
+                let made = home.ir.by_pc[site.pc.index()];
+                Some(home.captures(made).iter().map(|&of| match of {
+                    // With calls put back values have other numbers.
+                    Capture::Value(value) if !again => Some(start::before(home, value, home.before(made))),
+                    Capture::Parent(_) => None,
+                    _ => Some(Operand::Any),
+                }).collect())
+            });
+            Shape::new(side, self.marks(id), own.unwrap_or_default(), again.then(|| self.functions(id)).as_deref())
+        })
+    }
+
+    /// By upvalue: where the function in it is made, if it is one.
+    fn functions(&self, id: ProtoId) -> Vec<Option<(ProtoId, Pc)>> {
+        self.variables(id).iter().map(|variable| {
+            let Some(Identity::Value(home, Held { value, epoch: 0 })) = *variable else { return None };
+            let ir = &self.raw(home)?.ir;
+            let maker = ir.op(ir.maker(value)?);
+            maker.closure.known().then_some((home, maker.pc))
+        }).collect()
     }
 
     /// Where the caller has each variable the helper captures.
@@ -912,6 +930,20 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa
     }
 }
 
+/// Whether a function only asks if its first argument counts as true.
+fn is_flag(side: &Side<'_>) -> bool {
+    let ir = &side.ir;
+    ir.value(ValueId(0)).joined == 0
+        && (0..ir.ops.len() as u32).map(OpId).all(|op| {
+            let mut reads = ir.operands(op).iter().enumerate().filter(|(_, value)| value.0 == 0);
+            match plain(ir.op(op).code) {
+                LOP_JUMPIF | LOP_JUMPIFNOT | LOP_NOT => true,
+                LOP_AND => reads.all(|(at, _)| at == 0),
+                _ => reads.next().is_none(),
+            }
+        })
+}
+
 /// Whether an operation loads a constant for the plain call behind a fast path:
 /// that has the line of whatever stood before.
 fn fallback(side: &Side<'_>, op: OpId) -> bool {
@@ -919,16 +951,6 @@ fn fallback(side: &Side<'_>, op: OpId) -> bool {
         let before = side.ir.op(OpId(op.0 - 1));
         before.form == Form::Dead && matches!(before.code, LOP_FASTCALL2K | LOP_FASTCALL2 | LOP_FASTCALL3 | LOP_MOVE)
     }
-}
-
-/// Whether an operation of the caller has the constant of the function's.
-fn fits(side: &Side<'_>, op: OpId, start: &Start<'_>) -> bool {
-    let Some(constant) = start.constant else { return true };
-    let is = |index| match operand(side, op, index) {
-        Err(other) => other == constant,
-        Ok(value) => load(side, side.read(value, side.before(op)).value) == Some(constant),
-    };
-    is(1) || side.question(op).is_some() && is(0)
 }
 
 /// Where the copy begins: a function that starts with loops starts with the
@@ -949,17 +971,6 @@ fn begin(side: &Side<'_>, op: OpId, loops: u32, after: OpId) -> Option<OpId> {
         at.0 -= 1;
     }
     (start != op || loops == 0 || left == 0).then_some(start)
-}
-
-/// Whether nothing may be left of an operation where a function was copied,
-/// but loads and moves.
-fn vanishes(side: &Side<'_>, op: OpId) -> bool {
-    side.alone(op) || side.question(op).is_some() || match plain(side.ir.op(op).code) {
-        LOP_RETURN | LOP_GETUPVAL | LOP_SETUPVAL | LOP_NOT | LOP_AND | LOP_OR | LOP_MINUS | LOP_LENGTH | LOP_CONCAT
-        | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV => true,
-        LOP_GETIMPORT | LOP_CALL => side.ir.op(op).builtin.is_some_and(Pool::folds),
-        _ => false,
-    }
 }
 
 /// How many operations of a function only move values.

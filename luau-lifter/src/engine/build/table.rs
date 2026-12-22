@@ -31,7 +31,7 @@ impl Builder<'_, '_> {
         if self.ir.op(table).code == LOP_DUPTABLE {
             return self.record(table, entries);
         }
-        let items = self.sized(entries);
+        let items = self.sized(table, entries);
         if let Some(at) = self.bracketed(&self.tree.items[items.range()], entries) {
             let item = &mut self.tree.items[items.start as usize + at];
             let Key::Name(name) = item.key else { unreachable!("all are names") };
@@ -110,8 +110,9 @@ impl Builder<'_, '_> {
     }
 
     /// A table made with a size: stores and lists as they come.
-    fn sized(&mut self, entries: &[OpId]) -> List {
+    fn sized(&mut self, table: OpId, entries: &[OpId]) -> List {
         let ir = self.ir;
+        let top = self.line(table);
         let start = self.tree.items.len();
         let mut listed = 0;
         for (at, &store) in entries.iter().enumerate() {
@@ -141,7 +142,7 @@ impl Builder<'_, '_> {
             }
             listed += self.work.list.len() - base;
             for index in base..self.work.list.len() {
-                let line = self.work.written.item(store, index - base);
+                let line = self.work.written.item(store, index - base).unwrap_or(top);
                 self.tree.items.push(Item { key: Key::Next, value: self.work.list[index], line });
             }
             self.work.list.truncate(base);

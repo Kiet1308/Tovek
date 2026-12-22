@@ -57,7 +57,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     Some(Join::Names(count) | Join::Shift(count)) => count,
                 };
             line = if next < range.end { self.source.first(next) } else { 0 };
-            self.at.next = if next < range.end { line } else { outer.saturating_sub(1) };
+            self.at.next = if next < range.end { Next::told(line) } else { outer.inside(1) };
             // A statement in a function stands in the middle of another one.
             let site = std::mem::take(&mut self.at.site);
             self.indent();
@@ -331,6 +331,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// A statement from here on, on the line that is already begun.
     fn statement(&mut self, at: usize) -> Print {
         if !self.trying()
+            && !self.spelling.compact
             && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
         {
             return self.chosen(taker, arms, other);
@@ -352,6 +353,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 };
             }
             Stmt::If { arms, other } => return self.branch(arms, other),
+            Stmt::Do(body) if self.tree.lost.contains(&at) => return self.lost(body),
             Stmt::Do(body) => {
                 self.put("do");
                 self.newline();
@@ -399,6 +401,33 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Stmt::Break => self.put("break"),
             Stmt::Continue => self.put("continue"),
         }
+        Ok(())
+    }
+
+    /// Functions no code makes, below what they are.
+    fn lost(&mut self, body: List) -> Print {
+        self.note("-- Functions the bytecode holds but nothing creates:");
+        self.newline();
+        self.indent();
+        self.put("do");
+        self.at.level += 1;
+        for at in body.range() {
+            self.newline();
+            if at != body.start as usize && !matches!(self.tree.stmts[at - 1], Stmt::Declare { values, .. } if values.is_empty()) {
+                self.newline();
+            }
+            self.indent();
+            self.statement(at)?;
+            self.end_site();
+            if self.declared_bare(at).is_some() {
+                self.byte(b' ');
+                self.note("-- captured from code that is gone");
+            }
+        }
+        self.at.level -= 1;
+        self.newline();
+        self.indent();
+        self.put("end");
         Ok(())
     }
 
@@ -461,7 +490,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let mut lines = self.source.of(other);
         self.tree.list(arms).iter().for_each(|&part| lines.include(self.source.of(part)));
         let room = match taker {
-            Taker::Stored(_) if !self.compact && (!lines.known() || lines.first != lines.last) => {
+            Taker::Stored(_) if !lines.known() || lines.first != lines.last => {
                 if values.chain([&other]).all(|&value| simple(value)) { STORE } else { 0 }
             }
             _ => ONE_LINE,
@@ -598,10 +627,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.header_ends();
             // The other arm follows. An `elseif` has no line above its test.
             self.at.next = match arms.get(at + 1).map(|next| self.source.arm(next)) {
-                Some(0) => 0,
-                Some(line) => line + 1,
+                Some(0) => Next::default(),
+                Some(line) => Next::told(line + 1),
                 None if other.is_empty() => outer,
-                None => self.source.first(other.start as usize),
+                None => Next::told(self.source.first(other.start as usize)),
             };
             self.nested(arm.body)?;
             self.at.next = outer;
@@ -880,11 +909,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         self.line_break()?;
-        let next = std::mem::take(&mut self.at.next);
+        let (next, on_line) = (std::mem::take(&mut self.at.next), std::mem::take(&mut self.at.on_line));
         self.at.level += 1;
         self.block(function.body)?;
         self.at.level -= 1;
         self.at.next = next;
+        self.at.on_line = on_line;
         self.line_break()?;
         self.indent();
         self.put("end");

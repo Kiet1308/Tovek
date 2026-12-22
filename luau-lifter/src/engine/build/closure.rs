@@ -35,7 +35,7 @@ pub(super) fn declare(
         returns: 0,
         vararg: function.is_vararg,
         body: List::EMPTY,
-        name: function.function_name as u32,
+        name: program.string(function.function_name).map_or(0, |_| function.function_name as u32),
         lines,
         restored: 0,
     });

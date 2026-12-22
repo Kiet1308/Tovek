@@ -76,7 +76,7 @@ impl Builder<'_, '_> {
             return self.close_idle(test, head);
         }
         let test = self.condition(test, true);
-        let line = self.arm_line(head);
+        let line = self.line(head);
         if empty {
             self.shaper().unless(test, line, arm);
         } else {
@@ -93,7 +93,7 @@ impl Builder<'_, '_> {
     /// `if test then stmt end` for a statement that leaves.
     pub(super) fn close_leave(&mut self, stmt: Stmt, test: NodeId, head: OpId) {
         let test = self.condition(test, true);
-        let line = self.arm_line(head);
+        let line = self.line(head);
         let lines = if matches!(stmt, Stmt::Return(_)) { self.lines(head) } else { Lines::default() };
         self.seen = Lines::default();
         let mut shaper = self.shaper();
@@ -105,7 +105,7 @@ impl Builder<'_, '_> {
     /// A test both ways of which lead to the same place.
     pub(super) fn close_idle(&mut self, test: NodeId, head: OpId) {
         let test = self.condition(test, true);
-        let line = self.arm_line(head);
+        let line = self.line(head);
         self.seen = Lines::default();
         self.shaper().idle(test, line, IDLE_DEPTH);
     }
@@ -234,8 +234,9 @@ impl Shaper<'_> {
                 break;
             }
             // `else if a then return end` stands apart from `elseif a then
-            // return else` by a line.
+            // return else` by a line. Tests of one thing are a chain anyway.
             let below = span.known() && last != 0 && span.first > last + 1;
+            let below = below && !alike(self.tree, test, self.arms[arms.range().end - 1].test);
             if !behind.is_empty() || below || !self.arms_leave(arms) {
                 break;
             }

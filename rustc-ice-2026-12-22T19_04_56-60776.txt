@@ -1,0 +1,49 @@
+thread 'main' panicked at src\tools\rustfmt\src\rustfmt_diff.rs:169:38:
+called `Result::unwrap()` on an `Err` value: Os { code: 232, kind: BrokenPipe, message: "The pipe is being closed." }
+stack backtrace:
+   0:     0x7ffa7afc04de - std::backtrace_rs::backtrace::win64::trace
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\..\..\backtrace\src\backtrace\win64.rs:85
+   1:     0x7ffa7afc04de - std::backtrace_rs::backtrace::trace_unsynchronized
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\..\..\backtrace\src\backtrace\mod.rs:66
+   2:     0x7ffa7afc04de - std::backtrace::Backtrace::create
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\backtrace.rs:331
+   3:     0x7ffa7afc041a - std::backtrace::Backtrace::force_capture
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\backtrace.rs:312
+   4:     0x7ffa7c878aa5 - core[33b5a256f5a17a75]::slice::sort::unstable::heapsort::heapsort::<((rustc_lint_defs[3f6a9ee43de3cba5]::Level, &str), usize), <((rustc_lint_defs[3f6a9ee43de3cba5]::Level, &str), usize) as core[33b5a256f5a17a75]::cmp::PartialOrd>::lt>
+   5:     0x7ffa7afd3e54 - std::panicking::panic_with_hook
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\panicking.rs:822
+   6:     0x7ffa7afb98de - std::panicking::panic_handler::closure$0
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\panicking.rs:687
+   7:     0x7ffa7afb6e2f - std::sys::backtrace::__rust_end_short_backtrace<std::panicking::panic_handler::closure_env$0,never$>
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\sys\backtrace.rs:182
+   8:     0x7ffa7afba4ae - std::panicking::panic_handler
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\panicking.rs:678
+   9:     0x7ffa7f5cedcd - core::panicking::panic_fmt
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\core\src\panicking.rs:80
+  10:     0x7ffa7f5cea67 - core::result::unwrap_failed
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\core\src\result.rs:1870
+  11:     0x7ff6f69c52d1 - <unknown>
+  12:     0x7ff6f6806c09 - <unknown>
+  13:     0x7ff6f68011ab - <unknown>
+  14:     0x7ff6f681821f - <unknown>
+  15:     0x7ff6f6814393 - <unknown>
+  16:     0x7ff6f6812dc6 - <unknown>
+  17:     0x7ff6f681343c - <unknown>
+  18:     0x7ffa7afd1ee0 - std::rt::lang_start_internal::closure$0
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\rt.rs:175
+  19:     0x7ffa7afd1ee0 - std::panicking::catch_unwind::do_call
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\panicking.rs:575
+  20:     0x7ffa7afd1ee0 - std::panicking::catch_unwind
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\panicking.rs:543
+  21:     0x7ffa7afd1ee0 - std::panic::catch_unwind
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\panic.rs:359
+  22:     0x7ffa7afd1ee0 - std::rt::lang_start_internal
+                               at /rustc/3daae5e42ec9ba435212987331af1b7b8634fa90/library\std\src\rt.rs:171
+  23:     0x7ff6f6824d4c - <unknown>
+  24:     0x7ff6f6b18db0 - <unknown>
+  25:     0x7ffc0d1ae8d7 - BaseThreadInitThunk
+  26:     0x7ffc0e6e8d9c - RtlUserThreadStart
+
+
+rustc version: 1.98.0-nightly (3daae5e42 2026-06-14)
+platform: x86_64-pc-windows-msvc
