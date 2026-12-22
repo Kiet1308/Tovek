@@ -9,7 +9,7 @@ use super::{
     order::*,
     *,
 };
-use crate::{deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
+use crate::{builtins, deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,9 +71,14 @@ impl Walk<'_, '_> {
         if self.program.exact {
             return Some(true);
         }
-        // `return { ... }`: a name in between would say nothing.
-        if ir.op(reader).code == LOP_RETURN && ir.op(reader).reads.len() == 1 && self.is_table(maker) {
-            return Some(false);
+        // `return { ... }`, `return a + b`: a name in between would say nothing.
+        if ir.op(reader).code == LOP_RETURN && ir.op(reader).reads.len() == 1 {
+            if self.is_table(maker) {
+                return Some(false);
+            }
+            if !ir.op(maker).closure.known() && !self.gives_many(from) && self.is_next(end, reader) {
+                return Some(false);
+            }
         }
         let mut evidence = self.frame(value, reader);
         // `x = f()` moves the result down to `x`.
@@ -177,6 +182,10 @@ impl Walk<'_, '_> {
     fn is_held(&self, value: ValueId, reader: OpId) -> bool {
         let ir = self.ir;
         let reg = ir.value(value).reg;
+        // The reader itself takes it: `a.b.c` in one register.
+        if ir.op(reader).writes.range().any(|made| ir.values[made].reg == reg) {
+            return false;
+        }
         let end = ir.block(ir.op(reader).block).ops.end as usize;
         let mut lowest = None;
         for op in ir.ops[reader.index()..end].iter().skip(1).take(24) {
@@ -235,7 +244,11 @@ impl Walk<'_, '_> {
         if ir.op(maker).closure.known() {
             return self.named_by_reader(maker, reader);
         }
-        if self.has_name(value) || self.takes_parentheses(maker, reader) {
+        // `return (f())` makes the reader stop.
+        if self.has_name(value)
+            || self.takes_parentheses(maker, reader)
+            || ir.op(reader).code == LOP_RETURN && self.gives_many(From::Op(maker))
+        {
             return false;
         }
         // The key says what it is.
@@ -265,6 +278,44 @@ impl Walk<'_, '_> {
         let between = end.index() + 1..reader.index();
         between.len() < 256
             && self.plan.acts[between].iter().all(|act| !matches!(act, Act::Store | Act::Statement | Act::Multiple(_)))
+    }
+
+    /// Whether `return` would give more than the one result that is taken.
+    fn gives_many(&self, from: From) -> bool {
+        let ir = self.ir;
+        let From::Op(mut maker) = from else { return false };
+        while self.plan.acts[maker.index()] == Act::Forward
+            && let Some(copied) = ir.maker(ir.operands(maker)[0])
+        {
+            maker = copied;
+        }
+        let op = ir.op(maker);
+        match (op.code, op.form) {
+            (_, Form::Restored(at)) => !ir.restored[at as usize].exact,
+            (LOP_NAMECALL, _) => true,
+            (LOP_CALL, _) => !ir.maker(ir.operands(maker)[0]).is_some_and(|callee| {
+                self.library(callee).is_some_and(builtins::gives_one)
+            }),
+            _ => false,
+        }
+    }
+
+    /// The library function an import is, if nobody can change it.
+    fn library(&self, load: OpId) -> Option<builtins::Path<'_>> {
+        let Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } = self.ir.word(load) else { return None };
+        let function = self.program.function(self.ir.proto());
+        if !self.program.fixed_import(function, path) {
+            return None;
+        }
+        let name = |at: u32| match self.ir.constants.get((path >> at & 1023) as usize) {
+            Some(&Constant::String(name)) => self.program.string(name),
+            _ => None,
+        };
+        match path >> 30 {
+            1 => Some((b"", name(20)?)),
+            2 => Some((name(20)?, name(10)?)),
+            _ => None,
+        }
     }
 
     /// `pairs((f()))`: the last operand of a call would give all it has.
