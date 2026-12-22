@@ -1014,9 +1014,10 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if all[..copies.len()].iter().any(|outer| (outer.start..outer.end).contains(&call.start)) {
                 continue;
             }
-            let arguments = side.handed(ir.by_pc[call.start.index()]).into_iter().zip(&call.arguments);
+            let reader = ir.by_pc[call.start.index()];
+            let arguments = side.handed(reader).into_iter().zip(&call.arguments);
             let arguments = arguments.map(|(argument, &before)| match argument {
-                Some(Ok(value)) => place(side, copies, value),
+                Some(Ok(value)) => place(side, copies, value, reader),
                 _ => Some(before),
             });
             all.push(Restored { arguments: arguments.collect::<Option<_>>()?, ..call.clone() });
@@ -1028,7 +1029,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// The arguments by where their values are made. `copies`: all others.
     fn handed(&self, side: &Side<'_>, copies: &[Copy<'_>], copy: &Copy<'_>) -> Option<Vec<ssa::Place>> {
         copy.found.arguments.iter().map(|argument| match *argument {
-            Handed::Value(value) => place(side, copies, value),
+            Handed::Value(value) => place(side, copies, value, copy.found.start),
             Handed::Constant(constant) => Some(match constant {
                 Const::Nil => ssa::Place::Nil,
                 Const::Boolean(value) => ssa::Place::Boolean(value),
@@ -1048,9 +1049,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     }
 }
 
-/// A value of the caller by where it is made. One made in another copy has to
-/// be a result of that call.
-fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa::Place> {
+/// A value of the caller by where it is made, for a call at `reader`. One made
+/// in another copy has to be a result of that call.
+fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId, reader: OpId) -> Option<ssa::Place> {
     let ir = &side.ir;
     loop {
         let &Value { reg, definition, .. } = ir.value(value);
@@ -1059,8 +1060,10 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa
             Definition::Result(op) => (op, true),
             Definition::Join { block, .. } => (OpId(ir.block(block).ops.start), false),
         };
+        // Behind a loop that starts with the copy, its variable is a result.
+        let result = |found: &Found<'_>| found.start < reader && found.results.iter().any(|result| result.1 == value);
         let of = copies.iter().map(|copy| &copy.found).find(|found| {
-            op < found.end && (op > found.start || made && op == found.start)
+            op < found.end && (op > found.start || op == found.start && (made || result(found)))
         });
         let Some(found) = of else {
             let pc = ir.op(op).pc;
