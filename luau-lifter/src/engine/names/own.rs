@@ -232,8 +232,8 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
             }
         }
         // `local load = require(loader).load(script)`, then `load("Maid")`.
-        if let (Is::Variable, Some(path)) = (of.is(callee), string(of, first))
-            && words::type_like(path) && of.behind(callee).is_some_and(|made| matches!(of.is(made), Is::Call { .. }))
+        if let Some(path) = string(of, first)
+            && words::type_like(path) && matches!(of.is(of.behind(callee).unwrap_or(callee)), Is::Call { .. })
         {
             return own(path.to_owned(), 70);
         }
@@ -265,7 +265,6 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some(("table", "find")) => return own("index", 60),
         Some(("table", "pack")) if count == 1 && of.is(first?) == Is::Rest => return own("args", 60),
         Some(("debug", "traceback")) => return own("traceback", 60),
-        Some(("vector", "create")) => return own("vector", 60),
         Some(("string", "split")) => return own("parts", 60),
         Some(("string", "format") | ("table", "concat")) => return own("text", 40),
         Some(("buffer", "create")) => return own("buf", 60),
@@ -281,10 +280,6 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
     }
     if let Is::Field { base, key } = of.is(callee) {
         let key = text(key);
-        // `require(script.Parent.GlobalConfig).get()`.
-        if matches!(key, "get" | "Get") && count == 0 && loads(of, base) {
-            return at(of, base, depth + 1).and_then(|own| made(words::camel(&own.name), 60));
-        }
         if key == "new" || key.starts_with("from") || key.starts_with("From")
             || matches!(key, "Angles" | "lookAt" | "lookAlong")
         {
@@ -332,11 +327,11 @@ fn described(result: Option<&'static str>) -> Option<Own> {
 fn constructed<'a, S: Values<'a>>(of: &S, class: S::Value) -> Option<Own> {
     let class = match of.is(class) {
         Is::Global(name) | Is::Field { key: name, .. } => text(name),
-        Is::Variable => {
-            let (name, _) = of.called(class)?;
+        _ => {
+            let own = name(of, class);
+            let name = of.called(class).map(|(name, _)| name).or(own.as_ref().map(|own| &*own.name))?;
             return made(Some(name).filter(|name| words::type_like(name)).and_then(words::camel), 53);
         }
-        _ => return None,
     };
     let name = words::camel(class)?;
     if matches!(class, "Vector2" | "Vector3") {

@@ -15,7 +15,8 @@ mod check;
 mod learned;
 mod links;
 mod methods;
-pub(in crate::engine) mod own;
+mod own;
+mod registers;
 mod roles;
 mod spell;
 mod state;
@@ -30,10 +31,12 @@ use std::{borrow::Cow, hash::Hasher};
 use rustc_hash::FxHasher;
 
 pub(in crate::engine) use check::misread;
+pub(in crate::engine) use own::Own;
+pub(in crate::engine) use registers::meaningful;
 pub(in crate::engine) use words::script_module_hint;
 
 use self::{
-    own::{Is, Own, Values},
+    own::{Is, Values},
     uses::{Census, Home, Kind, Place, bare},
 };
 use super::tree::{Expr, FnId, Id, Local, NONE, Stmt, Text, Tree, Unary};
