@@ -645,6 +645,11 @@ const html = `<!doctype html>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
+<a class="beta-launch" href="countdown/">
+  <strong>Tovek V3 Beta</strong>
+  <time datetime="2026-12-24T22:00:00+07:00">24 Dec 2026</time>
+  <span>Countdown →</span>
+</a>
 <header class="bar" id="top">
   <a class="brand" href="./" aria-label="Tovek, home">${mark}<span class="brand-name">tovek</span></a>
   <nav class="bar-nav" aria-label="Site">
