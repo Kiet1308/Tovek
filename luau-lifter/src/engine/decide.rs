@@ -12,13 +12,14 @@ use super::{program::Program, ssa::*};
 
 mod assign;
 mod cells;
-mod flow;
 mod literals;
 mod operands;
 mod order;
 mod place;
 mod variables;
 mod webs;
+
+pub(in crate::engine) mod flow;
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
