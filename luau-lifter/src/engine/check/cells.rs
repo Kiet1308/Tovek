@@ -117,8 +117,15 @@ impl Checker<'_, '_> {
             let site = self.ir.closures[op.closure.index()];
             for &capture in &self.ir.captures[site.captures.range()] {
                 if let Capture::Shared(value) = capture {
-                    let var = self.plan.variable[self.work.copies[value.index()].from.index()];
-                    self.open_cell(self.ir.value(value).reg, var, id)?;
+                    let from = self.work.copies[value.index()].from;
+                    let var = self.plan.variable[from.index()];
+                    let reg = self.ir.value(value).reg;
+                    // The variable is the register from here on, so it has to
+                    // hold the same already.
+                    if self.cell(reg).is_none() {
+                        self.look(var, from, id)?;
+                    }
+                    self.open_cell(reg, var, id)?;
                 }
             }
         }
@@ -238,7 +245,7 @@ impl Checker<'_, '_> {
 
     /// A loop begins. From its second turn on the closures it makes are there
     /// from the start.
-    pub(super) fn ahead(&mut self, from: u32, to: u32) -> Result<(), Fault> {
+    pub(super) fn ahead(&mut self, from: u32, to: u32, slots: u32) -> Result<(), Fault> {
         let first = self.ir.closures.partition_point(|site| site.op.0 < from);
         for site in self.ir.closures[first..].iter().take_while(|site| site.op.0 < to) {
             if !self.printed(site.op) {
@@ -248,7 +255,7 @@ impl Checker<'_, '_> {
                 let (Capture::Value(value) | Capture::Shared(value)) = capture else { continue };
                 let var = self.plan.variable[self.work.copies[value.index()].from.index()];
                 // Those the loop declares are new on every turn.
-                if !self.work.vars.get(var.index()).is_some_and(|known| known.declared) {
+                if !self.work.vars.get(var.index()).is_some_and(|known| known.declared && known.slot < slots) {
                     continue;
                 }
                 if let Capture::Shared(_) = capture {

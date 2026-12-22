@@ -106,7 +106,6 @@ pub(in crate::engine) struct Workspace {
     guards: Vec<flags::Guard>,
     scope: Vec<VarId>,
     now: Vec<state::Slot>,
-    slots: Vec<VarId>,
     cells: Vec<cells::Cell>,
     tokens: Vec<state::Token>,
     carried: Vec<(u32, u32)>,
@@ -252,7 +251,7 @@ impl Checker<'_, '_> {
         macro_rules! emptied {
             ($($name:ident),+) => {$( work.$name.clear(); )+};
         }
-        emptied!(copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, slots, cells,
+        emptied!(copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
             tokens, carried, steps, labels, exits, through);
         if ir.joins as usize != ir.values.len() {
             work.place.resize(ir.edges.len(), 0);

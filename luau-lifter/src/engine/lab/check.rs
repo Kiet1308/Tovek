@@ -1,5 +1,5 @@
-//! `check`: every function planned and its plan proved. With `+plain`: in the
-//! plain style. Counts functions, not files. `refused`: the functions whose
+//! `check`: every function planned and its plan proved. With `+calls`: with
+//! calls put back; `+plain`: in the plain style. Counts functions, not files. `refused`: the functions whose
 //! plan was refused, with their operations and the plan; `plans`: all of them.
 //! Both go into the one file `SHOWN` names. `mutants`: wrong plans and what the
 //! checks say to them.
@@ -8,9 +8,10 @@ mod mutants;
 
 use super::Job;
 use crate::engine::{
-    check,
+    calls, check,
     decide::{self, *},
     program::Program,
+    run,
     ssa::{self, dump::dump, *},
 };
 use std::{
@@ -48,6 +49,7 @@ pub(super) fn report() -> Option<String> {
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let (mode, plain) = mode.strip_suffix("+plain").map_or((mode, false), |mode| (mode, true));
+    let (mode, calls) = mode.strip_suffix("+calls").map_or((mode, false), |mode| (mode, true));
     if mode == "mutants" {
         return Some(job.chunk(|chunk, key| mutants::run(chunk, key, job.name.unwrap_or("?"), job.bytecode)));
     }
@@ -60,10 +62,18 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let program = Program::new(chunk, key, false);
         let mut values = ssa::Workspace::default();
         let (mut plans, mut checks) = (decide::Workspace::default(), check::Workspace::default());
+        let mut recovered = if calls { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
+        let mut raw: Vec<_> = (0..chunk.functions.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+        let restored = run::Calls::new(&program, recovered);
         for id in 0..chunk.functions.len() as u32 {
             let place = |fault: Fault| format!("{} p{id} pc{}", job.name.unwrap_or("?"), fault.pc.0);
-            let ir = match ssa::build(&program, ProtoId(id), &[], &mut values) {
-                Ok(ir) => ir,
+            let of = restored.recovered.calls(ProtoId(id));
+            let built = match raw[id as usize].take().filter(|_| of.is_empty()) {
+                Some(ir) => Ok(ir),
+                None => ssa::build(&program, ProtoId(id), of, &mut values),
+            };
+            let ir = match built {
+                Ok(ir) => Ir { called: restored.made_in(ProtoId(id)), ..ir },
                 Err(fault) => {
                     note(format!("ssa: {}", fault.reason), || place(fault));
                     continue;
@@ -78,13 +88,13 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
                         Ok(()) => {
                             note("right".into(), String::new);
                             if mode == "plans" {
-                                out += &format!("---- {id}\n{}{}\n", dump(&ir), said(&plan));
+                                out += &format!("---- {id}\n{}{}\n", dump(&ir), said(&ir, &plan));
                             }
                         }
                         Err(fault) => {
                             note(format!("check: {}", fault.reason), || place(fault));
                             if mode != "check" {
-                                out += &format!("---- {}: {}\n{}{}\n", place(fault), fault.reason, dump(&ir), said(&plan));
+                                out += &format!("---- {}: {}\n{}{}\n", place(fault), fault.reason, dump(&ir), said(&ir, &plan));
                             }
                         }
                     }
@@ -100,7 +110,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
 }
 
 /// A plan in few lines: by operation what it says, by value its variable.
-fn said(plan: &Plan) -> String {
+fn said(ir: &Ir, plan: &Plan) -> String {
     let id = |id: u32| if id == u32::MAX { "-".into() } else { id.to_string() };
     let ids = |span: Span, of: &[OpId]| of[span.range()].iter().map(|op| op.0).collect::<Vec<_>>();
     let mut out = String::from("acts");
@@ -112,7 +122,14 @@ fn said(plan: &Plan) -> String {
         out += &format!(" v{at}=x{}", var.0);
     }
     for (at, var) in plan.vars.iter().enumerate() {
-        out += &format!("\nx{at} r{} {:?}{}{}", var.reg.0, var.home, if var.shared { " shared" } else { "" }, if var.invented { " invented" } else { "" });
+        let pc = |op: OpId| ir.ops.get(op.index()).map_or("-".into(), |op| format!("pc{}", op.pc.0));
+        let home = match var.home {
+            Home::Parameter => "parameter".into(),
+            Home::At(op) => format!("at {}", pc(op)),
+            Home::Before(op) => format!("before {}", pc(op)),
+            Home::Loop(op) => format!("loop {}", pc(op)),
+        };
+        out += &format!("\nx{at} r{} {home}{}{}", var.reg.0, if var.shared { " shared" } else { "" }, if var.invented { " invented" } else { "" });
     }
     for (at, literal) in plan.literals.iter().enumerate() {
         out += &format!("\nliteral {at}: op {} to {} {:?}", literal.table.0, literal.last.0, ids(literal.entries, &plan.entries));

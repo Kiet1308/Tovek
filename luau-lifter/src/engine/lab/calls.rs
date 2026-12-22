@@ -4,6 +4,7 @@
 
 use super::Job;
 use crate::engine::{
+    CallFrames,
     calls::recover,
     program::Program,
     ssa::{self, ProtoId, Workspace, oracle},
@@ -16,7 +17,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     }
     Some(job.chunk(|chunk, key| {
         let program = Program::new(chunk, key, false);
-        let recovered = recover(&program, &mut Workspace::default());
+        let recovered = recover(&program, CallFrames::default(), &mut Workspace::default());
         let mut out = String::new();
         for id in (0..program.protos.len() as u32).map(ProtoId).filter(|_| mode != "calls-time") {
             if mode == "calls-built" && !recovered.calls(id).is_empty() {

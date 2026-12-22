@@ -101,11 +101,19 @@ impl Builder<'_, '_> {
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
         let local = self.work.locals[var.index()];
-        if let Expr::Function(function) = self.tree.expr(expr) {
-            self.work.holder[function.index()] = local;
-            if self.work.stores[var.index()] == 1 {
-                self.work.holds[local.index()] = function;
+        let only = self.work.stores[var.index()] == 1;
+        if only && self.program.exact {
+            self.work.folded.note(local, self.tree.expr(expr));
+        }
+        match self.tree.expr(expr) {
+            Expr::Function(function) => {
+                self.work.holder[function.index()] = local;
+                if only {
+                    self.work.holds[local.index()] = function;
+                }
             }
+            Expr::Number(number) if only && !self.work.numbers.is_empty() => self.work.numbers[var.index()] = number,
+            _ => {}
         }
         if self.declares(value, at) {
             let names = self.names(&[local]);

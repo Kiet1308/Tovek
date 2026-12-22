@@ -72,8 +72,11 @@ fn a_call_is_cut_to_one_result_where_it_could_give_more() {
     assert_eq!(value(|b| b.binary(two(b), Binary::Add, two(b))), "two() + two()");
     assert_eq!(value(|b| b.one(b.add(Expr::VarArg))), "(...)");
     assert_eq!(program(|b| vec![b.declare(&["x"], &[two(b)])]), "local x = two()");
-    // It fills all that is left to fill.
-    assert_eq!(program(|b| vec![b.declare(&["x", "y"], &[two(b)])]), "local x, y = two()");
+    // Bare it would fill all that is left to fill.
+    let open = |b: &Build| b.call(b.global("two"), &[]);
+    assert_eq!(program(|b| vec![b.declare(&["x", "y"], &[two(b)])]), "local x, y = (two())");
+    assert_eq!(program(|b| vec![b.declare(&["x", "y"], &[open(b)])]), "local x, y = two()");
+    assert_eq!(program(|b| vec![b.assign(&[b.global("x"), b.global("y")], &[two(b)])]), "x, y = (two())");
     // Parentheses around one value keep the compiler from sizing the table.
     assert_eq!(program(|b| vec![b.declare(&["x"], &[b.one(b.array(&[]))])]), "local x = ({})");
     let made = |b: &Build| b.one(b.one(b.call(b.global("setmetatable"), &[b.array(&[]), b.global("meta")])));
@@ -119,7 +122,7 @@ fn a_format_keeps_its_method_where_it_spreads() {
             b.run(show(&[format(), b.number(1.0)])),
             b.run(show(&[show(&[b.one(format())])])),
             b.run(show(&[b.array(&[format()])])),
-            b.assign(&[b.global("a"), b.global("b")], &[b.one(format())]),
+            b.assign(&[b.global("a"), b.global("b")], &[format()]),
             b.run(format()),
             b.give(&[format()]),
         ]
@@ -217,11 +220,15 @@ fn a_for_leaves_trailing_nils_out() {
             vec![(Stmt::Each { names: b.bindings(&["k", "v"]), values, body: b.body(&[]) }, 0)]
         })
     };
-    assert_eq!(each(|b| vec![b.one(b.call(b.global("pairs"), &[b.global("t")]))]), "for k, v in pairs(t) do\nend");
-    assert_eq!(each(|b| vec![b.one(b.add(Expr::VarArg))]), "for k, v in ... do\nend");
+    fn make(b: &Build) -> Id {
+        b.call(b.global("make"), &[])
+    }
+    assert_eq!(each(|b| vec![make(b)]), "for k, v in make() do\nend");
+    assert_eq!(each(|b| vec![b.one(make(b))]), "for k, v in (make()) do\nend");
+    assert_eq!(each(|b| vec![b.add(Expr::VarArg)]), "for k, v in ... do\nend");
     assert_eq!(each(|b| vec![b.global("next"), b.global("t"), b.add(Expr::Nil)]), "for k, v in next, t do\nend");
     // Now the call would give all it has.
-    assert_eq!(each(|b| vec![b.call(b.global("make"), &[]), b.add(Expr::Nil)]), "for k, v in (make()) do\nend");
+    assert_eq!(each(|b| vec![make(b), b.add(Expr::Nil)]), "for k, v in (make()) do\nend");
     // Roblox's methods that list things give one table anyway.
     for (method, shown) in [("GetChildren", "game:GetChildren()"), ("Pack", "(game:Pack())")] {
         let text = program(|b| {
@@ -340,6 +347,12 @@ fn a_function_stored_right_after_its_declaration_is_a_local_function() {
         |name: &str| program(|b| vec![b.declare(&["f"], &[]), b.assign(&[b.local(name)], &[b.function(&[], &[])])]);
     assert_eq!(text("f"), "local function f() end");
     assert_eq!(text("f#2"), "local f\n\nf = function() end");
+    // The name would show where the script asks for it.
+    let unnamed = program(|b| {
+        let function = b.function_as(&[], &[], |f| f.unnamed = true);
+        vec![b.declare(&["f"], &[]), b.assign(&[b.local("f")], &[function])]
+    });
+    assert_eq!(unnamed, "local f\n\nf = function() end");
 }
 
 /// Each copy reads what the next one overwrites.
@@ -397,6 +410,31 @@ fn length_is_no_depth() {
         assert_eq!(text.lines().count() - blank, 2 * (COUNT + 1) + COUNT + 2 * COUNT + 2);
     };
     std::thread::Builder::new().stack_size(512 << 10).spawn(run).unwrap().join().unwrap();
+}
+
+/// Nor is the row walked again for every call in it, which would take minutes.
+#[test]
+fn many_calls_in_a_row_take_a_moment() {
+    const COUNT: usize = 20_000;
+    let row = |link: &dyn Fn(&Build, Id, u32) -> Id| {
+        let b = Build::default();
+        let calls = (1..=COUNT as u32).fold(b.global("x"), |before, at| b.one(link(&b, before, at)));
+        let Expr::One(last) = b.0.borrow().tree.expr(calls) else { unreachable!("made above") };
+        let body = [b.run(last)];
+        b.finish(&body);
+        let start = std::time::Instant::now();
+        let text = b.with(|tree, names, strings| print(tree, names, strings, &Spelling::default(), usize::MAX));
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        text.expect("no limit").lines().count()
+    };
+    let run = move || {
+        // The arguments of the last calls stand on lines of their own.
+        assert!(row(&|b, f, _| b.call(b.field(f, "y"), &[b.global("a"), b.global("b")])) > COUNT);
+        assert_eq!(row(&|b, x, _| b.method(x, "Go", &[b.global("a"), b.global("b")])), COUNT);
+        let told = row(&|b, x, at| b.parts(b.on(at, b.method(x, "Go", &[])), &[(RECEIVER, at)]));
+        assert_eq!(told, COUNT);
+    };
+    std::thread::Builder::new().stack_size(256 << 20).spawn(run).unwrap().join().unwrap();
 }
 
 /// Luau parses no expression deeper than a thousand levels.

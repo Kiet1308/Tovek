@@ -146,6 +146,17 @@ impl Bridge {
         Ok(self.list(ids))
     }
 
+    /// The old tree marks a last call that fills several places like one that
+    /// is cut to one result.
+    fn fill(&mut self, values: List) {
+        let tree = &mut self.out.tree;
+        if let Some(last) = values.last()
+            && let Expr::One(value) = tree.expr(tree.args[last])
+        {
+            tree.args[last] = value;
+        }
+    }
+
     // ---- statements
 
     fn block(&mut self, statements: &[Statement]) -> Done<List> {
@@ -200,6 +211,7 @@ impl Bridge {
                 }
                 let names = self.bindings(&node.res_locals)?;
                 let values = self.values(&node.right)?;
+                self.fill(values);
                 Stmt::Each { names, values, body: self.block(&node.block.lock())? }
             }
             Statement::Return(node) => Stmt::Return(self.values(&node.values)?),
@@ -246,6 +258,9 @@ impl Bridge {
                 }
                 _ => self.values(&assign.right)?,
             };
+            if names.len() > values.len as usize {
+                self.fill(values);
+            }
             return Ok((Stmt::Declare { names: self.bindings(names)?, values }, own));
         }
         for target in &assign.left {
@@ -280,6 +295,9 @@ impl Bridge {
             }
             None => self.values(&assign.right)?,
         };
+        if targets.len > values.len {
+            self.fill(values);
+        }
         Ok((Stmt::Assign { targets, values }, own))
     }
 
