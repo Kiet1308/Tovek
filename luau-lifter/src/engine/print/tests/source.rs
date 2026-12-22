@@ -174,6 +174,15 @@ fn arguments_keep_their_lines() {
             vec![(b.run(b.parts(b.on(1, call), &[(0, 1), (1, line)])).0, 1)]
         })
     };
+    // The next one starts beside the bracket of this one, which leaves the
+    // table in it the line it has.
+    let beside = value(|b| {
+        let names = ["a", "b", "c", "d", "e"];
+        let inner = b.on(2, b.record(&names.map(|name| (name, b.number(1.0)))));
+        let table = b.on(1, b.items(&[Item { key: Key::Next, value: inner, line: 2 }]));
+        b.parts(b.on(1, b.call(b.global("f"), &[table, b.global("x")])), &[(1, 3)])
+    });
+    assert_eq!(beside, "f({\n\t{ a = 1, b = 1, c = 1, d = 1, e = 1 },\n}, x)");
     // The bracket below takes one of the lines up to the next statement.
     let table = |after: u32| {
         program(|b| {

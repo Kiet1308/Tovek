@@ -233,7 +233,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let Expr::Call { callee, args, count, marks } = self.tree.expr(id) else { unreachable!("a call") };
         if marks.restored {
             self.restored += 1;
-            self.at.site.due = true;
+            let site = &mut self.at.site;
+            if site.quoted { site.hidden = true } else { site.due = true }
         }
         let start = self.out.len();
         self.grouped(marks.grouped || self.prefix_groups(callee), callee)?;
@@ -270,7 +271,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             self.at.next = match starts.at(at + 1) {
                 0 if last => outer.saturating_sub(u32::from(lines)),
-                line => line,
+                // It may follow on the line this one ends on.
+                line => line + u32::from(!lines),
             };
             match self.tree.expr(arg) {
                 Expr::Number(number) if place == Place::Mask => self.number(number, place),
