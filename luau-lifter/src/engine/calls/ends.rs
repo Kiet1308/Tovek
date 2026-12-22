@@ -62,6 +62,18 @@ impl<'a> Compare<'_, 'a, '_> {
         if self.now.exits.is_empty() || self.now.pairs.is_empty() && !self.bare {
             return None;
         }
+        // A copy has all its code from the function, or from one that this one
+        // calls and that was copied along.
+        let (ours, theirs) = (&self.helper.ir, &self.caller.ir);
+        let foreign = |&(our, their): &(OpId, OpId)| {
+            let line = theirs.recorded(their);
+            line != ours.recorded(our)
+                && !matches!(theirs.op(their).form, Form::Restored(_))
+                && !ours.lines.contains(&line)
+        };
+        if lines.is_some() && self.now.pairs.iter().any(foreign) {
+            return None;
+        }
         self.solve()?;
         let trails: Vec<Trail> = (0..self.now.exits.len()).map(|exit| self.trail(exit)).collect();
         let fit = match meeting(&trails) {
@@ -161,8 +173,14 @@ impl<'a> Compare<'_, 'a, '_> {
                     return fit;
                 }
                 self.undo(mark);
+                // A result is made in the function's own registers, and goes down to
+                // where the caller wants it.
+                let lands = at > first && {
+                    let word = Word::from(caller.ir.word(ops[at - 1].0));
+                    word.code == LOP_MOVE && word.a < word.b
+                };
                 if let Some(fit) = fit
-                    && best.is_none_or(|(_, count)| count < fit.results.len())
+                    && best.is_none_or(|(_, count)| count < fit.results.len() + usize::from(lands))
                 {
                     best = Some((at, fit.results.len()));
                 }
