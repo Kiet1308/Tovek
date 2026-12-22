@@ -148,6 +148,8 @@ mod return_guard;
 mod review_bytecode;
 #[path = "scopes_around_handlers.rs"]
 mod scopes_around_handlers;
+#[path = "same_thread.rs"]
+mod same_thread;
 #[path = "setlist_index_gap.rs"]
 mod setlist_index_gap;
 #[path = "shared_return_tail.rs"]

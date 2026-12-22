@@ -30,6 +30,10 @@ const WIDTH: usize = 120;
 const ONE_LINE: usize = 100;
 /// ...but a call gets this much room wherever it starts.
 const GROUP: usize = 60;
+/// So many arguments that are single words stand on one line of up to that many
+/// columns, whatever the source had.
+const WORDS: u16 = 5;
+const WORDS_WIDTH: usize = 80;
 
 /// Why a text cannot stand as it was tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
