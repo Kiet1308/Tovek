@@ -313,11 +313,14 @@ const FUNCTION: Function = Function {
     restored: 0,
 };
 
-/// The text of one value behind `return `.
+/// The text of one value behind `return `, in the style that leaves a chosen
+/// one there.
 pub(super) fn value(build: impl FnOnce(&Build) -> Id) -> String {
     let b = Build::default();
     let value = build(&b);
-    let text = b.print(&[b.give(&[value])]);
+    let mut spelling = Spelling::default();
+    spelling.compact = true;
+    let text = b.spelled(&[b.give(&[value])], &spelling);
     text.strip_prefix("return ").expect("a return").to_owned()
 }
 

@@ -94,17 +94,21 @@ impl<'t> Namer<'t> {
             } else {
                 // `zero = class.zero`, then something else: the key names the
                 // constant, not the variable.
-                let constant = matches!(self.is(store.node), Is::Field { key, .. }
-                    if matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default"
-                        | b"new"));
-                if constant { None } else { own::name(self, store.node) }
+                // And a hash that is kept in range is no remainder.
+                let otherwise = match self.is(store.node) {
+                    Is::Field { key, .. } => {
+                        matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default" | b"new")
+                    }
+                    Is::Binary(Binary::Mod, ..) => true,
+                    _ => false,
+                };
+                if otherwise { None } else { own::name(self, store.node) }
             };
             sources += 1;
             match (own, &mut found) {
                 (None, _) => nameless = true,
                 (Some(own), None) => found = Some(own),
-                (Some(own), Some(seen)) if seen.name == own.name => seen.rank = seen.rank.min(own.rank),
-                _ => return None,
+                (Some(own), Some(seen)) => *seen = own::either(seen.clone(), own)?,
             }
         }
         found.filter(|_| sources == 1 || !nameless)
@@ -758,7 +762,7 @@ impl<'t> Namer<'t> {
 }
 
 /// A name that says nothing of the things in a table.
-fn vague(name: &str) -> bool {
+pub(super) fn vague(name: &str) -> bool {
     words::generated(name)
         || super::weak(name)
         || matches!(

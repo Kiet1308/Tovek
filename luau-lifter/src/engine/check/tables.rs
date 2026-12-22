@@ -84,7 +84,7 @@ impl Checker<'_, '_> {
         let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
         let first = (first as usize).wrapping_sub(1);
         if first < listed || first - listed > GAP {
-            return self.fault(id, "items that stand elsewhere in the list");
+            return self.fault(id, "a SETLIST index far past the array its constructor fills");
         }
         self.runs(id)?;
         let count = self.ir.op(id).reads.len() - 1;

@@ -7,6 +7,7 @@
 //! that means two things.
 
 use super::{webs::Webs, *};
+use crate::op_code::OpCode::LOP_MOVE;
 
 /// What the opcodes of Roblox's bytecode are multiplied with.
 const ROBLOX: u8 = 203;
@@ -34,6 +35,8 @@ pub(super) struct Variables {
     stores: Vec<(VarId, OpId)>,
     /// Copies whose variable had the value before them.
     direct: Vec<OpId>,
+    /// Values that are only another name for a variable, and a value of it.
+    copied: Vec<(ValueId, ValueId)>,
     // ---- where they are declared, by variable
     /// The innermost range around all that has to do with it.
     common: Vec<u32>,
@@ -63,10 +66,42 @@ impl Variables {
         } else if !program.exact {
             self.evidence(program, ir, operands, webs, plan, ranges);
         }
+        if style == Style::Readable && !program.exact {
+            self.copies(ir, operands, webs, plan);
+        }
         self.number(ir, operands, webs, plan);
         self.direct.iter().for_each(|copy| plan.acts[copy.index()] = Act::Forward);
         assign::finish(plan);
         self.stores(ir, plan);
+        for (copy, of) in self.copied.drain(..) {
+            plan.variable[copy.index()] = plan.variable[of.index()];
+        }
+    }
+
+    /// `local b = a`, if neither is ever stored again and no closure shares
+    /// one: two names for one thing.
+    fn copies(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
+        self.counts.clear();
+        for (at, op) in ir.ops.iter().enumerate() {
+            if op.code != LOP_MOVE || plan.acts[at] != Act::Store || op.writes.len() != 1 {
+                continue;
+            }
+            if self.counts.is_empty() {
+                self.counts.resize(ir.values.len(), 0);
+                (0..ir.values.len() as u32).for_each(|value| self.counts[webs.root(ValueId(value)).index()] += 1);
+            }
+            let (copy, of) = (ValueId(op.writes.start), ir.reads[op.reads.start as usize]);
+            let steady = |webs: &mut Webs, value: ValueId| {
+                self.counts[webs.root(value).index()] == 1
+                    && !operands.shared[value.index()]
+                    && !matches!(ir.value(value).definition, Definition::Join { .. })
+            };
+            let named = operands.forced[of.index()] || ir.value(of).definition == Definition::Parameter;
+            if named && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) && steady(webs, of) {
+                plan.acts[at] = Act::Nothing;
+                self.copied.push((copy, of));
+            }
+        }
     }
 
     /// Values that meet are one variable, unless an expression computes which
@@ -214,7 +249,7 @@ impl Variables {
         &mut self,
         program: &Program<'_>,
         ir: &Ir<'_>,
-        operands: &Operands,
+        operands: &mut Operands,
         webs: &mut Webs,
         plan: &Plan,
         ranges: &Ranges,
@@ -245,6 +280,11 @@ impl Variables {
                     if !operands.used(ir, ValueId(value as u32)) && !matches!(op.form, Form::For { .. }) {
                         continue;
                     }
+                    // The register of a parameter is written by `p = ...` alone.
+                    operands.forced[value] |= reg < usize::from(ir.parameters)
+                        && operands.reader[value].known()
+                        && !self.is_inner(value)
+                        && !self.part[at];
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
                     let once = !operands.forced[value] && ir.values[value].joined == 0;

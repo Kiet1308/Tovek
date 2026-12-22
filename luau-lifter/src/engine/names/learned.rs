@@ -5,7 +5,7 @@
 //! repositories agree on are listed; still each is a guess.
 
 use super::{
-    Named, Namer, Word,
+    Named, Namer, Reason, Word,
     methods::Receiver,
     own::{self, Is, Values},
     uses::{DECLARED, Home, Kind, Place, RESULT},
@@ -217,7 +217,8 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             Home::Local { .. } => b'l',
             Home::Counter(_) | Home::Each(..) => b'i',
         };
-        let what = if weak { what.to_ascii_uppercase() } else { what };
+        // The word for an operation is no better than none.
+        let what = if weak && named.noun { what.to_ascii_uppercase() } else { what };
         let mut poll = Poll {
             start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(),
             best: None,
@@ -228,7 +229,7 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             && name != namer.pool.str(named.name)
         {
             let name: Word = namer.pool.word(name);
-            namer.named[local.index()] = Named { name, rank: super::SETTLED, noun: true };
+            namer.named[local.index()] = Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit };
         }
     }
 }

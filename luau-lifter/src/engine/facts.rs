@@ -13,16 +13,13 @@ use crate::{
     chunk_globals, code_names_environment_function, debug_dump_types,
     deserializer::chunk::Chunk,
     reconstruction_candidates, unfold_returns,
-    upvalue_analysis::{RawUpvalueAnalysis, decode_source_lines},
+    upvalue_analysis::decode_source_lines,
 };
 
 pub(super) struct Facts<'a> {
     pub chunk: Chunk<'a>,
     pub pc_count: usize,
     pub captures: CaptureEffects,
-    /// Those of the input, before calls were put back in it: what a report of
-    /// them is checked against.
-    pub input_captures: Option<CaptureEffects>,
     pub globals: Arc<ast::ChunkGlobals>,
     pub inlined: Vec<bool>,
     pub contains_copies: Vec<bool>,
@@ -40,16 +37,12 @@ pub(super) struct Facts<'a> {
 impl<'a> Facts<'a> {
     pub fn build(
         input: VerifiedChunk<'a>,
-        analysis: bool,
         calls: Option<(copies::Assumed, &[usize])>,
-    ) -> Result<(Self, Option<RawUpvalueAnalysis>), DecompileFailure> {
+    ) -> Result<Self, DecompileFailure> {
         let mut chunk = input.into_chunk();
         if ast::env_flag!("MEDAL_DUMP_TYPES") {
             debug_dump_types(&chunk);
         }
-        // Observe the original VM instructions, before return normalization.
-        let raw = analysis.then(|| RawUpvalueAnalysis::build(&chunk));
-        let input_captures = analysis.then(|| CaptureEffects::build(&chunk));
         chunk.functions.iter_mut().for_each(unfold_returns::close_loops);
         let _timer = crate::prof::Timer::new(&crate::prof::SETUP);
         let n = chunk.functions.len();
@@ -123,7 +116,10 @@ impl<'a> Facts<'a> {
                 }
             }
         }
-        let captures = CaptureEffects::build(&chunk);
+        let mut captures = CaptureEffects::build(&chunk);
+        if chunk.version != 9 {
+            captures.readonly.clear();
+        }
         let globals = Arc::new(ast::ChunkGlobals {
             inlined_lines,
             line_owners,
@@ -147,13 +143,12 @@ impl<'a> Facts<'a> {
             "capture_readonly_refused",
             u64::from(captures.refusal.is_some()),
         );
-        Ok((
+        Ok(
             Self {
                 retained_calls: OnceCell::new(),
                 chunk,
                 pc_count,
                 captures,
-                input_captures,
                 globals,
                 inlined,
                 contains_copies,
@@ -163,8 +158,7 @@ impl<'a> Facts<'a> {
                 restored,
                 lines,
             },
-            raw,
-        ))
+        )
     }
 
     /// Only adaptive call recovery asks for this index. Retry attempts

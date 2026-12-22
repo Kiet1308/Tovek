@@ -35,6 +35,7 @@ mod observe;
 mod plan;
 mod present;
 mod recover;
+mod report;
 mod request;
 #[allow(dead_code)]
 mod run;
@@ -44,8 +45,11 @@ pub use schedule::BatchLimits;
 mod verify;
 
 pub use budget::Limits;
+#[doc(hidden)]
+pub use names::script_module_hint;
+pub(crate) use program::is_name;
 pub(crate) use input::validate_graph;
-pub use observe::{EngineReport, HelperArgument, HelperDecision, HelperMatch, Route};
+pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
 
 use crate::{DecompileArtifact, DecompileFailure, DecompileOptions};
 

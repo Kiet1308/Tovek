@@ -8,7 +8,7 @@ fn fixtures(bytes: &[u8]) -> Facts<'_> {
     let Input::Program(program) = Input::read(bytes, 1, Default::default()).unwrap() else {
         panic!()
     };
-    Facts::build(program, false, None).unwrap().0
+    Facts::build(program, None).unwrap()
 }
 
 fn declaration(i: usize) -> Declaration {
@@ -794,7 +794,7 @@ fn fuel_never_admits_a_partial_competition() {
     twin.binder = 99;
     let decls = [declaration(0), twin, declaration(1)];
     for (fuel, reason) in [(1, "search_budget"), (2, "ambiguous_helper")] {
-        let mut report = crate::engine::EngineReport::default();
+        let mut report = crate::engine::observe::EngineReport::default();
         let mut audit = Audit {
             report: Some(&mut report),
             declarations: &decls,
@@ -810,7 +810,7 @@ fn fuel_never_admits_a_partial_competition() {
 
 #[test]
 fn audit_capacity_cannot_turn_an_unchecked_guess_into_a_call() {
-    use crate::engine::EngineReport;
+    use crate::engine::observe::EngineReport;
     let mut report = EngineReport::default();
     for i in 0..1024 {
         report.helper(i, std::iter::empty(), std::iter::empty(), "test");

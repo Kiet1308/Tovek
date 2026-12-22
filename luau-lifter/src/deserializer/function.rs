@@ -241,7 +241,8 @@ impl Function {
             0 => (input, None),
             _ => {
                 let (input, line_gap_log2) = le_u8(input)?;
-                if usize::from(line_gap_log2) >= usize::BITS as usize {
+                // The VM shifts 32 bits.
+                if line_gap_log2 >= 32 {
                     return Err(nom::Err::Failure(nom::error::Error::new(
                         input,
                         nom::error::ErrorKind::Verify,

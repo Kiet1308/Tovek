@@ -17,3 +17,25 @@ fn constructor_methods_take_self() {
     assert!(source.contains("function Module:Connect("), "{source}");
     assert!(source.contains("return self:RemoteEvent("), "{source}");
 }
+
+fn decompile(bytecode: &[u8]) -> String {
+    luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles")
+}
+
+/// A script that returns a table of functions is a module. Compiled with
+/// `luau-compile --binary -O1 -g1`.
+#[test]
+fn a_returned_table_of_functions_is_a_module() {
+    let source = decompile(include_bytes!("fixtures/module_of_functions.luaubc"));
+    assert!(source.contains("local Module = {}\nModule.LIMIT = 3\n"), "{source}");
+    assert!(source.contains("\nfunction Module:open(") && source.contains("\nfunction Module:close("), "{source}");
+    assert!(source.trim_end().ends_with("return Module"), "{source}");
+}
+
+/// A record that is mostly data stays one.
+#[test]
+fn a_returned_record_with_functions_stays_one() {
+    let source = decompile(include_bytes!("fixtures/record_with_functions.luaubc"));
+    assert!(source.starts_with("return {\n\tName = \"kick\",\n"), "{source}");
+    assert!(source.contains("\tRun = function("), "{source}");
+}
