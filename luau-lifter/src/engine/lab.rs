@@ -27,6 +27,13 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
         "ssa-check" => functions(&chunk, key, |_, ir| {
             oracle::check(ir, &chunk.functions[ir.proto as usize]).map(|()| String::new())
         }),
+        "holds" => {
+            let program = Program::new(&chunk, key, false);
+            let slots = (0..program.protos.len() as u32).flat_map(|id| (0..program.slots(ProtoId(id)).len()).map(move |slot| (id, slot)));
+            Ok(slots.map(|(id, slot)| format!("p{id} u{slot} {:?} {:?}\n", program.holds(ProtoId(id), slot as u8), program.slots(ProtoId(id))[slot])).collect())
+        }
+        "regions" => regions(&chunk, key),
+        "native" => native(bytecode, key),
         "graph" => functions(&chunk, key, |_, ir| Ok(graph(ir))),
         "ir" => functions(&chunk, key, |_, ir| Ok(dump(ir))),
         _ => Err(format!("no mode {mode}")),
@@ -76,4 +83,81 @@ fn graph(ir: &ssa::Ir) -> String {
         format!("[{},{},{},\"{form}\",{edges:?}]", ir.ops[block.ops.start as usize].pc.0, block.live, last.pc.0)
     });
     format!("[{},[{}]]\n", ir.proto, blocks.collect::<Vec<_>>().join(","))
+}
+
+/// Which variable each value is, by the ranges of native code against those a
+/// debugger gets: a chunk that has both tells them twice.
+fn native(bytecode: &[u8], key: u8) -> Result<String, String> {
+    let read = |named: bool| match Input::read(bytecode, key, Default::default()) {
+        Ok(Input::Program(program)) => {
+            let mut chunk = program.into_chunk();
+            if !named {
+                chunk.functions.iter_mut().for_each(|function| function.debug_locals.clear());
+            }
+            chunk
+        }
+        _ => unreachable!("read before"),
+    };
+    let (named, plain) = (read(true), read(false));
+    let (named, plain) = (Program::new(&named, key, false), Program::new(&plain, key, false));
+    let mut workspace = Workspace::default();
+    let mut out = String::new();
+    for id in 0..named.protos.len() as u32 {
+        if named.ranges(ProtoId(id)).is_empty() || plain.ranges(ProtoId(id)).is_empty() {
+            continue;
+        }
+        let a = ssa::build(&named, ProtoId(id), &[], &mut workspace).map_err(|fault| fault.reason)?;
+        let b = ssa::build(&plain, ProtoId(id), &[], &mut workspace).map_err(|fault| fault.reason)?;
+        for (at, (x, y)) in a.values.iter().zip(&b.values).enumerate() {
+            let of = |ir: &ssa::Ir, value: &ssa::Value| value.range.known().then(|| ir.ranges[value.range.index()].end.0);
+            let (known, found) = (of(&a, x), of(&b, y));
+            let parameter = known == Some(a.code.len() as u32) && x.reg.0 < a.parameters;
+            let verdict = match (known, found) {
+                _ if parameter => continue,
+                (None, None) => "temporary",
+                (Some(x), Some(y)) if x == y => "variable",
+                (Some(_), None) => "MISSED",
+                (None, Some(_)) => "TAKEN",
+                _ => "OTHER",
+            };
+            out += &format!("{verdict} p{id} v{at} r{} {:?} line {}\n", x.reg.0, x.definition, a.maker(ssa::ValueId(at as u32)).map_or(0, |op| a.line(op)));
+        }
+        workspace.recycle(a);
+        workspace.recycle(b);
+    }
+    Ok(out)
+}
+
+/// Regions of every function as restored calls.
+fn regions(chunk: &Chunk, key: u8) -> Result<String, String> {
+    let program = Program::new(chunk, key, false);
+    let mut workspace = Workspace::default();
+    let mut tried = 0;
+    // Any numbers do, if they are the same next time.
+    let mut random = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |below: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % below as u64) as u32
+    };
+    for (id, function) in chunk.functions.iter().enumerate() {
+        let id = ProtoId(id as u32);
+        let whole = ssa::build(&program, id, &[], &mut workspace).map_err(|fault| fault.reason)?;
+        for _ in 0..12 {
+            let start = next(whole.ops.len());
+            let end = start + 1 + next(24);
+            if end as usize >= whole.ops.len() {
+                continue;
+            }
+            let Some(call) = oracle::region(&whole, ssa::OpId(start), ssa::OpId(end)) else { continue };
+            tried += 1;
+            let calls = [call];
+            let cut = ssa::build(&program, id, &calls, &mut Workspace::default())
+                .map_err(|fault| format!("{} at {} in {}: {:?}", fault.reason, fault.pc.0, id.0, calls[0]))?;
+            oracle::compare_region(&whole, &cut, function).map_err(|error| format!("{error} in {}: {:?}", id.0, calls[0]))?;
+        }
+        workspace.recycle(whole);
+    }
+    Ok(format!("{tried}\n"))
 }
