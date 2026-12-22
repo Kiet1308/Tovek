@@ -27,6 +27,15 @@ const STATEMENT: u16 = 24;
 /// Deeper expressions are split.
 const DEEP: u8 = 100;
 
+/// A value that may stand at its reader.
+struct Asked {
+    maker: OpId,
+    end: OpId,
+    reader: OpId,
+    value: ValueId,
+    seen: Seen,
+}
+
 impl Walk<'_, '_> {
     /// Whether a value that is whole at `end` stands at its reader, and if so,
     /// whether it is an operand in the source for certain.
@@ -48,7 +57,7 @@ impl Walk<'_, '_> {
         }
         if made != read && !self.plan.straight(made, read)
             || seen.depth >= DEEP
-            || self.reads_badly(maker, reader, value, seen)
+            || self.reads_badly(maker, reader, value)
         {
             return None;
         }
@@ -72,14 +81,17 @@ impl Walk<'_, '_> {
         if evidence == Frame::Operand || waits.is_some_and(|waiting| waiting.pending > end) {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
-        let (line, below) = (ir.line(maker), ir.line(reader));
+        // The words of a call put back have the lines of its function.
+        let restored = [maker, reader].iter().any(|&op| matches!(ir.op(op).form, Form::Restored(_)));
+        let (line, below) = if restored { (0, 0) } else { (ir.line(maker), ir.line(reader)) };
         let above = line != 0 && line < self.first_line(reader, below, maker);
         // A condition holds no statement but in its first block.
         if self.in_condition(made) {
             return Some(false);
         }
-        if evidence == Frame::Variable || above || below == 0 && self.is_held(value, reader) {
-            return self.reads_well(maker, reader, value, seen, waits).then_some(false);
+        if evidence == Frame::Variable || above || ir.lines.is_empty() && self.is_held(value, reader) {
+            let asked = Asked { maker, end, reader, value, seen: *seen };
+            return self.reads_well(&asked, waits).then_some(false);
         }
         (!self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
     }
@@ -90,7 +102,7 @@ impl Walk<'_, '_> {
     }
 
     /// Where a value would change what is said, or look strange.
-    fn reads_badly(&self, maker: OpId, reader: OpId, value: ValueId, seen: &Seen) -> bool {
+    fn reads_badly(&self, maker: OpId, reader: OpId, value: ValueId) -> bool {
         let ir = self.ir;
         let first = ir.operands(reader).first() == Some(&value);
         let table = self.is_table(maker);
@@ -106,7 +118,6 @@ impl Walk<'_, '_> {
             }
             _ => false,
         };
-        let _ = seen;
         table && used
     }
 
@@ -123,9 +134,13 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// F1, but that `x = v + b` into an old `x` below says nothing.
+    /// F1, but that `x = v + b` into an old `x` below says nothing, nor does
+    /// the table of `t[k] += v`, which stays for the store.
     fn frame(&self, value: ValueId, reader: OpId) -> Frame {
         let op = self.ir.op(reader);
+        if self.is_compound(reader) {
+            return Frame::Open;
+        }
         let stores = op.writes.len() == 1
             && op.code != LOP_MOVE
             && self.variables.takes_several(self.plan.variable[op.writes.start as usize]);
@@ -133,6 +148,25 @@ impl Walk<'_, '_> {
             Frame::Operand if stores && !framed(self.ir, reader, value) => Frame::Open,
             evidence => evidence,
         }
+    }
+
+    /// Whether an operation reads the old value of a compound assignment.
+    fn is_compound(&self, read: OpId) -> bool {
+        let ir = self.ir;
+        let mut reader = read;
+        for _ in 0..3 {
+            if !matches!(self.plan.acts[reader.index()], Act::Place | Act::Forward) || ir.op(reader).writes.len() != 1 {
+                return false;
+            }
+            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+            if !reader.known() {
+                return false;
+            }
+            if let Act::Compound { read: old } = self.plan.acts[reader.index()] {
+                return old == read;
+            }
+        }
+        false
     }
 
     /// F2, without lines: whether the register is still taken when the next
@@ -192,13 +226,18 @@ impl Walk<'_, '_> {
     }
 
     /// P2: whether what may well be a variable reads better in place.
-    fn reads_well(&mut self, maker: OpId, reader: OpId, value: ValueId, seen: &Seen, waits: Option<Waiting>) -> bool {
+    fn reads_well(&self, asked: &Asked, waits: Option<Waiting>) -> bool {
         let ir = self.ir;
+        let &Asked { maker, end, reader, value, seen } = asked;
         if ir.op(maker).closure.known() {
             return self.named_by_reader(maker, reader);
         }
-        if self.has_name(value) {
+        if self.has_name(value) || self.takes_parentheses(maker, reader) {
             return false;
+        }
+        // The key says what it is.
+        if self.is_table(maker) && self.stored_by_name(reader, value) && self.is_next(end, reader) {
+            return true;
         }
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
@@ -216,6 +255,32 @@ impl Walk<'_, '_> {
             at = self.waiting(waiting.below).copied();
         }
         nodes <= STATEMENT
+    }
+
+    /// Whether no statement stands between a value and its reader.
+    fn is_next(&self, end: OpId, reader: OpId) -> bool {
+        let between = end.index() + 1..reader.index();
+        between.len() < 256
+            && self.plan.acts[between].iter().all(|act| !matches!(act, Act::Store | Act::Statement | Act::Multiple(_)))
+    }
+
+    /// `pairs((f()))`: the last operand of a call would give all it has.
+    fn takes_parentheses(&self, maker: OpId, mut reader: OpId) -> bool {
+        let ir = self.ir;
+        if !matches!(ir.op(maker).code, LOP_CALL | LOP_NAMECALL) || ir.op(maker).builtin.is_some() {
+            return false;
+        }
+        let mut value = ValueId(ir.op(maker).writes.start);
+        while self.plan.acts[reader.index()] == Act::Forward {
+            value = ValueId(ir.op(reader).writes.start);
+            reader = self.operands.reader[value.index()];
+        }
+        let op = ir.op(reader);
+        matches!(op.code, LOP_CALL | LOP_NAMECALL | LOP_SETLIST)
+            && op.reads.len() > 1
+            && op.builtin.is_none()
+            && !op.consumes.known()
+            && ir.operands(reader).last() == Some(&value)
     }
 
     /// `` `a{b}` `` is a call of `format` on the text.
@@ -327,6 +392,7 @@ pub(super) fn evidence(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
             let same = frame(ir, reader).is_some_and(|(base, _)| base == reg.0.saturating_add(2));
             if object && same { Frame::Operand } else { Frame::Variable }
         }
+        _ if matches!(op.form, Form::Restored(_)) => Frame::Open,
         // The fast path of a library call reads a variable where it is.
         LOP_CALL if op.form == Form::Plain => Frame::Variable,
         LOP_SETLIST | LOP_CONCAT => Frame::Open,

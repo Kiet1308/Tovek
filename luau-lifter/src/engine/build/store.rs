@@ -212,11 +212,17 @@ impl Builder<'_, '_> {
         let stores = &plan.stores[stores.range()];
         let of = |builder: &Self, store: OpId| ValueId(builder.ir.op(store).writes.start);
         let declares = stores.iter().all(|&store| {
-            self.ir.op(store).code == LOP_MOVE && (self.declares(of(self, store), id) || self.declares(of(self, store), store))
+            !self.ir.op(store).writes.is_empty() && (self.declares(of(self, store), id) || self.declares(of(self, store), store))
         });
         let base = self.work.list.len();
         for &store in stores {
-            let target = self.target(store);
+            let target = if Multiple::makes(self.ir, store) {
+                let local = self.stored_in(of(self, store));
+                self.tree.locals[local.index()].assigned = true;
+                Expr::Local(local)
+            } else {
+                self.target(store)
+            };
             let target = self.push(target, Lines::default());
             self.work.list.push(target);
         }
@@ -229,7 +235,11 @@ impl Builder<'_, '_> {
             self.work.list.push(value);
         } else {
             for &store in stores {
-                let value = self.read(store, self.ir.op(store).reads.len() - 1);
+                let value = if Multiple::makes(self.ir, store) {
+                    self.value(store)
+                } else {
+                    self.read(store, self.ir.op(store).reads.len() - 1)
+                };
                 self.work.list.push(value);
             }
             // As many values as targets: each is one.

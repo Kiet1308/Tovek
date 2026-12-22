@@ -224,12 +224,17 @@ impl Checker<'_, '_> {
             return self.fault(id, "an assignment the plan does not have");
         };
         let stores = &plan.stores[stores.range()];
-        if stores.last() != Some(&id) || !stores.is_sorted_by(|a, b| a < b) {
+        if stores.iter().max() != Some(&id) || call.known() && !stores.is_sorted_by(|a, b| a < b) {
             return self.fault(id, "an assignment with its stores in another order");
         }
         let moved = |store: OpId| ValueId(ir.op(store).writes.start);
         for &store in stores {
             match ir.op(store).code {
+                _ if Multiple::makes(ir, store) && !call.known() => {
+                    if !plan.variable[moved(store).index()].known() || matches!(ir.op(store).form, Form::Dead | Form::For { .. }) {
+                        return self.fault(store, "an assignment to nothing");
+                    }
+                }
                 LOP_MOVE if plan.variable[moved(store).index()].known() && ir.op(store).form != Form::Dead => {}
                 LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
                     for at in 0..ir.op(store).reads.len() - 1 {
@@ -253,6 +258,10 @@ impl Checker<'_, '_> {
             self.run(call)?;
         } else {
             for &store in stores {
+                if Multiple::makes(ir, store) {
+                    self.run(store)?;
+                    continue;
+                }
                 let at = ir.op(store).reads.len() - 1;
                 if self.operand(store, at)? {
                     // Each value has a register of its own before the first store.
@@ -263,7 +272,7 @@ impl Checker<'_, '_> {
         }
         // `local a, b = b, a`: all of them begin here or none does.
         let mut begin = 0;
-        for &store in stores.iter().filter(|&&store| ir.op(store).code == LOP_MOVE) {
+        for &store in stores.iter().filter(|&&store| !ir.op(store).writes.is_empty()) {
             let var = plan.variable[moved(store).index()];
             if matches!(plan.vars[var.index()].home, Home::At(at) if at == id || at == store) {
                 self.declare(var, id)?;
@@ -274,6 +283,10 @@ impl Checker<'_, '_> {
             return self.fault(id, "`local` in front of some of the targets");
         }
         for &store in stores {
+            if Multiple::makes(ir, store) {
+                self.store(moved(store), store)?;
+                continue;
+            }
             self.runs(store)?;
             if ir.op(store).code == LOP_MOVE {
                 self.store(moved(store), store)?;

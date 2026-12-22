@@ -1,7 +1,346 @@
-//! Stores that are one statement together: `t.n += 1`, `a, b = f()`, `a, b = b, a`.
+//! Stores that are one statement together. `t[k] += v` evaluates the table and
+//! the key once, for two operations. `a, b = f()` moves the results of a call
+//! down to where they belong. `a, b = b, a` keeps a value in a register above
+//! while the variable it was in is stored, and the values of `t.x, t.y = v, w`
+//! are all there before the first store.
 
-use super::{variables::Variables, *};
+use super::{operands::framed, webs::Webs, *};
+use crate::{engine::program::Ops, instruction::Instruction, op_code::OpCode::*};
 
-pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, variables: &Variables, plan: &mut Plan) {
-    let _ = (ir, operands, variables, plan);
+const ARITHMETIC: Ops = Ops::of(&[
+    LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK,
+    LOP_POWK, LOP_IDIVK, LOP_CONCAT,
+]);
+
+/// More targets read better as statements.
+const TARGETS: usize = 4;
+
+/// How far a value kept for later may stand from its store.
+const NEAR: u32 = 32;
+
+pub(super) struct Finder<'x, 'a> {
+    pub ir: &'x Ir<'a>,
+    pub operands: &'x mut Operands,
+    pub webs: &'x mut Webs,
+    pub plan: &'x mut Plan,
+    /// By value, if there are choices: only an operand of one of them.
+    pub inner: &'x [bool],
+}
+
+impl Finder<'_, '_> {
+    pub(super) fn find(&mut self) {
+        let ir = self.ir;
+        // The stores of a run that was looked at already.
+        let mut done = OpId(0);
+        for at in 0..ir.ops.len() as u32 {
+            let id = OpId(at);
+            let op = ir.op(id);
+            match op.code {
+                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN if self.plan.acts[id.index()] == Act::Statement => {
+                    self.compound(id);
+                    if id >= done {
+                        done = self.targets(id);
+                    }
+                }
+                LOP_CALL | LOP_NAMECALL if op.writes.len() > 1 => done = done.max(self.results(id)),
+                LOP_MOVE if id >= done => {
+                    if let Some(end) = self.exchange(id) {
+                        done = end;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether an operation stores its one result into a variable.
+    fn stores(&self, id: OpId) -> bool {
+        let op = self.ir.op(id);
+        op.writes.len() == 1 && {
+            let value = op.writes.start as usize;
+            match self.plan.acts[id.index()] {
+                Act::Store => true,
+                Act::Place => self.ir.values[value].joined != 0 && self.inner.get(value) != Some(&true),
+                _ => false,
+            }
+        }
+    }
+
+    /// The operation that makes a value which stands at its one reader.
+    fn placed(&self, value: ValueId) -> Option<OpId> {
+        let maker = self.ir.maker(value)?;
+        let stands = matches!(self.plan.acts[maker.index()], Act::Place | Act::Forward | Act::Literal(_));
+        (stands && !self.operands.forced[value.index()] && self.operands.uses[value.index()] == 1).then_some(maker)
+    }
+
+    /// `t[k] = t[k] + v` where the table was looked up once.
+    fn compound(&mut self, store: OpId) {
+        let ir = self.ir;
+        let operands = ir.operands(store);
+        let Some((&value, places)) = operands.split_last() else { return };
+        let Some(maker) = self.placed(value).filter(|&maker| ARITHMETIC.has(ir.op(maker).code)) else { return };
+        let Some(mut read) = self.placed(ir.operands(maker)[0]) else { return };
+        if self.plan.acts[read.index()] == Act::Forward {
+            let Some(copied) = self.placed(ir.operands(read)[0]) else { return };
+            read = copied;
+        }
+        let same = match (ir.word(store), ir.word(read)) {
+            (Instruction::BC { op_code: LOP_SETTABLE, .. }, Instruction::BC { op_code: LOP_GETTABLE, .. }) => true,
+            (
+                Instruction::BC { op_code: LOP_SETTABLEN, c, .. },
+                Instruction::BC { op_code: LOP_GETTABLEN, c: d, .. },
+            ) => c == d,
+            _ => {
+                let name = |op: OpId| match ir.constant(op) {
+                    Some(&crate::deserializer::constant::Constant::String(name)) => Some(name),
+                    _ => None,
+                };
+                (ir.op(store).code, ir.op(read).code) == (LOP_SETTABLEKS, LOP_GETTABLEKS) && name(store) == name(read)
+            }
+        };
+        if !same || self.plan.acts[read.index()] != Act::Place || ir.operands(read) != places {
+            return;
+        }
+        // What no variable holds stands in place for the two.
+        for &place in places {
+            let Some(maker) = ir.maker(place).filter(|&maker| ir.op(maker).writes.len() == 1) else { continue };
+            let only = self.operands.uses[place.index()] == 2
+                && ir.value(place).joined == 0
+                && !self.operands.captured[place.index()]
+                && !self.operands.shared[place.index()]
+                && !ir.value(place).range.known()
+                && self.plan.acts[maker.index()] == Act::Store
+                && ir.op(maker).code != LOP_MOVE;
+            if only {
+                self.operands.uses[place.index()] = 1;
+                self.operands.reader[place.index()] = read;
+                self.operands.forced[place.index()] = false;
+                self.plan.acts[maker.index()] = Act::Place;
+            }
+        }
+        self.plan.acts[store.index()] = Act::Compound { read };
+    }
+
+    /// A run of stores into tables whose values were all there before the first
+    /// of them. Gives the end of the run.
+    fn targets(&mut self, first: OpId) -> OpId {
+        let ir = self.ir;
+        let mut end = first;
+        while let Some(op) = ir.ops.get(end.index())
+            && matches!(op.code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN)
+            && self.plan.acts[end.index()] == Act::Statement
+            && op.block == ir.op(first).block
+        {
+            end.0 += 1;
+        }
+        let count = (end.0 - first.0) as usize;
+        if !(2..=TARGETS).contains(&count) {
+            return end;
+        }
+        let mut last: Option<(Reg, OpId)> = None;
+        for store in (first.0..end.0).map(OpId) {
+            let &value = ir.operands(store).last().expect("a store has a value");
+            let Some(maker) = self.placed(value) else { return end };
+            let (line, stored) = (ir.line(maker), ir.line(store));
+            let reg = ir.value(value).reg;
+            // A line above would make it a variable.
+            if maker > first
+                || line != 0 && line < stored
+                || last.is_some_and(|(before, made)| reg.0 != before.0.wrapping_add(1) || made > maker)
+                || (first.0..store.0).any(|other| self.is_same_place(OpId(other), store))
+            {
+                return end;
+            }
+            last = Some((reg, maker));
+        }
+        let start = self.plan.stores.len();
+        self.plan.stores.extend((first.0..end.0).map(OpId));
+        self.assign(start, OpId::NONE);
+        end
+    }
+
+    fn is_same_place(&self, a: OpId, b: OpId) -> bool {
+        let ir = self.ir;
+        let (x, y) = (ir.operands(a), ir.operands(b));
+        ir.op(a).code == ir.op(b).code
+            && x[..x.len() - 1] == y[..y.len() - 1]
+            && match (ir.word(a), ir.word(b)) {
+                (Instruction::BC { c, aux, op_code, .. }, Instruction::BC { c: d, aux: other, .. }) => {
+                    if op_code == LOP_SETTABLEN { c == d } else { op_code == LOP_SETTABLE || aux == other }
+                }
+                _ => true,
+            }
+    }
+
+    /// `a, b = f()`: every result that is read is moved to its target at once.
+    /// Gives the end of the moves.
+    fn results(&mut self, call: OpId) -> OpId {
+        let ir = self.ir;
+        let op = ir.op(call);
+        if self.plan.acts[call.index()] != Act::Store {
+            return call;
+        }
+        let used = |at: usize| self.operands.used(ir, ValueId(at as u32));
+        let count = op.writes.range().take_while(|&value| used(value)).count();
+        if count == 0 || op.writes.range().skip(count).any(used) {
+            return call;
+        }
+        for (at, value) in op.writes.range().take(count).enumerate() {
+            let store = OpId(call.0 + 1 + at as u32);
+            let moved = ir.ops.get(store.index()).is_some_and(|next| {
+                next.block == op.block
+                    && ir.operands(store).last() == Some(&ValueId(value as u32))
+                    && match next.code {
+                        LOP_MOVE => {
+                            let to = ValueId(next.writes.start);
+                            let copied = self.plan.acts[store.index()] == Act::Forward
+                                && !framed(ir, self.operands.reader[to.index()], to);
+                            (copied || self.stores(store)) && ir.value(to).reg < ir.values[value].reg
+                        }
+                        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
+                            self.plan.acts[store.index()] == Act::Statement
+                        }
+                        _ => false,
+                    }
+            });
+            let once = self.operands.uses[value] == 1 && ir.values[value].joined == 0 && !self.operands.shared[value];
+            if !moved || !once || self.operands.captured[value] || ir.values[value].range.known() {
+                return call;
+            }
+        }
+        let start = self.plan.stores.len();
+        self.plan.stores.extend((0..count as u32).map(|at| OpId(call.0 + 1 + at)));
+        self.operands.forced[op.writes.range()].fill(false);
+        self.plan.acts[call.index()] = Act::Place;
+        for at in 0..if count == 1 { 0 } else { count as u32 } {
+            for value in ir.op(OpId(call.0 + 1 + at)).writes.range() {
+                self.operands.forced[value] = true;
+                self.plan.acts[call.index() + 1 + at as usize] = Act::Store;
+            }
+        }
+        if count == 1 {
+            // One result alone is an operand like any other.
+            self.plan.stores.truncate(start);
+        } else {
+            self.assign(start, call);
+        }
+        OpId(call.0 + 1 + count as u32)
+    }
+
+    /// A value is kept in a register above while its variable is stored, and
+    /// then goes down to a variable: all the stores up to there are one.
+    fn exchange(&mut self, last: OpId) -> Option<OpId> {
+        let ir = self.ir;
+        let end = self.kept(last)?;
+        let first = end;
+        // The stores between belong to it, and so do more values kept.
+        let mut stores: Vec<(OpId, OpId)> = vec![(first, last)];
+        let mut at = first.0 + 1;
+        let mut end = last;
+        while at <= end.0 {
+            let id = OpId(at);
+            at += 1;
+            let op = ir.op(id);
+            if id == last || op.form == Form::Dead {
+                continue;
+            }
+            match self.plan.acts[id.index()] {
+                Act::Nothing | Act::Forward => continue,
+                _ if self.stores(id) => {
+                    if stores.iter().all(|&(_, store)| store != id) {
+                        stores.push((id, id));
+                    }
+                }
+                Act::Place if op.writes.len() == 1 => {
+                    // An operand of one of them; one read behind is kept too.
+                    let reader = self.operands.reader[op.writes.start as usize];
+                    if reader > end && self.kept(reader) == Some(id) && reader.0 == end.0 + 1 {
+                        end = reader;
+                    }
+                    if reader > end {
+                        return None;
+                    }
+                    if reader.known()
+                        && self.goes_down(reader)
+                        && self.placed(ValueId(op.writes.start)) == Some(id)
+                        && reader != last
+                    {
+                        stores.push((id, reader));
+                    }
+                    continue;
+                }
+                _ => return None,
+            }
+        }
+        // Every value is what the variables held before the first store.
+        let stored =
+            |value: ValueId| ir.maker(value).is_some_and(|maker| stores.iter().any(|&(_, store)| store == maker));
+        let reads = (first.0..=end.0).flat_map(|at| ir.operands(OpId(at)));
+        if !(2..=TARGETS).contains(&stores.len()) || reads.into_iter().any(|&read| stored(read)) {
+            return None;
+        }
+        stores.sort_unstable();
+        // They are the variables that were read, not new ones.
+        let shared = |&(_, store): &(OpId, OpId)| self.operands.shared[ir.op(store).writes.start as usize];
+        if stores.iter().any(shared) {
+            return None;
+        }
+        for &(_, store) in &stores {
+            let value = ValueId(ir.op(store).writes.start);
+            let old = (first.0..=end.0)
+                .flat_map(|at| ir.operands(OpId(at)))
+                .find(|&&read| ir.value(read).reg == ir.value(value).reg && !self.operands.captured[read.index()]);
+            if let Some(&old) = old
+                && !self.operands.captured[value.index()]
+            {
+                self.webs.join(old, value);
+            }
+            self.operands.forced[value.index()] = true;
+        }
+        let start = self.plan.stores.len();
+        self.plan.stores.extend(stores.iter().map(|&(_, store)| store));
+        self.assign(start, OpId::NONE);
+        Some(OpId(end.0 + 1))
+    }
+
+    fn goes_down(&self, copy: OpId) -> bool {
+        let ir = self.ir;
+        ir.op(copy).code == LOP_MOVE
+            && ir.op(copy).form == Form::Plain
+            && ir.values[ir.op(copy).writes.start as usize].reg < ir.value(ir.operands(copy)[0]).reg
+    }
+
+    /// The operation that makes the value a MOVE takes down to its variable, if
+    /// a variable that value was read from is stored in between.
+    fn kept(&self, copy: OpId) -> Option<OpId> {
+        let ir = self.ir;
+        if !self.stores(copy) || !self.goes_down(copy) {
+            return None;
+        }
+        let maker = self.placed(ir.operands(copy)[0])?;
+        if ir.op(maker).block != ir.op(copy).block || copy.0 - maker.0 > NEAR || copy.0 == maker.0 + 1 {
+            return None;
+        }
+        let reads =
+            |reg: Reg| ir.operands(maker).iter().any(|&read| ir.value(read).reg == reg && !framed(ir, maker, read));
+        let between = (maker.0 + 1..copy.0).map(OpId);
+        let mut stores = between.filter(|&id| self.stores(id));
+        stores.any(|id| reads(ir.values[ir.op(id).writes.start as usize].reg)).then_some(maker)
+    }
+
+    /// One statement of the stores noted from `start` on.
+    fn assign(&mut self, start: usize, call: OpId) {
+        self.plan.multiples.push(Multiple { stores: Span::between(start, self.plan.stores.len()), call });
+    }
+}
+
+/// The members say nothing by themselves, but for the last.
+pub(super) fn finish(plan: &mut Plan) {
+    for (at, assignment) in plan.multiples.iter().enumerate() {
+        let stores = &plan.stores[assignment.stores.range()];
+        let last = stores.iter().copied().max().expect("two stores or more");
+        for &store in stores {
+            plan.acts[store.index()] = if store == last { Act::Multiple(at as u32) } else { Act::Nothing };
+        }
+    }
 }
