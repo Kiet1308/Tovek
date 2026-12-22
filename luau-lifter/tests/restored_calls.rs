@@ -167,3 +167,14 @@ fn results_and_arguments_keep_their_values_on_the_way() {
         "{source}"
     );
 }
+
+/// `put` compares with 0, and that is loaded first. `once` leaves nothing where
+/// it is called without its second argument, so the 0 could be such a call.
+#[test]
+fn a_constant_that_a_copy_loads_is_no_call_of_another_function() {
+    let bytecode = include_bytes!("fixtures/constant_of_a_copy.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default())
+        .expect("fixture decompiles");
+    assert!(source.contains("v[i] = put(p) -- inferred equivalent call"), "{source}");
+    assert!(!source.contains("once(0)"), "{source}");
+}
