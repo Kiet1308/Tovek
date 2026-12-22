@@ -50,6 +50,8 @@ const NESTED: usize = 4;
 /// So many tests of one thing in a row are a chain even where a line lies
 /// between them.
 const ROW: u32 = 4;
+/// Beyond so many lines more even one statement is long.
+const SHORT: u32 = 6;
 /// Below as many parts a value and its default read well on one line.
 const DEFAULT: u32 = 10;
 /// Guards join up to so many tests, and up to that many nodes.
@@ -968,6 +970,14 @@ impl Shaper<'_> {
         if body.is_empty() || self.leaves(body) {
             return false;
         }
+        // A short statement below its test needs no guard, unless that says
+        // what is not so.
+        let Closed { span, .. } = self.closed[body.start as usize];
+        let denied = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
+            if matches!(self.tree.expr(value), Expr::And(_) | Expr::Or(_)));
+        if draft.size <= 2 && !denied && span.last - span.first <= SHORT {
+            return false;
+        }
         let known = draft.span.known();
         let one = [test];
         let mut guards = Vec::new();
@@ -986,6 +996,7 @@ impl Shaper<'_> {
             } else if known {
                 // `continue` and `end` take two lines between a test and what
                 // follows it.
+                let mut above = 0;
                 for (at, &operand) in operands.iter().enumerate() {
                     let next = match operands.get(at + 1) {
                         Some(&next) => lines_in(self.tree, next).first,
@@ -997,11 +1008,19 @@ impl Shaper<'_> {
                     };
                     // A name has no line, the jump has.
                     let named = count == 1 && matches!(self.tree.expr(bare), Expr::Local(_));
-                    let last = if named { line } else { lines_in(self.tree, operand).last };
+                    let own = if named { line } else { lines_in(self.tree, operand).last };
+                    above = own.max(above);
+                    // A call put back has no line that tells: as the last part it
+                    // stands on that of the one before.
+                    let last = if at + 1 == count { above } else { own };
                     if last != 0 && next > last + 2 {
                         guards.push(from..at + 1);
                         from = at + 1;
                     }
+                }
+                if above == 0 && long {
+                    guards.push(0..count);
+                    from = count;
                 }
             } else if long {
                 guards.push(0..1);
