@@ -388,7 +388,9 @@ impl Builder<'_, '_> {
             self.finish_choice(id);
         }
         match self.plan.ends[block.index()] {
-            End::Next | End::Operand | End::Header | End::Step => {}
+            End::Next | End::Operand | End::Step => {}
+            // The lines of a test are none of the first statement below it.
+            End::Header => self.seen = Lines::default(),
             End::Choose(id) => {
                 let choice = self.plan.choices[id.index()];
                 if choice.last == block {
@@ -400,6 +402,7 @@ impl Builder<'_, '_> {
             End::If { test, arm: _, split, after } => {
                 let start = self.work.drafts.len();
                 self.work.open.push(Open::If { test, head: op, split, after, start, other: None });
+                self.seen = Lines::default();
             }
             End::Leave { how, test } => self.leave(how, test, op),
             End::Idle(test) => {
@@ -407,7 +410,10 @@ impl Builder<'_, '_> {
                     self.close_idle(test, op);
                 }
             }
-            End::For => self.open_for(op),
+            End::For => {
+                self.open_for(op);
+                self.seen = Lines::default();
+            }
             End::Return => {
                 let list = self.returned(op);
                 // Off the end of the function control returns anyway.
@@ -482,7 +488,7 @@ impl Builder<'_, '_> {
                 let left = self.chosen(value);
                 let right = self.push(Expr::Nil, Lines::default());
                 let test = self.push(Expr::Binary { op: Binary::Equal, left, right }, Lines::default());
-                self.guard(test, body);
+                self.enclose_if(test, body);
             }
             How::Repeat => self.fail(self.op, "a statement on several ways"),
             How::Flag(var) => {
@@ -496,19 +502,9 @@ impl Builder<'_, '_> {
                 );
                 let value = self.local(flag);
                 let test = self.negate(value);
-                self.guard(test, body + 1);
+                self.enclose_if(test, body + 1);
             }
         }
-    }
-
-    /// `if test then` around the drafts from `start` on.
-    fn guard(&mut self, test: Id, start: usize) {
-        let (span, size) = (self.span_from(start), self.size_from(start) + 1);
-        let body = self.close_block(start, Around::Arm);
-        self.tree.arms.push(Arm { test, body, line: 0 });
-        let arms = List { start: self.tree.arms.len() as u32 - 1, len: 1 };
-        let stmt = Stmt::If { arms, other: List::EMPTY };
-        self.work.drafts.push(Draft { stmt, lines: Lines::default(), span, size, leaves: false });
     }
 
     fn open_for(&mut self, header: OpId) {
