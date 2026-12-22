@@ -70,6 +70,8 @@ mod fastcall_arguments;
 mod final_ast_presentation;
 #[path = "fresh_closure_o1_gate.rs"]
 mod fresh_closure_o1_gate;
+#[path = "functions_nothing_creates.rs"]
+mod functions_nothing_creates;
 #[path = "game_script_failures.rs"]
 mod game_script_failures;
 #[path = "generic_for_local.rs"]
@@ -124,12 +126,16 @@ mod number_builtin_arguments;
 mod numeric_loop_return;
 #[path = "observer_capture.rs"]
 mod observer_capture;
+#[path = "options.rs"]
+mod options;
 #[path = "record_layout.rs"]
 mod record_layout;
 #[path = "register_of_a_dead_local.rs"]
 mod register_of_a_dead_local;
 #[path = "register_phi_webs.rs"]
 mod register_phi_webs;
+#[path = "reports.rs"]
+mod reports;
 #[path = "restored_calls.rs"]
 mod restored_calls;
 #[path = "return_guard.rs"]
@@ -150,6 +156,8 @@ mod source_layout;
 mod source_locals;
 #[path = "tables_filled_by_stores.rs"]
 mod tables_filled_by_stores;
+#[path = "tables_on_lines.rs"]
+mod tables_on_lines;
 #[path = "template_repeated_key.rs"]
 mod template_repeated_key;
 #[path = "traceback_helper_kept.rs"]

@@ -29,7 +29,7 @@ impl Builder<'_, '_> {
         for at in op.writes.range() {
             self.work.built[at] = value;
         }
-        if op.writes.is_empty() && op.produces.known() {
+        if op.produces.known() {
             self.work.packs[op.produces.index()] = value;
         }
     }

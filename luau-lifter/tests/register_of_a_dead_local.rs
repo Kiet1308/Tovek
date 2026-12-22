@@ -22,8 +22,8 @@ fn roblox_bytecode_gives_each_unrelated_value_its_own_local() {
     // Two lookups by different names are two locals, each named for its own.
     assert!(source.contains("local SetPointer = script.Parent:FindFirstChild(\"SetPointer\")"), "{source}");
     assert!(source.contains("local SetLook = script.Parent:FindFirstChild(\"SetLook\")"), "{source}");
-    // The same function making the value again is the same local stored again.
-    assert!(source.contains("\ncount = Sift.count(Sift)"), "{source}");
+    // Nothing reads the first count any more: two locals say more than one.
+    assert!(source.contains("\nlocal count = Sift.count(Flags)\nprint(count)\nlocal count2 = Sift.count(Sift)\n"), "{source}");
 }
 
 #[test]
@@ -31,5 +31,5 @@ fn stock_bytecode_keeps_the_assignment_it_was() {
     let source = decompile(include_bytes!("fixtures/register_of_a_dead_local.luaubc"), 1);
     assert!(source.contains(" = setmetatable({}, { __mode = \"k\" })"), "{source}");
     assert!(!source.contains("local ReplicatedStorage"), "{source}");
-    assert!(source.contains("\ncount = Sift.count(Sift)"), "{source}");
+    assert!(source.contains("\nv2 = script.Parent:FindFirstChild(\"SetLook\")\n"), "{source}");
 }

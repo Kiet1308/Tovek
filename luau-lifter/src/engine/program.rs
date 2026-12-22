@@ -655,8 +655,38 @@ fn texts(strings: &[&[u8]]) -> Texts {
 }
 
 /// Whether source can call something so.
-pub(in crate::engine) fn is_name(name: &[u8]) -> bool {
-    std::str::from_utf8(name).is_ok_and(ast::valid_source_name)
+pub(crate) fn is_name(name: &[u8]) -> bool {
+    let [first, rest @ ..] = name else { return false };
+    (first.is_ascii_alphabetic() || *first == b'_')
+        && rest.iter().all(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        && !(name.len() <= 8 && is_keyword(name))
+}
+
+fn is_keyword(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"and"
+            | b"break"
+            | b"do"
+            | b"else"
+            | b"elseif"
+            | b"end"
+            | b"false"
+            | b"for"
+            | b"function"
+            | b"if"
+            | b"in"
+            | b"local"
+            | b"nil"
+            | b"not"
+            | b"or"
+            | b"repeat"
+            | b"return"
+            | b"then"
+            | b"true"
+            | b"until"
+            | b"while"
+    )
 }
 
 /// The globals every environment has from the start, without the libraries.

@@ -578,10 +578,6 @@ fn parse_engine(value: &str) -> luau_lifter::engine::Engine {
 }
 
 fn finish(code: i32) -> ! {
-    if let Err(error) = luau_lifter::profile::write_json() {
-        eprintln!("write pass profile: {error}");
-        std::process::exit(if code == 0 { 2 } else { code });
-    }
     if let Err(error) = luau_lifter::stats::write_json() {
         eprintln!("write stats: {error}");
         std::process::exit(if code == 0 { 2 } else { code });

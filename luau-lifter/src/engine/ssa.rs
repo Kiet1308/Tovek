@@ -379,6 +379,21 @@ pub(in crate::engine) struct Ir<'a> {
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
+    /// A restored call names this function: Luau copies it there again, and what
+    /// is an upvalue here is a register then.
+    pub copied: bool,
+    /// The words that have a line of a function Luau copied.
+    pub foreign: Vec<Foreign>,
+}
+
+/// The words of a copy, and those behind it up to where the compiler set
+/// another line.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Foreign {
+    start: u32,
+    end: u32,
+    /// The lines the call may stand on.
+    lines: (u32, u32),
 }
 
 impl Ir<'_> {
@@ -456,7 +471,58 @@ impl<'a> Ir<'a> {
     }
 
     /// The line an operation starts on, 0 if unknown.
+    /// The line of an operation, 0 if nothing tells: without lines, and where a
+    /// function was copied, whose lines the copy has.
     pub fn line(&self, id: OpId) -> u32 {
+        if self.copied(id).is_some() { 0 } else { self.recorded(id) }
+    }
+
+    /// The lines an operation may stand on, for how things look: all that is
+    /// free around a call put back, so that they tell nothing.
+    pub fn about(&self, id: OpId) -> (u32, u32) {
+        self.copied(id).map_or_else(|| (self.recorded(id), self.recorded(id)), |words| words.lines)
+    }
+
+    fn copied(&self, id: OpId) -> Option<&Foreign> {
+        let pc = self.op(id).pc.0;
+        let next = self.foreign.partition_point(|words| words.end <= pc);
+        self.foreign.get(next).filter(|words| words.start <= pc)
+    }
+
+    /// A call put back stands on the line of what its arguments are made of, or
+    /// below the statement before it.
+    fn place_calls(&mut self) {
+        for (at, call) in self.restored.iter().enumerate().filter(|_| !self.lines.is_empty()) {
+            let (start, mut end) = (call.start.0, call.end.0);
+            let last = self.lines[end as usize - 1];
+            while self.lines.get(end as usize) == Some(&last) {
+                end += 1;
+            }
+            let id = self.by_pc[start as usize];
+            let next = self.restored.get(at + 1).map_or(u32::MAX, |next| next.start.0);
+            end = end.min(next);
+            let (mut line, mut waits) = (1, false);
+            if id.0 > 0 {
+                let before = OpId(id.0 - 1);
+                let op = self.op(before);
+                waits = op.writes.len() == 1 && {
+                    let Value { reads, joined, reader, .. } = *self.value(ValueId(op.writes.start));
+                    reads == 1 && joined == 0 && reader >= id
+                };
+                line = self.about(before).0 + u32::from(!waits);
+            }
+            let below = self.lines.get(end as usize).copied().filter(|_| end < next).unwrap_or(0);
+            let lines = match below {
+                _ if below + 1 == line => (below, below),
+                _ if below > line && !waits => (line, below - 1),
+                _ => (line, line),
+            };
+            self.foreign.push(Foreign { start, end, lines });
+        }
+    }
+
+    /// The line the compiler gave an operation, whosever it is.
+    pub fn recorded(&self, id: OpId) -> u32 {
         self.lines.get(self.op(id).pc.index()).copied().unwrap_or(0)
     }
 
@@ -629,7 +695,7 @@ impl Workspace {
             };
         }
         self.spare.push(emptied!(
-            ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures
+            ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign
         ));
     }
 }
@@ -671,11 +737,12 @@ pub(in crate::engine) fn build<'a>(
     spare.reads.reserve(words);
     spare.values.reserve(words);
     work.exits.reserve(words);
+    let lines = program.lines(proto);
     let ir = Ir {
         proto: proto.0,
         code: &function.instructions,
         constants: &function.constants,
-        lines: program.lines(proto),
+        lines,
         ranges: program.ranges(proto),
         parameters: function.num_parameters,
         vararg: function.is_vararg,
@@ -701,5 +768,6 @@ pub(in crate::engine) fn build<'a>(
     builder.graph()?;
     builder.values()?;
     builder.trim_ranges();
+    builder.ir.place_calls();
     Ok(builder.ir)
 }

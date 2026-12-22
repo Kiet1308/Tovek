@@ -13,7 +13,10 @@ fn distinguish_method_stores_data_fields_and_scalar_selects() {
     let source = job.execute().unwrap().source;
     assert!(source.contains("\tshowNames = false,\n"), "{source}");
     assert!(!source.contains("[\"showNames\"]"), "{source}");
-    assert!(source.contains(".kind = \"sample\""), "{source}");
+    // Fields of plain values stored right behind `{}` read as its entries, and
+    // the table they are in is still frozen around it, not itself.
+    assert!(source.contains("\tkind = \"sample\",\n"), "{source}");
+    assert_eq!(source.matches("table.freeze(").count(), 1, "{source}");
     assert!(source.contains(".enabled = if "), "{source}");
     assert!(source.contains(":allows("), "{source}");
     assert_eq!(source.matches(":allows(").count(), 1);

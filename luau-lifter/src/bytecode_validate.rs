@@ -45,6 +45,20 @@ fn template(id: usize, pc: usize, constants: &[Constant], index: usize) -> Resul
     Ok(())
 }
 
+/// Where the loop instruction at `pc` jumping by `offset` lands. A target
+/// too far for the 16-bit offset is reached through a trampoline Luau emits
+/// right before the instruction: `JUMP +1; JUMPX target; <instruction>`.
+pub(crate) fn loop_jump_target(instructions: &[Instruction], pc: usize, offset: i16) -> usize {
+    let target = ((pc + 1) as isize + offset as isize) as usize;
+    let trampoline = target + 1 == pc
+        && target.checked_sub(1).and_then(|skip| instructions.get(skip))
+            .is_some_and(|skip| matches!(skip, Instruction::AD { op_code: LOP_JUMP, d: 1, .. }));
+    match instructions.get(target) {
+        Some(&Instruction::E { op_code: LOP_JUMPX, e }) if trampoline => ((target + 1) as isize + e as isize) as usize,
+        _ => target,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,7 +107,7 @@ mod tests {
         forged = chunk(vec![bc(LOP_PREPVARARGS, 1, 0, 0), ret()], vec![]);
         refused(&forged, "not put aside");
         forged.functions[0].num_parameters = 1;
-        refused(&forged, "parameters before its `...`");
+        assert!(validate(&forged).is_ok());
         forged = chunk(vec![ret()], vec![]);
         forged.functions[0].num_upvalues = 1;
         refused(&forged, "upvalues, which nothing gives");
@@ -202,12 +216,8 @@ mod tests {
 }
 
 pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
-    let main = &chunk.functions[chunk.main];
-    if main.num_upvalues != 0 {
+    if chunk.functions[chunk.main].num_upvalues != 0 {
         return Err("the main function has upvalues, which nothing gives it".into());
-    }
-    if main.is_vararg && main.num_parameters != 0 {
-        return Err("the main function has parameters before its `...`, which a script cannot name".into());
     }
     for (id, function) in chunk.functions.iter().enumerate() {
         let code = &function.instructions;
@@ -375,7 +385,11 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
                         LOP_PREPVARARGS if pc != 0 => return Err(error("PREPVARARGS")),
                         LOP_NOP | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1
                         | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {}
-                        LOP_NEWCLASSMEMBER => return Err(error("NEWCLASSMEMBER (classes have no source form yet)")),
+                        LOP_NEWCLASSMEMBER => {
+                            reg(a)?;
+                            reg(c)?;
+                            string(aux as usize)?;
+                        }
                         LOP_LOADNIL => reg(a)?,
                         LOP_NEWTABLE => {
                             reg(a)?;
@@ -502,7 +516,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<(), String> {
         let mut paired = vec![false; if generic_loops { code.len() } else { 0 }];
         for pc in (0..paired.len()).filter(|pc| starts[*pc]) {
             if let Instruction::AD { op_code: LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, d, .. } = code[pc] {
-                let step = crate::lifter::loop_jump_target(code, pc, d);
+                let step = loop_jump_target(code, pc, d);
                 match code.get(step) {
                     Some(Instruction::AD { op_code: LOP_FORGLOOP, a: base, .. })
                         if *base == a && starts[step] && !paired[step] => paired[step] = true,

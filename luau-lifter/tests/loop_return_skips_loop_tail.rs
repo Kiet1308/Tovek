@@ -6,7 +6,7 @@
 //! The skipped code branches (`if p1 > 2 then print("big") end`, a `for`, a
 //! choice of return value), so no `break` can carry a linear copy of it, and
 //! every such script failed whole ("residual goto/label would be invalid
-//! Luau"). It now runs after the loop under a flag the `return` clears.
+//! Luau"). It now runs after the loop under a flag the `return` sets.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/loop_return_skips_loop_tail.luaubc");
 
@@ -17,5 +17,6 @@ fn loop_return_past_a_branching_tail_structures_under_a_flag() {
     let source = luau_lifter::try_decompile_bytecode_with_options(BYTECODE, 1, None, options)
         .expect("fixture decompiles");
     assert!(!source.contains("goto"), "{source}");
-    assert!(source.contains("flag = false"), "{source}");
+    assert!(source.contains("\t\tfound = true\n\t\t\t\tbreak\n"), "{source}");
+    assert!(source.contains("\t\tif not found and i > 2 then print(\"big\") end\n"), "{source}");
 }

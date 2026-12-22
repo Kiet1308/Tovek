@@ -9,7 +9,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::{instruction::Instruction, lifter::loop_jump_target, op_code::OpCode};
+use crate::{bytecode_validate::loop_jump_target, instruction::Instruction, op_code::OpCode};
 use OpCode::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

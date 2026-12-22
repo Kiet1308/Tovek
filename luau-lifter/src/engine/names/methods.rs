@@ -31,14 +31,35 @@ struct Definition {
     entry: bool,
 }
 
+/// The tables of the script that have functions.
+#[derive(Default)]
+pub(super) struct Tables {
+    /// The paths to those that are classes, in order.
+    classes: Vec<u64>,
+    /// By the path to each function that is stored at one place alone.
+    members: Vec<(u64, FnId)>,
+    /// The table whose functions an object has: that of a `self`, the class of
+    /// what `setmetatable` gave one.
+    objects: Vec<(Local, u64)>,
+}
+
 const COLON: u8 = 1;
 const DOT: u8 = 2;
 
-/// Beside [`crate::engine::tree::Tree::functions`]; and the paths to all classes.
-pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Vec<u64>) {
+/// Beside [`crate::engine::tree::Tree::functions`].
+pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Tables) {
     let mut receivers = vec![Receiver::None; namer.tree.functions.len()];
     let mut definitions = definitions(namer);
     let script = Script::of(namer);
+    let mut members: Vec<_> = definitions
+        .iter()
+        .map(|definition| (joined(definition.owner, definition.name.0), definition.function))
+        .collect();
+    members.sort_unstable();
+    let members = members.chunk_by(|a, b| a.0 == b.0).filter(|same| same.len() == 1).map(|same| same[0]).collect();
+    let mut objects: Vec<_> =
+        script.objects.iter().filter_map(|&(object, class)| Some((object, class?))).collect();
+    definitions.retain(|definition| namer.receiver(definition.function).is_some());
     definitions.sort_by_key(|definition| definition.owner);
     for group in definitions.chunk_by(|a, b| a.owner == b.owner) {
         for (definition, takes) in group.iter().zip(script.judge(namer, group)) {
@@ -49,9 +70,13 @@ pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Vec<u64>) {
             } else {
                 Receiver::Named
             };
+            if receivers[definition.function.index()] != Receiver::None {
+                objects.extend(namer.receiver(definition.function).map(|object| (object, definition.owner)));
+            }
         }
     }
-    (receivers, script.classes)
+    objects.sort_unstable();
+    (receivers, Tables { classes: script.classes, members, objects })
 }
 
 fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
@@ -66,7 +91,7 @@ fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
                 Place::Entry(table, name) => (u64::from(table.0), name, true),
                 _ => return None,
             };
-            (namer.tree.functions[index].parameters.len != 0).then_some(Definition { owner, name, function, entry })
+            Some(Definition { owner, name, function, entry })
         })
         .collect();
     if definitions.iter().any(|definition| definition.entry) {
@@ -100,7 +125,18 @@ fn local_path(local: Local) -> u64 {
 
 impl Namer<'_> {
     pub(super) fn is_class(&self, local: Local) -> bool {
-        self.classes.binary_search(&local_path(local)).is_ok()
+        self.tables.classes.binary_search(&local_path(local)).is_ok()
+    }
+
+    /// The function a table of the script, or an object of one, has under a name.
+    pub(super) fn own_member(&self, object: Id, name: Text) -> Option<FnId> {
+        let Tables { members, objects, .. } = &self.tables;
+        let class = self
+            .local(object)
+            .and_then(|local| objects.binary_search_by_key(&local, |&(object, _)| object).ok())
+            .map(|at| objects[at].1);
+        let path = joined(class.or_else(|| self.path(object))?, name.0);
+        members.binary_search_by_key(&path, |&(path, _)| path).ok().map(|at| members[at].1)
     }
 
     fn path(&self, id: Id) -> Option<u64> {
@@ -179,6 +215,8 @@ struct Script {
     components: Vec<u64>,
     /// The fields objects of a class are made with.
     made_with: Vec<(u64, Text)>,
+    /// What `setmetatable` gave a class.
+    objects: Vec<(Local, Option<u64>)>,
 }
 
 impl Script {
@@ -190,8 +228,8 @@ impl Script {
             classes: Vec::new(),
             components: Vec::new(),
             made_with: Vec::new(),
+            objects: Vec::new(),
         };
-        // Objects: what `setmetatable` gave a class.
         let mut objects = Vec::new();
         let mut fields = Vec::new();
         for &local in &namer.census.order {
@@ -275,6 +313,7 @@ impl Script {
         script.components.sort_unstable();
         script.made_with.sort_unstable();
         script.on_others.sort_unstable();
+        script.objects = objects;
         script
     }
 

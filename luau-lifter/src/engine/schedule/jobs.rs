@@ -6,7 +6,6 @@ use super::{BatchLimits, Mutex, files};
 use crate::{
     DecompileFailure,
     engine::{Request, budget::Expansion, request, input::Input, isolated},
-    prof, profile,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -50,14 +49,7 @@ fn reservation(bytes: usize, expansion: Expansion) -> usize {
 
 impl<'a> Ready<'a> {
     fn read(request: Request<'a>, limits: BatchLimits) -> Self {
-        let input = isolated(|| {
-            let _total = prof::Timer::new(&prof::TOTAL);
-            let _timer = prof::Timer::new(&prof::DESER_LIFT);
-            let _context =
-                ast::telemetry::enter(profile::context(request.script_name, request.bytecode));
-            let _span = ast::telemetry::Span::new("BATCH_DECODE");
-            Input::read(request.bytecode, request.encode_key, limits.request)
-        });
+        let input = isolated(|| Input::read(request.bytecode, request.encode_key, limits.request));
         Self { request, input }
     }
 
