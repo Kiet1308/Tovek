@@ -119,7 +119,10 @@ impl<'a> Calls<'a> {
             for call in recovered.calls(id) {
                 match call.callee {
                     Callee::Made(pc) => named.push((id, pc)),
-                    Callee::Outer { home, pc } => named.push((home, pc)),
+                    Callee::Outer { home, pc } => {
+                        named.push((home, pc));
+                        copied(program, &recovered, id, home, call.helper, &mut named);
+                    }
                     Callee::Own => named.extend(program.creation(id).map(|made| (made.home, made.pc))),
                 }
             }
@@ -133,6 +136,31 @@ impl<'a> Calls<'a> {
         let start = self.named.partition_point(|made| made.0 < home);
         let end = self.named.partition_point(|made| made.0 <= home);
         &self.named[start..end]
+    }
+}
+
+/// Luau may have copied the code of `home` along, with the function `caller` in
+/// it. There it calls the `helper` that this copy makes.
+fn copied(
+    program: &Program,
+    recovered: &calls::Recovered,
+    caller: ProtoId,
+    home: ProtoId,
+    helper: ProtoId,
+    named: &mut Vec<(ProtoId, Pc)>,
+) {
+    let mut inner = caller;
+    while let Some(made) = program.creations(inner).find(|made| made.home <= home) {
+        if made.home == home {
+            break;
+        }
+        inner = made.home;
+    }
+    for other in program.creations(inner).filter(|made| made.home != home) {
+        named.extend(program.creations(helper).filter(|made| {
+            made.home == other.home
+                && !recovered.calls(made.home).iter().any(|call| call.start <= made.pc && made.pc < call.end)
+        }).map(|made| (made.home, made.pc)));
     }
 }
 

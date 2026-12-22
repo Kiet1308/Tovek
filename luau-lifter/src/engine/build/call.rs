@@ -33,7 +33,7 @@ impl Builder<'_, '_> {
         let ir = self.ir;
         let op = ir.op(id);
         let call = &ir.restored[at as usize];
-        let callee = self.called(id, call.callee);
+        let callee = self.called(id, call);
         let callee = self.local(callee);
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
