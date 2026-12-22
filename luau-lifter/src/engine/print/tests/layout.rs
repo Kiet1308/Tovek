@@ -322,7 +322,7 @@ fn a_long_choice_hangs_from_its_keywords() {
     let entry = |width| returned(|b| b.record(&[("k", choice(b, width))]));
     assert_eq!(
         entry(80),
-        format!("{{\n\tk = if condition\n\t\tthen \"{v}\"\n\t\telseif condition then \"{v}\"\n\t\telse \"b\",\n}}")
+        format!("{{\n\tk = if condition then \"{v}\"\n\t\telseif condition then \"{v}\"\n\t\telse \"b\",\n}}")
     );
     // An `elseif` too long for the line breaks as the `if` does.
     let v = "a".repeat(100);

@@ -755,8 +755,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- if expressions
 
-    /// `lines`: every keyword starts a line, but a short `elseif` keeps its
-    /// value beside it unless the source had it below.
+    /// `lines`: every keyword starts a line, but the tests of a chain keep a
+    /// short value beside them unless the source had it below.
     pub(super) fn select(&mut self, arms: List, other: Id, lines: bool) -> Print {
         self.put("if ");
         for (at, arm) in self.tree.list(arms).chunks(2).enumerate() {
@@ -765,7 +765,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.keyword(" elseif ", lines)?;
             }
             let mut split = lines
-                && (at == 0 || {
+                && (arms.len == 2 || {
                     let (test, value) = (self.source.of(test).last, self.source.of(value).first);
                     test != 0 && test < value
                 });
