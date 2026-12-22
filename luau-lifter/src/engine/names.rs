@@ -59,7 +59,8 @@ pub(in crate::engine) struct Input<'a> {
 pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     let mut namer = Namer::new(tree, input.chunk);
     (namer.receivers, namer.classes) = methods::receivers(&namer);
-    namer.facts(input.script);
+    namer.script = input.script.and_then(script_module_hint);
+    namer.facts();
     links::meet(&mut namer);
     for round in 0..3 {
         if round != 0 && !links::follow(&mut namer) && round == 2 {
@@ -220,6 +221,8 @@ struct Namer<'t> {
     fields: Vec<(Text, FnId)>,
     /// Beside [`Tree::functions`]: the call that connects each to an event.
     events: Vec<Id>,
+    /// The module the script is.
+    script: Option<String>,
     /// The paths to tables that are classes, in order.
     classes: Vec<u64>,
     /// Beside [`Tree::functions`]: what the first parameter is.
@@ -243,6 +246,7 @@ impl<'t> Namer<'t> {
             globals: Vec::new(),
             fields: Vec::new(),
             events: vec![NONE; tree.functions.len()],
+            script: None,
             classes: Vec::new(),
             receivers: Vec::new(),
             told: vec![false; tree.locals.len()],
@@ -310,7 +314,7 @@ impl<'t> Namer<'t> {
             table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
         };
         let name = match self.bare(call) {
-            Expr::Method { name, .. } => name,
+            Expr::Method { object, name, .. } if !self.is_foreign(object) => name,
             Expr::Call { callee, .. } => return self.reached(callee),
             _ => return None,
         };
@@ -325,9 +329,15 @@ impl<'t> Namer<'t> {
             Expr::Function(function) => Some((function, false)),
             Expr::Local(local) => self.function_in(local).map(|function| (function, false)),
             Expr::Global(name) => by_name(&self.globals, name).map(|function| (function, false)),
-            Expr::Field { name, .. } => by_name(&self.fields, name).map(|function| (function, true)),
+            // A module from elsewhere has functions of its own.
+            Expr::Field { base, name } if !self.is_foreign(base) => by_name(&self.fields, name).map(|function| (function, true)),
             _ => None,
         }
+    }
+
+    /// Whether something is loaded or a service.
+    fn is_foreign(&self, value: Id) -> bool {
+        self.behind(value).is_some_and(|value| own::loads(self, value) || matches!(self.is(value), Is::Method { name: b"GetService", .. }))
     }
 
     fn stored_once(&mut self) {
@@ -358,7 +368,7 @@ impl<'t> Namer<'t> {
     }
 
     /// Names nobody has to guess, and that of the table a script returns.
-    fn facts(&mut self, script: Option<&str>) {
+    fn facts(&mut self) {
         for at in 0..self.census.order.len() {
             let local = self.census.order[at];
             let recorded = self.tree.locals[local.index()].debug;
@@ -378,7 +388,7 @@ impl<'t> Namer<'t> {
             }
         }
         if let Some(module) = self.module() {
-            let name = script.and_then(script_module_hint)
+            let name = self.script.clone()
                 .filter(|name| !self.named.iter().any(|named| named.rank == FUNCTION && self.pool.str(named.name) == name));
             if self.named[module.index()].rank == 0 {
                 self.set(module, match name {
@@ -414,10 +424,62 @@ impl<'t> Namer<'t> {
                 continue;
             }
             // The same evidence says more once other names are known.
-            if let Some(own) = self.evidence(local) && own.rank >= rank {
+            if let Some(mut own) = self.evidence(local) && own.rank >= rank {
+                if self.keeps_spelling(local)
+                    && let Some(kept) = self.member_of_handle(self.census.bindings[local.index()].only)
+                    && words::camel(&kept).as_deref() == Some(&own.name) && self.script.as_ref() != Some(&kept)
+                {
+                    own.name = kept.into();
+                }
                 self.set(local, own);
             }
         }
+    }
+
+    /// Whether a variable is named after a member of something known by its name.
+    fn keeps_spelling(&self, local: Local) -> bool {
+        let binding = &self.census.bindings[local.index()];
+        binding.home == Home::Local { top: true } && binding.only != NONE && self.member_of_handle(binding.only).is_some()
+    }
+
+    /// The head of a script keeps the spelling of what it takes from a module
+    /// or a service: `local Children = Fusion.Children`.
+    fn member_of_handle(&self, value: Id) -> Option<String> {
+        let key = match self.is(value) {
+            Is::Field { base, key } if self.is_handle(base) => key,
+            Is::Method { object, name: b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } if self.is_handle(object) => {
+                match self.is(self.argument(value, 0)?) {
+                    Is::String(key) => key,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let key = own::text(key);
+        (words::type_like(key) && !words::builtin(key) && !matches!(key, "Parent" | "Value" | "Name" | "ClassName"))
+            .then(|| key.to_owned())
+    }
+
+    /// Something everybody knows by its name: a service, a module, `script`.
+    fn is_handle(&self, mut value: Id) -> bool {
+        for _ in 0..16 {
+            let name = match self.is(value) {
+                Is::Global(name) => {
+                    let name = own::text(name);
+                    return matches!(name, "game" | "workspace" | "script" | "shared" | "plugin" | "_G") || name.starts_with(words::upper);
+                }
+                Is::Variable => return self.called(value).is_some_and(|(name, _)| name.starts_with(words::upper)),
+                Is::Field { base, key } => {
+                    value = base;
+                    own::text(key)
+                }
+                _ => return false,
+            };
+            if !name.starts_with(words::upper) {
+                return false;
+            }
+        }
+        false
     }
 
     fn evidence(&self, local: Local) -> Option<Own> {

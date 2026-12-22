@@ -122,7 +122,9 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         }
         let mut best = known;
         for (vote, highest) in [(votes[local.index()], 49), (filled[local.index()], 30), (guesses[local.index()], 24)] {
-            if let Some(Some(name)) = vote.said.on() && vote.rank.min(highest) > best.rank {
+            // That two are of a kind says less than any name.
+            let held = if best.noun || best.rank == 0 { best.rank } else { TYPE };
+            if let Some(Some(name)) = vote.said.on() && vote.rank.min(highest) > held {
                 best = Named { name, rank: vote.rank.min(highest), noun: vote.noun };
             }
         }
@@ -160,7 +162,8 @@ impl Namer<'_> {
     fn passed(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
             let named = self.named[local.index()];
-            return Some(named).filter(|named| named.rank != 0 && !matches!(self.pool.str(named.name), "_" | "self"));
+            let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k");
+            return Some(named).filter(|named| named.rank != 0 && !anywhere);
         }
         let own = own::name(self, value)?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };

@@ -210,7 +210,7 @@ fn variables_that_change_have_a_role() {
 #[test]
 fn text_made_for_an_error_is_a_message() {
     check("local a = string.format(\"%d\", x) error(a) print(1)", "message");
-    check("local a = string.format(\"%d\", x) f(a) g(a)", "formatted");
+    check("local a = string.format(\"%d\", x) f(a) g(a)", "text");
 }
 
 // ---- tables

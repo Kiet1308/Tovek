@@ -5,7 +5,7 @@
 
 use super::{
     Agreed, Best, Namer,
-    own::{self, Is, TYPE, Values},
+    own::{self, Is, Own, TYPE, Values},
     uses::{Home, Kind, LEAVES, Place, THROUGH, Use},
     words,
 };
@@ -438,7 +438,7 @@ impl<'t> Namer<'t> {
         if let [first, second] = *parameters
             && self.alike(first, second)
         {
-            best.offer(["a", "b"][index], 35);
+            best.own(Some(Own { name: ["a", "b"][index].into(), rank: 35, noun: false }));
         }
         if let &[from, to, share] = parameters && self.blends(id, from, to, share) {
             best.offer(["a", "b", "t"][index], 46);
@@ -491,10 +491,8 @@ impl<'t> Namer<'t> {
             uses.sort_unstable();
             Some(uses)
         };
-        match uses(first) {
-            Some(done) if !done.is_empty() => uses(second) == Some(done),
-            _ => false,
-        }
+        uses(first).is_some_and(|done| !done.is_empty() && uses(second) == Some(done))
+            && self.type_word(first) == self.type_word(second) && self.annotation(first) == self.annotation(second)
     }
 
     /// `return a + (b - a) * t`.

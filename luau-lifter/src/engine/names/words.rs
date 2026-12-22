@@ -193,6 +193,13 @@ pub(super) fn of_lookup(key: &str) -> Option<String> {
     of_key(&parts.fold(first, |name, part| name + &capitalized(part))).ok()
 }
 
+/// Words that stand apart as one name: `"Left Arm"`, `"iris_Text"`.
+pub(super) fn of_title(title: &str) -> Option<String> {
+    let mut parts = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty());
+    let first = parts.next()?.to_owned();
+    camel(&parts.fold(first, |name, part| name + &capitalized(part))).filter(|name| name.len() > 1 && name.len() <= 32 && !name.starts_with('_'))
+}
+
 /// What loads a module by its name.
 pub(super) fn loader(name: &str) -> bool {
     matches!(name, "load" | "Load" | "import" | "Import" | "include" | "loadModule" | "LoadModule" | "getModule"
@@ -282,6 +289,8 @@ pub(super) fn unqualified(name: &str) -> &str {
 /// `getOwnPlot`, `track` of `loadTrack`, `item` of `findItemByName`.
 pub(super) fn of_maker(callee: &str) -> Option<String> {
     let callee = uncapitalized(public(callee));
+    // `get_weight_table`.
+    let callee = if callee.contains('_') && !callee.contains(upper) { of_title(&callee)? } else { callee };
     let rest = made_by(&callee).or_else(|| given_by(&callee))?;
     let noun = if callee.starts_with("get") || callee.starts_with("find") { unqualified(rest) } else { rest };
     // An acronym alone (`toCF`) would read as a constant.
@@ -309,11 +318,10 @@ pub(super) fn result_of(verb: &str) -> Option<&'static str> {
         "filter" => "filtered",
         "map" => "mapped",
         "parse" => "parsed",
-        "format" => "formatted",
         "load" => "loaded",
         "fetch" => "fetched",
         "split" => "parts",
-        "join" | "concat" => "joined",
+        "join" => "joined",
         "trim" => "trimmed",
         "round" => "rounded",
         "clamp" => "clamped",

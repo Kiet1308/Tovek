@@ -37,6 +37,10 @@ impl<'t> Namer<'t> {
         let binding = &self.census.bindings[local.index()];
         let only = binding.only;
         best.own(self.agreed(local));
+        // `frame.Name = "Left"`, and nothing else.
+        if let Agreed::On(Some(title)) = binding.title && let Some(name) = words::of_title(self.text(title)) {
+            best.offer(name, 75);
+        }
         if only != NONE {
             self.one_value(local, only, best);
         }
@@ -318,8 +322,8 @@ impl<'t> Namer<'t> {
                 None => match self.bare(store.node) {
                     _ if store.has(RESULT) => others += 1,
                     Expr::Number(_) => numbers += 1,
-                    Expr::Unary { op: Unary::Minus, value } if self.is_constant(value) => numbers += 1,
-                    Expr::Field { .. } if own::member(self, store.node) == Some(("math", "huge")) => numbers += 1,
+                    Expr::Unary { op: Unary::Minus, value } if self.is_constant(value) || self.is_huge(value) => numbers += 1,
+                    Expr::Field { .. } if self.is_huge(store.node) => numbers += 1,
                     Expr::String(_) => strings += 1,
                     Expr::True => {
                         truths += 1;
@@ -371,6 +375,10 @@ impl<'t> Namer<'t> {
         if copies != 0 && only(copies + numbers + strings + truths + falses) && let Some(source) = copied.on() {
             self.copies(local, source, searched, best);
         }
+    }
+
+    fn is_huge(&self, value: Id) -> bool {
+        own::member(self, value) == Some(("math", "huge"))
     }
 
     /// Reads and writes at a place of a buffer or string.
@@ -463,7 +471,8 @@ impl<'t> Namer<'t> {
             best.offer("found".to_owned() + &noun.unwrap_or_default(), 38);
         } else {
             let kept = if self.census.bindings[local.index()].stores == 1 { "previous" } else { "last" };
-            best.offer(kept.to_owned() + noun.as_deref().unwrap_or("Value"), 45);
+            // Without a noun it waits for one.
+            best.offer(kept.to_owned() + noun.as_deref().unwrap_or("Value"), if noun.is_some() { 45 } else { 44 });
         }
     }
 
@@ -533,7 +542,7 @@ impl<'t> Namer<'t> {
             } };
             match key {
                 "ClassName" => class.note(text.filter(|text| words::type_like(text))),
-                "Name" => name.note(text.and_then(words::camel)),
+                "Name" => name.note(text.and_then(words::of_title)),
                 _ => {}
             }
         };

@@ -54,7 +54,6 @@ struct Open {
 struct Speller<'n, 't> {
     namer: &'n mut Namer<'t>,
     unique: bool,
-    module: Option<String>,
     names: Vec<Name>,
     globals: Vec<(Word, u32)>,
     recorded: Vec<(Word, u32)>,
@@ -66,7 +65,6 @@ pub(super) fn spell(namer: &mut Namer<'_>, input: &Input<'_>) -> Spelled {
     let variable = namer.pool.word("v");
     let mut speller = Speller {
         unique: input.unique,
-        module: input.script.and_then(words::script_module_hint),
         names: Vec::new(),
         globals: Vec::new(),
         recorded: Vec::new(),
@@ -237,7 +235,8 @@ impl Speller<'_, '_> {
             return None;
         }
         let head = match self.namer.is(binding.only) {
-            Is::Call { count: 1, .. } => own::loads(self.namer, binding.only),
+            Is::Call { callee, count: 1 } => own::loads(self.namer, binding.only)
+                || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require")),
             Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => {
                 self.namer.arguments(binding.only).first().is_some_and(|&name| matches!(self.namer.tree.expr(name), Expr::String(_)))
             }
@@ -269,7 +268,11 @@ impl Speller<'_, '_> {
         if name.is_empty() {
             name = if matches!(binding.home, Home::Parameter(_)) { "p" } else { "v" }.to_owned();
         }
-        let base = self.namer.pool.word(name.clone());
+        let mut base = self.namer.pool.word(name.clone());
+        if !self.free(base, local, false) && self.namer.keeps_spelling(local) && let Some(other) = words::camel(&name) {
+            name = other;
+            base = self.namer.pool.word(name.clone());
+        }
         if !self.free(base, local, false) && binding.only != NONE {
             for other in [self.private(binding.only, &name), self.qualified(binding.only, &name)].into_iter().flatten() {
                 let word = self.namer.pool.word(other);
@@ -289,15 +292,6 @@ impl Speller<'_, '_> {
         }
         let name = self.namer.pool.str(named.name).to_owned();
         let binding = self.namer.census.bindings[local.index()];
-        if binding.home == (Home::Local { top: true }) && binding.only != NONE
-            && let Some(kept) = self.member_of_handle(binding.only)
-            && words::camel(&kept).as_deref() == Some(&name) && self.module.as_ref() != Some(&kept)
-        {
-            let word = self.namer.pool.word(kept.clone());
-            if self.free(word, local, false) {
-                return kept;
-            }
-        }
         if !words::builtin(&name) {
             return name;
         }
@@ -306,49 +300,6 @@ impl Speller<'_, '_> {
             return name;
         }
         words::beside_builtin(&name).unwrap_or(name)
-    }
-
-    /// The head of a script keeps the spelling of what it takes from a module
-    /// or a service: `local Children = Fusion.Children`.
-    fn member_of_handle(&self, value: Id) -> Option<String> {
-        let key = match self.namer.is(value) {
-            Is::Field { base, key } if self.is_handle(base) => key,
-            Is::Method { object, name: b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } if self.is_handle(object) => {
-                match self.namer.is(self.namer.argument(value, 0)?) {
-                    Is::String(key) => key,
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        let key = own::text(key);
-        (words::type_like(key) && !words::builtin(key) && !matches!(key, "Parent" | "Value" | "Name" | "ClassName"))
-            .then(|| key.to_owned())
-    }
-
-    /// Something everybody knows by its name: a service, a module, `script`.
-    fn is_handle(&self, mut value: Id) -> bool {
-        for _ in 0..16 {
-            let name = match self.namer.is(value) {
-                Is::Global(name) => {
-                    let name = own::text(name);
-                    return matches!(name, "game" | "workspace" | "script" | "shared" | "plugin" | "_G") || name.starts_with(words::upper);
-                }
-                Is::Variable => {
-                    let local = self.namer.local(value).expect("a variable");
-                    return self.namer.pool.str(self.spelled[local.index()]).starts_with(words::upper);
-                }
-                Is::Field { base, key } => {
-                    value = base;
-                    own::text(key)
-                }
-                _ => return false,
-            };
-            if !name.starts_with(words::upper) {
-                return false;
-            }
-        }
-        false
     }
 
     /// `_light` of `self._light`, where a visible variable is called `light`.

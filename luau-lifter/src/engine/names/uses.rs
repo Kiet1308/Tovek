@@ -6,6 +6,7 @@
 //! a variable can be read exactly at the times `visible..=end`, and whether two
 //! names meet is a comparison of numbers.
 
+use super::Agreed;
 use crate::engine::tree::{Binary, Expr, FnId, Id, Key, List, Local, NONE, Stmt, Text, Tree, Unary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +130,8 @@ pub(super) struct Binding {
     pub only: Id,
     /// How many variables are declared as a field of it.
     pub apart: u32,
+    /// The literal all stores into its field `Name` give it.
+    pub title: Agreed<Option<Text>>,
     first: u32,
     count: u32,
 }
@@ -230,7 +233,7 @@ fn kept(tree: &Tree, strings: &[&[u8]], value: Id) -> Option<Local> {
 impl<'t> Census<'t> {
     pub fn of(tree: &'t Tree, strings: &'t [&'t [u8]]) -> Self {
         let nowhere = Binding {
-            home: Home::Nowhere, function: 0, visible: 0, end: 0, stores: 0, only: NONE, apart: 0, first: 0, count: 0,
+            home: Home::Nowhere, function: 0, visible: 0, end: 0, stores: 0, only: NONE, apart: 0, title: Agreed::Unseen, first: 0, count: 0,
         };
         let mut census = Self {
             tree,
@@ -525,7 +528,7 @@ impl<'t> Census<'t> {
         if value != NONE && self.tree.expr(value) != Expr::Nil {
             let binding = &mut self.bindings[local.index()];
             binding.stores += 1;
-            binding.only = if binding.stores == 1 && flags & RESULT == 0 { value } else { NONE };
+            binding.only = if binding.stores == 1 && flags & RESULT == 0 { bare(self.tree, value) } else { NONE };
             if flags & DECLARED != 0 && let Expr::Field { base, .. } = self.tree.expr(value)
                 && let Expr::Local(taken) = self.tree.expr(base)
             {
@@ -537,7 +540,15 @@ impl<'t> Census<'t> {
     /// The place a store goes to, but for a variable.
     fn target(&mut self, target: Id, value: Id) {
         match self.tree.expr(target) {
-            Expr::Field { base, .. } => self.operand(base, Kind::FieldSet, target, value, 0, 0),
+            Expr::Field { base, name } => {
+                if let Expr::Local(local) = self.tree.expr(base) && self.tree.text(self.strings, name) == b"Name" {
+                    self.bindings[local.index()].title.note(match if value == NONE { Expr::Nil } else { self.tree.expr(value) } {
+                        Expr::String(title) => Some(title),
+                        _ => None,
+                    });
+                }
+                self.operand(base, Kind::FieldSet, target, value, 0, 0);
+            }
             Expr::Index { base, key } => {
                 self.operand(base, Kind::IndexSet, target, value, 0, 0);
                 self.operand(key, Kind::Key, target, NONE, 1, 0);
@@ -561,8 +572,16 @@ impl<'t> Census<'t> {
     }
 
     fn condition(&mut self, test: Id, statement: Id, flags: u8) {
+        self.tested(test, statement, flags, 0);
+    }
+
+    fn tested(&mut self, test: Id, statement: Id, flags: u8, depth: u32) {
         let test = bare(self.tree, test);
         match self.tree.expr(test) {
+            Expr::And(list) | Expr::Or(list) if depth < 32 => {
+                let flags = if matches!(self.tree.expr(test), Expr::Or(_)) { flags } else { 0 };
+                self.tree.list(list).iter().for_each(|&test| self.tested(test, statement, flags, depth + 1));
+            }
             Expr::Local(local) => self.note(local, Kind::Tested, statement, NONE, 0, flags),
             Expr::Unary { op: Unary::Not, value } if matches!(self.tree.expr(value), Expr::Local(_)) => {
                 self.operand(value, Kind::Tested, statement, NONE, 0, NEGATED);
