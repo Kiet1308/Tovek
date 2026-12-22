@@ -46,6 +46,9 @@ fn main() {
         for (text, (count, at)) in errors.into_iter().take(40) {
             println!("  {count:6}  {text}   {}", files[at].1);
         }
+        if let Some(report) = lab::report() {
+            println!("  {report}");
+        }
         done
     };
     if let Some((a, b)) = args[1].split_once('=') {

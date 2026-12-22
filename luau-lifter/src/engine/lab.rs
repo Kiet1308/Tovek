@@ -3,7 +3,11 @@
 
 use super::{Request, bridge, print};
 use crate::{DecompileArtifact, DecompileFailure, deserializer::chunk::Chunk};
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    time::Instant,
+};
 
 /// Takes the final program of the old engine in place of its printer.
 type Tap = fn(&Chunk, &ast::Block) -> Result<String, String>;
@@ -25,6 +29,7 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
         "old" => None,
         "bridge" => Some(bridged),
         "print" => Some(printed),
+        "print-time" => Some(timed),
         _ => return Err(format!("no mode {mode}")),
     });
     // The one comment of the old printer that has no place in the tree.
@@ -35,6 +40,38 @@ pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<S
 fn printed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     let bridge::Bridged { tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
     print::print(&tree, &names, &chunk.string_table, &print::Spelling::default(), usize::MAX).ok_or("too long".into())
+}
+
+static TIMES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// What a mode measured on all files so far.
+pub fn report() -> Option<String> {
+    let [old, new] = TIMES.each_ref().map(|time| time.load(Relaxed) as f64 / 1e6);
+    (new > 0.0).then(|| format!("old printer {old:.1} ms, new {new:.1} ms: {:.2} times as fast", old / new))
+}
+
+/// The old and the new printer alone, the best of some runs of each.
+fn timed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
+    let bridge::Bridged { tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
+    let best = |print: &dyn Fn() -> String| {
+        (0..7).map(|_| {
+            let start = Instant::now();
+            std::hint::black_box(print());
+            start.elapsed().as_nanos() as u64
+        }).min().unwrap_or(0)
+    };
+    let length = body.to_string().len();
+    let old = best(&|| {
+        let mut text = String::with_capacity(length);
+        ast::formatter::Formatter::format(body, &mut text, Default::default()).expect("a string takes all");
+        text
+    });
+    let spelling = print::Spelling::default();
+    let new = best(&|| print::print(&tree, &names, &chunk.string_table, &spelling, usize::MAX).unwrap_or_default());
+    for (total, time) in TIMES.iter().zip([old, new]) {
+        total.fetch_add(time, Relaxed);
+    }
+    Ok(String::new())
 }
 
 /// What the bridge makes, checked for what every user of a tree relies on.
