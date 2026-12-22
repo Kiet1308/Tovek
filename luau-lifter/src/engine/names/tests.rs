@@ -863,7 +863,7 @@ fn results_are_typed_only_if_every_way_out_proves_it() {
         ("function f(a) return a == 1 end", "boolean"),
         ("function f(a) if a then return 1 end return \"x\" end", "number | string"),
         ("function f(a) if a then return 1 end end", ""),
-        ("function f(a) if a then return 1, nil end return \"x\", true end", "(number | string, nil | boolean)"),
+        ("function f(a) if a then return 1, nil end return \"x\", true end", "(number | string, boolean?)"),
         ("function f(a) if a then return 1 end return 1, 2 end", ""),
         ("function f(a) while true do return 1 end end", ""),
         ("function f(a) print(a) end", ""),
@@ -876,9 +876,11 @@ fn results_are_typed_only_if_every_way_out_proves_it() {
         ("function f(a) return Vector3.new(a) end", "Vector3"),
         ("function f(a) return select(\"#\", a) end", "number"),
         ("function f(a) return select(1, a) end", ""),
-        ("function f(a) return if a then 1 elseif b then nil else true end", "nil | boolean | number"),
+        ("function f(a) return if a then 1 elseif b then nil else true end", "boolean | number | nil"),
         ("function f(a) return a and 1 end", ""),
         ("function f(a) return a == 1 or \"a\" end", "boolean | string"),
+        ("x(function(a) return a == 1 end)", ""),
+        ("x(function(a) print(a) return a == 1 end)", "boolean"),
     ] {
         check_returns(body, expected);
     }
