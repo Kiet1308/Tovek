@@ -258,6 +258,15 @@ impl Shaper<'_> {
             leaves &= rest.leaves;
         }
         let run = self.run(other, taken);
+        // `elseif not a then break else .. end` is `elseif a then .. else break`.
+        if rest.is_some()
+            && let Some(last) = self.arms.get_mut(run)
+            && last.body.len == 1
+            && is_negative(self.tree, last.test)
+        {
+            last.test = negate(self.tree, last.test, Use::Test, self.no_nan);
+            std::mem::swap(&mut last.body, &mut alternative);
+        }
         self.arms.push(Arm { test, body: then.list, line });
         let arms = List { start: run as u32, len: (self.arms.len() - run) as u32 };
         self.drafts.truncate(arm);
