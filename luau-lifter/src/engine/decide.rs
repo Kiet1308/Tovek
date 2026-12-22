@@ -13,6 +13,7 @@ use super::{program::Program, ssa::*};
 mod assign;
 mod cells;
 pub(in crate::engine) mod flow;
+mod limits;
 mod literals;
 mod operands;
 mod order;
@@ -455,6 +456,7 @@ pub(in crate::engine) fn decide(
         }
     }
     work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
+    limits::scopes(ir, &work.operands, &work.variables, &work.ranges, &mut plan)?;
     plan.make_flags();
     Ok(plan)
 }

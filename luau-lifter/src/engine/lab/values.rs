@@ -69,7 +69,11 @@ fn planned(
         }
         values.recycle(ir);
     }
-    failed.map_or(Ok(out), Err)
+    match failed {
+        Some(error) if out.is_empty() => Err(error),
+        Some(error) => Ok(out + &error),
+        None => Ok(out),
+    }
 }
 
 /// The operations of a function, each with its act, what it stores into and

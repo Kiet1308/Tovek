@@ -99,9 +99,6 @@ pub(super) struct Order {
     ends: Vec<(BlockId, std::cmp::Reverse<OpId>, ChoiceId)>,
     /// By block: some choice goes on in it.
     inside: Vec<bool>,
-    /// By block: part of an expression that begins above it, or of the condition
-    /// of a loop. No statement can stand there.
-    part: Vec<bool>,
     todo: Vec<NodeId>,
     // ---- what the walk found that no order of statements can mend
     /// Blocks that are part of an expression and hold a statement.
@@ -172,13 +169,6 @@ impl<'x, 'a> Walk<'x, 'a> {
         order.cuts.clear();
         order.closes.clear();
         order.stuck = false;
-        order.part.clear();
-        order.part.extend(plan.ends.iter().map(|end| *end == End::Operand));
-        for around in &plan.loops {
-            if let LoopKind::While { body, .. } = around.kind {
-                order.part[around.head.index()..body.index()].fill(true);
-            }
-        }
         if !plan.choices.is_empty() {
             order.chosen.resize(plan.choices.len(), Seen::NONE);
             order.inside.resize(ir.blocks.len(), false);
@@ -186,7 +176,6 @@ impl<'x, 'a> Walk<'x, 'a> {
                 order.ends.push((choice.last, std::cmp::Reverse(choice.head), ChoiceId(at as u32)));
                 let head = ir.op(choice.head).block.index();
                 order.inside[head..=choice.last.index()].fill(true);
-                order.part[head + 1..=choice.last.index()].fill(true);
             }
             order.ends.sort_unstable();
         }
@@ -740,6 +729,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                 if entry >= id {
                     break;
                 }
+                if self.raises(entry) && 2 * entry.0 < seen.last {
+                    self.order.closes.push(entry);
+                }
                 for index in 1..self.ir.op(entry).reads.len() {
                     match self.operand(self.ir.operands(entry)[index]) {
                         (_, Some(from)) if breaks(&self.seen(from)) => {
@@ -812,7 +804,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// Give a value a variable of its own, with a statement at `at`.
     fn keep(&mut self, value: ValueId, at: OpId) {
         let block = self.ir.op(at).block;
-        if self.order.part[block.index()] {
+        if self.variables.part[block.index()] {
             self.order.cuts.push(block);
         }
         let maker = self.ir.maker(value);
