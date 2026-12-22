@@ -343,8 +343,12 @@ const WALKED: u32 = 200;
 /// Looks at up to `most` parts of an expression until one says no. False if
 /// one did or there are more.
 fn walk(tree: &Tree, id: Id, most: u32, mut look: impl FnMut(Id) -> bool) -> bool {
+    if matches!(tree.expr(id), Expr::Local(_) | Expr::Global(_) | Expr::String(_) | Expr::Number(_)) {
+        return most != 0 && look(id);
+    }
     let mut left = most;
-    let mut open = vec![id];
+    let mut open = Vec::with_capacity(16);
+    open.push(id);
     while let Some(id) = open.pop() {
         if left == 0 || !look(id) {
             return false;
