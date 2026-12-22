@@ -374,8 +374,8 @@ pub(in crate::engine) struct Ir<'a> {
     pub closures: Vec<Site>,
     pub captures: Vec<Capture>,
     pub restored: &'a [Restored],
-    /// The functions made here that restored calls in functions inside name,
-    /// by the word that makes them. Each needs a variable, read here or not.
+    /// The functions made here that restored calls name, here or inside, by the
+    /// word that makes them. Each needs a variable, read here or not.
     pub called: &'a [(ProtoId, Pc)],
 }
 

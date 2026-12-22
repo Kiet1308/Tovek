@@ -47,6 +47,11 @@ pub(in crate::engine) struct Scratch {
 impl Builder<'_, '_> {
     /// A condition, or its negation.
     pub(super) fn condition(&mut self, node: NodeId, holds: bool) -> Id {
+        // `local x = a and b  if x then`: the value is there already.
+        if let Some((value, same)) = self.kept(node) {
+            let value = self.chosen(value);
+            return if same == holds { value } else { negate(self.tree, value, Use::Test, self.work.shape.no_nan) };
+        }
         let id = self.nodes(node, Use::Test, false);
         if holds { id } else { negate(self.tree, id, Use::Test, self.work.shape.no_nan) }
     }

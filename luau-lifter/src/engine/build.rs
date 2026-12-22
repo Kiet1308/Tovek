@@ -64,7 +64,9 @@ enum Open {
     Loop { kind: LoopKind, latch: BlockId, start: usize },
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
-    Choice { id: ChoiceId, last: BlockId },
+    /// `then`: what the test of the value itself does behind it, and the first
+    /// jump of that.
+    Choice { id: ChoiceId, last: BlockId, then: Option<(End, OpId)> },
     Scope { last: OpId, start: usize },
     /// Between the exits and the place they go to.
     Tail { id: TailId, start: usize, body: Option<usize> },
@@ -88,6 +90,8 @@ pub(in crate::engine) struct Workspace {
     /// without a header by its step.
     before: Vec<(OpId, VarId)>,
     before_loops: Vec<(OpId, VarId)>,
+    /// The trees of the choices whose value is tested as well, and the values.
+    kept: Vec<(NodeId, ValueId)>,
     /// Arguments of what is being built, the innermost last.
     list: Vec<Id>,
     written: lines::Written,
@@ -214,6 +218,9 @@ impl Builder<'_, '_> {
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
+        work.kept.clear();
+        work.kept.extend(plan.choices.iter().filter(|choice| choice.kind == ChoiceKind::Kept).map(|choice| (choice.tree, choice.output)));
+        work.kept.sort_unstable();
         work.before.sort_unstable();
         work.before_loops.sort_unstable();
         // Every parameter has a place in the list, read or not.
@@ -401,13 +408,25 @@ impl Builder<'_, '_> {
 
     /// What the last operation of a block does to control.
     fn end(&mut self, block: BlockId, op: OpId) {
-        if let Some(&Open::Choice { id, last }) = self.work.open.last()
+        let mut end = (self.plan.ends[block.index()], op);
+        if let Some(&Open::Choice { id, last, then }) = self.work.open.last()
             && last == block
         {
             self.work.open.pop();
             self.finish_choice(id);
+            end = then.unwrap_or(end);
+        } else if let End::If { .. } | End::Leave { .. } | End::Idle(_) = end.0
+            && let Ok(id) = self.plan.choices.binary_search_by_key(&op, |choice| choice.head)
+            && let Choice { last, kind: ChoiceKind::Kept, .. } = self.plan.choices[id]
+        {
+            let id = ChoiceId(id as u32);
+            if last != block {
+                return self.work.open.push(Open::Choice { id, last, then: Some(end) });
+            }
+            self.finish_choice(id);
         }
-        match self.plan.ends[block.index()] {
+        let (end, op) = end;
+        match end {
             End::Next | End::Operand | End::Step => {}
             // The lines of a test are none of the first statement below it.
             End::Header => self.seen = Lines::default(),
@@ -416,7 +435,7 @@ impl Builder<'_, '_> {
                 if choice.last == block {
                     self.finish_choice(id);
                 } else {
-                    self.work.open.push(Open::Choice { id, last: choice.last });
+                    self.work.open.push(Open::Choice { id, last: choice.last, then: None });
                 }
             }
             End::If { test, arm, split, after } => {
@@ -447,7 +466,7 @@ impl Builder<'_, '_> {
         let stmt = match how {
             Leave::Break => Stmt::Break,
             Leave::Continue => Stmt::Continue,
-            Leave::Return(at) => Stmt::Return(self.returned(at)),
+            Leave::Return(at) => Stmt::Return(self.returned_from(op, at)),
             Leave::Past(id) => return self.leave_past(id, test, op),
         };
         if test.known() {
@@ -524,6 +543,17 @@ impl Builder<'_, '_> {
                 self.enclose_if(test, body + 1);
             }
         }
+    }
+
+    /// The value a condition tests, if it is that of a choice which is written
+    /// by now, and whether it tests the value or its opposite.
+    fn kept(&self, node: NodeId) -> Option<(ValueId, bool)> {
+        let (node, holds) = match self.plan.nodes[node.index()] {
+            Node::Not(node) => (node, false),
+            _ => (node, true),
+        };
+        let kept = &self.work.kept;
+        Some((kept[kept.binary_search_by_key(&node, |kept| kept.0).ok()?].1, holds))
     }
 
     fn open_for(&mut self, header: OpId) {

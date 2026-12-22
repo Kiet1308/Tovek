@@ -85,32 +85,31 @@ impl Planner {
 /// The calls that are put back.
 struct Calls<'a> {
     recovered: calls::Recovered<'a>,
-    /// The functions they name from inside another one, by the function that
-    /// makes them and the word.
-    outer: Vec<(ProtoId, Pc)>,
+    /// The functions they name, by the one that makes them and the word.
+    named: Vec<(ProtoId, Pc)>,
 }
 
 impl<'a> Calls<'a> {
     fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
-        let mut outer = Vec::new();
+        let mut named = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
                 match call.callee {
-                    Callee::Made(_) => {}
-                    Callee::Outer { home, pc } => outer.push((home, pc)),
-                    Callee::Own => outer.extend(program.creation(id).map(|made| (made.home, made.pc))),
+                    Callee::Made(pc) => named.push((id, pc)),
+                    Callee::Outer { home, pc } => named.push((home, pc)),
+                    Callee::Own => named.extend(program.creation(id).map(|made| (made.home, made.pc))),
                 }
             }
         }
-        outer.sort_unstable();
-        outer.dedup();
-        Self { recovered, outer }
+        named.sort_unstable();
+        named.dedup();
+        Self { recovered, named }
     }
 
     fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
-        let start = self.outer.partition_point(|made| made.0 < home);
-        let end = self.outer.partition_point(|made| made.0 <= home);
-        &self.outer[start..end]
+        let start = self.named.partition_point(|made| made.0 < home);
+        let end = self.named.partition_point(|made| made.0 <= home);
+        &self.named[start..end]
     }
 }
 
