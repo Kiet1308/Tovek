@@ -219,7 +219,7 @@ impl<'t> Namer<'t> {
                 .last();
                 let far = self.text(name) == "Parent" && matches!(self.tree.expr(base), Expr::Field { .. });
                 if far
-                    && folders.is_some_and(|root| self.is(root) == Is::Global(b"script"))
+                    && folders.is_some_and(|root| self.is(root) == Is::Global("script"))
                     && uses.iter().filter(|used| used.kind == Kind::Imports).count() >= 2
                 {
                     best.offer("Package", 92);
@@ -553,7 +553,7 @@ impl<'t> Namer<'t> {
         for store in self.stores(local).filter(|store| self.bare(store.node) == Expr::True) {
             said.note(match self.bare(self.events[store.function as usize]) {
                 Expr::Method { object, .. } => match self.is(object) {
-                    Is::Field { key, .. } => Some(own::text(key)),
+                    Is::Field { key, .. } => Some(key),
                     _ => None,
                 },
                 _ => None,

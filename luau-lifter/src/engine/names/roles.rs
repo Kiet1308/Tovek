@@ -456,7 +456,7 @@ impl<'t> Namer<'t> {
                 }
                 "Connect" | "Once" | "ConnectParallel" if slot == 0 => {
                     if let Is::Field { key, .. } = self.is(object)
-                        && let Some(event) = words::kept(own::text(key))
+                        && let Some(event) = words::kept(key)
                     {
                         said.callback.note("on".to_owned() + &words::capitalized(&event));
                     }
@@ -493,7 +493,7 @@ impl<'t> Namer<'t> {
                     || global
                         && name == "pcall"
                         && slot == 1
-                        && self.is(self.arguments(used.node)[0]) == Is::Global(b"require");
+                        && self.is(self.arguments(used.node)[0]) == Is::Global("require");
                 if loads && self.told[local.index()] {
                     best.offer("name", 43);
                 }
@@ -719,8 +719,8 @@ impl<'t> Namer<'t> {
             && let Expr::Method { object, .. } = self.tree.expr(event)
         {
             let words = match self.is(object) {
-                Is::Field { key, .. } => api::event_parameters(own::text(key)),
-                Is::Method { name, .. } => api::signal_parameters(own::text(name)),
+                Is::Field { key, .. } => api::event_parameters(key),
+                Is::Method { name, .. } => api::signal_parameters(name),
                 _ => &[],
             };
             if let Some(word) = words.get(index).filter(|word| !word.is_empty()) {
@@ -741,13 +741,13 @@ impl<'t> Namer<'t> {
             let maker = match self.tree.expr(call) {
                 Expr::Method { name, .. } => self.text(name),
                 Expr::Call { callee, .. } => match self.is(callee) {
-                    Is::Field { base, key: b"sort" } if self.is(base) == Is::Global(b"table") => {
+                    Is::Field { base, key: "sort" } if self.is(base) == Is::Global("table") => {
                         if let Some(word) = ["a", "b"].get(index) {
                             best.offer(*word, 45);
                         }
                         ""
                     }
-                    Is::Field { key, .. } => own::text(key),
+                    Is::Field { key, .. } => key,
                     _ => self.called(callee).map_or("", |(name, _)| name),
                 },
                 _ => "",
@@ -876,8 +876,8 @@ impl<'t> Namer<'t> {
 
     fn children(&self, statement: u32) -> Option<&'static str> {
         match self.is(self.iterated(statement)?) {
-            Is::Method { name: b"GetChildren", .. } => Some("child"),
-            Is::Method { name: b"GetDescendants", .. } => Some("descendant"),
+            Is::Method { name: "GetChildren", .. } => Some("child"),
+            Is::Method { name: "GetDescendants", .. } => Some("descendant"),
             _ => None,
         }
     }

@@ -254,7 +254,7 @@ impl Speller<'_, '_> {
                 own::loads(self.namer, binding.only)
                     || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require"))
             }
-            Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => {
+            Is::Method { name: "GetService" | "WaitForChild" | "FindFirstChild" | "FindFirstAncestor", .. } => {
                 self.namer.arguments(binding.only).first().is_some_and(|&name| self.namer.string(name).is_some())
             }
             Is::Field { .. } => true,
@@ -321,7 +321,7 @@ impl Speller<'_, '_> {
             return name;
         }
         let only = self.namer.census.bindings[local.index()].only;
-        if only != NONE && matches!(self.namer.is(only), Is::Global(global) if global == text.as_bytes()) {
+        if only != NONE && matches!(self.namer.is(only), Is::Global(global) if global == text) {
             return name;
         }
         words::beside_builtin(text).map_or(name, |other| self.namer.pool.word(other))
@@ -334,7 +334,7 @@ impl Speller<'_, '_> {
             _ => value,
         };
         let Is::Field { key, .. } = self.namer.is(field) else { return None };
-        let key = own::text(key);
+        let key = key;
         (words::public(key) != key && words::camel(key).as_deref() == Some(name)).then(|| "_".to_owned() + name)
     }
 
