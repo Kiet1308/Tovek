@@ -9,8 +9,9 @@
 //! No statement of the source can start while a template or a list waits. A run
 //! of keyed stores has no such proof, and ends at the first statement.
 
-use super::{Act, Literal, LiteralId, Operands, Plan};
+use super::{Act, Literal, LiteralId, Operands, Plan, place::library};
 use crate::{
+    builtins,
     deserializer::constant::Constant,
     engine::{
         program::{Ops, Program, is_name},
@@ -218,6 +219,8 @@ impl Table {
         }
         let mut sizes = Sizes::default();
         let mut data = true;
+        // A value that may be nil, with another entry behind it.
+        let (mut unsure, mut last) = (false, false);
         for store in &stores[..direct] {
             let more = sizes.with(program, key(store), array);
             if more.hashed() > hash {
@@ -226,9 +229,13 @@ impl Table {
             sizes = more;
             let stored = *ir.operands(*store).last().expect("a store has a value");
             data &= ir.maker(stored).is_none_or(|maker| !ir.op(maker).closure.known());
+            unsure |= last;
+            last = !is_something(program, ir, stored);
         }
-        // Of the two the literal reads better, unless functions stand in it.
-        if !sizes.other && !data && !inside && sizes.hashed() <= TEMPLATE && program.optimized { 0 } else { sizes.count }
+        // Of the two the literal reads better, unless functions stand in it, or
+        // it needs a name in brackets to be the same table.
+        let bracketed = unsure && sizes.listed == 0;
+        if !sizes.other && (!data || bracketed) && !inside && sizes.hashed() <= TEMPLATE && program.optimized { 0 } else { sizes.count }
     }
 
     /// Whether the names stored to account for the size alone.
@@ -238,6 +245,21 @@ impl Table {
         names.dedup();
         names.len() > hash / 2 && names.len() <= hash
     }
+}
+
+/// Whether a value is never nil, as far as its kind tells or what makes it:
+/// a library function, or `Enum.A.B`, which raises where there is none.
+fn is_something(program: &Program<'_>, ir: &Ir<'_>, value: ValueId) -> bool {
+    !matches!(ir.value(value).kind, Kind::Unknown | Kind::Nil)
+        || ir.maker(value).is_some_and(|maker| match ir.word(maker) {
+            _ if ir.op(maker).code == LOP_CALL && ir.op(maker).form == Form::Plain => ir
+                .maker(ir.operands(maker)[0])
+                .is_some_and(|callee| library(program, ir, callee).is_some_and(builtins::makes)),
+            Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } if path >> 30 == 3 => {
+                matches!(ir.constants.get((path >> 20 & 1023) as usize), Some(&Constant::String(root)) if program.string(root) == Some(b"Enum"))
+            }
+            _ => false,
+        })
 }
 
 /// What Luau makes a table for that has so many entries and no items.
