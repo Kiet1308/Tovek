@@ -23,7 +23,7 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\t\twaitForTitle(p.host, \"East\") -- inferred equivalent call\n\t\tModule.check(tostring(p.host))\n",
         "\tModule.yield(\"Intl \" .. encode(p.context)) -- inferred equivalent call\n",
         "\t\ttrivia ..= Module.doubled(data.text)\n\telse\n\t\treturn Module.exhausted(data.style)\n\tend\n\treturn trivia .. Module.trivia(data.trailing, p)\n",
-        "\tlocal value2 = if object.hovering then value + p else value - p\n\n\tlocal clamped = math.clamp(value2, 0, 1)\n",
+        "\tlocal value2 = if object.hovering then value + p else value - p\n\n\tlocal fill = math.clamp(value2, 0, 1)\n",
         "\t\tv, v2 = Module.step(v, p2)\n",
         "\tlocal v3 = v2.k + 1\n\tcallback2(v3, v3)\n",
         "\treturn p == nil or p2 ~= nil and p == p2\n",

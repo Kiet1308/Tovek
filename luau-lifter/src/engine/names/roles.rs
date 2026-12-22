@@ -234,8 +234,14 @@ impl<'t> Namer<'t> {
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
         let (mut optional, mut read) = (0, 0);
+        let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
             shape.more |= !self.reckons(used);
+            if let Some(member) = self.member_text(used)
+                && let Some(owner) = api::owner(member)
+            {
+                owners.note(owner);
+            }
             match used.kind {
                 Kind::Inner => {
                     shape.inner |= used.slot;
@@ -346,6 +352,15 @@ impl<'t> Namer<'t> {
                 _ => {}
             }
         }
+        if let Some(owner) = owners.on()
+            && !shape.object
+            && !matches!(self.is(binding.only), Is::Table)
+        {
+            // The parent of a script is its tool, if tools alone have what is
+            // used of it.
+            let place = best.0.as_ref().is_some_and(|own| matches!(&*own.name, "parent" | "child" | "descendant"));
+            best.offer(owner, if place { own::PARENT + 1 } else { 35 });
+        }
         shape.optional = optional > 1 && optional * 2 >= read;
         if let Some((name, rank)) = checked.on()
             && parameter
@@ -408,6 +423,16 @@ impl<'t> Namer<'t> {
         }
     }
 
+    /// The field or the method of a variable a use is of.
+    fn member_text(&self, used: Use) -> Option<&'t str> {
+        match (used.kind, self.done(used)) {
+            (Kind::Field | Kind::FieldSet, Expr::Field { name, .. }) | (Kind::Receiver, Expr::Method { name, .. }) => {
+                Some(self.text(name))
+            }
+            _ => None,
+        }
+    }
+
     /// The documented word for the place a variable is passed at, `""` for
     /// none; and what else the call says of it.
     fn passed(&self, local: Local, used: Use, shape: &mut Shape, said: &mut Said, best: &mut Best) -> &'static str {
@@ -429,11 +454,28 @@ impl<'t> Namer<'t> {
                     &[]
                 }
                 "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
-                name => api::method_arguments(name, count.into()),
+                name => {
+                    // `label:SetColor(x)`.
+                    if count == 1
+                        && let Some(set) = words::of_setter(name)
+                    {
+                        said.stored_under(&set);
+                    }
+                    api::method_arguments(name, count.into())
+                }
             },
             Expr::Call { callee, count, .. } => {
                 let Some((library, name)) = own::member(self, callee) else { return "" };
                 let global = library.is_empty();
+                if count == 1
+                    && !global
+                    && let Some(set) = words::of_setter(name)
+                {
+                    said.stored_under(&set);
+                }
+                if matches!(name, "error" | "warn" | "Error" | "Warn") && count == 1 {
+                    return "message";
+                }
                 shape.iterated |= slot == 0 && global && matches!(name, "pairs" | "next" | "ipairs");
                 shape.string |= slot == 0 && library == "string" && api::of_string(name);
                 // Loaded by what some call passes as text, it is a name.
