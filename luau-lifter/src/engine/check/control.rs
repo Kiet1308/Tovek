@@ -13,22 +13,18 @@ use super::{state::By, groups::{Exit, Goal}, *};
 pub(super) struct Frame {
     kind: Kind,
     /// The block behind them, and where control goes on from the last one.
-    end: u32,
+    pub end: u32,
     next: u32,
-    line: u32,
     /// How many names were in scope before.
     scope: u32,
-    /// Something in it goes elsewhere than to the end of it.
-    leaves: Leaves,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum Leaves {
-    #[default]
-    Never,
-    /// To the end or the next turn of the loop around it.
-    Loop,
-    Further,
+    /// The straight line at the start of the list, and where the walk is. They
+    /// are one again as soon as every way from the start gets there.
+    base: u32,
+    line: u32,
+    /// The last block something in the list goes to, and since the line began;
+    /// [`NONE`] for a `return`.
+    far: u32,
+    since: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +36,8 @@ enum Kind {
     Loop,
     /// `do ... end` up to the statement at this operation.
     Scope(OpId),
+    /// Under a flag, up to a block.
+    Guard(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,7 +57,7 @@ pub(super) struct Round {
     at: Loop,
     stage: Stage,
     /// Where `break` and `continue` go.
-    exit: u32,
+    pub exit: u32,
     again: u32,
     /// The step that ends it, and its number.
     step: OpId,
@@ -77,15 +75,8 @@ pub(super) struct Round {
 impl Checker<'_, '_> {
     pub(super) fn walk(&mut self) -> Result<(), Fault> {
         let count = self.ir.blocks.len() as u32;
-        (self.lines, self.turns) = (1, 1);
-        self.work.frames.push(Frame {
-            kind: Kind::Function,
-            end: count,
-            next: count,
-            line: 1,
-            scope: 0,
-            leaves: Leaves::Never,
-        });
+        self.turns = 1;
+        self.open_list(Kind::Function, count, count);
         for reg in 0..self.ir.parameters {
             let var = self.plan.variable[usize::from(reg)];
             let Some(about) = self.plan.vars.get(var.index()) else {
@@ -110,7 +101,7 @@ impl Checker<'_, '_> {
         self.leave(count)
     }
 
-    fn top(&mut self) -> &mut Frame {
+    pub(super) fn top(&mut self) -> &mut Frame {
         self.work.frames.last_mut().expect("the function")
     }
 
@@ -119,8 +110,33 @@ impl Checker<'_, '_> {
         self.lines
     }
 
+    fn open_list(&mut self, kind: Kind, end: u32, next: u32) {
+        let line = self.fresh();
+        let scope = self.work.scope.len() as u32;
+        self.work.frames.push(Frame { kind, end, next, scope, base: line, line, far: 0, since: 0 });
+    }
+
+    /// Something in the innermost list goes to a block.
+    pub(super) fn goes_to(&mut self, block: u32) {
+        let top = self.top();
+        (top.far, top.since) = (top.far.max(block), top.since.max(block));
+    }
+
+    /// The next statement of the list stands at a block.
+    fn stand_at(&mut self, block: u32) {
+        let Frame { far, since, base, line, .. } = *self.top();
+        let line = match () {
+            _ if far <= block => base,
+            _ if since > block => self.fresh(),
+            _ => line,
+        };
+        let top = self.top();
+        (top.line, top.since) = (line, 0);
+        (self.line, self.turn) = (line, self.work.rounds.last().map_or(1, |round| round.turn));
+    }
+
     /// Where control goes on if the statement before `at` is done.
-    fn onward(&mut self, at: u32) -> u32 {
+    pub(super) fn onward(&mut self, at: u32) -> u32 {
         let next = self.work.alive[at as usize];
         let top = *self.top();
         if next < top.end { next } else { top.next }
@@ -130,6 +146,7 @@ impl Checker<'_, '_> {
     fn go(&mut self, edge: EdgeId, to: u32, given: ValueId) -> Result<(), Fault> {
         let Edge { source, target, .. } = self.ir.edges[edge.index()];
         self.led += 1;
+        let to = if self.work.guards.is_empty() { to } else { self.past_guards(to, self.ir.end(source))? };
         let mut at = target.0;
         while at != to && self.ir.lands(BlockId(at)) != at && self.ir.block(BlockId(at)).out.len() == 1 {
             at = self.ir.successors(BlockId(at))[0].target.0;
@@ -172,9 +189,7 @@ impl Checker<'_, '_> {
             return self.fault(at, "a jump out of no loop");
         };
         round.continued |= how == Leave::Continue;
-        let to = if how == Leave::Break { round.exit } else { round.again };
-        self.leaves(Leaves::Loop);
-        Ok(to)
+        Ok(if how == Leave::Break { round.exit } else { round.again })
     }
 
     /// Ends the statements that do not reach into a block.
@@ -189,19 +204,25 @@ impl Checker<'_, '_> {
                     }
                     self.forget(frame.scope);
                     let line = self.fresh();
-                    *self.top() = Frame { kind: Kind::Else { after }, end: after, line, ..frame };
+                    *self.top() = Frame { kind: Kind::Else { after }, end: after, base: line, line, since: 0, ..frame };
                 }
                 Kind::Else { after } => {
                     if block < after {
                         return Ok(());
                     }
-                    self.close_frame(frame.leaves);
+                    self.close_list();
+                }
+                Kind::Guard(join) => {
+                    if block < join {
+                        return Ok(());
+                    }
+                    self.close_list();
                 }
                 Kind::Scope(last) => {
                     if self.at < last {
                         return if block < frame.end { Ok(()) } else { self.fault(last, "a `do` that ends in another statement") };
                     }
-                    self.close_frame(frame.leaves);
+                    self.close_scope();
                 }
                 Kind::Loop => {
                     let round = *self.work.rounds.last().expect("the loop");
@@ -210,8 +231,7 @@ impl Checker<'_, '_> {
                         && block >= from.0
                     {
                         self.round().stage = Stage::Until;
-                        let line = if round.continued { self.fresh() } else { frame.line };
-                        *self.top() = Frame { end: round.at.latch.0, next: round.at.latch.0, line, ..frame };
+                        *self.top() = Frame { end: round.at.latch.0, next: round.at.latch.0, ..frame };
                     }
                     if block >= round.at.latch.0 {
                         self.forget(frame.scope);
@@ -225,20 +245,34 @@ impl Checker<'_, '_> {
                     self.work.rounds.pop();
                     self.leave_loop(round.carried);
                     // That it ends some time is taken for granted.
-                    self.close_frame(if frame.leaves == Leaves::Further { Leaves::Further } else { Leaves::Never });
+                    self.close_list();
                 }
             }
         }
     }
 
-    fn close_frame(&mut self, leaves: Leaves) {
-        let frame = self.work.frames.pop().expect("a frame");
+    /// `if not found then` up to a block.
+    pub(super) fn guarded(&mut self, join: u32) {
+        let next = self.onward(join);
+        self.open_list(Kind::Guard(join), join, next);
+    }
+
+    fn close_list(&mut self) {
+        let frame = self.work.frames.pop().expect("a list");
         self.forget(frame.scope);
-        if leaves != Leaves::Never {
-            let line = self.fresh();
-            let top = self.top();
-            (top.leaves, top.line) = (top.leaves.max(leaves), line);
-        }
+        self.goes_to(frame.far);
+    }
+
+    /// A `do` is no list of its own: what follows goes on where it is.
+    fn close_scope(&mut self) {
+        let Frame { scope, base, line, far, since, .. } = self.work.frames.pop().expect("a scope");
+        self.forget(scope);
+        let top = self.top();
+        *top = Frame { base, line, far, since, ..*top };
+    }
+
+    fn top_loop(&mut self) -> bool {
+        self.top().kind == Kind::Loop
     }
 
     fn round(&mut self) -> &mut Round {
@@ -254,6 +288,9 @@ impl Checker<'_, '_> {
     /// The statements of a block. Gives where the next ones begin.
     fn block(&mut self, at: u32) -> Result<u32, Fault> {
         let block = *self.ir.block(BlockId(at));
+        if !self.work.guards.is_empty() {
+            self.begin_guard(at)?;
+        }
         if !self.arrive(at)? {
             // Every jump here was written where it starts, so nobody sees what
             // stands here. Only a jump or a `return` can be left like that.
@@ -269,15 +306,24 @@ impl Checker<'_, '_> {
         if let Some(&Round { at: lasting, state: NONE, .. }) = self.work.rounds.last() {
             self.begin_loop(lasting)?;
         }
-        while let Some(&lasting) = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head.0 <= at) {
+        // What begins here, the outer first.
+        loop {
+            let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head.0 <= at);
+            if let Some(tail) = self.plan.tails.get(self.next_tail)
+                && tail.body.0 <= at
+                && lasting.is_none_or(|lasting| tail.tail > lasting.latch)
+            {
+                self.open_tail()?;
+                continue;
+            }
+            let Some(&lasting) = lasting else { break };
             if lasting.head.0 != at || lasting.kind == LoopKind::For {
                 return self.fault(OpId(block.ops.start), "a loop that begins in the middle of a statement");
             }
             self.next_loop += 1;
             self.open_loop(lasting)?;
         }
-        self.line = self.top().line;
-        self.turn = self.work.rounds.last().map_or(1, |round| round.turn);
+        self.stand_at(at);
         self.cover(at);
         let last = OpId(block.ops.end - 1);
         for op in block.ops.range() {
@@ -308,7 +354,7 @@ impl Checker<'_, '_> {
             }
             let scope = self.work.scope.len() as u32;
             let top = *self.top();
-            self.work.frames.push(Frame { kind: Kind::Scope(last), scope, leaves: Leaves::Never, ..top });
+            self.work.frames.push(Frame { kind: Kind::Scope(last), scope, ..top });
         }
         self.declare_before(op)
     }
@@ -326,10 +372,10 @@ impl Checker<'_, '_> {
     }
 
     fn end_scopes(&mut self) {
-        while let Frame { kind: Kind::Scope(last), leaves, .. } = *self.top()
+        while let Frame { kind: Kind::Scope(last), .. } = *self.top()
             && last <= self.at
         {
-            self.close_frame(leaves);
+            self.close_scope();
         }
     }
 
@@ -379,9 +425,7 @@ impl Checker<'_, '_> {
         };
         let exit = self.onward(latch.0 + 1);
         self.turns += 1;
-        let line = self.fresh();
-        let scope = self.work.scope.len() as u32;
-        self.work.frames.push(Frame { kind: Kind::Loop, end, next: if end == latch.0 { end } else { again }, line, scope, leaves: Leaves::Never });
+        self.open_list(Kind::Loop, end, if end == latch.0 { end } else { again });
         self.work.rounds.push(Round {
             at,
             stage,
@@ -492,7 +536,7 @@ impl Checker<'_, '_> {
                 self.may_stand(last)?;
                 self.depth = 0;
                 self.run(last)?;
-                self.leaves(Leaves::Further);
+                self.goes_to(NONE);
                 Ok(at + 1)
             }
             // In front of the test of a loop it is part of an expression.
@@ -503,7 +547,14 @@ impl Checker<'_, '_> {
                 }
                 if !self.plan.variable[self.plan.choices[id.index()].output.index()].known() {
                     let next = self.skip(id)?;
-                    if next >= self.top().end {
+                    let looped = self.top_loop();
+                    let end = match self.work.rounds.last() {
+                        // Nothing is between the statements of a `repeat` and its
+                        // condition if nothing continues there.
+                        Some(round) if looped && round.stage == Stage::Body && !round.continued => round.at.latch.0,
+                        _ => self.top().end,
+                    };
+                    if next >= end {
                         return self.fault(last, "a chosen value nothing can read");
                     }
                     self.lead(next, By::Blocks(at, next - 1), ValueId::NONE);
@@ -530,14 +581,14 @@ impl Checker<'_, '_> {
                     let (end, kept) = self.condition(test, at)?;
                     let next = self.onward(end + 1);
                     self.split(kept, |checker, edge, holds, given| {
-                        if holds { checker.way_out(how, edge, given) } else { checker.go(edge, next, given) }
+                        if holds { checker.way_out(how, edge, end + 1, given) } else { checker.go(edge, next, given) }
                     })?;
                     return Ok(end + 1);
                 }
                 if out.len() != 1 {
                     return self.fault(last, "a test the program does not have");
                 }
-                self.way_out(how, EdgeId(out.start), ValueId::NONE)?;
+                self.way_out(how, EdgeId(out.start), at + 1, ValueId::NONE)?;
                 Ok(at + 1)
             }
             End::Idle(test) => {
@@ -629,23 +680,14 @@ impl Checker<'_, '_> {
         let yes = if begins < split { begins } else { behind };
         let no = if other < after { other } else { behind };
         self.split(kept, |checker, edge, holds, given| checker.go(edge, if holds { yes } else { no }, given))?;
-        let line = self.fresh();
-        let scope = self.work.scope.len() as u32;
-        self.work.frames.push(Frame {
-            kind: Kind::Arm { split, after },
-            end: split,
-            next: behind,
-            line,
-            scope,
-            leaves: Leaves::Never,
-        });
+        self.open_list(Kind::Arm { split, after }, split, behind);
         Ok(end + 1)
     }
 
     /// The condition of the innermost loop.
     fn condition_of_loop(&mut self, at: u32) -> Result<u32, Fault> {
         let last = self.ir.end(BlockId(at));
-        let inside = self.top().kind == Kind::Loop;
+        let inside = self.top_loop();
         let Some(&round) = self.work.rounds.last().filter(|_| inside) else {
             return self.fault(last, "a condition of no loop");
         };
@@ -658,7 +700,7 @@ impl Checker<'_, '_> {
                 let line = self.fresh();
                 let latch = round.at.latch.0;
                 let top = self.top();
-                *top = Frame { end: latch, next: latch, line, ..*top };
+                *top = Frame { end: latch, next: latch, base: line, line, far: 0, since: 0, ..*top };
                 let begins = self.onward(body.0);
                 self.split(kept, |checker, edge, holds, given| {
                     checker.go(edge, if holds { begins } else { round.exit }, given)
@@ -684,14 +726,9 @@ impl Checker<'_, '_> {
 
     // ---- leaving
 
-    fn leaves(&mut self, leaves: Leaves) {
-        let line = self.fresh();
-        let top = self.top();
-        (top.leaves, top.line) = (top.leaves.max(leaves), line);
-    }
-
-    /// `break`, `continue` or `return` where the bytecode takes an edge.
-    fn way_out(&mut self, how: Leave, edge: EdgeId, given: ValueId) -> Result<(), Fault> {
+    /// `break`, `continue` or `return` where the bytecode takes an edge. `next`:
+    /// the block behind the statement.
+    fn way_out(&mut self, how: Leave, edge: EdgeId, next: u32, given: ValueId) -> Result<(), Fault> {
         let source = self.ir.end(self.ir.edges[edge.index()].source);
         match how {
             Leave::Break | Leave::Continue => {
@@ -699,11 +736,17 @@ impl Checker<'_, '_> {
                 self.go(edge, to, given)
             }
             Leave::Return(id) => {
-                self.leaves(Leaves::Further);
+                self.goes_to(NONE);
                 self.led += 1;
                 self.returns(id, edge, given)
             }
-            Leave::Past(_) => self.fault(source, "a jump past code"),
+            Leave::Past(id) => {
+                let next = self.onward(next);
+                let to = self.exit_past(id, source, next)?;
+                self.go(edge, to, given)?;
+                self.reset_flag(id);
+                Ok(())
+            }
         }
     }
 
@@ -746,7 +789,7 @@ impl Checker<'_, '_> {
                 Leave::Break | Leave::Continue => self.target(how, source)?,
                 Leave::Return(op) => {
                     // The join is all it can read of its own.
-                    self.leaves(Leaves::Further);
+                    self.goes_to(NONE);
                     if self.ir.ops.get(op.index()).is_none_or(|op| op.block != block || op.code != LOP_RETURN)
                         || self.ir.lands(block) == block.0
                     {
@@ -766,15 +809,22 @@ impl Checker<'_, '_> {
                     }
                     return Ok(last + 1);
                 }
-                Leave::Past(_) => return self.fault(source, "a jump past code"),
+                Leave::Past(id) => {
+                    let next = self.onward(last + 1);
+                    self.exit_past(id, source, next)?
+                }
             },
             End::Operand => self.onward(last + 1),
             _ => return self.fault(source, "a statement inside an expression"),
         };
+        let to = self.past_guards(to, source)?;
         if to != block.0 {
             return self.fault(source, "a jump to another place");
         }
         self.lead(to, by, output);
+        if let End::Leave { how: Leave::Past(id), .. } = self.plan.ends[last as usize] {
+            self.reset_flag(id);
+        }
         Ok(last + 1)
     }
 }

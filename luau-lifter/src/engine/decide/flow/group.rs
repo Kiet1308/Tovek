@@ -262,7 +262,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether a block holds nothing but its last operation.
-    fn alone(&self, block: u32) -> bool {
+    pub(super) fn alone(&self, block: u32) -> bool {
         let ops = self.ir.blocks[block as usize].ops;
         self.ir.ops[ops.start as usize..ops.end as usize - 1].iter().all(|op| op.form == Form::Dead)
     }
@@ -682,7 +682,7 @@ impl Flow<'_, '_> {
     }
 
     /// Whether a block is only a jump forwards.
-    fn skips(&self, block: u32) -> bool {
+    pub(super) fn skips(&self, block: u32) -> bool {
         let ir = self.ir;
         let (op, out) = (ir.op(self.end(block)), ir.blocks[block as usize].out);
         op.code == LOP_JUMP && self.target(EdgeId(out.start)) > block && self.alone(block)

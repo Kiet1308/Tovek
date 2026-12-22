@@ -56,7 +56,8 @@ pub(super) enum Entry<'a> {
     /// The compiler worked it out of arguments not known yet.
     Folded(u32),
     /// Several ways lead here; the value of the caller was not asked for yet.
-    Join(ValueId),
+    /// An index into [`State::joins`].
+    Join(u32),
     /// A library function the caller does not even load.
     Library(u8),
 }
@@ -97,10 +98,13 @@ pub(super) struct Spot {
 
 /// One way into a block of the function.
 #[derive(Clone, Copy)]
-struct Arrival {
+pub(super) struct Arrival {
+    /// Ways that go on at different places of the caller have nothing to do
+    /// with each other from then on, though the function has one block.
+    world: u32,
     block: BlockId,
     spot: Spot,
-    /// What its joins are on this way.
+    /// What its joins are on this way, a run of [`State::entries`].
     joins: u32,
 }
 
@@ -110,6 +114,26 @@ struct Taken {
     reach: u32,
     joins: u32,
     before: u32,
+}
+
+/// A block where ways of the function meet.
+#[derive(Clone, Copy)]
+pub(super) struct Meet {
+    /// The last way into it, an index into [`State::taken`].
+    taken: u32,
+    /// Where the caller is, and the first of its joins.
+    place: OpId,
+    next: OpId,
+    joins: u32,
+}
+
+/// A join of the function.
+#[derive(Clone, Copy)]
+pub(super) struct Join<'a> {
+    meet: u32,
+    index: u32,
+    /// What it is, once the caller showed it.
+    entry: Option<Entry<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -175,10 +199,13 @@ pub(super) struct State<'a> {
     ways: Vec<(EdgeId, u32)>,
     arrivals: Vec<Arrival>,
     taken: Vec<Taken>,
-    /// By block of the function: the last of `taken`, and for the start of a
-    /// loop the operation of the caller there.
-    pub last_taken: Vec<u32>,
-    pub heads: Vec<OpId>,
+    meets: Vec<Meet>,
+    joins: Vec<Join<'a>>,
+    /// By block of the function that starts a loop: where it was met.
+    pub heads: Vec<u32>,
+    /// The one that is looked at, and how many there are.
+    world: u32,
+    worlds: u32,
     /// The operations both have.
     pub pairs: Vec<(OpId, OpId)>,
     pub exits: Vec<Exit>,
@@ -196,7 +223,7 @@ pub(super) struct State<'a> {
 
 /// What a try may take back.
 enum Change<'a> {
-    Known(ValueId, Entry<'a>),
+    Join(u32),
     Argument(u8, Argument<'a>),
 }
 
@@ -222,8 +249,8 @@ pub(super) struct Scratch<'a> {
     spare: Vec<State<'a>>,
 }
 
-pub(super) struct Compare<'x, 'a> {
-    pub pool: &'x mut Pool<'a>,
+pub(super) struct Compare<'x, 'a, 'p> {
+    pub pool: &'x mut Pool<'p>,
     pub helper: &'x Side<'a>,
     pub caller: &'x Side<'a>,
     /// By upvalue of the function.
@@ -234,18 +261,24 @@ pub(super) struct Compare<'x, 'a> {
     pub written: u64,
     /// The first operation of the caller.
     pub start: OpId,
+    /// The function starts with a loop, and so does the copy.
+    pub looped: bool,
+    /// A copy may be nothing but loads and moves.
+    pub bare: bool,
     pub now: State<'a>,
     pub waiting: Vec<State<'a>>,
     pub spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
-    steps: u32,
+    pub steps: u32,
+    at: (OpId, OpId),
 }
 
-impl<'x, 'a> Compare<'x, 'a> {
+impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn new(
-        pool: &'x mut Pool<'a>,
+        pool: &'x mut Pool<'p>,
         (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
         (caller, start): (&'x Side<'a>, OpId),
+        (looped, bare): (bool, bool),
         scratch: &mut Scratch<'a>,
     ) -> Self {
         let cells = places.iter().enumerate().filter_map(|(slot, place)| match *place {
@@ -260,11 +293,14 @@ impl<'x, 'a> Compare<'x, 'a> {
             cells: cells.collect(),
             written,
             start,
+            looped,
+            bare,
             now: std::mem::take(&mut scratch.now),
             waiting: std::mem::take(&mut scratch.waiting),
             spare: std::mem::take(&mut scratch.spare),
             changes: Vec::new(),
             steps: STEPS,
+            at: (OpId(0), OpId(0)),
         }
     }
 
@@ -279,7 +315,15 @@ impl<'x, 'a> Compare<'x, 'a> {
         self.begin();
         let mut best: Option<(T, usize)> = None;
         for _ in 0..TRIES {
-            if self.go() == Some(true) {
+            let gone = self.go();
+            if std::env::var_os("CALLS_TRACE").is_some() && gone != Some(false) {
+                let ir = &self.helper.ir;
+                let (a, b) = (self.at.0, self.at.1);
+                eprintln!("TRY p{} at {} as p{}: {gone:?} cost {} pairs {} at H {} {:?} / C {} {:?} args {:?}", self.caller.ir.proto,
+                    self.caller.ir.op(self.start).pc.0, ir.proto, self.now.cost, self.now.pairs.len(), ir.op(a).pc.0, ir.op(a).code,
+                    self.caller.ir.op(b).pc.0, self.caller.ir.op(b).code, self.now.arguments.iter().map(|a| a.entry).collect::<Vec<_>>());
+            }
+            if gone == Some(true) {
                 let size = self.now.pairs.len();
                 if best.as_ref().is_none_or(|best| best.1 < size)
                     && let Some(done) = finish(self)
@@ -309,10 +353,9 @@ impl<'x, 'a> Compare<'x, 'a> {
             raw: ValueId::NONE,
             unsaid: false,
         }));
-        now.last_taken.clear();
-        now.last_taken.resize(blocks, NOWHERE);
         now.heads.clear();
-        now.heads.resize(blocks, OpId::NONE);
+        now.heads.resize(blocks, NOWHERE);
+        (now.world, now.worlds) = (0, 0);
         (now.constant, now.truthy, now.cost, now.assumed, now.assume) = (0, 0, 0, false, None);
         now.folds.clear();
         now.entries.clear();
@@ -321,16 +364,18 @@ impl<'x, 'a> Compare<'x, 'a> {
         now.ways.clear();
         now.arrivals.clear();
         now.taken.clear();
+        now.meets.clear();
+        now.joins.clear();
         now.pairs.clear();
         now.exits.clear();
         now.missing.clear();
         now.rounds.clear();
         now.opened.clear();
-        // A loop may start here: its values come from the one way into it.
+        // The values of a loop that starts here come from the one way into it.
         let ir = &self.caller.ir;
         let block = ir.op(self.start).block;
         let mut way = NOWHERE;
-        if ir.block(block).ops.start == self.start.0 {
+        if self.looped {
             let mut outside = ir.entries(block).iter().filter(|&&edge| ir.edges[edge.index()].source < block);
             if let (Some(&edge), None) = (outside.next(), outside.next()) {
                 self.now.ways.push((edge, NOWHERE));
@@ -348,10 +393,11 @@ impl<'x, 'a> Compare<'x, 'a> {
         let (op, spot) = self.now.resume.take()?;
         let mut turn = self.walk(op, spot)?;
         while let Turn::Ended = turn {
-            let Some(block) = self.now.arrivals.iter().map(|arrival| arrival.block).min() else {
+            let Some((world, block)) = self.now.arrivals.iter().map(|arrival| (arrival.world, arrival.block)).min()
+            else {
                 return Some(true);
             };
-            let (op, spot) = self.merge(block)?;
+            let (op, spot) = self.merge(world, block)?;
             turn = self.walk(op, spot)?;
         }
         Some(false)
@@ -363,11 +409,12 @@ impl<'x, 'a> Compare<'x, 'a> {
             self.steps = self.steps.checked_sub(1)?;
             if helper.alone(op) {
                 // What a shared variable holds has to be noted now.
-                if helper.shares() && helper.ir.op(op).code == LOP_MOVE {
+                if helper.shares() && helper.ir.op(op).code == LOP_MOVE && helper.ir.op(op).form == Form::Plain {
                     let entry = self.entry(helper.ir.operands(op)[0], helper.before(op));
                     self.now.known[helper.ir.op(op).writes.start as usize] = entry;
                 }
             } else {
+                self.at = (op, spot.next);
                 spot = match self.operation(op, spot)? {
                     Turn::On(spot) => spot,
                     turn => return Some(turn),
@@ -483,6 +530,10 @@ impl<'x, 'a> Compare<'x, 'a> {
 
     /// Both ways on from an operation that both have.
     pub fn part(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        // A field that is still to be stored would have to be on both.
+        if !self.now.missing.is_empty() {
+            return None;
+        }
         self.now.pairs.push((op, spot.next));
         let out = |side: &Side, op: OpId| side.ir.block(side.ir.op(op).block).out;
         let (ours, theirs) = (out(self.helper, op), out(self.caller, spot.next));
@@ -549,8 +600,9 @@ impl<'x, 'a> Compare<'x, 'a> {
     /// The shared registers hold what the function has them hold.
     pub fn stored(&mut self, cells: u32, at: At, way: u32) -> Option<()> {
         for index in 0..self.cells.len() {
-            let seen = self.content(self.cells[index].1, at, way)?;
-            self.unify(self.now.entries[cells as usize + index], seen)?;
+            let seen = self.content(self.cells[index].1, at, way);
+            if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   CELL r{} at {at:?} seen {seen:?} expected {:?}", self.cells[index].1.0, self.resolve(self.now.entries[cells as usize + index])); }
+            self.unify(self.now.entries[cells as usize + index], seen?)?;
         }
         Some(())
     }
@@ -614,7 +666,10 @@ impl<'x, 'a> Compare<'x, 'a> {
         loop {
             let next = match entry {
                 Entry::Parameter(at) => self.now.arguments[usize::from(at)].entry,
-                Entry::Join(join) => self.now.known[join.index()],
+                Entry::Join(join) => match self.now.joins[join as usize].entry {
+                    Some(known) => known,
+                    None => return entry,
+                },
                 _ => return entry,
             };
             if next == entry {
@@ -653,25 +708,19 @@ impl<'x, 'a> Compare<'x, 'a> {
                 Some(())
             }
             Entry::Join(join) => {
-                let Definition::Join { block, .. } = self.helper.ir.value(join).definition else { return None };
-                let index = self.join_index(join, block);
-                let mut taken = self.now.last_taken[block.index()];
+                let Join { meet, index, .. } = self.now.joins[join as usize];
+                let mut taken = self.now.meets[meet as usize].taken;
                 while taken != NOWHERE {
                     let Taken { reach, joins, before } = self.now.taken[taken as usize];
-                    self.unify(self.now.entries[joins as usize + index], self.along(seen, reach))?;
+                    self.unify(self.now.entries[(joins + index) as usize], self.along(seen, reach))?;
                     taken = before;
                 }
-                let entry = seen.constant.map_or(Entry::Same(seen.held), Entry::Own);
-                self.changes.push(Change::Known(join, self.now.known[join.index()]));
-                self.now.known[join.index()] = entry;
+                self.changes.push(Change::Join(join));
+                self.now.joins[join as usize].entry = Some(seen.constant.map_or(Entry::Same(seen.held), Entry::Own));
                 Some(())
             }
             Entry::Unknown | Entry::Library(_) => None,
         }
-    }
-
-    fn join_index(&self, join: ValueId, block: BlockId) -> usize {
-        self.helper.ir.joins(block).position(|other| other == join).expect("a join of the block")
     }
 
     fn bind(&mut self, at: u8, seen: Seen<'a>) -> Option<()> {
@@ -726,7 +775,7 @@ impl<'x, 'a> Compare<'x, 'a> {
         self.now.equations.truncate(mark.equations);
         for change in self.changes.drain(mark.changes..).rev() {
             match change {
-                Change::Known(value, entry) => self.now.known[value.index()] = entry,
+                Change::Join(join) => self.now.joins[join as usize].entry = None,
                 Change::Argument(at, argument) => self.now.arguments[usize::from(at)] = argument,
             }
         }
@@ -747,35 +796,52 @@ impl<'x, 'a> Compare<'x, 'a> {
             self.now.entries.push(entry);
         }
         let head = self.now.heads[target.index()];
-        if !head.known() {
-            self.now.arrivals.push(Arrival { block: target, spot, joins });
+        if head == NOWHERE {
+            self.now.arrivals.push(Arrival { world: self.now.world, block: target, spot, joins });
             return Some(());
         }
         // A loop goes round: what it began with must hold again.
-        if spot.next != head {
+        let Meet { place, next, joins: first, .. } = self.now.meets[head as usize];
+        if spot.next != next {
             return None;
         }
-        self.stored(spot.cells, self.caller.before(spot.next), spot.reach)?;
-        self.take_in(target, spot.reach, joins);
-        for (index, join) in ir.joins(target).enumerate() {
-            let entry = self.now.entries[joins as usize + index];
-            match self.now.known[join.index()] {
-                Entry::Join(_) => {}
-                Entry::Same(held) => {
+        self.stored_at(spot, place)?;
+        self.take_in(head, spot.reach, joins);
+        for index in 0..ir.joins(target).count() as u32 {
+            let entry = self.now.entries[(joins + index) as usize];
+            match self.now.joins[(first + index) as usize].entry {
+                None => {}
+                Some(Entry::Same(held)) => {
                     let seen = Seen { raw: held.value, held, constant: None };
                     self.unify(entry, self.along(seen, spot.reach))?;
                 }
-                Entry::Own(constant) => self.unify(entry, constant_seen(constant))?,
-                known => (self.resolve(entry) == self.resolve(known)).then_some(())?,
+                Some(Entry::Own(constant)) => self.unify(entry, constant_seen(constant))?,
+                Some(_) => return None,
             }
         }
         Some(())
     }
 
-    fn take_in(&mut self, block: BlockId, reach: u32, joins: u32) {
-        let last = &mut self.now.last_taken[block.index()];
+    fn take_in(&mut self, meet: u32, reach: u32, joins: u32) {
+        let last = &mut self.now.meets[meet as usize].taken;
         let before = std::mem::replace(last, self.now.taken.len() as u32);
         self.now.taken.push(Taken { reach, joins, before });
+    }
+
+    /// The shared registers hold what they should where a way meets others.
+    fn stored_at(&mut self, spot: Spot, place: OpId) -> Option<()> {
+        if self.cells.is_empty() {
+            return Some(());
+        }
+        let (mut op, mut way) = (spot.place, spot.way);
+        while op != place {
+            let (behind, edge) = self.caller.follow(op).filter(|_| op != spot.next)?;
+            if edge.known() {
+                way = self.take(edge, way);
+            }
+            op = behind;
+        }
+        self.stored(spot.cells, self.caller.before(place), way)
     }
 
     /// The `return` a block leads to over what only moves values.
@@ -859,49 +925,77 @@ impl<'x, 'a> Compare<'x, 'a> {
     }
 
     /// Go on with a block of the function once every way into it is known.
-    fn merge(&mut self, block: BlockId) -> Option<(OpId, Spot)> {
+    fn merge(&mut self, world: u32, block: BlockId) -> Option<(OpId, Spot)> {
         let ir = &self.helper.ir;
+        if self.now.world != world {
+            // Loops from here on are met anew.
+            self.now.world = world;
+            self.now.heads[block.index()..].fill(NOWHERE);
+        }
+        let (mut here, others): (Vec<Arrival>, Vec<Arrival>) = std::mem::take(&mut self.now.arrivals)
+            .into_iter()
+            .partition(|arrival| (arrival.world, arrival.block) == (world, block));
+        self.now.arrivals = others;
+        let spot = here[0].spot;
+        if here.iter().any(|arrival| arrival.spot.next != spot.next) {
+            // The compiler knew where some of them go on.
+            if !self.now.rounds.is_empty() {
+                return None;
+            }
+            self.now.worlds += 1;
+            let other = self.now.worlds;
+            for arrival in here.extract_if(.., |arrival| arrival.spot.next != spot.next) {
+                self.now.arrivals.push(Arrival { world: other, ..arrival });
+            }
+        }
         let first = OpId(ir.block(block).ops.start);
         let looped = self.looped(block);
-        let at = self.now.arrivals.iter().position(|arrival| arrival.block == block)?;
-        let Arrival { spot, joins, .. } = self.now.arrivals.remove(at);
-        let others = self.now.arrivals.iter().filter(|arrival| arrival.block == block).count();
-        if others == 0 && !looped {
+        if here.len() == 1 && !looped {
             for (index, join) in ir.joins(block).enumerate() {
-                self.now.known[join.index()] = self.now.entries[joins as usize + index];
+                self.now.known[join.index()] = self.now.entries[here[0].joins as usize + index];
             }
             return Some((first, spot));
         }
         // Where the ways of the caller meet.
-        let mut place = spot.place;
-        self.now.last_taken[block.index()] = NOWHERE;
-        let before = self.caller.before(spot.next);
-        self.stored(spot.cells, before, spot.reach)?;
-        self.take_in(block, spot.reach, joins);
-        let mut same = !looped;
-        while let Some(at) = self.now.arrivals.iter().position(|arrival| arrival.block == block) {
-            let other = self.now.arrivals.remove(at);
-            if other.spot.next != spot.next {
-                return None;
-            }
-            self.stored(other.spot.cells, before, other.spot.reach)?;
-            self.take_in(block, other.spot.reach, other.joins);
-            place = self.meeting(place, other.spot.place)?;
-            same &= (0..ir.joins(block).count() as u32).all(|index| {
-                let entry = |joins: u32| self.resolve(self.now.entries[(joins + index) as usize]);
-                entry(joins) == entry(other.joins)
-            });
+        let place = if looped {
+            self.loop_of(spot)?
+        } else {
+            here[1..].iter().try_fold(spot.place, |place, other| self.meeting(place, other.spot.place))?
+        };
+        let meet = self.now.meets.len() as u32;
+        let joins = self.now.joins.len() as u32;
+        self.now.meets.push(Meet { taken: NOWHERE, place, next: spot.next, joins });
+        for arrival in &here {
+            self.stored_at(arrival.spot, place)?;
+            self.take_in(meet, arrival.spot.reach, arrival.joins);
         }
         for (index, join) in ir.joins(block).enumerate() {
-            let entry = self.now.entries[joins as usize + index];
-            self.now.known[join.index()] = if same { entry } else { Entry::Join(join) };
+            let entries = here.iter().map(|arrival| self.resolve(self.now.entries[arrival.joins as usize + index]));
+            let entry = entries.reduce(|a, b| if a == b { a } else { Entry::Unknown }).unwrap_or(Entry::Unknown);
+            let same = !looped && entry != Entry::Unknown;
+            self.now.known[join.index()] = if same { entry } else { Entry::Join(joins + index as u32) };
+            self.now.joins.push(Join { meet, index: index as u32, entry: None });
         }
         if looped {
-            place = spot.next;
-            self.now.heads[block.index()] = spot.next;
+            self.now.heads[block.index()] = meet;
         }
         let cells = self.contents(self.caller.before(place), NOWHERE);
         Some((first, self.settle(place, NOWHERE, cells)?))
+    }
+
+    /// Where the loop of the caller begins that a way leads into.
+    fn loop_of(&self, spot: Spot) -> Option<OpId> {
+        let ir = &self.caller.ir;
+        let mut op = spot.place;
+        loop {
+            let block = ir.op(op).block;
+            if ir.block(block).ops.start == op.0
+                && ir.entries(block).iter().any(|&edge| ir.edges[edge.index()].source >= block)
+            {
+                return Some(op);
+            }
+            (op, _) = self.caller.follow(op).filter(|_| op != spot.next)?;
+        }
     }
 
     /// The first operation on the way from both places.
@@ -915,12 +1009,16 @@ impl<'x, 'a> Compare<'x, 'a> {
 
 /// What an operation of the function and one of its caller have in common: all
 /// but the operands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key {
-    code: OpCode,
+    code: u8,
     small: u8,
     detail: [u32; 3],
 }
+
+/// Of an operation that only moves a value: a copy may start there if the
+/// compiler can do all the function does.
+pub(super) const BARE: Key = Key { code: LOP_NOP as u8, small: 0, detail: [0; 3] };
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
@@ -930,7 +1028,7 @@ pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
         Some(&Constant::String(name)) => name as u32,
         _ => u32::MAX,
     };
-    let key = |code, small, detail| Key { code, small, detail };
+    let key = |code: OpCode, small, detail| Key { code: code as u8, small, detail };
     if let Form::Restored(at) = op.form {
         return key(LOP_CALLFB, 0, [ir.restored[at as usize].helper.0, 0, 0]);
     }
@@ -973,7 +1071,8 @@ pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
             key(op.code, 0, [fields as u32, 0, 0])
         }
         LOP_SETLIST => key(op.code, 0, [word.aux, op.reads.len() as u32, packs(op.consumes)]),
-        LOP_NEWCLOSURE | LOP_DUPCLOSURE => key(op.code, 0, [ir.closures[op.closure.index()].child.0, 0, 0]),
+        // The caller may hand out one object where the function cannot.
+        LOP_NEWCLOSURE | LOP_DUPCLOSURE => key(LOP_NEWCLOSURE, 0, [ir.closures[op.closure.index()].child.0, 0, 0]),
         LOP_FORGLOOP => key(op.code, 0, [word.aux, 0, 0]),
         LOP_GETVARARGS => key(op.code, 0, [op.writes.len() as u32, packs(op.produces), 0]),
         code => key(plain(code), 0, [0; 3]),

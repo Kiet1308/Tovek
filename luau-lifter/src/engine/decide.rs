@@ -421,6 +421,9 @@ pub(in crate::engine) fn decide(
         variables.stores(ir, &plan);
         let mut walk = order::Walk::new(program, ir, style, operands, variables, &mut plan, order);
         walk.settle();
+        if order.stuck {
+            return Err(Pc(0).fault("an order no statements can have"));
+        }
         // A statement inside a condition or a chosen value ends it there, and
         // one inside a literal can end that. Each does so once.
         if order.cuts.is_empty() && order.closes.is_empty() {

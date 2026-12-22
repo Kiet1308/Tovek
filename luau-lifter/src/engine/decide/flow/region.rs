@@ -353,6 +353,9 @@ impl Flow<'_, '_> {
 
     /// An `if`, or a way out under a test.
     fn branch(&mut self, at: u32, last: u32, tree: NodeId, [yes, no]: [Goal; 2], frame: &Frame) -> Result<u32, Fault> {
+        if let Some(arm) = self.empty_arm(at, last, tree, [yes, no], frame) {
+            return Ok(arm);
+        }
         let arm = last + 1;
         self.inside(at + 1, last, frame.range);
         let (falls, skip) = if self.target(yes.edge) == arm {
@@ -399,6 +402,12 @@ impl Flow<'_, '_> {
         } else {
             (frame.end, frame.end)
         };
+        self.fork(at, arm, test, split, after, frame);
+        Ok(arm)
+    }
+
+    /// `if test then arm..split else split..after end`.
+    fn fork(&mut self, at: u32, arm: u32, test: NodeId, split: u32, after: u32, frame: &Frame) {
         self.plan.ends[at as usize] =
             End::If { test, arm: BlockId(arm), split: BlockId(split), after: BlockId(after) };
         let onward = self.onward(after, frame);
@@ -423,7 +432,34 @@ impl Flow<'_, '_> {
             self.work.reached[onward as usize] = true;
         }
         self.work.frames.push(inner);
-        Ok(arm)
+    }
+
+    /// `if a then elseif b then ... end`: the arm is only the jump past the rest,
+    /// which the test was sent over. As long as another test follows it stays an
+    /// arm of the chain.
+    fn empty_arm(&mut self, at: u32, last: u32, tree: NodeId, [yes, no]: [Goal; 2], frame: &Frame) -> Option<u32> {
+        if last == at || !self.skips(last) {
+            return None;
+        }
+        let split = last + 1;
+        let falls = self.target(yes.edge) == split;
+        let to = self.target(if falls { no.edge } else { yes.edge });
+        let below = self.part(split, false);
+        let Exit::Test { yes, no, .. } = below.exit else { return None };
+        if to <= split || to >= frame.end && !self.meets(to, frame.next) || !below.fits(split) {
+            return None;
+        }
+        // That test is all the rest: what it skips goes to the end of it.
+        let other = self.target(if self.target(yes.edge) == below.last + 1 { no.edge } else { yes.edge });
+        let before = self.ir.blocks.get(other as usize - 1).filter(|block| block.live && block.out.len() == 1);
+        if other != to && before.is_none_or(|block| self.target(EdgeId(block.out.start)) != to) {
+            return None;
+        }
+        let after = if to < frame.end { to } else { frame.end };
+        self.inside(at + 1, last - 1, frame.range);
+        let test = if falls { self.not(tree) } else { tree };
+        self.fork(at, last, test, split, after, frame);
+        Some(last)
     }
 
     /// Where the statements behind an `if` with the arm `arm..split` begin. The
@@ -436,25 +472,15 @@ impl Flow<'_, '_> {
         }
         let ir = self.ir;
         let last = &ir.blocks[split as usize - 1];
-        let past = |edge: &Edge| {
-            let to = edge.target.0;
-            to > split
-                && ir.block(edge.source).live
-                && match self.way(to, frame) {
-                    Way::Next | Way::None => true,
-                    // To the test of a `repeat`, which is in here.
-                    Way::Continue => to < frame.end,
-                    // Luau would write the `return` itself: here it stood for a
-                    // jump past an `else`.
-                    Way::Return => to < frame.end && ir.op(ir.end(edge.source)).code == LOP_JUMP,
-                    Way::Break => false,
-                }
-        };
+        let past = |edge: &Edge| edge.target.0 > split && matches!(self.way(edge.target.0, frame), Way::Next | Way::None);
         let to = match &ir.edges[last.out.range()] {
-            [edge] if last.live => past(edge).then_some(edge.target.0),
+            // To a statement of this list it is no way out, even if that is a
+            // `return` or the test of a `repeat`.
+            [edge] if last.live => (past(edge) || (split + 1..frame.end).contains(&edge.target.0)).then_some(edge.target.0),
             _ => {
                 let edges = ir.blocks[arm as usize].out.start as usize..last.out.end as usize;
-                ir.edges[edges].iter().filter(|edge| past(edge)).map(|edge| edge.target.0).max()
+                let live = |edge: &&Edge| ir.block(edge.source).live && past(edge);
+                ir.edges[edges].iter().filter(live).map(|edge| edge.target.0).max()
             }
         };
         match to {

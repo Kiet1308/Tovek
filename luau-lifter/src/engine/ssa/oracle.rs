@@ -97,6 +97,30 @@ impl Oracle<'_, '_> {
                 }
                 return Ok(());
             }
+            Form::Restored(at) => {
+                let call = &ir.restored[at as usize];
+                let mut pc = op.pc.index();
+                while pc < op.end.index() {
+                    let known = accesses(ir.code, pc, None, &mut |access, reg| {
+                        if access == Access::Write && !call.keeps.contains(&Reg(reg)) {
+                            held[usize::from(reg)] = vec![UNWRITTEN];
+                        }
+                    });
+                    let code = Word::from(ir.code[pc]).code;
+                    ensure!(known || matches!(code, LOP_JUMPX | LOP_RETURN | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_CALL | LOP_CALLFB
+                        | LOP_SETLIST), "pc {pc}: unknown operands");
+                    pc += 1 + usize::from(code.has_aux());
+                }
+                ensure!(call.results.len() == op.writes.len(), "pc {}: other results", op.pc.0);
+                for (value, &reg) in op.writes.range().zip(&call.results) {
+                    ensure!(ir.values[value].reg == reg && ir.values[value].definition == Definition::Result(id),
+                        "v{value} is no result");
+                    if reg.0 != u8::MAX {
+                        held[usize::from(reg.0)] = vec![value as u32];
+                    }
+                }
+                return Ok(());
+            }
             _ => {}
         }
         let top = op.consumes.known().then(|| {
@@ -446,6 +470,14 @@ pub(in crate::engine) fn check(ir: &Ir<'_>, function: &Function) -> Result<(), S
                 count.1 = id;
                 Ok(())
             })?;
+            if let Form::Restored(_) = ir.op(id).form {
+                // It names its arguments by where they are made.
+                for value in reads.by_ref() {
+                    let count = &mut counts[value.index()];
+                    count.0 += u32::from(count.1 != id);
+                    count.1 = id;
+                }
+            }
             ensure!(reads.next().is_none(), "pc {pc}: a read too many");
         }
     }
