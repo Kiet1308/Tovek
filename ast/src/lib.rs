@@ -92,6 +92,7 @@ pub mod one_pass_loops;
 pub mod rebalance_expressions;
 pub mod rebuild_table_literals;
 pub mod recover_guard_continue;
+pub mod recover_method_calls;
 pub mod recover_methods;
 pub mod register_pressure;
 pub mod return_types;

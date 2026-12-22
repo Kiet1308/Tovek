@@ -556,6 +556,7 @@ header when using MDB1.
 | `FORCE_GENERAL_CFG` | 2048 |
 | `PRESERVE_CALL_FRAMES` | 4096 |
 | `RELAX_CALL_FRAMES` | 8192 |
+| `RECOVER_METHOD_CALLS` | 16384 |
 
 Load `decompile-batch.client.luau` to pre-walk every script, decompile them all in one batch
 (raw by default — flip `USE_RAW` if your executor mangles binary bodies), and drive
