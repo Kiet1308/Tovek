@@ -100,6 +100,8 @@ pub(in crate::engine) struct Workspace {
     before_loops: Vec<(OpId, VarId)>,
     /// The trees of the choices whose value is tested as well, and the values.
     kept: Vec<(NodeId, ValueId)>,
+    /// The same choices by their first test.
+    kept_heads: Vec<(OpId, ChoiceId)>,
     /// Arguments of what is being built, the innermost last.
     list: Vec<Id>,
     written: lines::Written,
@@ -287,8 +289,13 @@ impl Builder<'_, '_> {
             }
         }
         work.kept.clear();
-        work.kept.extend(plan.choices.iter().filter(|choice| choice.kind == ChoiceKind::Kept).map(|choice| (choice.tree, choice.output)));
+        work.kept_heads.clear();
+        for (at, choice) in plan.choices.iter().enumerate().filter(|(_, choice)| choice.kind == ChoiceKind::Kept) {
+            work.kept.push((choice.tree, choice.output));
+            work.kept_heads.push((choice.head, ChoiceId(at as u32)));
+        }
         work.kept.sort_unstable();
+        work.kept_heads.sort_unstable();
         work.before.sort_unstable();
         work.before_loops.sort_unstable();
         // Every parameter has a place in the list, read or not.
@@ -503,10 +510,9 @@ impl Builder<'_, '_> {
                 if let End::If { test, .. } | End::Leave { test, .. } | End::Idle(test) = end
                     && test.known()
                 {
-                    let kept = self.plan.choices.binary_search_by_key(&op, |choice| choice.head).ok();
-                    let kept = kept.filter(|&id| self.plan.choices[id].kind == ChoiceKind::Kept);
+                    let heads = &self.work.kept_heads;
+                    let choice = heads.binary_search_by_key(&op, |kept| kept.0).map_or(ChoiceId::NONE, |at| heads[at].1);
                     let last = self.last_of(test);
-                    let choice = kept.map_or(ChoiceId::NONE, |id| ChoiceId(id as u32));
                     if last != block && (choice.known() || !matches!(end, End::If { .. })) {
                         return self.work.open.push(Open::Test { end, head: op, last, choice });
                     }
