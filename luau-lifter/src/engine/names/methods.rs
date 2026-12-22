@@ -259,6 +259,8 @@ impl Script {
             script.classes.extend(namer.path(*made));
         }
         script.classes.sort_unstable();
+        script.components.sort_unstable();
+        script.made_with.sort_unstable();
         script.on_others.sort_unstable();
         script
     }
@@ -266,7 +268,7 @@ impl Script {
     /// Which functions of one table are methods.
     fn judge(&self, namer: &Namer<'_>, group: &[Definition]) -> Vec<bool> {
         let owner = group[0].owner;
-        let component = self.components.contains(&owner);
+        let component = self.components.binary_search(&owner).is_ok();
         let class = component || self.classes.binary_search(&owner).is_ok();
         let mut takes: Vec<Option<bool>> = Vec::with_capacity(group.len());
         let mut names: Vec<Text> = group.iter().map(|definition| definition.name).collect();
@@ -317,7 +319,8 @@ impl Script {
         if takes.iter().all(Option::is_some) || !(class || proven && !group.iter().all(|definition| definition.entry)) {
             return takes.into_iter().map(|takes| takes == Some(true)).collect();
         }
-        shared.extend(self.made_with.iter().filter(|(class, _)| *class == owner).map(|&(_, field)| field));
+        let made_with = &self.made_with[self.made_with.partition_point(|&(class, _)| class < owner)..];
+        shared.extend(made_with.iter().take_while(|&&(class, _)| class == owner).map(|&(_, field)| field));
         // That two functions call a third is no sign of an object.
         shared.retain(|field| names.binary_search(field).is_err());
         shared.sort_unstable();

@@ -30,7 +30,9 @@ pub(super) fn annotations(namer: &Namer<'_>) -> Annotations {
     // and does not reach for its environment.
     let environment = namer.census.globals.iter()
         .any(|&(name, _)| matches!(namer.tree.text(namer.strings, name), b"getfenv" | b"setfenv"));
-    let trusted = |name| !environment && !namer.census.defined.iter().any(|&(defined, _)| defined == name);
+    let mut defined: Vec<_> = namer.census.defined.iter().map(|&(name, _)| name).collect();
+    defined.sort_unstable();
+    let trusted = |name| !environment && defined.binary_search(&name).is_err();
     for (index, function) in namer.tree.functions.iter().enumerate() {
         for &local in &namer.tree.bindings[function.parameters.range()] {
             if let Some(name) = namer.annotation(local) {

@@ -35,10 +35,60 @@ const INSTANCE: u8 = 4;
 const FUNCTION: u8 = 8;
 const TABLE: u8 = 16;
 
+/// What a field says of the thing that has it.
+fn field(name: &str) -> u32 {
+    match name {
+        "Character" => CHARACTER,
+        "UserId" => USER_ID,
+        "DisplayName" => DISPLAY_NAME,
+        "Keypoints" => KEYPOINTS,
+        "Archivable" | "AncestryChanged" | "ChildAdded" | "ChildRemoved" | "DescendantAdded" | "DescendantRemoving"
+        | "Destroying" | "PrimaryPart" | "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "Humanoid" => ONLY_INSTANCE,
+        "ClassName" => ONLY_INSTANCE | PROPERTY,
+        "Parent" => PARENT,
+        "CFrame" => PROPERTY | CFRAME,
+        "Position" | "Size" => PROPERTY | PLACED,
+        "Name" | "Anchored" | "Transparency" | "Visible" | "Enabled" | "Color" | "Material" | "CanCollide" | "Text"
+        | "Adornee" | "Orientation" | "Rotation" | "Velocity" | "Massless" | "CanQuery" | "CanTouch" => PROPERTY,
+        "UserInputType" => INPUT,
+        "UserInputState" | "KeyCode" => INPUT_MORE,
+        "RepeatCount" => REPEATS,
+        "Reverses" => REVERSES,
+        "Time" | "DelayTime" => TIMES,
+        "EasingStyle" => STYLE,
+        "EasingDirection" => DIRECTION,
+        "state" => STATE,
+        "data" => DATA,
+        _ => 0,
+    }
+}
+const CHARACTER: u32 = 1;
+const USER_ID: u32 = 1 << 1;
+const DISPLAY_NAME: u32 = 1 << 2;
+const KEYPOINTS: u32 = 1 << 3;
+/// Instances alone have it.
+const ONLY_INSTANCE: u32 = 1 << 4;
+const PARENT: u32 = 1 << 5;
+/// Instances have it, and tables of their properties.
+const PROPERTY: u32 = 1 << 6;
+const CFRAME: u32 = 1 << 7;
+const PLACED: u32 = 1 << 8;
+const INPUT: u32 = 1 << 9;
+const INPUT_MORE: u32 = 1 << 10;
+const REPEATS: u32 = 1 << 11;
+const REVERSES: u32 = 1 << 12;
+const TIMES: u32 = 1 << 13;
+const STYLE: u32 = 1 << 14;
+const DIRECTION: u32 = 1 << 15;
+const STATE: u32 = 1 << 16;
+const DATA: u32 = 1 << 17;
+
 /// Everything the uses of one variable say of the kind of thing it is.
 #[derive(Default)]
 struct Shape {
-    fields: Vec<Text>,
+    fields: u32,
+    /// The first different fields; no rule counts further.
+    different: [Option<Text>; 3],
     types: u8,
     defaults: u8,
     instance: bool,
@@ -62,6 +112,41 @@ impl Shape {
     fn of_instance(&self) -> bool {
         self.instance || self.types & INSTANCE != 0
     }
+
+    fn has(&self, fields: u32) -> bool {
+        self.fields & fields == fields
+    }
+
+    fn any(&self, fields: u32) -> bool {
+        self.fields & fields != 0
+    }
+
+    fn count(&self) -> usize {
+        self.different.iter().flatten().count()
+    }
+
+    fn note(&mut self, field: Text) {
+        if !self.different.contains(&Some(field)) && let Some(free) = self.different.iter_mut().find(|seen| seen.is_none()) {
+            *free = Some(field);
+        }
+    }
+}
+
+/// Records of Roblox that are known by the fields they have.
+fn fields(shape: &Shape, best: &mut Best) {
+    if shape.of_instance() {
+        return;
+    }
+    let input = shape.has(INPUT | INPUT_MORE);
+    let tween = shape.has(REPEATS | REVERSES) && shape.any(TIMES | STYLE)
+        || shape.has(STYLE | DIRECTION) && shape.any(TIMES | REPEATS);
+    match (input, tween) {
+        (true, false) => best.offer("input", 61),
+        (false, true) => best.offer("tweenInfo", 61),
+        (false, false) => {}
+        // Parts of both: none of them.
+        (true, true) => best.offer("data", 61),
+    }
 }
 
 impl<'t> Namer<'t> {
@@ -69,34 +154,6 @@ impl<'t> Namer<'t> {
         match self.bare(value) {
             Expr::String(text) => Some(self.text(text)),
             _ => None,
-        }
-    }
-
-    /// The documented word for the place a variable is passed at.
-    fn argument_word(&self, used: Use) -> &'static str {
-        let slot = usize::from(used.slot);
-        let words = match self.tree.expr(used.node) {
-            Expr::Method { object, name, count, .. } => match self.text(name) {
-                "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
-                name => api::method_arguments(name, count.into()),
-            },
-            Expr::Call { count, .. } => match self.callee(used.node) {
-                Some((_, "innerScope")) if slot == 0 => return "outerScope",
-                Some((_, "deriveScope" | "doCleanup")) if slot == 0 => return "scope",
-                Some((_, "peek")) if slot == 0 => return "state",
-                Some((library, name)) => api::library_arguments(library, name, count.into()),
-                None => &[],
-            },
-            _ => &[],
-        };
-        words.get(slot).copied().unwrap_or_default()
-    }
-
-    /// `print`, `ipairs`: the global function a variable is passed to.
-    fn passed_to(&self, used: Use) -> &'t str {
-        match self.callee(used.node) {
-            Some(("", name)) => name,
-            _ => "",
         }
     }
 
@@ -115,7 +172,8 @@ impl<'t> Namer<'t> {
             match used.kind {
                 Kind::Field | Kind::FieldSet => {
                     if let Expr::Field { name, .. } = self.tree.expr(used.node) {
-                        shape.fields.push(name);
+                        shape.fields |= field(self.text(name));
+                        shape.note(name);
                     }
                     shape.written |= used.kind == Kind::FieldSet;
                 }
@@ -153,37 +211,49 @@ impl<'t> Namer<'t> {
                     }
                 }
                 Kind::Argument => {
-                    match self.passed_to(used) {
-                        "pairs" | "next" | "ipairs" if used.slot == 0 => shape.iterated = true,
-                        // Asked for by name, it is one.
-                        "require" if self.told[local.index()] => best.offer("name", 43),
-                        "pcall" if used.slot == 1 && self.told[local.index()]
-                            && self.is(self.arguments(used.node)[0]) == Is::Global(b"require") => best.offer("name", 43),
-                        _ => {}
-                    }
-                    if let Some(("string", name)) = self.callee(used.node) {
-                        shape.string |= used.slot == 0 && api::of_string(name);
-                    }
-                    if let Expr::Method { object, name, .. } = self.tree.expr(used.node) {
-                        match self.text(name) {
-                            "SetAttribute" if used.slot == 1 => {
+                    let slot = usize::from(used.slot);
+                    let words: &[&'static str] = match self.tree.expr(used.node) {
+                        Expr::Method { object, name, count, .. } => match self.text(name) {
+                            "SetAttribute" if slot == 1 => {
                                 if let Some(key) = self.string(self.arguments(used.node)[0]) {
                                     self.stored_under(key, &mut stored, &mut vague);
                                 }
+                                &[]
                             }
-                            "Connect" | "Once" | "ConnectParallel" if used.slot == 0 => {
+                            "Connect" | "Once" | "ConnectParallel" if slot == 0 => {
                                 if let Is::Field { key, .. } = self.is(object)
                                     && let Some(event) = words::kept(own::text(key))
                                 {
                                     callback.note("on".to_owned() + &words::capitalized(&event));
                                 }
+                                &[]
                             }
-                            _ => {}
+                            "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
+                            name => api::method_arguments(name, count.into()),
+                        },
+                        Expr::Call { callee, count, .. } => {
+                            let Some((library, name)) = own::member(self, callee) else { continue };
+                            shape.iterated |= slot == 0 && library.is_empty() && matches!(name, "pairs" | "next" | "ipairs");
+                            shape.string |= slot == 0 && library == "string" && api::of_string(name);
+                            // Asked for by name, it is one.
+                            if self.told[local.index()] && library.is_empty() && match name {
+                                "require" => true,
+                                "pcall" => slot == 1 && self.is(self.arguments(used.node)[0]) == Is::Global(b"require"),
+                                _ => false,
+                            } {
+                                best.offer("name", 43);
+                            }
+                            match name {
+                                "innerScope" => &["outerScope"],
+                                "deriveScope" | "doCleanup" => &["scope"],
+                                "peek" => &["state"],
+                                _ => api::library_arguments(library, name, count.into()),
+                            }
                         }
-                    }
-                    let word = self.argument_word(used);
-                    if !word.is_empty() {
-                        argument.note(word);
+                        _ => &[],
+                    };
+                    if let Some(word) = words.get(slot).filter(|word| !word.is_empty()) {
+                        argument.note(*word);
                     }
                 }
                 Kind::Stored => {
@@ -240,9 +310,7 @@ impl<'t> Namer<'t> {
                 _ => 43,
             });
         }
-        shape.fields.sort_unstable();
-        shape.fields.dedup();
-        self.fields(&shape, best);
+        fields(&shape, best);
         if parameter {
             self.kind(local, &shape, best);
         } else if shape.instance && !shape.string {
@@ -285,36 +353,14 @@ impl<'t> Namer<'t> {
         }
     }
 
-    /// Records of Roblox that are known by the fields they have.
-    fn fields(&self, shape: &Shape, best: &mut Best) {
-        if shape.fields.len() < 2 || shape.of_instance() {
-            return;
-        }
-        let has = |names: &[&str]| shape.fields.iter().filter(|&&field| names.contains(&self.text(field))).count();
-        let input = has(&["UserInputType"]) == 1 && has(&["UserInputState", "KeyCode"]) != 0;
-        let tween = has(&["RepeatCount", "Reverses"]) == 2 && has(&["Time", "DelayTime", "EasingStyle"]) != 0
-            || has(&["EasingStyle", "EasingDirection"]) == 2 && has(&["Time", "DelayTime", "RepeatCount"]) != 0;
-        let ray = has(&["Instance", "Normal", "Material", "Position"]) == 4;
-        match (input, tween, ray) {
-            (true, false, false) => best.offer("input", 61),
-            (false, true, false) => best.offer("tweenInfo", 61),
-            (false, false, true) => best.offer("raycastResult", 61),
-            (false, false, false) => {}
-            // Parts of several: none of them.
-            _ => best.offer("data", 61),
-        }
-    }
-
     /// The kind of thing a parameter is that nothing names.
     fn kind(&self, local: Local, shape: &Shape, best: &mut Best) {
-        let has = |name: &str| shape.fields.iter().any(|&field| self.text(field) == name);
-        let some = |names: &[&str]| shape.fields.iter().filter(|&&field| names.contains(&self.text(field))).count();
         let typed = shape.types & (STRING | NUMBER);
         if shape.types.count_ones() > 1 {
             let callable = shape.called && shape.types & !(FUNCTION | TABLE) == 0 && !shape.instance;
             return best.offer(if callable { "callback" } else { "value" }, 34);
         }
-        if has("Character") || has("UserId") && has("DisplayName") {
+        if shape.any(CHARACTER) || shape.has(USER_ID | DISPLAY_NAME) {
             return best.offer("player", 44);
         }
         if shape.instance {
@@ -329,29 +375,22 @@ impl<'t> Namer<'t> {
         if shape.types & FUNCTION != 0 {
             return best.offer("callback", 32);
         }
-        if has("Keypoints") {
+        if shape.any(KEYPOINTS) {
             best.offer("sequence", 40);
         }
         if shape.defaults == TABLE {
             best.offer("options", 33);
         }
         let sequence = shape.measured || shape.counted;
-        const ONLY_INSTANCES: [&str; 12] = ["ClassName", "Archivable", "AncestryChanged", "ChildAdded", "ChildRemoved",
-            "DescendantAdded", "DescendantRemoving", "Destroying", "PrimaryPart", "AssemblyLinearVelocity",
-            "AssemblyAngularVelocity", "Humanoid"];
-        const PROPERTIES: [&str; 20] = ["Name", "Position", "CFrame", "Size", "Anchored", "Transparency", "Visible",
-            "Enabled", "Color", "Material", "CanCollide", "Text", "Adornee", "Orientation", "Rotation", "Velocity",
-            "Massless", "CanQuery", "CanTouch", "ClassName"];
         if !shape.scalar() && shape.defaults == 0 && !sequence
-            && (some(&ONLY_INSTANCES) != 0 || has("Parent") && some(&PROPERTIES) != 0
-                || has("CFrame") && (has("Position") || has("Size")))
+            && (shape.any(ONLY_INSTANCE) || shape.has(PARENT | PROPERTY) || shape.has(CFRAME | PLACED))
         {
             best.offer("instance", 34);
         }
         if shape.scalar() {
             return best.offer("value", 32);
         }
-        if shape.fields.is_empty() && (sequence || shape.iterated) {
+        if shape.count() == 0 && (sequence || shape.iterated) {
             best.offer(if sequence { "list" } else { "items" }, 32);
         }
         if shape.called {
@@ -363,12 +402,12 @@ impl<'t> Namer<'t> {
             if shape.object {
                 best.offer("object", 28);
             }
-            if shape.fields.len() >= if shape.written { 2 } else { 3 } {
-                let word = if shape.written { "state" } else { "data" };
-                best.offer(if has(word) { "object" } else { word }, 27);
+            if shape.count() >= if shape.written { 2 } else { 3 } {
+                let (word, own) = if shape.written { ("state", STATE) } else { ("data", DATA) };
+                best.offer(if shape.any(own) { "object" } else { word }, 27);
             }
         }
-        if shape.key && shape.fields.is_empty() && !shape.indexed {
+        if shape.key && shape.count() == 0 && !shape.indexed {
             best.offer("key", 18);
         }
     }
@@ -450,21 +489,18 @@ impl<'t> Namer<'t> {
 
     /// Whether a function renders an element from the record it is passed.
     fn component(&self, function: FnId, local: Local, name: &str) -> bool {
-        let mut fields = Vec::new();
+        if !self.census.functions[function.index()].renders {
+            return false;
+        }
+        let mut shape = Shape::default();
         for used in self.census.uses(local) {
             match used.kind {
-                Kind::Field if let Expr::Field { name, .. } = self.tree.expr(used.node) => fields.push(name),
+                Kind::Field if let Expr::Field { name, .. } = self.tree.expr(used.node) => shape.note(name),
                 Kind::Callee | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::FieldSet | Kind::Receiver => return false,
                 _ => {}
             }
         }
-        fields.sort_unstable();
-        fields.dedup();
-        !fields.is_empty() && (fields.len() >= 3 || words::type_like(name))
-            && self.census.calls.iter().any(|&(call, within)| within == function.0 && match self.tree.expr(call) {
-                Expr::Call { callee, .. } => matches!(own::member(self, callee), Some((_, "createElement"))),
-                _ => false,
-            })
+        (shape.count() >= 3 || shape.count() != 0 && words::type_like(name))
     }
 
     /// Whether the same is done with both of two parameters: they are two of a

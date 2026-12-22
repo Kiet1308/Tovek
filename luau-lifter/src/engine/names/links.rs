@@ -15,24 +15,43 @@ use crate::engine::tree::{Expr, FnId, Id, List, Local, NONE};
 /// passed text.
 pub(super) fn meet(namer: &mut Namer<'_>) {
     for at in 0..namer.census.calls.len() {
-        let (call, _) = namer.census.calls[at];
-        let arguments = namer.arguments(call);
-        if let Expr::Method { name, .. } = namer.tree.expr(call)
+        let (call, within) = namer.census.calls[at];
+        let node = namer.tree.expr(call);
+        if let Expr::Method { name, .. } = node
             && matches!(namer.text(name), "Connect" | "Once" | "ConnectParallel" | "connect")
-            && let Some(&handler) = arguments.first()
+            && let Some(&handler) = namer.arguments(call).first()
             && let Some((function, _)) = namer.reached(handler)
         {
             namer.events[function.index()] = call;
         }
-        if let Some((function, false)) = namer.target(call) {
+        let Some((function, guess)) = namer.target(call) else { continue };
+        let kind = if namer.within(within, function) {
+            RECURSIVE
+        } else if matches!(node, Expr::Call { marks, .. } if marks.restored) {
+            RESTORED
+        } else {
+            WRITTEN
+        };
+        namer.links.push(Link { call, function, guess, kind });
+        if !guess {
             let parameters = namer.tree.functions[function.index()].parameters;
-            for (parameter, &argument) in parameters.range().zip(arguments) {
+            for (parameter, &argument) in parameters.range().zip(namer.arguments(call)) {
                 if matches!(namer.tree.expr(argument), Expr::String(_)) {
                     namer.told[namer.tree.bindings[parameter].index()] = true;
                 }
             }
         }
     }
+}
+
+/// A call and the function it reaches.
+#[derive(Clone, Copy)]
+pub(super) struct Link {
+    call: Id,
+    function: FnId,
+    /// Only known by the name of a field.
+    guess: bool,
+    kind: u8,
 }
 
 /// The best kind of call heard so far, and what those of that kind agree on.
@@ -63,6 +82,8 @@ impl Vote {
     }
 }
 
+const MOST_RETURNS: usize = 64;
+
 const WRITTEN: u8 = 0;
 const RESTORED: u8 = 1;
 /// From inside the function itself.
@@ -70,24 +91,13 @@ const RECURSIVE: u8 = 2;
 
 /// One round over all calls. Whether anything got a name.
 pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
-    let mut votes = vec![NO_VOTE; namer.tree.locals.len()];
-    // Of calls whose function is only known by the name of a field.
-    let mut guesses = votes.clone();
-    // What the parameters a variable is passed to are called.
-    let mut filled = votes.clone();
-    for at in 0..namer.census.calls.len() {
-        let (call, within) = namer.census.calls[at];
-        let Some((function, guess)) = namer.target(call) else { continue };
-        let node = namer.tree.expr(call);
-        let kind = if namer.within(within, function) {
-            RECURSIVE
-        } else if matches!(node, Expr::Call { marks, .. } if marks.restored) {
-            RESTORED
-        } else {
-            WRITTEN
-        };
+    // What the calls pass, what is passed where only a name says it is the same
+    // function, and what the parameters a variable is passed to are called.
+    let mut votes = vec![[NO_VOTE; 3]; if namer.links.is_empty() { 0 } else { namer.tree.locals.len() }];
+    for at in 0..namer.links.len() {
+        let Link { call, function, guess, kind } = namer.links[at];
         // `x:name(a)` passes `x` first.
-        let skipped = usize::from(matches!(node, Expr::Method { .. }));
+        let skipped = usize::from(matches!(namer.tree.expr(call), Expr::Method { .. }));
         let arguments = namer.arguments(call);
         let tree = namer.tree;
         let parameters = &tree.bindings[tree.functions[function.index()].parameters.range()];
@@ -100,8 +110,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             let wanted = namer.named[parameter.index()].rank < SETTLED;
             if wanted {
                 let said = argument.and_then(|value| namer.passed(value));
-                let votes = if guess { &mut guesses } else { &mut votes };
-                votes[parameter.index()].hear(kind, said);
+                votes[parameter.index()][usize::from(guess)].hear(kind, said);
             }
             if let Some(local) = argument.and_then(|value| namer.local(value))
                 && namer.named[local.index()].rank < SETTLED && namer.census.bindings[local.index()].stores <= 1
@@ -109,7 +118,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 && let named = namer.named[parameter.index()]
                 && named.rank > TYPE && namer.sure(named)
             {
-                filled[local.index()].hear(WRITTEN, Some(named));
+                votes[local.index()][2].hear(WRITTEN, Some(named));
             }
         }
     }
@@ -121,7 +130,8 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             continue;
         }
         let mut best = known;
-        for (vote, highest) in [(votes[local.index()], 49), (filled[local.index()], 30), (guesses[local.index()], 24)] {
+        let [passed, guessed, filled] = votes.get(local.index()).copied().unwrap_or([NO_VOTE; 3]);
+        for (vote, highest) in [(passed, 49), (filled, 30), (guessed, 24)] {
             // That two are of a kind says less than any name.
             let held = if best.noun || best.rank == 0 { best.rank } else { TYPE };
             if let Some(Some(name)) = vote.said.on() && vote.rank.min(highest) > held {
@@ -181,17 +191,20 @@ impl Namer<'_> {
         let own = |name: String, rank| Some(Own { name: name.into(), rank, noun: true });
         // `getScanRoots` returns `roots` on every path: they are scan roots.
         let binding = &self.census.bindings[local.index()];
-        if let Home::Local { .. } = binding.home
-            && let Some(used) = self.census.uses(local).iter().find(|used| used.kind == Kind::Returned && used.other == Id(1))
-            && let Some(name) = self.function_name(FnId(used.function)).and_then(words::of_maker)
+        let Home::Local { .. } = binding.home else { return None };
+        if let Some(used) = self.census.uses(local).iter().find(|used| used.kind == Kind::Returned && used.other == Id(1))
             && self.always_returned(FnId(used.function), local)
+            && let Some(name) = self.function_name(FnId(used.function)).and_then(words::of_maker)
         {
             return own(name, if binding.function == used.function && !used.has(THROUGH) { 40 } else { SETTLED });
         }
         // `local track = loadTrack(...)`.
+        if binding.stores != 1 {
+            return None;
+        }
         let store = self.census.uses(local).iter().find(|used| used.kind == Kind::Set && used.node != NONE)?;
         let call = bare(self.tree, store.node);
-        if binding.stores != 1 || !matches!(self.tree.expr(call), Expr::Call { .. }) {
+        if !matches!(self.tree.expr(call), Expr::Call { .. }) {
             return None;
         }
         let (function, false) = self.target(call)? else { return None };
@@ -210,6 +223,9 @@ impl Namer<'_> {
             return None;
         }
         let parameters = &self.tree.bindings[self.tree.functions[function.index()].parameters.range()];
+        if self.returns(function).nth(MOST_RETURNS).is_some() {
+            return None;
+        }
         let mut found = Agreed::Unseen;
         for values in self.returns(function) {
             let &[value] = self.tree.list(values) else { return None };
@@ -238,6 +254,10 @@ impl Namer<'_> {
 
     /// What every `return` of a function gives in one place, but for `nil`.
     fn result_of(&self, function: FnId, slot: usize) -> Option<(String, u8)> {
+        // One with more ways out is asked for by many calls, and agrees seldom.
+        if self.returns(function).nth(MOST_RETURNS).is_some() {
+            return None;
+        }
         let mut agreed = Agreed::Unseen;
         for values in self.returns(function) {
             let value = *self.tree.list(values).get(slot)?;

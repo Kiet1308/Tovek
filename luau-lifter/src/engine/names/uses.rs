@@ -157,6 +157,8 @@ pub(super) struct Made {
     pub parent: u32,
     /// Control can get to its end without a `return`.
     pub falls: bool,
+    /// It calls `createElement`.
+    pub renders: bool,
 }
 
 pub(super) struct Census<'t> {
@@ -635,6 +637,9 @@ impl<'t> Census<'t> {
             }
             Expr::Call { callee, args, count, .. } => {
                 self.calls.push((id, self.function));
+                if self.renders(callee) {
+                    self.functions[self.function as usize].renders = true;
+                }
                 self.checked(callee, args, count);
                 self.operand(callee, Kind::Callee, id, NONE, 0, 0);
                 self.arguments(id, args, count);
@@ -710,6 +715,18 @@ impl<'t> Census<'t> {
                 self.functions[function.index()].place = Place::Argument(call, slot.min(255) as u8);
             }
             self.operand(value, Kind::Argument, call, NONE, slot, 0);
+        }
+    }
+
+    /// `React.createElement`, or a variable that only stands for it.
+    fn renders(&self, callee: Id) -> bool {
+        match self.tree.expr(callee) {
+            Expr::Field { name, .. } => self.tree.text(self.strings, name) == b"createElement",
+            Expr::Local(local) => {
+                let only = self.bindings[local.index()].only;
+                only != NONE && matches!(self.tree.expr(only), Expr::Field { .. }) && self.renders(only)
+            }
+            _ => false,
         }
     }
 
