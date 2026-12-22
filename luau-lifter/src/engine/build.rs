@@ -60,7 +60,7 @@ pub(super) struct Closed {
 enum Open {
     /// `start`: its first draft; `other`: the first of its `else`, once that
     /// is reached.
-    If { test: NodeId, head: OpId, split: BlockId, after: BlockId, start: usize, other: Option<usize> },
+    If { test: NodeId, head: OpId, arm: BlockId, split: BlockId, after: BlockId, start: usize, other: Option<usize> },
     Loop { kind: LoopKind, latch: BlockId, start: usize },
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
@@ -84,8 +84,10 @@ pub(in crate::engine) struct Workspace {
     /// By variable: what it is in the tree, and how many values it takes.
     locals: Vec<Local>,
     stores: Vec<u32>,
-    /// `local x` alone, by the operation of the statement below.
+    /// `local x` alone, by the operation of the statement below; above a loop
+    /// without a header by its step.
     before: Vec<(OpId, VarId)>,
+    before_loops: Vec<(OpId, VarId)>,
     /// Arguments of what is being built, the innermost last.
     list: Vec<Id>,
     written: lines::Written,
@@ -191,6 +193,7 @@ impl Builder<'_, '_> {
         }
         work.locals.clear();
         work.before.clear();
+        work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;
         for (at, var) in plan.vars.iter().enumerate() {
             let recorded = ir.ranges.get(var.range.index()).map_or(0, |range| range.name);
@@ -206,10 +209,12 @@ impl Builder<'_, '_> {
             work.holds.push(NO_FUNCTION);
             work.locals.push(local);
             if let Home::Before(op) = var.home {
-                work.before.push((op, VarId(at as u32)));
+                let steps = ir.op(op).form == Form::Step;
+                if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
         work.before.sort_unstable();
+        work.before_loops.sort_unstable();
         // Every parameter has a place in the list, read or not.
         for reg in 0..ir.parameters {
             let local = match plan.variable.get(usize::from(reg)) {
@@ -304,7 +309,11 @@ impl Builder<'_, '_> {
     fn enter(&mut self, block: BlockId) {
         while let Some(last) = self.work.open.last_mut() {
             match *last {
-                Open::If { test, head, split, after, start, ref mut other } => {
+                Open::If { test, head, arm, split, after, start, ref mut other } => {
+                    if block == arm {
+                        // The lines of the test are none of the first statement below it.
+                        self.seen = Lines::default();
+                    }
                     if block < split {
                         break;
                     }
@@ -375,6 +384,15 @@ impl Builder<'_, '_> {
                 self.begin_statement(OpId(self.ir.block(body).ops.start.max(1) - 1));
             }
             self.next_loop += 1;
+            let step = self.ir.end(latch);
+            let first = self.work.before_loops.partition_point(|before| before.0 < step);
+            for at in first..self.work.before_loops.len() {
+                let (op, var) = self.work.before_loops[at];
+                if op != step {
+                    break;
+                }
+                self.declare_alone(self.work.locals[var.index()]);
+            }
             self.work.open.push(Open::Loop { kind, latch, start: self.work.drafts.len() });
         }
     }
@@ -399,10 +417,9 @@ impl Builder<'_, '_> {
                     self.work.open.push(Open::Choice { id, last: choice.last });
                 }
             }
-            End::If { test, arm: _, split, after } => {
+            End::If { test, arm, split, after } => {
                 let start = self.work.drafts.len();
-                self.work.open.push(Open::If { test, head: op, split, after, start, other: None });
-                self.seen = Lines::default();
+                self.work.open.push(Open::If { test, head: op, arm, split, after, start, other: None });
             }
             End::Leave { how, test } => self.leave(how, test, op),
             End::Idle(test) => {
@@ -526,7 +543,11 @@ impl Builder<'_, '_> {
 
     fn close_for(&mut self, header: OpId, start: usize, values: List) {
         let mut span = self.lines(header);
-        span.include(self.span_from(start));
+        let inside = self.span_from(start);
+        // Its `end` has a line of its own, unless all is on that of the header.
+        let below = u32::from(inside.last > span.last);
+        span.include(inside);
+        span.last += below;
         let size = self.size_from(start) + 1;
         let body = self.close_block(start, Around::Loop);
         let op = self.ir.op(header);
