@@ -293,6 +293,11 @@ impl Checker<'_, '_> {
     fn block(&mut self, at: u32) -> Result<u32, Fault> {
         let block = *self.ir.block(BlockId(at));
         if !self.work.guards.is_empty() {
+            // What is skipped from here on may be all that something else
+            // jumps out of: then the question about it stands in there.
+            while self.plan.tails.get(self.next_tail).is_some_and(|tail| tail.body.0 == at && self.holds_guard(at, tail.tail.0)) {
+                self.open_tail()?;
+            }
             self.begin_guard(at)?;
         }
         if !self.arrive(at)? {
