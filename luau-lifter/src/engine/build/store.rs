@@ -1,6 +1,6 @@
 //! Operations that are statements, and values that go to variables.
 
-use super::{value::Word, *};
+use super::*;
 
 impl Builder<'_, '_> {
     /// Says what an operation says in the program.
@@ -61,13 +61,12 @@ impl Builder<'_, '_> {
             return self.discard(value, lines);
         };
         let writes = op.writes.start as usize..last + 1;
-        let mut lone = 0;
         if let [first] = [writes.start]
             && first == last
         {
             let value = ValueId(first as u32);
-            let id_of = if op.code == LOP_MOVE { self.read(id, 0) } else { self.value(id) };
-            return self.put(value, id_of, id, lines);
+            let made = self.value(id);
+            return self.put(value, made, id, lines);
         }
         // `local` takes all of the results or none.
         let declares = writes.clone().all(|value| !named(value) || self.declares(ValueId(value as u32), id));
@@ -78,11 +77,9 @@ impl Builder<'_, '_> {
             let local = self.stored_in(at);
             if !declares && (self.declares(at, id) || !self.plan.variable[at.index()].known()) {
                 self.declare_alone(local);
-                lone += 1;
             }
             self.tree.bindings.push(local);
         }
-        let _ = lone;
         let names = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
         let values = self.list(&[value]);
         if declares {

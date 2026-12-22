@@ -1,9 +1,607 @@
-//! What the printed program calls its variables.
+//! What everything is called. Runs on the finished tree and changes no
+//! meaning: it spells variables, says which functions are written as methods,
+//! and writes the types that are proven.
+//!
+//! One walk notes all uses ([`uses`]). Then every variable takes the name its
+//! strongest evidence gives, strongest first: what the bytecode recorded, what
+//! its value calls itself ([`own`]), what is done with it ([`roles`],
+//! [`state`]), what calls say of each other ([`links`]), what other sources
+//! call such a variable ([`learned`]). At last each name is spelled so that it
+//! means its variable wherever it is printed ([`spell`]); this alone could
+//! make a program wrong, and [`misread`] checks it on its own.
 
-use super::tree::Text;
+mod api;
+mod check;
+mod learned;
+mod links;
+mod methods;
+mod own;
+mod registers;
+mod roles;
+mod spell;
+mod state;
+#[cfg(test)]
+mod tests;
+mod types;
+mod uses;
+mod words;
 
-/// Beside [`super::tree::Tree::locals`].
+use std::{borrow::Cow, hash::Hasher};
+
+use rustc_hash::FxHasher;
+
+pub(in crate::engine) use check::misread;
+pub(in crate::engine) use own::Own;
+pub(in crate::engine) use registers::meaningful;
+pub(in crate::engine) use words::script_module_hint;
+
+use self::{
+    own::{Is, Values},
+    uses::{Census, Home, Kind, Place, bare},
+};
+use super::tree::{Expr, FnId, Id, Local, NONE, Stmt, Text, Tree, Unary};
+use crate::deserializer::chunk::Chunk;
+
+/// The name of every variable of a [`Tree`].
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Names {
+    /// Beside [`Tree::locals`].
     pub of: Vec<Text>,
+}
+
+pub(in crate::engine) struct Input<'a> {
+    pub chunk: &'a Chunk<'a>,
+    /// What the script is called, for the table it returns.
+    pub script: Option<&'a str>,
+    /// No name comes twice in the file.
+    pub unique: bool,
+}
+
+/// Names the variables of a tree, and sets [`super::tree::Function::method`]
+/// and the annotations.
+pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
+    let mut namer = Namer::new(tree, input.chunk);
+    (namer.receivers, namer.classes) = methods::receivers(&namer);
+    namer.script = input.script.and_then(script_module_hint);
+    namer.facts();
+    links::meet(&mut namer);
+    for round in 0..3 {
+        if round != 0 && !links::follow(&mut namer) && round == 2 {
+            break;
+        }
+        namer.decide(round != 0);
+    }
+    learned::fill(&mut namer);
+    let spelled = spell::spell(&mut namer, input);
+    let types = types::annotations(&namer);
+    let mut texts = Texts::of(&namer.pool, &input.chunk.string_table, tree.texts.len());
+    let of = spelled.names.iter().map(|&name| texts.text(name)).collect();
+    // One above the index, as the tree wants it.
+    let mut annotate = |text: String| {
+        texts.new.push(text.into());
+        texts.next()
+    };
+    let types = (
+        types.parameters.into_iter().map(|(local, text)| (local, annotate(text))).collect::<Vec<_>>(),
+        types.results.into_iter().map(|(function, text)| (function, annotate(text))).collect::<Vec<_>>(),
+    );
+    let new = texts.new;
+    tree.texts.extend(new);
+    for (local, text) in types.0 {
+        tree.locals[local.index()].annotation = text;
+    }
+    for (function, text) in types.1 {
+        tree.functions[function.index()].returns = text;
+    }
+    for function in spelled.methods {
+        tree.functions[function.index()].method = true;
+    }
+    Names { of }
+}
+
+/// A name in the [`Pool`]: equal ids are equal names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Word(u32);
+
+/// The names in play, each once.
+struct Pool<'t> {
+    names: Vec<Cow<'t, str>>,
+    /// Open addressing over `names`, one above the index, zero for free.
+    slots: Vec<u32>,
+}
+
+impl<'t> Pool<'t> {
+    fn new() -> Self {
+        Self { names: Vec::new(), slots: vec![0; 256] }
+    }
+
+    fn slot(&self, name: &str) -> usize {
+        let mut hasher = FxHasher::default();
+        hasher.write(name.as_bytes());
+        let mask = self.slots.len() - 1;
+        let mut slot = (hasher.finish() >> 32) as usize & mask;
+        while self.slots[slot] != 0 && self.names[self.slots[slot] as usize - 1] != name {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
+    fn find(&self, name: &str) -> Option<Word> {
+        self.slots[self.slot(name)].checked_sub(1).map(Word)
+    }
+
+    fn word(&mut self, name: impl Into<Cow<'t, str>>) -> Word {
+        let name = name.into();
+        let slot = self.slot(&name);
+        if let Some(known) = self.slots[slot].checked_sub(1) {
+            return Word(known);
+        }
+        self.names.push(name);
+        self.slots[slot] = self.names.len() as u32;
+        let word = Word(self.names.len() as u32 - 1);
+        if self.names.len() * 2 > self.slots.len() {
+            self.slots = vec![0; self.slots.len() * 2];
+            for index in 0..self.names.len() {
+                let slot = self.slot(&self.names[index]);
+                self.slots[slot] = index as u32 + 1;
+            }
+        }
+        word
+    }
+
+    fn str(&self, word: Word) -> &str {
+        &self.names[word.0 as usize]
+    }
+}
+
+/// Finds the names in the string table of the chunk, or makes texts of them.
+struct Texts<'p, 't> {
+    pool: &'p Pool<'t>,
+    /// Beside [`Pool::names`]: the text of a name that has one.
+    text: Vec<u32>,
+    first: usize,
+    new: Vec<Box<str>>,
+}
+
+impl<'p, 't> Texts<'p, 't> {
+    fn of(pool: &'p Pool<'t>, strings: &[&[u8]], texts: usize) -> Self {
+        let mut text = vec![u32::MAX; pool.names.len()];
+        for (index, string) in strings.iter().enumerate() {
+            if let Some(word) = pool.find(own::text(string)) {
+                text[word.0 as usize] = index as u32;
+            }
+        }
+        Self { pool, text, first: strings.len() + texts, new: Vec::new() }
+    }
+
+    fn next(&self) -> u32 {
+        (self.first + self.new.len()) as u32
+    }
+
+    fn text(&mut self, word: Word) -> Text {
+        let known = self.text[word.0 as usize];
+        if known != u32::MAX {
+            return Text(known);
+        }
+        let text = self.next();
+        self.new.push(self.pool.str(word).into());
+        self.text[word.0 as usize] = text;
+        Text(text)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Named {
+    name: Word,
+    /// Zero: nothing says anything.
+    rank: u8,
+    noun: bool,
+}
+
+/// Names that say of what kind a thing is, not which one.
+fn weak(name: &str) -> bool {
+    matches!(name, "callback" | "data" | "flag" | "instance" | "items" | "list" | "number" | "object" | "options"
+        | "result" | "string" | "table" | "value")
+}
+
+/// Ranks from here on are left alone by what other variables are called.
+const SETTLED: u8 = 36;
+
+/// What the bytecode recorded, and what it calls a function.
+const RECORDED: u8 = 255;
+const FUNCTION: u8 = 250;
+
+struct Namer<'t> {
+    chunk: &'t Chunk<'t>,
+    tree: &'t Tree,
+    strings: &'t [&'t [u8]],
+    census: Census<'t>,
+    pool: Pool<'t>,
+    /// Beside [`Tree::locals`].
+    named: Vec<Named>,
+    /// Functions stored once in a global, and those stored once under a name.
+    globals: Vec<(Text, FnId)>,
+    fields: Vec<(Text, FnId)>,
+    /// Beside [`Tree::functions`]: the call that connects each to an event.
+    events: Vec<Id>,
+    /// The module the script is.
+    script: Option<String>,
+    /// The paths to tables that are classes, in order.
+    classes: Vec<u64>,
+    /// Beside [`Tree::functions`]: what the first parameter is.
+    receivers: Vec<methods::Receiver>,
+    /// Beside [`Tree::locals`]: parameters some call passes a literal string.
+    told: Vec<bool>,
+}
+
+impl<'t> Namer<'t> {
+    fn new(tree: &'t Tree, chunk: &'t Chunk<'t>) -> Self {
+        let strings = &chunk.string_table[..];
+        let mut pool = Pool::new();
+        let nothing = Named { name: pool.word("v"), rank: 0, noun: false };
+        let census = Census::of(tree, strings);
+        let mut namer = Self {
+            chunk,
+            tree,
+            strings,
+            pool,
+            named: vec![nothing; tree.locals.len()],
+            globals: Vec::new(),
+            fields: Vec::new(),
+            events: vec![NONE; tree.functions.len()],
+            script: None,
+            classes: Vec::new(),
+            receivers: Vec::new(),
+            told: vec![false; tree.locals.len()],
+            census,
+        };
+        namer.stored_once();
+        namer
+    }
+
+    fn text(&self, text: Text) -> &'t str {
+        own::text(self.tree.text(self.strings, text))
+    }
+
+    fn bare(&self, id: Id) -> Expr {
+        self.tree.expr(bare(self.tree, id))
+    }
+
+    fn local(&self, id: Id) -> Option<Local> {
+        match self.bare(id) {
+            Expr::Local(local) => Some(local),
+            _ => None,
+        }
+    }
+
+    fn arguments(&self, call: Id) -> &'t [Id] {
+        match self.bare(call) {
+            Expr::Call { args, count, .. } | Expr::Method { args, count, .. } => {
+                &self.tree.args[args as usize..args as usize + usize::from(count)]
+            }
+            _ => &[],
+        }
+    }
+
+    /// The library and the name of what a call calls.
+    fn callee(&self, call: Id) -> Option<(&'t str, &'t str)> {
+        match self.bare(call) {
+            Expr::Call { callee, .. } => own::member(self, callee),
+            _ => None,
+        }
+    }
+
+    fn name(&self, local: Local) -> (&str, u8) {
+        let named = self.named[local.index()];
+        (self.pool.str(named.name), named.rank)
+    }
+
+    fn set(&mut self, local: Local, own: Own) {
+        let name = self.pool.word(own.name);
+        self.named[local.index()] = Named { name, rank: own.rank, noun: own.noun };
+    }
+
+    /// The function a variable holds, which nothing else is ever stored in.
+    fn function_in(&self, local: Local) -> Option<FnId> {
+        let only = self.census.bindings[local.index()].only;
+        match if only == NONE { return None } else { self.tree.expr(only) } {
+            Expr::Function(function) => Some(function),
+            _ => None,
+        }
+    }
+
+    /// The function a call reaches, and whether that is only a guess by the
+    /// name it is stored under: another object may have one of that name.
+    fn target(&self, call: Id) -> Option<(FnId, bool)> {
+        let by_name = |table: &[(Text, FnId)], name: Text| {
+            table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
+        };
+        let name = match self.bare(call) {
+            Expr::Method { object, name, .. } if !self.is_foreign(object) => name,
+            Expr::Call { callee, .. } => return self.reached(callee),
+            _ => return None,
+        };
+        by_name(&self.fields, name).map(|function| (function, true))
+    }
+
+    fn reached(&self, callee: Id) -> Option<(FnId, bool)> {
+        let by_name = |table: &[(Text, FnId)], name: Text| {
+            table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
+        };
+        match self.bare(callee) {
+            Expr::Function(function) => Some((function, false)),
+            Expr::Local(local) => self.function_in(local).map(|function| (function, false)),
+            Expr::Global(name) => by_name(&self.globals, name).map(|function| (function, false)),
+            // A module from elsewhere has functions of its own.
+            Expr::Field { base, name } if !self.is_foreign(base) => by_name(&self.fields, name).map(|function| (function, true)),
+            _ => None,
+        }
+    }
+
+    /// Whether something is loaded or a service.
+    fn is_foreign(&self, value: Id) -> bool {
+        self.behind(value).is_some_and(|value| own::loads(self, value) || matches!(self.is(value), Is::Method { name: b"GetService", .. }))
+    }
+
+    fn stored_once(&mut self) {
+        let function = |value: Id| match self.bare(value) {
+            Expr::Function(function) => Some(function),
+            _ => None,
+        };
+        let mut globals: Vec<_> = self.census.defined.iter().map(|&(name, value)| (name, function(value))).collect();
+        let mut fields: Vec<_> = self.census.functions.iter().enumerate().filter_map(|(index, made)| match made.place {
+            Place::Field(_, name) | Place::Entry(_, name) => Some((name, Some(FnId(index as u32)))),
+            _ => None,
+        }).collect();
+        let once = |table: &mut Vec<(Text, Option<FnId>)>| {
+            table.sort_unstable();
+            table.chunk_by(|a, b| a.0 == b.0).filter(|same| same.len() == 1)
+                .filter_map(|same| Some((same[0].0, same[0].1?))).collect::<Vec<_>>()
+        };
+        (self.globals, self.fields) = (once(&mut globals), once(&mut fields));
+    }
+
+    /// The name a function goes by: its own, else the one it is stored under.
+    fn function_name(&self, function: FnId) -> Option<&'t str> {
+        let own = self.tree.functions[function.index()].name.checked_sub(1).map(Text);
+        own.or(match self.census.functions[function.index()].place {
+            Place::Field(_, name) | Place::Entry(_, name) | Place::Global(name) => Some(name),
+            _ => None,
+        }).map(|name| self.text(name))
+    }
+
+    /// Names nobody has to guess, and that of the table a script returns.
+    fn facts(&mut self) {
+        for at in 0..self.census.order.len() {
+            let local = self.census.order[at];
+            let recorded = self.tree.locals[local.index()].debug;
+            let (text, rank) = if recorded != 0 {
+                (Text(recorded - 1), RECORDED)
+            } else if let Some(function) = self.function_in(local)
+                && let Some(name) = self.tree.functions[function.index()].name.checked_sub(1)
+            {
+                (Text(name), FUNCTION)
+            } else {
+                continue;
+            };
+            let name = self.tree.text(self.strings, text);
+            if words::legal(name) && name != b"_" {
+                let name = self.pool.word(std::str::from_utf8(name).expect("letters"));
+                self.named[local.index()] = Named { name, rank, noun: rank == RECORDED };
+            }
+        }
+        if let Some(module) = self.module() {
+            let name = self.script.clone()
+                .filter(|name| !self.named.iter().any(|named| named.rank == FUNCTION && self.pool.str(named.name) == name));
+            if self.named[module.index()].rank == 0 {
+                self.set(module, match name {
+                    Some(name) => Own { name: name.into(), rank: 100, noun: true },
+                    None => Own { name: "Module".into(), rank: 35, noun: true },
+                });
+            }
+        }
+    }
+
+    /// The table the script returns, if it is a variable of the script itself.
+    fn module(&self) -> Option<Local> {
+        let main = self.tree.functions.first()?;
+        let Stmt::Return(values) = self.tree.stmts[main.body.last()?] else { return None };
+        let &[value] = self.tree.list(values) else { return None };
+        let local = self.local(value)?;
+        let binding = &self.census.bindings[local.index()];
+        let made = binding.only != NONE && match self.tree.expr(binding.only) {
+            Expr::Table { .. } => true,
+            Expr::Call { .. } => matches!(self.callee(binding.only), Some(("", "setmetatable" | "newproxy"))),
+            _ => false,
+        };
+        (made && binding.home == Home::Local { top: true }).then_some(local)
+    }
+
+    /// Gives every variable, or only those still in want of a name, the best
+    /// its evidence says.
+    fn decide(&mut self, again: bool) {
+        for at in 0..self.census.order.len() {
+            let local = self.census.order[at];
+            let rank = self.named[local.index()].rank;
+            if rank >= if again { own::MEANINGFUL } else { FUNCTION } {
+                continue;
+            }
+            // The same evidence says more once other names are known.
+            if let Some(mut own) = self.evidence(local) && own.rank >= rank {
+                if self.keeps_spelling(local)
+                    && let Some(kept) = self.member_of_handle(self.census.bindings[local.index()].only)
+                    && words::camel(&kept).as_deref() == Some(&own.name) && self.script.as_ref() != Some(&kept)
+                {
+                    own.name = kept.into();
+                }
+                self.set(local, own);
+            }
+        }
+    }
+
+    /// Whether a variable is named after a member of something known by its name.
+    fn keeps_spelling(&self, local: Local) -> bool {
+        let binding = &self.census.bindings[local.index()];
+        binding.home == Home::Local { top: true } && binding.only != NONE && self.member_of_handle(binding.only).is_some()
+    }
+
+    /// The head of a script keeps the spelling of what it takes from a module
+    /// or a service: `local Children = Fusion.Children`.
+    fn member_of_handle(&self, value: Id) -> Option<String> {
+        let key = match self.is(value) {
+            Is::Field { base, key } if self.is_handle(base) => key,
+            Is::Method { object, name: b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } if self.is_handle(object) => {
+                match self.is(self.argument(value, 0)?) {
+                    Is::String(key) => key,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let key = own::text(key);
+        (words::type_like(key) && !words::builtin(key) && !matches!(key, "Parent" | "Value" | "Name" | "ClassName"))
+            .then(|| key.to_owned())
+    }
+
+    /// Something everybody knows by its name: a service, a module, `script`.
+    fn is_handle(&self, mut value: Id) -> bool {
+        for _ in 0..16 {
+            let name = match self.is(value) {
+                Is::Global(name) => {
+                    let name = own::text(name);
+                    return matches!(name, "game" | "workspace" | "script" | "shared" | "plugin" | "_G") || name.starts_with(words::upper);
+                }
+                Is::Variable => return self.called(value).is_some_and(|(name, _)| name.starts_with(words::upper)),
+                Is::Field { base, key } => {
+                    value = base;
+                    own::text(key)
+                }
+                _ => return false,
+            };
+            if !name.starts_with(words::upper) {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn evidence(&self, local: Local) -> Option<Own> {
+        let mut best = Best::default();
+        match self.census.bindings[local.index()].home {
+            Home::Nowhere => return None,
+            Home::Local { .. } => self.stored(local, &mut best),
+            Home::Parameter(index) => self.parameter(local, usize::from(index), &mut best),
+            // What it counts is seldom said better by what it is used for.
+            Home::Counter(_) => return Some(Own { name: "i".into(), rank: 40, noun: true }),
+            Home::Each(statement, index) => self.element(local, statement, index, &mut best),
+        }
+        if best.rank() < own::MEANINGFUL + 15 {
+            self.used(local, &mut best);
+        }
+        best.0
+    }
+
+    /// Whether anything reads a variable. A second store counts: its value
+    /// goes somewhere.
+    fn unread(&self, local: Local) -> bool {
+        self.census.uses(local).iter().all(|used| used.kind == Kind::Set && used.has(uses::DECLARED))
+    }
+}
+
+/// The best evidence so far. What comes first wins among equals.
+#[derive(Default)]
+struct Best(Option<Own>);
+
+impl Best {
+    fn rank(&self) -> u8 {
+        self.0.as_ref().map_or(0, |own| own.rank)
+    }
+
+    fn offer(&mut self, name: impl Into<Cow<'static, str>>, rank: u8) {
+        if rank > self.rank() {
+            self.0 = Some(Own { name: name.into(), rank, noun: true });
+        }
+    }
+
+    fn own(&mut self, own: Option<Own>) {
+        if let Some(own) = own && own.rank > self.rank() {
+            self.0 = Some(own);
+        }
+    }
+}
+
+/// What all witnesses say, if they agree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Agreed<T> {
+    #[default]
+    Unseen,
+    On(T),
+    Not,
+}
+
+impl<T: PartialEq> Agreed<T> {
+    fn note(&mut self, said: T) {
+        *self = match std::mem::take(self) {
+            Self::Unseen => Self::On(said),
+            Self::On(seen) if seen == said => Self::On(seen),
+            _ => Self::Not,
+        };
+    }
+
+    fn on(self) -> Option<T> {
+        match self {
+            Self::On(said) => Some(said),
+            _ => None,
+        }
+    }
+}
+
+impl<'t> Values<'t> for Namer<'t> {
+    type Value = Id;
+
+    fn is(&self, value: Id) -> Is<'t, Id> {
+        let text = |text| self.tree.text(self.strings, text);
+        match self.bare(value) {
+            Expr::Nil => Is::Nil,
+            Expr::True => Is::Boolean(true),
+            Expr::False => Is::Boolean(false),
+            Expr::Number(number) => Is::Number(number),
+            Expr::String(string) => Is::String(text(string)),
+            Expr::Local(_) => Is::Variable,
+            Expr::Global(name) => Is::Global(text(name)),
+            Expr::Field { base, name } => Is::Field { base, key: text(name) },
+            Expr::Index { base, key } => match self.bare(key) {
+                Expr::String(key) => Is::Field { base, key: text(key) },
+                _ => Is::Index { base, key },
+            },
+            Expr::Call { callee, count, .. } => Is::Call { callee, count: count.into() },
+            Expr::Method { object, name, count, .. } => Is::Method { object, name: text(name), count: count.into() },
+            Expr::Function(function) => {
+                Is::Function(self.tree.functions[function.index()].name.checked_sub(1).map(|name| text(Text(name))))
+            }
+            Expr::Table { items } => match &self.tree.items[items.range()] {
+                [item] if self.tree.expr(item.value) == Expr::VarArg => Is::Packed,
+                _ => Is::Table,
+            },
+            Expr::VarArg => Is::Rest,
+            Expr::Unary { op: Unary::Length, value } => Is::Length(value),
+            Expr::Binary { op, left, right } => Is::Binary(op, left, right),
+            Expr::And(list) => Is::And(*self.tree.list(list).last().expect("two operands or more")),
+            Expr::Or(list) => Is::Or(self.tree.list(list)[0], self.tree.list(list)[1]),
+            _ => Is::Other,
+        }
+    }
+
+    fn argument(&self, call: Id, index: usize) -> Option<Id> {
+        self.arguments(call).get(index).copied()
+    }
+
+    fn called(&self, variable: Id) -> Option<(&str, u8)> {
+        self.local(variable).map(|local| self.name(local)).filter(|&(_, rank)| rank != 0)
+    }
+
+    fn behind(&self, variable: Id) -> Option<Id> {
+        let only = self.census.bindings[self.local(variable)?.index()].only;
+        (only != NONE).then_some(only)
+    }
 }

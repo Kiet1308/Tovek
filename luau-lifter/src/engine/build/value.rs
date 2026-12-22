@@ -1,26 +1,7 @@
 //! What an operation computes, as an expression over those built before it.
 
 use super::*;
-use crate::{deserializer::constant::Constant, instruction::Instruction};
-
-/// The fields of a word that say which registers and constants it takes.
-#[derive(Clone, Copy)]
-pub(super) struct Word {
-    pub b: u8,
-    pub c: u8,
-    pub d: i16,
-    pub aux: u32,
-}
-
-impl From<Instruction> for Word {
-    fn from(instruction: Instruction) -> Self {
-        match instruction {
-            Instruction::BC { b, c, aux, .. } => Self { b, c, d: 0, aux },
-            Instruction::AD { d, aux, .. } => Self { b: 0, c: 0, d, aux },
-            Instruction::E { .. } => Self { b: 0, c: 0, d: 0, aux: 0 },
-        }
-    }
-}
+use crate::deserializer::constant::Constant;
 
 impl Builder<'_, '_> {
     // ---- operands
@@ -31,13 +12,29 @@ impl Builder<'_, '_> {
             VarId::NONE => {
                 let built = self.work.built[value.index()];
                 if built != NONE {
-                    return built;
+                    // A constant several operations read is written at each.
+                    let of = self.ir.value(value);
+                    return if of.reads + of.joined > 1 { self.again(built) } else { built };
                 }
                 self.fail(self.op, "a value nothing makes");
                 self.push(Expr::Nil, Lines::default())
             }
             var => self.local(self.work.locals[var.index()]),
         }
+    }
+
+    fn again(&mut self, id: Id) -> Id {
+        match self.tree.expr(id) {
+            leaf @ (Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_)
+            | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_)) => self.push(leaf, Lines::default()),
+            _ => id,
+        }
+    }
+
+    /// An operand that is called, indexed or asked for a method.
+    pub(super) fn prefix(&mut self, op: OpId) -> Id {
+        let id = self.read(op, 0);
+        if self.gives_many(id) { self.push(Expr::One(id), Lines::default()) } else { id }
     }
 
     pub(super) fn local(&mut self, local: Local) -> Id {
@@ -133,20 +130,23 @@ impl Builder<'_, '_> {
             return if comparison.negate { self.negate(test) } else { test };
         }
         let expr = match op.code {
-            LOP_LOADNIL => Expr::Nil,
-            LOP_LOADB => boolean(word.b != 0),
-            LOP_LOADN => Expr::Number(word.d.into()),
-            LOP_LOADK => self.constant(id, ir.constant(id)),
-            LOP_GETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
-            LOP_GETUPVAL => Expr::Local(self.upvalue(word.b)),
+            LOP_MOVE => return self.read(id, 0),
+            LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_GETVARARGS => {
+                let leaf = match op.code {
+                    LOP_LOADNIL => Expr::Nil,
+                    LOP_LOADB => boolean(word.b != 0),
+                    LOP_LOADN => Expr::Number(word.d.into()),
+                    LOP_LOADK => self.constant(id, ir.constant(id)),
+                    LOP_GETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
+                    LOP_GETUPVAL => Expr::Local(self.upvalue(word.b)),
+                    _ => Expr::VarArg,
+                };
+                return self.push(leaf, Lines::default());
+            }
             LOP_GETIMPORT => return self.import(id, word.aux, lines),
             LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => self.path(id, word),
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, lines),
-            LOP_NEWTABLE | LOP_DUPTABLE => {
-                self.fail(id, "a table without its entries");
-                Expr::Nil
-            }
-            LOP_GETVARARGS => Expr::VarArg,
+            LOP_NEWTABLE | LOP_DUPTABLE => Expr::Table { items: self.items(id, &[]) },
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_CONCAT => {
                 let base = self.work.list.len();
@@ -156,7 +156,9 @@ impl Builder<'_, '_> {
                     && let Some(left) = self.work.list.pop()
                 {
                     let expr = Expr::Binary { op: Binary::Concat, left, right };
-                    right = self.push(expr, lines);
+                    // The first operator has the lines, as every other one.
+                    let first = self.work.list.len() == base;
+                    right = self.push(expr, if first { lines } else { Lines::default() });
                 }
                 return right;
             }
@@ -203,7 +205,7 @@ impl Builder<'_, '_> {
 
     /// `base.name`, `base[key]`: what a read or a store of a table names.
     pub(super) fn path(&mut self, id: OpId, word: Word) -> Expr {
-        let base = self.read(id, 0);
+        let base = self.prefix(id);
         match self.ir.op(id).code {
             LOP_GETTABLEKS | LOP_SETTABLEKS => {
                 let ir = self.ir;
@@ -228,9 +230,11 @@ impl Builder<'_, '_> {
         let constants = self.ir.constants;
         let name = |at: u32| constants.get((path >> (20 - 10 * at)) as usize & 1023);
         let root = self.text(id, name(0));
-        let mut value = self.push(Expr::Global(root), lines);
+        let mut value = self.push(Expr::Global(root), Lines::default());
         for at in 1..path >> 30 {
             let name = self.text(id, name(at));
+            // The last step has the lines, as any other read.
+            let lines = if at + 1 == path >> 30 { lines } else { Lines::default() };
             value = self.push(Expr::Field { base: value, name }, lines);
         }
         value
@@ -282,7 +286,6 @@ impl Builder<'_, '_> {
         };
         let (kind, left, right) = if self.stands_reversed(id, left, right) {
             match kind {
-                // `a > b` is `b < a` for Luau.
                 Binary::Less => (Binary::Greater, right, left),
                 Binary::LessEqual => (Binary::GreaterEqual, right, left),
                 _ => (kind, right, left),
@@ -293,8 +296,8 @@ impl Builder<'_, '_> {
         self.push(Expr::Binary { op: kind, left, right }, lines)
     }
 
-    /// Whether the right operand of a comparison was made before the left one,
-    /// or the left one is a constant and the right one is not.
+    /// Whether the right operand of a comparison stands first in the source:
+    /// `a > b` is `b < a` for Luau. A constant reads better as the second.
     fn stands_reversed(&self, id: OpId, left: Id, right: Id) -> bool {
         let constant = |id| {
             matches!(
@@ -305,11 +308,7 @@ impl Builder<'_, '_> {
         match (constant(left), constant(right)) {
             (true, second) => !second,
             (false, true) => false,
-            // Expressions are numbered as they are evaluated. A variable is
-            // read by the jump itself, so it may stand on either side.
-            (false, false) => {
-                right < left && self.plan.operands(self.ir.op(id)).iter().all(|value| !self.plan.variable[value.index()].known())
-            }
+            (false, false) => self.plan.reversed[id.index()],
         }
     }
 }

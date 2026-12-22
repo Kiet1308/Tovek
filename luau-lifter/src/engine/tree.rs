@@ -227,9 +227,6 @@ pub(in crate::engine) struct Variable {
     pub register: u8,
     /// Its annotation, one above the text's index.
     pub annotation: u32,
-    /// What its value calls itself, for the names, and how sure that is.
-    pub own: u32,
-    pub own_rank: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -286,6 +283,7 @@ pub(in crate::engine) struct Tree {
 }
 
 impl Tree {
+    /// The bytes of a name: a string of the chunk, or a text of the tree.
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {
             Some(text) => text,

@@ -1,0 +1,1052 @@
+//! Run a function and a piece of its caller side by side. Every operation of
+//! one must be the next operation of the other, on the same values: for each
+//! value of the function, which value of the caller it is. What only moves
+//! values or loads constants runs on either side alone.
+//!
+//! An argument that is a constant leaves gaps: the compiler did what it could
+//! with it and wrote down only the result. So an operation of the function on
+//! such an argument may be missing in the caller. Constants the function has
+//! itself were there when it was compiled alone: what is left to do with them
+//! is done when it runs, and in the caller too.
+//!
+//! Where the caller does not show which argument it was, both answers are
+//! tried, the likelier first. Whatever was assumed is proven at the end, by
+//! doing the missing operations on the arguments that were found.
+
+use super::{
+    constant::{Const, Pool, Rule},
+    side::{Ask, At, Held, JOIN, Side, UNREAD},
+};
+use crate::{
+    deserializer::constant::Constant,
+    engine::ssa::*,
+    op_code::OpCode::{self, *},
+};
+
+/// How many ways to choose the arguments one comparison may try, and how many
+/// operations all of them may look at.
+const TRIES: usize = 96;
+const STEPS: u32 = 20_000;
+/// Operations in a row that only move values.
+const QUIET: usize = 256;
+
+/// Where the caller has a variable the function captures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Variable {
+    /// Never written: the value.
+    Value(Held),
+    /// A register that closures share.
+    Cell(Reg),
+    Slot(u8),
+    Unknown,
+}
+
+/// What a value of the function is in the caller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Entry<'a> {
+    /// Not computed on this way.
+    Unknown,
+    Same(Held),
+    /// A constant of the function.
+    Own(Const<'a>),
+    /// A constant argument, or what the compiler worked out of some.
+    Given(Const<'a>),
+    /// The argument is not known yet.
+    Parameter(u8),
+    /// The compiler worked it out of arguments not known yet.
+    Folded(u32),
+    /// Several ways lead here; the value of the caller was not asked for yet.
+    Join(ValueId),
+    /// A library function the caller does not even load.
+    Library(u8),
+}
+
+/// An operand of the caller.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seen<'a> {
+    /// The value in the register; none for a constant in the operation.
+    pub raw: ValueId,
+    pub held: Held,
+    pub constant: Option<Const<'a>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Argument<'a> {
+    pub entry: Entry<'a>,
+    /// The value of the caller to hand over.
+    pub raw: ValueId,
+    /// Only a test for truth told: nil may as well be `false`.
+    pub unsaid: bool,
+}
+
+pub(super) const NOWHERE: u32 = u32::MAX;
+
+/// How far the caller is.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Spot {
+    /// Behind the last operation both have, and the edges since then.
+    pub place: OpId,
+    pub way: u32,
+    /// The next one that does something, and the edges to it.
+    pub next: OpId,
+    pub reach: u32,
+    /// What the shared variables hold that the function writes, as it has it:
+    /// a run of [`State::entries`].
+    pub cells: u32,
+}
+
+/// One way into a block of the function.
+#[derive(Clone, Copy)]
+struct Arrival {
+    block: BlockId,
+    spot: Spot,
+    /// What its joins are on this way.
+    joins: u32,
+}
+
+/// One that was taken already.
+#[derive(Clone, Copy)]
+struct Taken {
+    reach: u32,
+    joins: u32,
+    before: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Exit {
+    pub spot: Spot,
+    /// What is returned, a run of [`State::entries`].
+    pub values: Span,
+    /// The function hands on all results of a call.
+    pub open: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Folding {
+    pub rule: Rule,
+    pub operands: Span,
+}
+
+/// A test the compiler did on arguments that are not known.
+#[derive(Clone, Copy)]
+pub(super) struct Tested<'a> {
+    pub asks: Ask,
+    pub operands: [Entry<'a>; 2],
+    pub truth: bool,
+}
+
+/// A loop the compiler wrote out.
+#[derive(Clone, Copy)]
+pub(super) struct Round {
+    pub header: OpId,
+    pub index: f64,
+    pub limit: f64,
+    pub step: f64,
+    pub count: u32,
+}
+
+/// What to take for granted when an operation is looked at again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Assume<'a> {
+    Nothing,
+    /// The caller's next operation is this one.
+    Same,
+    /// It is not: the compiler did it.
+    Folded,
+    Outcome(bool),
+    Give(u8, Const<'a>),
+    Truthy(u8),
+}
+
+/// Everything one try knows.
+#[derive(Clone, Default)]
+pub(super) struct State<'a> {
+    /// By value of the function.
+    pub known: Vec<Entry<'a>>,
+    pub arguments: Vec<Argument<'a>>,
+    /// Parameters that must be constants, and those that count as true.
+    pub constant: u64,
+    pub truthy: u64,
+    pub folds: Vec<Folding>,
+    pub entries: Vec<Entry<'a>>,
+    pub equations: Vec<(u32, Const<'a>)>,
+    pub tests: Vec<Tested<'a>>,
+    /// Edges of the caller, each with the one before it.
+    ways: Vec<(EdgeId, u32)>,
+    arrivals: Vec<Arrival>,
+    taken: Vec<Taken>,
+    /// By block of the function: the last of `taken`, and for the start of a
+    /// loop the operation of the caller there.
+    pub last_taken: Vec<u32>,
+    pub heads: Vec<OpId>,
+    /// The operations both have.
+    pub pairs: Vec<(OpId, OpId)>,
+    pub exits: Vec<Exit>,
+    /// Fields the caller's table was made with, that the function has yet to
+    /// store.
+    pub missing: Vec<(ValueId, Const<'a>, Const<'a>)>,
+    pub rounds: Vec<Round>,
+    /// Shared locals of the function, and the register of each in the caller.
+    pub opened: Vec<(Reg, Reg)>,
+    pub resume: Option<(OpId, Spot)>,
+    pub assume: Option<Assume<'a>>,
+    pub cost: u32,
+    pub assumed: bool,
+}
+
+/// What a try may take back.
+enum Change<'a> {
+    Known(ValueId, Entry<'a>),
+    Argument(u8, Argument<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    changes: usize,
+    equations: usize,
+}
+
+pub(super) enum Turn {
+    On(Spot),
+    /// All ways on were noted.
+    Ended,
+    /// There is more than one answer: they wait.
+    Forked,
+}
+
+/// Storage that goes from one comparison to the next.
+#[derive(Default)]
+pub(super) struct Scratch<'a> {
+    now: State<'a>,
+    waiting: Vec<State<'a>>,
+    spare: Vec<State<'a>>,
+}
+
+pub(super) struct Compare<'x, 'a> {
+    pub pool: &'x mut Pool<'a>,
+    pub helper: &'x Side<'a>,
+    pub caller: &'x Side<'a>,
+    /// By upvalue of the function.
+    pub places: &'x [Variable],
+    /// Those of them that are registers the closures of the caller share.
+    pub cells: Vec<(u8, Reg)>,
+    /// Parameters the function writes itself.
+    pub written: u64,
+    /// The first operation of the caller.
+    pub start: OpId,
+    pub now: State<'a>,
+    pub waiting: Vec<State<'a>>,
+    pub spare: Vec<State<'a>>,
+    changes: Vec<Change<'a>>,
+    steps: u32,
+}
+
+impl<'x, 'a> Compare<'x, 'a> {
+    pub fn new(
+        pool: &'x mut Pool<'a>,
+        (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
+        (caller, start): (&'x Side<'a>, OpId),
+        scratch: &mut Scratch<'a>,
+    ) -> Self {
+        let cells = places.iter().enumerate().filter_map(|(slot, place)| match *place {
+            Variable::Cell(reg) => Some((slot as u8, reg)),
+            _ => None,
+        });
+        Self {
+            pool,
+            helper,
+            caller,
+            places,
+            cells: cells.collect(),
+            written,
+            start,
+            now: std::mem::take(&mut scratch.now),
+            waiting: std::mem::take(&mut scratch.waiting),
+            spare: std::mem::take(&mut scratch.spare),
+            changes: Vec::new(),
+            steps: STEPS,
+        }
+    }
+
+    pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
+        self.spare.append(&mut self.waiting);
+        (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
+    }
+
+    /// Try the arguments until `finish` takes one. Of tries that assume
+    /// something, the one with the most operations is kept.
+    pub fn run<T>(&mut self, mut finish: impl FnMut(&mut Self) -> Option<T>) -> Option<(T, usize)> {
+        self.begin();
+        let mut best: Option<(T, usize)> = None;
+        for _ in 0..TRIES {
+            if self.go() == Some(true) {
+                let size = self.now.pairs.len();
+                if best.as_ref().is_none_or(|best| best.1 < size)
+                    && let Some(done) = finish(self)
+                {
+                    best = Some((done, size));
+                    if !self.now.assumed {
+                        break;
+                    }
+                }
+            }
+            let next = (0..self.waiting.len()).rev().min_by_key(|&at| self.waiting[at].cost);
+            let Some(next) = next else { break };
+            let next = self.waiting.swap_remove(next);
+            self.spare.push(std::mem::replace(&mut self.now, next));
+        }
+        best
+    }
+
+    fn begin(&mut self) {
+        let (values, blocks) = (self.helper.ir.values.len(), self.helper.ir.blocks.len());
+        let now = &mut self.now;
+        now.known.clear();
+        now.known.resize(values, Entry::Unknown);
+        now.arguments.clear();
+        now.arguments.extend((0..self.helper.ir.parameters).map(|at| Argument {
+            entry: Entry::Parameter(at),
+            raw: ValueId::NONE,
+            unsaid: false,
+        }));
+        now.last_taken.clear();
+        now.last_taken.resize(blocks, NOWHERE);
+        now.heads.clear();
+        now.heads.resize(blocks, OpId::NONE);
+        (now.constant, now.truthy, now.cost, now.assumed, now.assume) = (0, 0, 0, false, None);
+        now.folds.clear();
+        now.entries.clear();
+        now.equations.clear();
+        now.tests.clear();
+        now.ways.clear();
+        now.arrivals.clear();
+        now.taken.clear();
+        now.pairs.clear();
+        now.exits.clear();
+        now.missing.clear();
+        now.rounds.clear();
+        now.opened.clear();
+        // A loop may start here: its values come from the one way into it.
+        let ir = &self.caller.ir;
+        let block = ir.op(self.start).block;
+        let mut way = NOWHERE;
+        if ir.block(block).ops.start == self.start.0 {
+            let mut outside = ir.entries(block).iter().filter(|&&edge| ir.edges[edge.index()].source < block);
+            if let (Some(&edge), None) = (outside.next(), outside.next()) {
+                self.now.ways.push((edge, NOWHERE));
+                way = 0;
+            }
+        }
+        let at = self.caller.before(self.start);
+        let cells = self.contents(at, way);
+        self.now.resume = self.settle(self.start, way, cells).map(|spot| (OpId(0), spot));
+    }
+
+    /// Whether everything was compared, or answers wait.
+    fn go(&mut self) -> Option<bool> {
+        self.changes.clear();
+        let (op, spot) = self.now.resume.take()?;
+        let mut turn = self.walk(op, spot)?;
+        while let Turn::Ended = turn {
+            let Some(block) = self.now.arrivals.iter().map(|arrival| arrival.block).min() else {
+                return Some(true);
+            };
+            let (op, spot) = self.merge(block)?;
+            turn = self.walk(op, spot)?;
+        }
+        Some(false)
+    }
+
+    fn walk(&mut self, mut op: OpId, mut spot: Spot) -> Option<Turn> {
+        let helper = self.helper;
+        loop {
+            self.steps = self.steps.checked_sub(1)?;
+            if helper.alone(op) {
+                // What a shared variable holds has to be noted now.
+                if helper.shares() && helper.ir.op(op).code == LOP_MOVE {
+                    let entry = self.entry(helper.ir.operands(op)[0], helper.before(op));
+                    self.now.known[helper.ir.op(op).writes.start as usize] = entry;
+                }
+            } else {
+                spot = match self.operation(op, spot)? {
+                    Turn::On(spot) => spot,
+                    turn => return Some(turn),
+                };
+            }
+            let (next, edge) = helper.follow(op)?;
+            if edge.known() {
+                self.arrive(edge, spot)?;
+                return Some(Turn::Ended);
+            }
+            op = next;
+        }
+    }
+
+    fn operation(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        if !self.now.missing.is_empty() && self.sees_unfinished(op) {
+            return None;
+        }
+        let word = Word::from(self.helper.ir.word(op));
+        match self.helper.ir.op(op).code {
+            LOP_RETURN => {
+                self.leave(op, None, spot)?;
+                Some(Turn::Ended)
+            }
+            LOP_GETUPVAL => {
+                let entry = match self.places[usize::from(word.b)] {
+                    Variable::Unknown => return None,
+                    Variable::Value(held) => self.entry_of(held),
+                    Variable::Cell(reg) => self.now.entries[spot.cells as usize + self.cell(reg)],
+                    Variable::Slot(slot) => {
+                        let ir = &self.caller.ir;
+                        if ir.op(spot.next).code != LOP_GETUPVAL || Word::from(ir.word(spot.next)).b != slot {
+                            return None;
+                        }
+                        let entry = self.made(spot.next, 0);
+                        let spot = self.pass(op, spot)?;
+                        self.write(op, 0, entry);
+                        return Some(Turn::On(spot));
+                    }
+                };
+                self.write(op, 0, entry);
+                Some(Turn::On(spot))
+            }
+            LOP_SETUPVAL => {
+                let value = self.operand(op, 0);
+                match self.places[usize::from(word.b)] {
+                    Variable::Cell(reg) => {
+                        let (from, at) = (spot.cells as usize, self.cell(reg));
+                        let cells = self.now.entries.len() as u32;
+                        self.now.entries.extend_from_within(from..from + self.cells.len());
+                        self.now.entries[cells as usize + at] = value;
+                        Some(Turn::On(Spot { cells, ..spot }))
+                    }
+                    Variable::Slot(slot) => {
+                        let ir = &self.caller.ir;
+                        if ir.op(spot.next).code != LOP_SETUPVAL || Word::from(ir.word(spot.next)).b != slot {
+                            return None;
+                        }
+                        let seen = self.seen(spot.next, 0);
+                        self.unify(value, seen)?;
+                        self.pass(op, spot).map(Turn::On)
+                    }
+                    _ => None,
+                }
+            }
+            _ => match self.helper.question(op) {
+                Some(question) => self.test(op, question, spot),
+                None => self.act(op, spot),
+            },
+        }
+    }
+
+    /// The place of a shared register among [`Self::cells`].
+    fn cell(&self, reg: Reg) -> usize {
+        self.cells.iter().position(|cell| cell.1 == reg).expect("a cell")
+    }
+
+    // ---- ways through the caller
+
+    /// Go on in the caller over what only moves values.
+    fn settle(&mut self, place: OpId, way: u32, cells: u32) -> Option<Spot> {
+        let (mut next, mut reach) = (place, way);
+        for _ in 0..QUIET {
+            if !self.caller.alone(next) {
+                return Some(Spot { place, way, next, reach, cells });
+            }
+            let (behind, edge) = self.caller.follow(next)?;
+            if edge.known() {
+                reach = self.take(edge, reach);
+            }
+            next = behind;
+        }
+        None
+    }
+
+    pub fn take(&mut self, edge: EdgeId, before: u32) -> u32 {
+        self.now.ways.push((edge, before));
+        self.now.ways.len() as u32 - 1
+    }
+
+    /// The last edge of a way, and the way before it.
+    pub fn way(&self, way: u32) -> Option<(EdgeId, u32)> {
+        self.now.ways.get(way as usize).copied()
+    }
+
+    /// Behind the next operation of the caller, which is that of the function.
+    pub fn pass(&mut self, op: OpId, spot: Spot) -> Option<Spot> {
+        self.now.pairs.push((op, spot.next));
+        let (place, edge) = self.caller.follow(spot.next)?;
+        let way = if edge.known() { self.take(edge, NOWHERE) } else { NOWHERE };
+        self.settle(place, way, spot.cells)
+    }
+
+    /// Both ways on from an operation that both have.
+    pub fn part(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        self.now.pairs.push((op, spot.next));
+        let out = |side: &Side, op: OpId| side.ir.block(side.ir.op(op).block).out;
+        let (ours, theirs) = (out(self.helper, op), out(self.caller, spot.next));
+        if ours.len() != theirs.len() {
+            return None;
+        }
+        for (our, their) in ours.range().zip(theirs.range()) {
+            let their = EdgeId(their as u32);
+            let way = self.take(their, NOWHERE);
+            let spot = self.settle(self.caller.enter(their), way, spot.cells)?;
+            self.arrive(EdgeId(our as u32), spot)?;
+        }
+        Some(Turn::Ended)
+    }
+
+    /// What an operand of the caller was where a way to it began.
+    pub fn along(&self, mut seen: Seen<'a>, mut way: u32) -> Seen<'a> {
+        let caller = self.caller;
+        while way != NOWHERE {
+            let (edge, before) = self.now.ways[way as usize];
+            let Edge { source, target, .. } = caller.ir.edges[edge.index()];
+            if seen.raw.known() {
+                let joined = |value: ValueId| {
+                    matches!(caller.ir.value(value).definition, Definition::Join { block, .. } if block == target)
+                };
+                let Held { value, epoch } = seen.held;
+                if joined(value) || epoch == JOIN | target.0 {
+                    let value = if joined(value) { caller.ir.input(value, edge) } else { value };
+                    seen = self.look(value, caller.behind(source));
+                }
+            }
+            way = before;
+        }
+        seen
+    }
+
+    /// What a shared register holds at the end of a way.
+    fn content(&self, reg: Reg, mut at: At, mut way: u32) -> Option<Seen<'a>> {
+        while way != NOWHERE && !self.caller.stored_in_block(reg, at) {
+            let (edge, before) = self.now.ways[way as usize];
+            (at, way) = (self.caller.behind(self.caller.ir.edges[edge.index()].source), before);
+        }
+        let value = self.caller.content(reg, at)?;
+        if value.0 & UNREAD != 0 {
+            let held = Held { value, epoch: self.caller.noise(at) };
+            return Some(Seen { raw: ValueId::NONE, held, constant: None });
+        }
+        Some(self.look(value, at))
+    }
+
+    /// The contents of all shared registers that the function reads or writes.
+    pub fn contents(&mut self, at: At, way: u32) -> u32 {
+        let start = self.now.entries.len() as u32;
+        for index in 0..self.cells.len() {
+            let entry = match self.content(self.cells[index].1, at, way) {
+                Some(seen) => seen.constant.map_or(Entry::Same(seen.held), Entry::Own),
+                None => Entry::Unknown,
+            };
+            self.now.entries.push(entry);
+        }
+        start
+    }
+
+    /// The shared registers hold what the function has them hold.
+    pub fn stored(&mut self, cells: u32, at: At, way: u32) -> Option<()> {
+        for index in 0..self.cells.len() {
+            let seen = self.content(self.cells[index].1, at, way)?;
+            self.unify(self.now.entries[cells as usize + index], seen)?;
+        }
+        Some(())
+    }
+
+    // ---- operands
+
+    /// What reading a value of the caller gives.
+    pub fn look(&self, raw: ValueId, at: At) -> Seen<'a> {
+        let held = self.caller.read(raw, at);
+        let constant = if held.epoch == 0 { load(self.caller, held.value) } else { None };
+        Seen { raw, held, constant }
+    }
+
+    pub fn seen(&self, op: OpId, index: usize) -> Seen<'a> {
+        match operand(self.caller, op, index) {
+            Ok(value) => self.look(value, self.caller.before(op)),
+            Err(constant) => constant_seen(constant),
+        }
+    }
+
+    /// A result of the caller.
+    pub fn made(&self, op: OpId, index: usize) -> Entry<'a> {
+        let writes = self.caller.ir.op(op).writes;
+        Entry::Same(Held { value: ValueId(writes.start + index as u32), epoch: 0 })
+    }
+
+    pub fn operand(&self, op: OpId, index: usize) -> Entry<'a> {
+        match operand(self.helper, op, index) {
+            Ok(value) => self.entry(value, self.helper.before(op)),
+            Err(constant) => Entry::Own(constant),
+        }
+    }
+
+    /// What a value of the function is.
+    pub fn entry(&self, value: ValueId, at: At) -> Entry<'a> {
+        let held = self.helper.read(value, at);
+        let entry = self.resolve(self.entry_at(held.value));
+        if held.epoch == 0 {
+            return entry;
+        }
+        // The function's own variable, changed by a call: so was the caller's.
+        let since = (self.now.pairs.iter().rev()).find(|pair| pair.0.0 + 1 == held.epoch).map(|pair| pair.1.0 + 1);
+        match (entry, since) {
+            (Entry::Same(Held { value, epoch: 0 }), Some(epoch)) => Entry::Same(Held { value, epoch }),
+            _ => Entry::Unknown,
+        }
+    }
+
+    fn entry_at(&self, value: ValueId) -> Entry<'a> {
+        match self.helper.ir.value(value).definition {
+            Definition::Parameter => Entry::Parameter(value.0 as u8),
+            _ => match self.now.known[value.index()] {
+                Entry::Unknown => load(self.helper, value).map_or(Entry::Unknown, Entry::Own),
+                entry => entry,
+            },
+        }
+    }
+
+    /// What an entry stands for by now.
+    pub fn resolve(&self, mut entry: Entry<'a>) -> Entry<'a> {
+        loop {
+            let next = match entry {
+                Entry::Parameter(at) => self.now.arguments[usize::from(at)].entry,
+                Entry::Join(join) => self.now.known[join.index()],
+                _ => return entry,
+            };
+            if next == entry {
+                return entry;
+            }
+            entry = next;
+        }
+    }
+
+    pub fn entry_of(&self, held: Held) -> Entry<'a> {
+        match held.epoch {
+            0 => load(self.caller, held.value).map_or(Entry::Same(held), Entry::Own),
+            _ => Entry::Same(held),
+        }
+    }
+
+    pub fn write(&mut self, op: OpId, index: usize, entry: Entry<'a>) {
+        let writes = self.helper.ir.op(op).writes;
+        if index < writes.len() {
+            self.now.known[writes.start as usize + index] = entry;
+        }
+    }
+
+    // ---- the same value
+
+    /// Whether a value of the function is what the caller has. Notes what
+    /// follows of it; [`Self::undo`] takes that back.
+    pub fn unify(&mut self, entry: Entry<'a>, seen: Seen<'a>) -> Option<()> {
+        self.steps = self.steps.checked_sub(1)?;
+        match self.resolve(entry) {
+            Entry::Same(held) => (held == seen.held && seen.held.value.known()).then_some(()),
+            Entry::Own(constant) | Entry::Given(constant) => (seen.constant == Some(constant)).then_some(()),
+            Entry::Parameter(at) => self.bind(at, seen),
+            Entry::Folded(fold) => {
+                self.now.equations.push((fold, seen.constant?));
+                Some(())
+            }
+            Entry::Join(join) => {
+                let Definition::Join { block, .. } = self.helper.ir.value(join).definition else { return None };
+                let index = self.join_index(join, block);
+                let mut taken = self.now.last_taken[block.index()];
+                while taken != NOWHERE {
+                    let Taken { reach, joins, before } = self.now.taken[taken as usize];
+                    self.unify(self.now.entries[joins as usize + index], self.along(seen, reach))?;
+                    taken = before;
+                }
+                let entry = seen.constant.map_or(Entry::Same(seen.held), Entry::Own);
+                self.changes.push(Change::Known(join, self.now.known[join.index()]));
+                self.now.known[join.index()] = entry;
+                Some(())
+            }
+            Entry::Unknown | Entry::Library(_) => None,
+        }
+    }
+
+    fn join_index(&self, join: ValueId, block: BlockId) -> usize {
+        self.helper.ir.joins(block).position(|other| other == join).expect("a join of the block")
+    }
+
+    fn bind(&mut self, at: u8, seen: Seen<'a>) -> Option<()> {
+        let bit = 1 << at;
+        let (entry, raw) = if let Some(constant) = seen.constant {
+            if self.now.truthy & bit != 0 && !constant.truth() {
+                return None;
+            }
+            let entry = if self.written & bit != 0 { Entry::Own(constant) } else { Entry::Given(constant) };
+            (entry, seen.raw)
+        } else {
+            if self.now.constant & bit != 0 {
+                return None;
+            }
+            (Entry::Same(seen.held), self.outside(seen)?)
+        };
+        let argument = &mut self.now.arguments[usize::from(at)];
+        self.changes.push(Change::Argument(at, *argument));
+        (argument.entry, argument.raw) = (entry, raw);
+        Some(())
+    }
+
+    /// The value to hand over for an operand: one that was there before the
+    /// copy.
+    fn outside(&self, seen: Seen<'a>) -> Option<ValueId> {
+        let ir = &self.caller.ir;
+        let mut raw = seen.raw;
+        while self.inside(raw) {
+            let maker = ir.maker(raw).filter(|&maker| ir.op(maker).code == LOP_MOVE)?;
+            raw = ir.operands(maker)[0];
+        }
+        // The variable itself, if nothing stored in it since the copy began.
+        let itself = raw == seen.held.value;
+        let before = self.caller.before(self.start);
+        (!itself || seen.held == self.caller.read(raw, before)).then_some(raw)
+    }
+
+    /// Whether the copy makes a value of the caller.
+    pub fn inside(&self, value: ValueId) -> bool {
+        match self.caller.ir.value(value).definition {
+            Definition::Parameter => false,
+            Definition::Result(op) => op >= self.start,
+            Definition::Join { block, .. } => self.caller.ir.block(block).ops.start > self.start.0,
+        }
+    }
+
+    pub fn mark(&self) -> Mark {
+        Mark { changes: self.changes.len(), equations: self.now.equations.len() }
+    }
+
+    pub fn undo(&mut self, mark: Mark) {
+        self.now.equations.truncate(mark.equations);
+        for change in self.changes.drain(mark.changes..).rev() {
+            match change {
+                Change::Known(value, entry) => self.now.known[value.index()] = entry,
+                Change::Argument(at, argument) => self.now.arguments[usize::from(at)] = argument,
+            }
+        }
+    }
+
+    // ---- blocks of the function
+
+    /// Control goes over an edge of the function.
+    pub fn arrive(&mut self, edge: EdgeId, spot: Spot) -> Option<()> {
+        let ir = &self.helper.ir;
+        let Edge { source, target, .. } = ir.edges[edge.index()];
+        if let Some(end) = self.returns(target) {
+            return self.leave(end, Some(edge), spot);
+        }
+        let joins = self.now.entries.len() as u32;
+        for join in ir.joins(target) {
+            let entry = self.entry(ir.input(join, edge), self.helper.behind(source));
+            self.now.entries.push(entry);
+        }
+        let head = self.now.heads[target.index()];
+        if !head.known() {
+            self.now.arrivals.push(Arrival { block: target, spot, joins });
+            return Some(());
+        }
+        // A loop goes round: what it began with must hold again.
+        if spot.next != head {
+            return None;
+        }
+        self.stored(spot.cells, self.caller.before(spot.next), spot.reach)?;
+        self.take_in(target, spot.reach, joins);
+        for (index, join) in ir.joins(target).enumerate() {
+            let entry = self.now.entries[joins as usize + index];
+            match self.now.known[join.index()] {
+                Entry::Join(_) => {}
+                Entry::Same(held) => {
+                    let seen = Seen { raw: held.value, held, constant: None };
+                    self.unify(entry, self.along(seen, spot.reach))?;
+                }
+                Entry::Own(constant) => self.unify(entry, constant_seen(constant))?,
+                known => (self.resolve(entry) == self.resolve(known)).then_some(())?,
+            }
+        }
+        Some(())
+    }
+
+    fn take_in(&mut self, block: BlockId, reach: u32, joins: u32) {
+        let last = &mut self.now.last_taken[block.index()];
+        let before = std::mem::replace(last, self.now.taken.len() as u32);
+        self.now.taken.push(Taken { reach, joins, before });
+    }
+
+    /// The `return` a block leads to over what only moves values.
+    fn returns(&self, block: BlockId) -> Option<OpId> {
+        let ir = &self.helper.ir;
+        let mut op = OpId(ir.block(block).ops.start);
+        for _ in 0..QUIET {
+            if ir.op(op).code == LOP_RETURN {
+                return Some(op);
+            }
+            if !self.helper.alone(op) {
+                return None;
+            }
+            (op, _) = self.helper.follow(op)?;
+        }
+        None
+    }
+
+    /// The function ends. Each way to a `return` ends by itself: the caller
+    /// goes on from each at a place of its own.
+    fn leave(&mut self, end: OpId, edge: Option<EdgeId>, spot: Spot) -> Option<()> {
+        if !self.now.missing.is_empty() {
+            return None;
+        }
+        let ir = &self.helper.ir;
+        // The edges from the last operation to the `return`.
+        let mut path = [EdgeId::NONE; 16];
+        let mut count = 0;
+        let mut next = edge;
+        while let Some(edge) = next.take() {
+            *path.get_mut(count)? = edge;
+            count += 1;
+            let mut op = self.helper.enter(edge);
+            while op != end && next.is_none() {
+                let (behind, edge) = self.helper.follow(op)?;
+                op = behind;
+                next = edge.known().then_some(edge);
+            }
+        }
+        let start = self.now.entries.len();
+        for &value in ir.operands(end) {
+            let (mut value, mut at) = (value, self.helper.before(end));
+            for &edge in path[..count].iter().rev() {
+                let held = self.helper.read(value, at);
+                let Edge { source, target, .. } = ir.edges[edge.index()];
+                if held.epoch == 0
+                    && matches!(ir.value(held.value).definition, Definition::Join { block, .. } if block == target)
+                {
+                    (value, at) = (ir.input(held.value, edge), self.helper.behind(source));
+                }
+            }
+            let entry = self.entry(value, at);
+            self.now.entries.push(entry);
+        }
+        let pack = ir.op(end).consumes;
+        if pack.known() {
+            // The caller takes as many of the results as it wants.
+            let producer = ir.packs[pack.index()].producer;
+            let &(_, theirs) = self.now.pairs.iter().rev().find(|pair| pair.0 == producer)?;
+            let theirs_op = self.caller.ir.op(theirs);
+            if self.caller.ir.packs[theirs_op.produces.index()].demand == Demand::Open {
+                return None;
+            }
+            for index in 0..theirs_op.writes.len() {
+                self.now.entries.push(self.made(theirs, index));
+            }
+        }
+        let values = Span::between(start, self.now.entries.len());
+        self.now.exits.push(Exit { spot, values, open: pack.known() });
+        Some(())
+    }
+
+    /// Whether a block starts a loop that the caller has as one.
+    fn looped(&self, block: BlockId) -> bool {
+        let ir = &self.helper.ir;
+        let back = ir.entries(block).iter().any(|&edge| ir.edges[edge.index()].source >= block);
+        back && !self.now.rounds.iter().any(|round| {
+            // The body stands behind the header.
+            ir.op(round.header).block.0 + 1 == block.0
+        })
+    }
+
+    /// Go on with a block of the function once every way into it is known.
+    fn merge(&mut self, block: BlockId) -> Option<(OpId, Spot)> {
+        let ir = &self.helper.ir;
+        let first = OpId(ir.block(block).ops.start);
+        let looped = self.looped(block);
+        let at = self.now.arrivals.iter().position(|arrival| arrival.block == block)?;
+        let Arrival { spot, joins, .. } = self.now.arrivals.remove(at);
+        let others = self.now.arrivals.iter().filter(|arrival| arrival.block == block).count();
+        if others == 0 && !looped {
+            for (index, join) in ir.joins(block).enumerate() {
+                self.now.known[join.index()] = self.now.entries[joins as usize + index];
+            }
+            return Some((first, spot));
+        }
+        // Where the ways of the caller meet.
+        let mut place = spot.place;
+        self.now.last_taken[block.index()] = NOWHERE;
+        let before = self.caller.before(spot.next);
+        self.stored(spot.cells, before, spot.reach)?;
+        self.take_in(block, spot.reach, joins);
+        let mut same = !looped;
+        while let Some(at) = self.now.arrivals.iter().position(|arrival| arrival.block == block) {
+            let other = self.now.arrivals.remove(at);
+            if other.spot.next != spot.next {
+                return None;
+            }
+            self.stored(other.spot.cells, before, other.spot.reach)?;
+            self.take_in(block, other.spot.reach, other.joins);
+            place = self.meeting(place, other.spot.place)?;
+            same &= (0..ir.joins(block).count() as u32).all(|index| {
+                let entry = |joins: u32| self.resolve(self.now.entries[(joins + index) as usize]);
+                entry(joins) == entry(other.joins)
+            });
+        }
+        for (index, join) in ir.joins(block).enumerate() {
+            let entry = self.now.entries[joins as usize + index];
+            self.now.known[join.index()] = if same { entry } else { Entry::Join(join) };
+        }
+        if looped {
+            place = spot.next;
+            self.now.heads[block.index()] = spot.next;
+        }
+        let cells = self.contents(self.caller.before(place), NOWHERE);
+        Some((first, self.settle(place, NOWHERE, cells)?))
+    }
+
+    /// The first operation on the way from both places.
+    fn meeting(&self, a: OpId, b: OpId) -> Option<OpId> {
+        let caller = self.caller;
+        let on = move |&op: &OpId| if caller.alone(op) { Some(caller.follow(op)?.0) } else { None };
+        let from = |op| std::iter::successors(Some(op), on).take(QUIET);
+        from(a).find(|&op| from(b).any(|other| other == op))
+    }
+}
+
+/// What an operation of the function and one of its caller have in common: all
+/// but the operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Key {
+    code: OpCode,
+    small: u8,
+    detail: [u32; 3],
+}
+
+pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
+    let ir = &side.ir;
+    let op = ir.op(id);
+    let word = Word::from(ir.word(id));
+    let name = |at: u32| match ir.constants.get(at as usize) {
+        Some(&Constant::String(name)) => name as u32,
+        _ => u32::MAX,
+    };
+    let key = |code, small, detail| Key { code, small, detail };
+    if let Form::Restored(at) = op.form {
+        return key(LOP_CALLFB, 0, [ir.restored[at as usize].helper.0, 0, 0]);
+    }
+    if let Some(question) = side.question(id) {
+        let code = match question.asks {
+            Ask::Truth => LOP_JUMPIF,
+            Ask::Equal => LOP_JUMPIFEQ,
+            Ask::Less => LOP_JUMPIFLT,
+            Ask::LessEqual => LOP_JUMPIFLE,
+        };
+        let value = question.value.map_or(0, |negate| 2 + u8::from(negate));
+        return key(code, value << 1 | u8::from(question.jumps_if), [0; 3]);
+    }
+    let packs = |pack: PackId| u32::from(pack.known());
+    match op.code {
+        LOP_GETIMPORT => {
+            let at = |part: u32| if word.aux >> 30 > part { name(word.aux >> (20 - 10 * part) & 1023) } else { 0 };
+            key(op.code, 0, [at(0), at(1), at(2)])
+        }
+        LOP_GETGLOBAL | LOP_SETGLOBAL => key(op.code, 0, [name(word.aux), 0, 0]),
+        LOP_NAMECALL => {
+            let method = match ir.constant(id) {
+                Some(&Constant::String(name)) => name as u32,
+                _ => u32::MAX,
+            };
+            key(op.code, 0, [method, op.reads.len() as u32, packs(op.consumes)])
+        }
+        LOP_NEWCLASSMEMBER => key(op.code, 0, [name(word.aux), 0, 0]),
+        LOP_CALL => key(op.code, 0, [op.reads.len() as u32, packs(op.consumes), 0]),
+        LOP_CONCAT | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => {
+            key(op.code, 0, [op.reads.len() as u32, op.writes.len() as u32, 0])
+        }
+        LOP_NEWTABLE => key(op.code, word.b, [word.aux, 0, 0]),
+        LOP_DUPTABLE => {
+            let fields = match ir.constant(id) {
+                Some(Constant::Table(keys)) => keys.len(),
+                Some(Constant::TableWithConstants(pairs)) => pairs.len(),
+                _ => 0,
+            };
+            key(op.code, 0, [fields as u32, 0, 0])
+        }
+        LOP_SETLIST => key(op.code, 0, [word.aux, op.reads.len() as u32, packs(op.consumes)]),
+        LOP_NEWCLOSURE | LOP_DUPCLOSURE => key(op.code, 0, [ir.closures[op.closure.index()].child.0, 0, 0]),
+        LOP_FORGLOOP => key(op.code, 0, [word.aux, 0, 0]),
+        LOP_GETVARARGS => key(op.code, 0, [op.writes.len() as u32, packs(op.produces), 0]),
+        code => key(plain(code), 0, [0; 3]),
+    }
+}
+
+/// The code whose operands are all in registers.
+pub(super) fn plain(code: OpCode) -> OpCode {
+    match code {
+        LOP_ADDK => LOP_ADD,
+        LOP_SUBK | LOP_SUBRK => LOP_SUB,
+        LOP_MULK => LOP_MUL,
+        LOP_DIVK | LOP_DIVRK => LOP_DIV,
+        LOP_MODK => LOP_MOD,
+        LOP_POWK => LOP_POW,
+        LOP_IDIVK => LOP_IDIV,
+        LOP_ANDK => LOP_AND,
+        LOP_ORK => LOP_OR,
+        LOP_GETTABLEKS | LOP_GETTABLEN => LOP_GETTABLE,
+        LOP_SETTABLEKS | LOP_SETTABLEN => LOP_SETTABLE,
+        code => code,
+    }
+}
+
+/// Which operand of an operation is part of its words.
+fn fixed(code: OpCode) -> Option<usize> {
+    match code {
+        LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK
+        | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
+        | LOP_JUMPXEQKN | LOP_JUMPXEQKS => Some(1),
+        LOP_SUBRK | LOP_DIVRK => Some(0),
+        _ => None,
+    }
+}
+
+pub(super) fn operands(side: &Side<'_>, id: OpId) -> usize {
+    let op = side.ir.op(id);
+    op.reads.len() + usize::from(fixed(op.code).is_some() && !matches!(op.form, Form::Restored(_)))
+}
+
+/// An operand in the order the plain form has them: a value, or a constant that
+/// is part of the operation.
+pub(super) fn operand<'a>(side: &Side<'a>, id: OpId, index: usize) -> Result<ValueId, Const<'a>> {
+    let op = side.ir.op(id);
+    let reads = side.ir.operands(id);
+    match fixed(op.code) {
+        Some(at) if at == index => {
+            let word = Word::from(side.ir.word(id));
+            Err(match op.code {
+                LOP_GETTABLEN | LOP_SETTABLEN => Const::number(f64::from(word.c) + 1.0),
+                LOP_JUMPXEQKNIL => Const::Nil,
+                LOP_JUMPXEQKB => Const::Boolean(word.aux & 1 != 0),
+                _ => side.constant(id).map_or(Const::Nil, Pool::constant),
+            })
+        }
+        Some(at) => Ok(reads[index - usize::from(index > at)]),
+        None => Ok(reads[index]),
+    }
+}
+
+/// The constant a value is loaded from.
+pub(super) fn load<'a>(side: &Side<'a>, value: ValueId) -> Option<Const<'a>> {
+    let maker = side.ir.maker(value)?;
+    let word = Word::from(side.ir.word(maker));
+    match side.ir.op(maker).code {
+        LOP_LOADNIL => Some(Const::Nil),
+        LOP_LOADB => Some(Const::Boolean(word.b != 0)),
+        LOP_LOADN => Some(Const::number(f64::from(word.d))),
+        LOP_LOADK => side.constant(maker).map(Pool::constant),
+        _ => None,
+    }
+}
+
+pub(super) fn constant_seen(constant: Const<'_>) -> Seen<'_> {
+    Seen { raw: ValueId::NONE, held: Held { value: ValueId::NONE, epoch: 0 }, constant: Some(constant) }
+}

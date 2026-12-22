@@ -144,6 +144,8 @@ pub(in crate::engine) struct Program<'a> {
     pub distinct_lines: u32,
     /// The compiler sent jumps to jumps straight to their end (O1 and O2).
     pub threads: bool,
+    /// Some operation is there that only O1 and O2 write.
+    pub optimized: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
     lines: Vec<u32>,
@@ -152,6 +154,13 @@ pub(in crate::engine) struct Program<'a> {
     /// By string: what a global of this name is.
     globals: Vec<u8>,
 }
+
+/// Without optimizations a constant has a register, and a global no path.
+const OPTIMIZED: Ops = Ops::of(&[
+    LOP_GETIMPORT, LOP_GETTABLEN, LOP_SETTABLEN, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK,
+    LOP_SUBRK, LOP_DIVRK, LOP_ANDK, LOP_ORK, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_FASTCALL,
+    LOP_FASTCALL1, LOP_FASTCALL2, LOP_FASTCALL2K, LOP_FASTCALL3, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_DUPCLOSURE,
+]);
 
 /// Bits of [`Program::globals`].
 const SEEN: u8 = 1;
@@ -183,6 +192,7 @@ impl<'a> Program<'a> {
             exact: false,
             distinct_lines: 0,
             threads: true,
+            optimized: false,
             libraries: !replaceable,
             lines: Vec::with_capacity(functions.iter().map(|f| f.instructions.len()).sum()),
             ranges: Vec::new(),
@@ -207,6 +217,7 @@ impl<'a> Program<'a> {
             this.walk(ProtoId(id as u32), function, &mut proto);
             this.protos.push(proto);
         }
+        this.optimized = this.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
         this.libraries &= !this.texts.environment;
         this.connect();
         this.record();
@@ -302,6 +313,13 @@ impl<'a> Program<'a> {
     /// Whether every member of the global is fixed.
     pub fn fixed_library(&self, name: usize) -> bool {
         self.libraries && self.globals[name - 1] & (LIBRARY | WRITTEN) == LIBRARY
+    }
+
+    /// Whether a global is the library of that name, also where nothing names
+    /// it yet.
+    pub fn is_library(&self, name: &[u8]) -> bool {
+        self.libraries
+            && self.chunk.string_table.iter().zip(&self.globals).all(|(&global, bits)| bits & WRITTEN == 0 || global != name)
     }
 
     /// Library functions keep the signatures they have at load.

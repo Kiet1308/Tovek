@@ -29,7 +29,7 @@ impl Builder<'_, '_> {
             work.active[usize::from(range.reg.0)] = id;
             // Native code counts the initializer as inside.
             if !range.native {
-                match work.held[self.start + usize::from(range.reg.0)] {
+                match self.held[self.start + usize::from(range.reg.0)] {
                     UNSET => {}
                     held if held >= WAITING => work.meetings[(held ^ WAITING) as usize].range = id,
                     held => ir.values[held as usize].range = id,

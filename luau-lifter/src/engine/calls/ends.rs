@@ -1,0 +1,569 @@
+//! Where the caller goes on behind a copy, and what it keeps of it.
+//!
+//! Each way out of the function has a place in the caller, right behind the
+//! last operation both have, and from there on code that only moves values.
+//! The copy ends where all ways meet. Whatever a register holds there that the
+//! copy made must be the same returned value on every way: that is a result.
+//! A way out with fewer values gives nil for the rest, as the caller does.
+
+use super::{
+    compare::*,
+    constant::Const,
+    side::Ask,
+};
+use crate::{engine::ssa::*, op_code::OpCode::*};
+
+/// A register nothing reads.
+pub(super) const NOTHING: Reg = Reg(u8::MAX);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Handed<'a> {
+    Value(ValueId),
+    Constant(Const<'a>),
+    /// Nil, or `false` if other calls say `true` there.
+    Unsaid,
+    /// The function never looks at it.
+    Nothing,
+}
+
+/// Code of the caller that does what the function does with these arguments.
+#[derive(Clone, Debug)]
+pub(super) struct Found<'a> {
+    pub start: OpId,
+    /// The operation behind it.
+    pub end: OpId,
+    pub arguments: Vec<Handed<'a>>,
+    /// The register of each result and the value in it.
+    pub results: Vec<(Reg, ValueId)>,
+    /// Shared variables of the caller the function stores in.
+    pub keeps: Vec<Reg>,
+    pub exact: bool,
+    /// An argument was worked out, not seen.
+    pub assumed: bool,
+}
+
+/// What a way out passes before the caller does something else.
+struct Trail {
+    /// Each operation with the edges to it.
+    ops: Vec<(OpId, u32)>,
+}
+
+struct Fit {
+    end: OpId,
+    results: Vec<(Reg, ValueId)>,
+    keeps: Vec<Reg>,
+}
+
+impl<'x, 'a> Compare<'x, 'a> {
+    /// `lines`: the lines the function stands on, if lines tell code apart.
+    pub(super) fn finish(&mut self, lines: Option<(u32, u32)>) -> Option<Found<'a>> {
+        if self.now.exits.is_empty() || self.now.pairs.is_empty() {
+            return None;
+        }
+        self.solve()?;
+        let trails: Vec<Trail> = (0..self.now.exits.len()).map(|exit| self.trail(exit)).collect();
+        let fit = match meeting(&trails) {
+            Some(at) => self.fit_from(&trails, at, lines)?,
+            None => self.fit_returns(&trails)?,
+        };
+        self.solve()?;
+        let arguments = self.settle_arguments(lines.is_some())?;
+        let count = fit.results.len();
+        Some(Found {
+            start: self.start,
+            end: fit.end,
+            arguments,
+            results: fit.results,
+            keeps: fit.keeps,
+            exact: self.now.exits.iter().all(|exit| !exit.open && exit.values.len() == count),
+            assumed: self.now.assumed,
+        })
+    }
+
+    fn trail(&mut self, exit: usize) -> Trail {
+        let spot = self.now.exits[exit].spot;
+        let mut ops = vec![(spot.place, spot.way)];
+        let (mut op, mut way) = (spot.place, spot.way);
+        while op != spot.next {
+            let Some((behind, edge)) = self.caller.follow(op) else { break };
+            if edge.known() {
+                way = self.take(edge, way);
+            }
+            op = behind;
+            ops.push((op, way));
+        }
+        Trail { ops }
+    }
+
+    /// The first place that fits, and further on over what puts more of the
+    /// returned values where the caller wants them.
+    fn fit_from(&mut self, trails: &[Trail], first: usize, lines: Option<(u32, u32)>) -> Option<Fit> {
+        let ops = &trails[0].ops;
+        let mut best: Option<Fit> = None;
+        let own = |this: &Self, op| match lines {
+            Some((low, high)) => (low..=high).contains(&this.caller.ir.line(op)),
+            None => false,
+        };
+        // Variables of the function that closures share end with it.
+        let mut closing = !self.now.opened.is_empty();
+        for at in first..ops.len() {
+            let op = ops[at].0;
+            let mark = self.mark();
+            let count = best.as_ref().map(|best| best.results.len());
+            match self.fit(trails, at) {
+                Some(fit) if best.is_none() || count < Some(fit.results.len()) || closing => best = Some(fit),
+                Some(_) => self.undo(mark),
+                None => {
+                    self.undo(mark);
+                    if best.is_none() && !closing && at > first + 8 {
+                        return None;
+                    }
+                }
+            }
+            // What stands here is of the copy if it moves a returned value.
+            let ir = &self.caller.ir;
+            match ir.op(op).code {
+                LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL if own(self, op) || best.is_none() => {}
+                LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB if lines.is_none() => {}
+                LOP_CLOSEUPVALS if closing => {
+                    let Effect::Close(from) = ir.op(op).effect else { break };
+                    closing = !self.now.opened.iter().all(|pair| from <= pair.1);
+                    if !closing {
+                        best = None;
+                    }
+                }
+                _ if ir.op(op).form == Form::Dead => {}
+                _ => break,
+            }
+        }
+        if closing { None } else { best }
+    }
+
+    /// Whether the copy can end at a place all ways pass.
+    fn fit(&mut self, trails: &[Trail], at: usize) -> Option<Fit> {
+        let caller = self.caller;
+        let ir = &caller.ir;
+        let meet = trails[0].ops[at].0;
+        let ways: Vec<u32> = trails.iter().map(|trail| {
+            trail.ops.iter().find(|op| op.0 == meet).expect("all ways pass it").1
+        }).collect();
+        // All code of the copy stands before its end.
+        let mut last = self.now.pairs.iter().map(|pair| pair.1).max()?;
+        for trail in trails {
+            let before = trail.ops.iter().take_while(|op| op.0 != meet).map(|op| op.0);
+            for op in before.filter(|&op| ir.op(op).code != LOP_JUMP && ir.op(op).form != Form::Dead) {
+                last = last.max(op);
+            }
+        }
+        let mut end = OpId(last.0 + 1);
+        // From there on only jumps lead on, if anything.
+        let mut op = end;
+        let (mut straight, mut steps) = (true, 0);
+        while op != meet {
+            if ir.op(op).code != LOP_JUMP && ir.op(op).form != Form::Dead || steps > 64 {
+                return None;
+            }
+            let (behind, _) = caller.follow(op)?;
+            straight &= behind.0 == op.0 + 1;
+            (op, steps) = (behind, steps + 1);
+        }
+        if straight {
+            end = meet;
+        }
+        self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))?;
+
+        let block = ir.op(meet).block;
+        let begins = ir.block(block).ops.start == meet.0;
+        let mut live = Vec::new();
+        if begins {
+            live.extend(ir.joins(block));
+        }
+        let inside = self.start.0..end.0;
+        let made = ir.op(self.start).writes.start..ir.op(end).writes.start.max(ir.op(self.start).writes.start);
+        let last_read = |value: ValueId| ir.value(value).reads != 0 && ir.value(value).reader >= end;
+        let needed = |value: ValueId| {
+            last_read(value)
+                || ir.value(value).joined != 0
+                    && caller.joins_of(value).any(|of| {
+                        let start = ir.block(of).ops.start;
+                        !inside.contains(&start) && !(begins && of == block)
+                    })
+        };
+        live.extend(made.clone().map(ValueId).filter(|&value| needed(value)));
+        let from = ir.op(self.start).block;
+        for at in from.0..=ir.op(OpId(end.0 - 1)).block.0 {
+            let start = ir.block(BlockId(at)).ops.start;
+            let looped = || ir.entries(BlockId(at)).iter().any(|&edge| ir.edges[edge.index()].source.0 >= at);
+            if start > self.start.0 || start == self.start.0 && looped() {
+                live.extend(ir.joins(BlockId(at)).filter(|&join| needed(join)));
+            }
+        }
+
+        let mut results = Results::new(&self.now);
+        for value in live {
+            let reg = ir.value(value).reg;
+            if self.cells.iter().any(|cell| cell.1 == reg) && caller.shared(reg, caller.before(meet)) {
+                continue;
+            }
+            let raws = ways.iter().map(|&way| self.raw_along(value, way));
+            let raws: Vec<ValueId> = raws.collect();
+            if raws.iter().all(|&raw| raw == raws[0] && !self.within(raw)) {
+                continue;
+            }
+            let seen = self.look(value, caller.before(meet));
+            let seen: Vec<Seen> = ways.iter().map(|&way| self.along(seen, way)).collect();
+            results.place(self, reg, value, &seen)?;
+        }
+        let keeps = self.changed_cells(end, meet, &ways, &results)?;
+        Some(Fit { end, results: results.done()?, keeps })
+    }
+
+    /// Every way ends with the same `return`, written out for each.
+    fn fit_returns(&mut self, trails: &[Trail]) -> Option<Fit> {
+        let caller = self.caller;
+        let ir = &caller.ir;
+        let ends: Vec<(OpId, u32)> = trails.iter().map(|trail| trail.ops[trail.ops.len() - 1]).collect();
+        let given = |op: OpId| {
+            let word = Word::from(ir.word(op));
+            (ir.op(op).code == LOP_RETURN && word.b != 0).then_some((word.b, if word.b == 1 { 0 } else { word.a }))
+        };
+        let first = given(ends[0].0)?;
+        if ends.iter().any(|end| given(end.0) != Some(first)) {
+            return None;
+        }
+        let end = ends.iter().map(|end| end.0).max()?;
+        let last = self.now.pairs.iter().map(|pair| pair.1).max()?;
+        if end < last {
+            return None;
+        }
+        self.closed(end, |op| ends.iter().any(|end| end.0 == op))?;
+        let mut results = Results::new(&self.now);
+        for index in 0..usize::from(first.0 - 1) {
+            let value = ir.operands(end)[index];
+            let raws: Vec<ValueId> =
+                ends.iter().map(|&(op, way)| self.raw_along(ir.operands(op)[index], way)).collect();
+            if raws.iter().all(|&raw| raw == raws[0] && !self.within(raw)) {
+                continue;
+            }
+            let seen: Vec<Seen> = ends.iter().map(|&(op, way)| {
+                self.along(self.look(ir.operands(op)[index], caller.before(op)), way)
+            }).collect();
+            results.place(self, Reg(first.1 + index as u8), value, &seen)?;
+        }
+        for (at, &(op, way)) in ends.iter().enumerate() {
+            self.stored(self.now.exits[at].spot.cells, caller.before(op), way)?;
+        }
+        let keeps = self.stored_cells(end);
+        Some(Fit { end, results: results.done()?, keeps })
+    }
+
+    /// Control enters the code up to `end` at its start only, leaves it for
+    /// places on a way out, and does nothing there the function does not.
+    fn closed(&self, end: OpId, passed: impl Fn(OpId) -> bool) -> Option<()> {
+        let ir = &self.caller.ir;
+        let start = self.start;
+        let within = |op: OpId| (start..end).contains(&op);
+        let mut compared = vec![false; (end.0 - start.0) as usize];
+        for &(_, op) in &self.now.pairs {
+            *compared.get_mut((op.0.checked_sub(start.0)?) as usize)? = true;
+        }
+        for at in ir.op(start).block.0..=ir.op(OpId(end.0 - 1)).block.0 {
+            let id = BlockId(at);
+            let block = ir.block(id);
+            if !block.live {
+                continue;
+            }
+            let from = block.ops.start.max(start.0);
+            let to = block.ops.end.min(end.0);
+            if (from..to).any(|op| !compared[(op - start.0) as usize] && !self.caller.alone(OpId(op))) {
+                return None;
+            }
+            if block.ops.start > start.0
+                && ir.entries(id).iter().any(|&edge| !within(ir.end(ir.edges[edge.index()].source)))
+            {
+                return None;
+            }
+            if block.ops.end <= end.0
+                && ir.successors(id).iter().any(|edge| {
+                    let target = OpId(ir.block(edge.target).ops.start);
+                    !within(target) && target != end && !passed(target)
+                })
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    /// Whether the code that goes makes a value: what the caller made before is
+    /// still there behind it.
+    fn within(&self, value: ValueId) -> bool {
+        self.inside(value) || {
+            // The start of a loop the copy begins with.
+            let ir = &self.caller.ir;
+            matches!(ir.value(value).definition, Definition::Join { block, .. }
+                if ir.block(block).ops.start == self.start.0
+                    && ir.entries(block).iter().any(|&edge| ir.edges[edge.index()].source >= block))
+        }
+    }
+
+    /// The value in a register where a way to a join of it began.
+    fn raw_along(&self, mut value: ValueId, mut way: u32) -> ValueId {
+        let ir = &self.caller.ir;
+        while let Some((edge, before)) = self.way(way) {
+            let target = ir.edges[edge.index()].target;
+            if matches!(ir.value(value).definition, Definition::Join { block, .. } if block == target) {
+                value = ir.input(value, edge);
+            }
+            way = before;
+        }
+        value
+    }
+
+    /// The shared variables the copy stores in, once it is proven that they
+    /// hold what the function stores.
+    fn changed_cells(&mut self, end: OpId, meet: OpId, ways: &[u32], results: &Results<'a>) -> Option<Vec<Reg>> {
+        let caller = self.caller;
+        for (at, &way) in ways.iter().enumerate() {
+            self.stored(self.now.exits[at].spot.cells, caller.before(meet), way)?;
+        }
+        // Closures would see a store that no function does.
+        if caller.shares() {
+            let ir = &caller.ir;
+            let made = ir.op(self.start).writes.start..ir.op(end).writes.start;
+            let foreign = made.map(|value| ir.values[value as usize].reg).any(|reg| {
+                !self.cells.iter().any(|cell| cell.1 == reg)
+                    && !results.has(reg)
+                    && !self.now.opened.iter().any(|pair| pair.1 == reg)
+                    && caller.shared(reg, caller.before(meet))
+            });
+            if foreign {
+                return None;
+            }
+        }
+        Some(self.stored_cells(end))
+    }
+
+    fn stored_cells(&self, end: OpId) -> Vec<Reg> {
+        let ir = &self.caller.ir;
+        let made = ir.op(self.start).writes.start as usize..ir.op(end).writes.start as usize;
+        let written = |reg: Reg| ir.values[made.clone()].iter().any(|value| value.reg == reg);
+        self.cells.iter().map(|cell| cell.1).filter(|&reg| written(reg)).collect()
+    }
+
+    // ---- arguments
+
+    /// Work out the arguments from what the compiler made of them, and prove
+    /// all of it.
+    fn solve(&mut self) -> Option<()> {
+        for _ in 0..8 {
+            let (mut open, mut found) = (false, false);
+            for at in 0..self.now.equations.len() {
+                let (fold, result) = self.now.equations[at];
+                let mut unknown = 0;
+                self.unknown(Entry::Folded(fold), &mut unknown);
+                if unknown == 0 {
+                    if self.evaluate(Entry::Folded(fold), None)? != result {
+                        return None;
+                    }
+                } else if unknown.count_ones() == 1 {
+                    let parameter = unknown.trailing_zeros() as u8;
+                    let constant = self.invert(Entry::Folded(fold), result, parameter)?;
+                    self.unify(Entry::Parameter(parameter), constant_seen(constant))?;
+                    found = true;
+                } else {
+                    open = true;
+                }
+            }
+            if !found {
+                return (!open).then_some(());
+            }
+        }
+        None
+    }
+
+    /// The parameters an entry depends on whose arguments are not known.
+    fn unknown(&self, entry: Entry<'a>, all: &mut u64) {
+        match self.resolve(entry) {
+            Entry::Parameter(at) => *all |= 1 << at,
+            Entry::Folded(fold) => {
+                let operands = self.now.folds[fold as usize].operands;
+                operands.range().for_each(|at| self.unknown(self.now.entries[at], all));
+            }
+            _ => {}
+        }
+    }
+
+    /// The constant an entry stands for, with one parameter given.
+    fn evaluate(&mut self, entry: Entry<'a>, given: Option<(u8, Const<'a>)>) -> Option<Const<'a>> {
+        match self.resolve(entry) {
+            Entry::Own(constant) | Entry::Given(constant) => Some(constant),
+            Entry::Parameter(at) => given.filter(|given| given.0 == at).map(|given| given.1),
+            Entry::Folded(fold) => {
+                let Folding { rule, operands } = self.now.folds[fold as usize];
+                let operands: Option<Vec<_>> =
+                    operands.range().map(|at| self.evaluate(self.now.entries[at], given)).collect();
+                self.pool.fold(rule, &operands?)
+            }
+            _ => None,
+        }
+    }
+
+    /// The argument that makes an entry this constant.
+    fn invert(&mut self, entry: Entry<'a>, result: Const<'a>, parameter: u8) -> Option<Const<'a>> {
+        let Entry::Folded(fold) = self.resolve(entry) else {
+            return (self.resolve(entry) == Entry::Parameter(parameter)).then_some(result);
+        };
+        let Folding { rule, operands } = self.now.folds[fold as usize];
+        let entries = self.now.entries[operands.range()].to_vec();
+        let known: Vec<Option<Const>> = entries.iter().map(|&entry| self.evaluate(entry, None)).collect();
+        let mut open = (0..known.len()).filter(|&at| known[at].is_none());
+        if let (Some(at), None) = (open.next(), open.next())
+            && let Some(value) = self.pool.invert(rule, &known, at, result)
+        {
+            let Some(number) = value.as_number() else { return self.invert(entries[at], value, parameter) };
+            // The compiler rounded: the shortest number with the same result.
+            for digits in 0..17 {
+                let Ok(short) = format!("{number:.digits$e}").parse::<f64>() else { break };
+                if let Some(found) = self.invert(entries[at], Const::number(short + 0.0), parameter)
+                    && self.evaluate(entry, Some((parameter, found))) == Some(result)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        (0..=64).map(|small| Const::number(f64::from(small))).find(|&small| {
+            self.evaluate(entry, Some((parameter, small))) == Some(result)
+        })
+    }
+
+    /// The arguments, with something for those that show nowhere. `invent`:
+    /// also for one that is only compared.
+    fn settle_arguments(&mut self, invent: bool) -> Option<Vec<Handed<'a>>> {
+        for at in 0..self.now.arguments.len() as u8 {
+            let bit = 1 << at;
+            if self.resolve(Entry::Parameter(at)) != Entry::Parameter(at) || (self.now.truthy | self.now.constant) & bit == 0 {
+                continue;
+            }
+            let mut tries = Vec::new();
+            if self.now.truthy & bit != 0 {
+                tries.push(Const::Boolean(true));
+            } else if !invent {
+                return None;
+            }
+            tries.extend([1.0, 0.0].map(Const::number));
+            for test in 0..self.now.tests.len() {
+                for entry in self.now.tests[test].operands {
+                    if let Some(near) = self.evaluate(entry, None).and_then(Const::as_number) {
+                        tries.extend([near + 1.0, near - 1.0].map(Const::number));
+                    }
+                }
+            }
+            tries.push(Const::Nil);
+            tries.extend(self.pool.intern(b""));
+            let truthy = self.now.truthy & bit != 0;
+            let found = tries.into_iter().find(|&constant| {
+                (!truthy || constant.truth()) && self.tests_hold(Some((at, constant)))
+            })?;
+            self.unify(Entry::Parameter(at), constant_seen(found))?;
+        }
+        if !self.tests_hold(None) {
+            return None;
+        }
+        self.solve()?;
+        let mut handed: Vec<Handed> = (0..self.now.arguments.len()).map(|at| {
+            let argument = self.now.arguments[at];
+            match self.resolve(argument.entry) {
+                Entry::Same(_) => Handed::Value(argument.raw),
+                Entry::Given(Const::Nil) if argument.unsaid => Handed::Unsaid,
+                Entry::Own(constant) | Entry::Given(constant) => Handed::Constant(constant),
+                _ => Handed::Nothing,
+            }
+        }).collect();
+        while let Some(Handed::Nothing) = handed.last() {
+            handed.pop();
+        }
+        Some(handed)
+    }
+
+    /// Whether the tests the compiler did go as assumed. Without one given,
+    /// all of them have to be known.
+    fn tests_hold(&mut self, given: Option<(u8, Const<'a>)>) -> bool {
+        (0..self.now.tests.len()).all(|at| {
+            let Tested { asks, operands: [a, b], truth } = self.now.tests[at];
+            let a = self.evaluate(a, given);
+            let b = if asks == Ask::Truth { Some(Const::Nil) } else { self.evaluate(b, given) };
+            match (a, b) {
+                (Some(a), Some(b)) => a.compare(asks, b) == Some(truth),
+                _ => given.is_some(),
+            }
+        })
+    }
+}
+
+/// Which returned value each register takes.
+struct Results<'a> {
+    /// By way out and value.
+    given: Vec<Vec<Entry<'a>>>,
+    count: usize,
+    found: Vec<(Reg, ValueId)>,
+    /// Registers that hold nil on every way, whatever is returned.
+    more: Vec<(Reg, ValueId)>,
+}
+
+impl<'a> Results<'a> {
+    fn new(state: &State<'a>) -> Self {
+        let given: Vec<Vec<Entry>> =
+            state.exits.iter().map(|exit| state.entries[exit.values.range()].to_vec()).collect();
+        let count = given.iter().map(Vec::len).max().unwrap_or(0);
+        Self { given, count, found: vec![(NOTHING, ValueId::NONE); count], more: Vec::new() }
+    }
+
+    fn has(&self, reg: Reg) -> bool {
+        self.found.iter().chain(&self.more).any(|result| result.0 == reg)
+    }
+
+    /// Find the value a register holds, given what it holds on each way.
+    fn place(&mut self, compare: &mut Compare<'_, 'a>, reg: Reg, value: ValueId, seen: &[Seen<'a>]) -> Option<()> {
+        if self.has(reg) {
+            return Some(());
+        }
+        for index in 0..self.count {
+            if self.found[index].0 != NOTHING {
+                continue;
+            }
+            let mark = compare.mark();
+            let same = self.given.iter().zip(seen).all(|(given, &seen)| {
+                compare.unify(given.get(index).copied().unwrap_or(Entry::Own(Const::Nil)), seen).is_some()
+            });
+            if same {
+                self.found[index] = (reg, value);
+                return Some(());
+            }
+            compare.undo(mark);
+        }
+        if seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
+            self.more.push((reg, value));
+            return Some(());
+        }
+        None
+    }
+
+    fn done(mut self) -> Option<Vec<(Reg, ValueId)>> {
+        if !self.more.is_empty() {
+            self.more.sort_unstable();
+            self.found.append(&mut self.more);
+        }
+        while self.found.last().is_some_and(|result| result.0 == NOTHING) {
+            self.found.pop();
+        }
+        Some(self.found)
+    }
+}
+
+/// Where the first way out meets all others.
+fn meeting(trails: &[Trail]) -> Option<usize> {
+    let (first, others) = trails.split_first()?;
+    let meets = |other: &Trail| first.ops.iter().position(|op| other.ops.iter().any(|other| other.0 == op.0));
+    others.iter().try_fold(0, |at, other| Some(at.max(meets(other)?)))
+}

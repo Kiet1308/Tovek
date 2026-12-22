@@ -6,6 +6,10 @@
 mod analysis;
 mod bridge;
 #[allow(dead_code)]
+mod calls;
+#[allow(dead_code)]
+mod check;
+#[allow(dead_code)]
 mod build;
 #[allow(dead_code)]
 mod decide;
@@ -31,6 +35,8 @@ mod observe;
 mod plan;
 mod present;
 mod recover;
+#[allow(dead_code)]
+mod run;
 pub(crate) mod schedule;
 mod scratch;
 pub use schedule::BatchLimits;
