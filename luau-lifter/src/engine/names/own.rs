@@ -295,7 +295,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
         // The value kept under a key: `config.get(instance, "EmitDelay", 0)`.
         Some((library, "get" | "Get"))
-            if library != ""
+            if !library.is_empty()
                 && let Some(name) = only_string(of, value, count).and_then(words::of_lookup) =>
         {
             return own(name, 60);
@@ -321,7 +321,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
     }
     let name = name.or(known.map(|(_, name)| name))?;
     let library = known.map_or("?", |(library, _)| library);
-    if known.is_some() && (matches!(library, "string" | "table") || library == "" && words::builtin(name)) {
+    if known.is_some() && (matches!(library, "string" | "table") || library.is_empty() && words::builtin(name)) {
         // Text at least, or the first of several documented results.
         return match name {
             "sub" | "gsub" | "rep" | "lower" | "upper" | "reverse" | "char" | "tostring" => own("text", 26),
@@ -344,7 +344,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         // does not.
         return made(words::of_maker(name), 40).or_else(|| made(words::of_type_call(name), 41));
     }
-    described(words::result_of(name)).or_else(|| if library == "" { None } else { made(words::of_callee(name), 24) })
+    described(words::result_of(name)).or_else(|| if library.is_empty() { None } else { made(words::of_callee(name), 24) })
 }
 
 fn described(result: Option<&'static str>) -> Option<Own> {
