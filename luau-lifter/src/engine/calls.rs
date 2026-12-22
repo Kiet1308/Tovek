@@ -77,7 +77,12 @@ pub(in crate::engine) fn recover<'a>(
     if program.texts.environment
         || frames == CallFrames::Preserve
         || program.protos.len() < 2
-        || lines && !program.protos.iter().any(|proto| proto.shares_lines)
+        || if lines {
+            !program.protos.iter().any(|proto| proto.shares_lines)
+        } else {
+            // Code of a level that copies nothing.
+            !program.chunk.functions.iter().flat_map(|function| &function.instructions).any(crate::emitted_from_o1)
+        }
     {
         return Recovered::default();
     }
@@ -647,14 +652,22 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let begins = |op: OpId| op.0 == 0 || ir.recorded(OpId(op.0 - 1)) != ir.recorded(op);
         // What a function of one line does may stand right behind the word that
         // makes it, on the same line.
-        let code = |op: OpId| {
-            !side.alone(op) && !ir.closures.get(ir.op(op).closure.index()).is_some_and(|site| {
+        let makes = |op: OpId| {
+            ir.closures.get(ir.op(op).closure.index()).is_some_and(|site| {
                 self.program.function(site.child).line_defined as u32 == ir.recorded(op)
             })
         };
-        let ops = (0..ir.ops.len() as u32).map(OpId);
-        let own = ops.filter(|&op| begins(op) && code(op) && copied(op).is_none()).map(|op| ir.recorded(op));
+        let code = |op: OpId| !side.alone(op) && !makes(op);
+        let ops = || (0..ir.ops.len() as u32).map(OpId);
+        let own = ops().filter(|&op| begins(op) && code(op) && copied(op).is_none()).map(|op| ir.recorded(op));
         let mut own: Vec<u32> = own.chain([self.program.function(id).line_defined as u32]).collect();
+        // But there moves alone may be the arguments of a call.
+        let made: Vec<u32> = ops().filter(|&op| makes(op)).map(|op| ir.recorded(op)).collect();
+        let moves = |this: &Self, id: ProtoId| {
+            this.raw(id).is_some_and(|side| {
+                (0..side.ir.ops.len() as u32).map(OpId).all(|op| side.alone(op) || side.ir.op(op).code == LOP_RETURN)
+            })
+        };
         own.sort_unstable();
         // Whether an operation of the caller has the line by now.
         let mut passed = false;
@@ -690,6 +703,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if let Some(copy) = self.longest((id, side, false), (here, here), true, false, starts, scratch)
                 && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
                 && !copy.found.results.iter().any(|result| of_another(result.1))
+                && !(made.contains(&ir.recorded(here)) && moves(self, copy.helper))
             {
                 op = copy.found.end;
                 copies.push(copy);
@@ -752,7 +766,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             tried = start.helper;
             let Some(first) = begin(side, here, start.loops, after) else { continue };
             let kind = (start.loops != 0, bare);
-            let Some(found) = self.compare((id, side, first), (start.helper, helper), (kind, again), scratch) else { continue };
+            let Some(found) = self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch) else { continue };
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -782,8 +796,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
 
     fn compare<'l>(
         &mut self,
-        (caller, side, start): (ProtoId, &'l Side<'l>, OpId),
-        (helper, ours): (ProtoId, &'l Side<'l>),
+        (caller, side, start, after): (ProtoId, &'l Side<'l>, OpId, OpId),
+        (helper, ours, from): (ProtoId, &'l Side<'l>, OpId),
         (kind, again): ((bool, bool), bool),
         scratch: &mut Scratch<'l>,
     ) -> Option<Found<'l>>
@@ -796,6 +810,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let functions = |id| self.functions(id, again).to_vec();
         let (our, their) = (functions(helper), functions(caller));
         let functions = Functions { ours: &our, theirs: &their };
+        let start = self.stores_before(side, (start, after), ours, from, &places);
         let mut compare =
             Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), functions, kind, scratch);
         let lines = &ours.ir.lines;
@@ -807,6 +822,40 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
         compare.recycle(scratch);
         Some(found?.0)
+    }
+
+    /// Where the copy starts if the function stores in variables of the caller
+    /// above the operation both begin with: there that is a move. `after`: the
+    /// end of the last copy; `from`: that operation of the function.
+    fn stores_before(
+        &self,
+        side: &Side<'_>,
+        (start, after): (OpId, OpId),
+        ours: &Side<'_>,
+        from: OpId,
+        places: &[Variable],
+    ) -> OpId {
+        let stores = ours.ir.ops[..from.index()].iter().filter(|op| op.code == LOP_SETUPVAL);
+        let mut regs: Vec<Reg> = stores.filter_map(|op| {
+            match places[usize::from(Word::from(ours.ir.code[op.pc.index()]).b)] {
+                Variable::Cell(reg) => Some(reg),
+                _ => None,
+            }
+        }).collect();
+        let ir = &side.ir;
+        let (mut first, mut at) = (start, start);
+        while !regs.is_empty() && at > after && side.alone(OpId(at.0 - 1)) && ir.op(OpId(at.0 - 1)).block == ir.op(start).block {
+            at.0 -= 1;
+            if self.lines && !ours.ir.lines.contains(&ir.recorded(at)) {
+                break;
+            }
+            let count = regs.len();
+            regs.retain(|&reg| !ir.op(at).writes.range().any(|value| ir.values[value].reg == reg));
+            if regs.len() != count {
+                first = at;
+            }
+        }
+        first
     }
 
     // ---- names of values across functions
@@ -1017,7 +1066,11 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa
             let pc = ir.op(op).pc;
             return Some(if made { ssa::Place::Made { pc, reg } } else { ssa::Place::Entered { pc, reg } });
         };
-        if let Some(&(reg, _)) = found.results.iter().find(|result| result.1 == value) {
+        // It may have been moved to where the caller wants it.
+        let landed = |of: ValueId| {
+            of == value || ir.maker(of).is_some_and(|maker| ir.op(maker).code == LOP_MOVE && ir.operands(maker)[0] == value)
+        };
+        if let Some(&(reg, _)) = found.results.iter().find(|result| landed(result.1)) {
             return Some(ssa::Place::Made { pc: ir.op(found.start).pc, reg });
         }
         // A copy of a value from outside.

@@ -138,21 +138,26 @@ fn specialization_of_a_recursive_capture_needs_standard_type() {
 #[test]
 fn indirect_stack_observation_is_an_explicit_tradeoff() {
     use luau_lifter::engine::CallFrames;
-    let bytes = include_bytes!("fixtures/indirect_debug_reader.luaubc");
-    for (frames, calls) in [
-        // `fetch` may be the function that counts frames, and `lookup` calls it.
-        (CallFrames::Conservative, 0),
-        (CallFrames::Preserve, 0),
-        (CallFrames::Relaxed, 1),
+    let method = include_bytes!("fixtures/indirect_debug_reader.luaubc").as_slice();
+    // luau-compile --binary -O2 -g1 --fflags=false frames_counted_by_a_callback.luau
+    let callback = include_bytes!("fixtures/frames_counted_by_a_callback.luaubc").as_slice();
+    for (bytes, frames, calls) in [
+        // `lookup` calls a method, and no function here is stored by its name.
+        (method, CallFrames::Conservative, 1),
+        (method, CallFrames::Preserve, 0),
+        (method, CallFrames::Relaxed, 1),
+        // The callback may be the function that counts frames.
+        (callback, CallFrames::Conservative, 0),
+        (callback, CallFrames::Preserve, 0),
+        (callback, CallFrames::Relaxed, 2),
     ] {
         let mut job = Request::new(bytes, 1);
         job.settings.frames = frames;
         let source = job.execute().unwrap().source;
-        assert_eq!(
-            source.matches("inferred equivalent call").count(),
-            calls,
-            "{source}"
-        );
-        assert!(source.contains("debug.info(3, \"s\")"), "{source}");
+        assert_eq!(source.contains("-- inferred equivalent call"), calls != 0, "{source}");
+        let counted = source.matches("inferred from this helper").count();
+        assert_eq!(counted, usize::from(calls != 0), "{source}");
+        assert!(calls == 0 || source.contains(&format!("-- {calls} equivalent call")), "{source}");
+        assert!(source.contains("debug.info(3, "), "{source}");
     }
 }
