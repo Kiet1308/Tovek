@@ -72,8 +72,6 @@ pub(super) struct Functions<'x> {
     /// made. Empty until calls are back.
     pub ours: &'x [Option<(ProtoId, Pc)>],
     pub theirs: &'x [Option<(ProtoId, Pc)>],
-    /// The parameters a function never looks at.
-    pub ignored: &'x dyn Fn(ProtoId) -> u64,
 }
 
 /// An operand of the caller.
