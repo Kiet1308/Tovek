@@ -42,7 +42,7 @@ fn tables_look_as_they_are_written() {
 
 #[test]
 fn a_group_too_long_for_a_line_opens() {
-    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\treturn (\n\t\ta.position.unit\n\t\t* a.direction.unit\n");
+    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\treturn (\n\t\tself.position.unit\n\t\t* self.direction.unit\n");
 }
 
 /// `return (f())` makes a reader wonder where the lines say that there was a
