@@ -702,7 +702,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             };
             if let Some(copy) = self.longest((id, side, false), (here, here), true, false, starts, scratch)
                 && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
-                && !copy.found.results.iter().any(|result| of_another(result.1))
+                && !copy.found.results.iter().any(|result| result.1.known() && of_another(result.1))
                 && !(made.contains(&ir.recorded(here)) && moves(self, copy.helper))
             {
                 op = copy.found.end;
