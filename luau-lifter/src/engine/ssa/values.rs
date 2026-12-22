@@ -245,6 +245,7 @@ impl Builder<'_, '_> {
                     LOP_CALL | LOP_NAMECALL => produces = self.results(id, call.a, call.c, open),
                     LOP_GETVARARGS => produces = self.results(id, word.a, word.b, open),
                     LOP_NEWCLOSURE | LOP_DUPCLOSURE => self.closure(id, word, reads),
+                    LOP_RETURN if !self.ir.restored.is_empty() && !takes => consumes = self.returned(id, reads),
                     _ => {}
                 }
             }
@@ -297,6 +298,22 @@ impl Builder<'_, '_> {
             *open = Some(Open { pack, base });
         }
         pack
+    }
+
+    /// `return f()` for a call put back: all it gives, and nothing else.
+    fn returned(&mut self, id: OpId, reads: usize) -> PackId {
+        let ir = &mut self.ir;
+        let first = ir.block(self.block).ops.start;
+        let Some(call) = (first..id.0).rev().map(OpId).find(|&op| ir.op(op).form != Form::Dead) else { return PackId::NONE };
+        let &Op { form: Form::Restored(at), writes, produces, .. } = ir.op(call) else { return PackId::NONE };
+        let all = ir.restored[at as usize].exact && writes.len() > 1 && ir.reads[reads..].iter().map(|value| value.0).eq(writes.start..writes.end);
+        if !all {
+            return PackId::NONE;
+        }
+        ir.reads.truncate(reads);
+        let pack = &mut ir.packs[produces.index()];
+        (pack.demand, pack.consumer) = (Demand::Open, id);
+        produces
     }
 
     fn pack(&mut self, producer: OpId, demand: Demand) -> PackId {

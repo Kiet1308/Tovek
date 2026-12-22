@@ -789,23 +789,19 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn line(&self, op: OpId) -> u32 {
-        self.ir.line(op)
+        self.ir.about(op).0
     }
 
     /// The lines of the words of an operation.
     pub(super) fn lines(&self, op: OpId) -> Lines {
         let mut lines = Lines::default();
-        let op = self.ir.op(op);
-        // The words of a call put back have the lines of the function called.
-        if !self.ir.lines.is_empty() && !matches!(op.form, Form::Restored(_)) {
+        if self.ir.line(op) == 0 {
+            let (first, last) = self.ir.about(op);
+            lines.include(Lines { first, last });
+        } else {
+            let op = self.ir.op(op);
             self.ir.lines[op.pc.index()..op.end.index()].iter().for_each(|&line| lines.include(Lines::at(line)));
         }
         lines
-    }
-
-    /// The line of the jump that makes an arm, unless its test is a call put
-    /// back: that line is one of the function called.
-    pub(super) fn arm_line(&self, head: OpId) -> u32 {
-        self.line(head)
     }
 }

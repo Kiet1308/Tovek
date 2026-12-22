@@ -580,7 +580,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 
     fn stands_at(&self, op: OpId, theirs: OpId) -> bool {
         let (ours, caller) = (&self.helper.ir, &self.caller.ir);
-        key(self.helper, op) == key(self.caller, theirs) && ours.line(op) == caller.line(theirs)
+        key(self.helper, op) == key(self.caller, theirs) && ours.recorded(op) == caller.recorded(theirs)
     }
 
     pub fn slot(&self, slot: u8) -> u8 {
@@ -888,14 +888,31 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     fn outside(&self, seen: Seen<'a>) -> Option<ValueId> {
         let ir = &self.caller.ir;
         let mut raw = seen.raw;
-        while self.inside(raw) {
-            let maker = ir.maker(raw).filter(|&maker| ir.op(maker).code == LOP_MOVE)?;
-            raw = ir.operands(maker)[0];
+        loop {
+            let copy = ir.maker(raw).filter(|&maker| ir.op(maker).code == LOP_MOVE);
+            match copy {
+                Some(copy) if self.inside(raw) || self.leads(copy) => raw = ir.operands(copy)[0],
+                _ if self.inside(raw) => return None,
+                _ => break,
+            }
         }
         // The variable itself, if nothing stored in it since the copy began.
         let itself = raw == seen.held.value;
         let before = self.caller.before(self.start);
         (!itself || seen.held == self.caller.read(raw, before)).then_some(raw)
+    }
+
+    /// Whether a move above the first operation is of the copy too: it has a line
+    /// of the function.
+    fn leads(&self, copy: OpId) -> bool {
+        let ir = &self.caller.ir;
+        let line = ir.recorded(copy);
+        copy < self.start
+            && line != 0
+            && ir.op(copy).block == ir.op(self.start).block
+            && line == ir.recorded(self.start)
+            && self.helper.ir.lines.contains(&line)
+            && (copy.0 + 1..self.start.0).all(|op| self.caller.alone(OpId(op)))
     }
 
     /// Whether the copy makes a value of the caller.

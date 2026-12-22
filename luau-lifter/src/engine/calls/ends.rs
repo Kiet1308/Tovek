@@ -151,7 +151,7 @@ impl<'a> Compare<'_, 'a, '_> {
         for (at, &(op, _)) in ops.iter().enumerate().skip(first) {
             let moves = match caller.ir.op(op).code {
                 LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => match lines {
-                    Some((low, high)) => (low..=high).contains(&caller.ir.line(op)),
+                    Some((low, high)) => (low..=high).contains(&caller.ir.recorded(op)),
                     None => caller.ir.op(op).code != LOP_LOADNIL,
                 },
                 LOP_CLOSEUPVALS => closing,
@@ -630,12 +630,12 @@ impl<'a> Results<'a> {
         // asked for, and any statement behind it has a line of its own.
         let returned = || seen.iter().zip(&compare.now.exits).all(|(seen, exit)| {
             let Some(maker) = ir.maker(seen.held.value).filter(|maker| maker.0 > 0) else { return false };
-            let (line, helper) = (ir.line(maker), &compare.helper.ir);
+            let (line, helper) = (ir.recorded(maker), &compare.helper.ir);
             line != 0
                 && if self.count == 0 {
                     helper.lines.contains(&line)
                 } else {
-                    line != ir.line(OpId(maker.0 - 1)) && line == helper.line(exit.end)
+                    line != ir.recorded(OpId(maker.0 - 1)) && line == helper.recorded(exit.end)
                 }
         });
         if (compare.fill || looped() || returned()) && seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {

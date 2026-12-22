@@ -515,7 +515,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let next = ir.ops[made.index() + 1..].iter().position(|op| op.form != Form::Dead);
         next.is_none_or(|next| {
             let next = OpId((made.index() + 1 + next) as u32);
-            ir.line(next) != ir.line(made) || !matches!(plain(ir.op(next).code), LOP_SETTABLE | LOP_SETGLOBAL)
+            ir.recorded(next) != ir.recorded(made) || !matches!(plain(ir.op(next).code), LOP_SETTABLE | LOP_SETGLOBAL)
         })
     }
 
@@ -569,9 +569,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     },
                     _ => None,
                 };
-                starts.push(Start { line: ir.line(op), key: key(side, op), constant, helper, loops });
+                starts.push(Start { line: ir.recorded(op), key: key(side, op), constant, helper, loops });
                 if calls_other(side, op) {
-                    starts.push(Start { line: ir.line(op), key: ANY, constant, helper, loops });
+                    starts.push(Start { line: ir.recorded(op), key: ANY, constant, helper, loops });
                 }
                 let out = ir.block(ir.op(op).block).out;
                 if side.question(op).is_some_and(|question| question.value.is_none()) {
@@ -622,7 +622,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let here = op;
             op.0 += 1;
             if side.alone(here) {
-                bare |= self.lines && starts.on_line(ir.line(here)).iter().any(|start| start.key == BARE);
+                bare |= self.lines && starts.on_line(ir.recorded(here)).iter().any(|start| start.key == BARE);
                 continue;
             }
             if !ir.block(ir.op(here).block).live {
@@ -666,9 +666,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let at = spans.partition_point(|span| span.1 <= op);
             spans.get(at).filter(|span| span.0 <= op).map(|span| span.1)
         };
-        let begins = |op: OpId| op.0 == 0 || ir.line(OpId(op.0 - 1)) != ir.line(op);
+        let begins = |op: OpId| op.0 == 0 || ir.recorded(OpId(op.0 - 1)) != ir.recorded(op);
         let ops = (0..ir.ops.len() as u32).map(OpId);
-        let own = ops.filter(|&op| begins(op) && !side.alone(op) && copied(op).is_none()).map(|op| ir.line(op));
+        let own = ops.filter(|&op| begins(op) && !side.alone(op) && copied(op).is_none()).map(|op| ir.recorded(op));
         let mut own: Vec<u32> = own.chain([self.program.function(id).line_defined as u32]).collect();
         own.sort_unstable();
         // Whether an operation of the caller has the line by now.
@@ -688,7 +688,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 || there.form != Form::Plain
                 || there.writes.len() != 1
                 || fallback(side, here)
-                || own.binary_search(&ir.line(here)).is_ok()
+                || own.binary_search(&ir.recorded(here)).is_ok()
             {
                 continue;
             }
@@ -718,7 +718,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut best: Option<Copy<'l>> = None;
         let mut tried = ProtoId::NONE;
         let every = starts;
-        let starts = every.at(own, side.ir.line(here));
+        let starts = every.at(own, side.ir.recorded(here));
         let any = matches!(side.ir.op(here).form, Form::Restored(_));
         let more = if any && !self.lines { every.at(ANY, 0) } else { &[] };
         for start in starts.iter().chain(more).filter(|start| (start.key == own || any && start.key == ANY) && start.helper < id) {

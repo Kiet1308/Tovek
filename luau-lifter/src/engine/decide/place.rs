@@ -84,10 +84,8 @@ impl Walk<'_, '_> {
         if evidence == Frame::Operand || waits.is_some_and(|waiting| waiting.pending > end) {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
-        // The words of a call put back have the lines of its function.
-        let restored = [maker, reader].iter().any(|&op| matches!(ir.op(op).form, Form::Restored(_)));
-        let (line, below) = if restored { (0, 0) } else { (ir.line(maker), ir.line(reader)) };
-        let above = line != 0 && line < self.first_line(reader, below, maker);
+        let (line, below) = (ir.line(maker), ir.line(reader));
+        let above = line != 0 && below != 0 && line < self.first_line(reader, below, maker);
         // A condition holds no statement but in its first block.
         if self.in_condition(made) {
             return Some(false);
