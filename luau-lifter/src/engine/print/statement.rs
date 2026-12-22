@@ -42,10 +42,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let mut at = range.start;
         // The line the statement at `at` starts on.
         let mut line = 0;
+        // Where the lines of the one before it start and end in the output.
+        let mut before = 0..0;
         while at < range.end {
             if at != range.start {
+                before.end = self.at.line;
                 self.newline();
-                if self.blank_before(at, range.end, line) {
+                if self.blank_before(at, range.end, line, before.start != before.end) {
                     self.newline();
                 }
             }
@@ -60,6 +63,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.at.next = if next < range.end { line } else { outer.saturating_sub(1) };
             // A statement in a function stands in the middle of another one.
             let site = std::mem::take(&mut self.at.site);
+            before.start = self.at.line;
             self.indent();
             match join {
                 None => self.statement(at)?,
@@ -99,8 +103,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- blank lines and joins
 
-    /// `line`: the one the statement starts on.
-    fn blank_before(&self, at: usize, end: usize, line: u32) -> bool {
+    /// `line`: the one the statement starts on; `broken`: that above took several.
+    fn blank_before(&self, at: usize, end: usize, line: u32, broken: bool) -> bool {
         // A bare declaration with no line of its own stands above what the
         // block goes on with.
         let bare = |at: usize| self.declared_bare(at).is_some() && !self.tree.lines_at(at).known();
@@ -111,10 +115,22 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         {
             return blank;
         }
-        self.source.blank_between(at - 1, line, 0).unwrap_or_else(|| self.is_large(at - 1) || self.is_large(at))
+        self.source.blank_between(at - 1, line, 0).unwrap_or_else(|| {
+            // `function T.stop() end` in a row.
+            if self.is_stub(at - 1) && self.is_stub(at) {
+                return false;
+            }
+            // A chosen value may be written as an `if`.
+            let chosen = broken && self.choice(self.tree.stmts[at - 1]).is_some();
+            chosen
+                || self.is_large(at - 1)
+                || self.is_large(at) && !self.leads(at - 1, at)
+                || self.ends_imports(at - 1, at)
+        })
     }
 
-    /// Control flow and functions read better with blank lines around them.
+    /// What goes over several lines reads better with blank lines around it:
+    /// control flow, functions and larger tables.
     fn is_large(&self, at: usize) -> bool {
         match self.tree.stmts[at] {
             Stmt::If { .. }
@@ -124,9 +140,122 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             | Stmt::Count { .. }
             | Stmt::Each { .. } => true,
             Stmt::Declare { values, .. } | Stmt::Assign { values, .. } => {
-                self.tree.list(values).iter().any(|&value| matches!(self.tree.expr(value), Expr::Function(_)))
+                let defines = |&value: &Id| matches!(self.tree.expr(value), Expr::Function(_)) || self.takes_lines(value);
+                self.tree.list(values).iter().any(defines)
+            }
+            Stmt::Call(call) => self.takes_lines(call),
+            _ => false,
+        }
+    }
+
+    /// A function with nothing in it, stored somewhere.
+    fn is_stub(&self, at: usize) -> bool {
+        let (Stmt::Declare { values, .. } | Stmt::Assign { values, .. }) = self.tree.stmts[at] else { return false };
+        matches!(*self.tree.list(values), [value] if matches!(self.tree.expr(value),
+            Expr::Function(function) if self.tree.functions[function.index()].body.is_empty()))
+    }
+
+    /// A function, a table of many entries or with such inside, or a call that
+    /// is passed one.
+    fn takes_lines(&self, id: Id) -> bool {
+        const MANY: u32 = 5;
+        match self.tree.expr(id) {
+            Expr::Function(function) => !self.tree.functions[function.index()].body.is_empty(),
+            Expr::Table { items } => {
+                items.len >= MANY
+                    || self.tree.items[items.range()].iter().any(|item| match self.tree.expr(item.value) {
+                        Expr::Table { items } => !items.is_empty(),
+                        Expr::Function(_) => self.takes_lines(item.value),
+                        _ => false,
+                    })
+            }
+            Expr::One(value) => self.takes_lines(value),
+            Expr::Call { args, count, .. } | Expr::Method { args, count, .. } => {
+                let args = List { start: args, len: u32::from(count) };
+                self.tree.list(args).iter().any(|&arg| {
+                    matches!(self.tree.expr(arg), Expr::Function(_) | Expr::Table { .. }) && self.takes_lines(arg)
+                })
             }
             _ => false,
+        }
+    }
+
+    /// Whether a statement only prepares the one below it, which starts with
+    /// what it stores or, being a loop, fills it.
+    fn leads(&self, at: usize, below: usize) -> bool {
+        let tree = self.tree;
+        let stored = match tree.stmts[at] {
+            Stmt::Declare { names, .. } => &tree.bindings[names.range()],
+            Stmt::Assign { targets, .. } => match *tree.list(targets) {
+                [target] if let Expr::Local(local) = tree.expr(target) => &[local],
+                _ => return false,
+            },
+            Stmt::Compound { target, .. } if let Expr::Local(local) = tree.expr(target) => &[local],
+            _ => return false,
+        };
+        let mut open = Vec::new();
+        match tree.stmts[below] {
+            Stmt::If { arms, .. } => open.push(tree.arms[arms.start as usize].test),
+            Stmt::While { test, .. } => open.push(test),
+            Stmt::Count { from, to, .. } => open.extend([from, to]),
+            Stmt::Each { values, .. } => open.extend(tree.list(values)),
+            Stmt::Assign { values, .. } | Stmt::Declare { values, .. }
+                if tree.list(values).iter().any(|&value| matches!(tree.expr(value), Expr::Function(_))) => {}
+            Stmt::Assign { targets, values } => {
+                open.extend(tree.list(targets));
+                open.extend(tree.list(values));
+            }
+            Stmt::Declare { values, .. } => open.extend(tree.list(values)),
+            Stmt::Call(call) => open.push(call),
+            _ => {}
+        }
+        // `local list = {}`, `local count = 0`.
+        let starts = match tree.stmts[at] {
+            Stmt::Declare { values, .. } => tree.list(values).iter().all(|&value| match tree.expr(tree.bare(value)) {
+                Expr::Table { items } => items.is_empty(),
+                _ => tree.is_literal(value),
+            }),
+            _ => false,
+        };
+        if starts && matches!(tree.stmts[below], Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. }) {
+            return true;
+        }
+        while let Some(id) = open.pop() {
+            match tree.expr(id) {
+                Expr::Local(local) if stored.contains(&local) => return true,
+                Expr::Function(function) => {
+                    let captures = tree.functions[function.index()].captures;
+                    if tree.bindings[captures.range()].iter().any(|capture| stored.contains(capture)) {
+                        return true;
+                    }
+                }
+                _ => tree.operands(id, &mut |operand| open.push(operand)),
+            }
+        }
+        false
+    }
+
+    /// Whether what a script imports ends between two statements, or a row of
+    /// services or of modules in it.
+    fn ends_imports(&self, at: usize, below: usize) -> bool {
+        let first = self.tree.functions[0].body.start as usize;
+        self.at.level == 0
+            && self.imports(at).is_some_and(|kind| match self.imports(below) {
+                None => true,
+                Some(other) => other != kind && (at == first || self.imports(at - 1) == Some(kind)),
+            })
+    }
+
+    /// `local x = game:GetService(...)`, or `require(...)`.
+    fn imports(&self, at: usize) -> Option<bool> {
+        let Stmt::Declare { values, .. } = self.tree.stmts[at] else { return None };
+        let &[value] = self.tree.list(values) else { return None };
+        match self.tree.expr(self.tree.bare(value)) {
+            Expr::Method { name, .. } if self.text_of(name) == b"GetService" => Some(true),
+            Expr::Call { callee, .. } if matches!(self.tree.expr(callee), Expr::Global(name) if self.text_of(name) == b"require") => {
+                Some(false)
+            }
+            _ => None,
         }
     }
 

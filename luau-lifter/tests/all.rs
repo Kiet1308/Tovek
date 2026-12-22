@@ -126,6 +126,8 @@ mod number_builtin_arguments;
 mod numeric_loop_return;
 #[path = "observer_capture.rs"]
 mod observer_capture;
+#[path = "reads_well.rs"]
+mod reads_well;
 #[path = "record_layout.rs"]
 mod record_layout;
 #[path = "register_of_a_dead_local.rs"]

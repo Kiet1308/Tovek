@@ -1,0 +1,47 @@
+//! Forms a reader does not have to stop at, on one small module.
+//!
+//! The accompanying source was compiled with `luau-compile --binary
+//! --fflags=false reads_well.luau` and `-O1 -g1`, for the second `-O0 -g0`.
+
+fn text(bytecode: &[u8]) -> String {
+    luau_lifter::decompile_bytecode(bytecode, 1)
+}
+
+#[track_caller]
+fn has(source: &str, part: &str) {
+    assert!(source.contains(part), "no\n{part}\nin\n{source}");
+}
+
+#[test]
+fn one_thing_has_one_name() {
+    for source in [text(include_bytes!("fixtures/reads_well.luaubc")), text(include_bytes!("fixtures/reads_well_g0.luaubc"))] {
+        // The register of a parameter is the parameter, however often it is read.
+        has(&source, "\ttext = string.gsub(text, \"&\", \"&amp;\")\n\ttext = string.gsub(text, \"<\", \"&lt;\")\n\treturn text\n");
+        // `local first, second = from, to`
+        has(&source, "\t\tself.size = p.size\n\t\tself.name = p.name\n\t\treturn self\n");
+        // A name for what is returned right away says nothing.
+        has(&source, "\treturn a.value + b.value\n");
+        has(&source, "\tp = bit32.bxor(p, bit32.lshift(p, 13))\n");
+        // It keeps what it has in the last case.
+        has(&source, "\telseif last ~= last then\n\t\tlast = 1\n\tend\n");
+        // `or false`, `or nil`
+        assert!(!source.contains(" or "), "{source}");
+    }
+}
+
+/// `return (f())` makes a reader wonder where the lines say that there was a
+/// variable.
+#[test]
+fn a_call_that_may_give_more_keeps_its_name() {
+    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\tlocal v = object:Find(p)\n\treturn v\n");
+}
+
+/// No line tells anything here.
+#[test]
+fn blank_lines_stand_where_an_author_sets_them() {
+    let source = text(include_bytes!("fixtures/reads_well_g0.luaubc"));
+    has(&source, "\nlocal RunService = game:GetService(\"RunService\")\n\nlocal Signal = require(script.Signal)\n\nlocal ");
+    // What a loop fills stands right above it.
+    has(&source, "= ({})\n\tfor i = 1, 4 do\n");
+    has(&source, "\tend\n\n\tif result[1] > 3 then\n\t\tRunService");
+}

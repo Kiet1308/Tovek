@@ -322,6 +322,13 @@ pub(super) fn value(build: impl FnOnce(&Build) -> Id) -> String {
     text.strip_prefix("return ").expect("a return").to_owned()
 }
 
+/// The text of one value as an entry of a table, without the tabs of it.
+pub(super) fn entry(build: impl FnOnce(&Build) -> Id) -> String {
+    let text = value(|b| b.record(&[("x", build(b))]));
+    let text = text.strip_prefix("{\n\tx = ").and_then(|text| text.strip_suffix(",\n}")).expect("one entry");
+    text.replace("\n\t", "\n")
+}
+
 /// The text of a program.
 pub(super) fn program(build: impl FnOnce(&Build) -> Vec<Line>) -> String {
     let b = Build::default();

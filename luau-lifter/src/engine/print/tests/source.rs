@@ -63,7 +63,8 @@ fn variables_declared_on_one_line_stay_together() {
         let on = |name: &str, line| (b.declare(&[name], &[]).0, line);
         vec![on("a", 2), on("b", 2), on("c", 3), on("d", 0), on("e", 0)]
     });
-    assert_eq!(text, "local a, b\nlocal c\nlocal d\nlocal e");
+    // Nothing says that the last two were apart.
+    assert_eq!(text, "local a, b\nlocal c\nlocal d, e");
     // The last one belongs to the function.
     let text = program(|b| {
         let on = |name: &str| (b.declare(&[name], &[]).0, 2);
@@ -274,7 +275,7 @@ fn a_function_on_one_line_stays_there() {
 #[test]
 fn a_value_below_its_condition_stays_there() {
     let text = |line: u32| {
-        value(|b| {
+        entry(|b| {
             let test = b.on(3, b.not(b.global("y")));
             let shown = b.on(line, b.not(b.global("z")));
             b.select(&[b.global("x"), b.string("v".repeat(120)), test, shown], b.number(1.0))

@@ -319,12 +319,12 @@ fn a_long_choice_hangs_from_its_keywords() {
     };
     assert_eq!(returned(|b| choice(b, 3)), "if condition then \"aaa\" elseif condition then \"aaa\" else \"b\"");
     assert_eq!(
-        returned(|b| choice(b, 80)),
+        entry(|b| choice(b, 80)),
         format!("if condition\n\tthen \"{v}\"\n\telseif condition then \"{v}\"\n\telse \"b\"")
     );
     // An `elseif` too long for the line breaks as the `if` does.
     let v = "a".repeat(100);
-    assert!(returned(|b| choice(b, 100)).contains(&format!("\n\telseif condition\n\tthen \"{v}\"\n\telse")));
+    assert!(entry(|b| choice(b, 100)).contains(&format!("\n\telseif condition\n\tthen \"{v}\"\n\telse")));
 }
 
 #[test]
