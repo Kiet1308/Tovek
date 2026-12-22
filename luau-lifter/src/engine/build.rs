@@ -503,7 +503,7 @@ impl Builder<'_, '_> {
         let stmt = match how {
             Leave::Break => Stmt::Break,
             Leave::Continue => Stmt::Continue,
-            Leave::Return(at) => Stmt::Return(self.returned_from(op, at)),
+            Leave::Return(at) => Stmt::Return(self.returned_from(op, test, at)),
             Leave::Past(id) => return self.leave_past(id, test, op),
         };
         if test.known() {
