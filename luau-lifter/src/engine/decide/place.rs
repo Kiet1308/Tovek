@@ -55,6 +55,9 @@ impl Walk<'_, '_> {
             let steady = made == read || self.plan.straight(made, read) || seen.expires == OpId::NONE && seen.last == 0;
             return steady.then_some(false);
         }
+        if self.operands.seen_through(value) {
+            return None;
+        }
         if made != read && !self.plan.straight(made, read) {
             // A constant says the same wherever it is written. `f(1, v)` has it
             // in the frame while tests choose `v`.
@@ -77,8 +80,13 @@ impl Walk<'_, '_> {
         if self.program.exact {
             return Some(true);
         }
-        // `return { ... }`: a name in between would say nothing.
-        if ir.op(reader).code == LOP_RETURN && ir.op(reader).reads.len() == 1 && self.is_table(maker) {
+        // `return { ... }`: a name in between would say nothing. That of a
+        // function does, and `return (f())` is no better.
+        if ir.op(reader).code == LOP_RETURN
+            && ir.operands(reader) == [value]
+            && (self.is_table(maker)
+                || !ir.op(maker).closure.known() && !self.is_call(maker, value) && self.is_next(end, reader))
+        {
             return Some(false);
         }
         let mut evidence = self.frame(value, reader);
@@ -128,6 +136,19 @@ impl Walk<'_, '_> {
             _ => false,
         };
         table && used
+    }
+
+    /// Whether a value is the first a call gives, and there may be more.
+    fn is_call(&self, maker: OpId, value: ValueId) -> bool {
+        let ir = self.ir;
+        match ir.op(maker).code {
+            LOP_CALL | LOP_NAMECALL => ir.op(maker).builtin.is_none() || ir.value(value).kind == Kind::Unknown,
+            LOP_MOVE => {
+                let copied = ir.operands(maker)[0];
+                ir.maker(copied).is_some_and(|made| ir.op(made).code != LOP_MOVE && self.is_call(made, copied))
+            }
+            _ => false,
+        }
     }
 
     /// Whether a value is a new table, also behind a copy.
@@ -289,7 +310,8 @@ impl Walk<'_, '_> {
             && self.plan.acts[between].iter().all(|act| !matches!(act, Act::Store | Act::Statement | Act::Multiple(_)))
     }
 
-    /// `pairs((f()))`: the last operand of a call would give all it has.
+    /// `pairs((f()))`: the last operand of a call would give all it has, and so
+    /// would that of `for _ in (f()) do`.
     fn takes_parentheses(&self, maker: OpId, mut reader: OpId) -> bool {
         let ir = self.ir;
         if !matches!(ir.op(maker).code, LOP_CALL | LOP_NAMECALL) || ir.op(maker).builtin.is_some() {
@@ -298,9 +320,16 @@ impl Walk<'_, '_> {
         let mut value = ValueId(ir.op(maker).writes.start);
         while self.plan.acts[reader.index()] == Act::Forward {
             value = ValueId(ir.op(reader).writes.start);
+            if self.operands.seen_through(value) {
+                return false;
+            }
             reader = self.operands.reader[value.index()];
         }
         let op = ir.op(reader);
+        if let Form::For { numeric: false, .. } = op.form {
+            let nil = |value: ValueId| ir.maker(value).is_some_and(|op| ir.op(op).code == LOP_LOADNIL);
+            return matches!(*ir.operands(reader), [first, state, index] if first == value && nil(state) && nil(index));
+        }
         matches!(op.code, LOP_CALL | LOP_NAMECALL | LOP_SETLIST)
             && op.reads.len() > 1
             && op.builtin.is_none()
