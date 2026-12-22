@@ -84,6 +84,6 @@ input[type=range]#rate { appearance: none; -webkit-appearance: none; width: 100%
   .rows output { grid-column: 2; grid-row: 1; }
 }
 @media (max-aspect-ratio: 4/5) {
-  .nine li { left: var(--pad); right: var(--pad); top: auto; bottom: clamp(74px, 11vh, 120px); translate: none; } .nine h3 { font-size: clamp(44px, 12vw, 90px); } .pillars .hero { top: auto; bottom: clamp(40px, 8vh, 90px); } .pillars .hero h1 { font-size: 33vw; }
+  .nine li { left: var(--pad); right: var(--pad); top: auto; bottom: clamp(74px, 11vh, 120px); translate: none; } .nine h3 { font-size: clamp(44px, 12vw, 90px); } .pillars .hero { top: auto; right: var(--pad); bottom: clamp(40px, 8vh, 90px); } .pillars .hero .go { gap: 10px; } .pillars .hero .btn { padding-inline: 18px; } .pillars .hero h1 { font-size: 33vw; }
   .js .pillars.pin .veil { background: linear-gradient(to top, #020504 32%, rgba(2, 5, 4, .90) 41%, rgba(2, 5, 4, .30) 53%, transparent 64%); } .pillars .hero .tag { font-size: min(4.75vw, 34px); } .one .big { font-size: 34vw; } .one { inset: auto var(--pad) clamp(60px, 11vh, 120px); } .nine .how { font-size: 16.5px; }
 }

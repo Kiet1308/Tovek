@@ -188,8 +188,5 @@ main::before { content: ""; position: absolute; inset: 0 0 auto; height: min(92v
 
 .js [data-reveal] { opacity: 0; transform: translateY(22px); transition: opacity .9s var(--ease), transform 1.1s var(--ease); transition-delay: calc(var(--d, 0) * 1ms); }
 .js [data-reveal].is-in { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-  .js [data-reveal] { opacity: 1; transform: none; transition: none; }
-  .release, .cover-inner, .go { transition: none; }
-}
+html:not(.js) { scroll-behavior: auto; }
+html:not(.js) :is(.release, .cover-inner, .go) { transition: none; }

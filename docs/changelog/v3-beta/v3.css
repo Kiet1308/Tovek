@@ -75,7 +75,7 @@ h2 { font-size: clamp(34px, 5.6vw, 104px); }
 @keyframes slit { to { background-size: 100% 0, 100% 0 } }
 
 .motion, .why { display: none; }
-.still .motion[data-to=on] { display: inline-flex; }
+.still .go .motion[data-to=on], .js.less .go .motion[data-to=off] { display: inline-flex; }   /* .less: the system asks for less motion, so the way out is right there */
 .still .why { display: block; margin-top: 14px; font-size: 15px; color: #b5cfc1; text-shadow: 0 1px 12px #000; }
 .js .foot .motion { display: inline; }
 .foot .motion { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-decoration-color: var(--em); text-underline-offset: .2em; cursor: pointer; }

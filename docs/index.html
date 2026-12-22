@@ -15,7 +15,7 @@
 <link rel="icon" href="changelog/v3-beta/art/icon.svg" type="image/svg+xml">
 <link rel="preload" href="changelog/v3-beta/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="assets/v3/landing.css">
-<script>(d=>{let m='';try{m=localStorage.motion}catch{}d.classList.add('able',m==='on'||m!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&!(navigator.connection&&navigator.connection.saveData)?'js':'still')})(document.documentElement)</script>
+<script>(d=>{let m='';try{m=localStorage.motion}catch{}if(matchMedia('(prefers-reduced-motion: reduce)').matches)d.classList.add('less');d.classList.add('able',m==='off'||m!=='on'&&navigator.connection&&navigator.connection.saveData?'still':'js')})(document.documentElement)</script>
 <script type="module" src="assets/v3/landing.js"></script>
 </head>
 <body>
@@ -39,7 +39,7 @@
       <div class="go">
         <label class="btn open"><input class="sr pick" type="file"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M6 1h2v5h5v2H8v5H6V8H1V6h5z"/></svg>Open a script</label>
         <a class="btn q" href="#get">Download V3 Beta</a>
-        <button class="btn q motion" type="button" data-to="on">Turn motion on</button>
+        <button class="btn q motion" type="button" data-to="on">Turn motion on</button><button class="btn q motion" type="button" data-to="off">Turn motion off</button>
         <p class="hint"><span class="mouse">Or drop a file anywhere on this page. </span>Your file is read in your browser and never uploaded.</p>
       </div>
     </div>

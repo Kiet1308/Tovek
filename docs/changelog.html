@@ -18,12 +18,14 @@
       var h = location.hash.slice(1);
       if (v2.indexOf(h) >= 0) location.replace('changelog/v2/#' + h);
     })();
-    document.documentElement.classList.add('js');
+    // Motion is on unless somebody turned it off with the switch on the other pages.
+    var motion; try { motion = localStorage.motion; } catch (e) {}
+    if (motion !== 'off') document.documentElement.classList.add('js');
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400..600&family=Google+Sans:wght@400..500&family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,600..800&family=Geist+Mono:wght@500&display=swap">
-  <link rel="stylesheet" href="assets/releases.css?v=5">
+  <link rel="stylesheet" href="assets/releases.css?v=6">
   <link rel="stylesheet" href="changelog/v2.6/cover.css">
   <link rel="prefetch" href="changelog/v3-beta/">
 </head>
@@ -48,7 +50,7 @@
         <div class="cover-inner"><img src="changelog/v3-beta/cover.jpg" alt="" width="1200" height="900" loading="eager" decoding="async"></div>
       </div>
       <div class="body">
-        <p class="meta"><span class="badge">Latest</span><time datetime="2026-12-24">December 24, 2026</time></p>
+        <p class="meta"><span class="badge">Latest</span><time datetime="2026-12-22">December 22, 2026</time></p>
         <h2>Tovek V3 Beta</h2>
         <h3>A new core. It understands a script first and writes it once, so the code reads better and comes out up to 50 times faster.</h3>
         <ul>

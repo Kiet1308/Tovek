@@ -15,7 +15,7 @@
 <link rel="icon" href="art/icon.svg" type="image/svg+xml">
 <link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="v3.css">
-<script>(d=>{let m='';try{m=localStorage.motion}catch{}d.classList.add(m==='on'||m!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&!(navigator.connection&&navigator.connection.saveData)?'js':'still')})(document.documentElement)</script>
+<script>(d=>{let m='';try{m=localStorage.motion}catch{}if(matchMedia('(prefers-reduced-motion: reduce)').matches)d.classList.add('less');d.classList.add(m==='off'||m!=='on'&&navigator.connection&&navigator.connection.saveData?'still':'js')})(document.documentElement)</script>
 <script type="module" src="v3.js"></script>
 </head>
 <body>
@@ -32,11 +32,11 @@
     <picture class="bg"><source media="(max-aspect-ratio: 4/5)" srcset="art/hero-tall.webp"><img src="art/hero.webp" alt="A black car on a wet road. Ahead of it a machine in the shape of a T, two hundred metres wide, hangs over a city whose windows are lines of code." width="2560" height="1440" fetchpriority="high"></picture>
     <canvas class="seq" aria-hidden="true"></canvas><canvas class="live" aria-hidden="true"></canvas><div class="veil" aria-hidden="true"></div>
     <div class="hero">
-      <p class="kick">December 24, 2026. Only in terminals.</p>
+      <p class="kick">December 22, 2026. Only in terminals.</p>
       <h1><span>Tovek</span> <b>V3 Beta</b></h1>
       <p class="tag">Doomsday for unreadable code.</p>
-      <p class="go"><a class="btn play" href="#film"><svg viewBox="0 0 12 14" aria-hidden="true"><path d="M1 1v12l10-6z"/></svg>Watch the film</a><a class="btn q" href="#get">Get V3 Beta</a><button class="btn q motion" type="button" data-to="on">Turn motion on</button></p>
-      <p class="why">Your device asks for less motion, so this page is standing still.</p>
+      <p class="go"><a class="btn play" href="#film"><svg viewBox="0 0 12 14" aria-hidden="true"><path d="M1 1v12l10-6z"/></svg>Watch the film</a><a class="btn q" href="#get">Get V3 Beta</a><button class="btn q motion" type="button" data-to="on">Turn motion on</button><button class="btn q motion" type="button" data-to="off">Turn motion off</button></p>
+      <p class="why">Motion is off, so this page is standing still.</p>
     </div>
     <div class="say" data-in=".17" data-out=".37"><h2>Every Roblox game ships as bytecode.</h2><p>Numbers. Perfect for computers, hopeless for people.</p></div>
     <div class="say" data-in=".42" data-out=".62"><h2>Tovek reads it back.</h2><p>It turns the numbers into Luau source again, with names, loops and functions you can follow.</p></div>
