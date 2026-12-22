@@ -31,10 +31,19 @@ pub(super) struct At {
     pub upto: u32,
 }
 
+const DEEP: usize = 16;
+
 /// Two ways meet with different answers; the rest is the block.
 pub(super) const JOIN: u32 = 1 << 31;
-/// A value nothing reads by itself: what meets in a register at a block.
-pub(super) const UNREAD: u32 = 1 << 30;
+/// What meets in a register at a block where nothing reads it by itself.
+fn unread(reg: Reg, block: BlockId) -> ValueId {
+    ValueId(1 << 30 | u32::from(reg.0) << 20 | block.0)
+}
+
+/// The register and the block, if a value is one of [`unread`].
+pub(super) fn as_unread(value: ValueId) -> Option<(Reg, BlockId)> {
+    (value.0 >> 30 == 1).then_some((Reg((value.0 >> 20) as u8), BlockId(value.0 & 0xf_ffff)))
+}
 
 /// Which of some operations ran last, wherever control is.
 pub(super) struct Last {
@@ -53,54 +62,32 @@ impl Last {
         if this.events.is_empty() {
             return this;
         }
-        let mut joined = Vec::new();
-        for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
-            let here = JOIN | at as u32;
-            let mut last = None;
-            for &edge in ir.entries(BlockId(at as u32)) {
-                let source = ir.edges[edge.index()].source;
-                let end = ir.block(source).ops.end;
-                let from = if source.index() < at {
-                    this.at(ir, At { block: source, upto: end })
-                } else if this.count(block.ops.start) == this.count(end) {
-                    continue;
-                } else {
-                    // Something happens in the loop.
-                    here
-                };
-                last = Some(if last.is_none_or(|last| last == from) { from } else { here });
-            }
-            this.entered[at] = last.unwrap_or(0);
-            if this.entered[at] == here {
-                joined.push(at);
-            }
-        }
-        // Where all ways bring the same or what was there already, nothing meets.
-        loop {
-            let before = joined.len();
-            joined.retain(|&at| {
+        // First as if no loop went round, then with what the jumps back bring,
+        // until nothing changes: a walk for each depth of loops and two.
+        for walk in 0.. {
+            let mut changed = false;
+            for at in (0..ir.blocks.len()).filter(|&at| ir.blocks[at].live) {
                 let here = JOIN | at as u32;
-                let mut other = None;
+                let mut last = None;
                 for &edge in ir.entries(BlockId(at as u32)) {
                     let source = ir.edges[edge.index()].source;
-                    let mut from = this.at(ir, At { block: source, upto: ir.block(source).ops.end });
-                    while from >= JOIN && this.entered[(from ^ JOIN) as usize] != from {
-                        from = this.entered[(from ^ JOIN) as usize];
+                    if source.index() >= at && walk == 0 {
+                        changed = true;
+                        continue;
                     }
-                    if from != here && other.replace(from).is_some_and(|other| other != from) {
-                        return true;
+                    let from = this.at(ir, At { block: source, upto: ir.block(source).ops.end });
+                    // What was here before goes round.
+                    if from != here {
+                        last = Some(if last.is_none_or(|last| last == from) { from } else { here });
                     }
                 }
-                this.entered[at] = other.unwrap_or(0);
-                false
-            });
-            if joined.len() == before {
-                break;
+                // Loops deeper than any script has them are each a place to meet.
+                let last = if walk > DEEP && this.entered[at] != last.unwrap_or(0) { here } else { last.unwrap_or(0) };
+                changed |= this.entered[at] != last;
+                this.entered[at] = last;
             }
-        }
-        for at in 0..this.entered.len() {
-            while this.entered[at] >= JOIN && this.entered[(this.entered[at] ^ JOIN) as usize] != this.entered[at] {
-                this.entered[at] = this.entered[(this.entered[at] ^ JOIN) as usize];
+            if !changed || walk > 2 * DEEP {
+                break;
             }
         }
         this
@@ -301,7 +288,7 @@ impl<'a> Side<'a> {
     }
 
     /// What a register that closures share holds at some point: a value, or
-    /// [`UNREAD`] and the block where some meet that nothing reads.
+    /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
         let last = self.cell(reg)?.written.at(&self.ir, at);
         if last == 0 {
@@ -312,7 +299,7 @@ impl<'a> Side<'a> {
             return made.rfind(|&value| self.ir.values[value].reg == reg).map(|value| ValueId(value as u32));
         }
         let block = BlockId(last ^ JOIN);
-        Some(self.ir.joins(block).find(|&join| self.ir.value(join).reg == reg).unwrap_or(ValueId(UNREAD | block.0)))
+        Some(self.ir.joins(block).find(|&join| self.ir.value(join).reg == reg).unwrap_or(unread(reg, block)))
     }
 
     /// Whether the register is written in the block before some point.
