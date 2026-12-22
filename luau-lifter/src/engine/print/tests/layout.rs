@@ -28,8 +28,11 @@ fn short_tables_of_single_words_stay_on_one_line() {
     };
     assert_eq!(returned(|b| named(b, 4)), "{ a = 1, b = 1, c = 1, d = 1 }");
     assert!(returned(|b| named(b, 5)).starts_with("{\n\ta = 1,\n"));
-    assert_eq!(returned(|b| b.array(&numbers(b, 8))), "{ 1, 2, 3, 4, 5, 6, 7, 8 }");
-    assert!(returned(|b| b.array(&numbers(b, 9))).starts_with("{\n\t1,\n"));
+    let words = |b: &Build, count: usize| b.array(&vec![b.global("w"); count]);
+    assert_eq!(returned(|b| words(b, 8)), "{ w, w, w, w, w, w, w, w }");
+    assert!(returned(|b| words(b, 9)).starts_with("{\n\tw,\n"));
+    // Twice as many numbers.
+    assert_eq!(returned(|b| b.array(&numbers(b, 9))), "{ 1, 2, 3, 4, 5, 6, 7, 8, 9 }");
     let size = |b: &Build| b.call(b.path("UDim2.fromScale"), &[b.number(1.0), b.number(0.0)]);
     assert_eq!(
         returned(|b| b.record(&[("Size", size(b)), ("Empty", b.array(&[]))])),
@@ -140,12 +143,20 @@ fn long_lists_of_numbers_go_in_even_rows() {
         text.lines().map(|line| line.matches(',').count()).collect::<Vec<_>>()
     };
     assert_eq!(rows(32, 1.0), [0, 16, 16, 0]);
-    assert_eq!(rows(31, 1.0).len(), 33);
+    // As many in each row, or the most there is room for.
+    assert_eq!(rows(20, 1.0), [0, 10, 10, 0]);
+    assert_eq!(rows(31, 1.0), [0, 16, 15, 0]);
     // Sixteen of seven columns take 112 of the 117 there are.
     assert_eq!(rows(32, 12345.0), [0, 16, 16, 0]);
-    assert_eq!(rows(32, 123456.0), [0, 12, 12, 8, 0]);
-    assert_eq!(rows(40, 123456789.0), [0, 8, 8, 8, 8, 8, 0]);
-    assert_eq!(rows(33, 1.2345678901234567e-300), [0, 4, 4, 4, 4, 4, 4, 4, 4, 1, 0]);
+    assert_eq!(rows(32, 123456.0), [0, 8, 8, 8, 8, 0]);
+    assert_eq!(rows(40, 123456789.0), [0, 10, 10, 10, 10, 0]);
+    assert_eq!(rows(33, 1.2345678901234567e-300), [0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0]);
+    // Short words too, where nothing says that they had lines.
+    let words = returned(|b| b.array(&["Jan", "Feb", "Mar"].repeat(4).iter().map(|name| b.string(*name)).collect::<Vec<_>>()));
+    assert_eq!(words.lines().count(), 3, "{words}");
+    // Twelve are a position and three axes.
+    let cframe = returned(|b| b.call(b.path("CFrame.new"), &vec![b.number(-0.123456789); 12]));
+    assert_eq!(cframe.lines().map(|line| line.matches("-0.123456789").count()).collect::<Vec<_>>(), [0, 3, 3, 3, 3, 0]);
     let mixed = returned(|b| b.array(&[vec![b.number(1.0); 40], vec![b.add(Expr::True)]].concat()));
     assert_eq!(mixed.lines().count(), 43);
 }
