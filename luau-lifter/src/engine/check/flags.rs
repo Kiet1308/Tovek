@@ -86,14 +86,18 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
+    /// Whether a jump past a tail is a `break`: a loop began since then.
+    pub(super) fn breaks(&self, id: TailId) -> bool {
+        self.work.rounds.len() > self.work.guards[id.index()].rounds
+    }
+
     /// `flag = true` at a jump. Gives where the program goes on from there.
     pub(super) fn exit_past(&mut self, id: TailId, from: OpId, next: u32) -> Result<u32, Fault> {
-        let Some(&Guard { flag, rounds, .. }) = self.work.guards.get(id.index()) else {
+        let Some(&Guard { flag, .. }) = self.work.guards.get(id.index()) else {
             return self.fault(from, "a jump past code that is not there yet");
         };
         self.set_flag(flag, true);
-        // A `break` where a loop began since then.
-        Ok(if self.work.rounds.len() > rounds { self.work.rounds.last().expect("a loop").exit } else { next })
+        Ok(if self.breaks(id) { self.work.rounds.last().expect("a loop").exit } else { next })
     }
 
     /// Where control goes on in front of a block, over all questions there.

@@ -373,7 +373,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             op.0 += 1;
             let own = if !side.alone(here) {
                 key(side, here)
-            } else if ir.op(here).form == Form::Plain && ir.op(here).writes.len() == 1 {
+            } else if ir.op(here).form == Form::Plain && ir.op(here).writes.len() == 1 && !fallback(side, here) {
                 BARE
             } else {
                 continue;
@@ -590,6 +590,15 @@ fn place(side: &Side<'_>, before: &[Copy<'_>], mut value: ValueId) -> Option<ssa
         }
         // A copy of a value from outside.
         value = ir.operands(ir.maker(value).filter(|&maker| ir.op(maker).code == LOP_MOVE)?)[0];
+    }
+}
+
+/// Whether an operation loads a constant for the plain call behind a fast path:
+/// that has the line of whatever stood before.
+fn fallback(side: &Side<'_>, op: OpId) -> bool {
+    op.0 > 0 && {
+        let before = side.ir.op(OpId(op.0 - 1));
+        before.form == Form::Dead && matches!(before.code, LOP_FASTCALL2K | LOP_FASTCALL2 | LOP_FASTCALL3 | LOP_MOVE)
     }
 }
 
