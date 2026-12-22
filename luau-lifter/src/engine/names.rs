@@ -19,6 +19,8 @@ pub(in crate::engine) mod own;
 mod roles;
 mod spell;
 mod state;
+#[cfg(test)]
+mod tests;
 mod types;
 mod uses;
 mod words;
@@ -60,8 +62,8 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     }
     tree.locals.iter_mut().for_each(|local| local.annotation = 0);
     let strings = &input.chunk.string_table[..];
-    let mut namer = Namer::new(tree, strings);
-    namer.receivers = methods::receivers(&namer, input);
+    let mut namer = Namer::new(tree, input.chunk);
+    (namer.receivers, namer.classes) = methods::receivers(&namer);
     namer.facts(input.script);
     links::meet(&mut namer);
     for round in 0..3 {
@@ -72,7 +74,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     }
     learned::fill(&mut namer);
     let spelled = spell::spell(&mut namer, input);
-    let types = types::annotations(&namer, input);
+    let types = types::annotations(&namer);
     let mut texts = Texts::of(&namer.pool, strings, tree.texts.len());
     let of = spelled.names.iter().map(|&name| texts.text(name)).collect();
     // One above the index, as the tree wants it.
@@ -211,6 +213,7 @@ const RECORDED: u8 = 255;
 const FUNCTION: u8 = 250;
 
 struct Namer<'t> {
+    chunk: &'t Chunk<'t>,
     tree: &'t Tree,
     strings: &'t [&'t [u8]],
     census: Census<'t>,
@@ -222,6 +225,8 @@ struct Namer<'t> {
     fields: Vec<(Text, FnId)>,
     /// Beside [`Tree::functions`]: the call that connects each to an event.
     events: Vec<Id>,
+    /// The paths to tables that are classes, in order.
+    classes: Vec<u64>,
     /// Beside [`Tree::functions`]: what the first parameter is.
     receivers: Vec<methods::Receiver>,
     /// Beside [`Tree::locals`]: parameters some call passes a literal string.
@@ -229,11 +234,13 @@ struct Namer<'t> {
 }
 
 impl<'t> Namer<'t> {
-    fn new(tree: &'t Tree, strings: &'t [&'t [u8]]) -> Self {
+    fn new(tree: &'t Tree, chunk: &'t Chunk<'t>) -> Self {
+        let strings = &chunk.string_table[..];
         let mut pool = Pool::new();
         let nothing = Named { name: pool.word("v"), rank: 0, noun: false };
         let census = Census::of(tree, strings);
         let mut namer = Self {
+            chunk,
             tree,
             strings,
             pool,
@@ -241,6 +248,7 @@ impl<'t> Namer<'t> {
             globals: Vec::new(),
             fields: Vec::new(),
             events: vec![NONE; tree.functions.len()],
+            classes: Vec::new(),
             receivers: Vec::new(),
             told: vec![false; tree.locals.len()],
             census,
@@ -265,7 +273,7 @@ impl<'t> Namer<'t> {
     }
 
     fn arguments(&self, call: Id) -> &'t [Id] {
-        match self.tree.expr(call) {
+        match self.bare(call) {
             Expr::Call { args, count, .. } | Expr::Method { args, count, .. } => {
                 &self.tree.args[args as usize..args as usize + usize::from(count)]
             }
@@ -275,7 +283,7 @@ impl<'t> Namer<'t> {
 
     /// The library and the name of what a call calls.
     fn callee(&self, call: Id) -> Option<(&'t str, &'t str)> {
-        match self.tree.expr(call) {
+        match self.bare(call) {
             Expr::Call { callee, .. } => own::member(self, callee),
             _ => None,
         }
@@ -306,7 +314,7 @@ impl<'t> Namer<'t> {
         let by_name = |table: &[(Text, FnId)], name: Text| {
             table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
         };
-        let name = match self.tree.expr(call) {
+        let name = match self.bare(call) {
             Expr::Method { name, .. } => name,
             Expr::Call { callee, .. } => return self.reached(callee),
             _ => return None,
@@ -380,7 +388,7 @@ impl<'t> Namer<'t> {
             if self.named[module.index()].rank == 0 {
                 self.set(module, match name {
                     Some(name) => Own { name: name.into(), rank: 100, noun: true },
-                    None => Own { name: "Module".into(), rank: 10, noun: true },
+                    None => Own { name: "Module".into(), rank: 35, noun: true },
                 });
             }
         }
@@ -410,7 +418,8 @@ impl<'t> Namer<'t> {
             if rank >= if again { own::MEANINGFUL } else { FUNCTION } {
                 continue;
             }
-            if let Some(own) = self.evidence(local) && own.rank > rank {
+            // The same evidence says more once other names are known.
+            if let Some(own) = self.evidence(local) && own.rank >= rank {
                 self.set(local, own);
             }
         }
@@ -422,7 +431,8 @@ impl<'t> Namer<'t> {
             Home::Nowhere => return None,
             Home::Local { .. } => self.stored(local, &mut best),
             Home::Parameter(index) => self.parameter(local, usize::from(index), &mut best),
-            Home::Counter(_) => best.offer("i", 40),
+            // What it counts is seldom said better by what it is used for.
+            Home::Counter(_) => return Some(Own { name: "i".into(), rank: 40, noun: true }),
             Home::Each(statement, index) => self.element(local, statement, index, &mut best),
         }
         if best.rank() < own::MEANINGFUL + 15 {
@@ -523,7 +533,7 @@ impl<'t> Values<'t> for Namer<'t> {
     }
 
     fn argument(&self, call: Id, index: usize) -> Option<Id> {
-        self.arguments(bare(self.tree, call)).get(index).copied()
+        self.arguments(call).get(index).copied()
     }
 
     fn called(&self, variable: Id) -> Option<(&str, u8)> {

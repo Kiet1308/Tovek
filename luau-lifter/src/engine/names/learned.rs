@@ -13,7 +13,7 @@ use super::{
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE};
 
-const TABLE: &[u8] = include_bytes!("learned_names.tsv");
+pub(super) const TABLE: &[u8] = include_bytes!("learned_names.tsv");
 
 #[derive(Clone, Copy)]
 struct Line {
@@ -81,7 +81,7 @@ const fn step(hash: u64, byte: u8) -> u64 {
     (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3)
 }
 
-fn found(usage: u64) -> Option<(&'static str, u8)> {
+pub(super) fn found(Usage(usage): Usage) -> Option<(&'static str, u8)> {
     let (lines, slots) = &INDEX;
     let mut slot = usage as usize % SLOTS;
     while let Some(line) = slots[slot].checked_sub(1) {
@@ -97,9 +97,14 @@ fn found(usage: u64) -> Option<(&'static str, u8)> {
 
 /// A use as the table spells it, hashed as it is written.
 #[derive(Clone, Copy)]
-struct Usage(u64);
+pub(super) struct Usage(u64);
 
 impl Usage {
+    #[cfg(test)]
+    pub fn of(usage: &str) -> Self {
+        Self(SEED).text(usage)
+    }
+
     fn text(self, text: &str) -> Self {
         Self(text.bytes().fold(self.0, step))
     }
@@ -141,7 +146,7 @@ impl Poll {
     }
 
     fn hear(&mut self, usage: Usage) {
-        if let Some((name, percent)) = found(usage.0) {
+        if let Some((name, percent)) = found(usage) {
             self.count(name, percent);
         }
     }
@@ -155,12 +160,12 @@ impl Poll {
 
     /// A field read or written, or a method called.
     fn shape(&mut self, kind: &str, name: &str) {
-        let usage = self.kind(kind).text(name).next().0;
+        let usage = self.kind(kind).text(name).next();
         if let Some((name, percent)) = found(usage) {
             if neutral(name) {
                 self.count(name, percent);
-            } else if !self.shapes.iter().any(|&(seen, ..)| seen == usage) {
-                self.shapes.push((usage, name, percent));
+            } else if !self.shapes.iter().any(|&(seen, ..)| seen == usage.0) {
+                self.shapes.push((usage.0, name, percent));
                 let together: u16 = self.shapes.iter().filter(|shape| shape.1 == name).map(|shape| u16::from(shape.2)).sum();
                 if together >= AGREED {
                     self.count(name, together.min(100) as u8);
@@ -176,8 +181,8 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         let local = namer.census.order[at];
         let named = namer.named[local.index()];
         let name = namer.pool.str(named.name);
-        let weak = named.rank != 0 && super::weak(name);
-        if !(named.rank == 0 || weak && named.rank < super::FUNCTION) || namer.unread(local) {
+        let weak = named.rank != 0 && named.rank < own::MEANINGFUL && super::weak(name);
+        if named.rank != 0 && !weak || namer.unread(local) {
             continue;
         }
         let what = match namer.census.bindings[local.index()].home {

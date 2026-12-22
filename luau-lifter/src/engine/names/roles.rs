@@ -10,7 +10,7 @@ use super::{
     words,
 };
 use super::api;
-use crate::engine::tree::{Binary, Expr, FnId, Id, List, Local, NONE, Stmt, Text};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
 fn callback_key(key: &str) -> bool {
@@ -103,7 +103,6 @@ impl<'t> Namer<'t> {
     /// Offers all names the uses of a variable give it.
     pub(super) fn used(&self, local: Local, best: &mut Best) {
         let binding = &self.census.bindings[local.index()];
-        let variable = &self.tree.locals[local.index()];
         let parameter = matches!(binding.home, Home::Parameter(_));
         let mut shape = Shape::default();
         let mut stored = Agreed::Unseen;
@@ -200,7 +199,7 @@ impl<'t> Namer<'t> {
                     shape.defaults |= match self.bare(used.node) {
                         Expr::Number(_) => NUMBER,
                         Expr::String(_) => STRING,
-                        Expr::Table { items: List::EMPTY } => TABLE,
+                        Expr::Table { items } if items.is_empty() => TABLE,
                         _ => 0,
                     };
                 }
@@ -246,9 +245,11 @@ impl<'t> Namer<'t> {
         self.fields(&shape, best);
         if parameter {
             self.kind(local, &shape, best);
+        } else if shape.instance && !shape.string {
+            best.offer("instance", 34);
         }
-        if variable.hint != 0 {
-            best.offer(self.text(Text(variable.hint - 1)).to_owned(), TYPE);
+        if best.rank() < TYPE && let Some(word) = self.type_word(local) {
+            best.offer(word, TYPE);
         }
     }
 
@@ -357,7 +358,7 @@ impl<'t> Namer<'t> {
             return best.offer("callback", 31);
         }
         // The bytecode records only types that are no tables.
-        let typed = self.tree.locals[local.index()].hint != 0;
+        let typed = self.type_word(local).is_some() || self.annotation(local).is_some();
         if !typed && !sequence && !shape.iterated {
             if shape.object {
                 best.offer("object", 28);
@@ -402,28 +403,33 @@ impl<'t> Namer<'t> {
             best.offer(*word, 50);
         }
         if let Place::Argument(call, slot) = place {
-            match self.tree.expr(call) {
-                Expr::Call { .. } if self.callee(call) == Some(("table", "sort")) => {
-                    if let Some(word) = ["a", "b"].get(index) {
-                        best.offer(*word, 45);
+            let maker = match self.tree.expr(call) {
+                Expr::Method { name, .. } => self.text(name),
+                Expr::Call { callee, .. } => match self.is(callee) {
+                    Is::Field { base, key: b"sort" } if self.is(base) == Is::Global(b"table") => {
+                        if let Some(word) = ["a", "b"].get(index) {
+                            best.offer(*word, 45);
+                        }
+                        ""
                     }
-                }
-                Expr::Method { name, .. } => {
-                    let words: &[&str] = match (self.text(name), slot) {
-                        ("Computed", 0) => &["use", "scope"],
-                        ("ForPairs", 1) => &["use", "scope", "key", "value"],
-                        ("ForKeys", 1) => &["use", "scope", "key"],
-                        ("ForValues", 1) => &["use", "scope", "value"],
-                        _ => &[],
-                    };
-                    // `use` is what the first is used for: called, no more.
-                    if let Some(word) = words.get(index)
-                        && self.census.uses(parameters[0]).iter().all(|used| used.kind == Kind::Callee || used.kind == Kind::Other)
-                    {
-                        best.offer(*word, 46);
-                    }
-                }
-                _ => {}
+                    Is::Field { key, .. } => own::text(key),
+                    _ => self.called(callee).map_or("", |(name, _)| name),
+                },
+                _ => "",
+            };
+            let words: &[&str] = match maker {
+                "Computed" => &["use", "scope"],
+                "ForPairs" => &["use", "scope", "key", "value"],
+                "ForKeys" => &["use", "scope", "key"],
+                "ForValues" => &["use", "scope", "value"],
+                _ => &[],
+            };
+            // `use` is what the first is used for: called, no more.
+            if usize::from(slot) + 1 == self.arguments(call).len() && let Some(word) = words.get(index)
+                && !self.census.uses(parameters[0]).iter().any(|used| matches!(used.kind, Kind::Field | Kind::FieldSet
+                    | Kind::Index | Kind::IndexSet | Kind::Iterated | Kind::Receiver))
+            {
+                best.offer(*word, 46);
             }
         }
         if index == 0 && self.component(id, local, name) {
@@ -433,6 +439,9 @@ impl<'t> Namer<'t> {
             && self.alike(first, second)
         {
             best.offer(["a", "b"][index], 35);
+        }
+        if let &[from, to, share] = parameters && self.blends(id, from, to, share) {
+            best.offer(["a", "b", "t"][index], 46);
         }
         if let Some(name) = words::of_setter(name) && index + 1 == parameters.len() && parameters.len() <= 2 {
             best.offer(name, 25);
@@ -488,6 +497,19 @@ impl<'t> Namer<'t> {
         }
     }
 
+    /// `return a + (b - a) * t`.
+    fn blends(&self, function: FnId, from: Local, to: Local, share: Local) -> bool {
+        let is = |id, local| self.local(id) == Some(local);
+        self.census.returns(function).iter().any(|(_, values)| {
+            let &[value] = self.tree.list(*values) else { return false };
+            let Expr::Binary { op: Binary::Add, left, right } = self.bare(value) else { return false };
+            let Expr::Binary { op: Binary::Mul, left: way, right: part } = self.bare(right) else { return false };
+            let (way, part) = if is(way, share) { (part, way) } else { (way, part) };
+            is(left, from) && is(part, share)
+                && matches!(self.bare(way), Expr::Binary { op: Binary::Sub, left, right } if is(left, to) && is(right, from))
+        })
+    }
+
     fn done(&self, used: Use) -> Expr {
         match used.kind {
             Kind::Operand | Kind::Field | Kind::FieldSet | Kind::Receiver | Kind::Argument => self.tree.expr(used.node),
@@ -499,7 +521,7 @@ impl<'t> Namer<'t> {
     pub(super) fn iterated(&self, statement: u32) -> Option<Id> {
         let Stmt::Each { values, .. } = self.tree.stmts[statement as usize] else { return None };
         let values = self.tree.list(values);
-        Some(match self.callee(super::uses::bare(self.tree, values[0])) {
+        Some(match self.callee(values[0]) {
             Some(("", "pairs" | "ipairs" | "next")) => *self.arguments(values[0]).first()?,
             _ if values.len() > 1 && own::member(self, values[0]) == Some(("", "next")) => values[1],
             _ => values[0],
@@ -518,7 +540,7 @@ impl<'t> Namer<'t> {
         let Stmt::Each { values, .. } = self.tree.stmts[statement as usize] else { return };
         let first = self.tree.list(values)[0];
         if index == 0 {
-            let counts = self.callee(super::uses::bare(self.tree, first)) == Some(("", "ipairs"))
+            let counts = self.callee(first) == Some(("", "ipairs"))
                 || self.children(statement).is_some()
                 || self.census.uses(local).iter().any(|used| used.kind == Kind::Operand && matches!(self.tree.expr(used.node),
                     Expr::Binary { op, .. } if !matches!(op, Binary::Equal | Binary::NotEqual | Binary::Concat)));

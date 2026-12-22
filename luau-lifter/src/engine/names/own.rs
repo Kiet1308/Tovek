@@ -280,6 +280,10 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
     }
     if let Is::Field { base, key } = of.is(callee) {
         let key = text(key);
+        // `require(script.Parent.GlobalConfig).get()`.
+        if matches!(key, "get" | "Get") && count == 0 && loads(of, base) {
+            return at(of, base, depth + 1).and_then(|own| made(words::camel(&own.name), 60));
+        }
         if key == "new" || key.starts_with("from") || key.starts_with("From")
             || matches!(key, "Angles" | "lookAt" | "lookAlong")
         {

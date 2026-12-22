@@ -156,8 +156,7 @@ pub(super) fn type_like(name: &str) -> bool {
 }
 
 /// Words that say nothing about a thing but that it is there.
-const EMPTY_KEYS: [&str; 12] =
-    ["value", "val", "v", "data", "item", "key", "index", "self", "type", "result", "arg", "n"];
+const VAGUE_KEYS: [&str; 9] = ["value", "val", "data", "item", "key", "index", "type", "result", "arg"];
 
 /// What a value stored under `key` is called: without the private `_` and the
 /// number of a type or a place (`BackgroundColor3`, `icon_0`). `Err` for a key
@@ -166,7 +165,7 @@ pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
     let name = camel(key.trim_start_matches('_')).ok_or(None)?;
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
     let name = if stem.len() >= 2 && !keyword(stem) { stem.to_owned() } else { name };
-    if EMPTY_KEYS.contains(&name.as_str()) {
+    if VAGUE_KEYS.contains(&name.as_str()) {
         Err(Some(name))
     } else if name.len() < 2 || shouts(key) {
         Err(None)

@@ -175,6 +175,8 @@ pub(super) struct Census<'t> {
     returns: Vec<(u32, List)>,
     /// `{ __index = value }`.
     pub indexed: Vec<Id>,
+    /// When each counting loop starts.
+    pub counters: Vec<u32>,
     pub vectors: bool,
     open: Vec<Local>,
     stack: Vec<Id>,
@@ -245,6 +247,7 @@ impl<'t> Census<'t> {
             defined: Vec::new(),
             returns: Vec::new(),
             indexed: Vec::new(),
+            counters: Vec::new(),
             vectors: false,
             open: Vec::new(),
             stack: Vec::new(),
@@ -286,6 +289,7 @@ impl<'t> Census<'t> {
         }
         self.noted = Vec::new();
         self.returns.sort_by_key(|&(function, _)| function);
+        self.counters.sort_unstable();
     }
 
     /// What the `return`s of a function give, in their order.
@@ -465,6 +469,7 @@ impl<'t> Census<'t> {
                 }
                 self.drain();
                 self.each(&[local], body, |_| Home::Counter(node.0));
+                self.counters.push(self.bindings[local.index()].visible);
             }
             Stmt::Each { names, values, body } => {
                 for (slot, &value) in tree.list(values).iter().enumerate() {
@@ -505,7 +510,7 @@ impl<'t> Census<'t> {
     /// Which value target `index` of `count` gets.
     fn assigned(&mut self, local: Local, node: Id, index: usize, count: usize, values: &[Id], flags: u8) {
         let Some(last) = values.len().checked_sub(1) else { return self.set(local, NONE, node, 0, flags) };
-        let open = matches!(self.tree.expr(values[last]), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg);
+        let open = matches!(self.tree.expr(bare(self.tree, values[last])), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg);
         if index < last || index == last && !(open && count > values.len()) {
             self.set(local, values[index], node, 0, flags);
         } else if open {

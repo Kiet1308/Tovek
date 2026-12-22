@@ -6,9 +6,8 @@
 //! the table treat theirs.
 
 use super::{
-    Input, Namer,
+    Namer,
     own::{Is, Values},
-    types,
     uses::{Kind, Place, Use},
     words,
 };
@@ -34,19 +33,15 @@ struct Definition {
 const COLON: u8 = 1;
 const DOT: u8 = 2;
 
-/// Beside [`crate::engine::tree::Tree::functions`].
-pub(super) fn receivers(namer: &Namer<'_>, input: &Input<'_>) -> Vec<Receiver> {
+/// Beside [`crate::engine::tree::Tree::functions`]; and the paths to all classes.
+pub(super) fn receivers(namer: &Namer<'_>) -> (Vec<Receiver>, Vec<u64>) {
     let mut receivers = vec![Receiver::None; namer.tree.functions.len()];
     let mut definitions = definitions(namer);
-    if definitions.is_empty() {
-        return receivers;
-    }
     let script = Script::of(namer);
     definitions.sort_by_key(|definition| definition.owner);
     for group in definitions.chunk_by(|a, b| a.owner == b.owner) {
         for (definition, takes) in group.iter().zip(script.judge(namer, group)) {
-            let typed = namer.receiver(definition.function).is_none_or(|local| types::is_typed(namer, input, local));
-            receivers[definition.function.index()] = if typed || !takes && !namer.has_private(definition.function) {
+            receivers[definition.function.index()] = if !takes && !namer.has_private(definition.function) {
                 Receiver::None
             } else if takes && namer.written_with_colon(definition.function) {
                 Receiver::Method
@@ -55,7 +50,7 @@ pub(super) fn receivers(namer: &Namer<'_>, input: &Input<'_>) -> Vec<Receiver> {
             };
         }
     }
-    receivers
+    (receivers, script.classes)
 }
 
 fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
@@ -63,7 +58,8 @@ fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
     let mut definitions: Vec<_> = functions.filter_map(|(index, made)| {
         let function = FnId(index as u32);
         let (owner, name, entry) = match made.place {
-            Place::Field(base, name) => (namer.path(base)?, name, false),
+            // `t[k].name`: a table nothing else is known of.
+            Place::Field(base, name) => (namer.path(base).unwrap_or(u64::from(base.0)), name, false),
             // Until the variable of the table is known: the table itself.
             Place::Entry(table, name) => (u64::from(table.0), name, true),
             _ => return None,
@@ -100,6 +96,10 @@ fn local_path(local: Local) -> u64 {
 }
 
 impl Namer<'_> {
+    pub(super) fn is_class(&self, local: Local) -> bool {
+        self.classes.binary_search(&local_path(local)).is_ok()
+    }
+
     fn path(&self, id: Id) -> Option<u64> {
         let mut names = Vec::new();
         let mut at = id;
@@ -290,7 +290,7 @@ impl Script {
                 let by_colon = called == COLON;
                 match name {
                     "__index" | "__newindex" | "__call" | "__tostring" | "__len" | "__iter" | "__unm" | "__close" => Some(true),
-                    _ if name.starts_with("__") => Some(false),
+                    "__eq" | "__lt" | "__le" | "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow" | "__concat" => Some(false),
                     "new" | "New" | "create" | "Create" if !by_colon => Some(false),
                     _ if by_colon || sibling && (class || !other) => {
                         proven = true;
@@ -343,11 +343,12 @@ impl Namer<'_> {
     }
 
     /// A parameter that is stored into again, was called something else or has a
-    /// type of its own is no `self`.
+    /// type to be written is no `self`.
     fn can_be_self(&self, local: Local) -> bool {
         let variable = &self.tree.locals[local.index()];
         let recorded = variable.debug.checked_sub(1).map(|name| self.tree.text(self.strings, Text(name)));
-        self.census.bindings[local.index()].stores == 1 && recorded.is_none_or(|name| name == b"self") && variable.hint == 0
+        self.census.bindings[local.index()].stores == 1 && recorded.is_none_or(|name| name == b"self")
+            && self.annotation(local).is_none()
     }
 
     /// A function in a field whose first parameter has private fields takes an

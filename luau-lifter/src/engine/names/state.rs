@@ -6,10 +6,10 @@
 use super::{
     Agreed, Best, Namer, Word,
     own::{self, Is, Own, Values},
-    uses::{BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use, bare},
+    uses::{BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use},
     words,
 };
-use crate::engine::tree::{Binary, Expr, Id, Key, Local, NONE, Stmt, Unary};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Unary};
 
 /// Only the same source of time can tell how long something took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +115,8 @@ impl<'t> Namer<'t> {
         } else {
             Some(other).filter(|other| rank >= super::SETTLED && *other != "state").and_then(|state| words::kept(&("set".to_owned() + &words::capitalized(state))))
         };
-        Some(name.map_or(Own { rank: 70, ..own }, |name| Own { name: name.into(), rank: 95, noun: true }))
+        // Open to what the next round knows of the other one.
+        Some(name.map_or(Own { rank: own::MEANINGFUL - 1, ..own }, |name| Own { name: name.into(), rank: 95, noun: true }))
     }
 
     /// What the one value of a variable is worth beside its own name.
@@ -128,7 +129,7 @@ impl<'t> Namer<'t> {
                     if let Some(class) = self.arguments(value).get(1).and_then(|&meta| self.text_of(meta)) {
                         best.offer(class, 92);
                     }
-                    if self.is_built(local) {
+                    if self.is_built(local, value) {
                         best.offer("self", 59);
                     }
                 }
@@ -160,8 +161,11 @@ impl<'t> Namer<'t> {
                 self.member_of_module(local, base, name, best);
             }
             Expr::Local(source) => {
+                let store = self.stores(local).find(|store| store.node == value).expect("the one that made it");
                 let (name, rank) = self.name(source);
-                if rank != 0 && !matches!(name, "_" | "self") && self.census.bindings[source.index()].stores == 1 {
+                if !store.has(DECLARED) {
+                    self.copies(local, source, store.has(BREAKS) && store.has(LOOP), best);
+                } else if rank != 0 && !matches!(name, "_" | "self") && self.census.bindings[source.index()].stores == 1 {
                     best.offer(name.to_owned(), rank.min(60) - 1);
                 }
             }
@@ -193,7 +197,7 @@ impl<'t> Namer<'t> {
 
     /// `local New = Fusion.New`: a field of a loaded module keeps its spelling
     /// in the head of a script.
-    fn member_of_module(&self, local: Local, base: Id, name: crate::engine::tree::Text, best: &mut Best) {
+    fn member_of_module(&self, local: Local, base: Id, name: Text, best: &mut Best) {
         let name = self.text(name);
         let module = self.local(base).map_or(base, |module| self.census.bindings[module.index()].only);
         if name.starts_with(words::upper) && self.census.bindings[local.index()].home == (Home::Local { top: true })
@@ -240,11 +244,11 @@ impl<'t> Namer<'t> {
     }
 
     /// `setmetatable({}, Class)` that its function returns: the `self` of a
-    /// constructor. Not where a closure has it, whose own `self` it would hide.
-    fn is_built(&self, local: Local) -> bool {
-        let binding = &self.census.bindings[local.index()];
-        binding.function != 0 && self.census.uses(local).iter().all(|used| used.function == binding.function)
-            && self.census.uses(local).iter().any(|used| used.kind == Kind::Returned)
+    /// constructor. `by` is the call that gives it the metatable.
+    fn is_built(&self, local: Local, by: Id) -> bool {
+        let function = self.census.bindings[local.index()].function;
+        function != 0 && (self.census.uses(local).iter().any(|used| used.kind == Kind::Returned)
+            || self.census.returns(FnId(function)).iter().any(|(_, values)| self.tree.list(*values) == [by]))
     }
 
     // ---- roles of variables that change
@@ -269,9 +273,9 @@ impl<'t> Namer<'t> {
             Expr::Unary { op: Unary::Minus, value } if is(value) => Some(Step::Same),
             Expr::Field { base, .. } | Expr::Index { base, .. } if is(base) => Some(Step::Same),
             Expr::Call { .. } => {
-                let arguments = self.arguments(bare(self.tree, store.node));
+                let arguments = self.arguments(store.node);
                 let at = arguments.iter().position(|&argument| is(argument))?;
-                match (self.callee(bare(self.tree, store.node)), arguments) {
+                match (self.callee(store.node), arguments) {
                     (Some(("math", kind @ ("max" | "min"))), &[a, b]) => {
                         Some(Step::Extreme(if kind == "max" { "max" } else { "min" }, if at == 0 { b } else { a }))
                     }
@@ -279,7 +283,7 @@ impl<'t> Namer<'t> {
                 }
             }
             Expr::Method { object, .. } => {
-                (is(object) || self.arguments(bare(self.tree, store.node)).iter().any(|&argument| is(argument))).then_some(Step::Same)
+                (is(object) || self.arguments(store.node).iter().any(|&argument| is(argument))).then_some(Step::Same)
             }
             Expr::Local(source) if source == local => Some(Step::Same),
             _ => None,
@@ -340,8 +344,12 @@ impl<'t> Namer<'t> {
             if let Some(place) = place {
                 best.offer(place, 46);
             } else if sums.is_empty() && debits == 0 {
-                let counts = self.census.uses(local).iter().any(|used| used.kind == Kind::Key);
-                best.offer(if counts { "i" } else { "count" }, 46);
+                let indexes = self.census.uses(local).iter().any(|used| used.kind == Kind::Key);
+                // A loop below it that counts is the better `i`.
+                let binding = &self.census.bindings[local.index()];
+                let counters = &self.census.counters;
+                let shared = counters.get(counters.partition_point(|&at| at < binding.visible)).is_some_and(|&at| at < binding.end);
+                best.offer(if !indexes { "count" } else if shared { "index" } else { "i" }, 46);
             } else {
                 // What only ever adds the time of a frame is the time gone by.
                 let frames = !sums.is_empty() && units == 0 && sums.iter().all(|&value| self.local(value)
@@ -463,7 +471,7 @@ impl<'t> Namer<'t> {
 
     fn clock(&self, value: Id, depth: u32) -> Option<Clock> {
         match self.bare(value) {
-            Expr::Call { count: 0, .. } => match self.callee(bare(self.tree, value))? {
+            Expr::Call { count: 0, .. } => match self.callee(value)? {
                 ("", "tick") => Some(Clock::Tick),
                 ("", "time") => Some(Clock::Time),
                 ("os", "clock") => Some(Clock::Process),
@@ -547,31 +555,30 @@ impl<'t> Namer<'t> {
         if let Some(Some(name)) = name.on() && !dynamic {
             best.offer(name, 75);
         }
-        // `return { Penalty = class }`.
-        let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored);
-        if let Some(used) = stored.next() && stored.next().is_none() {
-            let key = self.text(used.text());
-            if words::type_like(key) && !key.starts_with("__") {
-                best.offer(key.to_owned(), 97);
-            }
-        }
         if let Some(name) = self.behind_public(uses) {
             best.offer(name, 90);
         }
-        if uses.iter().any(|used| used.kind == Kind::Argument && used.slot == 0 && self.callee(used.node) == Some(("", "setmetatable")))
-            && self.is_built(local)
+        if uses.iter().any(|used| used.kind == Kind::Argument && used.slot == 0
+            && self.callee(used.node) == Some(("", "setmetatable")) && self.is_built(local, used.node))
         {
             best.offer("self", 59);
         }
         if !items.is_empty() && items.iter().all(|item| item.key != Key::Next && self.callee(item.value) == Some(("", "require"))) {
             best.offer(self.folder(items.iter().map(|item| self.arguments(item.value)[0])), 45);
         }
-        if empty && uses.iter().any(|used| match used.kind {
-            Kind::Receiver => true,
-            Kind::Argument => used.slot == 1 && self.callee(used.node) == Some(("", "setmetatable")),
-            _ => false,
-        }) {
+        // `{ __mode = "k" }` is a metatable and no class.
+        let function = |value: Id| value != NONE && matches!(self.tree.expr(value), Expr::Function(_));
+        let functions = items.iter().any(|item| function(item.value))
+            || uses.iter().any(|used| used.kind == Kind::FieldSet && function(used.other));
+        if functions && self.is_class(local) || empty && (self.is_class(local) || uses.iter().any(|used| used.kind == Kind::Receiver)) {
             best.offer("class", 34);
+        }
+        if functions {
+            // `return { Penalty = class }`.
+            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && self.text(used.text()) != "__index");
+            if let Some(used) = stored.next() && stored.next().is_none() && words::type_like(self.text(used.text())) {
+                best.offer(self.text(used.text()).to_owned(), 97);
+            }
         }
         self.filled(uses, empty, best);
     }
@@ -677,7 +684,7 @@ impl<'t> Namer<'t> {
                 continue;
             }
             truths += u32::from(self.bare(value) == Expr::True);
-            let made = matches!(self.bare(value), Expr::Call { .. }) && matches!(self.callee(bare(self.tree, value)), Some((_, "createElement")));
+            let made = matches!(self.bare(value), Expr::Call { .. }) && matches!(self.callee(value), Some((_, "createElement")));
             elements += if made { 1 + u32::from(used.has(LOOP)) } else { 0 };
             values.note(fill(value));
             if let Some(key) = key {
@@ -715,7 +722,7 @@ impl<'t> Namer<'t> {
             best.offer("values", 30);
         }
         if looped && uses.iter().any(|used| used.kind == Kind::Returned && !used.has(THROUGH)) {
-            best.offer("result", 29);
+            best.offer("result", 33);
         }
         if empty && !uses.iter().any(|used| matches!(used.kind, Kind::Field | Kind::FieldSet)) && uses.iter().any(|used| used.kind == Kind::Index) {
             if uses.iter().any(|used| used.kind == Kind::Length) {

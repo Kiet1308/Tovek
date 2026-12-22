@@ -3,9 +3,9 @@
 //! and recorded hints prove nothing, and an unknown value leaves the function
 //! without a type: a wrong one misleads and fails strict checks.
 
-use super::{Input, Namer, own::text, uses::Home};
+use super::{Namer, own::text, uses::Home};
 use crate::{
-    deserializer::function::*,
+    deserializer::{chunk::Chunk, function::*},
     engine::tree::{Binary, Expr, FnId, Id, Local, Text, Tree, Unary},
 };
 
@@ -24,7 +24,7 @@ pub(super) struct Annotations {
     pub results: Vec<(FnId, String)>,
 }
 
-pub(super) fn annotations(namer: &Namer<'_>, input: &Input<'_>) -> Annotations {
+pub(super) fn annotations(namer: &Namer<'_>) -> Annotations {
     let mut annotations = Annotations::default();
     // A global is what the host put there if the script stores nothing in it
     // and does not reach for its environment.
@@ -32,14 +32,9 @@ pub(super) fn annotations(namer: &Namer<'_>, input: &Input<'_>) -> Annotations {
         .any(|&(name, _)| matches!(namer.tree.text(namer.strings, name), b"getfenv" | b"setfenv"));
     let trusted = |name| !environment && !namer.census.defined.iter().any(|&(defined, _)| defined == name);
     for (index, function) in namer.tree.functions.iter().enumerate() {
-        let recorded = input.chunk.functions.get(function.proto as usize).and_then(|proto| proto.type_info.as_ref());
-        if let Some(types) = recorded.map(|info| &info.parameter_types)
-            && types.len() == function.parameters.len as usize
-        {
-            for (&tag, at) in types.iter().zip(function.parameters.range()) {
-                if let Some(name) = parameter(tag, input) {
-                    annotations.parameters.push((namer.tree.bindings[at], name));
-                }
+        for &local in &namer.tree.bindings[function.parameters.range()] {
+            if let Some(name) = namer.annotation(local) {
+                annotations.parameters.push((local, name));
             }
         }
         // The script itself has no place for a type.
@@ -52,7 +47,7 @@ pub(super) fn annotations(namer: &Namer<'_>, input: &Input<'_>) -> Annotations {
 
 /// Only types the bytecode keeps whole: of a table or a function it knows no
 /// more than that.
-fn parameter(tag: u8, input: &Input<'_>) -> Option<String> {
+fn parameter(tag: u8, chunk: &Chunk<'_>) -> Option<String> {
     let name = match tag & !LBC_TYPE_OPTIONAL_BIT {
         LBC_TYPE_NIL => return Some("nil".to_owned()),
         LBC_TYPE_BOOLEAN => "boolean",
@@ -63,7 +58,7 @@ fn parameter(tag: u8, input: &Input<'_>) -> Option<String> {
         LBC_TYPE_THREAD => "thread",
         tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
             let index = tag - LBC_TYPE_TAGGED_USERDATA_BASE;
-            let (_, name) = input.chunk.userdata_type_names.iter().find(|(at, _)| *at == index)?;
+            let (_, name) = chunk.userdata_type_names.iter().find(|(at, _)| *at == index)?;
             if !super::words::legal(name) {
                 return None;
             }
@@ -75,7 +70,7 @@ fn parameter(tag: u8, input: &Input<'_>) -> Option<String> {
 }
 
 /// What a recorded type calls a parameter nothing else names.
-pub(super) fn hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
+fn hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
     Some(match tag & !LBC_TYPE_OPTIONAL_BIT {
         LBC_TYPE_BOOLEAN => "flag".to_owned(),
         LBC_TYPE_VECTOR => "vector3".to_owned(),
@@ -186,12 +181,26 @@ fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
     }
 }
 
-/// Whether a parameter is of a type a colon could not write.
-pub(super) fn is_typed(namer: &Namer<'_>, input: &Input<'_>, local: Local) -> bool {
-    let binding = &namer.census.bindings[local.index()];
-    let Home::Parameter(index) = binding.home else { return false };
-    let function = &namer.tree.functions[binding.function as usize];
-    input.chunk.functions.get(function.proto as usize).and_then(|proto| proto.type_info.as_ref())
-        .filter(|info| info.parameter_types.len() == function.parameters.len as usize)
-        .is_some_and(|info| parameter(info.parameter_types[usize::from(index)], input).is_some())
+impl Namer<'_> {
+    /// The recorded type of a parameter.
+    fn tag(&self, local: Local) -> Option<u8> {
+        let binding = &self.census.bindings[local.index()];
+        let Home::Parameter(index) = binding.home else { return None };
+        let function = &self.tree.functions[binding.function as usize];
+        let types = &self.chunk.functions.get(function.proto as usize)?.type_info.as_ref()?.parameter_types;
+        (types.len() == function.parameters.len as usize).then(|| types[usize::from(index)])
+    }
+
+    /// The type that is written behind a parameter.
+    pub(super) fn annotation(&self, local: Local) -> Option<String> {
+        parameter(self.tag(local)?, self.chunk)
+    }
+
+    /// What its recorded type calls a variable nothing else names.
+    pub(super) fn type_word(&self, local: Local) -> Option<String> {
+        match self.tree.locals[local.index()].hint {
+            0 => hint(self.tag(local)?, &self.chunk.userdata_type_names),
+            hint => Some(self.text(Text(hint - 1)).to_owned()),
+        }
+    }
 }
