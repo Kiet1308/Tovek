@@ -24,8 +24,10 @@ pub(super) fn tap(chunk: &Chunk, body: &ast::Block) -> Option<Result<DecompileAr
 pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<String, String> {
     let (mode, compact) = mode.strip_suffix("+compact").map_or((mode, false), |mode| (mode, true));
     let seen = mode == "print-seen";
-    let options = crate::DecompileOptions { compact_style: compact, emit_binding_provenance: seen, ..Default::default() };
-    let request = Request { script_name: name, settings: options.into(), analysis: seen, ..Request::new(bytecode, key) };
+    let options =
+        crate::DecompileOptions { compact_style: compact, emit_binding_provenance: seen, ..Default::default() };
+    let request =
+        Request { script_name: name, settings: options.into(), analysis: seen, ..Request::new(bytecode, key) };
     TAP.set(match mode {
         "old" => None,
         "bridge" => Some(bridged),
@@ -78,7 +80,8 @@ fn spelled(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
                 _ => continue,
             },
             Expr::Call { callee, args, count, .. } => {
-                let args: Option<Vec<f64>> = tree.list(List { start: args, len: count.into() }).iter().map(|&arg| number(arg)).collect();
+                let args: Option<Vec<f64>> =
+                    tree.list(List { start: args, len: count.into() }).iter().map(|&arg| number(arg)).collect();
                 match (args.as_deref(), member(callee, b"math"), member(callee, b"Vector3")) {
                     (Some(&[degrees]), Some(b"rad"), _) => degrees * (PI / 180.0),
                     (Some(&[x, y, z]), _, Some(b"new")) => {
@@ -95,10 +98,11 @@ fn spelled(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
         math |= !matches!(tree.exprs[at], Expr::Binary { op: Binary::Div, .. });
         tree.exprs[at] = Expr::Number(folded);
     }
-    let numbers = chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match constant {
-        crate::deserializer::constant::Constant::Number(number) => Some(*number),
-        _ => None,
-    });
+    let numbers =
+        chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match constant {
+            crate::deserializer::constant::Constant::Number(number) => Some(*number),
+            _ => None,
+        });
     let spelling = print::Spelling::new(math, vector, false, numbers);
     print::print(&tree, &names, &chunk.string_table, &spelling, usize::MAX).ok_or("too long".into())
 }
@@ -113,15 +117,16 @@ fn seen_alike(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     let plain = print::print(&tree, &names, &chunk.string_table, &spelling, usize::MAX).ok_or("too long")?;
     let (text, events) =
         print::print_seen(&tree, &names, &chunk.string_table, &spelling, usize::MAX, false).ok_or("too long")?;
-    let (old, occurrences, map) =
-        ast::formatter::format_with_emission_map(body, Default::default(), true).map_err(|_| "the old printer fails")?;
+    let (old, occurrences, map) = ast::formatter::format_with_emission_map(body, Default::default(), true)
+        .map_err(|_| "the old printer fails")?;
     if text != plain {
         return Err("an observer changes the text".into());
     }
     if text != old.replace(" -- parallel", "") {
         return Err("another text than the old one".into());
     }
-    let position = |at: SourcePosition| Position { byte: at.byte_offset, line: at.line_one_based, column: at.column_one_based };
+    let position =
+        |at: SourcePosition| Position { byte: at.byte_offset, line: at.line_one_based, column: at.column_one_based };
     let ends = |span: SourceSpan| (position(span.start), position(span.end));
     let (mut functions, mut calls, mut variables, mut comments) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for event in events {
@@ -191,11 +196,14 @@ pub fn report() -> Option<String> {
 fn timed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     let bridge::Bridged { tree, names, .. } = bridge::bridge(body, &chunk.string_table)?;
     let best = |print: &dyn Fn() -> String| {
-        (0..7).map(|_| {
-            let start = Instant::now();
-            std::hint::black_box(print());
-            start.elapsed().as_nanos() as u64
-        }).min().unwrap_or(0)
+        (0..7)
+            .map(|_| {
+                let start = Instant::now();
+                std::hint::black_box(print());
+                start.elapsed().as_nanos() as u64
+            })
+            .min()
+            .unwrap_or(0)
     };
     let length = body.to_string().len();
     let old = best(&|| {
@@ -222,7 +230,11 @@ fn bridged(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
         }
     }
     let ordered = tree.parts.is_sorted_by_key(|&(call, part, _)| (call, part));
-    if !ordered || names.of.len() != tree.locals.len() || tree.expr_lines.len() != tree.exprs.len() || tree.stmt_lines.len() != tree.stmts.len() {
+    if !ordered
+        || names.of.len() != tree.locals.len()
+        || tree.expr_lines.len() != tree.exprs.len()
+        || tree.stmt_lines.len() != tree.stmts.len()
+    {
         return Err("the tables of the tree do not fit each other".into());
     }
     Ok(format!("{} expressions, {} statements, {} locals", tree.exprs.len(), tree.stmts.len(), tree.locals.len()))

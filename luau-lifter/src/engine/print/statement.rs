@@ -38,11 +38,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 }
             }
             let join = self.join(at..range.end);
-            let next = at + match join {
-                None => 1,
-                Some(Join::Function) => 2,
-                Some(Join::Names(count) | Join::Shift(count)) => count,
-            };
+            let next = at
+                + match join {
+                    None => 1,
+                    Some(Join::Function) => 2,
+                    Some(Join::Names(count) | Join::Shift(count)) => count,
+                };
             line = if next < range.end { self.source.first(next) } else { 0 };
             self.at.next = if next < range.end { line } else { outer.saturating_sub(1) };
             // A statement in a function stands in the middle of another one.
@@ -51,7 +52,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             match join {
                 None => self.statement(at)?,
                 Some(Join::Function) => {
-                    let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) = (self.tree.stmts[at], self.tree.stmts[at + 1])
+                    let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) =
+                        (self.tree.stmts[at], self.tree.stmts[at + 1])
                     else {
                         unreachable!("joined as a function")
                     };
@@ -104,7 +106,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// Control flow and functions read better with blank lines around them.
     fn is_large(&self, at: usize) -> bool {
         match self.tree.stmts[at] {
-            Stmt::If { .. } | Stmt::Do(_) | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. } => true,
+            Stmt::If { .. }
+            | Stmt::Do(_)
+            | Stmt::While { .. }
+            | Stmt::Repeat { .. }
+            | Stmt::Count { .. }
+            | Stmt::Each { .. } => true,
             Stmt::Declare { values, .. } | Stmt::Assign { values, .. } => {
                 self.tree.list(values).iter().any(|&value| matches!(self.tree.expr(value), Expr::Function(_)))
             }
@@ -116,7 +123,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// to the same.
     fn declared_bare(&self, at: usize) -> Option<List> {
         let Stmt::Declare { names, values } = self.tree.stmts[at] else { return None };
-        let bare = values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
+        let bare =
+            values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
         bare.then_some(names)
     }
 
@@ -130,10 +138,15 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 let line = self.tree.lines_at(start).first;
                 let mut width = 0;
                 let count = range.clone().take_while(|&at| {
-                    line != 0 && self.tree.lines_at(at).first == line && self.declared_bare(at).is_some_and(|names| {
-                        width += self.tree.bindings[names.range()].iter().map(|&name| self.name(name).len() + 2).sum::<usize>();
-                        names.len == 1 && width <= SHORT_NAMES
-                    })
+                    line != 0
+                        && self.tree.lines_at(at).first == line
+                        && self.declared_bare(at).is_some_and(|names| {
+                            width += self.tree.bindings[names.range()]
+                                .iter()
+                                .map(|&name| self.name(name).len() + 2)
+                                .sum::<usize>();
+                            names.len == 1 && width <= SHORT_NAMES
+                        })
                 });
                 let count = count.count();
                 // The last of them may belong to the function after it.
@@ -150,7 +163,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if at + 1 >= end {
             return false;
         }
-        let (Some(names), Stmt::Assign { targets, values }) = (self.declared_bare(at), self.tree.stmts[at + 1]) else { return false };
+        let (Some(names), Stmt::Assign { targets, values }) = (self.declared_bare(at), self.tree.stmts[at + 1]) else {
+            return false;
+        };
         match (&self.tree.bindings[names.range()], self.tree.list(targets), self.tree.list(values)) {
             (&[name], &[target], &[value]) => {
                 self.tree.expr(target) == Expr::Local(name) && matches!(self.tree.expr(value), Expr::Function(_))
@@ -182,7 +197,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             let Some((to, from)) = copy(at) else { break };
             let name = self.name(from);
             width += self.name(to).len() + name.len() + if count == 0 { 3 } else { 4 };
-            if to != chain[count] || width > SHORT_NAMES || chain[..=count].iter().any(|&old| old == from || self.name(old) == name) {
+            if to != chain[count]
+                || width > SHORT_NAMES
+                || chain[..=count].iter().any(|&old| old == from || self.name(old) == name)
+            {
                 break;
             }
             count += 1;
@@ -206,7 +224,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             for at in range.clone() {
                 let Stmt::Assign { targets, values } = self.tree.stmts[at] else { unreachable!("joined as copies") };
                 let side = if role == Role::Target { targets } else { values };
-                let Expr::Local(local) = self.tree.expr(self.tree.list(side)[0]) else { unreachable!("joined as copies") };
+                let Expr::Local(local) = self.tree.expr(self.tree.list(side)[0]) else {
+                    unreachable!("joined as copies")
+                };
                 self.comma(at != range.start);
                 self.local(local, role);
             }
@@ -268,8 +288,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         loop {
             id = match self.tree.expr(id) {
                 Expr::Number(number) => return self.spelling.of(number, place).may_be_called(number),
-                Expr::Nil | Expr::True | Expr::False | Expr::Integer(_) | Expr::String(_) | Expr::Table { .. }
-                | Expr::Function(_) | Expr::VarArg => return false,
+                Expr::Nil
+                | Expr::True
+                | Expr::False
+                | Expr::Integer(_)
+                | Expr::String(_)
+                | Expr::Table { .. }
+                | Expr::Function(_)
+                | Expr::VarArg => return false,
                 Expr::Unary { op, value } if !self.unary_groups(op, value) => value,
                 Expr::Binary { op, left, right } if !self.groups(op, left, right).1 => {
                     place = Place::of(op);
@@ -300,11 +326,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.put("= ");
                 return self.hanging(value);
             }
-            Stmt::Call(call) => return match self.tree.expr(call) {
-                // A string is no statement.
-                Expr::Method { .. } => self.method(call, false),
-                _ => self.value(call),
-            },
+            Stmt::Call(call) => {
+                return match self.tree.expr(call) {
+                    // A string is no statement.
+                    Expr::Method { .. } => self.method(call, false),
+                    _ => self.value(call),
+                };
+            }
             Stmt::If { arms, other } => return self.branch(arms, other),
             Stmt::Do(body) => {
                 self.put("do");
@@ -424,14 +452,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// `next, t, nil` is `next, t`. A call before the nils gives one value.
     fn iterated(&mut self, values: List) -> Print {
         let all = self.tree.list(values);
-        let shown = all.iter().rposition(|&value| self.tree.expr(value) != Expr::Nil).map_or(1, |last| last + 1).min(all.len());
+        let shown =
+            all.iter().rposition(|&value| self.tree.expr(value) != Expr::Nil).map_or(1, |last| last + 1).min(all.len());
         for (at, &value) in all[..shown].iter().enumerate() {
             self.comma(at != 0);
             let last = at + 1 == shown;
             if last && shown == all.len() {
                 self.filling_value(value)?;
             } else {
-                let many = matches!(self.tree.expr(self.tree.bare(value)), Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg);
+                let many = matches!(
+                    self.tree.expr(self.tree.bare(value)),
+                    Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg
+                );
                 self.grouped(last && many && !self.gives_one_list(value), value)?;
             }
         }
@@ -569,7 +601,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let Expr::Function(function) = self.tree.expr(value) else { return false };
         match self.tree.expr(target) {
             Expr::Local(_) => return self.tree.functions[function.index()].name != 0,
-            Expr::Field { name, .. } if matches!(self.text_of(name), b"OnClientInvoke" | b"OnServerInvoke" | b"OnIncomingMessage") => {
+            Expr::Field { name, .. }
+                if matches!(self.text_of(name), b"OnClientInvoke" | b"OnServerInvoke" | b"OnIncomingMessage") =>
+            {
                 return false;
             }
             _ => {}

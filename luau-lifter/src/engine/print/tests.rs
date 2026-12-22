@@ -179,7 +179,12 @@ impl Build {
     }
 
     pub fn record(&self, entries: &[(&str, Id)]) -> Id {
-        self.items(&entries.iter().map(|&(name, value)| Item { key: Key::Name(self.text(name)), value, line: 0 }).collect::<Vec<_>>())
+        self.items(
+            &entries
+                .iter()
+                .map(|&(name, value)| Item { key: Key::Name(self.text(name)), value, line: 0 })
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// The last parameter may be `...`.
@@ -281,8 +286,11 @@ impl Build {
 
     pub fn spelled(&self, body: &[Line], spelling: &Spelling) -> String {
         self.finish(body);
-        let plain = self.with(|tree, names, strings| print(tree, names, strings, spelling, usize::MAX)).expect("no limit");
-        let seen = self.with(|tree, names, strings| print_seen(tree, names, strings, spelling, usize::MAX, false)).expect("no limit");
+        let plain =
+            self.with(|tree, names, strings| print(tree, names, strings, spelling, usize::MAX)).expect("no limit");
+        let seen = self
+            .with(|tree, names, strings| print_seen(tree, names, strings, spelling, usize::MAX, false))
+            .expect("no limit");
         assert_eq!(plain, seen.0, "an observer changes nothing");
         plain
     }

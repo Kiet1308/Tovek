@@ -25,15 +25,38 @@ fn texts(ids: impl Fn(&Build) -> Vec<Id>, spelling: &Spelling) -> Vec<String> {
     let ids = ids(&b);
     let lines: Vec<_> = ids.iter().map(|&id| b.give(&[id])).collect();
     let text = b.spelled(&lines, spelling);
-    let texts: Vec<_> = text.split("return ").skip(1).map(|text| text.trim_end_matches(['\n', ';']).to_owned()).collect();
+    let texts: Vec<_> =
+        text.split("return ").skip(1).map(|text| text.trim_end_matches(['\n', ';']).to_owned()).collect();
     assert_eq!(texts.len(), ids.len());
     texts
 }
 
 #[test]
 fn numbers_read_back_to_the_same_bits() {
-    let mut numbers = vec![0.0, -0.0, 1.0, -1.0, 0.1, 1e15, 1e16, 999999999999999.0, 1e100, 1e-5, 1e-7, 1.5e-7, f64::MAX, f64::MIN_POSITIVE,
-        f64::INFINITY, -f64::INFINITY, f64::NAN, -f64::NAN, PI, 9007199254740992.0, 0.5, 1.2345678901234568e20];
+    let mut numbers = vec![
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.1,
+        1e15,
+        1e16,
+        999999999999999.0,
+        1e100,
+        1e-5,
+        1e-7,
+        1.5e-7,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        f64::INFINITY,
+        -f64::INFINITY,
+        f64::NAN,
+        -f64::NAN,
+        PI,
+        9007199254740992.0,
+        0.5,
+        1.2345678901234568e20,
+    ];
     numbers.extend(bits(4000).map(f64::from_bits));
     numbers.extend(bits(4000).map(|bits| (bits as i64 >> (bits % 60)) as f64));
     let shown = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &Spelling::default());
@@ -48,7 +71,13 @@ fn numbers_read_back_to_the_same_bits() {
 #[test]
 fn strings_are_escaped_as_little_as_possible() {
     let mut strings: Vec<Vec<u8>> = [
-        "đăng nhập 7 ngày - ô_ngày_giờ ✓", "café\n1", "界\u{85}7\u{9f}8é", "\0\u{c}\t\r\n\"\\'0", "it's", "a\u{7f}1", "",
+        "đăng nhập 7 ngày - ô_ngày_giờ ✓",
+        "café\n1",
+        "界\u{85}7\u{9f}8é",
+        "\0\u{c}\t\r\n\"\\'0",
+        "it's",
+        "a\u{7f}1",
+        "",
     ]
     .iter()
     .map(|text| text.as_bytes().to_vec())
@@ -72,9 +101,16 @@ fn prose_stands_between_long_brackets() {
     assert_eq!(long("first a]]\nsecond b]=]\nc"), "[==[\nfirst a]]\nsecond b]=]\nc]==]");
     assert_eq!(long("first line\nsecond line\nc]"), "[=[\nfirst line\nsecond line\nc]]=]");
     // Not a pattern, a format, a few words, or what the lexer would change.
-    for quoted in ["\nPromise created at:\n\n", "first line\nsecond line\nthird line\n", "^.-\n(.-)\nsomething long",
-        "Value: %s\nanother long line\nend", "short\nlines\nhere", "a long first line\nonly two lines", "first line\r\nsecond line\nend",
-        "first line\nsecond line\n\0"] {
+    for quoted in [
+        "\nPromise created at:\n\n",
+        "first line\nsecond line\nthird line\n",
+        "^.-\n(.-)\nsomething long",
+        "Value: %s\nanother long line\nend",
+        "short\nlines\nhere",
+        "a long first line\nonly two lines",
+        "first line\r\nsecond line\nend",
+        "first line\nsecond line\n\0",
+    ] {
         assert!(long(quoted).starts_with('"'), "{quoted:?}");
     }
     // Every way brackets can stand in the text and at its end.
@@ -128,21 +164,52 @@ fn old_spelled(fractions: &ast::spell_constants::Fractions, number: f64, operand
     let value = if operand { ast::Binary::new(one(), literal(), ast::BinaryOperation::Mul).into() } else { literal() };
     let mut body = Block(vec![Return::new(vec![value]).into()]);
     fractions.spell(&mut body);
-    ast::library_constants::spell_library_constants(&mut body, ast::library_constants::Libraries { math, vector3: false });
+    ast::library_constants::spell_library_constants(
+        &mut body,
+        ast::library_constants::Libraries { math, vector3: false },
+    );
     body.to_string()["return ".len()..].to_owned()
 }
 
 #[test]
 fn folded_numbers_are_spelled_as_the_old_passes_do() {
-    let mut numbers = vec![PI, -PI, f64::INFINITY, -f64::INFINITY, 180.0 / PI, PI / 180.0, PI / 2.0, 1.57, 0.5, 90.0, 1e-9, 0.0, -0.0];
+    let mut numbers = vec![
+        PI,
+        -PI,
+        f64::INFINITY,
+        -f64::INFINITY,
+        180.0 / PI,
+        PI / 180.0,
+        PI / 2.0,
+        1.57,
+        0.5,
+        90.0,
+        1e-9,
+        0.0,
+        -0.0,
+    ];
     numbers.push(f64::from_bits((PI / 2.0).to_bits() + 1));
     numbers.extend((-1450..1450).map(|half| f64::from(half) / 2.0 * (PI / 180.0)));
     numbers.extend((-110..110).map(|turns| f64::from(turns) * PI));
-    for (p, q) in [(8, 11), (190, 255), (200, 255), (1492, 1920), (1178, 1920), (1, 3), (2, 3), (7, 15), (11, 60), (67, 60), (1, 240)] {
+    for (p, q) in [
+        (8, 11),
+        (190, 255),
+        (200, 255),
+        (1492, 1920),
+        (1178, 1920),
+        (1, 3),
+        (2, 3),
+        (7, 15),
+        (11, 60),
+        (67, 60),
+        (1, 240),
+    ] {
         numbers.push(f64::from(p) / f64::from(q));
         numbers.push(-f64::from(p) / f64::from(q));
     }
-    numbers.extend(bits(600).map(|bits| (bits % 5000) as f64 / (bits >> 40 & 1023) as f64).filter(|number| number.is_finite()));
+    numbers.extend(
+        bits(600).map(|bits| (bits % 5000) as f64 / (bits >> 40 & 1023) as f64).filter(|number| number.is_finite()),
+    );
     let fractions = ast::spell_constants::Fractions::of_constants(numbers.iter().copied());
     for math in [true, false] {
         let spelling = Spelling::new(math, Constructor::Create, false, numbers.iter().copied());
@@ -161,7 +228,8 @@ fn folded_numbers_are_spelled_as_the_old_passes_do() {
 #[test]
 fn fractions_take_the_denominator_the_source_had() {
     let over = |numbers: &[f64], number: f64| {
-        texts(|b| vec![b.number(number)], &Spelling::new(false, Constructor::Create, false, numbers.iter().copied())).remove(0)
+        texts(|b| vec![b.number(number)], &Spelling::new(false, Constructor::Create, false, numbers.iter().copied()))
+            .remove(0)
     };
     let alone = |number: f64| over(&[number], number);
     assert_eq!(alone(8.0 / 11.0), "8 / 11");
@@ -201,7 +269,10 @@ fn spellings_get_the_parentheses_they_need() {
     assert_eq!(shown(|b| b.index(b.global("t"), b.number(1.0 / 3.0))), "t[1 / 3]");
     let ends = |number: f64| {
         let b = Build::default();
-        let body = [b.assign(&[b.global("x")], &[b.number(number)]), b.run(b.call(b.or(&[b.global("f"), b.global("g")]), &[]))];
+        let body = [
+            b.assign(&[b.global("x")], &[b.number(number)]),
+            b.run(b.call(b.or(&[b.global("f"), b.global("g")]), &[])),
+        ];
         b.spelled(&body, &spelling).contains(";\n(f")
     };
     assert!(ends(PI) && ends(2.0 * PI) && ends(f64::INFINITY) && ends(PI / 6.0) && ends(180.0 / PI));
@@ -218,8 +289,14 @@ fn the_bits_a_library_takes_are_hexadecimal() {
     assert_eq!(shown("bit32.band", 65535.0), "bit32.band(x, 0xFFFF)");
     assert_eq!(shown("bit32.bxor", 4294967295.0), "bit32.bxor(x, 0xFFFFFFFF)");
     assert_eq!(shown("bit32.btest", 65536.0), "bit32.btest(x, 0x10000)");
-    for (name, number) in [("bit32.band", 7.0), ("bit32.band", 100.0), ("bit32.band", 4294967296.0), ("bit32.band", -1.0),
-        ("bit32.lshift", 255.0), ("bits.band", 255.0)] {
+    for (name, number) in [
+        ("bit32.band", 7.0),
+        ("bit32.band", 100.0),
+        ("bit32.band", 4294967296.0),
+        ("bit32.band", -1.0),
+        ("bit32.lshift", 255.0),
+        ("bits.band", 255.0),
+    ] {
         assert_eq!(shown(name, number), format!("{name}(x, {number})"));
     }
 }

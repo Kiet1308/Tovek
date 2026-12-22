@@ -199,10 +199,17 @@ pub(in crate::engine) enum Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::engine) enum What {
     /// `name`: the bytes that say what it is called or stored into.
-    Function { function: FnId, kind: Kind, name: Range<usize> },
+    Function {
+        function: FnId,
+        kind: Kind,
+        name: Range<usize>,
+    },
     /// A restored call.
     Call(Id),
-    Variable { local: Local, role: Role },
+    Variable {
+        local: Local,
+        role: Role,
+    },
     /// A comment about restored calls: the count beside the function they
     /// call, zero for the one beside such a call.
     Comment(u32),
@@ -219,8 +226,11 @@ pub(in crate::engine) fn comment(calls: u32) -> String {
 
 /// Lines and columns for byte ranges, in one walk over the text.
 fn locate(text: &str, events: Vec<(What, Range<usize>)>) -> Vec<Event> {
-    let mut marks: Vec<_> =
-        events.iter().enumerate().flat_map(|(at, (_, range))| [(range.start, 2 * at), (range.end, 2 * at + 1)]).collect();
+    let mut marks: Vec<_> = events
+        .iter()
+        .enumerate()
+        .flat_map(|(at, (_, range))| [(range.start, 2 * at), (range.end, 2 * at + 1)])
+        .collect();
     marks.sort_unstable();
     let mut done = vec![Position::default(); marks.len()];
     let mut here = Position { byte: 0, line: 1, column: 1 };
@@ -392,7 +402,13 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
     /// Prints into `room` columns, of which the last `spare` stay free. The
     /// text stays if it fits and is what would be printed there for good.
-    fn attempt(&mut self, mode: Mode, room: usize, spare: usize, print: impl FnOnce(&mut Self) -> Print) -> Result<Tried, Stop> {
+    fn attempt(
+        &mut self,
+        mode: Mode,
+        room: usize,
+        spare: usize,
+        print: impl FnOnce(&mut Self) -> Print,
+    ) -> Result<Tried, Stop> {
         debug_assert!(!self.trying());
         let (at, out, events) = (self.at, self.out.len(), self.events.len());
         let (work, chain, steps, rows) = (self.work.len(), self.chain.len(), self.steps.len(), self.rows.len());
@@ -424,7 +440,13 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     }
 
     /// Prints it if it can be laid out so in `room`; whether it was.
-    fn fits(&mut self, mode: Mode, room: usize, spare: usize, print: impl Fn(&mut Self) -> Print) -> Result<bool, Stop> {
+    fn fits(
+        &mut self,
+        mode: Mode,
+        room: usize,
+        spare: usize,
+        print: impl Fn(&mut Self) -> Print,
+    ) -> Result<bool, Stop> {
         Ok(match self.attempt(mode, room, spare, &print)? {
             Tried::Kept => true,
             Tried::Again => {

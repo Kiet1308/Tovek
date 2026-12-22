@@ -76,7 +76,8 @@ fn variables_declared_on_one_line_stay_together() {
 /// the lines of their stores.
 fn rows(lines: &[u32], value: impl Fn(&Build, usize) -> Id) -> String {
     let text = program(|b| {
-        let items: Vec<_> = lines.iter().enumerate().map(|(at, &line)| Item { key: Key::Next, value: value(b, at), line }).collect();
+        let items: Vec<_> =
+            lines.iter().enumerate().map(|(at, &line)| Item { key: Key::Next, value: value(b, at), line }).collect();
         vec![b.give(&[b.on(1, b.items(&items))])]
     });
     text.strip_prefix("return ").unwrap().to_owned()
@@ -143,7 +144,9 @@ fn constants_are_measured_to_what_follows() {
     assert!(text(tables, 5).contains("\treturn { { 1 }, { 2 } }\n"));
     assert!(text(tables, 9).contains("\treturn {\n\t\t{ 1 },\n"));
     // An entry that is no constant is stored on its own line, and has none.
-    assert!(text(|b| b.array(&[b.local("x"), b.array(&[]), b.number(1.0), b.number(2.0)]), 30).contains("{ x, {}, 1, 2 }"));
+    assert!(
+        text(|b| b.array(&[b.local("x"), b.array(&[]), b.number(1.0), b.number(2.0)]), 30).contains("{ x, {}, 1, 2 }")
+    );
 }
 
 #[test]
@@ -157,7 +160,8 @@ fn arguments_keep_their_lines() {
     assert_eq!(call(2, 1), "f(\n\tx,\n\t\"y\"\n)");
     assert_eq!(call(1, 1), "f(x, \"y\")");
     // One alone reads as well beside the call.
-    let one = |width: usize| value(|b| b.parts(b.on(1, b.call(b.global("f"), &[b.string("y".repeat(width))])), &[(0, 2)]));
+    let one =
+        |width: usize| value(|b| b.parts(b.on(1, b.call(b.global("f"), &[b.string("y".repeat(width))])), &[(0, 2)]));
     assert_eq!(one(5), "f(\"yyyyy\")");
     assert!(one(120).starts_with("f(\n\t\"yyy"));
     // Also in a call that is tried first.
@@ -242,7 +246,8 @@ fn a_function_on_one_line_stays_there() {
     let function = |b: &Build, body: Line, last: u32| {
         b.on(1, b.function_as(&["x"], &[(body.0, 1)], |f| f.lines = Lines { first: 1, last }))
     };
-    let mapped = |last: u32| value(|b| b.call(b.global("map"), &[b.global("t"), function(b, b.give(&[b.local("x")]), last)]));
+    let mapped =
+        |last: u32| value(|b| b.call(b.global("map"), &[b.global("t"), function(b, b.give(&[b.local("x")]), last)]));
     assert_eq!(mapped(1), "map(t, function(x) return x end)");
     assert_eq!(mapped(2), "map(t, function(x)\n\treturn x\nend)");
     // It fits the line it is tried on but not the one hundred columns.

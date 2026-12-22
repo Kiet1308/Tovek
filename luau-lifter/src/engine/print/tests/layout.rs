@@ -31,7 +31,10 @@ fn short_tables_of_single_words_stay_on_one_line() {
     assert_eq!(returned(|b| b.array(&numbers(b, 8))), "{ 1, 2, 3, 4, 5, 6, 7, 8 }");
     assert!(returned(|b| b.array(&numbers(b, 9))).starts_with("{\n\t1,\n"));
     let size = |b: &Build| b.call(b.path("UDim2.fromScale"), &[b.number(1.0), b.number(0.0)]);
-    assert_eq!(returned(|b| b.record(&[("Size", size(b)), ("Empty", b.array(&[]))])), "{ Size = UDim2.fromScale(1, 0), Empty = {} }");
+    assert_eq!(
+        returned(|b| b.record(&[("Size", size(b)), ("Empty", b.array(&[]))])),
+        "{ Size = UDim2.fromScale(1, 0), Empty = {} }"
+    );
     // A call in it holds thirty characters.
     let call = |b: &Build, width: usize| b.record(&[("a", b.call(b.global("f"), &[b.string("x".repeat(width))]))]);
     assert!(!returned(|b| call(b, 25)).contains('\n'));
@@ -41,10 +44,12 @@ fn short_tables_of_single_words_stay_on_one_line() {
         |b: &Build| b.record(&[("inner", b.record(&[("x", b.number(1.0))]))]),
         |b: &Build| b.record(&[("run", b.function(&[], &[]))]),
         |b: &Build| b.record(&[("x", b.binary(b.global("a"), Binary::Add, b.global("b")))]),
-        |b: &Build| b.items(&[
-            Item { key: Key::Next, value: b.number(1.0), line: 0 },
-            Item { key: Key::Name(b.text("x")), value: b.number(2.0), line: 0 },
-        ]),
+        |b: &Build| {
+            b.items(&[
+                Item { key: Key::Next, value: b.number(1.0), line: 0 },
+                Item { key: Key::Name(b.text("x")), value: b.number(2.0), line: 0 },
+            ])
+        },
     ] {
         assert!(returned(open).starts_with("{\n\t"));
     }
@@ -88,7 +93,10 @@ fn one_item_keeps_its_brackets() {
     let one = returned(|b| b.array(&[child(b, "only")]));
     assert!(one.starts_with("{ New({\n\t\tName") && one.ends_with("\n\t}) }"), "{one}");
     let two = returned(|b| b.array(&[child(b, "first"), child(b, "second")]));
-    assert!(two.starts_with("{\n\tNew({\n") && two.contains("\n\t}),\n\tNew({\n") && two.ends_with("\n\t}),\n}"), "{two}");
+    assert!(
+        two.starts_with("{\n\tNew({\n") && two.contains("\n\t}),\n\tNew({\n") && two.ends_with("\n\t}),\n}"),
+        "{two}"
+    );
 }
 
 #[test]
@@ -117,7 +125,8 @@ fn arguments_break_when_the_call_is_too_long() {
         nested(b, b.declare(&["font"], &[font]), 22)
     });
     assert!(font.contains("local font = Font.fromName(\"Montserrat\", Enum.FontWeight.ExtraBold)\n"), "{font}");
-    let wide = |b: &Build, last: Id| b.call(b.global("collect"), &[b.string("a".repeat(70)), b.string("b".repeat(70)), last]);
+    let wide =
+        |b: &Build, last: Id| b.call(b.global("collect"), &[b.string("a".repeat(70)), b.string("b".repeat(70)), last]);
     let two = |b: &Build| b.call(b.global("two"), &[]);
     let (a, z) = ("a".repeat(70), "b".repeat(70));
     assert_eq!(returned(|b| wide(b, two(b))), format!("collect(\n\t\"{a}\",\n\t\"{z}\",\n\ttwo()\n)"));
@@ -142,7 +151,9 @@ fn arguments_break_when_the_call_is_too_long() {
     });
     assert_eq!(broken, "new(name, {\n\tx,\n\tfunction()\n\t\tf()\n\tend,\n})");
     // Room after an argument that ends below is taken as it comes.
-    let after = returned(|b| b.call(b.global("on"), &[b.function(&[], &[b.step("f")]), b.string("x".repeat(110)), b.number(1.0)]));
+    let after = returned(|b| {
+        b.call(b.global("on"), &[b.function(&[], &[b.step("f")]), b.string("x".repeat(110)), b.number(1.0)])
+    });
     assert_eq!(after, format!("on(function()\n\tf()\nend, \"{}\", 1)", "x".repeat(110)));
 }
 
@@ -189,16 +200,21 @@ fn long_conditions_have_a_line_for_every_operand() {
         program(|b| vec![b.repeat_while(b.and(&[b.global("ready"), any(b)]), &[b.step("step")])]),
         format!("while\n\tready\n\tand (\n{inside}\n\t)\ndo\n\tstep()\nend")
     );
-    assert_eq!(program(|b| vec![b.branch(&[(b.not(any(b)), &[])], &[])]), format!("if\n\tnot (\n{inside}\n\t)\nthen\nend"));
+    assert_eq!(
+        program(|b| vec![b.branch(&[(b.not(any(b)), &[])], &[])]),
+        format!("if\n\tnot (\n{inside}\n\t)\nthen\nend")
+    );
     // `until` closes nothing.
     let until = program(|b| vec![(Stmt::Repeat { body: b.body(&[]), until: any(b) }, 0)]);
     assert!(until.starts_with("repeat\nuntil\n\tstate == ") && until.ends_with("HumanoidStateType.Jumping"), "{until}");
     // The keyword and the closer count.
-    let ends = |width: usize| program(|b| vec![b.branch(&[(b.or(&[b.global("a"), b.string("x".repeat(width))]), &[])], &[])]);
+    let ends =
+        |width: usize| program(|b| vec![b.branch(&[(b.or(&[b.global("a"), b.string("x".repeat(width))]), &[])], &[])]);
     assert!(ends(120 - "if a or \"\" then".len()).starts_with("if a or "));
     assert!(ends(121 - "if a or \"\" then".len()).starts_with("if\n\ta\n\tor "));
     // A comparison has no place to break.
-    let one = program(|b| vec![b.branch(&[(b.binary(b.global("a"), Binary::Equal, b.string("x".repeat(130))), &[])], &[])]);
+    let one =
+        program(|b| vec![b.branch(&[(b.binary(b.global("a"), Binary::Equal, b.string("x".repeat(130))), &[])], &[])]);
     assert!(one.starts_with("if a == \"xxx"), "{one}");
 }
 
@@ -220,7 +236,8 @@ fn a_group_is_measured_with_a_space_inside_its_parentheses() {
 #[test]
 fn a_value_too_long_for_its_line_hangs_from_its_operators() {
     let v = "v".repeat(40);
-    let sum = |b: &Build| b.binary(b.binary(long(b, "first"), Binary::Add, long(b, "second")), Binary::Sub, long(b, "third"));
+    let sum =
+        |b: &Build| b.binary(b.binary(long(b, "first"), Binary::Add, long(b, "second")), Binary::Sub, long(b, "third"));
     assert_eq!(
         program(|b| vec![b.declare(&["total"], &[sum(b)])]),
         format!("local total = first(\"{v}\")\n\t+ second(\"{v}\")\n\t- third(\"{v}\")")
@@ -312,7 +329,10 @@ fn blank_lines_surround_what_has_several_lines() {
             b.step("d"),
         ]
     });
-    assert_eq!(text, "a()\nb()\n\nif x then\nend\n\nc()\n\nlocal function f() end\n\nlocal x, y\non(function() end)\nd()");
+    assert_eq!(
+        text,
+        "a()\nb()\n\nif x then\nend\n\nc()\n\nlocal function f() end\n\nlocal x, y\non(function() end)\nd()"
+    );
 }
 
 /// The text ends at what the caller takes.

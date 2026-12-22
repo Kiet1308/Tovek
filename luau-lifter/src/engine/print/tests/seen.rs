@@ -51,7 +51,9 @@ fn a_statement_that_goes_on_below_says_it_above() {
     });
     assert_eq!(
         text,
-        format!("helper(3, function(){SITE}\n\tf()\n\thelper(2){SITE}\nend)\nrun(function()\n\tf()\n\thelper(2){SITE}\nend)")
+        format!(
+            "helper(3, function(){SITE}\n\tf()\n\thelper(2){SITE}\nend)\nrun(function()\n\tf()\n\thelper(2){SITE}\nend)"
+        )
     );
     let entries = |b: &Build| b.record(&["a", "b", "c", "d", "e"].map(|name| (name, b.restored("helper", &[]))));
     let hugged = program(|b| vec![b.run(b.restored("helper", &[b.number(4.0), entries(b)]))]);
@@ -102,7 +104,8 @@ fn seen(build: impl FnOnce(&Build) -> Vec<Line>, compact: bool) -> (String, Vec<
         }
     }
     assert!(events.is_sorted_by_key(|event| event.start.byte));
-    let events = events.into_iter().map(|event| (event.what, text[event.start.byte..event.end.byte].to_owned())).collect();
+    let events =
+        events.into_iter().map(|event| (event.what, text[event.start.byte..event.end.byte].to_owned())).collect();
     (text, events)
 }
 
@@ -148,7 +151,8 @@ fn an_observer_learns_the_part_of_every_name() {
     let (_, events) = seen(
         |b| {
             let i = b.variable("i");
-            let body = b.body(&[b.assign(&[b.local("x"), b.field(b.local("x"), "y")], &[b.local("i"), b.local("x#2")])]);
+            let body =
+                b.body(&[b.assign(&[b.local("x"), b.field(b.local("x"), "y")], &[b.local("i"), b.local("x#2")])]);
             let count = (Stmt::Count { local: i, from: b.number(1.0), to: b.local("x"), step: NONE, body }, 0);
             vec![b.declare(&["x"], &[]), b.declare(&["f"], &[b.function(&["x#2"], &[count])])]
         },
@@ -200,6 +204,7 @@ fn short_comments_say_no_less_to_an_observer() {
             ("inferred equivalent call".to_owned(), "-- inferred call"),
         ]
     );
-    let calls: Vec<_> = events.iter().filter(|(what, _)| matches!(what, What::Call(_))).map(|(_, shown)| shown.as_str()).collect();
+    let calls: Vec<_> =
+        events.iter().filter(|(what, _)| matches!(what, What::Call(_))).map(|(_, shown)| shown.as_str()).collect();
     assert_eq!(calls, ["helper(\"é\")"]);
 }

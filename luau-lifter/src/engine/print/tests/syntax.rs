@@ -49,7 +49,10 @@ fn only_names_paths_and_calls_are_called_or_indexed_bare() {
     assert_eq!(value(|b| b.one(b.method(b.string("x"), "rep", &[b.number(3.0)]))), "((\"x\"):rep(3))");
     assert_eq!(value(|b| b.field(b.array(&[b.global("v")]), "b")), "({ v }).b");
     assert_eq!(value(|b| b.call(b.function(&[], &[]), &[])), "(function() end)()");
-    assert_eq!(value(|b| b.field(b.select(&[b.global("a"), b.global("b")], b.global("c")), "x")), "(if a then b else c).x");
+    assert_eq!(
+        value(|b| b.field(b.select(&[b.global("a"), b.global("b")], b.global("c")), "x")),
+        "(if a then b else c).x"
+    );
     assert_eq!(value(|b| b.index(b.one(b.add(Expr::VarArg)), b.number(1.0))), "(...)[1]");
     assert_eq!(value(|b| b.field(b.one(b.array(&[])), "x")), "({}).x");
     let grouped = CallMarks { grouped: true, ..Default::default() };
@@ -86,7 +89,10 @@ fn a_format_of_plain_places_is_a_backtick_string() {
     assert_eq!(value(|b| format(b, "a`b{c} \"d\" 'e' \\ \n%*", &[x(b)])), "`a\\`b\\{c} \"d\" 'e' \\\\ \\n{x}`");
     // `{{` is no token.
     let table = |b: &Build| b.array(&[]);
-    assert_eq!(value(|b| format(b, "π %* %*", &[b.binary(table(b), Binary::Equal, x(b)), table(b)])), "`π {({} == x)} {({})}`");
+    assert_eq!(
+        value(|b| format(b, "π %* %*", &[b.binary(table(b), Binary::Equal, x(b)), table(b)])),
+        "`π {({} == x)} {({})}`"
+    );
     assert_eq!(value(|b| format(b, "%*", &[b.binary(b.field(table(b), "a"), Binary::Equal, x(b))])), "`{({}).a == x}`");
     // Any other place, a place too many or too few, and text no backtick holds.
     for text in ["count: %d", "%* and %*", "%*%", "%", "%*\u{7}", "%*\u{85}"] {
@@ -128,8 +134,18 @@ fn a_format_keeps_its_method_where_it_spreads() {
 #[test]
 fn names_no_identifier_spells_keep_their_brackets() {
     let t = |b: &Build| b.local("t");
-    for (name, shown) in [("name", ".name"), ("_1", "._1"), ("goto", ".goto"), ("continue", ".continue"), ("", "[\"\"]"),
-        ("1a", "[\"1a\"]"), ("end", "[\"end\"]"), ("function", "[\"function\"]"), ("a b", "[\"a b\"]"), ("é", "[\"é\"]")] {
+    for (name, shown) in [
+        ("name", ".name"),
+        ("_1", "._1"),
+        ("goto", ".goto"),
+        ("continue", ".continue"),
+        ("", "[\"\"]"),
+        ("1a", "[\"1a\"]"),
+        ("end", "[\"end\"]"),
+        ("function", "[\"function\"]"),
+        ("a b", "[\"a b\"]"),
+        ("é", "[\"é\"]"),
+    ] {
         assert_eq!(value(|b| b.field(t(b), name)), format!("t{shown}"));
     }
     assert_eq!(value(|b| b.record(&[("a", t(b)), ("nil", t(b))])), "{ a = t, [\"nil\"] = t }");
@@ -149,7 +165,10 @@ fn an_else_that_is_a_choice_goes_on_as_elseif() {
     let g = |b: &Build, name: &str| b.global(name);
     let chain = |b: &Build| b.select(&[g(b, "a"), g(b, "x"), g(b, "b"), g(b, "y")], g(b, "z"));
     assert_eq!(value(chain), "if a then x elseif b then y else z");
-    assert_eq!(value(|b| b.select(&[g(b, "c"), chain(b)], g(b, "z"))), "if c then (if a then x elseif b then y else z) else z");
+    assert_eq!(
+        value(|b| b.select(&[g(b, "c"), chain(b)], g(b, "z"))),
+        "if c then (if a then x elseif b then y else z) else z"
+    );
 }
 
 #[test]
@@ -170,7 +189,14 @@ fn statements() {
             b.branch(&[(x(), &[b.step("f")]), (t(), &[])], &[(Stmt::Break, 0)]),
             (Stmt::Do(b.body(&[b.give(&[])])), 0),
             (Stmt::Compound { op: Binary::Concat, target: b.field(t(), "x"), value: b.string("!") }, 0),
-            (Stmt::Compound { op: Binary::Sub, target: x(), value: b.binary(b.global("a"), Binary::Sub, b.global("b")) }, 0),
+            (
+                Stmt::Compound {
+                    op: Binary::Sub,
+                    target: x(),
+                    value: b.binary(b.global("a"), Binary::Sub, b.global("b")),
+                },
+                0,
+            ),
             b.assign(&[x(), b.field(t(), "y")], &[b.field(t(), "y"), x()]),
         ]
     });
@@ -259,7 +285,9 @@ fn a_semicolon_stands_before_a_bracket_that_would_go_on() {
     assert!(starts(|b| b.run(b.call(b.one(b.call(b.function(&[], &[]), &[])), &[]))));
     assert!(starts(|b| b.run(b.method(b.field(b.string("x"), "y"), "z", &[]))));
     assert!(starts(|b| b.run(b.marked(b.global("f"), &[], CallMarks { grouped: true, ..Default::default() }))));
-    assert!(!starts(|b| b.assign(&[b.global("x")], &[b.binary(b.array(&[]), Binary::Equal, b.field(b.array(&[]), "x"))])));
+    assert!(!starts(
+        |b| b.assign(&[b.global("x")], &[b.binary(b.array(&[]), Binary::Equal, b.field(b.array(&[]), "x"))])
+    ));
 }
 
 #[test]
@@ -308,7 +336,8 @@ fn the_heads_of_functions() {
 /// The first is bare, so the function can call itself.
 #[test]
 fn a_function_stored_right_after_its_declaration_is_a_local_function() {
-    let text = |name: &str| program(|b| vec![b.declare(&["f"], &[]), b.assign(&[b.local(name)], &[b.function(&[], &[])])]);
+    let text =
+        |name: &str| program(|b| vec![b.declare(&["f"], &[]), b.assign(&[b.local(name)], &[b.function(&[], &[])])]);
     assert_eq!(text("f"), "local function f() end");
     assert_eq!(text("f#2"), "local f\n\nf = function() end");
 }
@@ -316,7 +345,9 @@ fn a_function_stored_right_after_its_declaration_is_a_local_function() {
 /// Each copy reads what the next one overwrites.
 #[test]
 fn copies_down_a_row_of_variables_are_one_assignment() {
-    let shift = |names: &[&str]| program(|b| names.windows(2).map(|pair| b.assign(&[b.local(pair[0])], &[b.local(pair[1])])).collect());
+    let shift = |names: &[&str]| {
+        program(|b| names.windows(2).map(|pair| b.assign(&[b.local(pair[0])], &[b.local(pair[1])])).collect())
+    };
     assert_eq!(shift(&["a", "b", "c", "d", "e"]), "a, b, c, d = b, c, d, e");
     assert_eq!(shift(&["a", "b", "c", "d"]), "a = b\nb = c\nc = d");
     // The first one would be read after it is written.
@@ -324,11 +355,19 @@ fn copies_down_a_row_of_variables_are_one_assignment() {
     assert_eq!(shift(&["a", "b", "c", "d", "e", "f", "a"]), "a, b, c, d, e = b, c, d, e, f\nf = a");
     // Two variables of one name.
     assert_eq!(shift(&["a", "b", "c", "d", "a#2"]), "a = b\nb = c\nc = d\nd = a");
-    assert_eq!(shift(&["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"]), "s0, s1, s2, s3, s4, s5 = s1, s2, s3, s4, s5, s6\ns6 = s7");
+    assert_eq!(
+        shift(&["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"]),
+        "s0, s1, s2, s3, s4, s5 = s1, s2, s3, s4, s5, s6\ns6 = s7"
+    );
     let long: Vec<_> = (0..5).map(|n| format!("{}{n}", "x".repeat(18))).collect();
     assert_eq!(shift(&long.iter().map(String::as_str).collect::<Vec<_>>()).lines().count(), 4);
     // The source has them on lines of their own.
-    let told = program(|b| ["a", "b", "c", "d", "e"].windows(2).map(|pair| (b.assign(&[b.local(pair[0])], &[b.local(pair[1])]).0, 7)).collect());
+    let told = program(|b| {
+        ["a", "b", "c", "d", "e"]
+            .windows(2)
+            .map(|pair| (b.assign(&[b.local(pair[0])], &[b.local(pair[1])]).0, 7))
+            .collect()
+    });
     assert_eq!(told, "a = b\nb = c\nc = d\nd = e");
 }
 
