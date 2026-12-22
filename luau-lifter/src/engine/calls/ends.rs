@@ -443,7 +443,15 @@ impl<'a> Compare<'_, 'a, '_> {
     fn stored_cells(&self, end: OpId) -> Vec<Reg> {
         let ir = &self.caller.ir;
         let made = ir.op(self.start).writes.start as usize..ir.op(end).writes.start as usize;
-        let written = |reg: Reg| ir.values[made.clone()].iter().any(|value| value.reg == reg);
+        // Calls that are back store in them as well.
+        let calls = (self.start.0..end.0).filter_map(|op| match ir.op(OpId(op)).form {
+            Form::Restored(at) => Some(&ir.restored[at as usize]),
+            _ => None,
+        });
+        let calls: Vec<_> = calls.filter(|call| !call.keeps.is_empty()).collect();
+        let written = |reg: Reg| {
+            ir.values[made.clone()].iter().any(|value| value.reg == reg) || calls.iter().any(|call| call.keeps.contains(&reg))
+        };
         self.cells.iter().map(|cell| cell.1).filter(|&reg| written(reg)).collect()
     }
 
