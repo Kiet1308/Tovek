@@ -398,3 +398,17 @@ fn length_is_no_depth() {
     };
     std::thread::Builder::new().stack_size(512 << 10).spawn(run).unwrap().join().unwrap();
 }
+
+/// Luau parses no expression deeper than a thousand levels.
+#[test]
+fn the_deepest_program_fits_a_small_stack() {
+    let run = || {
+        let b = Build::default();
+        let x = b.global("x");
+        let deep = (0..500).fold(x, |inner, _| b.call(x, &[x, b.array(&[inner])]));
+        let sum = (0..1000).fold(x, |inner, _| b.binary(x, Binary::Mul, b.binary(inner, Binary::Add, x)));
+        let body = [b.give(&[deep]), b.give(&[sum])];
+        assert!(b.print(&body).ends_with(')'));
+    };
+    std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+}
