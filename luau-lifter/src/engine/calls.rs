@@ -22,6 +22,7 @@ mod start;
 
 use super::{
     CallFrames,
+    lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
 };
@@ -247,7 +248,7 @@ struct Copy<'s> {
 impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn raw(&self, id: ProtoId) -> Option<&'s Side<'a>> {
         self.raw[id.index()].get_or_init(|| {
-            let ir = ssa::build(self.program, id, &[], &mut self.work.borrow_mut()).ok()?;
+            let ir = timed(Stage::Values, || ssa::build(self.program, id, &[], &mut self.work.borrow_mut())).ok()?;
             Some(Side::new(self.program, ir))
         }).as_ref()
     }
@@ -301,8 +302,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             return;
         }
         let lines = self.lines;
+        let mut scratch = Scratch::default();
         for id in ids() {
-            let calls = if lines && !program.proto(id).shares_lines { None } else { self.calls_of(id, &starts) };
+            let calls = if lines && !program.proto(id).shares_lines { None } else { self.calls_of(id, &starts, &mut scratch) };
             let calls = calls.map(|calls| self.calls[id.index()].get_or_init(|| calls));
             if !helpers[id.index()] {
                 continue;
@@ -319,12 +321,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
     }
 
-    fn calls_of(&mut self, id: ProtoId, starts: &Starts) -> Option<Vec<Restored>> {
+    fn calls_of(&mut self, id: ProtoId, starts: &Starts, scratch: &mut Scratch<'r>) -> Option<Vec<Restored>> {
         if !self.shows(id, starts) {
             return None;
         }
         let side = self.raw(id)?;
-        let copies = self.scan(id, side, false, starts);
+        let copies = self.scan(id, side, false, starts, scratch);
         if copies.is_empty() {
             return None;
         }
@@ -336,7 +338,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     where
         'a: 'l,
     {
-        let ir = ssa::build(self.program, id, calls, &mut self.work.borrow_mut()).ok()?;
+        let ir = timed(Stage::Values, || ssa::build(self.program, id, calls, &mut self.work.borrow_mut())).ok()?;
         Some(Side::new(self.program, ir))
     }
 
@@ -358,7 +360,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             let more = {
                 let Some(side) = self.build(id, &calls) else { break };
-                let copies = self.scan(id, &side, true, &outer);
+                let copies = self.scan(id, &side, true, &outer, &mut Scratch::default());
                 if copies.is_empty() {
                     break;
                 }
@@ -508,13 +510,13 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         side: &'l Side<'l>,
         again: bool,
         starts: &Starts,
+        scratch: &mut Scratch<'l>,
     ) -> Vec<Copy<'l>>
     where
         'r: 'l,
     {
         let ir = &side.ir;
         let mut copies: Vec<Copy<'l>> = Vec::new();
-        let mut scratch = Scratch::default();
         let vectors = ir.constants.iter().any(|of| matches!(of, Constant::Vector(..) | Constant::VectorD(..)));
         let mut op = OpId(0);
         let mut bare = false;
@@ -529,7 +531,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 continue;
             }
             let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
-            if let Some(copy) = self.longest((id, side, vectors), (here, after), false, again, starts, &mut scratch)
+            if let Some(copy) = self.longest((id, side, vectors), (here, after), false, again, starts, scratch)
                 && self.handed(side, &copies, &copy).is_some()
             {
                 op = copy.found.end;
@@ -538,7 +540,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
         if bare {
             let count = copies.len();
-            self.bare((id, side), starts, &mut copies, &mut scratch);
+            self.bare((id, side), starts, &mut copies, scratch);
             if copies.iter().any(|copy| self.handed(side, &copies, copy).is_none()) {
                 copies.truncate(count);
             }

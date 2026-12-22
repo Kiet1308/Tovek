@@ -201,7 +201,7 @@ pub(super) enum Assume<'a> {
 }
 
 /// Everything one try knows.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct State<'a> {
     /// By value of the function.
     pub known: Vec<Entry<'a>>,
@@ -244,6 +244,24 @@ pub(super) struct State<'a> {
     pub assumed: bool,
 }
 
+impl State<'_> {
+    /// Everything another one knows, in the storage of this.
+    pub fn take_over(&mut self, other: &Self) {
+        macro_rules! take {
+            ($($list:ident),+; $($one:ident),+) => {
+                let Self { $($list),+, $($one),+ } = other;
+                $(self.$list.clone_from($list);)+
+                $(self.$one = *$one;)+
+            };
+        }
+        take!(
+            known, arguments, folds, entries, equations, tests, ways, arrivals, taken,
+            meets, joins, heads, pairs, exits, fields, rounds, opened, left;
+            constant, truthy, falsy, world, worlds, end, resume, assume, cost, assumed
+        );
+    }
+}
+
 /// What a try may take back.
 enum Change<'a> {
     Join(u32),
@@ -270,6 +288,8 @@ pub(super) struct Scratch<'a> {
     now: State<'a>,
     waiting: Vec<State<'a>>,
     spare: Vec<State<'a>>,
+    changes: Vec<Change<'a>>,
+    operands: Vec<Entry<'a>>,
 }
 
 pub(super) struct Compare<'x, 'a, 'p> {
@@ -297,6 +317,8 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub waiting: Vec<State<'a>>,
     pub spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
+    /// Storage for what an operation reads.
+    pub operands: Vec<Entry<'a>>,
     pub steps: u32,
 }
 
@@ -329,7 +351,8 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             now: std::mem::take(&mut scratch.now),
             waiting: std::mem::take(&mut scratch.waiting),
             spare: std::mem::take(&mut scratch.spare),
-            changes: Vec::new(),
+            changes: std::mem::take(&mut scratch.changes),
+            operands: std::mem::take(&mut scratch.operands),
             steps: STEPS,
         }
     }
@@ -337,6 +360,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
         self.spare.append(&mut self.waiting);
         (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
+        (scratch.changes, scratch.operands) = (self.changes, self.operands);
     }
 
     /// Try the arguments until `finish` takes one. Of tries that assume
@@ -513,10 +537,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     _ => None,
                 }
             }
-            _ => match self.helper.question(op) {
-                Some(question) => self.test(op, question, spot),
-                None => self.act(op, spot),
-            },
+            _ => self.step(op, spot),
         }
     }
 
