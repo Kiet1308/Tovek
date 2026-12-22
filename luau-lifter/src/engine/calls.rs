@@ -519,15 +519,25 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut copies: Vec<Copy<'l>> = Vec::new();
         let vectors = ir.constants.iter().any(|of| matches!(of, Constant::Vector(..) | Constant::VectorD(..)));
         let mut op = OpId(0);
+        // Whether copies can start on a line, and any that leave only moves.
+        let (mut line, mut some, mut moves) = (0, !self.lines, false);
         let mut bare = false;
         while op.index() < ir.ops.len() {
             let here = op;
             op.0 += 1;
-            if side.alone(here) {
-                bare |= starts.on_line(ir.recorded(here)).any(|start| start.is_bare());
+            if self.lines && ir.recorded(here) != line {
+                line = ir.recorded(here);
+                some = starts.on_line(line).next().is_some();
+                moves = starts.on_line(line).any(|start| start.is_bare());
+            }
+            if !some {
                 continue;
             }
-            if !ir.block(ir.op(here).block).live {
+            if side.alone(here) {
+                bare |= moves;
+                continue;
+            }
+            if !starts.have(ir.op(here)) || !ir.block(ir.op(here).block).live {
                 continue;
             }
             let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
@@ -629,9 +639,6 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut best: Option<Copy<'l>> = None;
         let mut tried = ProtoId::NONE;
         let line = side.ir.recorded(here);
-        if self.lines && starts.on_line(line).next().is_none() {
-            return None;
-        }
         let own = if bare { [0; 3] } else { prints(side, here, self.marks(id)) };
         let mut known = false;
         for start in starts.at(line, own).filter(|start| start.helper < id) {

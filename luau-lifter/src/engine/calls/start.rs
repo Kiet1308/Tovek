@@ -171,6 +171,20 @@ impl Needs {
     }
 }
 
+/// What an operation does whatever word says it, as a number below 256.
+fn class(op: &Op) -> u8 {
+    let code = match op.code {
+        _ if matches!(op.form, Form::Restored(_)) => LOP_CALLFB,
+        LOP_JUMPIFNOT => LOP_JUMPIF,
+        LOP_JUMPIFNOTEQ | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => LOP_JUMPIFEQ,
+        LOP_JUMPIFNOTLT => LOP_JUMPIFLT,
+        LOP_JUMPIFNOTLE => LOP_JUMPIFLE,
+        LOP_DUPCLOSURE => LOP_NEWCLOSURE,
+        code => plain(code),
+    };
+    code as u8
+}
+
 /// An operation a copy of a function can start with.
 #[derive(Clone, Copy)]
 pub(super) struct Start {
@@ -183,12 +197,13 @@ pub(super) struct Start {
     pub needs: Needs,
     /// It reads or writes a register in the function around the helper.
     pub inner: bool,
+    class: u8,
 }
 
 impl Start {
     /// Of a function the compiler did as a whole: only moves are left.
     pub fn bare(line: u32, helper: ProtoId) -> Self {
-        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false }
+        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, class: LOP_NOP as u8 }
     }
 
     pub fn is_bare(&self) -> bool {
@@ -339,9 +354,9 @@ impl Shape {
                 let (line, print, inner) = (ir.recorded(op), self.prints[op.index()], gone == Gone::AtHome);
                 let other = calls_other(side, op);
                 if first {
-                    let start = Start { line, print, helper, op, loops, needs, inner };
+                    let start = Start { line, print, helper, op, loops, needs, inner, class: class(ir.op(op)) };
                     starts.push(start);
-                    starts.extend(other.then_some(Start { print: CALL, ..start }));
+                    starts.extend(other.then_some(Start { print: CALL, class: LOP_CALLFB as u8, ..start }));
                 } else {
                     starts[*start..=*start + usize::from(other)].iter_mut().for_each(|start| start.needs = needs);
                 }
@@ -637,13 +652,15 @@ pub(super) struct Starts {
     /// than half of it free.
     table: Vec<(u64, u32, u32)>,
     used: usize,
+    /// The classes of all.
+    classes: [u64; 4],
 }
 
 const NONE: u32 = u32::MAX;
 
 impl Starts {
     pub fn new(lines: bool) -> Self {
-        Self { lines, all: Vec::new(), next: Vec::new(), table: Vec::new(), used: 0 }
+        Self { lines, all: Vec::new(), next: Vec::new(), table: Vec::new(), used: 0, classes: [0; 4] }
     }
 
     pub fn add(&mut self, starts: impl IntoIterator<Item = Start>) {
@@ -653,6 +670,7 @@ impl Starts {
             }
             let id = self.all.len() as u32;
             let key = if self.lines { u64::from(start.line) } else { start.print };
+            self.classes[usize::from(start.class >> 6)] |= 1 << (start.class & 63);
             self.all.push(start);
             self.next.push(NONE);
             let at = self.slot(key);
@@ -694,6 +712,12 @@ impl Starts {
     fn chain(&self, first: u32) -> impl Iterator<Item = &Start> {
         let some = |at: u32| (at != NONE).then_some(at);
         std::iter::successors(some(first), move |&at| some(self.next[at as usize])).map(|at| &self.all[at as usize])
+    }
+
+    /// Whether any starts with what an operation does. Most are done by this.
+    pub fn have(&self, op: &Op) -> bool {
+        let class = class(op);
+        self.classes[usize::from(class >> 6)] >> (class & 63) & 1 != 0
     }
 
     pub fn on_line(&self, line: u32) -> impl Iterator<Item = &Start> {
