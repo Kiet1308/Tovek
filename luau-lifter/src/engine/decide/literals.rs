@@ -181,7 +181,8 @@ impl Table {
     }
 
     /// How many of the stores belong to the literal.
-    fn entries(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], direct: usize) -> usize {
+    /// `inside`: the finished table goes into another one, and nothing else has it.
+    fn entries(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], direct: usize, inside: bool) -> usize {
         let Shape::Sized { hash, array } = self.shape else {
             // What a key waits for in vain is a literal without it.
             return self.owned as usize;
@@ -230,7 +231,7 @@ impl Table {
             count += 1;
         }
         // Of the two the literal reads better, unless functions stand in it.
-        if names && !data && taken <= TEMPLATE && program.optimized { 0 } else { count }
+        if names && !data && !inside && taken <= TEMPLATE && program.optimized { 0 } else { count }
     }
 
     /// Whether the names stored to account for the size alone.
@@ -275,8 +276,13 @@ impl Tables {
         for (at, table) in self.tables.iter_mut().enumerate().rev() {
             let stores = &self.sorted[self.starts[at] as usize..self.starts[at + 1] as usize];
             let direct = stores[..table.direct as usize].partition_point(|&store| store < statement);
-            table.owned = table.entries(program, ir, stores, direct) as u32;
             let value = ir.op(table.op).writes.start as usize;
+            let reader = operands.reader[value];
+            let inside = operands.uses[value] == direct as u32 + 1
+                && !operands.captured[value]
+                && matches!(ir.op(reader).code, LOP_SETTABLEKS | LOP_SETLIST)
+                && ir.operands(reader)[0] != ValueId(value as u32);
+            table.owned = table.entries(program, ir, stores, direct, inside) as u32;
             if operands.uses[value] > table.owned + 1 || operands.captured[value] {
                 statement = table.op;
             }

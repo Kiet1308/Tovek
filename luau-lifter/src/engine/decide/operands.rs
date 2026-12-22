@@ -47,7 +47,8 @@ impl Operands {
             let id = OpId(at as u32);
             let needed = op.writes.range().any(|value| self.used(ir, ValueId(value as u32)));
             let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
-            if !needed && !open && !op.effect.acts() {
+            // A function nobody calls is still something to read.
+            if !needed && !open && !op.effect.acts() && !op.closure.known() {
                 continue;
             }
             for &read in &ir.reads[op.reads.range()] {

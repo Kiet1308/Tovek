@@ -196,7 +196,16 @@ impl Variables {
     }
 
     /// Put a value into its register, and join it with the variable there.
-    fn hold(&mut self, ir: &Ir<'_>, ranges: &Ranges, webs: &mut Webs, value: ValueId, range: u32, updates: bool, kept: bool) {
+    fn hold(
+        &mut self,
+        ir: &Ir<'_>,
+        ranges: &Ranges,
+        webs: &mut Webs,
+        value: ValueId,
+        range: u32,
+        updates: bool,
+        kept: bool,
+    ) {
         let reg = ir.value(value).reg;
         let (mut old, mut around) = self.held[usize::from(reg.0)];
         if kept {
@@ -424,7 +433,11 @@ impl Variables {
             }
             let (common, first) = (self.common[at], self.first[at]);
             let range = ranges.of[ir.op(first).block.index()];
-            var.home = if range == common { Home::At(first) } else { Home::Before(ranges.below(ir, &plan.tails, common, range)) };
+            var.home = if range == common {
+                Home::At(first)
+            } else {
+                Home::Before(ranges.below(ir, &plan.tails, common, range))
+            };
         }
         declare_together(ir, plan);
     }
@@ -448,7 +461,9 @@ fn declare_together(ir: &Ir<'_>, plan: &mut Plan) {
             let made = ir.op(store).writes;
             (!made.is_empty()).then(|| plan.variable[made.start as usize])
         };
-        let here = |plan: &Plan, store: &OpId| var(plan, *store).is_some_and(|var| plan.vars[var.index()].home == Home::At(last));
+        let here = |plan: &Plan, store: &OpId| {
+            var(plan, *store).is_some_and(|var| plan.vars[var.index()].home == Home::At(last))
+        };
         if stores.iter().all(|store| here(plan, store)) {
             continue;
         }
