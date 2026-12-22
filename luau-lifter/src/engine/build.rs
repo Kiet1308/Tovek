@@ -313,6 +313,33 @@ impl Builder<'_, '_> {
         self.tree.functions[self.function.index()].parameters =
             List { start: parameters, len: u32::from(ir.parameters) };
         work.written.start(ir);
+        self.hint();
+    }
+
+    /// Native code records the types of variables in place of their names.
+    fn hint(&mut self) {
+        let types = self.program.function(self.ir.proto()).type_info.as_ref();
+        if types.is_none_or(|types| types.local_types.is_empty()) {
+            return;
+        }
+        let first = self.program.chunk.string_table.len();
+        for typed in crate::typed_local_hints_from_bytecode(types, &self.program.chunk.userdata_type_names) {
+            // It begins at its initializer, or right behind it.
+            let made = |pc: usize| {
+                let op = self.ir.op(*self.ir.by_pc.get(pc)?);
+                op.writes.range().find(|&value| self.ir.values[value].reg.0 == typed.register)
+            };
+            let Some(at) = typed.start_pc.checked_sub(1).and_then(made).or_else(|| made(typed.start_pc)) else { continue };
+            let var = self.plan.variable[at];
+            if var.known() {
+                let text = (first + self.tree.texts.len()) as u32 + 1;
+                let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
+                if local.debug == 0 && local.hint == 0 && !local.parameter {
+                    local.hint = text;
+                    self.tree.texts.push(typed.name.into());
+                }
+            }
+        }
     }
 
     // ---- control
