@@ -55,7 +55,7 @@ enum Part {
 impl<'a> Registers<'_, 'a> {
     fn constant(&self, op: OpId) -> Is<'a, Part> {
         match self.ir.constant(op) {
-            Some(&Constant::String(text)) => self.program.string(text).map_or(Is::Other, Is::String),
+            Some(&Constant::String(text)) => self.program.string(text).map_or(Is::Other, |text| Is::String(own::text(text))),
             Some(&Constant::Number(number)) => Is::Number(number),
             Some(&Constant::Boolean(truth)) => Is::Boolean(truth),
             Some(Constant::Nil) => Is::Nil,
@@ -63,21 +63,21 @@ impl<'a> Registers<'_, 'a> {
         }
     }
 
-    fn key(&self, op: OpId) -> &'a [u8] {
+    fn key(&self, op: OpId) -> &'a str {
         match self.constant(op) {
             Is::String(key) => key,
-            _ => b"",
+            _ => "",
         }
     }
 
     fn named(&self, function: ProtoId) -> Is<'a, Part> {
-        Is::Function(self.program.string(self.program.function(function).function_name))
+        Is::Function(self.program.string(self.program.function(function).function_name).map(own::text))
     }
 
     fn import(&self, op: OpId, last: u8) -> Is<'a, Part> {
         let (Instruction::AD { aux, .. } | Instruction::BC { aux, .. }) = self.ir.word(op) else { return Is::Other };
         let name = match self.ir.constants.get((aux >> (20 - 10 * u32::from(last)) & 1023) as usize) {
-            Some(&Constant::String(name)) => self.program.string(name).unwrap_or_default(),
+            Some(&Constant::String(name)) => own::text(self.program.string(name).unwrap_or_default()),
             _ => return Is::Other,
         };
         match last.checked_sub(1) {

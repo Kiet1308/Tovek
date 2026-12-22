@@ -7,7 +7,6 @@
 //! a.b.c` writes its register twice.
 
 use super::{values::*, *};
-use crate::deserializer::function::DebugLocal;
 
 impl Builder<'_, '_> {
     pub(super) fn start_ranges(&mut self) {
