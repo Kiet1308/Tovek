@@ -167,11 +167,18 @@ fn copied(
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = Program::new(chunk, settings.key, settings.replaceable);
-    let mut tree = tree(&program, settings, work)?;
+    let (tree, names) = named(&program, settings, work)?;
     let strings = &chunk.string_table[..];
-    let names = names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
     let math = !names.of.iter().any(|&name| tree.text(strings, name) == b"math");
     print::print(&tree, &names, strings, &spelling(&program, math), settings.longest).ok_or(Stop::TooLong)
+}
+
+/// The finished program, and what everything in it is called.
+pub(in crate::engine) fn named(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<(Tree, names::Names), Stop> {
+    let mut tree = tree(program, settings, work)?;
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
+    let names = names::assign(&mut tree, &input);
+    Ok((tree, names))
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
