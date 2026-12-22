@@ -3,7 +3,11 @@
 //! and recorded hints prove nothing, and an unknown value leaves the function
 //! without a type: a wrong one misleads and fails strict checks.
 
-use super::{Namer, own::text, uses::Home};
+use super::{
+    Namer,
+    own::text,
+    uses::{Home, Place},
+};
 use crate::{
     deserializer::{chunk::Chunk, function::*},
     engine::tree::{Binary, Expr, FnId, Id, Local, Text, Tree, Unary},
@@ -119,8 +123,12 @@ fn hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
 fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option<String> {
     let returns = namer.census.returns(id);
     let count = returns.first()?.1.len as usize;
+    // `table.sort(list, function(a, b) return a < b end)`: who reads it sees.
+    let evident = matches!(namer.census.functions[id.index()].place, Place::Argument(..))
+        && namer.tree.functions[id.index()].body.len == 1;
     // Every way out gives as many; falling off the end gives none.
     if count == 0
+        || evident
         || namer.census.functions[id.index()].falls
         || returns.iter().any(|(_, values)| values.len as usize != count)
     {
@@ -135,9 +143,14 @@ fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option
     let written: Vec<String> = types
         .into_iter()
         .map(|bits| {
-            let names: Vec<_> =
-                TYPES.iter().enumerate().filter(|(bit, _)| bits >> bit & 1 != 0).map(|(_, name)| *name).collect();
-            names.join(" | ")
+            let some = TYPES.iter().enumerate().skip(1).filter(|(bit, _)| bits >> bit & 1 != 0).map(|(_, name)| *name);
+            let names: Vec<_> = some.collect();
+            match (bits & NIL != 0, &names[..]) {
+                (true, []) => "nil".to_owned(),
+                (true, [name]) => format!("{name}?"),
+                (true, _) => names.join(" | ") + " | nil",
+                _ => names.join(" | "),
+            }
         })
         .collect();
     Some(if count == 1 { written[0].clone() } else { format!("({})", written.join(", ")) })

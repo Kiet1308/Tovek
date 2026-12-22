@@ -13,7 +13,7 @@ fn copies_a_call_does_not_stand_for_stay() {
     // The functions handed over are made in the caller, whichever copies share
     // one object.
     assert!(source.contains("\tv2[i] = bindk(h) -- inferred equivalent call\n\tv2[i + 2] = bindk(h) -- inferred equivalent call\n"), "{source}");
-    assert!(source.contains("= bindk(function(): number -- inferred equivalent call\n\t\treturn 8\n"), "{source}");
+    assert!(source.contains("= bindk(function() -- inferred equivalent call\n\t\treturn 8\n"), "{source}");
     // A function capturing a loop's variable goes nowhere outside the loop.
     assert!(!source.contains("\nlocal function fn"), "{source}");
     assert!(source.contains("\"shadow:\" .. i"), "{source}");
