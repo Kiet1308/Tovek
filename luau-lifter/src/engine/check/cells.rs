@@ -104,9 +104,10 @@ impl Checker<'_, '_> {
                 return self.fault(id, "another value in the register of a variable closures share");
             }
         }
+        // The function itself stays in the register of the first result.
         if matches!((op.code, op.form), (LOP_CALL | LOP_NAMECALL, Form::Plain))
             && let Instruction::BC { a: base, .. } = self.ir.word(id)
-            && self.work.cells.last().is_some_and(|cell| cell.reg.0 >= base)
+            && self.work.cells.last().is_some_and(|cell| cell.reg.0 > base)
         {
             return self.fault(id, "a variable closures share where a function runs");
         }

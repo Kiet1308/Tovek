@@ -171,8 +171,8 @@ fn a_shared_register_is_its_own_until_it_is_closed() {
     };
     let word = |op_code, a| Instruction::BC { op_code, a, b: 1, c: 1, aux: 0 };
     assert_eq!(changed("shared", 12, word(LOP_NOP, 0)), Err("a variable closures share that is not closed"));
-    // `n()` in the register of `n`, which the closure still sees.
-    assert_eq!(changed("cell", 15, word(LOP_CALLFB, 4)), Err("a variable closures share where a function runs"));
+    // The register of `n`, which the closure still sees, is one of the function.
+    assert_eq!(changed("cell", 15, word(LOP_CALLFB, 3)), Err("a variable closures share where a function runs"));
     assert_eq!(changed("cell", 15, word(LOP_CALLFB, 5)), Ok(()));
 }
 
