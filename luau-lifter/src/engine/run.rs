@@ -5,7 +5,7 @@
 //! ever taken back.
 
 use super::{
-    build, calls, check, decide, names, print,
+    CallFrames, build, calls, check, decide, names, print,
     program::Program,
     schedule,
     ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
@@ -18,6 +18,7 @@ pub(in crate::engine) struct Settings<'a> {
     pub script: Option<&'a str>,
     /// Calls that Luau copied a function to are put back.
     pub calls: bool,
+    pub frames: CallFrames,
     /// Any library function may be another one.
     pub replaceable: bool,
     /// Numbers are taken to be no NaN.
@@ -146,7 +147,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut W
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
     let Workspace { planner, build } = work;
-    let mut recovered = if settings.calls { calls::recover(program, &mut planner.values) } else { Default::default() };
+    let mut recovered = if settings.calls { calls::recover(program, settings.frames, &mut planner.values) } else { Default::default() };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
     let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
     let calls = Calls::new(program, recovered);

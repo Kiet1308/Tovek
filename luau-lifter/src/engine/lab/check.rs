@@ -62,7 +62,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let program = Program::new(chunk, key, false);
         let mut values = ssa::Workspace::default();
         let (mut plans, mut checks) = (decide::Workspace::default(), check::Workspace::default());
-        let mut recovered = if calls { calls::recover(&program, &mut values) } else { Default::default() };
+        let mut recovered = if calls { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
         let mut raw: Vec<_> = (0..chunk.functions.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
         let restored = run::Calls::new(&program, recovered);
         for id in 0..chunk.functions.len() as u32 {
