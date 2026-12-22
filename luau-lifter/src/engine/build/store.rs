@@ -282,33 +282,32 @@ impl Builder<'_, '_> {
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
 
-    /// The values of a `return` that the jump at `from` goes to. What meets
-    /// there is what comes this way.
-    pub(super) fn returned_from(&mut self, from: OpId, id: OpId) -> List {
+    /// The values of a `return` that `test` goes to, which begins at `from`.
+    /// What meets there is what comes this way.
+    pub(super) fn returned_from(&mut self, from: OpId, test: NodeId, id: OpId) -> List {
         let ir = self.ir;
-        let (start, end) = (ir.op(from).block, ir.op(id).block);
-        // Between the two are only jumps.
+        let first = ir.op(from).block;
+        let last = if test.known() { self.last_of(test) } else { first };
+        // The edges to it. Between its source and the `return` are only jumps.
         let mut way = [EdgeId::NONE; 8];
-        let mut steps = 0;
-        for edge in ir.block(start).out.range() {
-            (way[0], steps) = (EdgeId(edge as u32), 1);
-            while ir.edges[way[steps - 1].index()].target != end {
-                let next = ir.block(ir.edges[way[steps - 1].index()].target);
-                if steps == way.len() || next.out.len() != 1 || next.ops.len() != 1 {
-                    steps = 0;
-                    break;
+        let end = ir.op(id).block;
+        let steps = (first.0..=last.0).flat_map(|block| ir.block(BlockId(block)).out.range()).find_map(|edge| {
+            way[0] = EdgeId(edge as u32);
+            let mut steps = 1;
+            loop {
+                let next = ir.edges[way[steps - 1].index()].target;
+                if next == end {
+                    return Some(steps);
                 }
-                way[steps] = EdgeId(next.out.start);
+                let next = ir.blocks.get(next.index()).filter(|next| next.out.len() == 1 && next.ops.len() == 1)?;
+                *way.get_mut(steps)? = EdgeId(next.out.start);
                 steps += 1;
             }
-            if steps != 0 {
-                break;
-            }
-        }
-        if steps == 0 {
+        });
+        let Some(steps) = steps else {
             self.fail(from, "a `return` the jump does not lead to");
             return List::EMPTY;
-        }
+        };
         let base = self.work.list.len();
         for &read in self.plan.operands(ir.op(id)) {
             let mut value = read;
