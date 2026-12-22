@@ -111,11 +111,20 @@ impl Builder<'_, '_> {
         (holder != NO_LOCAL).then_some((FnId(at as u32 + 1), holder))
     }
 
+    /// The same of a function that is a field of the table made at `pc`.
+    fn member(&self, home: FnId, pc: Pc, helper: ProtoId) -> Option<(FnId, Local)> {
+        let table = self.work.tables.iter().find(|table| (table.0, table.1) == (home, pc))?.2;
+        let mut functions = self.tree.functions.iter();
+        let function = functions.position(|made| made.parent == home && made.proto == helper.0)?;
+        Some((FnId(function as u32), table))
+    }
+
     /// The function a restored call names.
     pub(super) fn called(&mut self, op: OpId, call: &Restored) -> Local {
         let functions = &self.tree.functions;
         let callee = call.callee;
         let found = match callee {
+            Callee::Made(pc) if call.member.is_some() => self.member(self.function, pc, call.helper),
             Callee::Made(pc) => self.made(self.function, pc),
             Callee::Own => {
                 let own = functions[self.function.index()];
@@ -128,7 +137,10 @@ impl Builder<'_, '_> {
                     around = functions[around.index()].parent;
                     let proto = functions[around.index()].proto;
                     if proto == home.0 {
-                        break self.made(around, pc);
+                        break match call.member {
+                            Some(_) => self.member(around, pc, call.helper),
+                            None => self.made(around, pc),
+                        };
                     }
                     // A copy of the code of `home` makes both functions too.
                     let copies = self.program.creations(call.helper);

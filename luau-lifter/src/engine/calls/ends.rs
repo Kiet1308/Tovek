@@ -9,9 +9,9 @@
 use super::{
     compare::*,
     constant::Const,
-    side::Ask,
+    side::{Ask, Held},
 };
-use crate::{engine::ssa::*, op_code::OpCode::*};
+use crate::{engine::{decide::framed, ssa::*}, op_code::OpCode::*};
 
 /// A register nothing reads.
 pub(super) const NOTHING: Reg = Reg(u8::MAX);
@@ -227,8 +227,35 @@ impl<'a> Compare<'_, 'a, '_> {
             let seen: Vec<Seen> = ways.iter().map(|&way| self.along(seen, way)).collect();
             results.place(self, reg, value, &seen)?;
         }
+        for index in 0..results.count {
+            if results.found[index].0 == NOTHING
+                && let Some(value) = self.handed_back(&results.given, index, end)
+            {
+                results.found[index] = (ir.value(value).reg, value);
+            }
+        }
         let keeps = self.changed_cells(end, meet, &ways, &results)?;
         Some(Fit { end, results: results.done()?, keeps })
+    }
+
+    /// An argument that the function returns: `{ sealed(make()) }` leaves it where
+    /// it is, in its place in the list. A variable would be moved there.
+    fn handed_back(&self, given: &[Vec<Entry<'a>>], index: usize, end: OpId) -> Option<ValueId> {
+        let ir = &self.caller.ir;
+        let mut returned = given.iter().map(|given| given.get(index).map(|&entry| self.resolve(entry)));
+        let first = returned.next()??;
+        let Entry::Same(Held { value, epoch: 0 }) = first else { return None };
+        let Value { reg, reader, joined: 0, .. } = *ir.value(value) else { return None };
+        let made = ir.op(self.start).writes.start..ir.op(end).writes.start;
+        (returned.all(|other| other == Some(first))
+            && self.now.arguments.iter().any(|argument| argument.raw == value)
+            && !self.inside(value)
+            && reader.known()
+            && reader >= end
+            && framed(ir, reader, value)
+            && made.map(|value| ir.values[value as usize].reg).all(|written| written != reg)
+            && (end.0..=reader.0).flat_map(|op| ir.operands(OpId(op))).filter(|&&read| read == value).count() == 1)
+            .then_some(value)
     }
 
     /// The operation behind all code of the copy, given where each way out
