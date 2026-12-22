@@ -9,7 +9,7 @@ const SHORT_NAMES: usize = 88;
 enum Join {
     /// `local f` and `f = function() ... end`.
     Function,
-    /// `local a` and `local b` from one line of the source.
+    /// `local a` and `local b` from one line of the source, or from none.
     Names(usize),
     /// `a = b`, `b = c` and so on, where nothing says that they were apart.
     Shift(usize),
@@ -510,7 +510,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let mut lines = self.source.of(other);
         self.tree.list(arms).iter().for_each(|&part| lines.include(self.source.of(part)));
         let room = match taker {
-            Taker::Stored(_) if !lines.known() || lines.first != lines.last => {
+            // One of two values is read at a glance.
+            Taker::Stored(_) if arms.len > 2 && (!lines.known() || lines.first != lines.last) => {
                 if values.chain([&other]).all(|&value| simple(value)) { STORE } else { 0 }
             }
             _ => ONE_LINE,
@@ -556,7 +557,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.put("end");
             self.newline();
             self.gives(taker, other)?;
-        } else if matches!(taker, Taker::Declared(_)) && self.tree.expr(other) == Expr::Nil {
+        } else if match taker {
+            Taker::Declared(_) => self.tree.expr(other) == Expr::Nil,
+            // It keeps what it has.
+            Taker::Stored(target) => {
+                matches!(self.tree.expr(target), Expr::Local(_)) && self.tree.expr(other) == self.tree.expr(target)
+            }
+            Taker::Returned => false,
+        } {
             self.put("end");
             self.newline();
         } else {
