@@ -313,7 +313,7 @@ impl Builder<'_, '_> {
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
-        for &(_, pc) in ir.called {
+        for &Named { pc, .. } in ir.called {
             let made = ir.op(ir.by_pc[pc.index()]);
             if !made.closure.known()
                 && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())

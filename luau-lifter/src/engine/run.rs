@@ -11,7 +11,7 @@ use super::{
     program::Program,
     report::{Origins, Seen},
     schedule,
-    ssa::{self, Callee, Definition, Fault, Ir, Pc, ProtoId},
+    ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::{chunk::Chunk, constant::Constant};
@@ -120,7 +120,7 @@ impl Planner {
 pub(in crate::engine) struct Calls<'a> {
     pub recovered: calls::Recovered<'a>,
     /// The functions they name, by the one that makes them and the word.
-    named: Vec<(ProtoId, Pc)>,
+    named: Vec<Named>,
     /// By function: whether one names it.
     helpers: Vec<bool>,
 }
@@ -134,23 +134,24 @@ impl<'a> Calls<'a> {
                 helpers.resize(program.protos.len(), false);
                 helpers[call.helper.index()] = true;
                 match call.callee {
-                    Callee::Made(pc) => named.push((id, pc)),
+                    Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
-                        named.push((home, pc));
+                        named.push(Named { home, pc, here: false });
                         copied(program, &recovered, id, home, call.helper, &mut named);
                     }
-                    Callee::Own => named.extend(program.creation(id).map(|made| (made.home, made.pc))),
+                    Callee::Own => named.extend(program.creation(id).map(|made| Named { home: made.home, pc: made.pc, here: false })),
                 }
             }
         }
+        // One that is named inside as well comes first.
         named.sort_unstable();
-        named.dedup();
+        named.dedup_by_key(|named| (named.home, named.pc));
         Self { recovered, named, helpers }
     }
 
-    pub fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
-        let start = self.named.partition_point(|made| made.0 < home);
-        let end = self.named.partition_point(|made| made.0 <= home);
+    pub fn made_in(&self, home: ProtoId) -> &[Named] {
+        let start = self.named.partition_point(|named| named.home < home);
+        let end = self.named.partition_point(|named| named.home <= home);
         &self.named[start..end]
     }
 }
@@ -163,7 +164,7 @@ fn copied(
     caller: ProtoId,
     home: ProtoId,
     helper: ProtoId,
-    named: &mut Vec<(ProtoId, Pc)>,
+    named: &mut Vec<Named>,
 ) {
     let mut inner = caller;
     while let Some(made) = program.creations(inner).find(|made| made.home <= home) {
@@ -176,7 +177,7 @@ fn copied(
         named.extend(program.creations(helper).filter(|made| {
             made.home == other.home
                 && !recovered.calls(made.home).iter().any(|call| call.start <= made.pc && made.pc < call.end)
-        }).map(|made| (made.home, made.pc)));
+        }).map(|made| Named { home: made.home, pc: made.pc, here: false }));
     }
 }
 

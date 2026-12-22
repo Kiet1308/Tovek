@@ -27,7 +27,7 @@ impl Operands {
                 self.captured[value.index()] = true;
             }
         }
-        for &(_, pc) in ir.called {
+        for &Named { pc, .. } in ir.called {
             let made = ir.op(ir.by_pc[pc.index()]).writes.start as usize;
             self.captured[made] = true;
             self.uses[made] = 1;

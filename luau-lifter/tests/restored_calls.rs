@@ -289,3 +289,14 @@ fn functions_of_one_constructor_do_not_call_each_other() {
     assert_eq!(source.matches("clean(true) -- inferred").count(), 2, "{source}");
     assert!(!source.contains("finish()"), "{source}");
 }
+
+/// Luau copies a function that is handed over and called in the copy, too. What
+/// that one stores in variables of the caller is there behind the outer call as
+/// well, though the function called knows nothing of them: "a register nothing
+/// has written on one way".
+#[test]
+fn a_function_handed_over_stores_for_its_own_function() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/handed_function_that_stores.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("\tnear(p2.at, p2.radius, function(p3) -- inferred equivalent call\n\t\tcount += 1\n\t\tv = p3\n"), "{source}");
+    assert!(source.contains("\n\treturn count, v\n"), "{source}");
+}
