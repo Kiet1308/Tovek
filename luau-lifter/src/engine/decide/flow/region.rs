@@ -444,7 +444,10 @@ impl Flow<'_, '_> {
                     Way::Next | Way::None => true,
                     // To the test of a `repeat`, which is in here.
                     Way::Continue => to < frame.end,
-                    Way::Break | Way::Return => false,
+                    // Luau would write the `return` itself: here it stood for a
+                    // jump past an `else`.
+                    Way::Return => to < frame.end && ir.op(ir.end(edge.source)).code == LOP_JUMP,
+                    Way::Break => false,
                 }
         };
         let to = match &ir.edges[last.out.range()] {
