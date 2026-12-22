@@ -1,26 +1,7 @@
 //! What an operation computes, as an expression over those built before it.
 
 use super::*;
-use crate::{deserializer::constant::Constant, instruction::Instruction};
-
-/// The fields of a word that say which registers and constants it takes.
-#[derive(Clone, Copy)]
-pub(super) struct Word {
-    pub b: u8,
-    pub c: u8,
-    pub d: i16,
-    pub aux: u32,
-}
-
-impl From<Instruction> for Word {
-    fn from(instruction: Instruction) -> Self {
-        match instruction {
-            Instruction::BC { b, c, aux, .. } => Self { b, c, d: 0, aux },
-            Instruction::AD { d, aux, .. } => Self { b: 0, c: 0, d, aux },
-            Instruction::E { .. } => Self { b: 0, c: 0, d: 0, aux: 0 },
-        }
-    }
-}
+use crate::deserializer::constant::Constant;
 
 impl Builder<'_, '_> {
     // ---- operands

@@ -5,7 +5,7 @@
 //! ever taken back.
 
 use super::{
-    build, decide, names, print,
+    build, calls, check, decide, names, print,
     program::Program,
     ssa::{self, Fault, Ir, ProtoId, Restored},
     tree::{FnId, Tree},
@@ -15,6 +15,8 @@ use crate::deserializer::{chunk::Chunk, constant::Constant};
 pub(in crate::engine) struct Settings<'a> {
     pub key: u8,
     pub script: Option<&'a str>,
+    /// Calls that Luau copied a function to are put back.
+    pub calls: bool,
     /// Any library function may be another one.
     pub replaceable: bool,
     /// Numbers are taken to be no NaN.
@@ -43,21 +45,33 @@ pub(in crate::engine) struct Workspace {
 struct Planner {
     values: ssa::Workspace,
     plans: decide::Workspace,
+    proofs: check::Workspace,
 }
 
 /// A function as far as it goes without the ones around it.
 type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
 
 impl Planner {
-    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Planned<'a> {
-        let ir = ssa::build(program, proto, restored, &mut self.values)?;
+    /// `raw`: the function without `restored` calls, if it is there already.
+    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored], raw: Option<Ir<'a>>) -> Planned<'a> {
+        let ir = match raw {
+            Some(ir) if restored.is_empty() => ir,
+            _ => ssa::build(program, proto, restored, &mut self.values)?,
+        };
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let plan = readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault))?;
         Ok((ir, plan))
     }
 
     fn checked(&mut self, program: &Program, ir: &Ir, style: decide::Style) -> Result<decide::Plan, Fault> {
-        decide::decide(program, ir, style, &mut self.plans)
+        let plan = decide::decide(program, ir, style, &mut self.plans)?;
+        match check::check(program, ir, &plan, &mut self.proofs) {
+            Ok(()) => Ok(plan),
+            Err(fault) => {
+                self.plans.recycle(plan);
+                Err(fault)
+            }
+        }
     }
 
     fn recycle(&mut self, (ir, plan): (Ir<'_>, decide::Plan)) {
@@ -69,22 +83,23 @@ impl Planner {
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = Program::new(chunk, settings.key, settings.replaceable);
-    let tree = tree(&program, settings, work)?;
+    let mut tree = tree(&program, settings, work)?;
     let strings = &chunk.string_table[..];
-    let mut tree = tree;
     let names = names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
     print::print(&tree, &names, strings, &spelling(&program), settings.longest).ok_or(Stop::TooLong)
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
     let Workspace { planner, build } = work;
-    let mut tree = Tree::default();
+    let mut recovered = if settings.calls { calls::recover(program, &mut planner.values) } else { Default::default() };
+    let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
     build.begin(program, settings.no_nan, &mut tree);
     let mut at = 0;
     while at < tree.functions.len() {
         let proto = ProtoId(tree.functions[at].proto);
         let refused = |fault| Stop::Refused(proto, fault);
-        let (ir, plan) = planner.plan(program, proto, &[]).map_err(refused)?;
+        let (ir, plan) = planner.plan(program, proto, recovered.calls(proto), raw[proto.index()].take()).map_err(refused)?;
         build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
         planner.recycle((ir, plan));
         at += 1;

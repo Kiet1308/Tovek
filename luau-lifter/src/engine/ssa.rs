@@ -25,6 +25,7 @@ use crate::{
     instruction::Instruction,
     op_code::OpCode::{self, *},
 };
+pub(in crate::engine) use decode::Word;
 use graph::Registers;
 
 macro_rules! ids {
@@ -295,18 +296,18 @@ pub(in crate::engine) struct Site {
 
 /// A value of a function named without the ids of one [`Ir`]: what the word
 /// at `pc` writes to a register, or what the register holds where the block
-/// at `pc` begins.
+/// at `pc` begins. The word at the start of an earlier restored call writes its
+/// results.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine) enum Place {
     Made { pc: Pc, reg: Reg },
     Entered { pc: Pc, reg: Reg },
-    /// A result of an earlier restored call.
-    Restored { call: u32, result: u8 },
     Nil,
     Boolean(bool),
     Number(f64),
     Integer(i64),
-    /// An index into the string table of the chunk.
+    /// An index into the string table of the chunk, or behind it into the texts
+    /// that come with the calls.
     String(u32),
     /// An index into the constants of the function named first.
     Constant(ProtoId, u32),
@@ -323,6 +324,9 @@ pub(in crate::engine) struct Restored {
     pub arguments: Vec<Place>,
     /// The register each result is in at `end`; [`u8::MAX`] if nothing reads it.
     pub results: Vec<Reg>,
+    /// Registers that hold variables closures share, which the helper stores
+    /// in. As with any call, they keep the value they had here.
+    pub keeps: Vec<Reg>,
     /// Every way out of the helper gives exactly these many.
     pub exact: bool,
 }
@@ -441,7 +445,7 @@ pub(in crate::engine) const XPCALL: u8 = 255;
 /// [`Block::lands`] of a plain `return`, and of falling off the end.
 pub(in crate::engine) const END: u32 = 1 << 31;
 
-impl Ir<'_> {
+impl<'a> Ir<'a> {
     pub fn proto(&self) -> ProtoId {
         ProtoId(self.proto)
     }
@@ -474,7 +478,7 @@ impl Ir<'_> {
     /// The constant an operation names: what it loads, a key, the name of a
     /// global or method, the second operand of the K forms (the first of SUBRK
     /// and DIVRK), what JUMPXEQKN and JUMPXEQKS compare with, a template.
-    pub fn constant(&self, id: OpId) -> Option<&Constant> {
+    pub fn constant(&self, id: OpId) -> Option<&'a Constant> {
         if let Form::Restored(_) = self.op(id).form {
             return None;
         }

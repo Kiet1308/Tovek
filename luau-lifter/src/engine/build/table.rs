@@ -1,7 +1,7 @@
 //! Table constructors with their entries. What belongs to one is decided; it
 //! is written where the last entry stands.
 
-use super::{value::Word, *};
+use super::*;
 use crate::deserializer::constant::Constant;
 
 /// How many `nil` a list may have between its items before nobody can have
@@ -42,7 +42,7 @@ impl Builder<'_, '_> {
             }
             _ => self.fail(table, "a template that is no table"),
         }
-        let end = self.tree.items.len();
+        let mut end = self.tree.items.len();
         let mut next = start;
         for &store in entries {
             let key = match self.key(store) {
@@ -52,16 +52,19 @@ impl Builder<'_, '_> {
                     continue;
                 }
             };
-            // The stores come in the order of the template.
-            let found = (next..end).chain(start..next).find(|&at| self.tree.items[at].key == Key::Name(key));
-            let Some(at) = found else {
-                self.fail(store, "a store that is no field of the template");
-                continue;
-            };
             let value = self.read(store, ir.op(store).reads.len() - 1);
-            let line = self.line(store);
-            self.tree.items[at] = Item { key: Key::Name(key), value, line };
-            next = at + 1;
+            let item = Item { key: Key::Name(key), value, line: self.line(store) };
+            // The stores come in the order of the template. One to a field
+            // that is filled gives it a second time.
+            if let Some(at) = (next..end).find(|&at| self.tree.items[at].key == item.key) {
+                self.tree.items[at] = item;
+                next = at + 1;
+            } else if self.tree.items[start..next].iter().any(|other| other.key == item.key) {
+                self.tree.items.insert(next, item);
+                (next, end) = (next + 1, end + 1);
+            } else {
+                self.fail(store, "a store that is no field of the template");
+            }
         }
         List { start: start as u32, len: (end - start) as u32 }
     }
