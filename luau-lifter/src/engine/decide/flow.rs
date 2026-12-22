@@ -45,7 +45,14 @@ pub(in crate::engine) struct Workspace {
     /// Beside [`Plan::loops`].
     scopes: Vec<region::Scope>,
     frames: Vec<region::Frame>,
-    exits: Vec<tail::Exit>,
+    // ---- jumps past code
+    /// The list of statements, the end of the statement in it with the exits,
+    /// and where they want to go: one flag each.
+    flags: Vec<(u32, u32, u32)>,
+    skipped: Vec<tail::Skipped>,
+    /// Where an `else` would begin that something in the arm above jumps into.
+    flat: Vec<u32>,
+    again: bool,
 }
 
 /// Decide [`Plan::nodes`], `choices`, `chosen`, `loops`, `tails`, `ends` and

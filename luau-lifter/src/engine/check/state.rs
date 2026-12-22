@@ -506,6 +506,7 @@ impl Checker<'_, '_> {
                 if holds != head && holds != self.settled(token.before) {
                     self.work.tokens[(head ^ TOKEN) as usize].broken = true;
                     if token.used {
+                        if std::env::var_os("TRACE").is_some() { eprintln!("var {:?} token {} holds {holds} before {}", self.work.slots[slot as usize], head ^ TOKEN, self.settled(token.before)); }
                         return bad(self);
                     }
                 }
@@ -515,6 +516,7 @@ impl Checker<'_, '_> {
                 self.places(self.ir.edges[edge.index()].target.0);
             }
             let input = self.input(ValueId(head), edge);
+            if std::env::var_os("TRACE").is_some() { eprintln!("var {:?} join {head} holds {holds} input {input:?}", self.work.slots[slot as usize]); }
             if !self.holds(holds, self.work.copies[input.index()].from) {
                 return bad(self);
             }

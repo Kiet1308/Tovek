@@ -2,7 +2,7 @@
 //! source. The stretches that are still open lie on a stack, so an `elseif` as
 //! long as you like is no deeper than any other.
 
-use super::{group::{Exit, Goal, Whole}, tail::*, *};
+use super::{group::{Exit, Goal, Whole}, tail::Skipped, *};
 
 /// Where the jumps of a loop go.
 #[derive(Clone, Copy)]
@@ -27,7 +27,7 @@ pub(super) struct Frame {
     pub behind: u32,
     opener: OpId,
     /// Its place in [`Ranges`]; none until it is entered.
-    range: u32,
+    pub range: u32,
     /// The innermost loop around it, and whether it is the body itself.
     pub lasting: u32,
     pub body: bool,
@@ -65,15 +65,35 @@ impl Flow<'_, '_> {
         for at in (0..count as usize).rev() {
             work.alive[at] = if self.ir.blocks[at].live { at as u32 } else { work.alive[at + 1] };
         }
+        work.flat.clear();
+        while let Err(fault) = self.walk(count) {
+            if !std::mem::take(&mut self.work.again) {
+                return Err(fault);
+            }
+            self.plan.choices.clear();
+            self.plan.loops.clear();
+            self.plan.tails.clear();
+            self.plan.ends.fill(End::Next);
+            self.ranges.ranges.clear();
+        }
+        if !self.plan.tails.is_empty() {
+            self.order();
+        }
+        Ok(())
+    }
+
+    fn walk(&mut self, count: u32) -> Result<(), Fault> {
+        let work = &mut *self.work;
         work.joins.clear();
         work.joins.resize(count as usize + 1, false);
         work.reached.clear();
         work.reached.resize(count as usize + 1, false);
         work.reached[0] = true;
         work.scopes.clear();
-        work.exits.clear();
+        work.flags.clear();
+        work.skipped.clear();
         work.frames.clear();
-        work.frames.push(Frame {
+        let function = Frame {
             first: 0,
             end: count,
             next: count,
@@ -84,11 +104,15 @@ impl Flow<'_, '_> {
             range: NONE,
             lasting: NONE,
             body: false,
-        });
+        };
+        work.frames.push(function);
         let (mut at, mut opened) = (0, 0);
         while let Some(&(mut top)) = self.work.frames.last() {
             if top.range == NONE {
                 top.range = self.enter(top);
+            }
+            if !self.work.skipped.is_empty() && at < top.end && self.skips_from(at) {
+                continue;
             }
             if at < top.end {
                 at = self.statement(at, &mut opened)?;
@@ -105,7 +129,56 @@ impl Flow<'_, '_> {
                 at += 1;
             }
         }
-        self.tails()
+        Ok(())
+    }
+
+    /// Open the largest stretch that exits skip from a block on.
+    fn skips_from(&mut self, at: u32) -> bool {
+        let around = self.work.frames.len() as u32 - 1;
+        let here = |skipped: &Skipped| skipped.around == around && skipped.first == at;
+        let largest = self.work.skipped.iter().enumerate().filter(|(_, skipped)| here(skipped)).max_by_key(|(_, skipped)| skipped.end);
+        let Some((index, _)) = largest else { return false };
+        let Skipped { first, end, next, .. } = self.work.skipped.swap_remove(index);
+        // Those that end before it are part of it.
+        for skipped in &mut self.work.skipped {
+            if skipped.around == around && skipped.first == at {
+                skipped.around += 1;
+            }
+        }
+        let frame = self.top();
+        let onward = self.onward(end, &frame);
+        self.work.reached[onward as usize] = true;
+        self.work.frames.push(Frame {
+            first,
+            end,
+            next: if end == frame.end { next } else { onward },
+            around,
+            from: at,
+            behind: end,
+            opener: OpId(self.ir.blocks[at as usize].ops.start),
+            range: NONE,
+            lasting: frame.lasting,
+            body: false,
+        });
+        true
+    }
+
+    /// Tails by where they begin, outer ones first.
+    fn order(&mut self) {
+        let tails = &mut self.plan.tails;
+        let mut order: Vec<u32> = (0..tails.len() as u32).collect();
+        order.sort_by_key(|&at| {
+            let tail = tails[at as usize];
+            (tail.body, std::cmp::Reverse(tail.join), tail.tail)
+        });
+        let sorted: Vec<Tail> = order.iter().map(|&at| tails[at as usize]).collect();
+        let place = |id: TailId| TailId(order.iter().position(|&at| at == id.0).expect("one of them") as u32);
+        for end in &mut self.plan.ends {
+            if let End::Leave { how: Leave::Past(id), .. } = end {
+                *id = place(*id);
+            }
+        }
+        *tails = sorted;
     }
 
     pub(super) fn fault(&self, block: u32, reason: &'static str) -> Fault {
@@ -234,7 +307,11 @@ impl Flow<'_, '_> {
                 self.work.reached[exit as usize] = true;
                 Leave::Break
             }
-            Way::Continue => Leave::Continue,
+            Way::Continue => {
+                let again = self.work.scopes[frame.lasting as usize].again;
+                self.work.reached[again as usize] = true;
+                Leave::Continue
+            }
             Way::Return => Leave::Return(self.returned(to)),
             Way::Next | Way::None => self.passes(at, last, to)?,
         })
@@ -309,8 +386,7 @@ impl Flow<'_, '_> {
             return Ok(arm);
         }
         let next = self.meets(split, frame.next);
-        let open = if split < frame.end { !self.passed(arm, split) } else { next && !self.passed(arm, frame.end) };
-        if !open {
+        if split >= frame.end && !next {
             let how = self.leaves(at, last, split, frame)?;
             let test = if falls { self.not(tree) } else { tree };
             self.plan.ends[at as usize] = End::Leave { how, test };
@@ -355,13 +431,21 @@ impl Flow<'_, '_> {
     /// always leaves, what follows needs none.
     fn behind_else(&self, arm: u32, split: u32, frame: &Frame) -> u32 {
         // No statement in the arm can go to an `else` of the test above it.
-        if self.entered(split, arm, split) {
+        if self.entered(split, arm, split) || self.work.flat.contains(&split) {
             return split;
         }
         let ir = self.ir;
         let last = &ir.blocks[split as usize - 1];
         let past = |edge: &Edge| {
-            edge.target.0 > split && ir.block(edge.source).live && matches!(self.way(edge.target.0, frame), Way::Next | Way::None)
+            let to = edge.target.0;
+            to > split
+                && ir.block(edge.source).live
+                && match self.way(to, frame) {
+                    Way::Next | Way::None => true,
+                    // To the test of a `repeat`, which is in here.
+                    Way::Continue => to < frame.end,
+                    Way::Break | Way::Return => false,
+                }
         };
         let to = match &ir.edges[last.out.range()] {
             [edge] if last.live => past(edge).then_some(edge.target.0),
@@ -370,12 +454,11 @@ impl Flow<'_, '_> {
                 ir.edges[edges].iter().filter(|edge| past(edge)).map(|edge| edge.target.0).max()
             }
         };
-        let after = match to {
+        match to {
             Some(to) if to < frame.end => to,
             Some(to) if self.meets(to, frame.next) => frame.end,
             _ => split,
-        };
-        if self.passed(split, after) { split } else { after }
+        }
     }
 
     /// A `for`, its header the last operation of this block.
