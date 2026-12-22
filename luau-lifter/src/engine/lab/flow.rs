@@ -1,109 +1,64 @@
 //! `flow`: the control of every function as pseudo code. `flow-plan`: only
 //! plan it. `flow-check`: derive every edge from the plan again.
 
-use super::{Job, ssa::functions};
+use super::Job;
 use crate::{
-    engine::{decide::{*, flow::{self, flow, oracle}}, ssa::*},
     deserializer::constant::Constant,
+    engine::{
+        decide::{self, flow::oracle, *},
+        program::Program,
+        ssa::{self, *},
+    },
     instruction::Instruction,
     op_code::OpCode::*,
 };
-use std::{cell::RefCell, fmt::Write};
+use std::fmt::Write;
 
-#[derive(Default)]
-struct Kept {
-    work: flow::Workspace,
-    plan: Plan,
-    ranges: Ranges,
-    operands: Operands,
-    strings: Vec<String>,
+struct Kept<'x> {
+    plan: &'x Plan,
+    operands: &'x Operands,
+    strings: &'x [String],
 }
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let show: fn(&Ir, &Kept) -> Result<String, String> = match mode {
         "flow-plan" => |_, _| Ok(String::new()),
-        "flow-check" => |ir, kept| oracle::check(ir, &kept.plan).map(|()| String::new()),
+        "flow-check" => |ir, kept| oracle::check(ir, kept.plan).map(|()| String::new()),
         "flow" => |ir, kept| Ok(text(ir, kept)),
         _ => return None,
     };
     Some(job.chunk(|chunk, key| {
-        let mut kept = Kept::default();
-        kept.strings.extend(chunk.string_table.iter().map(|string| String::from_utf8_lossy(string).into_owned()));
-        let kept = RefCell::new(kept);
-        functions(chunk, key, |_, ir| {
-            let kept = &mut *kept.borrow_mut();
-            operands(ir, &mut kept.plan, &mut kept.operands);
-            flow(ir, &kept.operands, &mut kept.work, &mut kept.plan, &mut kept.ranges)
-                .map_err(|fault| format!("pc {}: {}", fault.pc.0, fault.reason))?;
-            show(ir, kept)
-        })
+        let strings: Vec<_> = chunk.string_table.iter().map(|string| String::from_utf8_lossy(string).into_owned()).collect();
+        let program = Program::new(chunk, key, false);
+        let (mut values, mut work, mut plan) = (ssa::Workspace::default(), decide::Workspace::default(), Plan::default());
+        let mut out = String::new();
+        let mut wrong = None;
+        for id in 0..chunk.functions.len() as u32 {
+            let ir = ssa::build(&program, ProtoId(id), &[], &mut values)
+                .map_err(|fault| format!("prototype {id}, pc {}: {}", fault.pc.0, fault.reason))?;
+            work.uncut(&ir);
+            let done = control(&program, &ir, &mut work, &mut plan)
+                .map_err(|fault| format!("pc {}: {}", fault.pc.0, fault.reason))
+                .and_then(|()| show(&ir, &Kept { plan: &plan, operands: work.operands(), strings: &strings }));
+            match done {
+                Ok(shown) => out += &shown,
+                Err(error) => {
+                    let error = format!("prototype {id}: {error}");
+                    writeln!(out, "-- ERROR {error}\n").unwrap();
+                    wrong.get_or_insert(error);
+                }
+            }
+            values.recycle(ir);
+        }
+        if mode == "flow" { Ok(out) } else { wrong.map_or(Ok(out), Err) }
     }))
 }
-
-/// Stands in for the part that decides about values: what is read once is an
-/// operand, the stores right behind a table are its entries.
-fn operands(ir: &Ir, plan: &mut Plan, out: &mut Operands) {
-    out.forced.clear();
-    out.forced.resize(ir.values.len(), false);
-    out.entry.clear();
-    out.entry.resize(ir.ops.len(), LiteralId::NONE);
-    out.cut.clear();
-    out.cut.resize(ir.blocks.len(), false);
-    plan.literals.clear();
-    plan.entries.clear();
-    for capture in &ir.captures {
-        if let Capture::Value(value) | Capture::Shared(value) = capture {
-            out.forced[value.index()] = true;
-        }
-    }
-    for at in 0..ir.ops.len() as u32 {
-        let table = OpId(at);
-        let op = ir.op(table);
-        if !matches!(op.code, LOP_NEWTABLE | LOP_DUPTABLE) || op.writes.is_empty() {
-            continue;
-        }
-        let value = ValueId(op.writes.start);
-        let into = |id: OpId| {
-            let all = ir.operands(id);
-            match ir.op(id).code {
-                LOP_SETTABLEKS | LOP_SETTABLE | LOP_SETTABLEN => {
-                    all.last() == Some(&value) && !all[..all.len() - 1].contains(&value)
-                }
-                LOP_SETLIST => all.first() == Some(&value),
-                _ => false,
-            }
-        };
-        let reads = ir.value(value).reads as usize;
-        let start = plan.entries.len();
-        let mut next = at + 1;
-        while plan.entries.len() - start < reads && next <= ir.value(value).reader.0 {
-            if into(OpId(next)) {
-                plan.entries.push(OpId(next));
-            } else if ir.operands(OpId(next)).contains(&value) {
-                break;
-            }
-            next += 1;
-        }
-        let used = reads - (plan.entries.len() - start) + ir.value(value).joined as usize;
-        if used != 1 {
-            plan.entries.truncate(start);
-        }
-        let entries = Span::between(start, plan.entries.len());
-        let id = LiteralId(plan.literals.len() as u32);
-        let last = plan.entries[entries.range()].last().copied().unwrap_or(table);
-        plan.literals.push(Literal { table, last, entries });
-        for entry in plan.entries[entries.range()].iter().chain([&table]) {
-            out.entry[entry.index()] = id;
-        }
-    }
-}
-
 
 /// What is written as statements, with a register for every variable. An
 /// operand a condition holds that is no operand of it shows as `!!`.
 struct Text<'x, 'a> {
     ir: &'x Ir<'a>,
-    kept: &'x Kept,
+    kept: &'x Kept<'x>,
     out: String,
     depth: usize,
 }
@@ -249,10 +204,8 @@ impl Text<'_, '_> {
 
     /// Whether a value stands at its one reader.
     fn placed(&self, id: ValueId) -> bool {
-        let value = self.ir.value(id);
-        let literal = self.ir.maker(id).map_or(LiteralId::NONE, |maker| self.kept.operands.entry[maker.index()]);
-        let entries = self.kept.plan.literals.get(literal.index()).map_or(0, |literal| literal.entries.len() as u32);
-        value.reads - entries == 1 && value.joined == 0 && !self.kept.operands.forced[id.index()]
+        let operands = self.kept.operands;
+        operands.uses[id.index()] == 1 && self.ir.value(id).joined == 0 && !operands.forced[id.index()]
             && (self.ir.maker(id).is_some() || self.kept.plan.chosen[id.index()].known())
     }
 
@@ -263,7 +216,7 @@ impl Text<'_, '_> {
         if op.form == Form::Dead || op.effect == Effect::Control && op.writes.is_empty() || last {
             return;
         }
-        if self.kept.operands.entry[id.index()].known() && op.writes.is_empty() {
+        if matches!(self.kept.plan.acts[id.index()], Act::Entry(_) | Act::Nothing) && op.effect != Effect::Control && !matches!(op.effect, Effect::Close(_)) {
             return;
         }
         if op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open {
@@ -306,7 +259,7 @@ impl Text<'_, '_> {
     /// The operand of a test, which may go along as the value.
     fn tested(&self, test: OpId, id: ValueId) -> String {
         let made = self.ir.maker(id).is_some_and(|maker| self.ir.op(maker).block == self.ir.op(test).block);
-        if made && self.ir.value(id).reads == 1 && self.ir.op(test).block.index() < usize::MAX
+        if made && self.kept.operands.uses[id.index()] == 1 && self.ir.op(test).block.index() < usize::MAX
             && self.kept.plan.ends[self.ir.op(test).block.index()] != End::Next
             && matches!(self.kept.plan.ends[self.ir.op(test).block.index()], End::Operand | End::Choose(_) | End::Header)
         {

@@ -46,7 +46,8 @@ impl Operands {
             }
             let id = OpId(at as u32);
             let needed = op.writes.range().any(|value| self.used(ir, ValueId(value as u32)));
-            if !needed && !op.effect.acts() {
+            let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
+            if !needed && !open && !op.effect.acts() {
                 continue;
             }
             for &read in &ir.reads[op.reads.range()] {
@@ -57,7 +58,8 @@ impl Operands {
             }
             plan.acts[at] = match op.writes.len() {
                 _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
-                0 => self.nothing_made(ir, op),
+                0 if open => Act::Place,
+                0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,
                 1 => self.one_made(ir, op),
                 count => {
@@ -66,7 +68,9 @@ impl Operands {
                     // `in f()`: the last operands of the header.
                     if given.known()
                         && matches!(ir.op(given).form, Form::For { numeric: false, .. })
-                        && op.writes.range().all(|value| self.uses[value] == 1 && self.reader[value] == given && ir.values[value].joined == 0)
+                        && op.writes.range().all(|value| {
+                            self.uses[value] == 1 && self.reader[value] == given && ir.values[value].joined == 0
+                        })
                         && ir.operands(given)[3 - count.min(3)] == first
                     {
                         Act::Place
@@ -77,21 +81,14 @@ impl Operands {
                 }
             };
         }
+        for join in ir.joins as usize..ir.values.len() {
+            self.force(ir, join);
+        }
     }
 
     /// Whether anything has to do with a value.
     pub(super) fn used(&self, ir: &Ir<'_>, value: ValueId) -> bool {
         self.uses[value.index()] != 0 || self.shared[value.index()] || ir.value(value).joined != 0
-    }
-
-    fn nothing_made(&self, ir: &Ir<'_>, op: &Op) -> Act {
-        match op.code {
-            _ if op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open => Act::Place,
-            LOP_CLOSEUPVALS | LOP_JUMP | LOP_JUMPBACK | LOP_RETURN | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ
-            | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
-            | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => Act::Nothing,
-            _ => Act::Statement,
-        }
     }
 
     fn one_made(&mut self, ir: &Ir<'_>, op: &Op) -> Act {
@@ -125,6 +122,15 @@ impl Operands {
                 _ => true,
             }
             || value.range.known() && !of_initializer(ir, value, uses, reader);
+    }
+}
+
+fn nothing_made(op: &Op) -> Act {
+    match op.code {
+        LOP_CLOSEUPVALS | LOP_JUMP | LOP_JUMPBACK | LOP_RETURN | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ
+        | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL
+        | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => Act::Nothing,
+        _ => Act::Statement,
     }
 }
 

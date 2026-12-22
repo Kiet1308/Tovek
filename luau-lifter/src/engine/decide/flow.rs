@@ -45,12 +45,18 @@ pub(in crate::engine) struct Workspace {
     /// Beside [`Plan::loops`].
     scopes: Vec<region::Scope>,
     frames: Vec<region::Frame>,
-    exits: Vec<tail::Exit>,
+    // ---- jumps past code
+    /// The list of statements, the end of the statement in it with the exits,
+    /// and where they want to go: one flag each.
+    flags: Vec<(u32, u32, u32)>,
+    skipped: Vec<tail::Skipped>,
+    /// Where an `else` would begin that something in the arm above jumps into.
+    flat: Vec<u32>,
+    again: bool,
 }
 
 /// Decide [`Plan::nodes`], `choices`, `chosen`, `loops`, `tails`, `ends` and
-/// `line`. [`Plan::literals`] has to be there already. Everything is written
-/// anew, so it can be asked again with other `operands`.
+/// `line`. [`Plan::literals`] and [`Plan::acts`] have to be there already.
 pub(in crate::engine) fn flow(
     ir: &Ir<'_>,
     operands: &Operands,
@@ -58,16 +64,9 @@ pub(in crate::engine) fn flow(
     plan: &mut Plan,
     ranges: &mut Ranges,
 ) -> Result<(), Fault> {
-    plan.nodes.clear();
-    plan.choices.clear();
-    plan.loops.clear();
-    plan.tails.clear();
-    plan.chosen.clear();
     plan.chosen.resize(ir.values.len(), ChoiceId::NONE);
     let count = ir.blocks.len();
-    plan.ends.clear();
     plan.ends.resize(count, End::Next);
-    plan.line.clear();
     plan.line.extend((0..count as u32).map(BlockId));
     ranges.ranges.clear();
     ranges.of.clear();

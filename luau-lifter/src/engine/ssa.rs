@@ -294,10 +294,10 @@ pub(in crate::engine) struct Site {
     pub captures: Span,
 }
 
-/// A value of a function named without the ids of one [`Ir`]: what the word
-/// at `pc` writes to a register, or what the register holds where the block
-/// at `pc` begins. The word at the start of an earlier restored call writes its
-/// results.
+/// A value of a function named without the ids of one [`Ir`]: what the
+/// operation at `pc` writes to a register, or what the register holds where the
+/// block at `pc` begins. A parameter is what its register holds at the first
+/// word. The word at the start of an earlier restored call writes its results.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine) enum Place {
     Made { pc: Pc, reg: Reg },
@@ -478,6 +478,18 @@ impl<'a> Ir<'a> {
         }
     }
 
+    /// The function a value is, if this one makes it, through copies.
+    pub fn function(&self, mut value: ValueId) -> Option<ProtoId> {
+        loop {
+            let op = self.op(self.maker(value)?);
+            match op.code {
+                LOP_MOVE => value = self.reads[op.reads.start as usize],
+                LOP_NEWCLOSURE | LOP_DUPCLOSURE => return Some(self.closures[op.closure.index()].child),
+                _ => return None,
+            }
+        }
+    }
+
     /// The constant an operation names: what it loads, a key, the name of a
     /// global or method, the second operand of the K forms (the first of SUBRK
     /// and DIVRK), what JUMPXEQKN and JUMPXEQKS compare with, a template.
@@ -586,6 +598,9 @@ pub(in crate::engine) struct Workspace {
     loose: Vec<(u32, OpId)>,
     /// By register: the recorded variable in it.
     active: Vec<RangeId>,
+    /// The values of recorded variables in order: the variable, the place, the
+    /// value.
+    made: Vec<(RangeId, u32, ValueId)>,
     entered: Vec<restore::Entered>,
     next_range: usize,
     next_entered: usize,
@@ -650,6 +665,7 @@ pub(in crate::engine) fn build<'a>(
     builder.unthread()?;
     builder.graph()?;
     builder.values()?;
+    builder.trim_ranges();
     builder.kinds();
     Ok(builder.ir)
 }

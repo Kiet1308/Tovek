@@ -77,7 +77,7 @@ pub(super) struct Round {
 impl Checker<'_, '_> {
     pub(super) fn walk(&mut self) -> Result<(), Fault> {
         let count = self.ir.blocks.len() as u32;
-        self.lines = 1;
+        (self.lines, self.turns) = (1, 1);
         self.work.frames.push(Frame {
             kind: Kind::Function,
             end: count,
@@ -127,11 +127,15 @@ impl Checker<'_, '_> {
     fn go(&mut self, edge: EdgeId, to: u32, given: ValueId) -> Result<(), Fault> {
         let Edge { source, target, .. } = self.ir.edges[edge.index()];
         self.led += 1;
-        if target.0 == to {
+        let mut at = target.0;
+        while at != to && self.ir.lands(BlockId(at)) != at && self.ir.block(BlockId(at)).out.len() == 1 {
+            at = self.ir.successors(BlockId(at))[0].target.0;
+        }
+        if at == to {
             self.lead(to, By::Edge(edge), given);
             return Ok(());
         }
-        // Both are empty blocks on the way to one place. Where that is a
+        // Both are, or lead over, empty blocks on the way to one place. Where that is a
         // `return`, only the empty one is the same whatever comes there.
         let lands = self.ir.lands(target);
         if lands != self.ir.lands(BlockId(to)) || lands > END {
@@ -217,12 +221,8 @@ impl Checker<'_, '_> {
                     }
                     self.work.rounds.pop();
                     self.leave_loop(round.carried);
-                    self.close_frame(match (frame.leaves, round.at.kind) {
-                        (Leaves::Further, _) => Leaves::Further,
-                        (_, LoopKind::For) => Leaves::Never,
-                        // Any other may never end.
-                        _ => Leaves::Loop,
-                    });
+                    // That it ends some time is taken for granted.
+                    self.close_frame(if frame.leaves == Leaves::Further { Leaves::Further } else { Leaves::Never });
                 }
             }
         }
@@ -274,7 +274,7 @@ impl Checker<'_, '_> {
             self.open_loop(lasting)?;
         }
         self.line = self.top().line;
-        self.turn = self.work.rounds.last().map_or(0, |round| round.turn);
+        self.turn = self.work.rounds.last().map_or(1, |round| round.turn);
         self.cover(at);
         let last = OpId(block.ops.end - 1);
         for op in block.ops.range() {
@@ -557,7 +557,8 @@ impl Checker<'_, '_> {
         self.choosing = id.unwrap_or(ChoiceId::NONE);
         let (yes, no) = (Goal::Holds(true, None), Goal::Holds(false, None));
         let Some(id) = id else {
-            return Ok((self.tree(test, [yes, no], at, ValueId::NONE)?, ValueId::NONE));
+            let end = self.tree(test, [yes, no], at, ValueId::NONE)?;
+            return Ok((self.trail(end, NONE)?, ValueId::NONE));
         };
         // The value that is stored is the one of the tree, not of its `not`.
         let tree = self.plan.choices[id.index()].tree;
@@ -567,6 +568,7 @@ impl Checker<'_, '_> {
             _ => return self.fault(self.ir.end(BlockId(at)), "a test of another value than the one that is kept"),
         };
         let end = self.tree(tree, ends, at, ValueId::NONE)?;
+        let end = self.trail(end, NONE)?;
         self.kept(id, end)?;
         self.choosing = ChoiceId::NONE;
         Ok((end, self.plan.choices[id.index()].output))
