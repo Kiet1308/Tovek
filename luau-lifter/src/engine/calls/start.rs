@@ -80,6 +80,18 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
         }
         // What is written into a text may come from it as well.
         LOP_NAMECALL if formats(side, id) => return [of_key(Key { detail: [key.detail[0], 0, 0], ..key }), LACKS, LACKS],
+        // The keys are the same; which of them have a constant may differ.
+        LOP_DUPTABLE => {
+            let name = |key: usize| side.ir.constants.get(key).map_or(0, |key| of_constant(Pool::constant(key)));
+            let print = match side.constant(id) {
+                Some(Constant::Table(keys)) => keys.iter().fold(of_key(key), |print, &key| mix(print, name(key))),
+                Some(Constant::TableWithConstants(pairs)) => {
+                    pairs.iter().fold(of_key(key), |print, &(key, _)| mix(print, name(key)))
+                }
+                _ => of_key(key),
+            };
+            return [print, LACKS, LACKS];
+        }
         LOP_NAMECALL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => return [of_key(key), LACKS, LACKS],
         _ if matches!(op.form, Form::Restored(_)) => return [of_key(key), LACKS, LACKS],
         _ => {}
@@ -100,6 +112,18 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
 fn wanted(prints: [u64; 3]) -> u64 {
     let [bare, second, first] = prints;
     [second, first, bare].into_iter().find(|&print| print != LACKS).expect("a print")
+}
+
+/// Whether the key an operation reads may be `X`, `Y` or `Z`.
+fn may_be_axis(side: &Side<'_>, id: OpId) -> bool {
+    match (constant(side, id, 1), operand(side, id, 1)) {
+        (Some(Const::String(name)), _) => side.text(name as usize + 1).is_some_and(|name| name.len() == 1),
+        (Some(_), _) | (None, Err(_)) => false,
+        (None, Ok(value)) => side.ir.maker(side.read(value, side.before(id)).value).is_none_or(|maker| {
+            let numbers = [LOP_FORNPREP, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_IDIV, LOP_MOD, LOP_POW, LOP_MINUS, LOP_LENGTH];
+            !numbers.contains(&plain(side.ir.op(maker).code))
+        }),
+    }
 }
 
 fn formats(side: &Side<'_>, id: OpId) -> bool {
@@ -229,9 +253,7 @@ impl Shape {
                 // The arguments stand behind it.
                 LOP_GETIMPORT => op.builtin.is_some_and(Pool::folds),
                 LOP_CALL => op.builtin.is_some_and(Pool::folds) && known_from(1),
-                LOP_GETTABLE => of(0) & GIVEN != 0 && of(1) & FIXED != 0 && constant(side, id, 1).is_none_or(|key| {
-                    matches!(key, Const::String(name) if side.text(name as usize + 1).is_some_and(|name| name.len() == 1))
-                }),
+                LOP_GETTABLE => of(0) & GIVEN != 0 && of(1) & FIXED != 0 && may_be_axis(side, id),
                 LOP_MINUS | LOP_LENGTH | LOP_CONCAT | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW
                 | LOP_IDIV => known_from(0),
                 _ => side.question(id).is_some() && known_from(0),
@@ -381,12 +403,20 @@ impl Ahead<'_, '_> {
     /// the arguments it is on are constants.
     fn can_go(&mut self, op: OpId) -> bool {
         let (side, shape) = (self.side, self.shape);
-        if shape.gone[op.index()] != Gone::Maybe || shape.unrolled {
+        if shape.gone[op.index()] != Gone::Maybe {
             return true;
         }
         let from = match plain(side.ir.op(op).code) {
             LOP_AND | LOP_OR => 0..1,
-            LOP_SETTABLE => 2..3,
+            // The table was made with the field.
+            LOP_SETTABLE => {
+                let Source::Result(maker, _) = self.source(op, 0) else { return false };
+                let at = self.walk.path.iter().rposition(|&op| op == maker);
+                if !at.is_some_and(|at| self.places[at].filled) {
+                    return false;
+                }
+                2..3
+            }
             // The arguments stand behind it.
             LOP_GETIMPORT => return true,
             _ => 0..operands(side, op),
@@ -399,7 +429,8 @@ impl Ahead<'_, '_> {
                     }
                     self.walk.bound.push((value, Operand::Constant));
                 }
-                Source::Result(maker, _) if self.walk.path.contains(&maker) => return false,
+                // It may have been another one in the last round of a loop.
+                Source::Result(maker, _) if !shape.unrolled && self.walk.path.contains(&maker) => return false,
                 _ => {}
             }
         }
@@ -478,6 +509,8 @@ enum Source {
 pub(super) struct Place {
     prints: [u64; 3],
     operands: [Operand; OPERANDS],
+    /// It makes a table with constants in it.
+    filled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -643,7 +676,9 @@ pub(super) fn places(side: &Side<'_>, first: OpId, marks: &[u64], into: &mut Vec
                 _ => of,
             }
         };
-        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2)] });
+        let filled = matches!(ir.op(op).code, LOP_DUPTABLE)
+            && matches!(side.constant(op), Some(Constant::TableWithConstants(_)));
+        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2)], filled });
         ops[at] = op;
         let Some(next) = behind(side, op) else { return };
         op = next;
