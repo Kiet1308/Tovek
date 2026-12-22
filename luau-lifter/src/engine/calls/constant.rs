@@ -91,12 +91,14 @@ pub(super) enum Rule {
 pub(super) struct Pool<'a> {
     program: &'a Program<'a>,
     pub texts: Vec<Box<str>>,
-    known: Option<FxHashMap<Vec<u8>, u32>>,
+    known: Option<FxHashMap<&'a [u8], u32>>,
+    /// The same of [`Self::texts`].
+    new: FxHashMap<Box<[u8]>, u32>,
 }
 
 impl<'a> Pool<'a> {
     pub fn new(program: &'a Program<'a>) -> Self {
-        Self { program, texts: Vec::new(), known: None }
+        Self { program, texts: Vec::new(), known: None, new: FxHashMap::default() }
     }
 
     /// Library functions are those the compiler folded calls of.
@@ -132,15 +134,15 @@ impl<'a> Pool<'a> {
     pub fn intern<'c>(&mut self, text: &[u8]) -> Option<Const<'c>> {
         let strings = &self.program.chunk.string_table;
         let known = self.known.get_or_insert_with(|| {
-            strings.iter().enumerate().rev().map(|(at, text)| (text.to_vec(), at as u32)).collect()
+            strings.iter().enumerate().rev().map(|(at, &text)| (text, at as u32)).collect()
         });
-        if let Some(&id) = known.get(text) {
+        if let Some(&id) = known.get(text).or_else(|| self.new.get(text)) {
             return Some(Const::String(id));
         }
         let new = std::str::from_utf8(text).ok()?;
         let id = (strings.len() + self.texts.len()) as u32;
         self.texts.push(new.into());
-        known.insert(text.to_vec(), id);
+        self.new.insert(text.into(), id);
         Some(Const::String(id))
     }
 
