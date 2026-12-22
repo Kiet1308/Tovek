@@ -658,16 +658,22 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             p.byte(b' ');
             p.statement(function.body.start as usize)?;
             p.byte(b' ');
-            // A comment would not say which part it is about.
-            if p.restored == restored { Ok(()) } else { Err(Stop::Over) }
+            Ok(())
         };
         if self.trying() {
             let mode = std::mem::replace(&mut self.mode, Mode::Strict);
             on_line(self)?;
             self.mode = mode;
-            self.steady &= self.column() <= ONE_LINE;
-        } else if !self.fits(Mode::Strict, self.room(ONE_LINE), 0, on_line)? {
-            return Ok(false);
+            self.steady &= self.column() <= ONE_LINE && self.restored == restored;
+        } else {
+            // A comment would not say which part it is about.
+            let plain = |p: &mut Self| {
+                on_line(p)?;
+                if p.restored == restored { Ok(()) } else { Err(Stop::Over) }
+            };
+            if !self.fits(Mode::Strict, self.room(ONE_LINE), 0, plain)? {
+                return Ok(false);
+            }
         }
         self.put("end");
         Ok(true)

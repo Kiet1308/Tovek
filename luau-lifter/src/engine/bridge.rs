@@ -415,7 +415,7 @@ impl Bridge {
     }
 
     fn table(&mut self, table: &Table) -> Done<Id> {
-        let mut own = lines(table.1.1);
+        let own = lines(table.1.1);
         let positional = table.0.iter().all(|(key, _)| key.is_none())
             || !matches!(table.2, TableShape::NewTable { .. })
                 && table.0.iter().enumerate().all(|(at, (key, _))| {
@@ -423,7 +423,7 @@ impl Bridge {
                 });
         let (padding, padded) = table.hash_padding()?;
         let bracketed = if positional || padding > 0 { 0 } else { table.bracketed_record_keys() };
-        let mut stored: FxHashMap<u32, (u32, bool)> = table.1.parts().iter().map(|&(tag, line)| (tag, (line, false))).collect();
+        let stored: FxHashMap<u32, u32> = table.1.parts().iter().copied().collect();
         let mut items = Vec::with_capacity(padding + table.0.len());
         for _ in 0..padding {
             let key = match padded {
@@ -441,10 +441,7 @@ impl Bridge {
                     Some(Table::item_tag(listed - 1))
                 }
             };
-            let line = tag.and_then(|tag| stored.get_mut(&tag)).map_or(0, |(line, used)| {
-                *used = true;
-                *line
-            });
+            let line = tag.and_then(|tag| stored.get(&tag).copied()).unwrap_or(0);
             let new = match key {
                 Some(RValue::Literal(Literal::String(name))) if at >= 32 || bracketed & 1 << at == 0 => Key::Name(self.text(name)?),
                 Some(key) if !positional => Key::Value(self.value(key)?),
@@ -471,8 +468,6 @@ impl Bridge {
                 end = item.line.max(held.last);
             }
         }
-        // Lines of stores whose entries are gone still belong to the table.
-        stored.values().filter(|(_, used)| !used).for_each(|&(line, _)| own.include(Lines::at(line)));
         let list = List { start: self.out.tree.items.len() as u32, len: items.len() as u32 };
         self.out.tree.items.extend(items);
         Ok(self.push(Expr::Table { items: list }, own))
