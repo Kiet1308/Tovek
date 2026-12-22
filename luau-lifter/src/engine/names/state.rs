@@ -95,7 +95,8 @@ impl<'t> Namer<'t> {
                 // `zero = class.zero`, then something else: the key names the
                 // constant, not the variable.
                 let constant = matches!(self.is(store.node), Is::Field { key, .. }
-                    if matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default" | b"new"));
+                    if matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default"
+                        | b"new"));
                 if constant { None } else { own::name(self, store.node) }
             };
             sources += 1;

@@ -1,7 +1,8 @@
 //! `check`: every function planned and its plan proved. With `+plain`: in the
 //! plain style. Counts functions, not files. `refused`: the functions whose
-//! plan was refused, with their operations and the plan. `mutants`: wrong plans
-//! and what the checks say to them.
+//! plan was refused, with their operations and the plan; `plans`: all of them.
+//! Both go into the one file `SHOWN` names. `mutants`: wrong plans and what the
+//! checks say to them.
 
 mod mutants;
 
@@ -24,6 +25,8 @@ use std::{
 /// By what came out: how often, and one place.
 static SEEN: Mutex<BTreeMap<String, (usize, String)>> = Mutex::new(BTreeMap::new());
 
+/// What `refused` and `plans` have to show.
+static SHOWN: Mutex<String> = Mutex::new(String::new());
 /// Nanoseconds in the checks alone.
 static TIME: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +39,9 @@ pub(super) fn report() -> Option<String> {
     let mut seen: Vec<_> = std::mem::take(&mut *SEEN.lock().expect("the counts")).into_iter().collect();
     seen.sort_by_key(|(_, (count, _))| std::cmp::Reverse(*count));
     let rows = seen.iter().map(|(what, (count, at))| format!("  {count:7}  {what}   {at}\n"));
+    if let Ok(path) = std::env::var("SHOWN") {
+        std::fs::write(path, &*SHOWN.lock().expect("the text")).expect("the file to show it in");
+    }
     let time = TIME.swap(0, Relaxed) as f64 / 1e6;
     (!seen.is_empty()).then(|| format!("  the checks alone: {time:.1} ms\n{}", rows.collect::<String>()))
 }
@@ -45,7 +51,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     if mode == "mutants" {
         return Some(job.chunk(|chunk, key| mutants::run(chunk, key, job.name.unwrap_or("?"), job.bytecode)));
     }
-    if !matches!(mode, "check" | "refused") {
+    if !matches!(mode, "check" | "refused" | "plans") {
         return None;
     }
     let style = if plain { Style::Plain } else { Style::Readable };
@@ -69,10 +75,15 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
                     let checked = check::check(&program, &ir, &plan, &mut checks);
                     TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
                     match checked {
-                        Ok(()) => note("right".into(), String::new),
+                        Ok(()) => {
+                            note("right".into(), String::new);
+                            if mode == "plans" {
+                                out += &format!("---- {id}\n{}{}\n", dump(&ir), said(&plan));
+                            }
+                        }
                         Err(fault) => {
                             note(format!("check: {}", fault.reason), || place(fault));
-                            if mode == "refused" {
+                            if mode != "check" {
                                 out += &format!("---- {}: {}\n{}{}\n", place(fault), fault.reason, dump(&ir), said(&plan));
                             }
                         }
@@ -83,7 +94,8 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
             }
             values.recycle(ir);
         }
-        Ok(out)
+        SHOWN.lock().expect("the text").push_str(&out);
+        Ok(String::new())
     }))
 }
 

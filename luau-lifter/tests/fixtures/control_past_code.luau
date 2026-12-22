@@ -36,17 +36,13 @@ end
 local function first(list)
 	repeat
 		for _, item in list do
-			if w(item) then
-				return item
-			end
+			return item
 		end
-		w(list)
-	until not up()
-	w(up)
-	return nil
+	until w()
+	return list
 end
 
-local function two_loops(list)
+local function out_of_two_loops(list)
 	local v = first(list)
 	up(v, list)
 end
@@ -68,4 +64,4 @@ local function two_ways_out(a, b)
 	end
 end
 
-return { found_in_a_loop, nested, two_loops, two_ways_out }
+return { found_in_a_loop, nested, out_of_two_loops, two_ways_out }

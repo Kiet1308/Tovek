@@ -606,7 +606,8 @@ impl<'t> Namer<'t> {
             let Expr::Binary { op: Binary::Mul, left: way, right: part } = self.bare(right) else { return false };
             let (way, part) = if is(way, share) { (part, way) } else { (way, part) };
             is(left, from) && is(part, share)
-                && matches!(self.bare(way), Expr::Binary { op: Binary::Sub, left, right } if is(left, to) && is(right, from))
+                && matches!(self.bare(way), Expr::Binary { op: Binary::Sub, left, right }
+                    if is(left, to) && is(right, from))
         })
     }
 

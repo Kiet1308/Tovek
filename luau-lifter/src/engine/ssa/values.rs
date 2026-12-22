@@ -3,7 +3,7 @@
 //! the graph told which registers that one changes. So a join is made only
 //! where two values meet, and only if something reads it.
 
-use super::{decode::*, kinds::USUAL, operands::{Frame, operands}, *};
+use super::{decode::*, kinds::USUAL, operands::{Frame, operands, simple}, *};
 
 /// A register holds the value of this number, or a join that waits for a reader
 /// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`].
@@ -202,6 +202,7 @@ impl Builder<'_, '_> {
         let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
         let (mut consumes, mut produces) = (PackId::NONE, PackId::NONE);
         match op.form {
+            Form::Plain if open.is_none() && simple(word, self) => {}
             Form::Dead => {
                 // An operand put where the plain call of a fast path wants it.
                 if op.code == LOP_MOVE {

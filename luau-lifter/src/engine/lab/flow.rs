@@ -1,13 +1,15 @@
 //! `flow`: the control of every function as pseudo code. `flow-plan`: only
-//! plan it. `flow-check`: derive every edge from the plan again.
+//! plan it. `flow-check`: derive every edge from the plan again. `MODE+calls`:
+//! with the calls put back that Luau copied a function to.
 
 use super::Job;
 use crate::{
     deserializer::constant::Constant,
     engine::{
+        calls,
         decide::{self, flow::oracle, *},
         program::Program,
-        ssa::{self, *},
+        ssa::{self, dump::dump, *},
     },
     instruction::Instruction,
     op_code::OpCode::*,
@@ -21,20 +23,24 @@ struct Kept<'x> {
 }
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
+    let (mode, calls) = mode.strip_suffix("+calls").map_or((mode, false), |mode| (mode, true));
     let show: fn(&Ir, &Kept) -> Result<String, String> = match mode {
         "flow-plan" => |_, _| Ok(String::new()),
         "flow-check" => |ir, kept| oracle::check(ir, kept.plan).map(|()| String::new()),
         "flow" => |ir, kept| Ok(text(ir, kept)),
+        // As `ir`, for its other form.
+        "flow-ir" => |ir, _| Ok(dump(ir)),
         _ => return None,
     };
     Some(job.chunk(|chunk, key| {
         let strings: Vec<_> = chunk.string_table.iter().map(|string| String::from_utf8_lossy(string).into_owned()).collect();
         let program = Program::new(chunk, key, false);
         let (mut values, mut work, mut plan) = (ssa::Workspace::default(), decide::Workspace::default(), Plan::default());
+        let recovered = if calls { calls::recover(&program, &mut values) } else { Default::default() };
         let mut out = String::new();
         let mut wrong = None;
         for id in 0..chunk.functions.len() as u32 {
-            let ir = ssa::build(&program, ProtoId(id), &[], &mut values)
+            let ir = ssa::build(&program, ProtoId(id), recovered.calls(ProtoId(id)), &mut values)
                 .map_err(|fault| format!("prototype {id}, pc {}: {}", fault.pc.0, fault.reason))?;
             work.uncut(&ir);
             let done = control(&program, &ir, &mut work, &mut plan)
@@ -313,6 +319,7 @@ impl Text<'_, '_> {
         let constant = || ir.constant(id).map_or_else(String::new, |constant| self.constant(constant));
         let entry = self.kept.operands.entry[id.index()];
         match op.code {
+            _ if matches!(op.form, Form::Restored(_)) => format!("put_back({})", values.join(", ")),
             _ if matches!(op.form, Form::Boolean(_)) => format!("({:?} {} {})", op.code, values.join(" "), constant()).replace("LOP_JUMP", ""),
             LOP_MOVE => values.remove(0),
             LOP_LOADNIL => "nil".into(),

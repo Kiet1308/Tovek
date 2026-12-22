@@ -74,7 +74,8 @@ impl<'a> Compare<'_, 'a, '_> {
             return None;
         }
         self.solve()?;
-        let arguments = self.settle_arguments(lines.is_some())?;
+        // Of moves alone nothing tells which constants there were.
+        let arguments = self.settle_arguments(lines.is_some() && !self.now.pairs.is_empty())?;
         let count = fit.results.len();
         Some(Found {
             start: self.start,
@@ -107,8 +108,15 @@ impl<'a> Compare<'_, 'a, '_> {
     fn fit_from(&mut self, trails: &[Trail], first: usize, lines: Option<(u32, u32)>) -> Option<Fit> {
         let caller = self.caller;
         let ops = &trails[0].ops;
-        // Variables of the function that closures share end with it.
-        let mut closing = !self.now.opened.is_empty();
+        // Variables of the function that closures share end with it, on each
+        // way or behind all of them.
+        let ends = |op: OpId, reg: Reg| matches!(caller.ir.op(op).effect, Effect::Close(from) if from <= reg);
+        let mut closing = self.now.opened.iter().any(|&(_, reg)| {
+            trails.iter().any(|trail| {
+                let mut own = trail.ops.iter().map(|op| op.0).take_while(|&op| op != ops[first].0);
+                caller.shared(reg, caller.before(trail.ops[0].0)) && !own.any(|op| ends(op, reg))
+            })
+        });
         let mut best: Option<(usize, usize)> = None;
         for (at, &(op, _)) in ops.iter().enumerate().skip(first) {
             let moves = match caller.ir.op(op).code {
@@ -136,9 +144,7 @@ impl<'a> Compare<'_, 'a, '_> {
             if !moves {
                 break;
             }
-            if let Effect::Close(from) = caller.ir.op(op).effect {
-                closing = !self.now.opened.iter().all(|pair| from <= pair.1);
-            }
+            closing &= !self.now.opened.iter().all(|pair| ends(op, pair.1));
         }
         self.fit(trails, best?.0)
     }
@@ -157,6 +163,7 @@ impl<'a> Compare<'_, 'a, '_> {
             trail.ops.iter().find(|op| op.0 == meet).expect("all ways pass it").1
         }).collect();
         let end = self.last_of(trails, |op| op == meet)?;
+        if std::env::var_os("CALLS_TRACE").is_some() { eprintln!("   end {end:?} closed {:?}", self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))); }
         self.closed(end, |op| trails.iter().any(|trail| trail.ops.iter().any(|other| other.0 == op)))?;
 
         let block = ir.op(meet).block;
@@ -210,7 +217,7 @@ impl<'a> Compare<'_, 'a, '_> {
     fn last_of(&self, trails: &[Trail], stops: impl Fn(OpId) -> bool) -> Option<OpId> {
         let ir = &self.caller.ir;
         let jumps = |op: OpId| ir.op(op).code == LOP_JUMP || ir.op(op).form == Form::Dead;
-        let mut end = self.now.pairs.iter().map(|pair| pair.1.0 + 1).max().unwrap_or(self.start.0);
+        let mut end = self.now.end;
         for trail in trails {
             let own = trail.ops.iter().map(|op| op.0).take_while(|&op| !stops(op));
             end = own.filter(|&op| !jumps(op)).map(|op| op.0 + 1).fold(end, u32::max);
