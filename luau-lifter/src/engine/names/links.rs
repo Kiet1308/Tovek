@@ -115,7 +115,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             }
             let wanted = namer.named[parameter.index()].rank < SETTLED;
             if wanted {
-                let said = argument.and_then(|value| namer.passed(value));
+                let said = argument.and_then(|value| namer.argument_name(value));
                 votes[parameter.index()][usize::from(guess)].hear(kind, said);
             }
             if let Some(local) = argument.and_then(|value| namer.local(value))
@@ -181,7 +181,7 @@ impl Namer<'_> {
     }
 
     /// The name of an argument.
-    fn passed(&mut self, value: Id) -> Option<Named> {
+    fn argument_name(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
             let named = self.named[local.index()];
             let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k");

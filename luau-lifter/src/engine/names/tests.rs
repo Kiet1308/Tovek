@@ -209,6 +209,7 @@ fn variables_that_change_have_a_role() {
         ("local a = 0 while x do print(buffer.readu8(b, a)) a += 4 end", "offset"),
         ("local a = 0 for _, b in x do a = math.max(a, b.Size) end print(a)", "maxSize _ v"),
         ("local a = 0 a = math.max(a, 1) print(a)", "v"),
+        ("for _, b in x do local a if b then a = (f()) end print(a) end", "_ v v2"),
         ("local a = \"\" for _, b in x do a = a .. b end print(a)", "text _ v"),
         ("local a = os.clock() f() print(os.clock() - a)", "startTime"),
         ("local a = 0 local function f() if os.clock() - a > 1 then a = os.clock() end end f()", "lastTime f"),
@@ -453,6 +454,7 @@ fn guesses_never_hide_each_other() {
         "part part2 part2",
     );
     check("do local a = x.Part print(a) end local b = y.Part print(b)", "part part");
+    check("local a, b, c = M.Color, N.Color, O.Color print(a, b, c)", "Color color color2");
     check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 v4 v4");
 }
 

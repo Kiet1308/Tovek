@@ -280,13 +280,54 @@ fn loops_join_what_they_carry_and_nothing_else() {
     see(&read(SHAPES), "numbers", |ir| {
         let head = ir.successors(BlockId(0))[1].target;
         let joins: Vec<_> = ir.joins(head).collect();
-        let [sum] = joins[..] else { panic!("{joins:?}") };
-        assert_eq!(ir.value(sum).kind, Kind::Number);
+        let [sum, text] = joins[..] else { panic!("{joins:?}") };
+        // One is a number until the first trip has made it a string.
+        assert_eq!((ir.value(sum).kind, ir.value(text).kind), (Kind::Number, Kind::Unknown));
+        assert_eq!(ir.op(ops(ir, LOP_CONCAT).next().unwrap()).effect, Effect::Dynamic);
         let [counted, text] = ir.operands(ops(ir, LOP_RETURN).next().unwrap())[..] else { panic!() };
         assert_eq!((ir.value(counted).kind, ir.value(text).kind), (Kind::Number, Kind::Unknown));
         let adds = ops(ir, LOP_ADDK).next().unwrap();
         assert_eq!(ir.op(adds).effect, Effect::Pure);
     });
+}
+
+/// Two loops begin at one word, and the inner one steps through the variable of
+/// the outer: the outer brings a new one.
+#[test]
+fn a_loop_at_the_start_of_another_meets_the_new_variable() {
+    see(&read(SHAPES), "chains", |ir| {
+        let header = ir.op(ops(ir, LOP_FORGPREP).next().unwrap());
+        let item = ValueId(header.writes.start + 1);
+        let head = ir.successors(header.block)[1].target;
+        let [join] = ir.joins(head).collect::<Vec<_>>()[..] else { panic!() };
+        // From the header, round the inner loop, from the step.
+        let [first, next, again] = ir.inputs(join)[..] else { panic!() };
+        assert_eq!((first, again), (item, item));
+        assert_ne!(next, item);
+    });
+}
+
+fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
+    let (start, end) = (Pc(start), Pc(end));
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, arguments, results, exact: true, keeps: Vec::new() }]
+}
+
+#[test]
+fn a_restored_call_gets_the_values_it_names() {
+    let chunk = read(SHAPES);
+    let program = Program::new(&chunk, 1, false);
+    let named = |id: &u32| program.name(ProtoId(*id)) == Some(b"spin");
+    let spin = ProtoId((0..program.protos.len() as u32).find(named).unwrap());
+    // `while x do x = step(x) end`: the body, with the loop at the first word.
+    let calls = call(1, 5, vec![Place::Entered { pc: Pc(0), reg: Reg(0) }], vec![Reg(1)]);
+    let ir = build(&program, spin, &calls, &mut Workspace::default()).unwrap();
+    let id = (0..ir.ops.len() as u32).map(OpId).find(|&id| ir.op(id).form == Form::Restored(0)).unwrap();
+    let [x] = ir.operands(id)[..] else { panic!() };
+    assert!(matches!(ir.value(x).definition, Definition::Join { .. }));
+    // A result nobody told of is no value.
+    let calls = call(1, 5, vec![Place::Nil], vec![]);
+    let fault = build(&program, spin, &calls, &mut Workspace::default()).unwrap_err();
+    assert_eq!(fault, Pc(5).fault("a register nothing has written"));
 }
 
 #[test]
@@ -349,6 +390,18 @@ fn a_jump_too_far_for_its_word_is_followed() {
         let [test] = ops(ir, LOP_JUMPIF).collect::<Vec<_>>()[..] else { panic!() };
         assert_eq!(ir.op(ir.end(ir.successors(ir.op(test).block)[0].target)).pc, Pc(4));
         assert_eq!(ops(ir, LOP_JUMP).count(), 0);
+    })
+    .unwrap();
+    // `x += 0` for ever, with the way back too far.
+    let far = |e| [ad(LOP_JUMP, 0, 1), Instruction::E { op_code: LOP_JUMPX, e }];
+    let mut code = vec![bc(LOP_NOT, 0, 0, 0), ad(LOP_JUMPIF, 0, 0), bc(LOP_NOT, 0, 0, 0)];
+    code.extend(far(-4));
+    code.extend([ad(LOP_JUMPBACK, 0, -2), bc(LOP_RETURN, 0, 1, 0)]);
+    check(&program_of(1, code, Vec::new()), |ir| {
+        let step = ops(ir, LOP_JUMPBACK).next().unwrap();
+        let block = ir.block(ir.op(step).block);
+        assert!(block.live && block.ops.len() == 2);
+        assert_eq!(ir.op(OpId(block.ops.start)).form, Form::Dead);
     })
     .unwrap();
 }

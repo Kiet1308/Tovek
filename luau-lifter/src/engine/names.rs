@@ -336,31 +336,27 @@ impl<'t> Namer<'t> {
     /// The function a call reaches, and whether that is only a guess by the
     /// name it is stored under: another object may have one of that name.
     fn target(&self, call: Id) -> Option<(FnId, bool)> {
-        let by_name = |table: &[(Text, FnId)], name: Text| {
-            table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
-        };
-        let name = match self.bare(call) {
-            Expr::Method { object, name, .. } if !self.is_foreign(object) => name,
-            Expr::Call { callee, .. } => return self.reached(callee),
-            _ => return None,
-        };
-        by_name(&self.fields, name).map(|function| (function, true))
+        match self.bare(call) {
+            Expr::Method { object, name, .. } => Some((self.member_named(object, name)?, true)),
+            Expr::Call { callee, .. } => self.reached(callee),
+            _ => None,
+        }
     }
 
     fn reached(&self, callee: Id) -> Option<(FnId, bool)> {
-        let by_name = |table: &[(Text, FnId)], name: Text| {
-            table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
-        };
         match self.bare(callee) {
             Expr::Function(function) => Some((function, false)),
-            Expr::Local(local) => self.function_in(local).map(|function| (function, false)),
-            Expr::Global(name) => by_name(&self.globals, name).map(|function| (function, false)),
-            // A module from elsewhere has functions of its own.
-            Expr::Field { base, name } if !self.is_foreign(base) => {
-                by_name(&self.fields, name).map(|function| (function, true))
-            }
+            Expr::Local(local) => Some((self.function_in(local)?, false)),
+            Expr::Global(name) => Some((by_name(&self.globals, name)?, false)),
+            Expr::Field { base, name } => Some((self.member_named(base, name)?, true)),
             _ => None,
         }
+    }
+
+    /// The one function the script stores under a name. A module from
+    /// elsewhere has functions of its own.
+    fn member_named(&self, object: Id, name: Text) -> Option<FnId> {
+        by_name(&self.fields, name).filter(|_| !self.is_foreign(object))
     }
 
     /// Whether something is loaded or a service.
@@ -466,7 +462,8 @@ impl<'t> Namer<'t> {
         for at in 0..self.census.order.len() {
             let local = self.census.order[at];
             let rank = self.named[local.index()].rank;
-            if rank >= if again { own::MEANINGFUL } else { FUNCTION } || again && !self.waits[local.index()] {
+            let done = if again { rank >= own::MEANINGFUL || !self.waits[local.index()] } else { rank >= FUNCTION };
+            if done {
                 continue;
             }
             self.asked.set(false);
@@ -559,6 +556,10 @@ impl<'t> Namer<'t> {
     fn unread(&self, local: Local) -> bool {
         self.census.uses(local).iter().all(|used| used.kind == Kind::Set && used.has(uses::DECLARED))
     }
+}
+
+fn by_name(table: &[(Text, FnId)], name: Text) -> Option<FnId> {
+    table.binary_search_by_key(&name, |&(name, _)| name).ok().map(|at| table[at].1)
 }
 
 /// The best evidence so far. What comes first wins among equals.

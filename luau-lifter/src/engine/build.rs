@@ -382,10 +382,17 @@ impl Builder<'_, '_> {
         loop {
             let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head == block && lasting.kind != LoopKind::For);
             let around = |tail: &&Tail| tail.body <= block && lasting.is_none_or(|lasting| tail.tail > lasting.latch);
-            if let Some(tail) = self.plan.tails.get(self.next_tail).filter(around) {
+            if let Some(&tail) = self.plan.tails.get(self.next_tail).filter(around) {
                 let start = self.work.drafts.len();
                 if tail.join > block {
-                    self.work.open.push(Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
+                    // The `if` of a tail that ends before it is the statement
+                    // its exits are in, or part of that.
+                    let tails = &self.plan.tails;
+                    let inside = |open: &Open| {
+                        matches!(*open, Open::Tail { id, .. } if tails[id.index()].tail == block && tails[id.index()].join <= tail.tail)
+                    };
+                    let below = self.work.open.iter().rposition(|open| !inside(open)).map_or(0, |at| at + 1);
+                    self.work.open.insert(below, Open::Tail { id: TailId(self.next_tail as u32), start, body: None });
                 }
                 self.next_tail += 1;
                 continue;
@@ -570,8 +577,9 @@ impl Builder<'_, '_> {
                     );
                     body += 1;
                     for open in &mut self.work.open {
-                        if let Open::Tail { body: Some(body), .. } = open {
-                            *body += usize::from(*body > start);
+                        if let Open::Tail { start: other, body, .. } = open {
+                            *other += usize::from(*other > start);
+                            *body = body.map(|body| body + usize::from(body > start));
                         }
                     }
                 }
