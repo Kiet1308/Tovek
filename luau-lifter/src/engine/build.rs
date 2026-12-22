@@ -786,9 +786,15 @@ impl Builder<'_, '_> {
         self.fault.get_or_insert(pc.fault(reason));
     }
 
-    pub(super) fn draft(&mut self, stmt: Stmt, lines: Lines, size: u32, leaves: bool) {
+    pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
         let mut span = std::mem::take(&mut self.seen);
         span.include(lines);
+        // A call put back stands somewhere below the statement before it.
+        let above = self.work.drafts.last().map_or(0, |above| above.span.last);
+        if (lines.first..lines.last).contains(&above) {
+            lines.first = above + 1;
+            span.first = span.first.max(above + 1);
+        }
         self.work.drafts.push(Draft { stmt, lines, span, size, leaves });
     }
 
