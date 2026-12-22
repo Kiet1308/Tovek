@@ -63,7 +63,7 @@ pub(super) enum Kind {
     /// `y.node += x`, `slot` the operator.
     Added,
     /// What is done with a field of it: `slot` one of [`SCREEN`],
-    /// [`INSTANCE`] and [`OPTIONAL`].
+    /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`].
     Inner,
     Other,
 }
@@ -83,6 +83,8 @@ pub(super) const NEGATED: u8 = 64;
 pub(super) const SCREEN: usize = 1;
 /// `x.a:FindFirstChild(...)`.
 pub(super) const INSTANCE: usize = 2;
+/// `{ a = x.a }`.
+pub(super) const GIVEN: usize = 8;
 /// `x.a or 5`.
 pub(super) const OPTIONAL: usize = 4;
 
@@ -612,6 +614,12 @@ impl<'t> Census<'t> {
             self.functions[function.index()].place = place;
         } else if let Some(local) = kept(self.tree, self.strings, value) {
             self.note(local, Kind::Stored, Id(name.0), within, 0, THROUGH);
+        }
+        // `{ rate = p.rate }`: it hands over what it was given.
+        if let Some(local) = self.field_of(value)
+            && matches!(self.tree.expr(value), Expr::Field { name: from, .. } if from == name)
+        {
+            self.note(local, Kind::Inner, NONE, NONE, GIVEN, 0);
         }
         self.operand(value, Kind::Stored, Id(name.0), within, 0, 0);
     }
