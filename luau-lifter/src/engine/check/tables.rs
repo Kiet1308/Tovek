@@ -217,6 +217,7 @@ impl Checker<'_, '_> {
                 && slot(id) == slot(read)
                 && stored[..stored.len() - 1] == *loaded
                 && !plan.variable[value.index()].known()
+                && !plan.variable[load.writes.start as usize].known()
                 && plan.acts[read.index()] == Act::Place
         }) else {
             return self.fault(id, bad);

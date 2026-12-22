@@ -379,6 +379,12 @@ impl Checker<'_, '_> {
 
     /// The `do` blocks and lone declarations above the statement at `op`.
     fn begin(&mut self, op: OpId) -> Result<(), Fault> {
+        // One that ends in the blocks of a choice is over where that is read.
+        while let Frame { kind: Kind::Scope(last), .. } = *self.top()
+            && last < op
+        {
+            self.close_scope();
+        }
         while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op)
         {
             self.next_scope += 1;

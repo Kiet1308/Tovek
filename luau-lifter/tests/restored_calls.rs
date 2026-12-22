@@ -201,3 +201,24 @@ fn a_call_in_a_copy_stores_for_the_call_around_it() {
     assert!(source.contains("\n\tbind(player.Character) -- inferred equivalent call\n\tplayer.Added:Connect(bind)\n"), "{source}");
     assert!(source.contains("\n\t\treset() -- inferred equivalent call\n"), "{source}");
 }
+
+/// `second` is `first` but for the `v` it changes in its loop: where the copy
+/// begins with the loop, the `v` of its start is no argument. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_loop_that_changes_what_it_was_given_is_no_copy_of_one_that_does_not() {
+    let bytecode = include_bytes!("fixtures/loop_that_changes_its_argument.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let second = &source[source.rfind("local function").expect("two functions")..];
+    assert!(!second.contains("inferred") && second.contains("while p < 0"), "{source}");
+}
+
+/// Luau worked out a part of the copy, which is then no call. What is left of
+/// it at the end must not pass for one whose operations are all gone:
+/// `product(nil)`. Built with `luau-compile --binary -O2 -g1`.
+#[test]
+fn the_end_of_a_copy_is_no_call_of_the_function() {
+    let bytecode = include_bytes!("fixtures/end_of_a_folded_copy.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(!source.contains("inferred") && source.contains("if SLOW then\n\tend\n"), "{source}");
+}

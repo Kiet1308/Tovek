@@ -238,7 +238,7 @@ impl<'a> Compare<'_, 'a, '_> {
             }
             let raws = ways.iter().map(|&way| self.raw_along(value, way));
             let raws: Vec<ValueId> = raws.collect();
-            if raws.iter().all(|&raw| raw == raws[0] && !self.within(raw)) {
+            if raws.iter().all(|&raw| raw == raws[0] && !self.inside(raw)) {
                 continue;
             }
             let seen = self.look(value, caller.before(meet));
@@ -328,7 +328,7 @@ impl<'a> Compare<'_, 'a, '_> {
             let value = ir.operands(last)[index];
             let raws: Vec<ValueId> =
                 ends.iter().map(|&(op, way)| self.raw_along(ir.operands(op)[index], way)).collect();
-            if raws.iter().all(|&raw| raw == raws[0] && !self.within(raw)) {
+            if raws.iter().all(|&raw| raw == raws[0] && !self.inside(raw)) {
                 continue;
             }
             let seen: Vec<Seen> = ends.iter().map(|&(op, way)| {
@@ -389,18 +389,6 @@ impl<'a> Compare<'_, 'a, '_> {
             }
         }
         Some(())
-    }
-
-    /// Whether the code that goes makes a value: what the caller made before is
-    /// still there behind it.
-    fn within(&self, value: ValueId) -> bool {
-        self.inside(value) || {
-            // The start of a loop the copy begins with.
-            let ir = &self.caller.ir;
-            matches!(ir.value(value).definition, Definition::Join { block, .. }
-                if ir.block(block).ops.start == self.start.0
-                    && self.looped)
-        }
     }
 
     /// The value in a register where a way to a join of it began.
@@ -558,7 +546,15 @@ impl<'a> Compare<'_, 'a, '_> {
                 continue;
             }
             let (truthy, falsy) = (self.now.truthy & bit != 0, self.now.falsy & bit != 0);
-            if !truthy && !falsy && !invent {
+            // What the compiler made of it alone, and nothing shows.
+            let hidden: Vec<Entry> = (0..self.now.folds.len() as u32).map(Entry::Folded).filter(|&fold| {
+                let mut all = 0;
+                self.unknown(fold, &mut all);
+                all == bit
+            }).collect();
+            // More of the function would be missing than there is: this is the
+            // end of a copy whose start was not understood.
+            if !truthy && !falsy && (!invent || hidden.len() > self.now.pairs.len()) {
                 return None;
             }
             let mut tries = vec![Const::Nil, Const::Boolean(true), Const::Boolean(false)];
@@ -579,7 +575,9 @@ impl<'a> Compare<'_, 'a, '_> {
             tries.extend(self.pool.intern(b""));
             tries.push(Const::Nil);
             let found = tries.into_iter().find(|&constant| {
-                !(if constant.truth() { falsy } else { truthy }) && self.tests_hold(Some((at, constant)))
+                !(if constant.truth() { falsy } else { truthy })
+                    && self.tests_hold(Some((at, constant)))
+                    && hidden.iter().all(|&fold| self.evaluate(fold, Some((at, constant))).is_some())
             })?;
             let either = found == Const::Nil && falsy && self.tests_hold(Some((at, Const::Boolean(false))));
             unsaid |= u64::from(either) << at;

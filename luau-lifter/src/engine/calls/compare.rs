@@ -915,12 +915,16 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             && (copy.0 + 1..self.start.0).all(|op| self.caller.alone(OpId(op)))
     }
 
-    /// Whether the copy makes a value of the caller.
+    /// Whether the copy makes a value of the caller. A loop it begins with
+    /// changes what it joins at its start on every turn.
     pub fn inside(&self, value: ValueId) -> bool {
         match self.caller.ir.value(value).definition {
             Definition::Parameter => false,
             Definition::Result(op) => op >= self.start,
-            Definition::Join { block, .. } => self.caller.ir.block(block).ops.start > self.start.0,
+            Definition::Join { block, .. } => {
+                let start = self.caller.ir.block(block).ops.start;
+                start > self.start.0 || start == self.start.0 && self.looped
+            }
         }
     }
 
