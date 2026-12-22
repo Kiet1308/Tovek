@@ -132,13 +132,87 @@ fn past(name: &str, wanted: &str) {
 }
 
 #[test]
-fn print_all() {
-    for (bytes, names) in [
-        (SHAPES, "leaves_inside tested_before declared_above joined_before skipped_test until_reached_by_continue loops_that_begin_together goes_round_never breaks_behind_a_choice rest_of_a_choice table_that_holds_a_choice condition_of_a_choice choice_on_several_lines loop_condition both_ways"),
-        (PAST_CODE, "found_in_a_loop nested two_loops two_ways_out"),
-    ] {
-        for name in names.split(' ') {
-            println!("{name}: {}", outline(bytes, name));
-        }
-    }
+fn an_arm_that_goes_on_behind_its_test_has_no_else() {
+    shape("leaves_inside", "if(!t){ssif(!t){sreturn}}sreturn");
+}
+
+#[test]
+fn a_variable_that_was_there_is_not_handed_on() {
+    // `max = max or min` would leave `min` out.
+    shape("tested_before", "if((!t&t)){}return");
+    shape("joined_before", "if(t){ss}else{s}if(t){}return");
+}
+
+#[test]
+fn a_boolean_on_a_line_above_the_test_is_a_statement() {
+    shape("declared_above", "if(t){}return");
+}
+
+#[test]
+fn a_jump_that_skips_the_test_makes_no_repeat() {
+    shape("skipped_test", "loop{sif(t){s}else{if(t){s}else{if(t){break}}}}return");
+}
+
+#[test]
+fn a_continue_in_a_repeat_runs_the_test() {
+    shape("until_reached_by_continue", "repeat{if(t){if(t){continue}}}until(t)return");
+}
+
+#[test]
+fn of_loops_that_begin_together_the_inner_has_the_test() {
+    shape("loops_that_begin_together", "repeat{while(t){s}}until(t)return");
+}
+
+#[test]
+fn a_loop_nothing_goes_round_stays_one() {
+    shape("goes_round_never", "while(t){return}return");
+}
+
+#[test]
+fn a_choice_can_stand_right_before_a_jump() {
+    shape("breaks_behind_a_choice", "for{if(t){[(t?v:v)]break}s}sreturn");
+}
+
+#[test]
+fn a_constant_ends_its_operand_without_a_test() {
+    shape("rest_of_a_choice", "[((t&t)|((t&((t&v)|(t&v)))|v))]return");
+}
+
+#[test]
+fn a_table_is_one_operand_with_the_choices_in_it() {
+    shape("table_that_holds_a_choice", "[((t&t)|v)]return");
+    shape("condition_of_a_choice", "if((t&t)){s}else{s}return");
+    shape("loop_condition", "while((t&!t)){s}return");
+}
+
+#[test]
+fn an_if_over_several_lines_is_no_part_of_a_condition() {
+    shape("choice_on_several_lines", "if(t){[(t?v:v)]if(t){s}}return");
+}
+
+#[test]
+fn an_empty_arm_stays_in_its_chain() {
+    shape("chain_with_an_empty_arm", "if(t){s}else{if(t){}else{if(t){s}}}return");
+}
+
+#[test]
+fn a_test_without_arms_is_kept() {
+    shape("both_ways", "if(t){}return");
+}
+
+#[test]
+fn what_an_exit_skips_runs_under_a_flag() {
+    past("found_in_a_loop", "for{if(t){set0}}unless0{s}sreturn");
+    // Out of two arms: the rest of each.
+    past("nested", "if(t){sif(t){sset0}unless0{s}}unless0{s}sreturn");
+}
+
+#[test]
+fn an_exit_leaves_every_loop_on_its_way() {
+    past("out_of_two_loops", "repeat{for{set0}if0{break}}until(t)unless0{}sreturn");
+}
+
+#[test]
+fn an_exit_into_an_else_undoes_it() {
+    past("two_ways_out", "if(t){if(t){}else{if(t){s}}if(t){sreturn}}sreturn");
 }

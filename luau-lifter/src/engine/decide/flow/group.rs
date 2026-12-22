@@ -420,6 +420,10 @@ impl Flow<'_, '_> {
                 best = part;
             }
             part = folded;
+            // An arm without statements: what follows is no operand.
+            if part.last == next && self.skips(next) {
+                break;
+            }
         }
         match part.exit {
             Exit::Partial(_) => {
@@ -506,7 +510,7 @@ impl Flow<'_, '_> {
                 };
                 let other = if truth { no } else { yes };
                 if self.skips(next) {
-                    // An operand that is constant leaves only its jump.
+                    // An empty arm, or an operand that is constant.
                     let onward = Goal::plain(EdgeId(self.ir.blocks[next as usize].out.start));
                     let (to, over) = (self.target(onward.edge), self.target(other.edge));
                     if over != next + 1 || self.meets(over, to) {
