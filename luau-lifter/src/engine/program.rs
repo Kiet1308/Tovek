@@ -11,7 +11,10 @@ use crate::{
         function::{Function, LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
     },
     instruction::Instruction,
-    op_code::OpCode::{self, *},
+    op_code::{
+        AUX,
+        OpCode::{self, *},
+    },
 };
 use std::sync::OnceLock;
 
@@ -48,6 +51,8 @@ pub(in crate::engine) struct Proto {
     pub ops: Ops,
     /// Every `return` gives one value.
     pub returns_one: bool,
+    /// It loads a library table as a whole, so a member may be read off it.
+    pub loads_library: bool,
     /// Some of its code stands on a line where a function before it has code:
     /// only then it can hold a copy of one Luau inlined.
     pub shares_lines: bool,
@@ -143,6 +148,8 @@ pub(in crate::engine) struct Program<'a> {
     pub exact: bool,
     /// How many lines hold code.
     pub distinct_lines: u32,
+    /// The words of the longest function.
+    pub longest: usize,
     /// The compiler sent jumps to jumps straight to their end (O1 and O2).
     pub threads: bool,
     /// Some operation is there that only O1 and O2 write.
@@ -194,6 +201,7 @@ impl<'a> Program<'a> {
             texts: texts(&chunk.string_table),
             exact: false,
             distinct_lines: 0,
+            longest: functions.iter().map(|f| f.instructions.len()).max().unwrap_or(0),
             threads: true,
             optimized: false,
             libraries: !replaceable,
@@ -204,7 +212,7 @@ impl<'a> Program<'a> {
             held: OnceLock::new(),
         };
         // By line: the first function with code there, counted from 1.
-        let mut owners = Vec::new();
+        let mut owners = Vec::with_capacity(1024);
         for (id, function) in functions.iter().enumerate() {
             let slots = this.slots.len();
             this.slots.resize(slots + usize::from(function.num_upvalues), Slot::default());
@@ -212,6 +220,7 @@ impl<'a> Program<'a> {
             let mut proto = Proto {
                 ops: Ops::default(),
                 returns_one: true,
+                loads_library: false,
                 shares_lines,
                 creation: NONE,
                 lines,
@@ -419,15 +428,22 @@ impl<'a> Program<'a> {
             let word = code[pc];
             let op = opcode(word);
             proto.ops.insert(op);
+            let (watched, words) = LOOKED_AT[op as usize];
+            pc += usize::from(words);
+            if !watched {
+                continue;
+            }
+            let pc = pc - usize::from(words);
             match word {
                 Instruction::BC { op_code: LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => {
                     if let Some(name) = global(function, aux) {
-                        self.classify(name, if op == LOP_SETGLOBAL { WRITTEN } else { 0 });
+                        let known = self.classify(name, if op == LOP_SETGLOBAL { WRITTEN } else { 0 });
+                        proto.loads_library |= op == LOP_GETGLOBAL && known & LIBRARY != 0;
                     }
                 }
                 Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => {
                     if let Some(name) = global(function, aux >> 20 & 1023) {
-                        self.classify(name, 0);
+                        proto.loads_library |= self.classify(name, 0) & LIBRARY != 0 && aux >> 30 == 1;
                     }
                 }
                 Instruction::BC { op_code: LOP_SETUPVAL, b, .. } => self.slots[slots + usize::from(b)].written = true,
@@ -454,7 +470,6 @@ impl<'a> Program<'a> {
                 }
                 _ => {}
             }
-            pc += 1 + usize::from(op.has_aux());
         }
         proto.returns_one &= proto.ops.has(LOP_RETURN);
         // A function with a jump too far for 16 bits is left as it is.
@@ -462,7 +477,7 @@ impl<'a> Program<'a> {
     }
 
     /// Know the global called so, and whether something stores to it.
-    fn classify(&mut self, name: usize, written: u8) {
+    fn classify(&mut self, name: usize, written: u8) -> u8 {
         let known = &mut self.globals[name - 1];
         if *known & SEEN == 0 {
             let name = self.chunk.string_table[name - 1];
@@ -477,6 +492,7 @@ impl<'a> Program<'a> {
             }
         }
         *known |= written;
+        *known
     }
 
     /// Where each function is made, and what that says about its upvalues.
@@ -594,6 +610,21 @@ impl<'a> Program<'a> {
         }
     }
 }
+
+/// Whether [`Program::walk`] has anything to learn from an operation, and how
+/// many words it takes.
+const LOOKED_AT: [(bool, u8); 256] = {
+    let some = Ops::of(&[
+        LOP_GETGLOBAL, LOP_SETGLOBAL, LOP_GETIMPORT, LOP_SETUPVAL, LOP_RETURN, LOP_JUMP, LOP_NEWCLOSURE, LOP_DUPCLOSURE,
+    ]);
+    let mut all = [(false, 1); 256];
+    let mut at = 0;
+    while at < 128 {
+        all[at] = (some.0 >> at & 1 != 0, 1 + (AUX >> at & 1) as u8);
+        at += 1;
+    }
+    all
+};
 
 /// The number of the string a constant is.
 fn global(function: &Function, constant: u32) -> Option<usize> {

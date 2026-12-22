@@ -9,7 +9,7 @@ use super::{decode::Word, *};
 pub(super) struct Usual {
     pub effect: Effect,
     pub kind: Kind,
-    more: bool,
+    pub more: bool,
 }
 
 pub(super) const USUAL: [Usual; 256] = {
@@ -46,6 +46,13 @@ pub(super) const USUAL: [Usual; 256] = {
     ])
 };
 
+/// Those that are told by their operands.
+const DERIVED: Ops = Ops::of(&[
+    LOP_MOVE, LOP_AND, LOP_OR, LOP_LENGTH, LOP_MINUS, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK,
+    LOP_IDIVK, LOP_SUBRK, LOP_DIVRK, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_CONCAT,
+    LOP_JUMPIFEQ, LOP_JUMPIFNOTEQ, LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE,
+]);
+
 /// The result of a library function by its id, where it has one kind only.
 #[rustfmt::skip]
 fn builtin_kind(id: u8) -> Kind {
@@ -63,38 +70,28 @@ fn builtin_kind(id: u8) -> Kind {
 }
 
 impl Builder<'_, '_> {
-    /// One walk forwards. A join takes the kind of the inputs from above; if
-    /// those that come round a loop turn out to be of another, it is unknown,
-    /// and the walk is made again.
+    /// The kinds of the joins, and of what is made from them. A join takes the
+    /// kind of the inputs from above; if those that come round a loop turn out
+    /// to be of another, it is unknown, and all is done again.
     pub(super) fn kinds(&mut self) {
+        let late = std::mem::take(&mut self.work.late);
         let mut rounds = 0;
         loop {
-            let mut join = self.ir.joins as usize;
-            for at in 0..self.ir.blocks.len() {
-                let block = self.ir.blocks[at];
-                if !block.live {
-                    continue;
+            let mut waiting = late.iter().copied().peekable();
+            for join in self.ir.joins as usize..self.ir.values.len() {
+                let Definition::Join { block, .. } = self.ir.values[join].definition else { unreachable!("a join") };
+                let start = self.ir.op(OpId(self.ir.block(block).ops.start));
+                // What stands below in the order is not known yet.
+                let made = start.writes.start as usize;
+                while let Some(op) = waiting.next_if(|&op| self.ir.op(op).block < block) {
+                    self.kind(op);
                 }
-                while join < self.ir.values.len()
-                    && matches!(self.ir.values[join].definition, Definition::Join { block, .. } if block.index() == at)
-                {
-                    if rounds == 0 || self.ir.values[join].kind != Kind::Unknown {
-                        // What stands below in the order is not known yet.
-                        let made = self.ir.op(OpId(block.ops.start)).writes.start as usize;
-                        let known = |input: &ValueId| {
-                            input.index() < made || (self.ir.joins as usize..join).contains(&input.index())
-                        };
-                        self.ir.values[join].kind = self.met(join, known);
-                    }
-                    join += 1;
-                }
-                for at in block.ops.range() {
-                    let op = &self.ir.ops[at];
-                    if USUAL[op.code as usize].more || op.builtin.is_some() {
-                        self.kind(OpId(at as u32));
-                    }
+                if rounds == 0 || self.ir.values[join].kind != Kind::Unknown {
+                    let joins = self.ir.joins as usize..join;
+                    self.ir.values[join].kind = self.met(join, |input| input.index() < made || joins.contains(&input.index()));
                 }
             }
+            waiting.for_each(|op| self.kind(op));
             let mut wrong = false;
             for join in self.ir.joins as usize..self.ir.values.len() {
                 let kind = self.ir.values[join].kind;
@@ -104,10 +101,11 @@ impl Builder<'_, '_> {
                 }
             }
             if !wrong {
-                return;
+                break;
             }
             rounds += 1;
         }
+        self.work.late = late;
     }
 
     /// The one kind of the inputs asked about.
@@ -118,15 +116,22 @@ impl Builder<'_, '_> {
         if kinds.all(|kind| kind == first) { first } else { Kind::Unknown }
     }
 
-    fn kind(&mut self, id: OpId) {
+    /// What the operands and the constant of an operation tell of it.
+    pub(super) fn kind(&mut self, id: OpId) {
         use Kind::*;
         let ir = &self.ir;
         let op = *ir.op(id);
-        if op.form == Form::Dead {
-            return;
-        }
         let word = Word::from(ir.word(id));
-        let of = |index: usize| ir.value(ir.operands(id)[index]).kind;
+        // Joins have no kind yet while the values are made.
+        let kind_of = |value: ValueId| ir.values.get(value.index()).map_or(Unknown, |value| value.kind);
+        let of = |index: usize| kind_of(ir.operands(id)[index]);
+        if !self.work.meetings.is_empty()
+            && ir.joins == 0
+            && DERIVED.has(op.code)
+            && ir.operands(id).iter().any(|&value| kind_of(value) == Unknown)
+        {
+            self.work.late.push(id);
+        }
         let Usual { mut effect, mut kind, .. } = USUAL[op.code as usize];
         match op.code {
             LOP_LOADK => {
@@ -143,12 +148,12 @@ impl Builder<'_, '_> {
             LOP_LENGTH if of(0) == String => effect = Effect::Pure,
             LOP_MINUS | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK
             | LOP_DIVRK | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV
-                if ir.operands(id).iter().all(|&value| ir.value(value).kind == Number)
+                if ir.operands(id).iter().all(|&value| kind_of(value) == Number)
                     && ir.constant(id).is_none_or(|constant| matches!(constant, Constant::Number(_))) =>
             {
                 (kind, effect) = (Number, Effect::Pure);
             }
-            LOP_CONCAT if ir.operands(id).iter().all(|&value| matches!(ir.value(value).kind, Number | String)) => {
+            LOP_CONCAT if ir.operands(id).iter().all(|&value| matches!(kind_of(value), Number | String)) => {
                 (kind, effect) = (String, Effect::Allocate);
             }
             LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ => {
@@ -208,7 +213,8 @@ impl Builder<'_, '_> {
 
     /// Whether a value is a library table nobody writes.
     fn library(&self, value: ValueId) -> bool {
-        let Some(maker) = self.ir.maker(value) else { return false };
+        let made = self.ir.values.get(value.index()).map(|value| value.definition);
+        let Some(Definition::Result(maker)) = made else { return false };
         let name = |constant: u32| match self.function.constants.get(constant as usize) {
             Some(&Constant::String(name)) if name != 0 => self.program.fixed_library(name),
             _ => false,

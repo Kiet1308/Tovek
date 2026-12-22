@@ -603,6 +603,8 @@ pub(in crate::engine) struct Workspace {
     meetings: Vec<values::Meeting>,
     /// Those of them something reads.
     wanted: Vec<u32>,
+    /// Operations whose kind may be known once those of the joins are.
+    late: Vec<OpId>,
     /// The reads of joins, and who reads.
     loose: Vec<(u32, OpId)>,
     /// By register: the recorded variable in it.
@@ -638,6 +640,7 @@ struct Builder<'x, 'a> {
     ir: Ir<'a>,
     work: &'x mut Workspace,
     // ---- where the walk over the values is
+    block: BlockId,
     op: OpId,
     pc: Pc,
     /// Of what it makes, as far as the code alone tells.
@@ -647,6 +650,8 @@ struct Builder<'x, 'a> {
     start: usize,
     /// The operation read a register that holds nothing.
     unset: bool,
+    /// See [`super::program::Proto::loads_library`].
+    library: bool,
 }
 
 /// Build one function, with `restored` calls in place of the code Luau copied.
@@ -658,6 +663,14 @@ pub(in crate::engine) fn build<'a>(
     work: &mut Workspace,
 ) -> Result<Ir<'a>, Fault> {
     let function = program.function(proto);
+    let mut spare = work.spare.pop().unwrap_or_default();
+    // Once for all functions of the chunk, instead of a little more for each.
+    let words = program.longest;
+    spare.ops.reserve(words);
+    spare.by_pc.reserve(words);
+    spare.reads.reserve(words);
+    spare.values.reserve(words);
+    work.exits.reserve(words);
     let ir = Ir {
         proto: proto.0,
         code: &function.instructions,
@@ -667,25 +680,26 @@ pub(in crate::engine) fn build<'a>(
         parameters: function.num_parameters,
         vararg: function.is_vararg,
         restored,
-        ..work.spare.pop().unwrap_or_default()
+        ..spare
     };
     let mut builder = Builder {
         program,
         function,
         ir,
         work,
+        block: BlockId(0),
         op: OpId::NONE,
         pc: Pc(0),
         kind: Kind::Unknown,
         held: Vec::new(),
         start: 0,
         unset: false,
+        library: false,
     };
     builder.decode()?;
     builder.unthread()?;
     builder.graph()?;
     builder.values()?;
     builder.trim_ranges();
-    builder.kinds();
     Ok(builder.ir)
 }

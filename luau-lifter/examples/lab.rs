@@ -1,5 +1,6 @@
 //! lab MODE LIST.tsv [OUT]          run one part of the new core on every file of a list; OUT is a folder, or a file NAME.txt
 //! lab MODE=OTHER LIST.tsv          run two and compare their texts
+//! lab MODE,OTHER,.. LIST.tsv       the least time of each over 12 turns; with LAB_THREADS=1
 //! LIST: tab separated, `_ name path key`. Errors are counted by text without digits; LAB_THREADS=1 to time.
 use luau_lifter::engine::lab;
 use rayon::prelude::*;
@@ -51,6 +52,16 @@ fn main() {
         }
         done
     };
+    if args[1].contains(',') {
+        let mut least = BTreeMap::new();
+        for mode in std::iter::repeat_n(args[1].split(','), 12).flatten() {
+            let start = Instant::now();
+            pool.install(|| files.par_iter().for_each(|(name, _, bytes, key)| drop(lab::run(mode, bytes, *key, Some(name)))));
+            let time = least.entry(mode).or_insert(f64::MAX);
+            *time = start.elapsed().as_secs_f64().min(*time);
+        }
+        return least.iter().for_each(|(mode, time)| println!("{mode}: {time:.4} s"));
+    }
     if let Some((a, b)) = args[1].split_once('=') {
         let (left, right) = (all(a), all(b));
         let differ: Vec<usize> = (0..files.len()).filter(|&at| left[at] != right[at]).collect();

@@ -33,22 +33,42 @@ const JUMPS: Ops = Ops::of(&[
     LOP_FORNLOOP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_FORGLOOP,
 ]);
 
-/// How many words an operation takes if it stands for itself and there is
-/// nothing to see to: no jump, no words that belong to it, no other name.
-const PLAIN: [u8; 256] = {
-    let plain = [
+/// An operation that stands for itself: no jump, no words that belong to it.
+#[derive(Clone, Copy)]
+struct Plain {
+    /// How many words it takes, or none for all others.
+    words: u8,
+    /// What it is called: the plain one of several names.
+    code: OpCode,
+    /// Whether it acts, or does if nothing takes its results.
+    acts: bool,
+    calls: bool,
+}
+
+const PLAIN: [Plain; 256] = {
+    let same = [
         LOP_LOADNIL, LOP_LOADN, LOP_LOADK, LOP_MOVE, LOP_GETGLOBAL, LOP_GETUPVAL, LOP_CLOSEUPVALS, LOP_GETIMPORT,
         LOP_GETTABLE, LOP_GETTABLEKS, LOP_GETTABLEN, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV,
         LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK, LOP_SUBRK, LOP_DIVRK, LOP_AND, LOP_OR,
         LOP_ANDK, LOP_ORK, LOP_CONCAT, LOP_NOT, LOP_MINUS, LOP_LENGTH, LOP_NEWTABLE, LOP_DUPTABLE, LOP_SETLIST,
-        LOP_GETVARARGS,
+        LOP_GETVARARGS, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETGLOBAL, LOP_SETUPVAL, LOP_NEWCLASSMEMBER,
+        LOP_CALL,
     ];
-    let (mut sizes, mut at) = ([0; 256], 0);
-    while at < plain.len() {
-        sizes[plain[at] as usize] = 1 + plain[at].has_aux() as u8;
+    let renamed = [
+        (LOP_LOADKX, LOP_LOADK),
+        (LOP_GETUDATAKS, LOP_GETTABLEKS),
+        (LOP_SETUDATAKS, LOP_SETTABLEKS),
+        (LOP_CALLFB, LOP_CALL),
+    ];
+    let mut all = [Plain { words: 0, code: LOP_NOP, acts: false, calls: false }; 256];
+    let mut at = 0;
+    while at < same.len() + renamed.len() {
+        let (raw, code) = if at < same.len() { (same[at], same[at]) } else { renamed[at - same.len()] };
+        let acts = matches!(code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER);
+        all[raw as usize] = Plain { words: 1 + raw.has_aux() as u8, code, acts, calls: matches!(code, LOP_CALL) };
         at += 1;
     }
-    sizes
+    all
 };
 
 /// No jump, or no word.
@@ -87,8 +107,6 @@ impl Builder<'_, '_> {
         self.work.pairs.clear();
         self.work.lead.clear();
         self.work.lead.resize(code.len() + 1, false);
-        self.ir.ops.reserve(code.len());
-        self.ir.by_pc.reserve(code.len());
         if entry {
             self.push(0, 0, LOP_NOP, Form::Dead, NOWHERE);
         }
@@ -111,16 +129,19 @@ impl Builder<'_, '_> {
                 next_region = self.ir.restored.get(region).map_or(usize::MAX, |region| region.start.index());
                 continue;
             }
-            let plain = usize::from(PLAIN[opcode(code[pc]) as usize]);
-            if plain != 0 && fast.is_none() {
-                self.push(pc, pc + plain, opcode(code[pc]), Form::Plain, NOWHERE);
-                pc += plain;
+            let word = Word::from(code[pc]);
+            let plain = PLAIN[word.code as usize];
+            if plain.words != 0 && fast.is_none() {
+                let end = pc + usize::from(plain.words);
+                self.push(pc, end, plain.code, Form::Plain, NOWHERE);
+                acts += u32::from(plain.acts | (plain.calls & (word.c == 1)));
+                pc = end;
                 continue;
             }
             let here = Pc(pc as u32);
-            let word = Word::from(code[pc]);
             let mut end = pc + 1 + usize::from(word.code.has_aux());
-            let mut op = word.code;
+            let mut op = if plain.words != 0 { plain.code } else { word.code };
+            acts += u32::from(plain.acts | (plain.calls & (word.c == 1)));
             let mut form = Form::Plain;
             let mut builtin = None;
             if let Some(call) = &fast {
@@ -141,17 +162,7 @@ impl Builder<'_, '_> {
                     form = Form::Dead;
                     fast = self.fast(pc, end, word);
                 }
-                LOP_LOADKX => op = LOP_LOADK,
                 LOP_LOADB if word.c != 0 => target = jump(i32::from(word.c)),
-                LOP_GETUDATAKS => op = LOP_GETTABLEKS,
-                LOP_SETUDATAKS => (op, acts) = (LOP_SETTABLEKS, acts + 1),
-                LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER => {
-                    acts += 1;
-                }
-                LOP_CALL | LOP_CALLFB => {
-                    op = LOP_CALL;
-                    acts += u32::from(word.c == 1);
-                }
                 LOP_NAMECALL | LOP_NAMECALLUDATA => {
                     op = LOP_NAMECALL;
                     let Some(call) = code.get(end).map(|&call| Word::from(call)).filter(|call| {

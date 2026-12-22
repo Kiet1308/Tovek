@@ -32,19 +32,27 @@ impl Registers {
 impl Builder<'_, '_> {
     pub(super) fn graph(&mut self) -> Result<(), Fault> {
         let (ir, work) = (&mut self.ir, &mut *self.work);
-        for (at, op) in ir.ops.iter_mut().enumerate() {
-            if at == 0 || work.lead[op.pc.index()] {
-                ir.blocks.push(Block {
-                    ops: Span::between(at, at),
-                    out: Span::default(),
-                    into: Span::default(),
-                    live: at == 0,
-                    lands: 0,
-                });
+        // The first operation of a block knows it now, the others when their
+        // values are made.
+        let start = |ir: &mut Ir, at: OpId| {
+            if let Some(last) = ir.blocks.last_mut() {
+                last.ops.end = at.0;
             }
-            let block = ir.blocks.len() - 1;
-            op.block = BlockId(block as u32);
-            ir.blocks[block].ops.end += 1;
+            ir.ops[at.index()].block = BlockId(ir.blocks.len() as u32);
+            ir.blocks.push(Block {
+                ops: Span { start: at.0, end: ir.ops.len() as u32 },
+                out: Span::default(),
+                into: Span::default(),
+                live: at.0 == 0,
+                lands: 0,
+            });
+        };
+        start(ir, OpId(0));
+        for pc in (0..ir.code.len()).filter(|&pc| work.lead[pc]) {
+            let at = ir.by_pc[pc];
+            if at.0 != 0 && ir.op(at).pc.index() == pc {
+                start(ir, at);
+            }
         }
         // Every edge but the jump back of a loop goes forwards, so what enters
         // a block has been seen before it.
@@ -153,17 +161,18 @@ impl Builder<'_, '_> {
         work.carried.resize(count, Registers::default());
         work.part.clear();
         work.part.extend(0..count as u32);
-        for op in &ir.ops {
-            let (first, many) = changed(ir.code, op);
-            let written = &mut work.written[op.block.index()];
-            (first..first.saturating_add(many)).for_each(|reg| written.insert(reg));
-            if let Form::Restored(at) = op.form {
-                let call = &ir.restored[at as usize];
-                call.results.iter().for_each(|reg| written.insert(reg.0));
-                for &word in &ir.code[op.pc.index()..op.end.index()] {
-                    let (first, many) = clobbered(Word::from(word));
-                    let changed = (first..first.saturating_add(many)).filter(|&reg| !call.keeps.contains(&Reg(reg)));
-                    changed.for_each(|reg| written.insert(reg));
+        for (block, written) in ir.blocks.iter().zip(&mut work.written) {
+            for op in &ir.ops[block.ops.range()] {
+                let (first, many) = changed(ir.code, op);
+                (first..first.saturating_add(many)).for_each(|reg| written.insert(reg));
+                if let Form::Restored(at) = op.form {
+                    let call = &ir.restored[at as usize];
+                    call.results.iter().for_each(|reg| written.insert(reg.0));
+                    for &word in &ir.code[op.pc.index()..op.end.index()] {
+                        let (first, many) = clobbered(Word::from(word));
+                        let changed = (first..first.saturating_add(many)).filter(|&reg| !call.keeps.contains(&Reg(reg)));
+                        changed.for_each(|reg| written.insert(reg));
+                    }
                 }
             }
         }

@@ -98,6 +98,8 @@ impl Builder<'_, '_> {
             self.held.resize(size, UNSET);
         }
         self.work.loose.clear();
+        self.work.late.clear();
+        self.library = self.program.proto(self.ir.proto()).loads_library;
         self.work.meetings.clear();
         self.work.wanted.clear();
         self.work.next_pair = 0;
@@ -109,12 +111,13 @@ impl Builder<'_, '_> {
             if !block.live {
                 let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
                 for op in &mut self.ir.ops[block.ops.range()] {
+                    op.block = BlockId(at as u32);
                     op.reads = Span::between(reads, reads);
                     op.writes = Span::between(writes, writes);
                 }
                 continue;
             }
-            self.start = at * width;
+            (self.start, self.block) = (at * width, BlockId(at as u32));
             self.enter(at, width);
             for op in block.ops.range() {
                 self.step(OpId(op as u32), &mut open)?;
@@ -127,6 +130,7 @@ impl Builder<'_, '_> {
         self.ir.joins = self.ir.values.len() as u32;
         if !self.work.wanted.is_empty() {
             self.settle(width)?;
+            self.kinds();
         }
         self.work.held = std::mem::take(&mut self.held);
         Ok(())
@@ -250,9 +254,14 @@ impl Builder<'_, '_> {
         }
         let ir = &mut self.ir;
         let op = &mut ir.ops[id.index()];
+        op.block = self.block;
         op.reads = Span::between(reads, ir.reads.len());
         op.writes = Span::between(writes, ir.values.len());
         (op.produces, op.consumes) = (produces, consumes);
+        let more = USUAL[op.code as usize].more && (self.library || op.code != LOP_GETTABLEKS);
+        if (more || op.builtin.is_some()) && op.form != Form::Dead {
+            self.kind(id);
+        }
         Ok(())
     }
 
