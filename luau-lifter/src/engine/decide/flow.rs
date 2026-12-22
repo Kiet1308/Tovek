@@ -17,6 +17,8 @@ mod group;
 pub(in crate::engine) mod oracle;
 mod region;
 mod tail;
+#[cfg(test)]
+mod tests;
 
 const NONE: u32 = u32::MAX;
 
