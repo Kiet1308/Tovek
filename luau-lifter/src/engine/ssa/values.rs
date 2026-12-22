@@ -242,7 +242,12 @@ impl Builder<'_, '_> {
                 }
                 operands(code, &op, top, self);
                 match op.code {
-                    LOP_CALL | LOP_NAMECALL => produces = self.results(id, call.a, call.c, open),
+                    LOP_CALL | LOP_NAMECALL => {
+                        produces = self.results(id, call.a, call.c, open);
+                        // What runs has its own registers there.
+                        let kept = base + usize::from(call.c.saturating_sub(1));
+                        self.held[kept..self.start + usize::from(self.function.max_stack_size)].fill(UNSET);
+                    }
                     LOP_GETVARARGS => produces = self.results(id, word.a, word.b, open),
                     LOP_NEWCLOSURE | LOP_DUPCLOSURE => self.closure(id, word, reads),
                     LOP_RETURN if !self.ir.restored.is_empty() && !takes => consumes = self.returned(id, reads),
