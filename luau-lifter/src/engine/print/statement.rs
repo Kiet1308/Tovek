@@ -167,7 +167,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         };
         match (&self.tree.bindings[names.range()], self.tree.list(targets), self.tree.list(values)) {
             (&[name], &[target], &[value]) => {
-                self.tree.expr(target) == Expr::Local(name) && matches!(self.tree.expr(value), Expr::Function(_))
+                self.tree.expr(target) == Expr::Local(name) && self.names_its_function(value)
             }
             _ => false,
         }

@@ -347,6 +347,12 @@ fn a_function_stored_right_after_its_declaration_is_a_local_function() {
         |name: &str| program(|b| vec![b.declare(&["f"], &[]), b.assign(&[b.local(name)], &[b.function(&[], &[])])]);
     assert_eq!(text("f"), "local function f() end");
     assert_eq!(text("f#2"), "local f\n\nf = function() end");
+    // The name would show where the script asks for it.
+    let unnamed = program(|b| {
+        let function = b.function_as(&[], &[], |f| f.unnamed = true);
+        vec![b.declare(&["f"], &[]), b.assign(&[b.local("f")], &[function])]
+    });
+    assert_eq!(unnamed, "local f\n\nf = function() end");
 }
 
 /// Each copy reads what the next one overwrites.
