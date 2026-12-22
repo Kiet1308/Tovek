@@ -1,6 +1,7 @@
 //! Wrong plans on purpose. An accepted plan is changed at one place; what the
 //! checks still accept has to print as the same text, or be looked at. With
-//! `MUTANTS=n` each function gets n changes, `KIND=name` keeps one kind. With
+//! `MUTANTS=n` each function gets n changes, `KIND=name` keeps one kind, `SEED=n`
+//! throws other dice. With
 //! `MUTANT_DIR=dir` those with another text go there beside the bytecode, to be
 //! run against it in the mock world.
 
@@ -462,7 +463,8 @@ pub(super) fn run(chunk: &Chunk, key: u8, name: &str, bytecode: &[u8]) -> Result
     let only = std::env::var("KIND").ok();
     let mut out = String::new();
     for (id, (ir, plan)) in all.iter().enumerate() {
-        let mut dice = Dice(0x9e37_79b9_7f4a_7c15 ^ (id as u64) << 32 ^ ir.ops.len() as u64 ^ right.len() as u64);
+        let salt = std::env::var("SEED").ok().and_then(|seed| seed.parse::<u64>().ok()).unwrap_or(0).wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15 ^ salt ^ (id as u64) << 32 ^ ir.ops.len() as u64 ^ right.len() as u64);
         for _ in 0..each {
             let mut wrong = copy(plan);
             let Some((kind, what)) = mutate(ir, &mut wrong, &mut dice) else { continue };
