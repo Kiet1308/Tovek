@@ -2852,6 +2852,40 @@ mod v11_fixtures {
         assert_eq!(out.trim(), "return pcall(g, h.k)");
     }
 
+    /// Nothing a source compiles to. Each took minutes, or all of the stack.
+    #[test]
+    fn code_that_nests_or_crosses_without_end_is_refused_at_once() {
+        use crate::op_code::OpCode;
+        let refused = |words: Vec<u32>| {
+            let proto = Proto { max_stack: 3, num_params: 1, words, ..Default::default() };
+            decompile(&build_chunk(6, 1, &[], &[proto], 0), 1, None).unwrap_err()
+        };
+        let not = || abc(OpCode::LOP_NOT as u8, 0, 0, 0);
+        // `while` in `while`, each with an end of its own.
+        let loops = |count: i32| {
+            let mut words = vec![not(); count as usize];
+            for at in 0..count {
+                let head = count - 1 - at;
+                words.push(ad(OpCode::LOP_JUMPIF as u8, 0, 1));
+                words.push(ad(OpCode::LOP_JUMPBACK as u8, 0, (head - words.len() as i32 - 1) as i16));
+            }
+            words.push(abc(RETURN, 0, 1, 0));
+            words
+        };
+        let error = refused(loops(1100));
+        assert!(error.contains("nested deeper than Luau reads"), "{error}");
+        // Each jump ends behind the next one.
+        let count = 1500;
+        let mut words = Vec::new();
+        for at in 0..count {
+            words.extend([ad(OpCode::LOP_JUMPIFNOT as u8, 0, (2 * (count - at) - 1 + 3 * at) as i16), not()]);
+        }
+        words.extend(vec![not(); 3 * count as usize + 3]);
+        words.push(abc(RETURN, 0, 1, 0));
+        let error = refused(words);
+        assert!(error.contains("more jumps past code"), "{error}");
+    }
+
     #[test]
     fn late_global_callee_without_fastpcall_stays_ordered() {
         // What is read for an argument may put another function in its place,
