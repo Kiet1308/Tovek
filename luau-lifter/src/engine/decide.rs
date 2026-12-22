@@ -282,12 +282,15 @@ pub(in crate::engine) struct Plan {
     pub line: Vec<BlockId>,
 }
 
-/// How much the plan may move. The second is the answer when a plan of the
-/// first kind does not pass the checks.
+/// How much the plan may move. The next one is the answer when a plan of the
+/// one before does not pass the checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::engine) enum Style {
     #[default]
     Readable,
+    /// A register that is used again is one variable for all it holds: for a
+    /// function that has more names than Luau has room for.
+    Tight,
     /// One variable per register between the closes of its cells, and nothing
     /// written past an operation with an effect.
     Plain,

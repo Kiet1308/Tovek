@@ -61,4 +61,31 @@ function reads.clamped(value)
 	return value
 end
 
+local clock = require(script.Clock).new()
+local limits = { [1] = 0.5, [2] = 1, [3] = 2 }
+local old, new = {}, {}
+
+function reads.swap()
+	old, new = new, old
+	return limits[clock:step(old, new)]
+end
+
+function reads.clean(item)
+	local text = item.raw
+	text = string.upper(text)
+	text = string.reverse(text)
+	reads.last = { text, limits }
+end
+
+function reads.entry(name, size)
+	local entry = {}
+	entry.name = name
+	entry.size = size
+	return entry
+end
+
+function reads.near(a, b)
+	return (a.position.unit * a.direction.unit * a.size.unit * b.position.unit * b.direction.unit * b.size.unit).magnitude
+end
+
 return reads

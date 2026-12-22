@@ -173,7 +173,7 @@ impl Workspace {
         self.holder.clear();
         self.tables.clear();
         self.hints.clear();
-        self.folded.clear();
+        self.folded.begin(program);
         self.lost.clear(program.protos.len());
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
@@ -246,6 +246,9 @@ pub(in crate::engine) fn function<'a>(
         mark.restore(tree, work);
         return Err(fault);
     }
+    if function == FnId(0) {
+        work.folded.script(tree);
+    }
     tree.functions[function.index()].body = body;
     let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
     for &(_, called) in &tree.restored[calls..] {
@@ -278,7 +281,7 @@ impl Builder<'_, '_> {
             work.numbers.resize(plan.vars.len(), f64::NAN);
         }
         work.locals.clear();
-        work.folded.start(ir, &self.tree.bindings[self.tree.functions[self.function.index()].captures.range()]);
+        work.folded.start(program, ir, self.tree, self.function);
         work.before.clear();
         work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;

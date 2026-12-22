@@ -610,6 +610,11 @@ pub fn configure_thread_pool(threads: usize) -> Result<(), rayon::ThreadPoolBuil
     builder.build_global()
 }
 
+/// Decompile on the calling thread alone from now on, without a pool.
+pub fn stay_on_one_thread() {
+    engine::schedule::alone();
+}
+
 /// The instructions from which a script's functions are decompiled in parallel.
 const PARALLEL_INSTRUCTIONS: usize = 1024;
 
@@ -833,11 +838,11 @@ fn compile_error_source(message: &str, output: &mut impl std::fmt::Write) -> std
 }
 
 /// Rejects, before lifting, what no source spells, instead of printing
-/// another program: CMPPROTO, a NAMECALL method no identifier names, a NaN
+/// another program: a NAMECALL method no identifier names, a NaN
 /// constant with a payload neither `0 / 0` nor `-(0 / 0)` makes, a FASTCALL
 /// whose fallback call names another function than its builtin, a loop
-/// prepared for `next` or `ipairs` over another generator. Only the first
-/// comes from a compiler; the others from patched bytecode.
+/// prepared for `next` or `ipairs` over another generator. All of them come
+/// from patched bytecode.
 /// `seen`: what [`bytecode_validate::validate`] saw.
 fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecode_validate::Seen]) -> Result<(), String> {
     use crate::{instruction::Instruction, op_code::OpCode};
@@ -845,7 +850,7 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecod
     const PREPARES: u128 = bytecode_validate::set(&[OpCode::LOP_FORGPREP_NEXT, OpCode::LOP_FORGPREP_INEXT]);
     const CHECKED: u128 = bytecode_validate::set(&[
         OpCode::LOP_FASTCALL, OpCode::LOP_FASTCALL1, OpCode::LOP_FASTCALL2, OpCode::LOP_FASTCALL2K, OpCode::LOP_FASTCALL3,
-        OpCode::LOP_FASTPCALL, OpCode::LOP_CMPPROTO,
+        OpCode::LOP_FASTPCALL,
     ]);
     let spelled_nan = |value: f64| !value.is_nan() || value.to_bits() << 1 == 0x7ff8_0000_0000_0000 << 1;
     let spelled_component = |value: f32| !value.is_nan() || value.to_bits() << 1 == 0x7fc0_0000 << 1;
@@ -891,12 +896,6 @@ fn validate_source_spellings(chunk: &deserializer::chunk::Chunk, seen: &[bytecod
                         ));
                     }
                 }
-                // Runtime prototype identity cannot be reconstructed as a
-                // truthiness test. Reject before lifting, even in permissive
-                // mode, instead of silently changing which branch executes.
-                Instruction::AD { op_code: OpCode::LOP_CMPPROTO, .. } => return Err(format!(
-                    "unsupported runtime opcode CMPPROTO at prototype {prototype}, pc {pc}: runtime prototype identity has no faithful source predicate"
-                )),
                 // `object:name(...)` is the only syntax for NAMECALL; no other
                 // call keeps its dispatch (a userdata's `__namecall`), its one
                 // read of the object, or its frame. NAMECALLUDATA keeps a
@@ -2847,6 +2846,40 @@ mod v11_fixtures {
         assert_eq!(out.trim(), "return pcall(g, h.k)");
     }
 
+    /// Nothing a source compiles to. Each took minutes, or all of the stack.
+    #[test]
+    fn code_that_nests_or_crosses_without_end_is_refused_at_once() {
+        use crate::op_code::OpCode;
+        let refused = |words: Vec<u32>| {
+            let proto = Proto { max_stack: 3, num_params: 1, words, ..Default::default() };
+            decompile(&build_chunk(6, 1, &[], &[proto], 0), 1, None).unwrap_err()
+        };
+        let not = || abc(OpCode::LOP_NOT as u8, 0, 0, 0);
+        // `while` in `while`, each with an end of its own.
+        let loops = |count: i32| {
+            let mut words = vec![not(); count as usize];
+            for at in 0..count {
+                let head = count - 1 - at;
+                words.push(ad(OpCode::LOP_JUMPIF as u8, 0, 1));
+                words.push(ad(OpCode::LOP_JUMPBACK as u8, 0, (head - words.len() as i32 - 1) as i16));
+            }
+            words.push(abc(RETURN, 0, 1, 0));
+            words
+        };
+        let error = refused(loops(1100));
+        assert!(error.contains("nested deeper than Luau reads"), "{error}");
+        // Each jump ends behind the next one.
+        let count = 1500;
+        let mut words = Vec::new();
+        for at in 0..count {
+            words.extend([ad(OpCode::LOP_JUMPIFNOT as u8, 0, (2 * (count - at) - 1 + 3 * at) as i16), not()]);
+        }
+        words.extend(vec![not(); 3 * count as usize + 3]);
+        words.push(abc(RETURN, 0, 1, 0));
+        let error = refused(words);
+        assert!(error.contains("more jumps past code"), "{error}");
+    }
+
     #[test]
     fn late_global_callee_without_fastpcall_stays_ordered() {
         // What is read for an argument may put another function in its place,
@@ -3146,7 +3179,7 @@ mod v11_fixtures {
         };
         let error = decompile(&build_chunk(11, 1, &[], &[proto], 0), 1, None)
             .expect_err("out-of-range DUPCLOSURE target must be rejected");
-        assert!(error.contains("out-of-range child 7"), "{error}");
+        assert!(error.contains("pc 0: invalid closure prototype"), "{error}");
     }
 
     #[test]

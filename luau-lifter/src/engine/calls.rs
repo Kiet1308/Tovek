@@ -31,7 +31,7 @@ use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
-use start::{Needs, Operand, Shape, Start, Starts, Walk, calls_out, mark, places, prints};
+use start::{Needs, Operand, Shape, Starts, Walk, calls_out, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -65,6 +65,9 @@ impl<'a> Recovered<'a> {
 const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
 const MOST_UPVALUES: usize = 200;
+/// How many functions to compare with a place before looking for ones that do
+/// the same, and how many of those to remember.
+const SOME: usize = 8;
 /// How deep calls in calls are put back.
 const DEPTH: usize = 6;
 
@@ -135,6 +138,8 @@ fn find<'a>(
             variables: raw.iter().map(|_| OnceCell::new()).collect(),
             slots: raw.iter().map(|_| OnceCell::new()).collect(),
             marks: raw.iter().map(|_| OnceCell::new()).collect(),
+            likenesses: raw.iter().map(|_| OnceCell::new()).collect(),
+            named: raw.iter().map(|_| OnceCell::new()).collect(),
             functions: raw.iter().map(|_| OnceCell::new()).collect(),
             shapes: raw.iter().map(|_| Default::default()).collect(),
             outer: Starts::new(lines),
@@ -257,6 +262,10 @@ struct Finder<'r, 's, 'a, 'w> {
     slots: Vec<OnceCell<Vec<u8>>>,
     /// By upvalue of each function: one number for each variable.
     marks: Vec<OnceCell<Vec<u64>>>,
+    /// See [`Self::likeness`].
+    likenesses: Vec<OnceCell<u64>>,
+    /// See [`Self::has_name`].
+    named: Vec<OnceCell<bool>>,
     /// By upvalue: where the function in it is made, if it is one.
     functions: Vec<OnceCell<Vec<Option<(ProtoId, Pc)>>>>,
     /// How each function goes on, as it is and with its calls put back.
@@ -490,19 +499,19 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// call or stored right away was in a register that is free again behind
     /// that.
     fn has_name(&self, id: ProtoId) -> bool {
-        let Some(creation) = self.site(id) else { return false };
-        let Some(home) = self.raw(creation.home) else { return false };
-        let ir = &home.ir;
-        let made = ir.by_pc[creation.pc.index()];
-        if !ir.op(made).closure.known() {
-            return false;
-        }
-        self.stays(home, ValueId(ir.op(made).writes.start), made)
+        *self.named[id.index()].get_or_init(|| {
+            let Some(creation) = self.site(id) else { return false };
+            let Some(home) = self.raw(creation.home) else { return false };
+            let ir = &home.ir;
+            let made = ir.by_pc[creation.pc.index()];
+            ir.op(made).closure.known() && self.stays(home, ValueId(ir.op(made).writes.start), made)
+        })
     }
 
-    /// The table a function is written in, and the name there. Luau copies those
-    /// too if nothing is stored into the table later on.
-    fn member(&self, id: ProtoId) -> Option<(Pc, u32)> {
+    /// The table a function is written in, the name there, and the last word of
+    /// the constructor. Luau copies those too if nothing is stored into the
+    /// table later on.
+    fn member(&self, id: ProtoId) -> Option<(Pc, u32, Pc)> {
         let creation = self.site(id)?;
         let home = self.raw(creation.home)?;
         let ir = &home.ir;
@@ -528,15 +537,14 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
         }
         (ir.op(reader).code == LOP_SETTABLEKS && stored == value && self.stays(home, table, last))
-            .then(|| (ir.op(maker).pc, name as u32 - 1))
+            .then(|| (ir.op(maker).pc, name as u32 - 1, ir.op(last).pc))
     }
 
     /// Whether a value has a register of its own behind an operation.
     fn stays(&self, home: &Side<'_>, value: ValueId, behind: OpId) -> bool {
         let ir = &home.ir;
         // Closures capture variables, and what nothing reads was one.
-        let captured = |capture: &Capture| matches!(*capture, Capture::Value(of) | Capture::Shared(of) if of == value);
-        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || ir.captures.iter().any(captured) {
+        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || home.captured(value) {
             return true;
         }
         let reg = ir.value(value).reg.0;
@@ -622,10 +630,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         if bare {
             let count = copies.len();
             self.bare((id, side), starts, &mut copies, scratch);
-            if copies.iter().any(|copy| self.handed(side, &copies, copy).is_none()) {
-                copies.truncate(count);
-            }
+            let bare: Vec<OpId> = copies[count..].iter().map(|copy| copy.found.start).collect();
             copies.sort_by_key(|copy| copy.found.start);
+            if !bare.is_empty() && copies.iter().any(|copy| self.handed(side, &copies, copy).is_none()) {
+                copies.retain(|copy| bare.binary_search(&copy.found.start).is_err());
+            }
         }
         copies
     }
@@ -702,7 +711,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             };
             if let Some(copy) = self.longest((id, side, false), (here, here), true, false, starts, scratch)
                 && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
-                && !copy.found.results.iter().any(|result| of_another(result.1))
+                && !copy.found.results.iter().any(|result| result.1.known() && of_another(result.1))
                 && !(made.contains(&ir.recorded(here)) && moves(self, copy.helper))
             {
                 op = copy.found.end;
@@ -730,12 +739,24 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let line = side.ir.recorded(here);
         let own = if bare { [0; 3] } else { prints(side, here, self.marks(id)) };
         let mut known = false;
+        let (mut turns, mut alike) = (0, Vec::new());
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
             if start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
+            // Of many functions that do the same the first from each scope is
+            // enough: a script may have thousands.
+            turns += 1;
+            let like = (turns > SOME && !self.lines && !again).then(|| {
+                let site = self.site(start.helper).map(|site| site.home);
+                (self.likeness(start.helper), start.op, site, self.has_name(start.helper))
+            });
+            if like.is_some_and(|like| alike.contains(&like)) {
+                continue;
+            }
+            let note = |alike: &mut Vec<_>| alike.extend(like.filter(|_| alike.len() < SOME));
             let helper =
                 match self.again[start.helper.index()].get().filter(|_| again) {
                     Some(side) => side.as_ref(),
@@ -751,6 +772,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 let has = Needs { home, vectors, ..Needs::default() };
                 let shape = self.shapes[start.helper.index()][usize::from(again)].get().expect("it has starts");
                 if !shape.goes_on(helper, start, has, &self.ahead, &mut self.walk) {
+                    note(&mut alike);
                     continue;
                 }
             }
@@ -764,6 +786,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 continue;
             }
             tried = start.helper;
+            note(&mut alike);
             let Some(first) = begin(side, here, start.loops, after) else { continue };
             let kind = (start.loops != 0, bare);
             let Some(found) = self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch) else { continue };
@@ -865,20 +888,29 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// stays what it is.
     fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
         let Some(&creation) = self.site(helper) else { return false };
+        // A table has a name behind its constructor, and the functions in there
+        // cannot call each other through it.
+        let named = if self.has_name(helper) { Some(creation.pc) } else { self.member(helper).map(|member| member.2) };
+        let Some(named) = named else { return false };
         // Code nothing leads to makes none.
-        let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.op(op).closure.known());
+        let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
-            return made(side, creation.pc).is_some_and(|made| side.dominates(made, op));
+            return made(side, named).is_some_and(|made| side.dominates(made, op));
         }
         let mut inner = caller;
         loop {
             let Some(&site) = self.site(inner) else { return false };
             if site.home == creation.home {
                 let Some(home) = self.raw(site.home) else { return false };
-                return made(home, creation.pc).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
+                return made(home, named).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
             }
             inner = site.home;
         }
+    }
+
+    /// One number for all functions with the same code on the same variables.
+    fn likeness(&self, id: ProtoId) -> u64 {
+        *self.likenesses[id.index()].get_or_init(|| start::likeness(self.program.function(id), self.marks(id)))
     }
 
     fn slots(&self, id: ProtoId) -> &[u8] {
@@ -991,7 +1023,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         for copy in copies {
             let creation = self.site(copy.helper)?;
             let member = if self.has_name(copy.helper) { None } else { self.member(copy.helper) };
-            let pc = member.map_or(creation.pc, |(table, _)| table);
+            let pc = member.map_or(creation.pc, |(table, ..)| table);
             let home = creation.home;
             let callee = if home == ir.proto() { Callee::Made(pc) } else { Callee::Outer { home, pc } };
             let start = ir.op(copy.found.start).pc;
@@ -1011,12 +1043,14 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             self.unsaid.extend(unsaid);
         }
         for call in calls {
-            if all[..copies.len()].iter().any(|outer| (outer.start..outer.end).contains(&call.start)) {
+            let outer = all[..copies.len()].partition_point(|outer| outer.end <= call.start);
+            if all[..copies.len()].get(outer).is_some_and(|outer| outer.start <= call.start) {
                 continue;
             }
-            let arguments = side.handed(ir.by_pc[call.start.index()]).into_iter().zip(&call.arguments);
+            let reader = ir.by_pc[call.start.index()];
+            let arguments = side.handed(reader).into_iter().zip(&call.arguments);
             let arguments = arguments.map(|(argument, &before)| match argument {
-                Some(Ok(value)) => place(side, copies, value),
+                Some(Ok(value)) => place(side, copies, value, reader),
                 _ => Some(before),
             });
             all.push(Restored { arguments: arguments.collect::<Option<_>>()?, ..call.clone() });
@@ -1028,7 +1062,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// The arguments by where their values are made. `copies`: all others.
     fn handed(&self, side: &Side<'_>, copies: &[Copy<'_>], copy: &Copy<'_>) -> Option<Vec<ssa::Place>> {
         copy.found.arguments.iter().map(|argument| match *argument {
-            Handed::Value(value) => place(side, copies, value),
+            Handed::Value(value) => place(side, copies, value, copy.found.start),
             Handed::Constant(constant) => Some(match constant {
                 Const::Nil => ssa::Place::Nil,
                 Const::Boolean(value) => ssa::Place::Boolean(value),
@@ -1048,9 +1082,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     }
 }
 
-/// A value of the caller by where it is made. One made in another copy has to
-/// be a result of that call.
-fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa::Place> {
+/// A value of the caller by where it is made, for a call at `reader`. One made
+/// in another copy has to be a result of that call.
+fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId, reader: OpId) -> Option<ssa::Place> {
     let ir = &side.ir;
     loop {
         let &Value { reg, definition, .. } = ir.value(value);
@@ -1059,9 +1093,11 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId) -> Option<ssa
             Definition::Result(op) => (op, true),
             Definition::Join { block, .. } => (OpId(ir.block(block).ops.start), false),
         };
-        let of = copies.iter().map(|copy| &copy.found).find(|found| {
-            op < found.end && (op > found.start || made && op == found.start)
-        });
+        // Behind a loop that starts with the copy, its variable is a result.
+        let result = |found: &Found<'_>| found.start < reader && found.results.iter().any(|result| result.1 == value);
+        // They stand in order.
+        let next = copies.get(copies.partition_point(|copy| copy.found.end <= op)).map(|copy| &copy.found);
+        let of = next.filter(|found| op > found.start || op == found.start && (made || result(found)));
         let Some(found) = of else {
             let pc = ir.op(op).pc;
             return Some(if made { ssa::Place::Made { pc, reg } } else { ssa::Place::Entered { pc, reg } });

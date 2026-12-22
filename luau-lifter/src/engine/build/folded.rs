@@ -2,6 +2,10 @@
 //! Luau replaced by the constant they hold. Such an upvalue is never touched,
 //! so some literal of the function was that variable, and says more by its
 //! name. Only a literal nobody writes by accident is taken for it.
+//!
+//! A function that takes nothing but constants and variables of the script is
+//! one object for all turns of a loop where Luau compiles it again. If the
+//! bytecode makes it anew, any literal that can have been the variable is.
 
 use super::*;
 use crate::instruction::Instruction;
@@ -12,40 +16,76 @@ pub(super) struct Folded {
     constants: Vec<Expr>,
     /// The upvalues of this function that nothing reads.
     unread: Vec<(Expr, Local)>,
+    /// No literal of this function has a name yet, and one has to.
+    anew: bool,
+    /// The variables of the script are the first ones.
+    top: usize,
+    /// Its outermost loops, by word.
+    loops: Vec<(usize, usize)>,
 }
 
 impl Folded {
-    pub fn clear(&mut self) {
+    pub fn begin(&mut self, program: &Program) {
         self.constants.clear();
+        self.loops.clear();
+        if !program.exact {
+            return;
+        }
+        for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
+            let back = match *word {
+                Instruction::AD { op_code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP, d, .. } => i32::from(d),
+                Instruction::E { op_code: LOP_JUMPX, e } => e,
+                _ => continue,
+            };
+            let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };
+            while self.loops.last().is_some_and(|inner| inner.0 >= head) {
+                self.loops.pop();
+            }
+            self.loops.push((head, pc));
+        }
+    }
+
+    /// The script itself is built.
+    pub fn script(&mut self, tree: &Tree) {
+        self.top = tree.locals.len();
     }
 
     /// Notes what a variable holds that is stored once.
     pub fn note(&mut self, local: Local, value: Expr) {
-        if tells(value) {
+        if matches!(value, Expr::True | Expr::False | Expr::Number(_) | Expr::String(_)) {
             self.constants.resize(self.constants.len().max(local.index() + 1), Expr::VarArg);
             self.constants[local.index()] = value;
         }
     }
 
-    /// Begins a function that is given `captures`.
-    pub fn start(&mut self, ir: &Ir, captures: &[Local]) {
+    /// Begins a function of the tree.
+    pub fn start(&mut self, program: &Program, ir: &Ir, tree: &Tree, function: FnId) {
         self.unread.clear();
+        self.anew = false;
         if self.constants.is_empty() {
             return;
         }
-        for (slot, local) in captures.iter().enumerate() {
+        let Function { parent, pc, captures, .. } = tree.functions[function.index()];
+        let mut outside = true;
+        for (slot, local) in tree.bindings[captures.range()].iter().enumerate() {
             let value = self.constants.get(local.index()).copied().unwrap_or(Expr::VarArg);
-            if value == Expr::VarArg {
-                continue;
-            }
             let touches = |word: &Instruction| {
                 matches!(*word,
                     Instruction::BC { op_code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } | Instruction::BC { op_code: LOP_CAPTURE, a: 2, b, .. }
                         if usize::from(b) == slot)
             };
-            if !ir.code.iter().any(touches) {
+            if ir.code.iter().any(touches) {
+                outside &= local.index() < self.top;
+            } else if value != Expr::VarArg {
                 self.unread.push((value, *local));
             }
+        }
+        if outside && !self.unread.is_empty() {
+            let pc = pc as usize;
+            let around = self.loops.partition_point(|around| around.1 < pc);
+            let again = parent != FnId(0) || self.loops.get(around).is_some_and(|around| around.0 <= pc);
+            let made = program.function(ProtoId(tree.functions[parent.index()].proto)).instructions[pc];
+            self.anew = again && matches!(made, Instruction::AD { op_code: LOP_NEWCLOSURE, .. });
         }
     }
 
@@ -67,8 +107,9 @@ fn tells(value: Expr) -> bool {
 
 impl Builder<'_, '_> {
     /// The variable a constant was in the source, where it stands as a value.
-    pub(super) fn unfolded(&self, op: OpId, value: Expr) -> Expr {
-        if self.work.folded.unread.is_empty() || !tells(value) {
+    pub(super) fn unfolded(&mut self, op: OpId, value: Expr) -> Expr {
+        let anew = self.work.folded.anew;
+        if self.work.folded.unread.is_empty() || !anew && !tells(value) {
             return value;
         }
         let of = self.ir.op(op);
@@ -80,9 +121,17 @@ impl Builder<'_, '_> {
                 && self.ir.operands(reader)[1].index() == made
         });
         let short = matches!(value, Expr::String(text) if self.bytes(text).len() < 3);
-        match self.work.folded.name(value) {
-            Some(local) if !key && !short && of.code != LOP_POWK => Expr::Local(local),
-            _ => value,
+        if key || of.code == LOP_POWK {
+            return value;
+        }
+        let folded = &mut self.work.folded;
+        let any = || folded.unread.iter().find(|unread| anew && unread.0 == value).map(|unread| unread.1);
+        match folded.name(value).filter(|_| tells(value) && !short).or_else(any) {
+            Some(local) => {
+                folded.anew = false;
+                Expr::Local(local)
+            }
+            None => value,
         }
     }
 }

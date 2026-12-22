@@ -63,7 +63,7 @@ impl Operands {
             }
             plan.acts[at] = match op.writes.len() {
                 _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
-                _ if open => Act::Place,
+                0 if open => Act::Place,
                 0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,
                 1 => self.one_made(ir, op),
@@ -93,18 +93,23 @@ impl Operands {
     }
 
     /// Who reads a copy of a variable can read the variable, unless that is
-    /// stored in between, which the order finds out.
+    /// stored in between, which the order finds out. An upvalue nothing writes
+    /// any more is such a variable, too.
     fn see_through(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
         for (at, op) in ir.ops.iter().enumerate() {
-            if op.code != LOP_MOVE || plan.acts[at] != Act::Store {
+            let upvalue = op.code == LOP_GETUPVAL && op.effect == Effect::Pure;
+            if op.code != LOP_MOVE && !upvalue || plan.acts[at] != Act::Store {
                 continue;
             }
-            let (value, read) = (op.writes.start as usize, ir.reads[op.reads.start as usize]);
-            let variable = self.forced[read.index()] || ir.value(read).definition == Definition::Parameter;
+            let value = op.writes.start as usize;
+            let variable = upvalue || {
+                let read = ir.reads[op.reads.start as usize];
+                self.forced[read.index()] || ir.value(read).definition == Definition::Parameter
+            };
             let own = self.shared[value] || self.captured[value] || ir.values[value].range.known();
             if variable && !own && self.uses[value] > 1 && ir.values[value].joined == 0 {
                 self.forced[value] = false;
-                plan.acts[at] = Act::Forward;
+                plan.acts[at] = if upvalue { Act::Place } else { Act::Forward };
             }
         }
     }

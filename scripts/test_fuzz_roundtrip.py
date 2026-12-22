@@ -208,7 +208,7 @@ class FuzzRoundtripTests(unittest.TestCase):
         for seed in range(100):
             units = Generator(seed).closure_identity()
             source = text_of(units)
-            self.assertRegex(source, r"record\(made\d+\[1\]((?:\(\))?) == made\d+\[2\]\1, kept\d+\[1\]\1 == kept\d+\[2\]\1, "
+            self.assertRegex(source, r"record\(made\d+\[1\] == made\d+\[2\], kept\d+\[1\] == kept\d+\[2\], "
                                      r"free\d+\[1\] == free\d+\[2\], made\d+\[1\]\(\) == kept\d+\[2\]\(\)\)")
             self.assertRegex(source, r"made\d+\[i\] = bind\d+\(tag\d+\)\n\s+"
                                      r"kept\d+\[i\] = function\(\) return tag\d+ end\n\s+"
@@ -242,10 +242,9 @@ class FuzzRoundtripTests(unittest.TestCase):
         self.fail("no seed draws the main-chunk shape")
 
     def test_closure_identity_recompiles_at_its_own_level(self):
-        # What DUPCLOSURE shares differs between the levels, and at -g2 from
-        # what the source shares below: such a seed's output is compiled again
-        # at the level of its bytecode, and every other seed keeps the
-        # profiles it had.
+        # What DUPCLOSURE shares differs between the levels: such a seed's
+        # output is compiled again at the level of its bytecode, and every
+        # other seed keeps the profiles it had.
         work = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
 
@@ -260,9 +259,8 @@ class FuzzRoundtripTests(unittest.TestCase):
 
         seeds = {seed: "closure-identity" in generate(seed)[1] for seed in range(120)}
         for seed in [seed for seed, identity in seeds.items() if identity][:8]:
-            for opt, debug, out_opt, _ in profiles(seed):
+            for opt, _, out_opt, _ in profiles(seed):
                 self.assertEqual(opt, out_opt, seed)
-                self.assertLess(debug, 2, seed)
         crossing = 0
         for seed in [seed for seed, identity in seeds.items() if not identity][:16]:
             calls = profiles(seed)

@@ -502,6 +502,7 @@ impl<'a> Ir<'a> {
         if self.lines.is_empty() {
             return;
         }
+        let mut before = 0;
         for call in self.restored {
             // What loads its constants has the line of the function already.
             let mut start = call.start.index();
@@ -509,10 +510,11 @@ impl<'a> Ir<'a> {
             let loads = |word: Instruction| {
                 matches!(decode::Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
             };
-            while start > 0 && self.lines[start - 1] == line && loads(self.code[start - 1]) {
+            while start > before && self.lines[start - 1] == line && loads(self.code[start - 1]) {
                 start -= 1;
             }
             self.foreign.push(Foreign { start: start as u32, end: call.end.0, lines: (0, 0) });
+            before = call.end.index();
         }
         for at in 0..self.foreign.len() {
             let Foreign { start, mut end, .. } = self.foreign[at];

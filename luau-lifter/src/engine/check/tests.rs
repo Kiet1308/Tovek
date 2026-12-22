@@ -124,6 +124,11 @@ fn a_variable_holds_what_is_read() {
         let first = nth(ir, LOP_CALL, 0);
         plan.scopes.push(Scope { first, last: first });
     });
+    // `do local a = f() end return if a < b then 1 else a`: the blocks of the
+    // choice stand above its reader.
+    refused("lesser", "a variable that is read where it is not in scope", |ir, plan| {
+        plan.scopes.push(Scope { first: nth(ir, LOP_CALL, 0), last: nth(ir, LOP_LOADN, 0) });
+    });
     refused("returned", "a parameter that is declared elsewhere", |ir, plan| {
         plan.vars[plan.variable[1].index()].home = Home::At(nth(ir, LOP_CALL, 0));
     });
@@ -289,6 +294,11 @@ fn several_targets_take_their_values_first() {
     refused("grown", "no compound assignment", |ir, plan| {
         let store = nth(ir, LOP_SETTABLE, 0);
         plan.acts[store.index()] = Act::Compound { read: nth(ir, LOP_ADD, 0) };
+    });
+    // `t += 1` for `t[k] += 1`: the old value has the name of the table.
+    refused("grown", "no compound assignment", |ir, plan| {
+        let old = ir.operands(nth(ir, LOP_ADD, 0))[0];
+        plan.variable[old.index()] = plan.variable[0];
     });
 }
 

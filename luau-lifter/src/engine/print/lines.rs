@@ -167,7 +167,14 @@ impl<'a> Source<'a> {
                     0 => self.first(arm.body.start as usize).saturating_sub(1),
                     line => line,
                 };
-                self.closed(if other.is_empty() { arm.body } else { other }, header, next)
+                let end = self.closed(if other.is_empty() { arm.body } else { other }, header, next);
+                // So far below its test a statement stood behind a guard, whose
+                // `end` is above it.
+                let test = self.of(arm.test).last.max(arm.line);
+                let guarded = other.is_empty() && arms.len == 1 && arm.body.len == 1 && test != 0 && {
+                    self.first(arm.body.start as usize) > test + 2
+                };
+                end - u32::from(guarded && end > header)
             }
             Stmt::Do(body) | Stmt::While { body, .. } | Stmt::Count { body, .. } | Stmt::Each { body, .. } => {
                 self.closed(body, self.first(statement), next)
@@ -427,8 +434,9 @@ impl<'a> Source<'a> {
                     if at >= run.0 {
                         run = match (at..items.len()).find(|&known| items[known].line != 0) {
                             Some(known) => (known, items[known].line <= end + (known - at) as u32),
-                            // The bracket would stand below them.
-                            None => (items.len(), below != 0 && below <= end + 1),
+                            // The bracket would stand below them, or they go
+                            // on where all before them is.
+                            None => (items.len(), below != 0 && below <= end + 1 || at > 0 && !apart),
                         };
                     }
                     if run.1 { end } else { end + 1 }

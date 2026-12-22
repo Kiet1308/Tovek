@@ -190,3 +190,85 @@ fn what_the_compiler_decides_anew_for_each_copy_makes_no_difference() {
         assert!(run.contains(call), "{call}\n{source}");
     }
 }
+
+/// `luau-compile --binary -O2 -g1 arguments_seen_in_parts.luau`
+#[test]
+fn an_argument_is_put_together_from_the_bits_that_show() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/arguments_seen_in_parts.luaubc"), 1).execute().unwrap().source;
+    for call in [
+        // `band(by, 0xFFFF)` and `rshift(by, 16)`; `0 * first` stands behind the rest.
+        " = widen(#entries, 7, 2246822535) -- inferred equivalent call\n",
+        " = widen(0, v, 3) -- inferred equivalent call\n",
+        "\nflags(80, \"small\") -- inferred equivalent call\n",
+        // `300 + i` is `i + 300` where the compiler knows both for numbers.
+        "\nplace(300, tostring(v)) -- inferred equivalent call\n",
+        "\nplace(#entries, \"a longer name\")\n",
+    ] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+}
+
+/// Native code records where a variable lives from above its initializer. That
+/// of a parameter of the copy was taken for one of the caller, and every
+/// argument got a variable. `luau-compile --binary -O2 -g1`.
+#[test]
+fn the_variable_of_a_parameter_in_native_code_is_none_of_the_caller() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_in_native_code.luaubc"), 1).execute().unwrap().source;
+    for lines in [
+        "\tif isRed(p.right) then -- inferred equivalent call\n\t\tp = lean(p, \"right\") -- inferred equivalent call\n",
+        "\tif isRed(p.left) and isRed(p.left.left) then -- inferred equivalent call\n",
+        "pretty and \"\\n\" .. indent(data.mark, data.width, data.depth) or \"\" -- inferred equivalent call\n",
+    ] {
+        assert!(source.contains(lines), "{lines}\n{source}");
+    }
+    // One the caller goes on with is its own.
+    let width = source.split(" = data.width * 2\n").next().unwrap().rsplit("local ").next().unwrap();
+    assert!(source.contains(&format!("indent(data.mark, {width}, 1) -- inferred equivalent call\n")), "{source}");
+}
+
+/// `bind(player.Character)`, whose copy holds one of `reset()`: what that stores
+/// in the variables closures share is what they hold behind the outer call too.
+/// "a register nothing has written": without it the closure behind the copy took
+/// nothing, and the function was written with the code of both.
+#[test]
+fn a_call_in_a_copy_stores_for_the_call_around_it() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/calls_that_store_in_shared_variables.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("\n\tbind(player.Character) -- inferred equivalent call\n\tplayer.Added:Connect(bind)\n"), "{source}");
+    assert!(source.contains("\n\t\treset() -- inferred equivalent call\n"), "{source}");
+}
+
+/// `second` is `first` but for the `v` it changes in its loop: where the copy
+/// begins with the loop, the `v` of its start is no argument. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_loop_that_changes_what_it_was_given_is_no_copy_of_one_that_does_not() {
+    let bytecode = include_bytes!("fixtures/loop_that_changes_its_argument.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let second = &source[source.rfind("local function").expect("two functions")..];
+    assert!(!second.contains("inferred") && second.contains("while p < 0"), "{source}");
+}
+
+/// Luau worked out a part of the copy, which is then no call. What is left of
+/// it at the end must not pass for one whose operations are all gone:
+/// `product(nil)`. Built with `luau-compile --binary -O2 -g1`.
+#[test]
+fn the_end_of_a_copy_is_no_call_of_the_function() {
+    let bytecode = include_bytes!("fixtures/end_of_a_folded_copy.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let (solved, not) = source.split_at(source.find("local function mix(").expect("the second function"));
+    assert!(!not.contains("inferred") && not.contains("if SLOW then\n\tend\n"), "{source}");
+    // Here the bits that show say what the arguments were, as far as it matters.
+    assert!(solved.contains(" = product(0, x, 2654404608, 51847) -- inferred equivalent call\n"), "{source}");
+    assert!(!solved.contains("nil"), "{source}");
+}
+
+/// `setup` and `finish` stand in one constructor, where the table has no name
+/// yet: neither can call the other through it. Built with
+/// `luau-compile --binary -O2 -g1`.
+#[test]
+fn functions_of_one_constructor_do_not_call_each_other() {
+    let bytecode = include_bytes!("fixtures/functions_of_one_constructor.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert_eq!(source.matches("clean(true) -- inferred").count(), 2, "{source}");
+    assert!(!source.contains("finish()"), "{source}");
+}

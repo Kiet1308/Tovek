@@ -44,6 +44,9 @@ impl Finder<'_, '_> {
                         done = self.targets(id);
                     }
                 }
+                LOP_SETUPVAL if id >= done && self.plan.acts[id.index()] == Act::Statement => {
+                    done = self.targets(id);
+                }
                 LOP_CALL | LOP_NAMECALL if op.writes.len() > 1 => {
                     let end = self.results(id);
                     if end == id {
@@ -130,13 +133,15 @@ impl Finder<'_, '_> {
         self.plan.acts[store.index()] = Act::Compound { read };
     }
 
-    /// A run of stores into tables whose values were all there before the first
-    /// of them. Gives the end of the run.
+    /// A run of stores into tables, or into upvalues, whose values were all
+    /// there before the first of them. Gives the end of the run.
     fn targets(&mut self, first: OpId) -> OpId {
         let ir = self.ir;
         let mut end = first;
+        let upvalues = ir.op(first).code == LOP_SETUPVAL;
         while let Some(op) = ir.ops.get(end.index())
-            && matches!(op.code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN)
+            && matches!(op.code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUPVAL)
+            && (op.code == LOP_SETUPVAL) == upvalues
             && self.plan.acts[end.index()] == Act::Statement
             && op.block == ir.op(first).block
         {
@@ -174,6 +179,7 @@ impl Finder<'_, '_> {
         ir.op(a).code == ir.op(b).code
             && x[..x.len() - 1] == y[..y.len() - 1]
             && match (ir.word(a), ir.word(b)) {
+                (Instruction::BC { op_code: LOP_SETUPVAL, b, .. }, Instruction::BC { b: other, .. }) => b == other,
                 (Instruction::BC { c, aux, op_code, .. }, Instruction::BC { c: d, aux: other, .. }) => {
                     if op_code == LOP_SETTABLEN { c == d } else { op_code == LOP_SETTABLE || aux == other }
                 }
