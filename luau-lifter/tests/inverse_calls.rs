@@ -168,5 +168,5 @@ fn the_library_runs_no_function_that_counts_frames() {
     // luau-compile --binary -O2 -g1 frames_counted_beside_the_library.luau
     let source = Request::new(include_bytes!("fixtures/frames_counted_beside_the_library.luaubc"), 1).execute().unwrap().source;
     assert!(source.contains("last(") && source.matches("inferred equivalent call").count() == 1, "{source}");
-    assert!(source.contains("local function last(path: string) -- 1 equivalent call inferred"), "{source}");
+    assert!(source.contains("local function last(text: string) -- 1 equivalent call inferred"), "{source}");
 }

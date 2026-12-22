@@ -190,7 +190,7 @@ pub(crate) fn gives_one((library, name): Path) -> bool {
         b"os" => matches!(name, b"clock" | b"time" | b"date" | b"difftime"),
         b"math" => !matches!(name, b"frexp" | b"modf" | b"randomseed"),
         b"string" => matches!(name, b"char" | b"len" | b"sub" | b"format" | b"rep" | b"lower" | b"upper" | b"reverse"),
-        b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"concat" | b"find" | b"move" | b"pack"),
+        b"table" => matches!(name, b"freeze" | b"clone" | b"create" | b"concat" | b"find"),
         b"bit32" => true,
         b"buffer" => name.starts_with(b"read") || matches!(name, b"create" | b"fromstring" | b"tostring" | b"len"),
         b"vector" => true,

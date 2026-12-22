@@ -150,6 +150,9 @@ impl<'a> Compare<'_, 'a, '_> {
 
     fn test(&mut self, op: OpId, question: Question, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
         let asks = question.asks;
+        if self.now.assume.is_none() && let Some(turn) = self.chosen(op, spot) {
+            return Some(turn);
+        }
         let (a, b) = (entries[0], entries.get(1).copied().unwrap_or(Entry::Own(Const::Nil)));
         let assume = self.now.assume.take();
         let outcome = if let Some(Assume::Outcome(truth)) = assume {

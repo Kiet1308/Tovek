@@ -11,7 +11,7 @@ use super::{
     program::Program,
     report::{Origins, Seen},
     schedule,
-    ssa::{self, Callee, Definition, Fault, Ir, Pc, ProtoId},
+    ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::{chunk::Chunk, constant::Constant};
@@ -49,6 +49,7 @@ pub(in crate::engine) enum Stop {
 pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
+    tree: Tree,
 }
 
 #[derive(Default)]
@@ -120,7 +121,7 @@ impl Planner {
 pub(in crate::engine) struct Calls<'a> {
     pub recovered: calls::Recovered<'a>,
     /// The functions they name, by the one that makes them and the word.
-    named: Vec<(ProtoId, Pc)>,
+    named: Vec<Named>,
     /// By function: whether one names it.
     helpers: Vec<bool>,
 }
@@ -134,23 +135,24 @@ impl<'a> Calls<'a> {
                 helpers.resize(program.protos.len(), false);
                 helpers[call.helper.index()] = true;
                 match call.callee {
-                    Callee::Made(pc) => named.push((id, pc)),
+                    Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
-                        named.push((home, pc));
+                        named.push(Named { home, pc, here: false });
                         copied(program, &recovered, id, home, call.helper, &mut named);
                     }
-                    Callee::Own => named.extend(program.creation(id).map(|made| (made.home, made.pc))),
+                    Callee::Own => named.extend(program.creation(id).map(|made| Named { home: made.home, pc: made.pc, here: false })),
                 }
             }
         }
+        // One that is named inside as well comes first.
         named.sort_unstable();
-        named.dedup();
+        named.dedup_by_key(|named| (named.home, named.pc));
         Self { recovered, named, helpers }
     }
 
-    pub fn made_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
-        let start = self.named.partition_point(|made| made.0 < home);
-        let end = self.named.partition_point(|made| made.0 <= home);
+    pub fn made_in(&self, home: ProtoId) -> &[Named] {
+        let start = self.named.partition_point(|named| named.home < home);
+        let end = self.named.partition_point(|named| named.home <= home);
         &self.named[start..end]
     }
 }
@@ -163,7 +165,7 @@ fn copied(
     caller: ProtoId,
     home: ProtoId,
     helper: ProtoId,
-    named: &mut Vec<(ProtoId, Pc)>,
+    named: &mut Vec<Named>,
 ) {
     let mut inner = caller;
     while let Some(made) = program.creations(inner).find(|made| made.home <= home) {
@@ -176,7 +178,7 @@ fn copied(
         named.extend(program.creations(helper).filter(|made| {
             made.home == other.home
                 && !recovered.calls(made.home).iter().any(|call| call.start <= made.pc && made.pc < call.end)
-        }).map(|made| (made.home, made.pc)));
+        }).map(|made| Named { home: made.home, pc: made.pc, here: false }));
     }
 }
 
@@ -184,10 +186,12 @@ fn copied(
 pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = timed(Stage::Facts, || Program::new(chunk, settings.key, settings.replaceable));
     let (tree, names) = named(&program, settings, work, None)?;
-    timed(Stage::Print, || {
+    let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
         print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
-    })
+    });
+    work.tree = tree.emptied();
+    text
 }
 
 /// The same source, and all that [`super::report`] tells of it. `brief`:
@@ -221,14 +225,14 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build } = work;
+    let Workspace { planner, build, tree } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {
         Default::default()
     };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
-    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
+    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();

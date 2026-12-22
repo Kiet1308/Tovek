@@ -92,6 +92,8 @@ pub(in crate::engine) struct Workspace {
     /// By variable: what it is in the tree, and how many values it takes.
     locals: Vec<Local>,
     stores: Vec<u32>,
+    /// By variable: how many operations read it.
+    reads: Vec<u32>,
     /// By variable, in a function that has powers: the number it always is, or
     /// NaN.
     numbers: Vec<f64>,
@@ -271,11 +273,16 @@ impl Builder<'_, '_> {
         work.packs.resize(ir.packs.len(), NONE);
         work.stores.clear();
         work.stores.resize(plan.vars.len(), 0);
-        for variable in &plan.variable {
+        work.reads.clear();
+        work.reads.resize(plan.vars.len(), 0);
+        for (variable, value) in plan.variable.iter().zip(&ir.values) {
             if variable.known() {
                 work.stores[variable.index()] += 1;
+                work.reads[variable.index()] += value.reads;
             }
         }
+        work.shape.once.clear();
+        work.shape.first = self.tree.exprs.len();
         work.numbers.clear();
         if program.proto(ir.proto()).ops.has(LOP_POWK) {
             work.numbers.resize(plan.vars.len(), f64::NAN);
@@ -298,12 +305,15 @@ impl Builder<'_, '_> {
             });
             work.holds.push(NO_FUNCTION);
             work.locals.push(local);
+            if work.reads[at] == 1 && work.stores[at] > 1 && recorded == 0 && !var.shared && !var.invented {
+                work.shape.once.push(local);
+            }
             if let Home::Before(op) = var.home {
                 let steps = ir.op(op).form == Form::Step;
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
-        for &(_, pc) in ir.called {
+        for &Named { pc, .. } in ir.called {
             let made = ir.op(ir.by_pc[pc.index()]);
             if !made.closure.known()
                 && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())

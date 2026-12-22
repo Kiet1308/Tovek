@@ -208,6 +208,37 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
     }
 }
 
+/// `x or count` takes a jump in the function, where `count` is an upvalue, and
+/// is one operation in the copy, where it is a register.
+/// `luau-compile --binary -O2 -g1 restored_choices_of_registers.luau`
+#[test]
+fn a_choice_with_an_upvalue_is_one_with_a_register_in_the_copy() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_choices_of_registers.luaubc"), 1).execute().unwrap().source;
+    for call in [
+        "\tadd(list, text, i * 2).last = true -- inferred equivalent call\n",
+        "\nadd(list, \"c\") -- inferred equivalent call\n",
+        "\nprint(named(list[1].text), named(list[9]), list[3].order) -- inferred equivalent call\n",
+        "\nwhile waits(now) and #list < 9 do -- inferred equivalent call\n",
+        "\treturn named(order), add(list, text, order) -- inferred equivalent call\n",
+    ] {
+        assert!(source.contains(call), "{call}\n{source}");
+    }
+}
+
+/// A copy starts with what sets up the first local of the function, not with
+/// the first operation that does something: `local value = first` stood above
+/// the call. `luau-compile --binary -O2 -g2 restored_from_the_first_local.luau`
+#[test]
+fn a_copy_starts_with_the_first_local_of_the_function() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_from_the_first_local.luaubc"), 1).execute().unwrap().source;
+    let calls = "\tlocal greeting = shout(person.name) -- inferred equivalent call\n\
+                 \tlocal chosen = pick(first, second) -- inferred equivalent call\n\
+                 \tlocal all = total(second, first) -- inferred equivalent call\n";
+    assert!(source.contains(calls), "{source}");
+    let own = "\tlocal kept = person.name\n\tprint(shout(kept), kept) -- inferred equivalent call\n";
+    assert!(source.contains(own), "{source}");
+}
+
 /// Native code records where a variable lives from above its initializer. That
 /// of a parameter of the copy was taken for one of the caller, and every
 /// argument got a variable. `luau-compile --binary -O2 -g1`.
@@ -260,6 +291,17 @@ fn the_end_of_a_copy_is_no_call_of_the_function() {
     // Here the bits that show say what the arguments were, as far as it matters.
     assert!(solved.contains(" = product(0, x, 2654404608, 51847) -- inferred equivalent call\n"), "{source}");
     assert!(!solved.contains("nil"), "{source}");
+}
+
+/// Luau copies a function that is handed over and called in the copy, too. What
+/// that one stores in variables of the caller is there behind the outer call as
+/// well, though the function called knows nothing of them: "a register nothing
+/// has written on one way".
+#[test]
+fn a_function_handed_over_stores_for_its_own_function() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/handed_function_that_stores.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("\tnear(p2.at, p2.radius, function(p3) -- inferred equivalent call\n\t\tcount += 1\n\t\tv = p3\n"), "{source}");
+    assert!(source.contains("\n\treturn count, v\n"), "{source}");
 }
 
 /// `setup` and `finish` stand in one constructor, where the table has no name

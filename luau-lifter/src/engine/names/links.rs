@@ -208,11 +208,18 @@ impl Namer<'_> {
     /// The collection a variable is one of, and what the name of that one says
     /// the collection is: `childNames` if a loop takes each `childName` out.
     fn taken_out_of(&mut self, one: Local) -> Option<(Local, Named)> {
+        let binding = &self.census.bindings[one.index()];
+        let taken = match binding.home {
+            Home::Each(_, index) => index == 1,
+            Home::Local { .. } => {
+                binding.only != NONE && matches!(self.tree.expr(binding.only), Expr::Index { .. })
+            }
+            _ => false,
+        };
         let named = self.named[one.index()];
-        if named.rank < SETTLED || !self.sure(named) {
+        if !taken || named.rank < 34 || !self.sure(named) {
             return None;
         }
-        let binding = &self.census.bindings[one.index()];
         let from = match binding.home {
             Home::Each(statement, 1) => self.iterated(statement)?,
             Home::Local { .. } if binding.only != NONE => match self.is(binding.only) {
@@ -223,7 +230,8 @@ impl Namer<'_> {
         };
         let from = self.local(from).filter(|from| self.named[from.index()].rank < SETTLED)?;
         let name = self.pool.str(named.name);
-        if super::state::vague(name) {
+        // A list of instances is one of more than anything.
+        if super::state::vague(name) && name != "instance" {
             return None;
         }
         let many = words::many(name)?;
@@ -234,7 +242,7 @@ impl Namer<'_> {
     fn argument_name(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
             let named = self.named[local.index()];
-            let anywhere = matches!(self.pool.str(named.name), "_" | "self" | "i" | "k" | "clone" | "parent");
+            let anywhere = says_nothing(self.pool.str(named.name));
             if named.rank == 0 || !named.noun || anywhere {
                 return None;
             }
@@ -242,14 +250,14 @@ impl Namer<'_> {
             let name = self.pool.str(named.name);
             let name = if words::constant(name) {
                 no_constant(name)
-            } else if self.keeps_spelling(local) {
+            } else if self.kept_spelling(local).is_some() {
                 words::camel(name)
             } else {
                 None
             };
             return Some(Named { name: name.map_or(named.name, |name| self.pool.word(name)), ..named });
         }
-        let own = own::name(self, value).filter(|own| own.noun && !matches!(&*own.name, "clone" | "parent"))?;
+        let own = own::name(self, value).filter(|own| own.noun && !says_nothing(&own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
         let name = if words::constant(&own.name) { no_constant(&own.name).map(Into::into) } else { None };
         Some(Named { name: self.pool.word(name.unwrap_or(own.name)), rank, noun: own.noun, why: Reason::Call })
@@ -394,4 +402,10 @@ impl<'t> Values<'t> for Filled<'_, 't> {
 /// `MAX_SPEED` as the name of something that is not always the same.
 fn no_constant(name: &str) -> Option<String> {
     words::camel(&name.to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>())
+}
+
+/// Names that say something only where they stand. `v` of `item.v` would look
+/// like any other `v11`.
+fn says_nothing(name: &str) -> bool {
+    matches!(name, "_" | "self" | "i" | "k" | "v" | "p" | "clone" | "parent")
 }

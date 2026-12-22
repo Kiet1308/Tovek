@@ -121,6 +121,13 @@ pub(super) fn one_of(name: &str) -> Option<String> {
 
 /// The letters of a string as they are spelled.
 pub(super) fn kept(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    if raw.len() <= LONGEST
+        && !bytes.first()?.is_ascii_digit()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return (!taken(raw)).then(|| raw.to_owned());
+    }
     let mut letters = raw.bytes().take(LONGEST).filter(|b| b.is_ascii_alphanumeric() || *b == b'_').peekable();
     let mut name = String::with_capacity(raw.len().min(LONGEST) + 1);
     if letters.peek()?.is_ascii_digit() {
@@ -190,16 +197,18 @@ pub(super) fn type_like(name: &str) -> bool {
 const VAGUE_KEYS: [&str; 9] = ["value", "val", "data", "item", "key", "index", "type", "result", "arg"];
 
 pub(super) fn vague_key(key: &str) -> bool {
-    VAGUE_KEYS.iter().any(|vague| key.eq_ignore_ascii_case(vague))
+    key.len() < 7 && VAGUE_KEYS.iter().any(|vague| key.eq_ignore_ascii_case(vague))
 }
 
 /// What a value stored under `key` is called: without the private `_` and the
 /// number of a type or a place (`BackgroundColor3`, `icon_0`). `Err` for a key
 /// that says too little.
 pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
-    let name = camel(key.trim_start_matches('_')).ok_or(None)?;
+    let mut name = camel(key.trim_start_matches('_')).ok_or(None)?;
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-    let name = if stem.len() >= 2 && !taken(stem) { stem.to_owned() } else { name };
+    if stem.len() >= 2 && stem.len() < name.len() && !taken(stem) {
+        name.truncate(stem.len());
+    }
     if VAGUE_KEYS.contains(&name.as_str()) {
         Err(Some(name))
     } else if name.len() < 2 && !part(&name) || shouts(key) {

@@ -238,16 +238,16 @@ impl<'t> Namer<'t> {
         let (mut optional, mut read) = (0, 0);
         let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
-            shape.more |= !self.reckons(used);
-            if let Some(member) = self.member_text(used)
-                && let Some(owner) = api::owner(member)
-            {
-                owners.note(owner);
-            }
+            shape.more = shape.more || parameter && !self.reckons(used);
             match used.kind {
                 Kind::Inner => {
                     shape.inner |= used.slot;
-                    optional += u32::from(usize::from(used.slot) == uses::OPTIONAL);
+                    // What a constructor is given for an object are its options.
+                    optional += u32::from(match usize::from(used.slot) {
+                        uses::OPTIONAL => true,
+                        uses::GIVEN => parameter && self.constructs(FnId(used.function)),
+                        _ => false,
+                    });
                 }
                 Kind::Added => {
                     shape.added = true;
@@ -255,8 +255,13 @@ impl<'t> Namer<'t> {
                 }
                 Kind::Field | Kind::FieldSet => {
                     if let Expr::Field { name, .. } = self.tree.expr(used.node) {
-                        shape.titled &= self.text(name).starts_with(words::upper);
-                        let field = field(self.text(name));
+                        let text = self.text(name);
+                        let titled = text.starts_with(words::upper);
+                        if titled && let Some(owner) = api::owner(text) {
+                            owners.note(owner);
+                        }
+                        shape.titled &= titled;
+                        let field = field(text);
                         shape.fields |= field;
                         shape.axes &= field & (AXIS_X | AXIS_Y | AXIS_Z) != 0;
                         shape.note(name);
@@ -297,6 +302,9 @@ impl<'t> Namer<'t> {
                     let Expr::Method { name, .. } = self.tree.expr(used.node) else { continue };
                     let name = self.text(name);
                     let first = self.arguments(used.node).first().copied();
+                    if let Some(owner) = api::owner(name) {
+                        owners.note(owner);
+                    }
                     shape.instance |= api::of_instance(name);
                     shape.string |= api::of_string(name);
                     shape.object |= !api::of_instance(name) && !api::of_string(name) && !api::of_value(name);
@@ -395,6 +403,9 @@ impl<'t> Namer<'t> {
         if let Some(word) = argument.on()
             && !shape.of_instance()
             && shape.types.count_ones() < 2
+            // What has fields may be unpacked too, but is no list; but for the
+            // `n` of `table.pack`.
+            && !(word == "list" && shape.different.iter().flatten().any(|&field| self.text(field) != "n"))
         {
             let kind = matches!(word, "list" | "value" | "text" | "callback" | "instance");
             best.offer(
@@ -413,7 +424,8 @@ impl<'t> Namer<'t> {
             self.kind(local, &shape, best);
         } else {
             if shape.any(SCREEN) && self.like_an_instance(local) {
-                best.offer("guiObject", 34);
+                let table = matches!(self.is(binding.only), Is::Table);
+                best.offer(if table { "props" } else { "guiObject" }, 34);
             }
             if shape.instance && !shape.string {
                 best.offer("instance", 34);
@@ -429,16 +441,6 @@ impl<'t> Namer<'t> {
             && let Some(word) = self.type_word(local)
         {
             best.offer(word, TYPE);
-        }
-    }
-
-    /// The field or the method of a variable a use is of.
-    fn member_text(&self, used: Use) -> Option<&'t str> {
-        match (used.kind, self.done(used)) {
-            (Kind::Field | Kind::FieldSet, Expr::Field { name, .. }) | (Kind::Receiver, Expr::Method { name, .. }) => {
-                Some(self.text(name))
-            }
-            _ => None,
         }
     }
 
@@ -552,6 +554,10 @@ impl<'t> Namer<'t> {
             _ => None,
         });
         members.next() == Some(true) && members.all(|of_instance| of_instance)
+    }
+
+    fn constructs(&self, function: FnId) -> bool {
+        matches!(self.function_name(function), Some("new" | "New" | "create" | "Create" | "__init" | "init" | "constructor"))
     }
 
     /// `x + Vector3.new(...)`.
@@ -726,6 +732,13 @@ impl<'t> Namer<'t> {
             if let Some(word) = words.get(index).filter(|word| !word.is_empty()) {
                 best.offer(*word, 50);
             }
+        }
+        // `{ FocusLost = function(enterPressed) ... end }`.
+        if let Place::Entry(..) = place
+            && let Some(word) = api::event_parameters(name).get(index).filter(|word| !word.is_empty())
+            && !self.census.uses(local).iter().any(|used| matches!(used.kind, Kind::Field | Kind::FieldSet))
+        {
+            best.offer(*word, SETTLED - 1);
         }
         let meta: &[&str] = match name {
             "__index" => &["self", "key"],

@@ -242,9 +242,16 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     for choice in &plan.choices {
         touch(plan.variable[choice.output.index()], choice.head);
     }
-    // A function that calls put back name can be called by every closure made
-    // behind it.
-    for &(_, pc) in ir.called {
+    for (at, op) in ir.ops.iter().enumerate() {
+        if let Form::Restored(call) = op.form
+            && let Callee::Made(pc) = ir.restored[call as usize].callee
+        {
+            touch(plan.variable[ir.op(ir.by_pc[pc.index()]).writes.start as usize], OpId(at as u32));
+        }
+    }
+    // One that calls put back name in the functions inside can be called by
+    // every closure made behind it.
+    for &Named { pc, .. } in ir.called.iter().filter(|named| !named.here) {
         let var = plan.variable[ir.op(ir.by_pc[pc.index()]).writes.start as usize];
         let range = lives.get(var.index()).map_or(0, |life| life.range);
         let inside = |site: &&Site| ranges.encloses(range, ranges.of[ir.op(site.op).block.index()]);

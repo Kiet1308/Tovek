@@ -497,8 +497,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             LOP_GETUPVAL => {
                 let entry = match self.places[usize::from(word.b)] {
                     Variable::Unknown => return None,
-                    Variable::Value(held) => self.entry_of(held),
-                    Variable::Cell(reg) => self.now.entries[spot.cells as usize + self.cell(reg)],
+                    Variable::Value(_) | Variable::Cell(_) => self.in_register(word.b, spot)?,
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
                         if ir.op(spot.next).code != LOP_GETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
@@ -537,6 +536,51 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             }
             _ => self.step(op, spot),
         }
+    }
+
+    /// What an upvalue of the function is that is a register of the caller.
+    fn in_register(&self, slot: u8, spot: Spot) -> Option<Entry<'a>> {
+        match self.places[usize::from(slot)] {
+            Variable::Value(held) => Some(self.entry_of(held)),
+            Variable::Cell(reg) => Some(self.now.entries[spot.cells as usize + self.cell(reg)]),
+            _ => None,
+        }
+    }
+
+    /// The test in front of an upvalue that the caller has as one operation
+    /// with a register.
+    pub fn chosen(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
+        let Either { code, upvalue, join } = either(self.helper, op)?;
+        let next = self.caller.ir.op(spot.next);
+        if plain(next.code) != code || next.form != Form::Plain {
+            return None;
+        }
+        let mark = self.mark();
+        let entries = [self.operand(op, 0), self.in_register(upvalue, spot)?];
+        for (index, entry) in entries.into_iter().enumerate() {
+            let seen = self.seen(spot.next, index);
+            if self.unify(entry, seen).is_none() {
+                self.undo(mark);
+                return None;
+            }
+        }
+        let made = self.made(spot.next, 0);
+        let spot = self.pass(op, spot)?;
+        let Definition::Join { block, .. } = self.helper.ir.value(join).definition else { return None };
+        self.now.known[join.index()] = made;
+        if let Some(end) = self.returns(block) {
+            if self.helper.ir.op(end).block != block {
+                return None;
+            }
+            self.leave(end, None, spot)?;
+            return Some(Turn::Ended);
+        }
+        let joins = self.now.entries.len() as u32;
+        self.now.entries.push(made);
+        let cells = spot.cells as usize;
+        self.now.entries.extend_from_within(cells..cells + self.cells.len());
+        self.now.arrivals.push(Arrival { world: self.now.world, block, spot, joins });
+        Some(Turn::Ended)
     }
 
     /// Whether the caller loads a function there only to call it.
@@ -1185,6 +1229,39 @@ pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc
         && call.form == Form::Plain
         && ir.operands(reader)[0] == value)
         .then_some(slot)
+}
+
+/// `x or v` with an upvalue `v`: a jump over the load of it. Where `v` is a
+/// register it is one operation.
+#[derive(Clone, Copy)]
+pub(super) struct Either {
+    pub code: OpCode,
+    pub upvalue: u8,
+    /// The value it all is, which the block behind it starts with.
+    pub join: ValueId,
+}
+
+pub(super) fn either(side: &Side<'_>, id: OpId) -> Option<Either> {
+    let ir = &side.ir;
+    let code = match ir.op(id).code {
+        LOP_JUMPIF => LOP_OR,
+        LOP_JUMPIFNOT => LOP_AND,
+        _ => return None,
+    };
+    let target = |edge: u32| ir.edges[edge as usize].target;
+    let out = ir.block(ir.op(id).block).out;
+    let (behind, block) = (target(out.start), ir.block(target(out.start + 1)));
+    let load = ir.op(OpId(block.ops.start));
+    let joins = &mut ir.joins(behind);
+    let join = joins.next()?;
+    let leads = load.code == LOP_GETUPVAL
+        && (block.into.len(), block.out.len()) == (1, 1)
+        && target(block.out.start) == behind
+        && (block.ops.start + 1..block.ops.end).all(|op| side.alone(OpId(op)))
+        && joins.next().is_none()
+        && ir.input(join, EdgeId(out.start)) == ir.operands(id)[0]
+        && ir.input(join, EdgeId(block.out.start)) == ValueId(load.writes.start);
+    leads.then(|| Either { code, upvalue: Word::from(ir.word(OpId(block.ops.start))).b, join })
 }
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {

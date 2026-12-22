@@ -173,6 +173,14 @@ impl<'t> Pool<'t> {
         slot
     }
 
+    /// One that may well be there already.
+    fn word_of(&mut self, name: &str) -> Word {
+        match self.slots[self.slot(name)].checked_sub(1) {
+            Some(known) => Word(known),
+            None => self.word(name.to_owned()),
+        }
+    }
+
     fn word(&mut self, name: impl Into<Cow<'t, str>>) -> Word {
         let name = name.into();
         let slot = self.slot(&name);
@@ -550,8 +558,7 @@ impl<'t> Namer<'t> {
             if let Some((mut own, why)) = self.evidence(local)
                 && own.rank >= rank
             {
-                if self.keeps_spelling(local)
-                    && let Some(kept) = self.member_of_handle(self.census.bindings[local.index()].only)
+                if let Some(kept) = self.kept_spelling(local)
                     && words::camel(&kept).as_deref() == Some(&own.name)
                     && self.script.as_ref() != Some(&kept)
                 {
@@ -563,12 +570,14 @@ impl<'t> Namer<'t> {
         }
     }
 
-    /// Whether a variable is named after a member of something known by its name.
-    fn keeps_spelling(&self, local: Local) -> bool {
+    /// The name of a member of something known by its name, for a variable that
+    /// is named after it.
+    fn kept_spelling(&self, local: Local) -> Option<String> {
         let binding = &self.census.bindings[local.index()];
-        binding.home == Home::Local { top: true }
-            && binding.only != NONE
-            && self.member_of_handle(binding.only).is_some()
+        if binding.home != (Home::Local { top: true }) || binding.only == NONE {
+            return None;
+        }
+        self.member_of_handle(binding.only)
     }
 
     /// The head of a script keeps the spelling of what it takes from a module
@@ -602,6 +611,12 @@ impl<'t> Namer<'t> {
                 Is::Field { base, key } => {
                     value = base;
                     key
+                }
+                Is::Method { name: "GetService", .. } => return true,
+                Is::Method { object, name: "WaitForChild" | "FindFirstChild", .. } => {
+                    let key = self.argument(value, 0).map(|key| self.is(key));
+                    value = object;
+                    if let Some(Is::String(key)) = key { key } else { return false }
                 }
                 _ => return false,
             };

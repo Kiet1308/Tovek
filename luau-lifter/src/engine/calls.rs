@@ -156,6 +156,27 @@ fn find<'a>(
     (calls, texts, unsaid, survivors)
 }
 
+/// The loads and moves above the operation a copy was found by that are the
+/// first of the function: `local best = value`.
+fn moves_before(side: &Side<'_>, (start, after): (OpId, OpId), ours: &Side<'_>, from: OpId) -> OpId {
+    let ir = &side.ir;
+    let mut first = start;
+    let mut own = ours.ir.ops[..from.index()].iter().enumerate().rev();
+    while first > after && side.alone(OpId(first.0 - 1)) && ir.op(OpId(first.0 - 1)).block == ir.op(start).block {
+        let at = OpId(first.0 - 1);
+        let code = ir.op(at).code;
+        let like = |(id, op): (usize, &ssa::Op)| {
+            ours.ir.recorded(OpId(id as u32)) == ir.recorded(at)
+                && (op.code == code || op.code == LOP_MOVE || (op.code, code) == (LOP_GETUPVAL, LOP_MOVE))
+        };
+        if ir.op(at).writes.len() != 1 || !own.any(like) {
+            break;
+        }
+        first = at;
+    }
+    first
+}
+
 /// `f(a, ...)`: Luau loads as many of the extra arguments as the function has
 /// parameters left, right in front of the copy.
 fn hand_on(program: &Program<'_>, caller: ProtoId, call: &mut Restored) {
@@ -833,18 +854,21 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let functions = |id| self.functions(id, again).to_vec();
         let (our, their) = (functions(helper), functions(caller));
         let functions = Functions { ours: &our, theirs: &their };
-        let start = self.stores_before(side, (start, after), ours, from, &places);
-        let mut compare =
-            Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), functions, kind, scratch);
+        let least = self.stores_before(side, (start, after), ours, from, &places);
+        let first = if self.lines { moves_before(side, (least, after), ours, from) } else { least };
         let lines = &ours.ir.lines;
         let span = (lines.iter().copied().filter(|&line| line != 0).min(), lines.iter().copied().max());
         let lines = span.0.zip(span.1).filter(|_| self.lines);
-        let mut found = compare.run(|compare| compare.finish(lines));
-        if let Some((found, size)) = &mut found {
-            found.size = *size;
+        for start in [Some(first), (first != least).then_some(least)].into_iter().flatten() {
+            let mut compare =
+                Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), functions, kind, scratch);
+            let found = compare.run(|compare| compare.finish(lines));
+            compare.recycle(scratch);
+            if let Some((found, size)) = found {
+                return Some(Found { size, ..found });
+            }
         }
-        compare.recycle(scratch);
-        Some(found?.0)
+        None
     }
 
     /// Where the copy starts if the function stores in variables of the caller

@@ -140,7 +140,7 @@ impl Speller<'_, '_> {
             self.block("vector");
             self.block("Vector3");
         }
-        let mut recorded: Vec<_> = self
+        let recorded: Vec<_> = self
             .namer
             .census
             .order
@@ -150,17 +150,27 @@ impl Speller<'_, '_> {
                 (named.rank >= FUNCTION).then(|| (named.name, self.namer.census.bindings[local.index()].visible))
             })
             .collect();
-        globals.sort_unstable();
-        recorded.sort_unstable();
-        for (at, &(name, _)) in globals.iter().enumerate() {
-            let run = &mut self.name(name).globals;
-            *run = (at as u32 - run.1, run.1 + 1);
+        self.globals = self.by_name(&globals, |name| &mut name.globals);
+        self.recorded = self.by_name(&recorded, |name| &mut name.recorded);
+    }
+
+    /// The events of each name side by side, still in the order they come in.
+    fn by_name(&mut self, events: &[(Word, u32)], run: fn(&mut Name) -> &mut (u32, u32)) -> Vec<(Word, u32)> {
+        for &(name, _) in events {
+            run(self.name(name)).1 += 1;
         }
-        for (at, &(name, _)) in recorded.iter().enumerate() {
-            let run = &mut self.name(name).recorded;
-            *run = (at as u32 - run.1, run.1 + 1);
+        // The first place is no event: a run that starts there is not placed.
+        let mut placed = vec![(Word(0), 0); events.len() + 1];
+        let mut free = 1;
+        for &event in events {
+            let run = run(self.name(event.0));
+            if run.0 == 0 {
+                (run.0, free, run.1) = (free, free + run.1, 0);
+            }
+            placed[(run.0 + run.1) as usize] = event;
+            run.1 += 1;
         }
-        (self.globals, self.recorded) = (globals, recorded);
+        placed
     }
 
     /// Keeps a global free in the whole file: it is printed without a node.
@@ -225,14 +235,18 @@ impl Speller<'_, '_> {
         if self.free(base, local, recorded) {
             return self.take(local, base, None);
         }
-        let text = self.namer.pool.str(base).to_owned();
-        let between = if text.ends_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
+        let mut counted = self.namer.pool.str(base).to_owned();
+        if counted.ends_with(|c: char| c.is_ascii_digit()) {
+            counted.push('_');
+        }
+        let length = counted.len();
         let mut number = self.name(base).next;
         loop {
-            let counted = format!("{text}{between}{}", number + 2);
+            counted.truncate(length);
+            counted.push_str(itoa::Buffer::new().format(number + 2));
             // `Color`, `Color2`, and not `Color3`.
             let builtin = words::builtin(&counted);
-            let word = self.namer.pool.word(counted);
+            let word = self.namer.pool.word_of(&counted);
             if !builtin && self.free(word, local, false) {
                 self.name(base).next = number + 1;
                 return self.take(local, word, Some((base, number)));
@@ -293,7 +307,7 @@ impl Speller<'_, '_> {
             }
         }
         // `Humanoid` in the head of a script, where that is taken.
-        if self.namer.keeps_spelling(local)
+        if self.namer.kept_spelling(local).is_some()
             && let Some(other) = words::camel(&name)
         {
             base = self.namer.pool.word(other);
