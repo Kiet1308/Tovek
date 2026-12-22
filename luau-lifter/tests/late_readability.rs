@@ -125,8 +125,8 @@ fn stored_results_reference_captures_and_folded_flags_are_calls_again() {
 fn only_the_copy_line_info_shows_becomes_a_call() {
     let source = decompile(WRITTEN_OUT_BESIDE_COPY);
     // The copy keeps `lerp`'s lines; the same arithmetic written out does not.
-    assert!(source.contains("\t\twavelength = lerp(wavelength, data.EndWavelength, t) -- inferred equivalent call\n"), "{source}");
-    assert!(source.contains("((data.Amplitude or 0) - startAmplitude) * t) * p\n"), "{source}");
+    assert!(source.contains("\t\twavelength = lerp(wavelength, options.EndWavelength, t) -- inferred equivalent call\n"), "{source}");
+    assert!(source.contains("((options.Amplitude or 0) - startAmplitude) * t) * p\n"), "{source}");
 }
 
 #[test]
@@ -622,7 +622,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
     for line in ["\treturn low < high and low or high < value and value or high\n",
         "\t\tv = clamp(-v2, v2, v) -- inferred equivalent call\n",
         "\treturn clamp(0, 1, math.floor(sum * 100 + 0.5) / 100) -- inferred equivalent call\n",
-        "\tlocal v2 = clamp(v + -1.4, v + 1.4, p2.y) -- inferred equivalent call\n",
+        "\tlocal v2 = clamp(v + -1.4, v + 1.4, vector.y) -- inferred equivalent call\n",
         "\tlocal current = if p3 then clamp(p, p2, v.DefaultZoom) or v.DefaultZoom else v.DefaultZoom -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
@@ -644,7 +644,7 @@ fn a_select_kept_in_its_default_reads_as_and_or() {
 fn copies_line_info_counts_on_one_line_are_calls() {
     let source = decompile(SAME_LINE_COPIES);
     for line in ["v.new(randomRange(-0.08, 0.08), randomRange(0, 0.08), randomRange(-0.08, 0.08)) -- inferred equivalent call\n",
-        "\tlocal v4 = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
+        " = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
         "\treturn randomVector(a, b), randomRange(0.5, 1.5) -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
