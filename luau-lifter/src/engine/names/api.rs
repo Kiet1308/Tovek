@@ -258,6 +258,34 @@ pub(super) fn library_results(library: &str, member: &str) -> &'static [&'static
     }
 }
 
+/// What only one class of Roblox has: what everybody calls one of these.
+pub(super) fn owner(member: &str) -> Option<&'static str> {
+    Some(match member {
+        "Equipped" | "Unequipped" | "RequiresHandle" | "GripPos" | "ToolTip" => "tool",
+        "Triggered" | "TriggerEnded" | "PromptShown" | "PromptHidden" | "ActionText" | "HoldDuration"
+        | "MaxActivationDistance" => "prompt",
+        "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "AutoButtonColor" => "button",
+        "FocusLost" | "PlaceholderText" | "CaptureFocus" | "ReleaseFocus" | "ClearTextOnFocus" => "textBox",
+        "WalkSpeed" | "HipHeight" | "JumpPower" | "JumpHeight" | "MoveDirection" | "FloorMaterial" | "MoveToFinished"
+        | "ChangeState" | "SetStateEnabled" | "EquipTool" | "UnequipTools" => "humanoid",
+        "HumanoidRootPart" => "character",
+        "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "AssemblyMass" | "TouchEnded" | "CanCollide" | "Anchored"
+        | "SetNetworkOwner" | "ApplyImpulse" | "BrickColor" => "part",
+        "PrimaryPart" | "SetPrimaryPartCFrame" | "GetExtentsSize" => "model",
+        "SoundId" | "PlaybackSpeed" | "TimeLength" | "PlaybackLoudness" => "sound",
+        "AnimationId" => "animation",
+        "KeyframeReached" | "AdjustSpeed" | "AdjustWeight" | "GetMarkerReachedSignal" | "GetTimeOfKeyframe" => "track",
+        "CanvasPosition" | "CanvasSize" | "AbsoluteCanvasSize" | "ScrollingEnabled" => "scrollingFrame",
+        "SpreadAngle" | "LockedToPart" | "FlipbookLayout" => "emitter",
+        "WorldPosition" | "WorldCFrame" | "WorldAxis" => "attachment",
+        "FilterType" | "FilterDescendantsInstances" => "raycastParams",
+        "FireServer" | "OnClientEvent" | "FireAllClients" | "FireClient" => "remoteEvent",
+        "InvokeServer" | "InvokeClient" => "remoteFunction",
+        "StudsOffset" | "StudsOffsetWorldSpace" | "Adornee" | "AlwaysOnTop" => "billboardGui",
+        _ => return None,
+    })
+}
+
 /// What only one kind of thing has a method for: its name, and how sure.
 pub(super) fn receiver(method: &str) -> Option<(&'static str, u8)> {
     Some(match method {

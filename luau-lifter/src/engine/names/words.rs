@@ -116,7 +116,7 @@ pub(super) fn taken(name: &str) -> bool {
 
 /// The variable that holds the `Player`.
 pub(super) fn one_of(name: &str) -> Option<String> {
-    Some(uncapitalized(name)).filter(|name| !taken(name))
+    camel(name)
 }
 
 /// The letters of a string as they are spelled.
@@ -389,6 +389,7 @@ pub(super) fn result_of(verb: &str) -> Option<&'static str> {
         "clone" | "deepClone" | "shallowClone" => "clone",
         "copy" | "deepCopy" | "shallowCopy" => "copy",
         "sort" => "sorted",
+        "format" => "formatted",
         "filter" => "filtered",
         "map" => "mapped",
         "parse" => "parsed",
@@ -449,6 +450,24 @@ pub(super) fn result_of(verb: &str) -> Option<&'static str> {
     })
 }
 
+/// What a function gives that is named for a change and what it changes:
+/// `sortedItems` of `sortItems`, `formattedTime` of `format_time`.
+pub(super) fn of_change(callee: &str) -> Option<String> {
+    let mut parts = words(public(callee));
+    let done = result_of(parts.next()?).filter(|done| participle(done))?;
+    // `snapPointToPlane` gives a point, `mergeDeep` says how.
+    let what = |word: &&str| {
+        noun(&capitalized(word)).is_some() && !matches!(uncapitalized(word).as_str(), "deep" | "shallow" | "async" | "all"
+            | "recursive" | "down" | "up")
+    };
+    let rest: Vec<_> = parts.take_while(what).collect();
+    if rest.is_empty() || rest.len() > 2 {
+        return None;
+    }
+    let snake = !callee.contains(upper);
+    Some(rest.into_iter().fold(done.to_owned(), |name, word| if snake { name + "_" + word } else { name + &capitalized(word) }))
+}
+
 /// Whether a result of [`result_of`] tells what was done, not what it is: a
 /// list of them is no `mergeds`.
 pub(super) fn participle(name: &str) -> bool {
@@ -495,7 +514,8 @@ pub(super) fn of_callee(name: &str) -> Option<String> {
     if let Some(noun) = of_maker(name) {
         return Some(noun);
     }
-    if let Some(result) = result_of(name) {
+    // `mergeDeep` gives something merged, whatever else it says.
+    if let Some(result) = result_of(name).or_else(|| result_of(words(name).next()?).filter(|done| participle(done))) {
         return Some(result.to_owned());
     }
     let verb = &lowered[..lowered.find(upper).unwrap_or(lowered.len())];

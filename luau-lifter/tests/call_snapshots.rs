@@ -42,7 +42,7 @@ fn mutable_captures_are_read_before_their_sibling_call() {
             "return { [key] = callback(",
             "v[key] = callback(",
             "v3.field = callback(",
-            "v3[v4] = callback(",
+            "v3[key] = callback(",
             "return v + callback(",
             "return v < callback(",
             "return math.max(v, (callback(",
