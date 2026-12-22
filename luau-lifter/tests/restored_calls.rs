@@ -289,3 +289,14 @@ fn a_function_handed_over_stores_for_its_own_function() {
     assert!(source.contains("\tnear(p2.at, p2.radius, function(p3) -- inferred equivalent call\n\t\tcount += 1\n\t\tv = p3\n"), "{source}");
     assert!(source.contains("\n\treturn count, v\n"), "{source}");
 }
+
+/// `setup` and `finish` stand in one constructor, where the table has no name
+/// yet: neither can call the other through it. Built with
+/// `luau-compile --binary -O2 -g1`.
+#[test]
+fn functions_of_one_constructor_do_not_call_each_other() {
+    let bytecode = include_bytes!("fixtures/functions_of_one_constructor.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert_eq!(source.matches("clean(true) -- inferred").count(), 2, "{source}");
+    assert!(!source.contains("finish()"), "{source}");
+}
