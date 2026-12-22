@@ -227,7 +227,7 @@ impl Shaper<'_> {
         let mut alternative = List::EMPTY;
         let mut last = if other > arm { self.drafts[other - 1].span.last } else { header.last };
         while taken < end {
-            let Draft { stmt: Stmt::If { other: behind, .. }, span, .. } = self.drafts[taken] else { break };
+            let Draft { stmt: Stmt::If { arms, other: behind }, span, .. } = self.drafts[taken] else { break };
             if taken + 1 == end {
                 alternative = behind;
                 taken = end;
@@ -236,7 +236,7 @@ impl Shaper<'_> {
             // `else if a then return end` stands apart from `elseif a then
             // return else` by a line.
             let below = span.known() && last != 0 && span.first > last + 1;
-            if !behind.is_empty() || below || !self.arms_leave(self.drafts[taken].stmt) {
+            if !behind.is_empty() || below || !self.arms_leave(arms) {
                 break;
             }
             last = span.last;
@@ -330,8 +330,7 @@ impl Shaper<'_> {
     }
 
     /// Control never goes on behind any arm of an `if`.
-    fn arms_leave(&self, stmt: Stmt) -> bool {
-        let Stmt::If { arms, .. } = stmt else { return false };
+    fn arms_leave(&self, arms: List) -> bool {
         self.arms[arms.range()].iter().all(|arm| self.leaves(arm.body))
     }
 
@@ -534,11 +533,14 @@ impl Shaper<'_> {
         // The last one done is an `if` without `else`, all arms of which leave.
         let mut open = false;
         while let Some(draft) = self.todo.pop() {
-            let Stmt::If { arms, other } = draft.stmt else {
+            let Stmt::If { mut arms, other } = draft.stmt else {
                 self.done.push(draft);
                 open = false;
                 continue;
             };
+            if arms.len > 1 {
+                self.joins_arms(&mut arms);
+            }
             if !other.is_empty() && (self.shares_end(draft, arms, other) || self.leaves_else(draft, arms, other, around)) {
                 continue;
             }
@@ -550,7 +552,7 @@ impl Shaper<'_> {
                     continue;
                 }
             }
-            let leaves = self.arms_leave(draft.stmt);
+            let leaves = self.arms_leave(arms);
             if open && self.is_elseif(draft, arms) {
                 self.write_arms(arms);
                 let last = self.done.last_mut().expect("the `if` above");
@@ -567,6 +569,35 @@ impl Shaper<'_> {
             }
             open = leaves && other.is_empty();
         }
+    }
+
+    /// Neighbours that do the same are one arm for both tests. Takes the others
+    /// out of the run.
+    fn joins_arms(&mut self, arms: &mut List) {
+        let mut kept = arms.start as usize;
+        for at in arms.range().skip(1) {
+            // The last arm stands first.
+            let (later, arm) = (self.arms[kept], self.arms[at]);
+            let same = later.body.len == arm.body.len
+                && later.body.len == 1
+                && Alike::new(self.tree).statements(later.body.start as usize, arm.body.start as usize)
+                && self.reads_as_one(arm.test, later.test);
+            if same {
+                let test = join(self.tree, false, &[arm.test, later.test]);
+                self.arms[kept] = Arm { test, ..arm };
+            } else {
+                kept += 1;
+                self.arms[kept] = arm;
+            }
+        }
+        arms.len = kept as u32 + 1 - arms.start;
+    }
+
+    /// Two tests joined with `or` are not too much for one.
+    fn reads_as_one(&self, first: Id, second: Id) -> bool {
+        let count = |id| if let Expr::Or(list) = self.tree.expr(id) { list.len as usize } else { 1 };
+        count(first) + count(second) <= JOINED
+            && nodes(self.tree, first, JOINED_NODES) + nodes(self.tree, second, JOINED_NODES) <= JOINED_NODES
     }
 
     fn write_arms(&mut self, arms: List) {
@@ -719,10 +750,7 @@ impl Shaper<'_> {
         if way != same || !matches!(way, Stmt::Break | Stmt::Continue) {
             return false;
         }
-        let count = |id| if let Expr::Or(list) = self.tree.expr(id) { list.len as usize } else { 1 };
-        if count(first.test) + count(second.test) > JOINED
-            || nodes(self.tree, first.test, JOINED_NODES) + nodes(self.tree, second.test, JOINED_NODES) > JOINED_NODES
-        {
+        if !self.reads_as_one(first.test, second.test) {
             return false;
         }
         self.tree.arms[above].test = join(self.tree, false, &[first.test, second.test]);
@@ -758,7 +786,7 @@ impl Shaper<'_> {
         for &next in self.todo.iter().rev() {
             let (Stmt::If { arms: own, .. }, Stmt::If { arms, .. }) = (last.stmt, next.stmt) else { break };
             let body = self.arms[own.start as usize].body;
-            if row >= ROW || !self.arms_leave(last.stmt) || between(last.span, body, next.span) > 1 || !alike(self.tree, tested, first(arms)) {
+            if row >= ROW || !self.arms_leave(own) || between(last.span, body, next.span) > 1 || !alike(self.tree, tested, first(arms)) {
                 break;
             }
             row += arms.len;

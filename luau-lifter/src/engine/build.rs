@@ -710,8 +710,9 @@ impl Builder<'_, '_> {
     /// The lines of the words of an operation.
     pub(super) fn lines(&self, op: OpId) -> Lines {
         let mut lines = Lines::default();
-        if !self.ir.lines.is_empty() {
-            let op = self.ir.op(op);
+        let op = self.ir.op(op);
+        // The words of a call put back have the lines of the function called.
+        if !self.ir.lines.is_empty() && !matches!(op.form, Form::Restored(_)) {
             self.ir.lines[op.pc.index()..op.end.index()].iter().for_each(|&line| lines.include(Lines::at(line)));
         }
         lines
