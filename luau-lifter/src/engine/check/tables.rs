@@ -19,7 +19,9 @@ impl Checker<'_, '_> {
         };
         let entries = &plan.entries[entries.range()];
         let code = self.ir.op(table).code;
-        if own != table || !matches!(code, LOP_NEWTABLE | LOP_DUPTABLE) || last > reader {
+        let marked = plan.acts[table.index()] == Act::Literal(id)
+            && entries.iter().all(|entry| plan.acts[entry.index()] == Act::Entry(id));
+        if own != table || !matches!(code, LOP_NEWTABLE | LOP_DUPTABLE) || last > reader || !marked {
             return self.fault(table, "a literal that is no table, or is not there yet");
         }
         if entries.last().copied().unwrap_or(table) != last || !entries.is_sorted_by(|a, b| a < b) {
@@ -110,10 +112,12 @@ impl Checker<'_, '_> {
         found.map_or_else(|| self.fault(entry, "an entry the template has no place for"), |at| Ok(from + at + 1))
     }
 
-    /// The constant a keyed store stores to.
+    /// The constant a keyed store stores to, where it is written as one.
     fn key(&self, store: OpId) -> Option<&Constant> {
         if self.ir.op(store).code == LOP_SETTABLE {
-            return self.ir.constant(self.ir.maker(self.plan.operands(self.ir.op(store))[1])?);
+            let key = self.plan.operands(self.ir.op(store))[1];
+            let maker = self.ir.maker(key).filter(|_| !self.plan.variable[key.index()].known())?;
+            return self.ir.constant(maker);
         }
         self.ir.constant(store)
     }

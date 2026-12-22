@@ -155,6 +155,10 @@ impl Checker<'_, '_> {
             }
             return Ok(to);
         }
+        // Something may leave behind the last operand, but behind no other.
+        if last != head {
+            self.operand_block(last)?;
+        }
         self.lines += 1;
         self.line = self.lines;
         let mut at = self.work.alive[last as usize + 1];
@@ -179,6 +183,7 @@ impl Checker<'_, '_> {
     pub(super) fn pass(&mut self, at: u32) -> Result<u32, Fault> {
         let block = self.ir.block(BlockId(at));
         let next = self.work.alive[at as usize + 1];
+        self.operand_block(at)?;
         if let Some(&id) = self.work.choices.get(at as usize).filter(|id| id.known()) {
             return self.skip(id);
         }
@@ -190,6 +195,15 @@ impl Checker<'_, '_> {
         }
         self.led += 1;
         Ok(next)
+    }
+
+    /// The plan has no statement at the end of a block that is part of an
+    /// expression.
+    pub(super) fn operand_block(&self, at: u32) -> Result<(), Fault> {
+        if self.plan.ends[at as usize] == End::Operand {
+            return Ok(());
+        }
+        self.fault(self.ir.end(BlockId(at)), "a statement inside an expression")
     }
 
     /// Goes past a chosen value that stands where it is read. Gives the block
@@ -399,7 +413,7 @@ impl Checker<'_, '_> {
         if ends != last.0 {
             return self.fault(head, "a choice that ends elsewhere");
         }
-        Ok(())
+        self.operand_block(ends)
     }
 
     /// `x = a and b` as a statement. Gives the block it ends in.

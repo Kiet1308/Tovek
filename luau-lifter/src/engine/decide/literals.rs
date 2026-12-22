@@ -342,6 +342,7 @@ impl Tables {
                     }
                     let direct =
                         statement <= table.op && self.pending.last().is_none_or(|value| value.made <= table.op);
+                    let store = store && operands.closes.binary_search(&id).is_err();
                     if store && index == 0 && !reads[1..].contains(&read) && table.store(ir, id, direct) {
                         self.stores.push((LiteralId(found as u32), id));
                         entry = true;

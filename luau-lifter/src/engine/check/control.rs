@@ -87,15 +87,18 @@ impl Checker<'_, '_> {
             leaves: Leaves::Never,
         });
         for reg in 0..self.ir.parameters {
-            match self.plan.variable[usize::from(reg)] {
-                var if self.plan.vars.get(var.index()).is_some_and(|var| var.home == Home::Parameter) => {
-                    self.declare(var, OpId(0))?;
-                    let known = self.work.vars[var.index()];
-                    if !known.plain {
-                        self.work.now[known.slot as usize].holds = u32::from(reg);
-                    }
-                }
-                _ => self.count(VarId::NONE, OpId(0))?,
+            let var = self.plan.variable[usize::from(reg)];
+            let Some(about) = self.plan.vars.get(var.index()) else {
+                self.count(VarId::NONE, OpId(0))?;
+                continue;
+            };
+            if about.home != Home::Parameter {
+                return self.fault(OpId(0), "a parameter that is declared elsewhere");
+            }
+            self.declare(var, OpId(0))?;
+            let known = self.work.vars[var.index()];
+            if !known.plain {
+                self.work.now[known.slot as usize].holds = u32::from(reg);
             }
         }
         self.lead(0, By::Blocks(1, 0), ValueId::NONE);
@@ -492,7 +495,12 @@ impl Checker<'_, '_> {
                 self.leaves(Leaves::Further);
                 Ok(at + 1)
             }
-            End::Next | End::Operand | End::Choose(_) if let Some(id) = self.choice_at(at) => {
+            // In front of the test of a loop it is part of an expression.
+            End::Choose(_) | End::Operand if let Some(id) = self.choice_at(at) => {
+                let testing = self.work.rounds.last().is_some_and(|round| round.stage == Stage::Test);
+                if self.plan.ends[at as usize] != if testing { End::Operand } else { End::Choose(id) } {
+                    return self.fault(last, "a choice that is not written where it begins");
+                }
                 if !self.plan.variable[self.plan.choices[id.index()].output.index()].known() {
                     let next = self.skip(id)?;
                     if next >= self.top().end {
@@ -558,7 +566,11 @@ impl Checker<'_, '_> {
         let (yes, no) = (Goal::Holds(true, None), Goal::Holds(false, None));
         let Some(id) = id else {
             let end = self.tree(test, [yes, no], at, ValueId::NONE)?;
-            return Ok((self.trail(end, NONE)?, ValueId::NONE));
+            let end = self.trail(end, NONE)?;
+            if end != at {
+                self.operand_block(end)?;
+            }
+            return Ok((end, ValueId::NONE));
         };
         // The value that is stored is the one of the tree, not of its `not`.
         let tree = self.plan.choices[id.index()].tree;
@@ -569,6 +581,7 @@ impl Checker<'_, '_> {
         };
         let end = self.tree(tree, ends, at, ValueId::NONE)?;
         let end = self.trail(end, NONE)?;
+        self.operand_block(end)?;
         self.kept(id, end)?;
         self.choosing = ChoiceId::NONE;
         Ok((end, self.plan.choices[id.index()].output))
@@ -755,8 +768,8 @@ impl Checker<'_, '_> {
                 }
                 Leave::Past(_) => return self.fault(source, "a jump past code"),
             },
-            End::Leave { .. } | End::If { .. } | End::Idle(_) => return self.fault(source, "a test the program does not have"),
-            _ => self.onward(last + 1),
+            End::Operand => self.onward(last + 1),
+            _ => return self.fault(source, "a statement inside an expression"),
         };
         if to != block.0 {
             return self.fault(source, "a jump to another place");
