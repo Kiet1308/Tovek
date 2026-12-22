@@ -653,16 +653,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let named = named..self.out.len();
         self.byte(b'(');
         self.parameters(function, usize::from(kind == Kind::Method))?;
-        // The count ends the header, or the line of the `end` of an empty body.
-        let counted = kind == Kind::Local && function.restored != 0;
-        if counted && !function.body.is_empty() {
-            self.comment(function.restored);
-        }
+        self.at.site.helper = function.restored;
         self.body(function)?;
         self.seen(What::Function { function: id, kind, name: named }, start);
-        if counted && function.body.is_empty() {
-            self.comment(function.restored);
-        }
         Ok(())
     }
 
@@ -676,7 +669,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
         self.put("function(");
         self.parameters(function, 0)?;
-        if !(self.source.function_on_line(id, function) && self.body_on_line(function)?) {
+        self.at.site.helper = function.restored;
+        let on_line = function.restored == 0 && self.source.function_on_line(id, function);
+        if !(on_line && self.body_on_line(function)?) {
             self.body(function)?;
         }
         self.seen(What::Function { function: function_id, kind, name }, start);

@@ -64,12 +64,14 @@ enum Tried {
     Over,
 }
 
-/// The restored calls of a statement.
+/// What the comment at the end of a line has to say about restored calls.
 #[derive(Clone, Copy, Default)]
 struct Site {
     /// One starts on this line, or in a string that ends on it, and nothing
     /// says so yet.
     due: bool,
+    /// So many call the function whose header ends here.
+    helper: u32,
     /// Inside a backtick string, where no comment can stand.
     quoted: bool,
 }
@@ -322,8 +324,8 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     /// for good: what follows has lines of its own.
     fn line_break(&mut self) -> Print {
         self.line_ends()?;
-        if self.at.site.due && !self.at.site.quoted {
-            self.site_comment();
+        if !self.at.site.quoted {
+            self.end_site();
         }
         self.newline();
         Ok(())
@@ -344,15 +346,14 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         Ok(())
     }
 
-    fn site_comment(&mut self) {
-        self.at.site.due = false;
-        self.comment(0);
-    }
-
-    /// The comment of a statement or header that ends here, if one is owed.
+    /// The comments of a line that ends here, if any are owed.
     fn end_site(&mut self) {
-        if self.at.site.due {
-            self.site_comment();
+        if std::mem::take(&mut self.at.site.due) {
+            self.comment(0);
+        }
+        match std::mem::take(&mut self.at.site.helper) {
+            0 => {}
+            calls => self.comment(calls),
         }
     }
 
