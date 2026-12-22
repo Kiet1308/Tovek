@@ -7,6 +7,7 @@
 use super::{
     build, calls, check, decide, names, print,
     program::Program,
+    schedule,
     ssa::{self, Callee, Fault, Ir, Pc, ProtoId},
     tree::{FnId, Tree},
 };
@@ -48,6 +49,11 @@ struct Planner {
     proofs: check::Workspace,
 }
 
+thread_local! {
+    /// For the functions of a large script.
+    static PLANNER: std::cell::RefCell<Planner> = std::cell::RefCell::default();
+}
+
 /// A function as far as it goes without the ones around it.
 type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
 
@@ -55,14 +61,29 @@ impl Planner {
     /// `raw`: the function without any call put back, if it is there already.
     fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, raw: Option<Ir<'a>>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
-        let mut ir = match raw {
+        let ir = match raw {
             Some(ir) if restored.is_empty() => ir,
             _ => ssa::build(program, proto, restored, &mut self.values)?,
         };
-        ir.called = calls.made_in(proto);
+        self.planned(program, calls, ir).or_else(|fault| if restored.is_empty() { Err(fault) } else { self.plain(program, proto, calls) })
+    }
+
+    /// A function as Luau left it: with the code it copied.
+    fn plain<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls) -> Planned<'a> {
+        let ir = ssa::build(program, proto, &[], &mut self.values)?;
+        self.planned(program, calls, ir)
+    }
+
+    fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
+        ir.called = calls.made_in(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
-        let plan = readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault))?;
-        Ok((ir, plan))
+        match readable.or_else(|fault| self.checked(program, &ir, decide::Style::Plain).map_err(|_| fault)) {
+            Ok(plan) => Ok((ir, plan)),
+            Err(fault) => {
+                self.values.recycle(ir);
+                Err(fault)
+            }
+        }
     }
 
     fn checked(&mut self, program: &Program, ir: &Ir, style: decide::Style) -> Result<decide::Plan, Fault> {
@@ -119,7 +140,8 @@ pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut W
     let mut tree = tree(&program, settings, work)?;
     let strings = &chunk.string_table[..];
     let names = names::assign(&mut tree, &names::Input { chunk, script: settings.script, unique: settings.unique });
-    print::print(&tree, &names, strings, &spelling(&program), settings.longest).ok_or(Stop::TooLong)
+    let math = !names.of.iter().any(|&name| tree.text(strings, name) == b"math");
+    print::print(&tree, &names, strings, &spelling(&program, math), settings.longest).ok_or(Stop::TooLong)
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<Tree, Stop> {
@@ -128,13 +150,34 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
     let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..Tree::default() };
     let calls = Calls::new(program, recovered);
+    let functions = &program.chunk.functions;
+    let words = functions.iter().map(|function| function.instructions.len()).sum();
+    // Functions know nothing of each other up to here, so those of a large
+    // script are planned side by side.
+    let mut ahead = Vec::new();
+    if schedule::workers(functions.len(), words) > 1 {
+        let weight = |&(id, _): &(usize, _)| functions[id].instructions.len();
+        ahead = schedule::functions(raw.drain(..).enumerate().collect(), words, weight, |(_, (id, raw))| {
+            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, raw)))
+        });
+    }
     build.begin(program, settings.no_nan, &mut tree);
     let mut at = 0;
     while at < tree.functions.len() {
         let proto = ProtoId(tree.functions[at].proto);
         let refused = |fault| Stop::Refused(proto, fault);
-        let (ir, plan) = planner.plan(program, proto, &calls, raw[proto.index()].take()).map_err(refused)?;
-        build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
+        // One made at two places is written at both.
+        let planned = ahead.get_mut(proto.index()).and_then(Option::take);
+        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, raw.get_mut(proto.index()).and_then(Option::take)));
+        let (mut ir, mut plan) = planned.map_err(refused)?;
+        if let Err(fault) = build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build) {
+            if ir.restored.is_empty() {
+                return Err(refused(fault));
+            }
+            planner.recycle((ir, plan));
+            (ir, plan) = planner.plain(program, proto, &calls).map_err(refused)?;
+            build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build).map_err(refused)?;
+        }
         planner.recycle((ir, plan));
         at += 1;
     }
@@ -142,8 +185,8 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace) -> Result<
     Ok(tree)
 }
 
-/// How the constants of a chunk are written.
-fn spelling(program: &Program) -> print::Spelling {
+/// How the constants of a chunk are written. `math`: no variable has that name.
+fn spelling(program: &Program, math: bool) -> print::Spelling {
     let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
         // A whole number is written as it is.
         Constant::Number(number) if number.fract() != 0.0 => Some(number),
@@ -151,5 +194,5 @@ fn spelling(program: &Program) -> print::Spelling {
     });
     let game = program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    print::Spelling::new(program.is_library(b"math"), vector, true, numbers)
+    print::Spelling::new(math && program.is_library(b"math"), vector, true, numbers)
 }

@@ -127,7 +127,7 @@ impl Builder<'_, '_> {
             self.fail(op, "a function without a name to call it by");
             return Local(0);
         };
-        self.tree.functions[function.index()].restored += 1;
+        self.work.called.push(function);
         if !matches!(callee, Callee::Made(_)) {
             self.tree.locals[holder.index()].captured = true;
         }
