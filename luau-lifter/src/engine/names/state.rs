@@ -566,8 +566,8 @@ impl<'t> Namer<'t> {
         let mut fill = |value: Id| -> Fill {
             let own = match self.local(value) {
                 Some(local) => {
-                    let named = self.named[local.index()];
-                    let own = Own { name: self.pool.str(named.name).to_owned().into(), rank: named.rank, noun: named.noun };
+                    let (name, rank) = self.name(local);
+                    let own = Own { name: name.to_owned().into(), rank, noun: self.named[local.index()].noun };
                     Some(own).filter(|own| own.rank > own::TYPE)
                 }
                 None => own::name(self, value),

@@ -17,8 +17,25 @@ const BUILTINS: [&str; 50] = [
     "unpack", "utf8", "warn", "workspace", "xpcall",
 ];
 
+/// By length and first letter: most names are none of them.
+const SHAPES: u128 = {
+    let (mut shapes, mut at) = (0, 0);
+    while at < BUILTINS.len() {
+        shapes |= shape(BUILTINS[at].as_bytes());
+        at += 1;
+    }
+    shapes
+};
+
+const fn shape(name: &[u8]) -> u128 {
+    match name {
+        [] => 0,
+        [first, ..] => 1 << ((*first as usize + name.len() * 11) % 128),
+    }
+}
+
 pub(super) fn builtin(name: &str) -> bool {
-    BUILTINS.binary_search(&name).is_ok()
+    SHAPES & shape(name.as_bytes()) != 0 && BUILTINS.binary_search(&name).is_ok()
 }
 
 /// What a guess is called instead of a builtin: the usual short word, else the

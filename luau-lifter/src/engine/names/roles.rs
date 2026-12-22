@@ -500,7 +500,7 @@ impl<'t> Namer<'t> {
                 _ => {}
             }
         }
-        (shape.count() >= 3 || shape.count() != 0 && words::type_like(name))
+        shape.count() >= 3 || shape.count() != 0 && words::type_like(name)
     }
 
     /// Whether the same is done with both of two parameters: they are two of a

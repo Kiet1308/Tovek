@@ -26,7 +26,7 @@ mod types;
 mod uses;
 mod words;
 
-use std::{borrow::Cow, hash::Hasher};
+use std::{borrow::Cow, cell::Cell, hash::Hasher};
 
 use rustc_hash::FxHasher;
 
@@ -217,6 +217,9 @@ struct Namer<'t> {
     pool: Pool<'t>,
     /// Beside [`Tree::locals`].
     named: Vec<Named>,
+    /// Beside them: some rule asked for a name that was not known yet.
+    waits: Vec<bool>,
+    asked: Cell<bool>,
     /// Functions stored once in a global, and those stored once under a name.
     globals: Vec<(Text, FnId)>,
     fields: Vec<(Text, FnId)>,
@@ -245,6 +248,8 @@ impl<'t> Namer<'t> {
             strings,
             pool,
             named: vec![nothing; tree.locals.len()],
+            waits: vec![false; tree.locals.len()],
+            asked: Cell::new(false),
             globals: Vec::new(),
             fields: Vec::new(),
             events: vec![NONE; tree.functions.len()],
@@ -293,6 +298,9 @@ impl<'t> Namer<'t> {
 
     fn name(&self, local: Local) -> (&str, u8) {
         let named = self.named[local.index()];
+        if named.rank < own::MEANINGFUL {
+            self.asked.set(true);
+        }
         (self.pool.str(named.name), named.rank)
     }
 
@@ -422,9 +430,10 @@ impl<'t> Namer<'t> {
         for at in 0..self.census.order.len() {
             let local = self.census.order[at];
             let rank = self.named[local.index()].rank;
-            if rank >= if again { own::MEANINGFUL } else { FUNCTION } {
+            if rank >= if again { own::MEANINGFUL } else { FUNCTION } || again && !self.waits[local.index()] {
                 continue;
             }
+            self.asked.set(false);
             // The same evidence says more once other names are known.
             if let Some(mut own) = self.evidence(local) && own.rank >= rank {
                 if self.keeps_spelling(local)
@@ -435,6 +444,7 @@ impl<'t> Namer<'t> {
                 }
                 self.set(local, own);
             }
+            self.waits[local.index()] = self.asked.get();
         }
     }
 
