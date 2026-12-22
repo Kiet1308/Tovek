@@ -171,3 +171,54 @@ fn a_constant_that_a_copy_loads_is_no_call_of_another_function() {
     assert!(source.contains("v[i] = put(p) -- inferred equivalent call"), "{source}");
     assert!(!source.contains("once(0)"), "{source}");
 }
+
+/// `luau-compile --binary -O2 -g1 --fflags=false restored_other_side.luau`
+#[test]
+fn what_the_compiler_decides_anew_for_each_copy_makes_no_difference() {
+    const OTHER_SIDE: &[u8] = include_bytes!("fixtures/restored_other_side.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(OTHER_SIDE, 1, None, Default::default())
+        .expect("fixture decompiles");
+    let run = &source[source.find("local function run(").expect("the caller")..];
+    for call in [
+        // Nobody takes what it returns, so the copies do not load it.
+        "\tsetMuted(true) -- inferred equivalent call\n\tsetMuted(state.muted) -- inferred equivalent call\n",
+        // `copyOf` is called in `check`, and copied for constants in its copies.
+        "\tcheck(100, \"text\") -- inferred equivalent call\n\tcheck(state) -- inferred equivalent call\n",
+        // Nil is what a function gives that returns nothing.
+        "\tstate.items = clear(state.items) -- inferred equivalent call\n",
+    ] {
+        assert!(run.contains(call), "{call}\n{source}");
+    }
+}
+
+/// `bind(player.Character)`, whose copy holds one of `reset()`: what that stores
+/// in the variables closures share is what they hold behind the outer call too.
+/// "a register nothing has written": without it the closure behind the copy took
+/// nothing, and the function was written with the code of both.
+#[test]
+fn a_call_in_a_copy_stores_for_the_call_around_it() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/calls_that_store_in_shared_variables.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("\n\tbind(player.Character) -- inferred equivalent call\n\tplayer.Added:Connect(bind)\n"), "{source}");
+    assert!(source.contains("\n\t\treset() -- inferred equivalent call\n"), "{source}");
+}
+
+/// `second` is `first` but for the `v` it changes in its loop: where the copy
+/// begins with the loop, the `v` of its start is no argument. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_loop_that_changes_what_it_was_given_is_no_copy_of_one_that_does_not() {
+    let bytecode = include_bytes!("fixtures/loop_that_changes_its_argument.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let second = &source[source.rfind("local function").expect("two functions")..];
+    assert!(!second.contains("inferred") && second.contains("while p < 0"), "{source}");
+}
+
+/// Luau worked out a part of the copy, which is then no call. What is left of
+/// it at the end must not pass for one whose operations are all gone:
+/// `product(nil)`. Built with `luau-compile --binary -O2 -g1`.
+#[test]
+fn the_end_of_a_copy_is_no_call_of_the_function() {
+    let bytecode = include_bytes!("fixtures/end_of_a_folded_copy.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(!source.contains("inferred") && source.contains("if SLOW then\n\tend\n"), "{source}");
+}

@@ -59,10 +59,15 @@ impl Walk<'_, '_> {
             return None;
         }
         if made != read && !self.plan.straight(made, read) {
-            // A constant says the same wherever it is written. `f(1, v)` has it
-            // in the frame while tests choose `v`.
-            let constant = matches!(from, From::Op(maker) if is_constant(ir, maker));
-            let framed = constant && framed(ir, reader, value);
+            // A constant says the same wherever it is written, and so does a
+            // function nobody can replace. `f(1, v)` has both in the frame
+            // while tests choose `v`.
+            let fixed = |maker: OpId| {
+                let op = ir.op(maker);
+                is_constant(ir, maker)
+                    || op.effect == Effect::Pure && matches!(op.code, LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL)
+            };
+            let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
             return framed.then_some(false);
         }
         if seen.depth >= DEEP
@@ -88,6 +93,10 @@ impl Walk<'_, '_> {
             if !ir.op(maker).closure.known() && !self.gives_many(from) && self.is_next(end, reader) {
                 return Some(false);
             }
+        }
+        // `local b = a` alone reads `a`: one name is enough.
+        if ir.op(reader).code == LOP_MOVE && self.plan.acts[reader.index()] == Act::Store && !ir.op(maker).closure.known() {
+            return Some(false);
         }
         let mut evidence = self.frame(value, reader);
         // `x = f()` moves the result down to `x`. A function that was copied

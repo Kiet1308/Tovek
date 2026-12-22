@@ -174,8 +174,11 @@ fn arguments_keep_their_lines() {
             b.parts(b.on(1, call), &[(0, 1), (1, second)])
         })
     };
-    assert_eq!(call(2, 1), "f(\n\tx,\n\t\"y\"\n)");
-    assert_eq!(call(1, 1), "f(x, \"y\")");
+    let wide = "y".repeat(90);
+    assert_eq!(call(2, 90), format!("f(\n\tx,\n\t\"{wide}\"\n)"));
+    assert_eq!(call(1, 90), format!("f(x, \"{wide}\")"));
+    // A few short words need no lines of their own.
+    assert_eq!(call(2, 1), "f(x, \"y\")");
     // One alone reads as well beside the call.
     let one =
         |width: usize| value(|b| b.parts(b.on(1, b.call(b.global("f"), &[b.string("y".repeat(width))])), &[(0, 2)]));

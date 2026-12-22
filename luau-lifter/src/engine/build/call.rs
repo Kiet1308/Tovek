@@ -102,7 +102,16 @@ impl Builder<'_, '_> {
         if !bare || backtick {
             let one = self.push(Expr::One(last), Lines::default());
             *self.work.list.last_mut().expect("it was there") = one;
-        } else if single && let Expr::Call { marks, .. } = &mut self.tree.exprs[last.index()] {
+        } else if single {
+            self.mark_single(last);
+        }
+    }
+
+    /// Tells the printer of a call that gives one result: it needs no parentheses.
+    pub(super) fn mark_single(&mut self, id: Id) {
+        if self.is_single(id)
+            && let Expr::Call { marks, .. } = &mut self.tree.exprs[id.index()]
+        {
             marks.single = true;
         }
     }

@@ -32,6 +32,8 @@ mod collapsed_conditional_stays_ssa;
 mod constructors_waiting_for_fields;
 #[path = "continue_past_final_break.rs"]
 mod continue_past_final_break;
+#[path = "copies_of_variables.rs"]
+mod copies_of_variables;
 #[path = "deinline_budget.rs"]
 mod deinline_budget;
 #[path = "deinline_declared_prefix.rs"]
@@ -146,6 +148,8 @@ mod return_guard;
 mod review_bytecode;
 #[path = "scopes_around_handlers.rs"]
 mod scopes_around_handlers;
+#[path = "same_thread.rs"]
+mod same_thread;
 #[path = "setlist_index_gap.rs"]
 mod setlist_index_gap;
 #[path = "shared_return_tail.rs"]

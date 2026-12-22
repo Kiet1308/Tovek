@@ -182,14 +182,22 @@ fn numeric(name: &str) -> bool {
             | "ms"
             | "number"
             | "offset"
-            | "pos"
+            | "position"
             | "radius"
+            | "p1"
+            | "p2"
+            | "px"
+            | "s1"
+            | "s2"
             | "scale"
             | "seconds"
             | "seed"
+            | "sign"
             | "size"
             | "speed"
             | "start"
+            | "sx"
+            | "targetSpeed"
             | "timeout"
             | "to"
             | "transitionTime"
@@ -206,11 +214,42 @@ fn numeric(name: &str) -> bool {
 /// kinds of things have a `Position`: that alone never says `input`.
 const AGREED: u16 = 40;
 
+fn textual(name: &str) -> bool {
+    matches!(
+        name,
+        "alias"
+            | "className"
+            | "code"
+            | "contents"
+            | "content"
+            | "key"
+            | "kind"
+            | "message"
+            | "name"
+            | "path"
+            | "pattern"
+            | "separator"
+            | "str"
+            | "tag"
+            | "text"
+            | "typeName"
+            | "url"
+            | "word"
+    )
+}
+
+/// What the uses of a variable prove it to be, whatever its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Known {
+    Nothing,
+    Number,
+    Instance,
+}
+
 /// The best name so far, and what the fields and methods say.
 struct Poll {
     start: Usage,
-    /// It is reckoned with: no name of anything else will do.
-    number: bool,
+    kind: Known,
     best: Option<(u8, &'static str)>,
     shapes: Vec<(u64, &'static str, u8)>,
 }
@@ -227,7 +266,13 @@ impl Poll {
     }
 
     fn count(&mut self, name: &'static str, percent: u8) {
-        if self.number && !numeric(name) {
+        let numeric = numeric(name);
+        let fits = match self.kind {
+            Known::Nothing => true,
+            Known::Number => numeric,
+            Known::Instance => !numeric && !textual(name),
+        };
+        if !fits {
             return;
         }
         // Of equals the first in the alphabet.
@@ -275,7 +320,13 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         let what = if free { what } else { what.to_ascii_uppercase() };
         let mut poll = Poll {
             start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(),
-            number: name == "x" && !named.noun,
+            kind: if name == "instance" {
+                Known::Instance
+            } else if namer.census.uses(local).iter().any(|&used| namer.reckons(used)) {
+                Known::Number
+            } else {
+                Known::Nothing
+            },
             best: None,
             shapes: Vec::new(),
         };

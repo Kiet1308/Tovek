@@ -6,8 +6,10 @@
 //! Not one that looks at the stack itself. `debug.info(2, "f")` sees the caller
 //! too, so not one that calls a function doing that either; and so on, one
 //! function further out for each level. A function that looks and is handed
-//! around as a value may be behind every call that nothing tells of. If the
-//! library itself is handed around, no call is put back at all.
+//! around as a value may be behind every call that nothing tells of. A method
+//! is told by its name: one that no function of the script is stored by belongs
+//! to the engine, or to another script. If the library itself is handed around,
+//! no call is put back at all.
 
 use super::{
     compare::{load, operands},
@@ -20,6 +22,15 @@ pub(super) type Seen = Vec<bool>;
 
 /// How many frames above its own a function sees.
 const ALL: u32 = u32::MAX;
+
+/// What a call may run.
+#[derive(Clone, Copy)]
+enum Runs {
+    Known(ProtoId),
+    /// A method of this name.
+    Named(usize),
+    Anybody,
+}
 
 /// `callee`: the function a value of a function is, if it is only that.
 /// `relaxed`: only what a function sees itself counts. None if some code may
@@ -76,6 +87,8 @@ pub(super) fn seen<'x, 'a: 'x>(
     // What each function calls, none for what nothing tells, and how many
     // frames stand between them.
     let (mut calls, mut handed) = (Vec::new(), vec![false; count as usize]);
+    // The names functions are stored by.
+    let mut named = Vec::new();
     for id in ids() {
         let side = sides(id)?;
         for op in ops(side) {
@@ -85,22 +98,27 @@ pub(super) fn seen<'x, 'a: 'x>(
                 match code {
                     LOP_CALL if index == 0 => {
                         if known.is_some() || side.noisy(op) {
-                            calls.push((id, known, 0));
+                            calls.push((id, known.map_or(Runs::Anybody, Runs::Known), 0));
                         }
                     }
                     LOP_CALL if known.is_some() && protects(side, op) && index <= 2 => {
                         // What handles an error is told where that happened,
                         // like the line `error` names.
                         if index == 1 {
-                            calls.push((id, known, 1));
+                            calls.push((id, known.map_or(Runs::Anybody, Runs::Known), 1));
                         }
                     }
                     LOP_MOVE | LOP_NEWCLOSURE | LOP_DUPCLOSURE => {}
-                    _ => known.into_iter().for_each(|known| handed[known.index()] = true),
+                    _ => known.into_iter().for_each(|known| {
+                        handed[known.index()] = true;
+                        if let (LOP_SETTABLEKS, Some(&Constant::String(name))) = (code, side.ir.constant(op)) {
+                            named.push((name, known));
+                        }
+                    }),
                 }
             }
-            if code == LOP_NAMECALL {
-                calls.push((id, None, 0));
+            if code == LOP_NAMECALL && let Some(&Constant::String(name)) = side.ir.constant(op) {
+                calls.push((id, Runs::Named(name), 0));
             }
             // A value that several ways bring is not followed.
             if side.ir.op(op).closure.known() && side.ir.value(ValueId(side.ir.op(op).writes.start)).joined != 0 {
@@ -111,8 +129,16 @@ pub(super) fn seen<'x, 'a: 'x>(
     loop {
         let anybody = ids().filter(|id| handed[id.index()]).map(|id| reach[id.index()]).max().unwrap_or(0);
         let mut changed = false;
-        for &(caller, known, between) in &calls {
-            let sees = match known.map_or(anybody, |known| reach[known.index()]) {
+        for &(caller, runs, between) in &calls {
+            let sees = match runs {
+                Runs::Known(known) => reach[known.index()],
+                Runs::Named(name) => {
+                    let of = named.iter().filter(|stored| stored.0 == name);
+                    of.map(|stored| reach[stored.1.index()]).max().unwrap_or(0)
+                }
+                Runs::Anybody => anybody,
+            };
+            let sees = match sees {
                 ALL => ALL,
                 some => some.saturating_sub(between),
             };

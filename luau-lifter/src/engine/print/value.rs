@@ -234,10 +234,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     ) -> Print {
         let args = List { start: args, len: u32::from(count) };
         if self.source.arguments_on_lines(id, args) {
-            if count == 1 || self.tree.list(args).iter().all(|&arg| self.is_number(arg)) {
-                // One argument below the call reads as well beside it, and
-                // numbers read better there.
-                if !self.trying() && self.fits(Mode::Strict, self.room(ONE_LINE), 0, |p| print(p, id, Layout::Flat))? {
+            let numbers = self.tree.list(args).iter().all(|&arg| self.is_number(arg));
+            let words = count <= WORDS && self.tree.list(args).iter().all(|&arg| self.is_word(arg));
+            if count == 1 || numbers || words {
+                // One argument below the call reads as well beside it, and so
+                // do numbers and a few words.
+                let room = self.room(if count == 1 || numbers { ONE_LINE } else { WORDS_WIDTH });
+                if !self.trying() && self.fits(Mode::Strict, room, 0, |p| print(p, id, Layout::Flat))? {
                     return Ok(());
                 }
                 self.steady = false;
@@ -262,6 +265,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return Ok(());
         }
         print(self, id, Layout::Lines)
+    }
+
+    /// A name, a literal or a path: `Enum.EasingStyle.Sine`.
+    fn is_word(&self, mut id: Id) -> bool {
+        while let Expr::Field { base, .. } = self.tree.expr(id) {
+            id = base;
+        }
+        self.tree.is_leaf(id)
     }
 
     /// Whether more calls, fields and indexes follow each other than a line has
@@ -762,8 +773,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- if expressions
 
-    /// `lines`: every keyword starts a line, but a short `elseif` keeps its
-    /// value beside it unless the source had it below.
+    /// `lines`: every keyword starts a line, but the tests of a chain keep a
+    /// short value beside them unless the source had it below.
     pub(super) fn select(&mut self, arms: List, other: Id, lines: bool) -> Print {
         self.put("if ");
         for (at, arm) in self.tree.list(arms).chunks(2).enumerate() {
@@ -772,7 +783,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.keyword(" elseif ", lines)?;
             }
             let mut split = lines
-                && (at == 0 || {
+                && (arms.len == 2 || {
                     let (test, value) = (self.source.of(test).last, self.source.of(value).first);
                     test != 0 && test < value
                 });

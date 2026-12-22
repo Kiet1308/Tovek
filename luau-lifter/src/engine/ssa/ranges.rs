@@ -7,6 +7,7 @@
 //! a.b.c` writes its register twice.
 
 use super::{values::*, *};
+use crate::deserializer::function::DebugLocal;
 
 impl Builder<'_, '_> {
     pub(super) fn start_ranges(&mut self) {
@@ -30,7 +31,7 @@ impl Builder<'_, '_> {
         while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= op.pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= op.pc || in_copy(ir.restored, range) {
+            if range.owner != id || range.end <= op.pc || in_copy(self.program, ir.restored, range) {
                 continue;
             }
             work.active[usize::from(range.reg.0)] = id;
@@ -133,8 +134,25 @@ fn goes_into(ir: &Ir<'_>, id: ValueId, next: ValueId, meeting: Option<ValueId>) 
             .any(|at| ir.entries(BlockId(at)).iter().any(|edge| ir.edges[edge.index()].source < from))
 }
 
+/// How many words can stand between the first argument of a copy and its code:
+/// the constants among the others, and room for the results.
+const LOADS: u32 = 8;
+
 /// Whether a range is a variable of a function whose copy a call stands for.
-fn in_copy(restored: &[Restored], range: &Range) -> bool {
-    let above = restored.partition_point(|call| call.start <= range.start);
-    above != 0 && range.end <= restored[above - 1].end
+fn in_copy(program: &Program<'_>, restored: &[Restored], range: &Range) -> bool {
+    let next = restored.partition_point(|call| call.start < range.start);
+    if next.checked_sub(1).is_some_and(|before| range.start < restored[before].end) {
+        return true;
+    }
+    // One above the copy is a parameter if it is called so and lasts until the
+    // results are moved to their places. Else it is a local of the caller.
+    let Some(call) = restored.get(next) else { return false };
+    let helper = program.function(call.helper);
+    let named = |local: &DebugLocal| local.name_index == range.name as usize && local.register < helper.num_parameters;
+    call.start.0 - range.start.0 <= LOADS
+        && call.start < range.end
+        && (call.start == range.start && range.end <= call.end
+            || range.end.0 <= call.end.0 + call.results.len() as u32
+                && range.name != 0
+                && helper.debug_locals.iter().any(named))
 }

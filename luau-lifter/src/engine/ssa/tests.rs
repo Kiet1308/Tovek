@@ -433,6 +433,18 @@ fn the_registers_of_a_loop_are_its_own() {
     assert_eq!(generic(3), Err("a register nothing has written"));
 }
 
+/// The finder of calls keeps all functions of a chunk side by side. With room
+/// for the longest in each, thousands of them took gigabytes.
+#[test]
+fn a_function_kept_beside_others_has_room_for_itself_alone() {
+    let chunk = read(SHAPES);
+    let program = Program::new(&chunk, 1, false);
+    let (id, function) = chunk.functions.iter().enumerate().min_by_key(|(_, function)| function.instructions.len()).unwrap();
+    let ir = build(&program, ProtoId(id as u32), &[], &mut Workspace::default()).unwrap();
+    assert!(function.instructions.len() * 4 < program.longest);
+    assert!(ir.ops.capacity() < program.longest && ir.values.capacity() < program.longest);
+}
+
 #[test]
 fn registers_a_call_ran_over_hold_nothing() {
     let after = |word: Instruction, read: u8| {

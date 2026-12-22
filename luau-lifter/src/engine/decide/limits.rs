@@ -4,6 +4,7 @@
 //! used behind them are put into `do ... end`, and no more than are needed.
 
 use super::{variables::Variables, *};
+use crate::op_code::OpCode::*;
 
 /// The variables Luau has room for.
 const ROOM: usize = 200;
@@ -32,17 +33,22 @@ pub(super) fn scopes(
         return Ok(());
     }
     let mut lives = lives(ir, operands, variables, ranges, plan);
+    // A name nothing reads takes room others need.
+    let mut kept = unnamed(ir, operands, variables, plan).into_iter();
+    lives.retain(|_| kept.next() == Some(true));
     // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range));
     let mut held = vec![0usize; ranges.ranges.len()];
+    let mut by_range = lives.clone();
+    by_range.sort_by_key(|life| life.range);
     for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
         plan.scopes.clear();
         let over = crowded(&lives, ranges, &plan.scopes, &mut held);
         if over + flags <= ROOM {
             return Ok(());
         }
-        for range in 0..ranges.ranges.len() as u32 {
-            stretches(&lives, range, longest, &mut plan.scopes);
+        for own in by_range.chunk_by(|a, b| a.range == b.range) {
+            stretches(own, longest, &mut plan.scopes);
         }
         plan.scopes.sort_unstable_by_key(|scope| (scope.first, std::cmp::Reverse(scope.last)));
         if crowded(&lives, ranges, &plan.scopes, &mut held) + flags <= ROOM {
@@ -50,6 +56,28 @@ pub(super) fn scopes(
         }
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
+}
+
+/// Calls whose one result only has a name become calls for nothing. By
+/// variable: whether it is still one.
+fn unnamed(ir: &Ir<'_>, operands: &Operands, variables: &Variables, plan: &mut Plan) -> Vec<bool> {
+    let mut kept = vec![true; plan.vars.len()];
+    for (at, op) in ir.ops.iter().enumerate() {
+        let value = op.writes.start as usize;
+        if plan.acts[at] == Act::Store
+            && op.writes.len() == 1
+            && matches!(op.code, LOP_CALL | LOP_NAMECALL)
+            && operands.uses[value] == 0
+            && ir.values[value].joined == 0
+            && !operands.captured[value]
+            && !variables.takes_several(plan.variable[value])
+        {
+            kept[plan.variable[value].index()] = false;
+            plan.variable[value] = VarId::NONE;
+            plan.acts[at] = Act::Statement;
+        }
+    }
+    kept
 }
 
 /// The largest number of variables in scope at once.
@@ -87,12 +115,11 @@ fn crowded(lives: &[Life], ranges: &Ranges, scopes: &[Scope], held: &mut [usize]
 
 /// Blocks for the variables of one range whose life is short: up to `longest`
 /// others begin before it ends.
-fn stretches(lives: &[Life], range: u32, longest: usize, scopes: &mut Vec<Scope>) {
-    let own: Vec<&Life> = lives.iter().filter(|life| life.range == range).collect();
+fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
     let end = own.iter().map(|life| life.end).max().unwrap_or(OpId(0));
     let mut at = 0;
     while at < own.len() {
-        let first = own[at];
+        let first = &own[at];
         let (mut last, mut next) = (first.end, at + 1);
         let short = |life: &Life| {
             let from = own.partition_point(|other| other.start <= life.start);

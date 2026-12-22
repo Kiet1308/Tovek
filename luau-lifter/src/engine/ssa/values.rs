@@ -266,7 +266,8 @@ impl Builder<'_, '_> {
         let op = &mut ir.ops[id.index()];
         op.block = self.block;
         op.reads = Span::between(reads, ir.reads.len());
-        op.writes = Span::between(writes, ir.values.len());
+        // `return f()` takes the results of the call before back.
+        op.writes = Span::between(writes.min(ir.values.len()), ir.values.len());
         (op.produces, op.consumes) = (produces, consumes);
         let more = USUAL[op.code as usize].more && (self.library || op.code != LOP_GETTABLEKS);
         if (more || op.builtin.is_some()) && op.form != Form::Dead {
@@ -309,17 +310,25 @@ impl Builder<'_, '_> {
         pack
     }
 
-    /// `return f()` for a call put back: all it gives, and nothing else.
+    /// `return f()` for a call put back: all it gives, and nothing else. Its
+    /// results are no values then, unless they had names.
     fn returned(&mut self, id: OpId, reads: usize) -> PackId {
         let ir = &mut self.ir;
         let first = ir.block(self.block).ops.start;
-        let Some(call) = (first..id.0).rev().map(OpId).find(|&op| ir.op(op).form != Form::Dead) else { return PackId::NONE };
+        let call = (first..id.0).rev().map(OpId).find(|&op| ir.op(op).form != Form::Dead);
+        let Some(call) = call else { return PackId::NONE };
         let &Op { form: Form::Restored(at), writes, produces, .. } = ir.op(call) else { return PackId::NONE };
-        let all = ir.restored[at as usize].exact && writes.len() > 1 && ir.reads[reads..].iter().map(|value| value.0).eq(writes.start..writes.end);
+        let all = ir.restored[at as usize].exact
+            && writes.len() > 1
+            && writes.end as usize == ir.values.len()
+            && ir.reads[reads..].iter().map(|value| value.0).eq(writes.start..writes.end)
+            && ir.values[writes.range()].iter().all(|value| !value.range.known());
         if !all {
             return PackId::NONE;
         }
         ir.reads.truncate(reads);
+        ir.values.truncate(writes.start as usize);
+        ir.ops[call.index()].writes.end = writes.start;
         let pack = &mut ir.packs[produces.index()];
         (pack.demand, pack.consumer) = (Demand::Open, id);
         produces

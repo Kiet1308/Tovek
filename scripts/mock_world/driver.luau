@@ -491,14 +491,19 @@ for k, f in lib.table do
 			if k == "unpack" then
 				return index(t, 1), index(t, 2)
 			end
-			return call("table." .. k, k, t, ...)
+			-- The library gives as many results as it does for a table.
+			local result = call("table." .. k, k, t, ...)
+			if k == "insert" or k == "sort" or k == "clear" then
+				return
+			end
+			return result
 		end
 		return f(t, ...)
 	end
 end
 lib.table.concat = function(t, ...)
 	if ismock(t) then
-		return call("table.concat", "concat", t, ...)
+		return (call("table.concat", "concat", t, ...))
 	end
 	local copy = t
 	if type(t) == "table" then
@@ -726,7 +731,7 @@ R.os = {
 	time = clock("os.time", 1),
 	clock = clock("os.clock", 0.25),
 	date = function(...)
-		return call("os.date", "date", ...)
+		return (call("os.date", "date", ...))
 	end,
 	difftime = function(a, b)
 		return (num(a) or 0) - (num(b) or 0)

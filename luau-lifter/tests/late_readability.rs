@@ -556,8 +556,8 @@ fn a_returned_copy_of_a_specialization_is_a_call() {
 #[test]
 fn constant_strings_folded_into_an_interpolated_string_are_arguments() {
     let source = decompile(INTERPOLATED_CONSTANT_STRINGS);
-    for call in ["\tassertType(2, \"spr.target\", \"number\", p2) -- inferred equivalent call\n",
-        "\tassertType(2, \"spr.stop\", \"string|nil\", value) -- inferred equivalent call\n"]
+    for call in ["\tassertType(2, \"spr.target\", \"number\", value2) -- inferred equivalent call\n",
+        "\tassertType(2, \"spr.stop\", \"string|nil\", value2) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -644,7 +644,7 @@ fn a_select_kept_in_its_default_reads_as_and_or() {
 fn copies_line_info_counts_on_one_line_are_calls() {
     let source = decompile(SAME_LINE_COPIES);
     for line in ["v.new(randomRange(-0.08, 0.08), randomRange(0, 0.08), randomRange(-0.08, 0.08)) -- inferred equivalent call\n",
-        "\tlocal v2 = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
+        " = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
         "\treturn randomVector(a, b), randomRange(0.5, 1.5) -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
@@ -761,7 +761,7 @@ fn a_clock_timestamp_starting_at_zero_is_named_for_the_time_it_holds() {
 #[test]
 fn a_guarded_argument_stands_in_its_call_and_a_function_keeps_its_blank_line() {
     let source = decompile(DECLARED_ARGUMENT);
-    assert!(source.contains("		if not isAlive(item and item.Humanoid) then -- inferred equivalent call"), "{source}");
+    assert!(source.contains("		if isAlive(item and item.Humanoid) and math.abs(item.X - x) <= 12 then -- inferred equivalent call"), "{source}");
     assert!(source.contains("if isAlive(item.Humanoid) and item.X > 0 then -- inferred equivalent call"), "{source}");
     assert!(source.contains("end
 

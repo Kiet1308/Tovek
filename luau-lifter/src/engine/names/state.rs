@@ -18,6 +18,7 @@ pub(super) enum Clock {
     Time,
     Process,
     Calendar,
+    Server,
 }
 
 /// How a variable goes on from its own value.
@@ -49,6 +50,12 @@ impl<'t> Namer<'t> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
+        if best.rank() == 0
+            && binding.stores != 0
+            && self.stores(local).all(|store| !store.has(RESULT) && self.is_truth(store.node, 0))
+        {
+            best.offer("flag", 19);
+        }
         if let Some(clock) = self.clock_in(local, 0) {
             // Read once and subtracted, it is when something started; read
             // again, when something last happened.
@@ -62,6 +69,18 @@ impl<'t> Namer<'t> {
             }) {
                 best.offer("startTime", 61);
             }
+        }
+    }
+
+    /// Whether a value is true or false, whatever is in it.
+    fn is_truth(&self, value: Id, depth: u32) -> bool {
+        match self.bare(value) {
+            Expr::True | Expr::False | Expr::Unary { op: Unary::Not, .. } => true,
+            Expr::Binary { op, .. } => op < Binary::Concat,
+            Expr::And(list) | Expr::Or(list) if depth < 8 => {
+                self.tree.list(list).iter().all(|&value| self.is_truth(value, depth + 1))
+            }
+            _ => false,
         }
     }
 
@@ -83,6 +102,7 @@ impl<'t> Namer<'t> {
         }
         let mut found: Option<Own> = None;
         let (mut sources, mut nameless) = (0, false);
+        let mut copied = Agreed::Unseen;
         for store in self.stores(local) {
             if store.kind == Kind::Update || self.bare(store.node) == Expr::Nil {
                 continue;
@@ -91,18 +111,22 @@ impl<'t> Namer<'t> {
                 self.result(store)
             } else if self.is_constant(store.node) || self.step(local, store).is_some() {
                 continue;
+            } else if let Some(source) = self.local(store.node) {
+                // Kept aside and put back.
+                if self.local(self.census.bindings[source.index()].only) != Some(local) {
+                    let known = self.name(source).1 != 0;
+                    copied.note(known.then(|| self.named[source.index()].name));
+                }
+                continue;
             } else {
-                // `zero = class.zero`, then something else: the key names the
-                // constant, not the variable.
-                // And a hash that is kept in range is no remainder.
-                let otherwise = match self.is(store.node) {
-                    Is::Field { key, .. } => {
-                        matches!(key, b"zero" | b"one" | b"identity" | b"huge" | b"empty" | b"none" | b"default" | b"new")
-                    }
-                    Is::Binary(Binary::Mod, ..) => true,
-                    _ => false,
-                };
-                if otherwise { None } else { own::name(self, store.node) }
+                match self.is(store.node) {
+                    // `zero = class.zero`, then something else: the key names
+                    // the constant, not the variable, but for its type.
+                    Is::Field { base, key } if own::starts(key) => own::constructed(self, base),
+                    // A hash that is kept in range is no remainder.
+                    Is::Binary(Binary::Mod, ..) => None,
+                    _ => own::name(self, store.node),
+                }
             };
             sources += 1;
             match (own, &mut found) {
@@ -111,7 +135,13 @@ impl<'t> Namer<'t> {
                 (Some(own), Some(seen)) => *seen = own::either(seen.clone(), own)?,
             }
         }
-        found.filter(|_| sources == 1 || !nameless)
+        // What other variables put in only bears it out.
+        let borne_out = match copied {
+            Agreed::Unseen => true,
+            Agreed::On(name) => name.is_some_and(|name| found.as_ref().is_some_and(|own| own.name == self.pool.str(name))),
+            Agreed::Not => false,
+        };
+        found.filter(|_| borne_out && (sources == 1 || !nameless))
     }
 
     /// One of several results of a call.
@@ -145,6 +175,9 @@ impl<'t> Namer<'t> {
     /// What the one value of a variable is worth beside its own name.
     fn one_value(&self, local: Local, value: Id, best: &mut Best) {
         let uses = self.census.uses(local);
+        if let Some(unit) = self.unit_of_time(value) {
+            best.offer(unit, 46);
+        }
         match self.bare(value) {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
             Expr::Call { .. } => match self.callee(value) {
@@ -163,10 +196,12 @@ impl<'t> Namer<'t> {
                     best.offer("METATABLE", 92)
                 }
                 Some(("string", "format") | ("table", "concat")) => self.message(uses, best),
+                Some(("table", "create")) => self.filled(uses, &[], best),
                 _ => {}
             },
             Expr::Binary { op: Binary::Concat, .. } => self.message(uses, best),
             Expr::Method { name, .. } if self.text(name) == "format" => self.message(uses, best),
+            Expr::Binary { op: Binary::Div, left, right } if self.counts_up_to(left, right) => best.offer("fraction", 29),
             // `now - lastTime`.
             Expr::Binary { op: Binary::Sub, left, right } => {
                 if let Some(clock) = self.clock(left, 0)
@@ -202,6 +237,58 @@ impl<'t> Namer<'t> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `i / count` in `for i = 1, count do`.
+    fn counts_up_to(&self, part: Id, whole: Id) -> bool {
+        let Some(counter) = self.local(part) else { return false };
+        let Home::Counter(statement) = self.census.bindings[counter.index()].home else { return false };
+        let Stmt::Count { to, .. } = self.tree.stmts[statement as usize] else { return false };
+        match (self.bare(to), self.bare(whole)) {
+            (Expr::Number(to), Expr::Number(whole)) => to == whole,
+            (Expr::Local(to), Expr::Local(whole)) => to == whole,
+            _ => false,
+        }
+    }
+
+    /// The hours, minutes and so on of a time that is taken apart. Sixty may
+    /// divide anything, so there it needs both the quotient and the rest.
+    fn unit_of_time(&self, mut value: Id) -> Option<&'static str> {
+        while let Some(("math", "floor" | "round" | "ceil")) = self.callee(value) {
+            value = *self.arguments(value).first()?;
+        }
+        let by = |value: Id| match self.bare(value) {
+            Expr::Binary { op: op @ (Binary::Div | Binary::IDiv | Binary::Mod), left, right } => match self.bare(right) {
+                Expr::Number(number) => Some((op == Binary::Mod, left, number)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let whole = |mut value: Id| {
+            while let Some(("math", "floor")) = self.callee(value) {
+                value = *self.arguments(value).first()?;
+            }
+            Some(value)
+        };
+        match by(value)? {
+            (false, _, 86400.0) => Some("days"),
+            (false, _, 3600.0) => Some("hours"),
+            (true, of, 24.0) if matches!(by(whole(of)?), Some((false, _, 3600.0))) => Some("hours"),
+            (true, of, 60.0) if matches!(by(whole(of)?), Some((false, _, 60.0))) => Some("minutes"),
+            (false, of, 60.0) if matches!(by(of), Some((true, _, 3600.0))) => Some("minutes"),
+            (rest, of, 60.0) => {
+                let time = self.local(of)?;
+                let split = self.census.uses(time).iter().filter(|used| used.kind == Kind::Operand).any(|used| {
+                    match by(used.node) {
+                        Some((false, _, number)) => rest && (number == 60.0 || number == 3600.0),
+                        Some((true, _, number)) => !rest && number == 60.0,
+                        None => false,
+                    }
+                });
+                split.then_some(if rest { "seconds" } else { "minutes" })
+            }
+            _ => None,
         }
     }
 
@@ -383,8 +470,8 @@ impl<'t> Namer<'t> {
             self.flag(local, truths, falses, found, best);
         }
         if copies != 0
-            && only(copies + numbers + strings + truths + falses)
             && let Some(source) = copied.on()
+            && (only(copies + numbers + strings + truths + falses) || self.measured_against(local, source))
         {
             self.copies(local, source, searched, best);
         }
@@ -475,6 +562,16 @@ impl<'t> Namer<'t> {
         said.on().flatten().filter(|event| event.ends_with("ed")).and_then(words::camel)
     }
 
+    /// `(x - last).Magnitude`, or how far `x` is from it in another way.
+    fn measured_against(&self, local: Local, source: Local) -> bool {
+        self.census.uses(local).iter().any(|used| {
+            used.kind == Kind::Operand
+                && matches!(self.tree.expr(used.node),
+                    Expr::Binary { op: Binary::Sub | Binary::Equal | Binary::NotEqual, left, right }
+                        if self.local(left) == Some(source) && self.local(right) == Some(local))
+        })
+    }
+
     /// A variable that keeps what another one held: the smallest one a loop
     /// has seen, the last one, or what the loop looked for.
     fn copies(&self, local: Local, source: Local, searched: bool, best: &mut Best) {
@@ -499,8 +596,15 @@ impl<'t> Namer<'t> {
         let outlives = self.census.bindings[source.index()].visible > self.census.bindings[local.index()].visible;
         let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
         let (name, rank) = self.name(source);
+        let name = match name {
+            "k" => "key",
+            "i" | "j" => "index",
+            _ => name,
+        };
+        // The one before is told apart from the one there is.
+        let same = best.0.as_ref().filter(|own| own.name == name).map(|own| own.rank);
         let noun = Some(name)
-            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "i" | "j" | "k" | "n"))
+            .filter(|name| rank != 0 && !words::generated(name) && !matches!(*name, "_" | "fn" | "n" | "flag"))
             .map(|name| {
                 let noun = ["new", "last", "currently", "current"]
                     .iter()
@@ -512,7 +616,7 @@ impl<'t> Namer<'t> {
         let mut keeps = |word: &str| {
             best.own(Some(Own {
                 name: words::joined(word, noun.unwrap_or("value")).into(),
-                rank: if noun.is_some() { 45 } else { 44 },
+                rank: same.map_or(if noun.is_some() { 45 } else { 44 }, |rank| rank.saturating_add(1)),
                 noun: noun.is_some(),
             }));
         };
@@ -541,6 +645,7 @@ impl<'t> Namer<'t> {
                 ("os", "time") => Some(Clock::Calendar),
                 _ => None,
             },
+            Expr::Method { name, .. } if self.text(name) == "GetServerTimeNow" => Some(Clock::Server),
             Expr::Local(local) if depth < 64 => self.clock_in(local, depth + 1),
             _ => None,
         }
@@ -762,7 +867,7 @@ impl<'t> Namer<'t> {
             best.offer("children", 48);
         }
         if values == Agreed::On(Fill::Connection) {
-            best.offer("connections", 52);
+            best.offer("connections", 47);
         }
         if truths == fills {
             match word(keys) {
@@ -775,8 +880,8 @@ impl<'t> Namer<'t> {
             match word(keys)
                 .filter(|&key| key != value && !many.to_ascii_lowercase().ends_with(&key.to_ascii_lowercase()))
             {
-                Some(key) => best.offer(format!("{many}By{}", words::capitalized(key)), 53),
-                None => best.offer(many, 52),
+                Some(key) => best.offer(format!("{many}By{}", words::capitalized(key)), 47),
+                None => best.offer(many, 47),
             }
         } else if matches!(values, Agreed::On(Fill::Changed)) {
             best.offer("values", 30);

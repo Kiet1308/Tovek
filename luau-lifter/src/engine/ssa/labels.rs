@@ -46,6 +46,8 @@ enum Stood {
     No,
     /// If another arm that goes to the same place did.
     Perhaps,
+    /// It reads better so, which says nothing of the others.
+    Alone,
     Yes,
 }
 
@@ -55,6 +57,8 @@ enum Stood {
 const SHORT: u32 = 3;
 const LONG: u32 = 20;
 const ARMS: u32 = 3;
+/// So many operations are a statement or two.
+const FEW: u32 = 12;
 
 impl Builder<'_, '_> {
     /// What a `return` gives, as [`Block::lands`] has it.
@@ -274,7 +278,7 @@ impl Builder<'_, '_> {
                         moved |= self.send(earlier.op, op.pc.0);
                         stood = Stood::Yes;
                     }
-                } else if chained < earlier.op || earlier.stood == Stood::Yes || sure && earlier.stood == Stood::Perhaps {
+                } else if chained < earlier.op || matches!(earlier.stood, Stood::Yes | Stood::Alone) || sure && earlier.stood == Stood::Perhaps {
                     self.ir.ops[earlier.op.index()].code = LOP_JUMP;
                     moved |= self.send(earlier.op, op.pc.0);
                 }
@@ -339,9 +343,9 @@ impl Builder<'_, '_> {
         let before = above(id);
         let alone = self.work.exits[before.index()] != NOWHERE && ir.op(before).form != Form::Step;
         // Behind the loop around it nothing is left but `last`. Who stores a
-        // variable and leaves says `break`, and who does nothing else too:
-        // `else break end`.
-        let leaves = if given == END { alone } else { self.work.variable[id.index()] };
+        // variable and leaves says `break`, and who does nothing else in an
+        // `else` too. For `if c then break end` the test itself would jump.
+        let leaves = if given == END { alone && ir.op(before).code == LOP_JUMP } else { self.work.variable[id.index()] };
         if leaves && exit != NOWHERE && self.first(exit) == last {
             return Stood::Yes;
         }
@@ -378,6 +382,18 @@ impl Builder<'_, '_> {
         let rest = reached - acts - 1;
         if ir.op(before).code == LOP_CLOSEUPVALS {
             Stood::No
+        } else if line(id) != 0 && matches!(ir.op(before).form, Form::Restored(_)) {
+            // Behind a copied function the line is one of that. An `elseif`
+            // starts with its test, on one line.
+            let next = self.first(ir.op(id).end.0);
+            let test = (next.index()..last.index()).find(|&at| self.work.exits[at] != NOWHERE);
+            if last.0 - id.0 <= FEW {
+                Stood::Alone
+            } else if test.is_some_and(|test| line(OpId(test as u32)) == line(next)) {
+                Stood::Perhaps
+            } else {
+                Stood::No
+            }
         } else if line(id) == 0 {
             match rest {
                 ..=SHORT => Stood::Yes,
@@ -432,6 +448,9 @@ impl Builder<'_, '_> {
             touch.at = OpId(at as u32);
             let word = Word::from(self.ir.word(touch.at));
             operands(self.ir.code, op, word.a, &mut touch);
+            if let Form::Restored(call) = op.form {
+                self.ir.restored[call as usize].results.iter().for_each(|reg| touch.write(reg.0));
+            }
             if op.code == LOP_RETURN && word.b > 1 {
                 touch.leave(word.a, word.b - 1);
             }

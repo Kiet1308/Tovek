@@ -23,3 +23,14 @@ fn the_fresh_literal_takes_the_variable_of_the_script() {
     assert!(source.starts_with("local print = print\n"), "{source}");
     assert!(source.contains("\ti += 1\n\n\tv[i] = function(p)\n\t\tprint(p)\n\tend\n"), "{source}");
 }
+
+/// Luau put the constant into the function and still gives it the variable, so
+/// that each turn makes another one. Without it all turns would share one. What
+/// is made once keeps the constant. Built with `luau-compile --binary -O1 -g2`.
+#[test]
+fn a_function_made_on_every_turn_keeps_the_variable_it_was_given() {
+    let bytecode = include_bytes!("fixtures/fresh_over_a_constant.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("return TRIES"), "{source}");
+    assert!(source.contains("return 4\n"), "{source}");
+}

@@ -127,6 +127,8 @@ struct Shape {
     iterated: bool,
     measured: bool,
     key: bool,
+    /// Asked for its type, whatever that may be.
+    probed: bool,
     /// What its fields are, of [`uses::SCREEN`] and so on.
     inner: u8,
     /// It has no fields but axes.
@@ -234,8 +236,14 @@ impl<'t> Namer<'t> {
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
         let (mut optional, mut read) = (0, 0);
+        let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
             shape.more |= !self.reckons(used);
+            if let Some(member) = self.member_text(used)
+                && let Some(owner) = api::owner(member)
+            {
+                owners.note(owner);
+            }
             match used.kind {
                 Kind::Inner => {
                     shape.inner |= used.slot;
@@ -270,6 +278,13 @@ impl<'t> Namer<'t> {
                 Kind::Operand if self.meets_a_vector(used) => {
                     shape.more = true;
                     best.offer("vector", 22);
+                }
+                // Whose hours are asked for.
+                Kind::Operand
+                    if matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Div | Binary::IDiv, right, .. }
+                        if used.slot == 0 && matches!(self.bare(right), Expr::Number(3600.0 | 86400.0))) =>
+                {
+                    best.offer("seconds", 35);
                 }
                 // `now - lastTime < x`.
                 Kind::Operand if self.bounds_a_time(used) => best.offer("duration", 42),
@@ -317,7 +332,7 @@ impl<'t> Namer<'t> {
                     // What a thing is the parent of says little of a variable
                     // that holds it.
                     if key == "Parent" && !parameter {
-                        said.vague.note("parent".into());
+                        best.offer("parent", 21);
                     } else if key != "__index" {
                         said.stored_under(key);
                     }
@@ -346,6 +361,15 @@ impl<'t> Namer<'t> {
                 _ => {}
             }
         }
+        if let Some(owner) = owners.on()
+            && !shape.object
+            && !matches!(self.is(binding.only), Is::Table)
+        {
+            // The parent of a script is its tool, if tools alone have what is
+            // used of it.
+            let place = best.0.as_ref().is_some_and(|own| matches!(&*own.name, "parent" | "child" | "descendant"));
+            best.offer(owner, if place { own::PARENT + 1 } else { 35 });
+        }
         shape.optional = optional > 1 && optional * 2 >= read;
         if let Some((name, rank)) = checked.on()
             && parameter
@@ -362,7 +386,7 @@ impl<'t> Namer<'t> {
         if said.stored == Agreed::Unseen
             && let Some(name) = said.vague.on()
         {
-            best.offer(name, 31);
+            best.offer(name, if parameter { SETTLED - 1 } else { 31 });
         }
         if let Some(name) = said.stored.on() {
             best.offer(name, 48);
@@ -408,6 +432,16 @@ impl<'t> Namer<'t> {
         }
     }
 
+    /// The field or the method of a variable a use is of.
+    fn member_text(&self, used: Use) -> Option<&'t str> {
+        match (used.kind, self.done(used)) {
+            (Kind::Field | Kind::FieldSet, Expr::Field { name, .. }) | (Kind::Receiver, Expr::Method { name, .. }) => {
+                Some(self.text(name))
+            }
+            _ => None,
+        }
+    }
+
     /// The documented word for the place a variable is passed at, `""` for
     /// none; and what else the call says of it.
     fn passed(&self, local: Local, used: Use, shape: &mut Shape, said: &mut Said, best: &mut Best) -> &'static str {
@@ -429,11 +463,29 @@ impl<'t> Namer<'t> {
                     &[]
                 }
                 "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
-                name => api::method_arguments(name, count.into()),
+                name => {
+                    // `label:SetColor(x)`.
+                    if count == 1
+                        && let Some(set) = words::of_setter(name)
+                    {
+                        said.stored_under(&set);
+                    }
+                    api::method_arguments(name, count.into())
+                }
             },
             Expr::Call { callee, count, .. } => {
                 let Some((library, name)) = own::member(self, callee) else { return "" };
                 let global = library.is_empty();
+                shape.probed |= global && matches!(name, "typeof" | "type");
+                if count == 1
+                    && !global
+                    && let Some(set) = words::of_setter(name)
+                {
+                    said.stored_under(&set);
+                }
+                if matches!(name, "error" | "warn" | "Error" | "Warn") && count == 1 {
+                    return "message";
+                }
                 shape.iterated |= slot == 0 && global && matches!(name, "pairs" | "next" | "ipairs");
                 shape.string |= slot == 0 && library == "string" && api::of_string(name);
                 // Loaded by what some call passes as text, it is a name.
@@ -477,7 +529,7 @@ impl<'t> Namer<'t> {
     }
 
     /// Whether a use takes a variable for a number.
-    fn reckons(&self, used: Use) -> bool {
+    pub(super) fn reckons(&self, used: Use) -> bool {
         match used.kind {
             Kind::Operand => !matches!(
                 self.tree.expr(used.node),
@@ -558,6 +610,9 @@ impl<'t> Namer<'t> {
         }
         if shape.any(CHARACTER) || shape.has(USER_ID | DISPLAY_NAME) {
             return best.offer("player", 44);
+        }
+        if shape.probed && shape.types == 0 {
+            return best.offer("value", 34);
         }
         if shape.instance {
             if typed == 0 {
