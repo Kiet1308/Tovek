@@ -338,11 +338,10 @@ impl Checker<'_, '_> {
         self.clock = clock;
         // Nothing to do where the program just goes on.
         if state != self.state || next != NONE {
-            let work = &mut *self.work;
-            for (at, slot) in work.now.iter_mut().enumerate() {
-                // What was declared on the way here is not there on a way past it.
-                *slot = work.kept[slots.range()].get(at).copied().unwrap_or(Slot { holds: LOST, done: 0 });
+            for at in 0..self.work.now.len() {
+                self.work.now[at] = self.arriving(slots, at);
             }
+            let work = &mut *self.work;
             if self.shares {
                 work.cells.clear();
                 work.cells.extend_from_slice(&work.kept_cells[cells.range()]);
@@ -354,7 +353,7 @@ impl Checker<'_, '_> {
             let State { slots, cells, clock } = self.work.states[state as usize];
             for at in 0..self.work.now.len() {
                 let now = self.work.now[at];
-                let other = self.work.kept[slots.range()].get(at).copied().unwrap_or(Slot { holds: LOST, done: 0 });
+                let other = self.arriving(slots, at);
                 if now != other {
                     let done = if now.done == 0 || other.done == 0 { now.done | other.done } else { now.done.min(other.done) };
                     self.work.now[at] = Slot { holds: self.meet(now.holds, other.holds), done };
@@ -374,6 +373,17 @@ impl Checker<'_, '_> {
             }
         }
         Ok(true)
+    }
+
+    /// What a variable holds on a way. A way over the question about a flag goes
+    /// past the declaration of the next flag, which stands right above it. Else
+    /// only the `continue` of a `repeat` goes past one, and there nothing is.
+    fn arriving(&self, slots: Span, at: usize) -> Slot {
+        let missing = || {
+            let flag = self.work.vars[self.work.slots[at].index()].values == 0;
+            Slot { holds: if flag { UNSET } else { LOST }, done: 0 }
+        };
+        self.work.kept[slots.range()].get(at).copied().unwrap_or_else(missing)
     }
 
     /// The joins of a block. Those of the blocks before are behind us.
