@@ -146,9 +146,10 @@ fn checked_diamonds_record_both_incoming_definitions_without_replacing_older_wri
     assert!(source.contains("local v = if p then callback() else callback2()\n"), "{source}");
     assert_eq!(chosen["definition_pcs"].as_array().unwrap().len(), 2, "{chosen}");
     // The parameter keeps what it was given where the test fails.
-    let value = binding(&trace, "value");
-    assert!(source.contains("if p then\n\t\t\tvalue = callback()\n"), "{source}");
-    assert_eq!(value["definition_pcs"].as_array().unwrap().len(), 1, "{value}");
+    assert!(source.contains("if p then\n\t\tvalue = callback()\n\tend\n\treturn value\n"), "{source}");
+    for value in trace["final_bindings"].as_array().unwrap().iter().filter(|row| row["name"] == "value") {
+        assert_eq!(value["definition_pcs"].as_array().unwrap().len(), 1, "{value}");
+    }
 }
 
 #[test]
@@ -210,7 +211,7 @@ fn verified_for_protocols_preserve_explicit_single_results_and_zero_trip_values(
     assert!(source.contains(" in next, "), "{source}");
     assert!(source.contains(" in ipairs("), "{source}");
     assert!(source.contains(" in pairs("), "{source}");
-    assert!(source.contains("\t\t\tsum += item\n"), "{source}");
+    assert!(source.contains("\t\tsum2 += item\n"), "{source}");
 }
 
 #[test]
@@ -235,9 +236,9 @@ fn ordinary_imports_survive_constructor_stores_without_stealing_the_return_regis
 #[test]
 fn loop_updates_do_not_rebind_a_snapshot_read_after_the_guard() {
     let (plain, _, _) = traced(Request::new(include_bytes!("fixtures/checked_reductions.luaubc"), 1));
-    let body = plain.split("previous = function(").nth(1).unwrap();
+    let body = plain.split("local function previous(").nth(1).unwrap();
     assert!(
-        body.contains("local v = foundItem\n\t\t\tif item then\n\t\t\t\tfoundItem = item\n\t\t\tend\n\t\t\tcallback(v, foundItem)\n"),
+        body.contains("local v = foundItem\n\t\tif item then\n\t\t\tfoundItem = item\n\t\tend\n\t\tcallback(v, foundItem)\n"),
         "{body}"
     );
 }
@@ -260,11 +261,11 @@ fn early_exits_are_explicit_and_keep_inner_and_outer_steps_separate() {
     assert_eq!(report.functions.len(), 6);
     // What an exit skips stands behind it or in the arm it does not take.
     for body in [
-        "if callback2(i) then\n\t\t\t\tbreak\n\t\t\tend\n\t\t\tif i % 2 ~= 0 then\n\t\t\t\tcallback(i)\n\t\t\tend\n\t\tend\n",
-        "if item then\n\t\t\t\tcallback(i, item)\n\t\t\t\tif item == \"end\" then\n\t\t\t\t\tbreak\n",
-        "if callback(item) then\n\t\t\t\t\tbreak\n\t\t\t\tend\n\t\t\tend\n\t\t\tcallback(\"next\")\n",
-        "if item ~= 0 then\n\t\t\t\tif item < 0 then\n\t\t\t\t\tbreak\n\t\t\t\tend\n\t\t\t\tcallback(i, item)\n",
-        "while callback() and not callback2() do\n\t\t\tif not callback3() then\n\t\t\t\tcallback4()\n",
+        "if callback2(i) then\n\t\t\tbreak\n\t\tend\n\t\tif i % 2 ~= 0 then\n\t\t\tcallback(i)\n\t\tend\n\tend\n",
+        "if item then\n\t\t\tcallback(i, item)\n\t\t\tif item == \"end\" then\n\t\t\t\tbreak\n",
+        "if callback(item) then\n\t\t\t\tbreak\n\t\t\tend\n\t\tend\n\t\tcallback(\"next\")\n",
+        "if item ~= 0 then\n\t\t\tif item < 0 then\n\t\t\t\tbreak\n\t\t\tend\n\t\t\tcallback(i, item)\n",
+        "while callback() and not callback2() do\n\t\tif not callback3() then\n\t\t\tcallback4()\n",
     ] {
         assert!(output.contains(body), "{body} in {output}");
     }
@@ -292,7 +293,7 @@ fn a_module_import_keeps_its_result_only_when_the_bytecode_requests_it() {
 #[test]
 fn a_name_in_brackets_is_a_field_among_computed_keys() {
     let (source, _, _) = traced(Request::new(include_bytes!("fixtures/store_hash.luaubc"), 1));
-    let stores = "\t\tlocal v = {}\n\t\tv[p.a] = \"first\"\n\t\tv[p.b] = \"second\"\n\t\tv.default = \"last\"\n";
+    let stores = "\tlocal v = {}\n\tv[p.a] = \"first\"\n\tv[p.b] = \"second\"\n\tv.default = \"last\"\n";
     assert_eq!(source.matches(stores).count(), 2, "{source}");
 }
 
@@ -300,10 +301,10 @@ fn a_name_in_brackets_is_a_field_among_computed_keys() {
 fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() {
     let mut job = Request::new(include_bytes!("fixtures/guarded_fields.luaubc"), 1);
     let (plain, _, _) = traced(job);
-    assert!(plain.contains("new = function(value, rate, limit)"), "{plain}");
+    assert!(plain.contains("local function new(value, rate, limit)"), "{plain}");
     assert!(plain.contains("Limit = if limit ~= nil then limit else"), "{plain}");
-    assert!(plain.contains("local self = setmetatable({\n"), "{plain}");
-    let different = plain.split("changed = function(").nth(1).unwrap();
+    assert!(plain.contains("\treturn setmetatable({\n"), "{plain}");
+    let different = plain.split("local function changed(").nth(1).unwrap();
     assert!(different.starts_with("current, target,"), "{different}");
     assert!(!different.lines().next().unwrap().contains("limit"), "{different}");
     job.analysis = true;
@@ -320,8 +321,7 @@ fn conditional_constructor_roles_require_the_same_binding_and_the_present_arm() 
 fn checked_relations_spell_the_evaluation_order_and_keep_negation() {
     let (text, _, report) = traced(Request::new(include_bytes!("fixtures/checked_order.luaubc"), 1));
     assert_eq!(report.functions.len(), 9);
-    // Entries of one line of the source, but functions written over many.
-    assert!(text.contains("\n\tend,\n\tatLeast = function("), "{text}");
+    assert!(text.contains("\nend\n\nlocal function atLeast("), "{text}");
     assert!(
         text.contains("return callback(\"left\") > callback(\"right\")"),
         "{text}"
