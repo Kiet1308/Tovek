@@ -104,8 +104,9 @@ impl Builder<'_, '_> {
     }
 
     /// The function a restored call names.
-    pub(super) fn called(&mut self, op: OpId, callee: Callee) -> Local {
+    pub(super) fn called(&mut self, op: OpId, call: &Restored) -> Local {
         let functions = &self.tree.functions;
+        let callee = call.callee;
         let found = match callee {
             Callee::Made(pc) => self.made(self.function, pc),
             Callee::Own => {
@@ -115,9 +116,17 @@ impl Builder<'_, '_> {
             Callee::Outer { home, pc } => {
                 let mut around = self.function;
                 loop {
+                    let before = functions[around.index()].pc;
                     around = functions[around.index()].parent;
-                    if functions[around.index()].proto == home.0 {
+                    let proto = functions[around.index()].proto;
+                    if proto == home.0 {
                         break self.made(around, pc);
+                    }
+                    // A copy of the code of `home` makes both functions too.
+                    let copies = self.program.creations(call.helper);
+                    let copies = copies.filter(|made| made.home.0 == proto && made.pc.0 < before);
+                    if let Some(found) = copies.last().and_then(|made| self.made(around, made.pc)) {
+                        break Some(found);
                     }
                     if around == FnId(0) {
                         break None;
