@@ -288,6 +288,7 @@ struct Namer<'t> {
     strings: &'t [&'t [u8]],
     census: Census<'t>,
     pool: Pool<'t>,
+    texts: Vec<Cell<Option<&'t str>>>,
     /// Beside [`Tree::locals`].
     named: Vec<Named>,
     /// Beside them: some rule asked for a name that was not known yet.
@@ -321,6 +322,7 @@ impl<'t> Namer<'t> {
             tree,
             strings,
             pool,
+            texts: vec![Cell::new(None); strings.len() + tree.texts.len()],
             named: vec![nothing; tree.locals.len()],
             waits: vec![false; tree.locals.len()],
             asked: Cell::new(false),
@@ -339,8 +341,15 @@ impl<'t> Namer<'t> {
         namer
     }
 
+    /// A text that is short enough to be a name, `""` for any other. Looked at
+    /// once, however often it is asked for.
     fn text(&self, text: Text) -> &'t str {
-        own::text(self.tree.text(self.strings, text))
+        let known = &self.texts[text.index()];
+        known.get().unwrap_or_else(|| {
+            let read = own::text(self.tree.text(self.strings, text));
+            known.set(Some(read));
+            read
+        })
     }
 
     /// An expression without its parentheses; what is not there is `nil`.
@@ -427,7 +436,7 @@ impl<'t> Namer<'t> {
     /// Whether something is loaded or a service.
     fn is_foreign(&self, value: Id) -> bool {
         self.behind(value).is_some_and(|value| {
-            own::loads(self, value) || matches!(self.is(value), Is::Method { name: b"GetService", .. })
+            own::loads(self, value) || matches!(self.is(value), Is::Method { name: "GetService", .. })
         })
     }
 
@@ -567,7 +576,7 @@ impl<'t> Namer<'t> {
     fn member_of_handle(&self, value: Id) -> Option<String> {
         let key = match self.is(value) {
             Is::Field { base, key } if self.is_handle(base) => key,
-            Is::Method { object, name: b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. }
+            Is::Method { object, name: "WaitForChild" | "FindFirstChild" | "FindFirstAncestor", .. }
                 if self.is_handle(object) =>
             {
                 match self.is(self.argument(value, 0)?) {
@@ -577,7 +586,6 @@ impl<'t> Namer<'t> {
             }
             _ => return None,
         };
-        let key = own::text(key);
         (words::type_like(key) && !words::builtin(key) && !matches!(key, "Parent" | "Value" | "Name" | "ClassName"))
             .then(|| key.to_owned())
     }
@@ -587,14 +595,13 @@ impl<'t> Namer<'t> {
         for _ in 0..16 {
             let name = match self.is(value) {
                 Is::Global(name) => {
-                    let name = own::text(name);
                     return matches!(name, "game" | "workspace" | "script" | "shared" | "plugin" | "_G")
                         || name.starts_with(words::upper);
                 }
                 Is::Variable => return self.called(value).is_some_and(|(name, _)| name.starts_with(words::upper)),
                 Is::Field { base, key } => {
                     value = base;
-                    own::text(key)
+                    key
                 }
                 _ => return false,
             };
@@ -694,7 +701,7 @@ impl<'t> Values<'t> for Namer<'t> {
     type Value = Id;
 
     fn is(&self, value: Id) -> Is<'t, Id> {
-        let text = |text| self.tree.text(self.strings, text);
+        let text = |text| self.text(text);
         match self.bare(value) {
             Expr::Nil => Is::Nil,
             Expr::True => Is::Boolean(true),
