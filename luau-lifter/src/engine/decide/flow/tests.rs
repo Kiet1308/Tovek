@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     deserializer::chunk::Chunk,
     engine::{
+        calls,
         decide::{self, control},
         input::Input,
         program::Program,
@@ -24,12 +25,14 @@ fn read(bytes: &[u8]) -> Chunk<'_> {
 
 /// Plan the function called so, derive its edges again and outline it. A lone
 /// letter is a statement or a test: `s`, `t`.
-fn outline(bytes: &[u8], name: &str) -> String {
+fn outline(bytes: &[u8], name: &str, put_back: bool) -> String {
     let chunk = read(bytes);
     let program = Program::new(&chunk, 1, false);
     let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
     let id = ProtoId((0..program.protos.len() as u32).find(named).expect("a function of this name"));
-    let ir = ssa::build(&program, id, &[], &mut ssa::Workspace::default()).expect("it can be built");
+    let mut values = ssa::Workspace::default();
+    let calls = if put_back { calls::recover(&program, &mut values) } else { Default::default() };
+    let ir = ssa::build(&program, id, calls.calls(id), &mut values).expect("it can be built");
     let (mut work, mut plan) = (decide::Workspace::default(), Plan::default());
     work.uncut(&ir);
     control(&program, &ir, &mut work, &mut plan).expect("it can be planned");
@@ -121,12 +124,12 @@ fn condition(plan: &Plan, id: NodeId) -> String {
 
 #[track_caller]
 fn shape(name: &str, wanted: &str) {
-    assert_eq!(outline(SHAPES, name), wanted);
+    assert_eq!(outline(SHAPES, name, false), wanted);
 }
 
 #[track_caller]
 fn past(name: &str, wanted: &str) {
-    assert_eq!(outline(PAST_CODE, name), wanted);
+    assert_eq!(outline(PAST_CODE, name, false), wanted);
 }
 
 #[test]
@@ -139,6 +142,36 @@ fn a_variable_that_was_there_is_not_handed_on() {
     // `max = max or min` would leave `min` out.
     shape("tested_before", "if((!t&t)){}return");
     shape("joined_before", "if(t){ss}else{s}if(t){}return");
+    // Something ran between the store and the test.
+    shape("used_between", "sif(!t){}return");
+    shape("tested_both_ways", "if(t){if(!t){s}}sreturn");
+}
+
+#[test]
+fn a_store_on_a_line_above_the_test_is_a_statement() {
+    shape("stored_above_the_test", "if(!t){}return");
+}
+
+#[test]
+fn a_call_put_back_has_no_line_that_tells_anything() {
+    assert_eq!(outline(PAST_CODE, "call_in_a_choice", true), "[((t&t)|v)]sreturn");
+}
+
+#[test]
+fn a_store_that_one_way_takes_along_is_no_operand() {
+    shape("stored_on_one_way", "if(t){if(t){return}}return");
+    shape("loaded_on_one_way", "if(t){if(t){return}}return");
+    shape("read_behind_the_loop", "loop{sif(!t){break}s}return");
+}
+
+#[test]
+fn a_value_the_arm_reads_is_no_part_of_its_condition() {
+    shape("read_in_the_arm", "if(t){if(t){s}}return");
+}
+
+#[test]
+fn either_side_of_a_condition_can_be_negated() {
+    shape("not_or", "if((!t|t)){s}return");
 }
 
 #[test]
@@ -159,6 +192,7 @@ fn a_continue_in_a_repeat_runs_the_test() {
 #[test]
 fn of_loops_that_begin_together_the_inner_has_the_test() {
     shape("loops_that_begin_together", "repeat{while(t){s}}until(t)return");
+    shape("out_of_loops_that_begin_together", "loop{while(t){s}break}sreturn");
 }
 
 #[test]
@@ -181,6 +215,7 @@ fn a_table_is_one_operand_with_the_choices_in_it() {
     shape("table_that_holds_a_choice", "[((t&t)|v)]return");
     shape("condition_of_a_choice", "if((t&t)){s}else{s}return");
     shape("loop_condition", "while((t&!t)){s}return");
+    shape("choice_below_a_boolean", "[(t&(t&v))]return");
 }
 
 #[test]
@@ -194,6 +229,18 @@ fn an_empty_arm_stays_in_its_chain() {
 }
 
 #[test]
+fn arms_with_more_than_a_value_are_statements() {
+    shape("arms_behind_a_statement", "if(t){s}else{if(t){}else{}}return");
+}
+
+#[test]
+fn what_an_arm_jumps_past_is_its_else() {
+    shape("arm_before_a_return", "if(t){ss}else{s}return");
+    // The arm ends with a `continue`, and tests in it go past the `else`.
+    shape("continue_behind_a_way_out", "for{if(t){if(t){if(t){s}else{scontinue}}else{scontinue}}else{s}s}return");
+}
+
+#[test]
 fn a_test_without_arms_is_kept() {
     shape("both_ways", "if(t){}return");
 }
@@ -203,6 +250,8 @@ fn what_an_exit_skips_runs_under_a_flag() {
     past("found_in_a_loop", "for{if(t){set0}}unless0{s}sreturn");
     // Out of two arms: the rest of each.
     past("nested", "if(t){sif(t){sset0}unless0{s}}unless0{s}sreturn");
+    // A `continue` would leave out what stands above the test in its block.
+    past("to_the_end_of_a_repeat", "repeat{if(t){if(t){sset0}unless0{s}}unless0{s}s}until(t)return");
 }
 
 #[test]
