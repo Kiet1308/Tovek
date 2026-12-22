@@ -83,7 +83,8 @@ fn misread(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
     let mut found = names::misread(&tree, &names, &chunk.string_table);
     let types = |tree: &tree::Tree| {
         let text = |at: u32| {
-            at.checked_sub(1).map(|at| String::from_utf8_lossy(tree.text(&chunk.string_table, tree::Text(at))).into_owned())
+            at.checked_sub(1)
+                .map(|at| String::from_utf8_lossy(tree.text(&chunk.string_table, tree::Text(at))).into_owned())
         };
         let results = tree.functions.iter().map(|function| text(function.returns));
         results.chain(tree.locals.iter().map(|local| text(local.annotation))).collect::<Vec<_>>()
@@ -95,8 +96,17 @@ fn misread(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
 
 fn own(program: &Program, ir: &Ir) -> String {
     let values = (0..ir.values.len() as u32).map(ValueId).filter(|&value| ir.maker(value).is_some());
-    values.filter_map(|value| {
-        let own = names::meaningful(program, ir, value, &|_| None)?;
-        Some(format!("p{} pc {} r{}: {} {}\n", ir.proto, ir.op(ir.maker(value)?).pc.0, ir.value(value).reg.0, own.name, own.rank))
-    }).collect()
+    values
+        .filter_map(|value| {
+            let own = names::meaningful(program, ir, value, &|_| None)?;
+            Some(format!(
+                "p{} pc {} r{}: {} {}\n",
+                ir.proto,
+                ir.op(ir.maker(value)?).pc.0,
+                ir.value(value).reg.0,
+                own.name,
+                own.rank
+            ))
+        })
+        .collect()
 }

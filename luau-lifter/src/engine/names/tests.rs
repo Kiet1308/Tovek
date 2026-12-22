@@ -20,7 +20,13 @@ struct Done {
 
 fn run(source: &'static str, script: Option<&str>, unique: bool) -> Done {
     let mut program = parse(source);
-    let chunk = Chunk { version: 14, string_table: program.strings.clone(), functions: Vec::new(), main: 0, userdata_type_names: Vec::new() };
+    let chunk = Chunk {
+        version: 14,
+        string_table: program.strings.clone(),
+        functions: Vec::new(),
+        main: 0,
+        userdata_type_names: Vec::new(),
+    };
     let start = Instant::now();
     let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique });
     let took = start.elapsed();
@@ -128,8 +134,14 @@ fn modules_keep_their_spelling() {
         ("local a = require(\"./Util/init.luau\") print(a)", "Util"),
         ("local a = require(x:FindFirstChild(name)) print(a)", "module"),
         ("local a = game:GetService(\"Players\") print(a)", "Players"),
-        ("local a = require(script.loader).load(script) local b = a(\"Maid\") local c = b.new() print(c)", "loaded Maid maid"),
-        ("local a = _G[script] print(a) local b = a.import(script, script.Parent, \"rx\", \"rx-binder\") print(b)", "TS RxBinder"),
+        (
+            "local a = require(script.loader).load(script) local b = a(\"Maid\") local c = b.new() print(c)",
+            "loaded Maid maid",
+        ),
+        (
+            "local a = _G[script] print(a) local b = a.import(script, script.Parent, \"rx\", \"rx-binder\") print(b)",
+            "TS RxBinder",
+        ),
     ]);
 }
 
@@ -204,7 +216,10 @@ fn variables_that_change_have_a_role() {
         ("local a = os.clock() f() local b = os.clock() - a print(b, b)", "startTime elapsed"),
         ("local a = false for _, b in x do if b then a = true break end end print(a)", "found _ v"),
         ("local a for _, b in crops do if b.Ripe then a = b break end end print(a)", "foundCrop _ crop"),
-        ("local a, b = math.huge for _, c in crops do local d = c.Size if d < a then a = d b = c end end print(a, b)", "minSize foundCrop _ crop size"),
+        (
+            "local a, b = math.huge for _, c in crops do local d = c.Size if d < a then a = d b = c end end print(a, b)",
+            "minSize foundCrop _ crop size",
+        ),
         ("local a local function f(b) if b.Speed ~= a then a = b.Speed end end f()", "speed f p"),
         ("local a sig.Stopped:Once(function() a = true end) print(a)", "stopped"),
         ("local a = false local function f() if a then return end a = true wait(1) a = false end f()", "debounce f"),
@@ -224,7 +239,10 @@ fn text_made_for_an_error_is_a_message() {
 fn tables_are_named_by_what_is_in_them() {
     check_all(&[
         ("local a = {} for _, b in x do local c = b.Model table.insert(a, c) end print(a)", "models _ v model"),
-        ("local a = {} for b in x do local c = b.Model local d = b.Owner a[d] = c end print(a)", "modelsByOwner k model owner"),
+        (
+            "local a = {} for b in x do local c = b.Model local d = b.Owner a[d] = c end print(a)",
+            "modelsByOwner k model owner",
+        ),
         ("local a = {} for b in x do a[b.Id] = true end print(a)", "idSet k"),
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = y.Ended:Connect(f) print(a)", "connections"),
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "v"),
@@ -375,7 +393,10 @@ fn calls_name_parameters() {
 #[test]
 fn functions_name_results() {
     check("local function f() local a = x.Track return a end local b = f() print(b)", "f track track");
-    check("local function f(a, b) return a:FindFirstChild(b) end local c = f(x, \"Drop\") print(c)", "f x childName drop");
+    check(
+        "local function f(a, b) return a:FindFirstChild(b) end local c = f(x, \"Drop\") print(c)",
+        "f x childName drop",
+    );
     check("local function f() return x.Track end local b = f() print(b)", "f track");
     check("local function f() if y then return x.Track end return x.Other end local b = f() print(b)", "f v");
 }
@@ -427,7 +448,10 @@ fn a_recorded_name_may_hide_one_that_is_done() {
 
 #[test]
 fn guesses_never_hide_each_other() {
-    check("local a = x.Part do local b = y.Part print(b) end do local b = z.Part print(b) end print(a)", "part part2 part2");
+    check(
+        "local a = x.Part do local b = y.Part print(b) end do local b = z.Part print(b) end print(a)",
+        "part part2 part2",
+    );
     check("do local a = x.Part print(a) end local b = y.Part print(b)", "part part");
     check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 v4 v4");
 }
@@ -446,14 +470,20 @@ fn a_global_keeps_its_name_only_where_it_is_used() {
 #[test]
 fn a_taken_name_is_told_apart_by_what_it_belongs_to() {
     check("local a = x.light local b = self._light print(a, b)", "light _light");
-    check("local a = x.RootPart local b = x.Position local c = a.Position print(a, b, c)", "rootPart position rootPartPosition");
+    check(
+        "local a = x.RootPart local b = x.Position local c = a.Position print(a, b, c)",
+        "rootPart position rootPartPosition",
+    );
     check("local a = x.Folder local b = a and a:FindFirstChild(\"Client\") print(a, b)", "folder folderClient");
     check("local a = x.ClientModel local b = x.Model local c = a.Model print(a, b, c)", "clientModel model model2");
 }
 
 #[test]
 fn the_head_of_a_script_keeps_the_spelling_of_members() {
-    check("local a = game:GetService(\"ReplicatedStorage\") local b = a:WaitForChild(\"Shared\") print(b)", "ReplicatedStorage Shared");
+    check(
+        "local a = game:GetService(\"ReplicatedStorage\") local b = a:WaitForChild(\"Shared\") print(b)",
+        "ReplicatedStorage Shared",
+    );
     check("local a = Enum.KeyCode print(a)", "KeyCode");
     check("local a = x.Humanoid print(a)", "humanoid");
     check("local function f() local a = Enum.KeyCode print(a) end f()", "f keyCode");
@@ -485,23 +515,48 @@ fn no_name_twice_in_a_file() {
 #[test]
 fn spellings() {
     for (raw, expected) in [
-        ("UIListLayout", "uiListLayout"), ("ID", "id"), ("IDs", "ids"), ("NPCsFolder", "npcsFolder"), ("CFrame", "cframe"),
-        ("UDim2", "udim2"), ("DEFAULT_BRUSH", "DEFAULT_BRUSH"), ("HTTP2", "HTTP2"), ("MAX_retryCount", "MAX_retryCount"),
-        ("_queuedReject", "queuedReject"), ("_x", "_x"), ("2d", "_2d"), ("a b", "ab"),
+        ("UIListLayout", "uiListLayout"),
+        ("ID", "id"),
+        ("IDs", "ids"),
+        ("NPCsFolder", "npcsFolder"),
+        ("CFrame", "cframe"),
+        ("UDim2", "udim2"),
+        ("DEFAULT_BRUSH", "DEFAULT_BRUSH"),
+        ("HTTP2", "HTTP2"),
+        ("MAX_retryCount", "MAX_retryCount"),
+        ("_queuedReject", "queuedReject"),
+        ("_x", "_x"),
+        ("2d", "_2d"),
+        ("a b", "ab"),
     ] {
         assert_eq!(words::camel(raw).as_deref(), Some(expected), "{raw}");
     }
     for raw in ["", "end", "self", "_", "%"] {
         assert_eq!(words::camel(raw), None, "{raw}");
     }
-    for (many, one) in [("crops", Some("crop")), ("entries", Some("entry")), ("status", None), ("movies", None), ("boxes", Some("box")),
-        ("children", Some("child")), ("MAIL_KEYS", Some("mailKey")), ("pointList", Some("point")), ("zoneIdToZoneObj", Some("zoneObj"))] {
+    for (many, one) in [
+        ("crops", Some("crop")),
+        ("entries", Some("entry")),
+        ("status", None),
+        ("movies", None),
+        ("boxes", Some("box")),
+        ("children", Some("child")),
+        ("MAIL_KEYS", Some("mailKey")),
+        ("pointList", Some("point")),
+        ("zoneIdToZoneObj", Some("zoneObj")),
+    ] {
         assert_eq!(words::element(many).as_deref(), one, "{many}");
     }
     assert!(words::builtin("math") && !words::builtin("task"));
     // Longer than any name.
-    check(concat!("local a = x.", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa print(a)"), "v");
+    check(
+        concat!(
+            "local a = x.",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa print(a)"
+        ),
+        "v",
+    );
 }
 
 /// The checks do not depend on the rules they check.
@@ -515,10 +570,14 @@ fn misread_names_are_found() {
         ("local function a() print(foo) end", [Some("foo"), None], "foo is a global behind a variable"),
     ] {
         let mut program = parse(source);
-        let of = names.iter().flatten().map(|name| {
-            program.tree.texts.push((*name).into());
-            Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
-        }).collect();
+        let of = names
+            .iter()
+            .flatten()
+            .map(|name| {
+                program.tree.texts.push((*name).into());
+                Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
+            })
+            .collect();
         assert_eq!(misread(&program.tree, &Names { of }, &program.strings).join("; "), found, "{source}");
     }
 }
@@ -533,7 +592,10 @@ fn thousands_of_everything() {
         many(20_000, "local a! = f() print(a) "),
         "local t = {} ".to_owned() + &many(20_000, "local a = x.Part t[a] = a "),
         "local function f(p) return p end ".to_owned() + &many(20_000, "local a = f(x.Part) print(a) "),
-        "local function f(p) ".to_owned() + &many(10_000, "if p then return p.Part end ") + "end " + &many(10_000, "local a = f(x) print(a) "),
+        "local function f(p) ".to_owned()
+            + &many(10_000, "if p then return p.Part end ")
+            + "end "
+            + &many(10_000, "local a = f(x) print(a) "),
         "local T = {} T.__index = T ".to_owned() + &many(10_000, "function T.a(p) p:a() end ") + "setmetatable({}, T)",
         many(10_000, "do local T = {} T.__index = T function T.a(p) p.b = 1 end setmetatable({ c = 1 }, T) end "),
         many(10_000, "foo = function(p) return math.floor(p) end "),

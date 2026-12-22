@@ -13,8 +13,20 @@ pub(super) struct Parsed {
 pub(super) fn parse(source: &'static str) -> Parsed {
     let mut parser = Parser { rest: source, tree: Tree::default(), strings: Vec::new(), scope: Vec::new() };
     parser.tree.functions.push(Function {
-        proto: u32::MAX, parent: FnId(0), pc: 0, method: false, native: false, unnamed: false, parameters: List::EMPTY,
-        captures: List::EMPTY, returns: 0, vararg: true, body: List::EMPTY, name: 0, lines: Lines::default(), restored: 0,
+        proto: u32::MAX,
+        parent: FnId(0),
+        pc: 0,
+        method: false,
+        native: false,
+        unnamed: false,
+        parameters: List::EMPTY,
+        captures: List::EMPTY,
+        returns: 0,
+        vararg: true,
+        body: List::EMPTY,
+        name: 0,
+        lines: Lines::default(),
+        restored: 0,
     });
     let body = parser.block();
     parser.space();
@@ -30,8 +42,10 @@ struct Parser {
     scope: Vec<(&'static str, Local)>,
 }
 
-const KEYWORDS: [&str; 21] = ["and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local",
-    "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"];
+const KEYWORDS: [&str; 21] = [
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local", "nil", "not", "or",
+    "repeat", "return", "then", "true", "until", "while",
+];
 
 impl Parser {
     fn space(&mut self) {
@@ -46,7 +60,11 @@ impl Parser {
 
     fn at(&mut self, token: &str) -> bool {
         self.space();
-        if token.starts_with(|c: char| c.is_ascii_alphabetic()) { self.word() == token } else { self.rest.starts_with(token) }
+        if token.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            self.word() == token
+        } else {
+            self.rest.starts_with(token)
+        }
     }
 
     fn eat(&mut self, token: &str) -> bool {
@@ -217,7 +235,8 @@ impl Parser {
             return statement;
         }
         if self.eat("return") {
-            let none = matches!(self.word(), "end" | "else" | "elseif" | "until") || self.rest.is_empty() || self.at(";");
+            let none =
+                matches!(self.word(), "end" | "else" | "elseif" | "until") || self.rest.is_empty() || self.at(";");
             return Stmt::Return(if none { List::EMPTY } else { self.values() });
         }
         if self.eat("break") {
@@ -266,13 +285,25 @@ impl Parser {
             self.suffixed()
         };
         const OPERATORS: [(&str, u8, Binary); 14] = [
-            ("==", 3, Binary::Equal), ("~=", 3, Binary::NotEqual), ("<=", 3, Binary::LessEqual), (">=", 3, Binary::GreaterEqual),
-            ("<", 3, Binary::Less), (">", 3, Binary::Greater), ("..", 4, Binary::Concat), ("+", 5, Binary::Add),
-            ("-", 5, Binary::Sub), ("*", 6, Binary::Mul), ("//", 6, Binary::IDiv), ("/", 6, Binary::Div), ("%", 6, Binary::Mod),
+            ("==", 3, Binary::Equal),
+            ("~=", 3, Binary::NotEqual),
+            ("<=", 3, Binary::LessEqual),
+            (">=", 3, Binary::GreaterEqual),
+            ("<", 3, Binary::Less),
+            (">", 3, Binary::Greater),
+            ("..", 4, Binary::Concat),
+            ("+", 5, Binary::Add),
+            ("-", 5, Binary::Sub),
+            ("*", 6, Binary::Mul),
+            ("//", 6, Binary::IDiv),
+            ("/", 6, Binary::Div),
+            ("%", 6, Binary::Mod),
             ("^", 8, Binary::Pow),
         ];
         loop {
-            if let Some((word, rank)) = [("or", 1), ("and", 2)].into_iter().find(|&(word, rank)| rank > above && self.at(word)) {
+            if let Some((word, rank)) =
+                [("or", 1), ("and", 2)].into_iter().find(|&(word, rank)| rank > above && self.at(word))
+            {
                 let mut values = vec![left];
                 while self.eat(word) {
                     values.push(self.expression(rank));
@@ -281,8 +312,11 @@ impl Parser {
                 left = self.push(if word == "or" { Expr::Or(list) } else { Expr::And(list) });
                 continue;
             }
-            let Some(&(token, rank, op)) = OPERATORS.iter().find(|&&(token, rank, _)| rank > above && self.at(token)
-                && !self.at("..=") && !self.at("+=") && !self.at("-=") && !self.at("*=")) else { return left };
+            let Some(&(token, rank, op)) = OPERATORS.iter().find(|&&(token, rank, _)| {
+                rank > above && self.at(token) && !self.at("..=") && !self.at("+=") && !self.at("-=") && !self.at("*=")
+            }) else {
+                return left;
+            };
             self.want(token);
             let right = self.expression(rank);
             left = self.push(Expr::Binary { op, left, right });
@@ -316,7 +350,10 @@ impl Parser {
                 let name = self.text(name);
                 let args = self.arguments();
                 value = self.push(Expr::Method { object: value, name, args: args.start, count: args.len as u16 });
-            } else if self.at("(") || self.at("!(") || self.at("{") && matches!(self.tree.expr(value), Expr::Method { .. }) {
+            } else if self.at("(")
+                || self.at("!(")
+                || self.at("{") && matches!(self.tree.expr(value), Expr::Method { .. })
+            {
                 let marks = CallMarks { restored: self.eat("!"), ..CallMarks::default() };
                 let args = self.arguments();
                 value = self.push(Expr::Call { callee: value, args: args.start, count: args.len as u16, marks });
@@ -368,7 +405,11 @@ impl Parser {
         if self.eat("(") {
             let value = self.expression(0);
             self.want(")");
-            return if matches!(self.tree.expr(value), Expr::Call { .. } | Expr::Method { .. }) { self.push(Expr::One(value)) } else { value };
+            return if matches!(self.tree.expr(value), Expr::Call { .. } | Expr::Method { .. }) {
+                self.push(Expr::One(value))
+            } else {
+                value
+            };
         }
         if self.eat("\"") {
             let end = self.rest.find('"').expect("a closing quote");
@@ -398,10 +439,13 @@ impl Parser {
                 self.want("]");
                 self.want("=");
                 Key::Value(key)
-            } else if self.rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !KEYWORDS.contains(&self.word()) && {
-                self.name();
-                self.at("=") && !self.at("==")
-            } {
+            } else if self.rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && !KEYWORDS.contains(&self.word())
+                && {
+                    self.name();
+                    self.at("=") && !self.at("==")
+                }
+            {
                 let end = start.len() - self.rest.trim_start().len();
                 let name = self.text(start[..end].trim());
                 self.want("=");

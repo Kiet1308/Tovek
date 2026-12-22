@@ -131,7 +131,8 @@ impl Speller<'_, '_> {
             let (text, time) = self.namer.census.globals[at];
             let word = &mut words[text.index()];
             if *word == UNSEEN {
-                *word = self.namer.pool.spelled(text, self.namer.tree.text(self.namer.strings, text)).unwrap_or(NO_NAME);
+                *word =
+                    self.namer.pool.spelled(text, self.namer.tree.text(self.namer.strings, text)).unwrap_or(NO_NAME);
             }
             if *word == NO_NAME {
                 missing = true;
@@ -148,10 +149,16 @@ impl Speller<'_, '_> {
             self.block("vector");
             self.block("Vector3");
         }
-        let mut recorded: Vec<_> = self.namer.census.order.iter().filter_map(|local| {
-            let named = self.namer.named[local.index()];
-            (named.rank >= FUNCTION).then(|| (named.name, self.namer.census.bindings[local.index()].visible))
-        }).collect();
+        let mut recorded: Vec<_> = self
+            .namer
+            .census
+            .order
+            .iter()
+            .filter_map(|local| {
+                let named = self.namer.named[local.index()];
+                (named.rank >= FUNCTION).then(|| (named.name, self.namer.census.bindings[local.index()].visible))
+            })
+            .collect();
         globals.sort_unstable();
         recorded.sort_unstable();
         for (at, &(name, _)) in globals.iter().enumerate() {
@@ -176,7 +183,9 @@ impl Speller<'_, '_> {
         let visible = self.namer.census.bindings[local.index()].visible;
         while let Some(open) = self.open.pop_if(|open| open.end < visible) {
             self.name(open.name).holder = open.outer;
-            if let Some((base, number)) = open.counted && !self.unique {
+            if let Some((base, number)) = open.counted
+                && !self.unique
+            {
                 let next = &mut self.name(base).next;
                 *next = number.min(*next);
             }
@@ -196,7 +205,9 @@ impl Speller<'_, '_> {
         }
         if name.holder != 0 {
             let uses = self.namer.census.uses(Local(name.holder - 1));
-            let hidden = uses.get(uses.partition_point(|used| used.at < binding.visible)).is_none_or(|used| used.at > binding.end);
+            let hidden = uses
+                .get(uses.partition_point(|used| used.at < binding.visible))
+                .is_none_or(|used| used.at > binding.end);
             if !recorded || !hidden {
                 return false;
             }
@@ -240,11 +251,15 @@ impl Speller<'_, '_> {
             return None;
         }
         let head = match self.namer.is(binding.only) {
-            Is::Call { callee, count: 1 } => own::loads(self.namer, binding.only)
-                || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require")),
-            Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => {
-                self.namer.arguments(binding.only).first().is_some_and(|&name| matches!(self.namer.tree.expr(name), Expr::String(_)))
+            Is::Call { callee, count: 1 } => {
+                own::loads(self.namer, binding.only)
+                    || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require"))
             }
+            Is::Method { name: b"GetService" | b"WaitForChild" | b"FindFirstChild" | b"FindFirstAncestor", .. } => self
+                .namer
+                .arguments(binding.only)
+                .first()
+                .is_some_and(|&name| matches!(self.namer.tree.expr(name), Expr::String(_))),
             Is::Field { .. } => true,
             _ => false,
         };
@@ -281,14 +296,17 @@ impl Speller<'_, '_> {
             }
         }
         // `Humanoid` in the head of a script, where that is taken.
-        if self.namer.keeps_spelling(local) && let Some(other) = words::camel(&name) {
+        if self.namer.keeps_spelling(local)
+            && let Some(other) = words::camel(&name)
+        {
             base = self.namer.pool.word(other);
             if self.free(base, local, false) {
                 return self.take(local, base, None);
             }
         }
         if binding.only != NONE {
-            for other in [self.private(binding.only, &name), self.qualified(binding.only, &name)].into_iter().flatten() {
+            for other in [self.private(binding.only, &name), self.qualified(binding.only, &name)].into_iter().flatten()
+            {
                 let word = self.namer.pool.word(other);
                 if self.free(word, local, false) {
                     return self.take(local, word, None);
@@ -333,6 +351,7 @@ impl Speller<'_, '_> {
 
 /// Names a number is as good for as anything.
 fn vague(name: &str) -> bool {
-    super::weak(name) || words::generated(name)
+    super::weak(name)
+        || words::generated(name)
         || matches!(name, "_" | "i" | "j" | "k" | "n" | "x" | "y" | "fn" | "key" | "values" | "item")
 }

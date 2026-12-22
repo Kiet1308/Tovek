@@ -21,10 +21,23 @@ pub(in crate::engine) enum Is<'a, V> {
     /// A variable: what is in it may change.
     Variable,
     Global(&'a [u8]),
-    Field { base: V, key: &'a [u8] },
-    Index { base: V, key: V },
-    Call { callee: V, count: usize },
-    Method { object: V, name: &'a [u8], count: usize },
+    Field {
+        base: V,
+        key: &'a [u8],
+    },
+    Index {
+        base: V,
+        key: V,
+    },
+    Call {
+        callee: V,
+        count: usize,
+    },
+    Method {
+        object: V,
+        name: &'a [u8],
+        count: usize,
+    },
     /// With its name in the bytecode.
     Function(Option<&'a [u8]>),
     Table,
@@ -148,7 +161,8 @@ pub(super) fn collection<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<S
     let got = |getter: &str| {
         let name = ["GetAll", "getAll", "Get", "get"].iter().find_map(|verb| getter.strip_prefix(verb))?;
         // What an `IsA` on them says is better.
-        (name.starts_with(words::upper) && !matches!(name, "Children" | "Descendants")).then(|| words::uncapitalized(name))
+        (name.starts_with(words::upper) && !matches!(name, "Children" | "Descendants"))
+            .then(|| words::uncapitalized(name))
     };
     match of.is(value) {
         Is::Variable => of.called(value).filter(|(name, _)| !words::generated(name)).map(|(name, _)| name.to_owned()),
@@ -221,7 +235,9 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         _ => None,
     };
     if count == 1 {
-        if let Some(name) = name && words::loader(name) {
+        if let Some(name) = name
+            && words::loader(name)
+        {
             let loaded = match string(of, first) {
                 Some(path) if !name.eq_ignore_ascii_case("require") || path.contains(':') => words::of_loaded(path),
                 _ if name.eq_ignore_ascii_case("require") => module(of, first?),
@@ -233,7 +249,8 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         }
         // `local load = require(loader).load(script)`, then `load("Maid")`.
         if let Some(path) = string(of, first)
-            && words::type_like(path) && matches!(of.is(of.behind(callee).unwrap_or(callee)), Is::Call { .. })
+            && words::type_like(path)
+            && matches!(of.is(of.behind(callee).unwrap_or(callee)), Is::Call { .. })
         {
             return own(path.to_owned(), 70);
         }
@@ -253,7 +270,11 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         | Some(("string", "lower" | "upper"))
         | Some(("table", "freeze"))
         | Some(("", "peek" | "tonumber" | "tostring"))
-            if count == 1 && let Some(own) = inner(first) => return Some(own),
+            if count == 1
+                && let Some(own) = inner(first) =>
+        {
+            return Some(own);
+        }
         Some(("math", "clamp")) if count == 3 => return inner(first).or_else(|| own("clamped", 30)),
         Some(("", "assert")) => return inner(first),
         Some(("", "typeof" | "type")) if count == 1 => return own("typeName", 60),
@@ -273,18 +294,26 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         Some((_, "useRef" | "createRef")) => return own("ref", 50),
         Some((_, "scoped" | "innerScope" | "deriveScope")) => return own("scope", 60),
         // The value kept under a key: `config.get(instance, "EmitDelay", 0)`.
-        Some((library, "get" | "Get")) if library != ""
-            && let Some(name) = only_string(of, value, count).and_then(words::of_lookup) => return own(name, 60),
+        Some((library, "get" | "Get"))
+            if library != ""
+                && let Some(name) = only_string(of, value, count).and_then(words::of_lookup) =>
+        {
+            return own(name, 60);
+        }
         Some(("math" | "os" | "bit32" | "utf8" | "coroutine", _)) => return None,
         _ => {}
     }
     if let Is::Field { base, key } = of.is(callee) {
         let key = text(key);
-        if key == "new" || key.starts_with("from") || key.starts_with("From")
+        if key == "new"
+            || key.starts_with("from")
+            || key.starts_with("From")
             || matches!(key, "Angles" | "lookAt" | "lookAlong")
         {
             // `Instance.new("Part")` is a part, `Color3.new(...)` a color.
-            if key == "new" && let Some(name) = string(of, first).and_then(words::camel) {
+            if key == "new"
+                && let Some(name) = string(of, first).and_then(words::camel)
+            {
                 return own(name, 60);
             }
             return constructed(of, base);
@@ -345,8 +374,11 @@ fn constructed<'a, S: Values<'a>>(of: &S, class: S::Value) -> Option<Own> {
 pub(super) fn only_a_type<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
     match of.is(value) {
         Is::Call { callee, .. } => match of.is(callee) {
-            Is::Field { base, key } => matches!(of.is(base), Is::Global(_))
-                && (key == b"new" || key.starts_with(b"from")) && string(of, of.argument(value, 0)).is_none(),
+            Is::Field { base, key } => {
+                matches!(of.is(base), Is::Global(_))
+                    && (key == b"new" || key.starts_with(b"from"))
+                    && string(of, of.argument(value, 0)).is_none()
+            }
             _ => false,
         },
         _ => false,
@@ -382,7 +414,12 @@ pub(super) fn loads<'a, S: Values<'a>>(of: &S, value: S::Value) -> bool {
 }
 
 fn method<'a, S: Values<'a>>(
-    of: &S, value: S::Value, object: S::Value, method: &str, count: usize, depth: usize,
+    of: &S,
+    value: S::Value,
+    object: S::Value,
+    method: &str,
+    count: usize,
+    depth: usize,
 ) -> Option<Own> {
     let first = of.argument(value, 0);
     let literal = string(of, first);
@@ -391,7 +428,11 @@ fn method<'a, S: Values<'a>>(
         if matches!(method, "GetService" | "extend") {
             return made(words::pascal(name), 70);
         }
-        if method.starts_with("FindFirst") || method.starts_with("WaitFor") || method == "GetAttribute" || method == "New" {
+        if method.starts_with("FindFirst")
+            || method.starts_with("WaitFor")
+            || method == "GetAttribute"
+            || method == "New"
+        {
             return made(words::camel(name), 60);
         }
         if method == "IsA" {
@@ -408,19 +449,27 @@ fn method<'a, S: Values<'a>>(
         "FindFirstChild" | "WaitForChild" if count != 0 => return own("child", 50),
         // A container gives back what it was given: `trove:Add(Instance.new("Part"))`.
         "Add" | "add" | "Give" | "give" => return inner(first?),
-        "Wait" if count == 0 && let Is::Field { key, .. } = of.is(object)
-            && let Some(added) = text(key).strip_suffix("Added").filter(|added| !added.is_empty()) => {
+        "Wait"
+            if count == 0
+                && let Is::Field { key, .. } = of.is(object)
+                && let Some(added) = text(key).strip_suffix("Added").filter(|added| !added.is_empty()) =>
+        {
             return made(words::camel(added), 60);
         }
         "format" => return own("text", 40),
         "sub" | "gsub" | "rep" | "reverse" => return own("text", 26),
         "split" | "Split" => return own("parts", 60),
         "lower" | "upper" if count == 0 => return inner(object).or_else(|| own("text", 26)),
-        "Get" | "get" if let Some(name) = only_string(of, value, count).and_then(words::of_lookup) => return own(name, 60),
+        "Get" | "get" if let Some(name) = only_string(of, value, count).and_then(words::of_lookup) => {
+            return own(name, 60);
+        }
         _ => {}
     }
     let looks_up = ["Get", "Wait", "Find", "Load", "Fetch", "Require"].iter().any(|verb| method.starts_with(verb));
-    if count == 1 && looks_up && let Some(key) = literal {
+    if count == 1
+        && looks_up
+        && let Some(key) = literal
+    {
         if matches!(key, "Data" | "data") {
             return own("data", 60);
         }
@@ -432,7 +481,10 @@ fn method<'a, S: Values<'a>>(
         return made(words::camel(words::unqualified(got)), 60);
     }
     // `state:KeyOf(t, "InputType")`.
-    if method.len() > 2 && (method.ends_with("Of") || method.ends_with("By")) && let Some(key) = only_string(of, value, count) {
+    if method.len() > 2
+        && (method.ends_with("Of") || method.ends_with("By"))
+        && let Some(key) = only_string(of, value, count)
+    {
         return made(words::camel(key), 60);
     }
     let made = words::made_by(&words::uncapitalized(words::public(method))).is_some();
@@ -450,7 +502,10 @@ fn connection<'a, S: Values<'a>>(of: &S, signal: S::Value) -> String {
         }
         _ => None,
     };
-    event.filter(|event| event.starts_with(|c: char| c.is_ascii_alphabetic()) && event.bytes().all(|b| b.is_ascii_alphanumeric()))
+    event
+        .filter(|event| {
+            event.starts_with(|c: char| c.is_ascii_alphabetic()) && event.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
         .and_then(|event| words::camel(&(words::uncapitalized(&event) + "Connection")))
         .unwrap_or_else(|| "connection".to_owned())
 }
@@ -474,7 +529,9 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
                     b"Z" | b"z" => Some("dz"),
                     _ => None,
                 };
-                if a == b && let Some(axis) = axis {
+                if a == b
+                    && let Some(axis) = axis
+                {
                     return own(axis, 60);
                 }
             }
@@ -504,7 +561,11 @@ fn binary<'a, S: Values<'a>>(of: &S, op: Binary, left: S::Value, right: S::Value
                         Is::Method { name: b"GetAttribute", .. } => string(of, of.argument(subject, 0))?,
                         _ => return None,
                     };
-                    return if truth == (op == Binary::Equal) { made(words::camel(key.trim_start_matches('_')), 58) } else { None };
+                    return if truth == (op == Binary::Equal) {
+                        made(words::camel(key.trim_start_matches('_')), 58)
+                    } else {
+                        None
+                    };
                 }
             }
             if op == Binary::Equal { is_item(of, left, right) } else { None }
@@ -538,8 +599,13 @@ fn halved<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
         return own("midpoint".to_owned() + &shared, 36);
     }
     let name = words::camel(name(value)?)?;
-    let vague = matches!(words::uncounted(&name), "vector" | "number" | "value" | "data" | "object" | "item" | "result");
-    if vague || words::generated(&name) || name.len() > 32 { None } else { own("half".to_owned() + &words::capitalized(&name), 36) }
+    let vague =
+        matches!(words::uncounted(&name), "vector" | "number" | "value" | "data" | "object" | "item" | "result");
+    if vague || words::generated(&name) || name.len() > 32 {
+        None
+    } else {
+        own("half".to_owned() + &words::capitalized(&name), 36)
+    }
 }
 
 /// `direction == Enum.FillDirection.Horizontal` is `isHorizontal`, `state ==
@@ -550,10 +616,15 @@ fn is_item<'a, S: Values<'a>>(of: &S, left: S::Value, right: S::Value) -> Option
             Is::Field { base, key: kind } if of.is(base) == Is::Global(b"Enum") => (text(kind), text(key)),
             _ => return None,
         },
-        Is::String(item) if item.len() >= 3 && !matches!(of.is(left), Is::String(_) | Is::Number(_)) => ("", text(item)),
+        Is::String(item) if item.len() >= 3 && !matches!(of.is(left), Is::String(_) | Is::Number(_)) => {
+            ("", text(item))
+        }
         _ => return None,
     };
-    if item.len() > 24 || !item.starts_with(|c: char| c.is_ascii_alphabetic()) || !item.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if item.len() > 24
+        || !item.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !item.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
         return None;
     }
     let kind = if item.len() < 3 { words::capitalized(kind) } else { String::new() };
@@ -577,8 +648,11 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
         _ => return None,
     };
     let name = if name.contains('_') { words::of_title(name) } else { words::camel(name) }?;
-    (rank >= 40 && !super::weak(&name) && !words::generated(&name)
-        && !matches!(name.as_str(), "self" | "script" | "game" | "workspace" | "parent" | "_")).then_some(name)
+    (rank >= 40
+        && !super::weak(&name)
+        && !words::generated(&name)
+        && !matches!(name.as_str(), "self" | "script" | "game" | "workspace" | "parent" | "_"))
+    .then_some(name)
 }
 
 /// `source` and `name` as one name, unless that says something twice or gets
@@ -597,8 +671,22 @@ fn guarded_child<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Own> {
         return None;
     }
     let child = words::camel(string(of, of.argument(value, 0))?)?;
-    let vague = matches!(child.as_str(), "client" | "server" | "main" | "frame" | "container" | "holder" | "wrapper"
-        | "object" | "model" | "folder" | "root" | "gui" | "ui");
+    let vague = matches!(
+        child.as_str(),
+        "client"
+            | "server"
+            | "main"
+            | "frame"
+            | "container"
+            | "holder"
+            | "wrapper"
+            | "object"
+            | "model"
+            | "folder"
+            | "root"
+            | "gui"
+            | "ui"
+    );
     if vague { own(qualified(&source(of, value)?, &child)?, 63) } else { None }
 }
 
@@ -611,10 +699,14 @@ pub(in crate::engine) fn result<'a, S: Values<'a>>(of: &S, value: S::Value, slot
             ("", protected @ ("pcall" | "xpcall")) if slot == 1 => {
                 let called = of.argument(value, 0)?;
                 let name = match of.is(called) {
-                    Is::Global(b"require") if count > 1 => module(of, of.argument(value, 1 + usize::from(protected == "xpcall"))?),
+                    Is::Global(b"require") if count > 1 => {
+                        module(of, of.argument(value, 1 + usize::from(protected == "xpcall"))?)
+                    }
                     Is::Field { key, .. } => {
                         let key = text(key);
-                        key.strip_prefix("Get").or_else(|| key.strip_prefix("Find")).filter(|rest| !rest.is_empty())
+                        key.strip_prefix("Get")
+                            .or_else(|| key.strip_prefix("Find"))
+                            .filter(|rest| !rest.is_empty())
                             .and_then(|got| words::camel(words::unqualified(got)))
                     }
                     _ => None,
