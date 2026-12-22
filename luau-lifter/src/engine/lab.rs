@@ -52,12 +52,13 @@ fn printed(chunk: &Chunk, body: &ast::Block) -> Result<String, String> {
 static TIMES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 static NAMING: AtomicU64 = AtomicU64::new(0);
+static HOT: AtomicU64 = AtomicU64::new(0);
 
 /// What a mode measured on all files so far.
 pub fn report() -> Option<String> {
     let naming = NAMING.swap(0, Relaxed);
     if naming != 0 {
-        return Some(format!("names {:.1} ms", naming as f64 / 1e6));
+        return Some(format!("names {:.1} ms, again {:.1} ms", naming as f64 / 1e6, HOT.swap(0, Relaxed) as f64 / 1e6));
     }
     let [old, new] = TIMES.each_ref().map(|time| time.load(Relaxed) as f64 / 1e6);
     (new > 0.0).then(|| format!("old printer {old:.1} ms, new {new:.1} ms: {:.2} times as fast", old / new))
@@ -96,8 +97,16 @@ fn renamed(chunk: &Chunk, body: &ast::Block) -> Result<(super::tree::Tree, names
     tree.locals.iter_mut().for_each(|local| local.annotation = 0);
     SCRIPT.with_borrow(|script| {
         let start = Instant::now();
-        let names = names::assign(&mut tree, &names::Input { chunk, script: script.as_deref(), unique: false });
+        let mut names = names::assign(&mut tree, &names::Input { chunk, script: script.as_deref(), unique: false });
         NAMING.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+        if std::env::var_os("HOT").is_some() {
+            let best = (0..9).map(|_| {
+                let start = Instant::now();
+                names = names::assign(&mut tree, &names::Input { chunk, script: script.as_deref(), unique: false });
+                start.elapsed().as_nanos() as u64
+            }).min().unwrap_or(0);
+            HOT.fetch_add(best, Relaxed);
+        }
         Ok((tree, names))
     })
 }

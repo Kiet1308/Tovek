@@ -316,7 +316,10 @@ impl<'t> Namer<'t> {
                 Some(Step::Concat) => joins += 1,
                 Some(Step::Extreme(kind, value)) if !self.is_constant(value) => {
                     extreme.note(kind);
-                    noun.note(own::name(self, value).map(|own| own.name.into_owned()));
+                    noun.note(match self.local(value) {
+                        Some(source) => Some(self.name(source)).filter(|&(name, rank)| rank != 0 && !vague(name)).map(|(name, _)| name.to_owned()),
+                        None => own::name(self, value).map(|own| own.name.into_owned()),
+                    });
                 }
                 Some(_) => others += 1,
                 None => match self.bare(store.node) {
