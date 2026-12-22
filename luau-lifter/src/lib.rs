@@ -2573,9 +2573,7 @@ mod v11_fixtures {
             ..Default::default()
         };
         let output = decompile(&build_chunk(6, 1, &[], &[root], 0), 1, None).unwrap();
-        assert!(output.contains("function(p, p2, ...)"), "{output}");
-        assert!(output.contains("return p, p2, ..."), "{output}");
-        assert!(output.trim_end().ends_with("end)(...)"), "{output}");
+        assert_eq!(output, "local v, v2 = ...\nreturn v, v2, select(3, ...)");
     }
 
     #[test]
@@ -2851,12 +2849,14 @@ mod v11_fixtures {
 
     #[test]
     fn late_global_callee_without_fastpcall_stays_ordered() {
-        // Explicit late lookup keeps argument snapshots without FASTPCALL metadata too.
+        // What is read for an argument may put another function in its place,
+        // where the host lets it.
         let strings = ["g", "h", "k", "pcall"];
         let blob = build_chunk(14, 3, &strings, &[fastpcall_proto(false)], 0);
-        let out = decompile(&blob, 1, None).expect("chunk must decompile");
-        assert_ne!(out.trim(), "return pcall(g, h.k)", "got: {out}");
-        assert!(out.contains("pcall("), "got: {out}");
+        assert_eq!(decompile(&blob, 1, None).unwrap(), "return pcall(g, h.k)");
+        let settings = crate::EngineOptions::default().with_libraries(crate::Libraries::Replaceable);
+        let out = crate::try_decompile_bytecode_with_settings(&blob, 1, None, settings).unwrap();
+        assert_eq!(out, "local g = g\nlocal k = h.k\nreturn pcall(g, k)");
     }
 
     #[test]
@@ -3359,8 +3359,8 @@ mod v11_fixtures {
     }
 
     #[test]
-    fn v11_newclassmember_lifts_to_field_assign() {
-        // local t = {}; t.method = 5; return t
+    fn v11_newclassmember_is_refused() {
+        // A member of a class is no field, and nothing else in Luau's grammar yet.
         let proto = Proto {
             max_stack: 2,
             words: vec![
@@ -3375,8 +3375,7 @@ mod v11_fixtures {
             ..Default::default()
         };
         let blob = build_chunk(11, 1, &["method"], &[proto], 0);
-        let out = decompile(&blob, 1, None).expect("NEWCLASSMEMBER chunk must deserialize+lift");
-        assert!(out.contains("method"), "member name must appear: {out:?}");
+        assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: an operation that is no statement");
     }
 
     #[test]
@@ -3449,8 +3448,8 @@ mod v11_fixtures {
             ..Default::default()
         };
         let blob = build_chunk(10, 1, &["method"], &[proto], 0);
-        let out = decompile(&blob, 1, None).expect("v10 NEWCLASSMEMBER chunk must deserialize");
-        assert!(out.contains("method"), "got: {out:?}");
+        // Refused for the class, not for bytes read as something else.
+        assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: an operation that is no statement");
     }
 
     #[test]
