@@ -271,6 +271,9 @@ pub(in crate::engine) struct Tree {
     /// in the order of the calls. [`RECEIVER`] stands for the object of a
     /// method that was made on a line above the method's name.
     pub parts: Vec<(Id, u32, u32)>,
+    /// The calls that were put back, in the order of their expressions, and the
+    /// function each calls.
+    pub restored: Vec<(Id, FnId)>,
     pub arms: Vec<Arm>,
     pub stmts: Vec<Stmt>,
     pub stmt_lines: Vec<Lines>,

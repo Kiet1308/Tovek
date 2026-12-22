@@ -115,9 +115,15 @@ fn check(artifact: &DecompileArtifact, report: &EngineReport) -> Value {
     let mut counted: BTreeMap<usize, usize> = BTreeMap::new();
     for place in rows(&calls["occurrences"]) {
         let event = &rows(&calls["events"])[number(&place["event_id"])];
-        let callee = bindings[place["current_callee_binding"].as_str().unwrap()]["name"].as_str().unwrap();
         let shown = at(&place["span"]);
-        assert!(shown.starts_with(&format!("{callee}(")) && shown.ends_with(')'), "{shown}");
+        let (callee, _) = shown.split_once('(').expect("a call");
+        assert!(shown.ends_with(')'), "{shown}");
+        // A function of a table is called through it.
+        match place["current_callee_binding"].as_str() {
+            Some(callee_id) => assert_eq!(bindings[callee_id]["name"], callee),
+            None => assert!(callee.contains('.'), "{shown}"),
+        }
+        assert!(report.calls.by_helper.iter().any(|row| row.helper == callee), "{shown}");
         *counted.entry(number(&event["callee_prototype"])).or_default() += 1;
     }
     let mut by_helper: BTreeMap<usize, usize> = BTreeMap::new();
@@ -131,6 +137,9 @@ fn check(artifact: &DecompileArtifact, report: &EngineReport) -> Value {
         report.calls.total() != 0,
         "calls are put back and nothing says so"
     );
+    // Each function says how many of them are its own.
+    let said = |comment: &Value| comment["text"].as_str().unwrap().split_once(" equivalent call")?.0.parse::<usize>().ok();
+    assert_eq!(comments.iter().filter_map(said).sum::<usize>(), report.calls.total(), "{text}");
 
     assert_eq!(number(&trace["summary"]["final_bindings"]), bindings.len());
     assert_eq!(number(&trace["summary"]["introduced"]), introduced);

@@ -119,8 +119,8 @@ impl Builder<'_, '_> {
         Some((FnId(function as u32), table))
     }
 
-    /// The function a restored call names.
-    pub(super) fn called(&mut self, op: OpId, call: &Restored) -> Local {
+    /// The function a restored call names, and the variable that has it.
+    pub(super) fn called(&mut self, op: OpId, call: &Restored) -> (FnId, Local) {
         let functions = &self.tree.functions;
         let callee = call.callee;
         let found = match callee {
@@ -156,13 +156,12 @@ impl Builder<'_, '_> {
         };
         let Some((function, holder)) = found else {
             self.fail(op, "a function without a name to call it by");
-            return Local(0);
+            return (FnId(0), Local(0));
         };
-        self.work.called.push(function);
         if !matches!(callee, Callee::Made(_)) {
             self.tree.locals[holder.index()].captured = true;
         }
-        holder
+        (function, holder)
     }
 
     /// The prototype every call through this expression runs.

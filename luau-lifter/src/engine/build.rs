@@ -118,8 +118,6 @@ pub(in crate::engine) struct Workspace {
     /// Tables whose functions calls put back name: the function that makes it,
     /// the word there, and the variable.
     tables: Vec<(FnId, Pc, Local)>,
-    /// The functions the restored calls of this function name.
-    called: Vec<FnId>,
     lost: lost::Lost,
 }
 
@@ -132,6 +130,10 @@ impl Mark {
             tree.exprs.len(), tree.args.len(), tree.items.len(), tree.parts.len(), tree.arms.len(), tree.stmts.len(),
             tree.bindings.len(), tree.locals.len(), tree.functions.len(), tree.vectors.len(), tree.texts.len(),
         ])
+    }
+
+    fn exprs(&self) -> usize {
+        self.0[0]
     }
 
     /// Takes everything out again that was written since.
@@ -150,6 +152,7 @@ impl Mark {
         tree.functions.truncate(functions);
         tree.vectors.truncate(vectors);
         tree.texts.truncate(texts);
+        tree.restored.truncate(tree.restored.partition_point(|&(call, _)| (call.0 as usize) < exprs));
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
         work.holder.truncate(functions);
@@ -244,7 +247,8 @@ pub(in crate::engine) fn function<'a>(
         return Err(fault);
     }
     tree.functions[function.index()].body = body;
-    for called in work.called.drain(..) {
+    let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
+    for &(_, called) in &tree.restored[calls..] {
         tree.functions[called.index()].restored += 1;
     }
     Ok(())
@@ -258,7 +262,6 @@ impl Builder<'_, '_> {
         work.open.clear();
         work.list.clear();
         work.bare = None;
-        work.called.clear();
         work.built.clear();
         work.built.resize(ir.values.len(), NONE);
         work.packs.clear();

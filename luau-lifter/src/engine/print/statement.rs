@@ -49,7 +49,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if at != range.start {
                 self.newline();
                 let told = self.blank_before(at, range.end, line);
-                if told.unwrap_or_else(|| above || self.reads_apart(at)) {
+                if told.unwrap_or_else(|| self.stands_apart(at, above)) {
                     self.newline();
                 } else {
                     tight = told.is_none() && !self.leads(at - 1, at);
@@ -127,14 +127,17 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.source.blank_between(at - 1, line, 0)
     }
 
-    /// Whether a blank line above a statement reads better, where nothing says
-    /// what the source has.
-    fn reads_apart(&self, at: usize) -> bool {
+    /// The same where the source does not tell. `above`: the statement before
+    /// became an `if`.
+    fn stands_apart(&self, at: usize, above: bool) -> bool {
         // `function T.stop() end` in a row.
-        !(self.is_stub(at - 1) && self.is_stub(at))
-            && (self.is_large(at - 1)
-                || self.is_large(at) && !self.leads(at - 1, at)
-                || self.ends_imports(at - 1, at))
+        if self.is_stub(at - 1) && self.is_stub(at) {
+            return false;
+        }
+        above
+            || self.is_large(at - 1)
+            || self.is_large(at) && !self.leads(at - 1, at)
+            || self.ends_imports(at - 1, at)
     }
 
     /// What goes over several lines reads better with blank lines around it:

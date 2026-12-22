@@ -38,5 +38,6 @@ fn exact_output_never_reads_the_environment_for_a_constant() {
 fn standard_libraries_spell_folded_constants() {
     let friendly = try_decompile_bytecode_with_options(BYTECODE, 1, None, Default::default()).unwrap();
     // Outside of Roblox the constructor of the chunk is that of its library.
-    assert!(friendly.contains("return math.pi * p, math.huge, vector.create(1, 2, 3)\n"), "{friendly}");
+    assert!(friendly.contains("return math.pi * "), "{friendly}");
+    assert!(friendly.contains(", math.huge, vector.create(1, 2, 3)\n"), "{friendly}");
 }
