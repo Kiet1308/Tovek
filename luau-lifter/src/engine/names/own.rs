@@ -576,7 +576,7 @@ pub(super) fn source<'a, S: Values<'a>>(of: &S, value: S::Value) -> Option<Strin
         Is::Field { key, .. } => (text(key), 60),
         _ => return None,
     };
-    let name = words::camel(name)?;
+    let name = if name.contains('_') { words::of_title(name) } else { words::camel(name) }?;
     (rank >= 40 && !super::weak(&name) && !words::generated(&name)
         && !matches!(name.as_str(), "self" | "script" | "game" | "workspace" | "parent" | "_")).then_some(name)
 }
