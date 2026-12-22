@@ -197,12 +197,14 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
     let source = luau_lifter::Request::new(include_bytes!("fixtures/arguments_seen_in_parts.luaubc"), 1).execute().unwrap().source;
     for call in [
         // `band(by, 0xFFFF)` and `rshift(by, 16)`; `0 * first` stands behind the rest.
-        " = widen(#entries, 7, 2246822535) -- inferred equivalent call\n",
-        " = widen(0, v, 3) -- inferred equivalent call\n",
+        " = widen(#v, 7, 2246822535) -- inferred equivalent call\n",
+        " = widen(0, v2, 3) -- inferred equivalent call\n",
         "\nflags(80, \"small\") -- inferred equivalent call\n",
         // `300 + i` is `i + 300` where the compiler knows both for numbers.
-        "\nplace(300, tostring(v)) -- inferred equivalent call\n",
-        "\nplace(#entries, \"a longer name\")\n",
+        "\nplace(300, tostring(v2)) -- inferred equivalent call\n",
+        "\nplace(#v, \"a longer name\")\n",
+        // What shows says it, before anything made up.
+        "\nshow(\"\") -- inferred equivalent call\nshow(nil) -- inferred equivalent call\nshow(\"done\")",
     ] {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -223,6 +225,20 @@ fn a_choice_with_an_upvalue_is_one_with_a_register_in_the_copy() {
     ] {
         assert!(source.contains(call), "{call}\n{source}");
     }
+}
+
+/// A copy starts with what sets up the first local of the function, not with
+/// the first operation that does something: `local value = first` stood above
+/// the call. `luau-compile --binary -O2 -g2 restored_from_the_first_local.luau`
+#[test]
+fn a_copy_starts_with_the_first_local_of_the_function() {
+    let source = luau_lifter::Request::new(include_bytes!("fixtures/restored_from_the_first_local.luaubc"), 1).execute().unwrap().source;
+    let calls = "\tlocal greeting = shout(person.name) -- inferred equivalent call\n\
+                 \tlocal chosen = pick(first, second) -- inferred equivalent call\n\
+                 \tlocal all = total(second, first) -- inferred equivalent call\n";
+    assert!(source.contains(calls), "{source}");
+    let own = "\tlocal kept = person.name\n\tprint(shout(kept), kept) -- inferred equivalent call\n";
+    assert!(source.contains(own), "{source}");
 }
 
 /// Native code records where a variable lives from above its initializer. That

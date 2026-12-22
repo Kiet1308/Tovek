@@ -31,3 +31,14 @@ flags(#store, "other")
 place(300, tostring(a))
 place(#store, "a longer name")
 print(store[301], store[302], #store)
+
+-- `false` would do the same as `""`, but nobody would write it.
+local function show(text: string?)
+	store.visible = text ~= nil
+	store.text = text or ""
+end
+
+show("")
+show(nil)
+show("done")
+print(store.visible, store.text)

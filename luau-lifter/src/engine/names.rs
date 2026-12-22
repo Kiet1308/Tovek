@@ -612,6 +612,12 @@ impl<'t> Namer<'t> {
                     value = base;
                     key
                 }
+                Is::Method { name: "GetService", .. } => return true,
+                Is::Method { object, name: "WaitForChild" | "FindFirstChild", .. } => {
+                    let key = self.argument(value, 0).map(|key| self.is(key));
+                    value = object;
+                    if let Some(Is::String(key)) = key { key } else { return false }
+                }
                 _ => return false,
             };
             if !name.starts_with(words::upper) {
