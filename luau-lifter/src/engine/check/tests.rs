@@ -258,6 +258,21 @@ fn a_literal_has_its_entries_in_order() {
     });
 }
 
+#[test]
+fn items_behind_a_statement_are_stores() {
+    // `local t = {}  t[1] = f()` for `{ f() }`, but not with all results.
+    let apart = |ir: &Ir, plan: &mut Plan| {
+        let table = nth(ir, LOP_NEWTABLE, 0);
+        plan.acts[nth(ir, LOP_SETLIST, 0).index()] = Act::Statement;
+        plan.literals[0].entries.end = plan.literals[0].entries.start;
+        plan.literals[0].last = table;
+        let var = plan.variable[made(ir, table).index()];
+        plan.vars[var.index()].home = Home::At(table);
+    };
+    assert_eq!(said(PLANS, "listed", apart), Ok(()));
+    refused("open", "an operation that is no statement", apart);
+}
+
 /// `a, b = b, a` as one statement, whatever the planner makes of it.
 fn swapped(ir: &Ir, plan: &mut Plan) {
     let [first, second] = [nth(ir, LOP_MOVE, 1), nth(ir, LOP_MOVE, 2)];
