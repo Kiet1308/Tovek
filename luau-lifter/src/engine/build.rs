@@ -10,6 +10,7 @@
 
 mod call;
 mod closure;
+mod folded;
 mod hints;
 mod lines;
 mod select;
@@ -106,10 +107,47 @@ pub(in crate::engine) struct Workspace {
     bare: Option<Id>,
     // ---- of the whole tree
     hints: hints::Hints,
+    folded: folded::Folded,
     /// Beside [`Tree::locals`]: the one function it ever holds.
     holds: Vec<FnId>,
     /// Beside [`Tree::functions`]: the variable that holds it.
     holder: Vec<Local>,
+    /// The functions the restored calls of this function name.
+    called: Vec<FnId>,
+}
+
+/// How long the arrays of a tree are.
+struct Mark([usize; 11]);
+
+impl Mark {
+    fn of(tree: &Tree) -> Self {
+        Self([
+            tree.exprs.len(), tree.args.len(), tree.items.len(), tree.parts.len(), tree.arms.len(), tree.stmts.len(),
+            tree.bindings.len(), tree.locals.len(), tree.functions.len(), tree.vectors.len(), tree.texts.len(),
+        ])
+    }
+
+    /// Takes everything out again that was written since.
+    fn restore(&self, tree: &mut Tree, work: &mut Workspace) {
+        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts] = self.0;
+        tree.exprs.truncate(exprs);
+        tree.expr_lines.truncate(exprs);
+        tree.args.truncate(args);
+        tree.items.truncate(items);
+        tree.parts.truncate(parts);
+        tree.arms.truncate(arms);
+        tree.stmts.truncate(stmts);
+        tree.stmt_lines.truncate(stmts);
+        tree.bindings.truncate(bindings);
+        tree.locals.truncate(locals);
+        tree.functions.truncate(functions);
+        tree.vectors.truncate(vectors);
+        tree.texts.truncate(texts);
+        work.closed.truncate(stmts);
+        work.holds.truncate(locals);
+        work.holder.truncate(functions);
+        work.hints.forget(Local(locals as u32));
+    }
 }
 
 const NO_FUNCTION: FnId = FnId(u32::MAX);
@@ -123,6 +161,7 @@ impl Workspace {
         self.holds.clear();
         self.holder.clear();
         self.hints.clear();
+        self.folded.clear();
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
         // So that the lines are not empty where the chunk has some.
@@ -158,6 +197,7 @@ pub(super) struct Builder<'x, 'a> {
 
 /// Writes a function that [`closure::declare`] or [`Workspace::begin`] put into
 /// the tree. The functions it makes stand behind all others then, in order.
+/// Nothing is left of one that cannot be written.
 pub(in crate::engine) fn function<'a>(
     program: &'a Program<'a>,
     ir: &Ir<'a>,
@@ -166,6 +206,7 @@ pub(in crate::engine) fn function<'a>(
     tree: &mut Tree,
     work: &mut Workspace,
 ) -> Result<(), Fault> {
+    let mark = Mark::of(tree);
     let mut builder = Builder {
         program,
         ir,
@@ -187,11 +228,15 @@ pub(in crate::engine) fn function<'a>(
     }
     builder.enter(BlockId(ir.blocks.len() as u32));
     let body = builder.close_block(0, Around::Function);
-    builder.tree.functions[function.index()].body = body;
-    match builder.fault {
-        Some(fault) => Err(fault),
-        None => Ok(()),
+    if let Some(fault) = builder.fault {
+        mark.restore(tree, work);
+        return Err(fault);
     }
+    tree.functions[function.index()].body = body;
+    for called in work.called.drain(..) {
+        tree.functions[called.index()].restored += 1;
+    }
+    Ok(())
 }
 
 impl Builder<'_, '_> {
@@ -202,6 +247,7 @@ impl Builder<'_, '_> {
         work.open.clear();
         work.list.clear();
         work.bare = None;
+        work.called.clear();
         work.built.clear();
         work.built.resize(ir.values.len(), NONE);
         work.packs.clear();
@@ -218,6 +264,7 @@ impl Builder<'_, '_> {
             work.numbers.resize(plan.vars.len(), f64::NAN);
         }
         work.locals.clear();
+        work.folded.start(ir, &self.tree.bindings[self.tree.functions[self.function.index()].captures.range()]);
         work.before.clear();
         work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;
@@ -715,8 +762,9 @@ impl Builder<'_, '_> {
     /// The lines of the words of an operation.
     pub(super) fn lines(&self, op: OpId) -> Lines {
         let mut lines = Lines::default();
-        if !self.ir.lines.is_empty() {
-            let op = self.ir.op(op);
+        let op = self.ir.op(op);
+        // The words of a call put back have the lines of the function called.
+        if !self.ir.lines.is_empty() && !matches!(op.form, Form::Restored(_)) {
             self.ir.lines[op.pc.index()..op.end.index()].iter().for_each(|&line| lines.include(Lines::at(line)));
         }
         lines

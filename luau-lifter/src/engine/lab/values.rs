@@ -58,7 +58,7 @@ fn planned(
     let program = Program::new(chunk, key, false);
     let (mut values, mut work) = (ssa::Workspace::default(), decide::Workspace::default());
     let (mut out, mut failed) = (String::new(), None);
-    let recovered = if restore { calls::recover(&program, &mut values) } else { Default::default() };
+    let recovered = if restore { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
     for id in 0..chunk.functions.len() as u32 {
         let ir = ssa::build(&program, ProtoId(id), recovered.calls(ProtoId(id)), &mut values)
             .map_err(|fault| said(id, fault))?;

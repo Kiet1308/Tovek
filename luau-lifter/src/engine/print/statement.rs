@@ -179,7 +179,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         };
         match (&self.tree.bindings[names.range()], self.tree.list(targets), self.tree.list(values)) {
             (&[name], &[target], &[value]) => {
-                self.tree.expr(target) == Expr::Local(name) && matches!(self.tree.expr(value), Expr::Function(_))
+                self.tree.expr(target) == Expr::Local(name) && self.names_its_function(value)
             }
             _ => false,
         }
@@ -508,6 +508,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.put("end");
             self.newline();
             self.gives(taker, other)?;
+        } else if matches!(taker, Taker::Declared(_)) && self.tree.expr(other) == Expr::Nil {
+            self.put("end");
+            self.newline();
         } else {
             self.put("else");
             self.newline();
@@ -625,7 +628,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.comma(at != 0);
             let last = at + 1 == shown;
             if last && shown == all.len() {
-                self.filling_value(value)?;
+                self.last_value(value)?;
             } else {
                 let many = matches!(
                     self.tree.expr(self.tree.bare(value)),
@@ -743,7 +746,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if matches!(self.tree.expr(value), Expr::Function(_)) && at < targets {
                 self.function(value, Kind::Assigned, spans.get(at).cloned().unwrap_or_default())?;
             } else if at + 1 == values.len() && targets > values.len() {
-                self.filling_value(value)?;
+                self.last_value(value)?;
             } else if targets == 1 && values.len() == 1 {
                 self.hanging(value)?;
             } else {

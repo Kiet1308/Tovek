@@ -97,21 +97,22 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         if self.trying() && self.out.len() + text.len() / 4 > self.limit {
             return Err(Stop::Over);
         }
+        let start = self.out.len();
         self.byte(b'"');
-        let utf8 = text.is_ascii() || std::str::from_utf8(text).is_ok();
+        let utf8 = std::str::from_utf8(text).ok();
         let mut done = 0;
         let mut at = 0;
         while at < text.len() {
-            let byte = text[at];
-            // The control characters above ASCII are two bytes, the first C2.
-            let end = match byte {
-                b' '..=b'~' if byte != b'"' && byte != b'\\' => 0,
-                0x80.. if utf8 && !(byte == 0xC2 && text[at + 1] < 0xA0) => 0,
-                0xC2 if utf8 => at + 2,
-                _ => at + 1,
+            let (end, shown) = match (text[at], utf8) {
+                (byte @ b' '..=b'~', _) => (at + 1, byte != b'"' && byte != b'\\'),
+                (0x80.., Some(text)) => {
+                    let c = text[at..].chars().next().expect("one starts here");
+                    (at + c.len_utf8(), !hides(c))
+                }
+                _ => (at + 1, false),
             };
-            if end == 0 {
-                at += 1;
+            if shown {
+                at = end;
                 continue;
             }
             self.out.extend_from_slice(&text[done..at]);
@@ -122,15 +123,15 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         }
         self.out.extend_from_slice(&text[done..]);
         self.byte(b'"');
-        if utf8 && !text.is_ascii() {
-            self.widened(text);
+        if utf8.is_some() && !text.is_ascii() {
+            self.widened(start);
         }
         Ok(())
     }
 
-    /// Text of several bytes to a character is on the current line.
-    fn widened(&mut self, text: &[u8]) {
-        let wide = text.iter().filter(|&&byte| continues(byte)).count();
+    /// The current line has characters of several bytes from `start` on.
+    fn widened(&mut self, start: usize) {
+        let wide = self.out[start..].iter().filter(|&&byte| continues(byte)).count();
         self.at.wide += wide;
         if self.trying() {
             self.limit += wide;
@@ -140,6 +141,8 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     /// Binary data over several lines: `\z` skips the space that follows it.
     fn wrapped(&mut self, text: &[u8]) {
         let indented = 4 * (self.at.level + 1);
+        // However deep it stands, or every byte would get a line and its tabs.
+        let width = WIDTH.max(indented + GROUP);
         let mut column = self.column() + 1;
         self.byte(b'"');
         for (at, &byte) in text.iter().enumerate() {
@@ -150,7 +153,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             }
             let length = self.out.len() - start;
             column += length;
-            if column + 2 > WIDTH {
+            if column + 2 > width {
                 self.out.truncate(start);
                 self.put("\\z");
                 self.newline();
@@ -283,6 +286,15 @@ fn escape(out: &mut Vec<u8>, byte: u8, next: Option<u8>) {
     });
 }
 
+/// Whether a character is not seen where it stands. The invisible ones can make
+/// two strings look alike, and those that turn the direction of the text show
+/// the code behind them in another order than it runs.
+pub(super) fn hides(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}')
+        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// How many `=` the long brackets take a text can stand in as it is: prose of
 /// three lines or more. A pattern or a format reads best quoted.
 fn long_brackets(text: &[u8]) -> Option<usize> {
@@ -298,7 +310,7 @@ fn long_brackets(text: &[u8]) -> Option<usize> {
         && long >= 2
         && !text.windows(2).any(|pair| pair[0] == b'%' && pair[1].is_ascii_alphabetic())
         && !text.windows(4).any(|part| part == b"(.-)")
-        && std::str::from_utf8(text).ok()?.chars().all(|c| !c.is_control() || c == '\n' || c == '\t');
+        && std::str::from_utf8(text).ok()?.chars().all(|c| !hides(c) || c == '\n' || c == '\t');
     if !prose {
         return None;
     }

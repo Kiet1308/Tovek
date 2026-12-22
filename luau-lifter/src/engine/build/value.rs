@@ -119,7 +119,7 @@ impl Builder<'_, '_> {
     fn named(&mut self, op: OpId) -> Id {
         let ir = self.ir;
         let expr = self.constant(op, ir.constant(op));
-        self.push(expr, Lines::default())
+        self.push(self.unfolded(op, expr), Lines::default())
     }
 
     // ---- operations
@@ -149,7 +149,7 @@ impl Builder<'_, '_> {
                     LOP_GETUPVAL => Expr::Local(self.upvalue(word.b)),
                     _ => Expr::VarArg,
                 };
-                return self.push(leaf, Lines::default());
+                return self.push(self.unfolded(id, leaf), Lines::default());
             }
             LOP_GETIMPORT => return self.import(id, word.aux, lines),
             LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => self.path(id, word),

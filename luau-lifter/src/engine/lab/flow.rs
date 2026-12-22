@@ -36,7 +36,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let strings: Vec<_> = chunk.string_table.iter().map(|string| String::from_utf8_lossy(string).into_owned()).collect();
         let program = Program::new(chunk, key, false);
         let (mut values, mut work, mut plan) = (ssa::Workspace::default(), decide::Workspace::default(), Plan::default());
-        let recovered = if calls { calls::recover(&program, &mut values) } else { Default::default() };
+        let recovered = if calls { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
         let mut out = String::new();
         let mut wrong = None;
         for id in 0..chunk.functions.len() as u32 {
