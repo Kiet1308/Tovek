@@ -210,10 +210,50 @@ impl Builder<'_, '_> {
                 } else {
                     (operand, self.read(id, 1))
                 };
+                if code == LOP_POWK
+                    && let Expr::Number(exponent) = self.tree.expr(right)
+                    && let Some(base) = self.folded(self.plan.operands(&op)[0], left)
+                    && let Some(number) = power(base, exponent)
+                {
+                    return self.push(Expr::Number(number), Lines::default());
+                }
                 Expr::Binary { op: kind, left, right }
             }
         };
         self.push(expr, lines)
+    }
+
+    /// The number Luau makes of an operand when it compiles the output.
+    fn folded(&self, value: ValueId, id: Id) -> Option<f64> {
+        let var = self.plan.variable[value.index()];
+        if var.known() {
+            return self.work.numbers.get(var.index()).copied().filter(|number| !number.is_nan());
+        }
+        let expr = self.tree.expr(id);
+        if let Expr::Number(number) = expr {
+            return Some(number);
+        }
+        let maker = self.ir.op(self.ir.maker(value)?);
+        // Of two operands one may be a constant the operation names.
+        let side = |id: Id, at: usize| match (self.plan.operands(maker), self.tree.expr(id)) {
+            (_, Expr::Number(number)) => Some(number),
+            (&[one], _) => self.folded(one, id),
+            (operands, _) => self.folded(*operands.get(at)?, id),
+        };
+        Some(match expr {
+            Expr::Unary { op: Unary::Minus, value } => -side(value, 0)?,
+            Expr::Binary { op, left, right } => {
+                let (left, right) = (side(left, 0)?, side(right, 1)?);
+                match op {
+                    Binary::Add => left + right,
+                    Binary::Sub => left - right,
+                    Binary::Mul => left * right,
+                    Binary::Div => left / right,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
     }
 
     /// `base.name`, `base[key]`: what a read or a store of a table names.
@@ -324,6 +364,18 @@ impl Builder<'_, '_> {
             (false, false) => self.plan.reversed[id.index()],
         }
     }
+}
+
+/// What the VM makes of a power it has a shorter way for, if folding it gives
+/// another number: a last bit, or the sign of a zero.
+fn power(base: f64, exponent: f64) -> Option<f64> {
+    let done = match exponent {
+        2.0 => base * base,
+        3.0 => base * base * base,
+        0.5 => base.sqrt(),
+        _ => return None,
+    };
+    (done.to_bits() != base.powf(exponent).to_bits()).then_some(done)
 }
 
 pub(super) fn boolean(value: bool) -> Expr {

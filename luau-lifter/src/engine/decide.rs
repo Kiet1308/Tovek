@@ -13,6 +13,7 @@ use super::{program::Program, ssa::*};
 mod assign;
 mod cells;
 pub(in crate::engine) mod flow;
+mod limits;
 mod literals;
 mod operands;
 mod order;
@@ -235,8 +236,10 @@ pub(in crate::engine) struct Literal {
 /// `a, b = b, a`, `t.x, u = f()`: stores that are one statement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Multiple {
-    /// The stores in order, a run of [`Plan::stores`]. A MOVE stores into the
-    /// variable of its result, a SET* into its table.
+    /// The stores as they are written, a run of [`Plan::stores`]; the statement
+    /// stands at the last of them by operation. A MOVE stores into the
+    /// variable of its result, a SET* into its table, and any other operation
+    /// stores what it makes itself.
     pub stores: Span,
     /// The call whose results they take, or none if each has a value.
     pub call: OpId,
@@ -347,6 +350,15 @@ pub(in crate::engine) struct Ranges {
     pub of: Vec<u32>,
 }
 
+impl Multiple {
+    /// Whether a store makes its value itself.
+    pub fn makes(ir: &Ir<'_>, store: OpId) -> bool {
+        use crate::op_code::OpCode::*;
+        let op = ir.op(store);
+        op.writes.len() == 1 && op.code != LOP_MOVE
+    }
+}
+
 impl Plan {
     pub fn operands(&self, op: &Op) -> &[ValueId] {
         &self.reads[op.reads.range()]
@@ -444,6 +456,7 @@ pub(in crate::engine) fn decide(
         }
     }
     work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
+    limits::scopes(ir, &work.operands, &work.variables, &work.ranges, &mut plan)?;
     plan.make_flags();
     Ok(plan)
 }

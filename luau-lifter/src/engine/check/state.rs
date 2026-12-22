@@ -131,21 +131,23 @@ impl Checker<'_, '_> {
         first == second && !changes(first) || self.constant(first).is_some_and(|a| self.constant(second) == Some(a))
     }
 
-    fn holds(&mut self, held: u32, wanted: ValueId) -> bool {
+    /// Whether what a variable holds is a value. One that closures share may be
+    /// changed since, so there an equal value is not enough: it has to be the
+    /// one that was stored.
+    fn holds(&mut self, held: u32, wanted: ValueId, shared: bool) -> bool {
         if held == wanted.0 {
             return true;
         }
         match held {
-            LOST => false,
+            LOST | SET | UNSET => false,
             NIL => self.constant(wanted) == Some(Plain::Nil),
-            SET | UNSET => false,
             _ if held & TOKEN != 0 => {
                 let token = self.work.tokens[(held ^ TOKEN) as usize];
-                let right = !token.broken && self.holds(token.before, wanted);
+                let right = !token.broken && self.holds(token.before, wanted, shared);
                 self.work.tokens[(held ^ TOKEN) as usize].used |= right;
                 right
             }
-            _ => self.alike(ValueId(held), wanted),
+            _ => !shared && self.alike(ValueId(held), wanted),
         }
     }
 
@@ -220,16 +222,10 @@ impl Checker<'_, '_> {
         if !known.declared {
             return self.fault(reader, "a variable that is read where it is not in scope");
         }
-        if !known.plain && !self.holds(self.work.now[known.slot as usize].holds, wanted) {
+        if !known.plain && !self.holds(self.work.now[known.slot as usize].holds, wanted, known.shared != NONE) {
             return self.fault(reader, "a variable that holds another value where it is read");
         }
         Ok(())
-    }
-
-    /// Whether a declared variable holds a value.
-    pub(super) fn has(&mut self, var: VarId, wanted: ValueId) -> bool {
-        let known = self.work.vars[var.index()];
-        known.declared && (known.plain || self.holds(self.work.now[known.slot as usize].holds, wanted))
     }
 
     /// `from`: the operation that puts it into the register.
@@ -419,7 +415,7 @@ impl Checker<'_, '_> {
                 _ if given == join => holds == join.0,
                 By::Edge(edge) => {
                     let wanted = self.over(join, edge, block, given)?;
-                    self.holds(holds, wanted)
+                    self.holds(holds, wanted, known.shared != NONE)
                 }
                 By::Blocks(from, to) => {
                     // They stand in the order of the blocks they come from.
@@ -427,7 +423,7 @@ impl Checker<'_, '_> {
                     let above = |last: u32| entries.partition_point(|edge| self.ir.edges[edge.index()].source.0 < last);
                     let mut all = true;
                     for &input in &self.ir.inputs(join)[above(from)..above(to + 1)] {
-                        all &= self.holds(holds, self.work.copies[input.index()].from);
+                        all &= self.holds(holds, self.work.copies[input.index()].from, known.shared != NONE);
                     }
                     all
                 }
@@ -530,7 +526,8 @@ impl Checker<'_, '_> {
                 continue;
             }
             let input = self.input(ValueId(head), edge);
-            if !self.holds(holds, self.work.copies[input.index()].from) {
+            let shared = self.work.vars[self.work.slots[slot as usize].index()].shared != NONE;
+            if !self.holds(holds, self.work.copies[input.index()].from, shared) {
                 return bad(self);
             }
         }

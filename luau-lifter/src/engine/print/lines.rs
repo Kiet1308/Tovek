@@ -384,12 +384,13 @@ impl<'a> Source<'a> {
             return false;
         };
         // Entries without lines hide where a constructor ends.
-        let last = List { start: args, len: u32::from(count) }.last();
-        if last.is_some_and(|last| matches!(self.tree.expr(self.tree.args[last]), Expr::Table { .. })) {
+        let args = List { start: args, len: u32::from(count) };
+        if args.last().is_some_and(|last| matches!(self.tree.expr(self.tree.args[last]), Expr::Table { .. })) {
             return false;
         }
-        let (start, line) = (self.of(object).first, self.tree.lines_of(call).first);
-        start != 0 && line != 0 && line > self.end(object, start, line)
+        let (start, line) = (self.tree.lines_of(object).last, self.tree.lines_of(call).first);
+        // What the object is called on ends above it.
+        start != 0 && line != 0 && line > self.end_of_arguments(object, args, start, line)
     }
 
     // ---- tables
@@ -540,7 +541,7 @@ impl Tree {
         )
     }
 
-    fn is_leaf(&self, id: Id) -> bool {
+    pub(super) fn is_leaf(&self, id: Id) -> bool {
         self.is_literal(id) || matches!(self.expr(id), Expr::Local(_) | Expr::Global(_) | Expr::VarArg)
     }
 

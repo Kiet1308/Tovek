@@ -15,6 +15,8 @@ use crate::{
 };
 use std::cell::OnceCell;
 
+const NONE: u32 = u32::MAX;
+
 /// A value, or what the variable it was stored in holds since some call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Held {
@@ -33,8 +35,15 @@ pub(super) struct At {
 
 /// Two ways meet with different answers; the rest is the block.
 pub(super) const JOIN: u32 = 1 << 31;
-/// A value nothing reads by itself: what meets in a register at a block.
-pub(super) const UNREAD: u32 = 1 << 30;
+/// What meets in a register at a block where nothing reads it by itself.
+fn unread(reg: Reg, block: BlockId) -> ValueId {
+    ValueId(1 << 30 | u32::from(reg.0) << 20 | block.0)
+}
+
+/// The register and the block, if a value is one of [`unread`].
+pub(super) fn as_unread(value: ValueId) -> Option<(Reg, BlockId)> {
+    (value.0 >> 30 == 1).then_some((Reg((value.0 >> 20) as u8), BlockId(value.0 & 0xf_ffff)))
+}
 
 /// Which of some operations ran last, wherever control is.
 pub(super) struct Last {
@@ -44,73 +53,68 @@ pub(super) struct Last {
 }
 
 impl Last {
-    fn of(ir: &Ir<'_>, events: impl Iterator<Item = u32>) -> Self {
-        Self::telling(ir, events.map(|op| (op, op + 1)).collect())
-    }
-
-    fn telling(ir: &Ir<'_>, events: Vec<(u32, u32)>) -> Self {
-        let mut this = Self { events, entered: vec![0; ir.blocks.len()] };
+    /// `around`: as [`Side::around`].
+    fn of(ir: &Ir<'_>, around: &[u32], events: impl Iterator<Item = u32>) -> Self {
+        let mut this = Self { events: events.map(|op| (op, op + 1)).collect(), entered: vec![0; ir.blocks.len()] };
         if this.events.is_empty() {
             return this;
         }
-        let mut joined = Vec::new();
-        for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
+        // Something else comes back to the start of each loop with one in it.
+        let mut again = vec![false; ir.blocks.len()];
+        for &(op, _) in &this.events {
+            let mut at = ir.op(OpId(op)).block.0;
+            while at != NONE && !again[at as usize] {
+                again[at as usize] = true;
+                at = around[at as usize];
+            }
+        }
+        for at in (0..ir.blocks.len()).filter(|&at| ir.blocks[at].live) {
             let here = JOIN | at as u32;
             let mut last = None;
             for &edge in ir.entries(BlockId(at as u32)) {
                 let source = ir.edges[edge.index()].source;
-                let end = ir.block(source).ops.end;
                 let from = if source.index() < at {
-                    this.at(ir, At { block: source, upto: end })
-                } else if this.count(block.ops.start) == this.count(end) {
-                    continue;
-                } else {
-                    // Something happens in the loop.
+                    this.at(ir, At { block: source, upto: ir.block(source).ops.end })
+                } else if again[at] {
                     here
+                } else {
+                    continue;
                 };
                 last = Some(if last.is_none_or(|last| last == from) { from } else { here });
             }
             this.entered[at] = last.unwrap_or(0);
-            if this.entered[at] == here {
-                joined.push(at);
-            }
-        }
-        // Where all ways bring the same or what was there already, nothing meets.
-        loop {
-            let before = joined.len();
-            joined.retain(|&at| {
-                let here = JOIN | at as u32;
-                let mut other = None;
-                for &edge in ir.entries(BlockId(at as u32)) {
-                    let source = ir.edges[edge.index()].source;
-                    let mut from = this.at(ir, At { block: source, upto: ir.block(source).ops.end });
-                    while from >= JOIN && this.entered[(from ^ JOIN) as usize] != from {
-                        from = this.entered[(from ^ JOIN) as usize];
-                    }
-                    if from != here && other.replace(from).is_some_and(|other| other != from) {
-                        return true;
-                    }
-                }
-                this.entered[at] = other.unwrap_or(0);
-                false
-            });
-            if joined.len() == before {
-                break;
-            }
-        }
-        for at in 0..this.entered.len() {
-            while this.entered[at] >= JOIN && this.entered[(this.entered[at] ^ JOIN) as usize] != this.entered[at] {
-                this.entered[at] = this.entered[(this.entered[at] ^ JOIN) as usize];
-            }
         }
         this
+    }
+
+    /// Not which one, but whether the last one on some way tells something:
+    /// `events` with 1 or 0.
+    fn any(ir: &Ir<'_>, events: Vec<(u32, u32)>) -> Self {
+        let mut this = Self { events, entered: vec![0; ir.blocks.len()] };
+        loop {
+            let mut changed = false;
+            for at in (0..ir.blocks.len()).filter(|&at| ir.blocks[at].live) {
+                if this.entered[at] != 0 {
+                    continue;
+                }
+                let some = ir.entries(BlockId(at as u32)).iter().any(|&edge| {
+                    let source = ir.edges[edge.index()].source;
+                    this.at(ir, At { block: source, upto: ir.block(source).ops.end }) != 0
+                });
+                this.entered[at] = u32::from(some);
+                changed |= some;
+            }
+            if !changed {
+                return this;
+            }
+        }
     }
 
     fn count(&self, upto: u32) -> usize {
         self.events.partition_point(|event| event.0 < upto)
     }
 
-    /// 0 if none did, the operation counted from one, or [`JOIN`].
+    /// 0 if none did, the operation counted from one, or [`JOIN`] and a block.
     pub fn at(&self, ir: &Ir<'_>, at: At) -> u32 {
         match self.count(at.upto).checked_sub(1).map(|last| self.events[last]) {
             Some((op, tells)) if op >= ir.block(at.block).ops.start => tells,
@@ -132,6 +136,9 @@ pub(super) struct Side<'a> {
     program: &'a Program<'a>,
     cells: Vec<(Reg, OnceCell<Cell>)>,
     noise: OnceCell<Last>,
+    /// By block: the start of the loop around it, or of the next one out if it
+    /// starts one itself.
+    around: OnceCell<Vec<u32>>,
     /// By block: the last one all ways to it pass, its own number for the first.
     above: OnceCell<Vec<u32>>,
     /// By value and by input: the next input that is the same value, from one.
@@ -149,7 +156,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), above: OnceCell::new(), uses: OnceCell::new() }
+        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), above: OnceCell::new(), uses: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -185,11 +192,47 @@ impl<'a> Side<'a> {
                 _ => None,
             });
             Cell {
-                captured: Last::telling(ir, captured.collect()),
-                closed: Last::of(ir, ops.filter(|&op| closes(op))),
-                written: Last::of(ir, written),
+                captured: Last::any(ir, captured.collect()),
+                closed: Last::of(ir, self.around(), ops.filter(|&op| closes(op))),
+                written: Last::of(ir, self.around(), written),
             }
         }))
+    }
+
+    /// The loops, inner ones first: each is the blocks from which control gets to
+    /// the jump back without its start. One that is done counts as its start.
+    fn around(&self) -> &[u32] {
+        self.around.get_or_init(|| {
+            let ir = &self.ir;
+            let mut around = vec![NONE; ir.blocks.len()];
+            // The outermost loop known so far that a block is in.
+            let outer = |around: &[u32], mut of: u32| {
+                while around[of as usize] != NONE {
+                    of = around[of as usize];
+                }
+                of
+            };
+            let mut todo = Vec::new();
+            for at in 0..ir.blocks.len() as u32 {
+                for edge in ir.successors(BlockId(at)).iter().filter(|edge| edge.target.0 <= at) {
+                    if !ir.block(edge.source).live {
+                        continue;
+                    }
+                    let head = edge.target.0;
+                    todo.push(outer(&around, at));
+                    while let Some(of) = todo.pop() {
+                        if of == head || around[of as usize] != NONE {
+                            continue;
+                        }
+                        around[of as usize] = head;
+                        for &edge in ir.entries(BlockId(of)) {
+                            todo.push(outer(&around, ir.edges[edge.index()].source.0));
+                        }
+                    }
+                }
+            }
+            around
+        })
     }
 
     /// Whether closures share what a register holds at some point.
@@ -207,7 +250,7 @@ impl<'a> Side<'a> {
     pub fn noise(&self, at: At) -> u32 {
         let last = self.noise.get_or_init(|| {
             let ids = (0..self.ir.ops.len() as u32).filter(|&op| self.noisy(OpId(op)));
-            Last::of(&self.ir, ids)
+            Last::of(&self.ir, self.around(), ids)
         });
         last.at(&self.ir, at)
     }
@@ -301,7 +344,7 @@ impl<'a> Side<'a> {
     }
 
     /// What a register that closures share holds at some point: a value, or
-    /// [`UNREAD`] and the block where some meet that nothing reads.
+    /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
         let last = self.cell(reg)?.written.at(&self.ir, at);
         if last == 0 {
@@ -312,7 +355,7 @@ impl<'a> Side<'a> {
             return made.rfind(|&value| self.ir.values[value].reg == reg).map(|value| ValueId(value as u32));
         }
         let block = BlockId(last ^ JOIN);
-        Some(self.ir.joins(block).find(|&join| self.ir.value(join).reg == reg).unwrap_or(ValueId(UNREAD | block.0)))
+        Some(self.ir.joins(block).find(|&join| self.ir.value(join).reg == reg).unwrap_or(unread(reg, block)))
     }
 
     /// Whether the register is written in the block before some point.

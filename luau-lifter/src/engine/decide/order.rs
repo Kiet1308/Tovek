@@ -99,9 +99,6 @@ pub(super) struct Order {
     ends: Vec<(BlockId, std::cmp::Reverse<OpId>, ChoiceId)>,
     /// By block: some choice goes on in it.
     inside: Vec<bool>,
-    /// By block: part of an expression that begins above it, or of the condition
-    /// of a loop. No statement can stand there.
-    part: Vec<bool>,
     todo: Vec<NodeId>,
     // ---- what the walk found that no order of statements can mend
     /// Blocks that are part of an expression and hold a statement.
@@ -127,11 +124,6 @@ pub(super) struct Walk<'x, 'a> {
     top: u32,
     /// The next one of [`Order::ends`].
     next: usize,
-}
-
-/// Whether a member of an assignment stores what it makes itself.
-fn makes_value(code: crate::op_code::OpCode) -> bool {
-    !matches!(code, LOP_MOVE | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL)
 }
 
 /// What evaluates its operands and makes no value.
@@ -177,13 +169,6 @@ impl<'x, 'a> Walk<'x, 'a> {
         order.cuts.clear();
         order.closes.clear();
         order.stuck = false;
-        order.part.clear();
-        order.part.extend(plan.ends.iter().map(|end| *end == End::Operand));
-        for around in &plan.loops {
-            if let LoopKind::While { body, .. } = around.kind {
-                order.part[around.head.index()..body.index()].fill(true);
-            }
-        }
         if !plan.choices.is_empty() {
             order.chosen.resize(plan.choices.len(), Seen::NONE);
             order.inside.resize(ir.blocks.len(), false);
@@ -191,7 +176,6 @@ impl<'x, 'a> Walk<'x, 'a> {
                 order.ends.push((choice.last, std::cmp::Reverse(choice.head), ChoiceId(at as u32)));
                 let head = ir.op(choice.head).block.index();
                 order.inside[head..=choice.last.index()].fill(true);
-                order.part[head + 1..=choice.last.index()].fill(true);
             }
             order.ends.sort_unstable();
         }
@@ -396,7 +380,14 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Evaluate an operand behind what is there. `late` is the first read of a
     /// variable that the operation makes itself, behind all its operands.
-    fn take(&mut self, id: OpId, index: usize, copied: bool, all: &mut Seen, late: &mut (u32, From)) -> Result<(), Again> {
+    fn take(
+        &mut self,
+        id: OpId,
+        index: usize,
+        copied: bool,
+        all: &mut Seen,
+        late: &mut (u32, From),
+    ) -> Result<(), Again> {
         let op = self.ir.op(id);
         let (value, made) = self.operand(self.ir.operands(id)[index]);
         self.plan.reads[op.reads.start as usize + index] = value;
@@ -442,7 +433,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         // Tables and keys in registers are read by the store itself.
         for at in stores.range() {
             let store = self.plan.stores[at];
-            for index in 0..if makes_value(ir.op(store).code) { 0 } else { ir.op(store).reads.len() - 1 } {
+            for index in 0..if Multiple::makes(ir, store) { 0 } else { ir.op(store).reads.len() - 1 } {
                 self.take(store, index, false, &mut all, &mut { nobody })?;
             }
         }
@@ -454,7 +445,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             let op = ir.op(store);
             if call.known() {
                 continue;
-            } else if makes_value(op.code) {
+            } else if Multiple::makes(ir, store) {
                 self.order.seen[store.index()] = self.evaluate(store, op, Act::Store)?;
                 all.include(&self.after(&all, From::Op(store))?);
             } else {
@@ -583,10 +574,40 @@ impl<'x, 'a> Walk<'x, 'a> {
             if !matches!(self.plan.acts[maker.index()], Act::Literal(_)) {
                 self.plan.acts[maker.index()] = Act::Store;
             }
+            if let Some(again) = self.part_compound(maker, reader) {
+                return Err(again);
+            }
         }
         let mut seen = *seen;
         self.stored(end, value, &mut seen);
         self.statement(end, &seen)
+    }
+
+    /// `t[k] += v` is `t[k] = old + v` once the old value or the new one has a
+    /// variable. Then the table and the key are read twice.
+    fn part_compound(&mut self, maker: OpId, mut reader: OpId) -> Option<Again> {
+        let ir = self.ir;
+        for _ in 0..3 {
+            if let Act::Compound { read } = self.plan.acts[reader.index()] {
+                let made = ir.maker(*ir.operands(reader).last()?)?;
+                if maker != read && maker != made {
+                    return None;
+                }
+                self.plan.acts[reader.index()] = Act::Statement;
+                let places = ir.operands(read).iter().filter_map(|&place| self.operand(place).1);
+                let placed: Vec<From> = places.collect();
+                return placed.into_iter().map(|from| self.bind(from).0).min().map(Again);
+            }
+            let made = ir.op(reader).writes;
+            if made.len() != 1 {
+                return None;
+            }
+            reader = self.operands.reader[made.start as usize];
+            if !reader.known() {
+                return None;
+            }
+        }
+        None
     }
 
     /// A choice ends at the last operation of a block.
@@ -708,6 +729,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                 if entry >= id {
                     break;
                 }
+                if self.raises(entry) && 2 * entry.0 < seen.last {
+                    self.order.closes.push(entry);
+                }
                 for index in 1..self.ir.op(entry).reads.len() {
                     match self.operand(self.ir.operands(entry)[index]) {
                         (_, Some(from)) if breaks(&self.seen(from)) => {
@@ -780,7 +804,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// Give a value a variable of its own, with a statement at `at`.
     fn keep(&mut self, value: ValueId, at: OpId) {
         let block = self.ir.op(at).block;
-        if self.order.part[block.index()] {
+        if self.variables.part[block.index()] {
             self.order.cuts.push(block);
         }
         let maker = self.ir.maker(value);

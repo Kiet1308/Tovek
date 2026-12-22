@@ -367,10 +367,16 @@ fn a_variable_that_keeps_itself() {
         "local x x = f() if x then x = g() end",
     ];
     same.into_iter().for_each(|source| unlined(source, source));
+    // On lines of its own only what stays short.
     lined(
         "local x = f()
-        if x then x = g() end",
-        "local x = f() if x then x = g() end",
+        if not x then x = g(1) end",
+        "local x = f() or g(1)",
+    );
+    lined(
+        "local x = f()
+        if not x then x = g(t.a, t.b, t.c, t.d) end",
+        "local x = f() if not x then x = g(t.a, t.b, t.c, t.d) end",
     );
 }
 

@@ -109,6 +109,7 @@ fn find<'a>(
         raw,
         again: &again,
         variables: calls.iter().map(|_| OnceCell::new()).collect(),
+        slots: calls.iter().map(|_| OnceCell::new()).collect(),
         outer: Vec::new(),
         pool: Pool::new(program),
         unsaid: Vec::new(),
@@ -171,6 +172,8 @@ struct Finder<'r, 's, 'a, 'w> {
     /// Functions with their calls put back.
     again: &'r [OnceCell<Option<Side<'s>>>],
     variables: Vec<OnceCell<Vec<Option<Identity>>>>,
+    /// By upvalue of each function: the first that is the same variable.
+    slots: Vec<OnceCell<Vec<u8>>>,
     /// How those with calls can start, by line.
     outer: Vec<Start<'r>>,
     pool: Pool<'a>,
@@ -373,7 +376,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             op.0 += 1;
             let own = if !side.alone(here) {
                 key(side, here)
-            } else if ir.op(here).form == Form::Plain && ir.op(here).writes.len() == 1 {
+            } else if ir.op(here).form == Form::Plain && ir.op(here).writes.len() == 1 && !fallback(side, here) {
                 BARE
             } else {
                 continue;
@@ -424,11 +427,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         'r: 'l,
     {
         let places = self.places(caller, side, helper)?;
+        let slots = self.slots(caller).to_vec();
         let parameters = u32::from(ours.ir.parameters);
         let written = ours.ir.values[parameters as usize..].iter().fold(0u64, |written, value| {
             if u32::from(value.reg.0) < parameters { written | 1 << value.reg.0 } else { written }
         });
-        let mut compare = Compare::new(&mut self.pool, (ours, written, &places), (side, start), kind, scratch);
+        let mut compare = Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), kind, scratch);
         let lines = &ours.ir.lines;
         let span = (lines.iter().copied().filter(|&line| line != 0).min(), lines.iter().copied().max());
         let lines = span.0.zip(span.1);
@@ -463,6 +467,17 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
     }
 
+    fn slots(&self, id: ProtoId) -> &[u8] {
+        self.slots[id.index()].get_or_init(|| {
+            let variables = self.variables(id);
+            // `local b = a` leaves one value with two names.
+            let first = |(at, variable): (usize, &Option<Identity>)| {
+                variable.and_then(|_| variables.iter().position(|other| other == variable)).unwrap_or(at) as u8
+            };
+            variables.iter().enumerate().map(first).collect()
+        })
+    }
+
     /// Where the caller has each variable the helper captures.
     fn places(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId) -> Option<Vec<Variable>> {
         let creation = self.program.creation(helper)?;
@@ -471,7 +486,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             return Some(side.captures(made).iter().map(|&capture| match capture {
                 Capture::Value(value) => Variable::Value(side.read(value, side.before(made))),
                 Capture::Shared(value) => Variable::Cell(side.ir.value(value).reg),
-                Capture::Parent(slot) => Variable::Slot(slot),
+                Capture::Parent(slot) => Variable::Slot(self.slots(caller)[usize::from(slot)]),
             }).collect());
         }
         if self.program.slots(helper).is_empty() {
@@ -590,6 +605,15 @@ fn place(side: &Side<'_>, before: &[Copy<'_>], mut value: ValueId) -> Option<ssa
         }
         // A copy of a value from outside.
         value = ir.operands(ir.maker(value).filter(|&maker| ir.op(maker).code == LOP_MOVE)?)[0];
+    }
+}
+
+/// Whether an operation loads a constant for the plain call behind a fast path:
+/// that has the line of whatever stood before.
+fn fallback(side: &Side<'_>, op: OpId) -> bool {
+    op.0 > 0 && {
+        let before = side.ir.op(OpId(op.0 - 1));
+        before.form == Form::Dead && matches!(before.code, LOP_FASTCALL2K | LOP_FASTCALL2 | LOP_FASTCALL3 | LOP_MOVE)
     }
 }
 
