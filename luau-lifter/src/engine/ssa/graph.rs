@@ -73,6 +73,7 @@ impl Builder<'_, '_> {
             ops: Span::default(),
             out: Span::default(),
             into: Span::default(),
+            joins: Span::default(),
             live: false,
             lands: 0,
         });
