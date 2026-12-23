@@ -6,9 +6,8 @@
 use super::{Act, Operands, Plan, Reading};
 use crate::{
     deserializer::constant::Constant,
-    engine::{program::Codes, ssa::*},
-    instruction::Word,
-    op_code::OpCode::*,
+    engine::ssa::*,
+    op_code::OpCode::{self, *},
 };
 
 /// Bits of [`Reading::told`]: the value is no copy, and its one reader stands in
@@ -27,15 +26,56 @@ pub(super) const MOVED: u8 = 32;
 /// It is a new table.
 pub(super) const FRESH: u8 = 64;
 
-static TABLES: Codes = Codes::of(&[LOP_NEWTABLE, LOP_DUPTABLE]);
-/// Calls and tables may ask for a name, `and` and `or` for another order.
-static HARD: Codes = Codes::of(&[
-    LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR,
-]);
-/// See [`Operands::moves`].
-static MOVES: Codes = Codes::of(&[
-    LOP_MOVE, LOP_GETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETUPVAL, LOP_CALL, LOP_NAMECALL,
-]);
+/// What the code of an operation alone says of it, in one look.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// [`FRESH`] if it makes a table.
+    table: u8,
+    /// [`EASY`], unless calls and tables may ask for a name, `and` and `or` for
+    /// another order.
+    easy: u8,
+    /// See [`Operands::moves`].
+    moves: bool,
+    /// All operands of these stand in a row of registers.
+    row: Option<Row>,
+}
+
+/// Where the row of an operation starts.
+#[derive(Clone, Copy)]
+struct Row {
+    /// From which field of the word it counts: `b`, or else `a`.
+    from_b: bool,
+    above: u8,
+    /// The first operand that stands there.
+    first: u8,
+}
+
+static TRAITS: [Traits; 256] = {
+    let mut all = [Traits { table: 0, easy: EASY, moves: false, row: None }; 256];
+    const fn set(all: &mut [Traits; 256], codes: &[OpCode], what: Traits) {
+        let mut at = 0;
+        while at < codes.len() {
+            all[codes[at] as usize] = what;
+            at += 1;
+        }
+    }
+    const fn row(from_b: bool, above: u8, first: u8) -> Option<Row> {
+        Some(Row { from_b, above, first })
+    }
+    let none = all[0];
+    set(&mut all, &[LOP_NEWTABLE, LOP_DUPTABLE], Traits { table: FRESH, easy: 0, ..none });
+    set(&mut all, &[LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR], Traits { easy: 0, ..none });
+    set(&mut all, &[LOP_MOVE, LOP_GETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETUPVAL], Traits { moves: true, ..none });
+    set(&mut all, &[LOP_CALL], Traits { easy: 0, row: row(false, 0, 0), ..none });
+    set(&mut all, &[LOP_NAMECALL], Traits { easy: 0, row: row(false, 2, 1), ..none });
+    set(&mut all, &[LOP_CONCAT], Traits { row: row(true, 0, 0), ..none });
+    set(&mut all, &[LOP_SETLIST], Traits { row: row(true, 0, 1), ..none });
+    all
+};
+
+fn traits(op: &Op) -> &'static Traits {
+    &TRAITS[op.code as usize]
+}
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
@@ -84,9 +124,9 @@ impl Operands {
             for at in block.ops.range() {
                 let (id, op) = (OpId(at as u32), &ir.ops[at]);
                 let act = if op.writes.len() == 1 { self.one_made(ir, id, op) } else { self.others_made(ir, id, op) };
-                right &= act != Act::Nothing || op.reads.is_empty() || op.effect == Effect::Control || is_header(op);
+                right &= act != Act::Nothing || op.reads.is_empty() || is_header(op) || says(ir, id, op);
                 plan.acts[at] = act;
-                if MOVES.has(op.code) {
+                if traits(op).moves || op.effect == Effect::Call && op.writes.len() > 1 {
                     self.moves.push(id);
                 }
             }
@@ -122,15 +162,16 @@ impl Operands {
     fn one_made(&mut self, ir: &Ir<'_>, id: OpId, op: &Op) -> Act {
         let at = op.writes.start as usize;
         let (value, of) = (&ir.values[at], &mut self.of[at]);
-        // Nearly all: an operand of one other operation.
-        let plain = of.uses == 1 && value.joined == 0 && !(of.captured | of.shared) && !value.range.known();
-        if plain && !matches!(op.form, Form::For { .. }) {
+        // Nearly all: an operand of one other operation. One question, not six
+        // that each may be guessed wrong.
+        let plain = (of.uses == 1) & (value.joined == 0) & !of.captured & !of.shared & !value.range.known() & !is_header(op);
+        if plain {
             if op.code == LOP_MOVE {
                 of.told = MOVED;
                 return Act::Forward;
             }
             of.told = told(ir, op, of, true);
-            if TABLES.has(op.code) {
+            if of.told & FRESH != 0 {
                 self.tables.push(id);
             }
             return Act::Place;
@@ -139,7 +180,7 @@ impl Operands {
         if !needed && !says(ir, id, op) {
             return Act::Nothing;
         }
-        if TABLES.has(op.code) {
+        if traits(op).table != 0 {
             self.tables.push(id);
         }
         if is_header(op) {
@@ -285,14 +326,14 @@ fn is_header(op: &Op) -> bool {
 /// Bits of [`Reading::told`] for what one operation makes. `alone`: it goes into
 /// no join.
 fn told(ir: &Ir<'_>, maker: &Op, of: &Reading, alone: bool) -> u8 {
-    let table = if TABLES.has(maker.code) { FRESH } else { 0 };
+    let &Traits { table, easy, .. } = traits(maker);
     if of.uses != 1 || of.forced {
         return table;
     }
     let reader = ir.op(of.reader);
-    let close = reader.block == maker.block && reader.code != LOP_MOVE && reader.code != LOP_RETURN;
-    let easy = maker.form == Form::Plain && !HARD.has(maker.code) && alone;
-    table | if close { CLOSE | if easy { EASY } else { 0 } } else { 0 }
+    let close = (reader.block == maker.block) & (reader.code != LOP_MOVE) & (reader.code != LOP_RETURN);
+    let easy = if alone & (maker.form == Form::Plain) { easy } else { 0 };
+    table | if close { CLOSE | easy } else { 0 }
 }
 
 fn nothing_made(op: &Op) -> Act {
@@ -334,14 +375,10 @@ fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
 /// that is copied into it. All operands a call, a list or `..` takes stand in
 /// a row there; a variable has a register of its own below.
 pub(super) fn frame(ir: &Ir<'_>, reader: OpId) -> Option<(u8, usize)> {
-    match (ir.op(reader).code, ir.word(reader)) {
-        _ if ir.op(reader).form != Form::Plain => None,
-        (LOP_CALL, Word { a, .. }) => Some((a, 0)),
-        (LOP_NAMECALL, Word { a, .. }) => Some((a.saturating_add(2), 1)),
-        (LOP_CONCAT, Word { b, .. }) => Some((b, 0)),
-        (LOP_SETLIST, Word { b, .. }) => Some((b, 1)),
-        _ => None,
-    }
+    let op = ir.op(reader);
+    let Row { from_b, above, first } = traits(op).row.filter(|_| op.form == Form::Plain)?;
+    let word = ir.word(reader);
+    Some((if from_b { word.b } else { word.a }.saturating_add(above), usize::from(first)))
 }
 
 /// Whether a value stands in its place in the frame of its reader.
