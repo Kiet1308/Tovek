@@ -252,7 +252,7 @@ impl<'a> Body<'_, 'a> {
         let uses = self.uses(&self.function.instructions, &[])?;
         let writes = |pc: usize, reg: u8| uses[pc].writes.has(reg.into());
         Some(named.into_iter().filter_map(|local| {
-            let first = (0..local.start_pc).rev().find(|&pc| writes(pc, local.register))?;
+            let first = (0..local.start_pc.min(uses.len())).rev().find(|&pc| writes(pc, local.register))?;
             let next = local.start_pc..local.end_pc.min(uses.len());
             (uses[first].next() == local.start_pc && !next.into_iter().any(|pc| writes(pc, local.register))).then_some((first, local.register))
         }).collect())
@@ -509,6 +509,17 @@ mod tests {
             assert!(!body.agrees(&old, &[done], &[], None));
             assert!(turn.len() == 1 || body.agrees(&old, &old, &[], None));
         }
+    }
+
+    /// The VM does not read the records of variables: they may say anything.
+    #[test]
+    fn a_record_of_words_that_are_not_there_is_no_record() {
+        let mut chunk = chunk(TESTS);
+        for function in &mut chunk.functions {
+            let end = function.instructions.len();
+            function.debug_locals = vec![DebugLocal { name_index: 1, start_pc: end + 5, end_pc: end + 9, register: 0 }; 2];
+        }
+        assert!(!settle(&mut chunk, &[]).is_empty());
     }
 
     /// Words around a call that is put back are not looked at.

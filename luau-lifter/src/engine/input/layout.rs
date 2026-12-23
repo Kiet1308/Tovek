@@ -7,25 +7,36 @@
 //!
 //! Asked for only once a chunk was refused.
 
-use super::{Before, exchange};
+use super::{Before, Guarded, exchange};
 use crate::{
     deserializer::chunk::Chunk,
     instruction::Word,
     op_code::OpCode::{self, *},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub(super) const NONE: u32 = u32::MAX;
 
-/// Put the blocks of a chunk in order. The functions that changed, as they were.
-pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>) -> Vec<Before<'a>> {
+/// Put the blocks of a chunk in order, with the calls in them that were
+/// `guarded`. The functions that changed, as they were.
+pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>, guarded: &mut Vec<Guarded>) -> Vec<Before<'a>> {
     let mut before = Vec::new();
     for (id, function) in chunk.functions.iter().enumerate() {
         let laid = Blocks::split(&function.instructions).and_then(Blocks::laid);
-        let Some((instructions, _)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
+        let Some((instructions, from)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
+        if guarded.iter().any(|call| call.caller == id) {
+            // A jump written anew counts as the word before it, which comes first.
+            let place: FxHashMap<u32, usize> = from.iter().enumerate().rev().map(|(to, &from)| (from, to)).collect();
+            guarded.retain_mut(|call| {
+                let to = if call.caller == id { place.get(&(call.pc as u32)) } else { return true };
+                to.map(|&to| call.pc = to).is_some()
+            });
+        }
         // What is known by word is gone.
         before.push(Before { id, instructions, moved: true, left_out: function.left_out.clone(), ..Before::default() });
     }
+    guarded.sort_unstable_by_key(|call| (call.caller, call.pc));
     exchange(chunk, &mut before);
     before
 }
@@ -177,15 +188,24 @@ impl<'c> Blocks<'c> {
 
     /// Send jumps to where an empty block goes on.
     fn thread(&mut self) {
-        let land = |mut at: u32| {
-            for _ in 0..self.all.len() {
+        // By block: where it goes on, once that is known.
+        let mut lands = vec![NONE; self.all.len()];
+        let mut path = Vec::new();
+        for first in 0..self.all.len() as u32 {
+            let mut at = first;
+            while lands[at as usize] == NONE {
+                path.push(at);
+                // Jumps that go round and round end where this one does.
+                lands[at as usize] = at;
                 match self.all[at as usize] {
-                    Block { start, end, exit: Exit::Goto(to) } if start == end && to != at => at = to,
+                    Block { start, end, exit: Exit::Goto(to) } if start == end => at = to,
                     _ => break,
                 }
             }
-            at
-        };
+            let last = lands[at as usize];
+            path.drain(..).for_each(|at| lands[at as usize] = last);
+        }
+        let land = |at: u32| lands[at as usize];
         let sent = |exit: Exit| match exit {
             Exit::Goto(to) => Exit::Goto(land(to)),
             Exit::Test { word, taken, next } => Exit::Test { word, taken: land(taken), next: land(next) },
@@ -403,6 +423,9 @@ struct Flow {
     place: Vec<u32>,
     /// By block: the last one that every way there goes through.
     above: Vec<u32>,
+    /// By block: its number, and how many from there on have it above them.
+    below: Vec<(u32, u32)>,
+    /// By block: what leads there, in order.
     into: Vec<Vec<u32>>,
     /// By block: the innermost loop it is in; of the first block of a loop the
     /// one around that.
@@ -421,6 +444,7 @@ impl Flow {
             order: Vec::with_capacity(count),
             place: vec![NONE; count],
             above: vec![NONE; count],
+            below: vec![(0, 1); count],
             into: vec![Vec::new(); count],
             inside: vec![NONE; count],
             back: vec![NONE; count],
@@ -450,16 +474,7 @@ impl Flow {
             this.place[at as usize] = place as u32;
             blocks.ways(at).into_iter().filter(|&to| to != NONE).for_each(|to| this.into[to as usize].push(at));
         }
-        this.above[0] = 0;
-        let mut more = true;
-        while more {
-            more = false;
-            for &at in &this.order[1..] {
-                let known = this.into[at as usize].iter().copied().filter(|&from| this.above[from as usize] != NONE);
-                let above = known.reduce(|a, b| this.meet(a, b)).unwrap_or(NONE);
-                more |= std::mem::replace(&mut this.above[at as usize], above) != above;
-            }
-        }
+        this.find_above();
         for &at in &this.order {
             if let Exit::Enter { body, step, .. } = blocks.all[at as usize].exit
                 && this.place[step as usize] == NONE
@@ -468,6 +483,27 @@ impl Flow {
             }
         }
         this.find_loops().then_some(this)
+    }
+
+    /// A way back into a loop tells nothing: it goes through the first block, or
+    /// the loop has two entries.
+    fn find_above(&mut self) {
+        self.above[0] = 0;
+        for &at in &self.order[1..] {
+            // The last ones first: those are the nearest.
+            let into = self.into[at as usize].iter().rev().copied().filter(|&from| !self.is_back(from, at));
+            self.above[at as usize] = into.reduce(|a, b| self.meet(a, b)).expect("the first way there");
+        }
+        // All that a block is above of gets the numbers behind its own.
+        for &at in self.order[1..].iter().rev() {
+            self.below[self.above[at as usize] as usize].1 += self.below[at as usize].1;
+        }
+        let mut free = vec![1; self.above.len()];
+        for &at in &self.order[1..] {
+            let above = self.above[at as usize] as usize;
+            self.below[at as usize].0 = self.below[above].0 + free[above];
+            free[above] += self.below[at as usize].1;
+        }
     }
 
     fn meet(&self, mut a: u32, mut b: u32) -> u32 {
@@ -483,7 +519,8 @@ impl Flow {
 
     /// Whether every way to a block goes through another one.
     fn is_above(&self, first: u32, at: u32) -> bool {
-        self.meet(first, at) == first
+        let (start, count) = self.below[first as usize];
+        (start..start + count).contains(&self.below[at as usize].0)
     }
 
     fn is_back(&self, from: u32, to: u32) -> bool {
@@ -529,13 +566,13 @@ impl Flow {
     /// By loop: the blocks outside that something in it leads to.
     fn exits(&self, blocks: &Blocks<'_>) -> FxHashMap<u32, Vec<u32>> {
         let mut exits: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut known = FxHashSet::default();
         for &at in &self.order {
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE) {
                 let mut lasting = self.loop_of(at);
                 while lasting != NONE && !self.is_in(lasting, to) {
-                    let known = exits.entry(lasting).or_default();
-                    if !known.contains(&to) {
-                        known.push(to);
+                    if known.insert((lasting, to)) {
+                        exits.entry(lasting).or_default().push(to);
                     }
                     lasting = self.inside[lasting as usize];
                 }
@@ -548,7 +585,7 @@ impl Flow {
     /// out leads there, and at the block that most of them lead to. Of those
     /// rather right from this loop and not from one inside, at something else than
     /// a `return`, and from the condition of the loop; and the first.
-    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32]) -> u32 {
+    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32], lone: &[u32]) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
             return out;
@@ -556,35 +593,54 @@ impl Flow {
         if exits.len() < 2 {
             return exits.first().copied().unwrap_or(NONE);
         }
-        let mut reach: FxHashMap<u32, u64> = exits.iter().zip(0..64).map(|(&exit, bit)| (exit, 1 << bit)).collect();
-        let first = exits.iter().map(|&exit| self.place[exit as usize]).min().unwrap_or(0);
-        let returns = |at: u32| matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
         // The condition of a `while` or `until`.
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
         let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
         let around = self.inside[head as usize];
-        let mut best = ((false, 0, false, false, false), NONE);
-        for &at in &self.order[first as usize..] {
-            let Some(&ways) = reach.get(&at) else { continue };
-            for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
-                *reach.entry(to).or_default() |= ways;
-            }
-            if self.once.iter().any(|&(body, _)| body == at) {
-                continue;
+        let mut best = ((false, 0, false, false, false), Reverse(NONE));
+        let mut look = |at: u32, ways: u64| {
+            if lone[at as usize] != NONE {
+                return;
             }
             let from = &self.into[at as usize];
+            let returns = matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
             let this = (
                 around == NONE || self.is_in(around, at),
                 ways.count_ones(),
                 from.iter().any(|&from| self.loop_of(from) == head && !within(from)),
-                !returns(at),
+                !returns,
                 from.iter().any(|&from| is_test(from)),
             );
-            if this > best.0 {
-                best = (this, at);
+            best = best.max((this, Reverse(self.place[at as usize])));
+        };
+        let mut reach: FxHashMap<u32, u64> = FxHashMap::default();
+        let mut next = BinaryHeap::new();
+        for (&exit, bit) in exits.iter().zip(0..64) {
+            // No other way meets one that only this loop leads to and that leaves.
+            let last = self.into[exit as usize].last().copied();
+            if blocks.all[exit as usize].exit == Exit::Leave && last.is_some_and(|from| self.is_in(head, from)) {
+                look(exit, 1 << bit);
+            } else {
+                reach.insert(exit, 1 << bit);
+                next.push(Reverse(self.place[exit as usize]));
             }
         }
-        best.1
+        while let Some(Reverse(place)) = next.pop() {
+            let at = self.order[place as usize];
+            let ways = reach[&at];
+            look(at, ways);
+            // All that is left goes through here.
+            if next.is_empty() {
+                break;
+            }
+            for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
+                *reach.entry(to).or_insert_with(|| {
+                    next.push(Reverse(self.place[to as usize]));
+                    0
+                }) |= ways;
+            }
+        }
+        self.order.get(best.1.0 as usize).copied().unwrap_or(NONE)
     }
 
     /// The blocks as Luau has them: each behind all that lead to it, and of
@@ -612,7 +668,7 @@ impl Flow {
             }
         }
         for (head, exits) in self.exits(blocks) {
-            let next = self.follow(blocks, head, &exits);
+            let next = self.follow(blocks, head, &exits, &lone);
             follow[head as usize] = next;
             // An arm that leaves it stands in the loop as far as nothing else
             // leads there.
@@ -661,6 +717,7 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deserializer::{self, bytecode::Bytecode};
 
     fn lay(code: &[Word]) -> Option<Vec<Word>> {
         Blocks::split(code).and_then(Blocks::laid).map(|(code, _)| code)
@@ -682,5 +739,41 @@ mod tests {
         let set = |to| Word::ad(LOP_LOADN, 1, to);
         let test = |d| Word::ad(LOP_JUMPIF, 0, d);
         assert_eq!(lay(&[test(1), set(1), set(2), test(-3), Word::bc(LOP_RETURN, 0, 1, 0)]), None);
+    }
+
+    /// What is known of a word goes along with it.
+    #[test]
+    fn a_call_is_found_where_its_block_went() {
+        let bytes = include_bytes!("../../../tests/fixtures/moved_blocks_all.luaubc");
+        let Ok(Bytecode::Chunk(mut chunk)) = deserializer::deserialize(bytes, 1) else { panic!("the fixture is bytecode") };
+        let calls = |chunk: &Chunk<'_>| -> Vec<Guarded> {
+            let words = chunk.functions.iter().enumerate().flat_map(|(caller, function)| (0..function.instructions.len()).map(move |pc| (caller, pc)));
+            let calls = words.filter(|&(caller, pc)| chunk.functions[caller].instructions[pc].code == LOP_CALL);
+            calls.map(|(caller, pc)| Guarded { caller, pc, callee: None }).collect()
+        };
+        let before = calls(&chunk);
+        let mut known = before.clone();
+        assert!(!mend(&mut chunk, &mut known).is_empty());
+        assert_ne!(known, before);
+        assert_eq!(known, calls(&chunk));
+    }
+
+    /// Whoever sends a chain of jumps or a row of loops waits no longer for it
+    /// than its length says.
+    #[test]
+    fn a_long_function_is_laid_at_once() {
+        let test = |d| Word::ad(LOP_JUMPIFNOT, 0, d);
+        // `while a do if b then c = 3 break end end`, and what follows differs.
+        let lasting = [test(5), Word::ad(LOP_LOADN, 1, 3), test(2), Word::ad(LOP_LOADN, 2, 3), Word::ad(LOP_JUMP, 0, 2), Word::ad(LOP_JUMPBACK, 0, -6)];
+        let mut code = Vec::new();
+        for _ in 0..20_000 {
+            code.extend(lasting);
+            code.push(Word::ad(LOP_LOADN, 2, 4));
+        }
+        code.extend(std::iter::repeat_n(Word::ad(LOP_JUMP, 0, 0), 100_000));
+        code.push(Word::bc(LOP_RETURN, 0, 1, 0));
+        let start = std::time::Instant::now();
+        assert!(lay(&code).is_some());
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 }

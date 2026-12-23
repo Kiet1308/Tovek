@@ -52,6 +52,8 @@ use crate::deserializer::chunk::Chunk;
 pub(in crate::engine) struct Names {
     /// Beside [`Tree::locals`].
     pub of: Vec<Text>,
+    /// [`Input::vector3`], which these names go with.
+    pub vector3: bool,
     said: Vec<(Reason, u8)>,
 }
 
@@ -88,6 +90,8 @@ pub(in crate::engine) struct Input<'a> {
     pub script: Option<&'a str>,
     /// No name comes twice in the file.
     pub unique: bool,
+    /// Constant vectors are written `Vector3.new(...)`, not `vector.create(...)`.
+    pub vector3: bool,
     /// [`Names::reason`] will be asked for.
     pub reasons: bool,
 }
@@ -102,9 +106,8 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// Names the variables of a tree, and sets [`super::tree::Function::method`]
-/// and the annotations. None: a class hides what its methods read, whatever that
-/// is called.
-pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut Workspace) -> Option<Names> {
+/// and the annotations. Or says why no names are right.
+pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut Workspace) -> Result<Names, &'static str> {
     let Workspace { pool, census, notes, speller } = work;
     let mut only_counted = Vec::new();
     // The names of some tell those of others.
@@ -116,10 +119,13 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
         names.iter().chain(&others).for_each(|text| tree.texts.push(text));
     }
     let mut namer = guessed(tree, input, &only_counted, pool, census, notes);
+    if namer.census.outside {
+        return Err("a variable outside its scope");
+    }
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
     namer.decide_again();
-    let methods = spell::spell(&mut namer, speller, input.unique)?;
+    let methods = spell::spell(&mut namer, speller, input.unique, input.vector3).ok_or("a class that hides what its methods read")?;
     let types = types::annotations(&mut namer);
     let mut said = Vec::new();
     if input.reasons {
@@ -145,7 +151,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     for function in methods {
         tree.functions[function.index()].method = true;
     }
-    Some(Names { of, said })
+    Ok(Names { of, vector3: input.vector3, said })
 }
 
 /// What the evidence says of every variable. `silent`: names that say nothing.

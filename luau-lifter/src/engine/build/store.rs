@@ -126,6 +126,12 @@ impl Builder<'_, '_> {
                     self.holds(local, function);
                 }
             }
+            // `local floor = math.floor`
+            Expr::Field { .. } | Expr::Global(_)
+                if self.library(expr).is_some_and(crate::builtins::gives_one) && self.keeps_value(var) =>
+            {
+                self.holds(local, GIVES_ONE);
+            }
             Expr::Number(number) if !self.work.numbers.is_empty() && self.keeps_value(var) => {
                 self.work.numbers[var.index()] = number;
             }

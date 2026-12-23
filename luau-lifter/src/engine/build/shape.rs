@@ -81,6 +81,8 @@ impl Builder<'_, '_> {
             above: std::mem::replace(&mut shape.above, UNKNOWN),
             no_nan: shape.no_nan,
             roomy: self.plan.vars.len() <= ROOMY,
+            full: self.plan.full,
+            until: NONE,
         }
     }
 
@@ -190,6 +192,10 @@ struct Shaper<'x> {
     above: u32,
     no_nan: bool,
     roomy: bool,
+    /// See [`Plan::full`].
+    full: bool,
+    /// The condition that is still in the scope of the block that closes.
+    until: Id,
 }
 
 /// Where the function comes from.
@@ -455,6 +461,9 @@ impl Shaper<'_> {
         if around == Around::Loop && header.known() {
             self.above = header.last;
         }
+        if around == Around::Repeat {
+            self.until = test;
+        }
         let body = self.close(start, end, around);
         self.drafts.truncate(start);
         let mut span = header;
@@ -588,10 +597,10 @@ impl Shaper<'_> {
     fn write(&mut self, range: std::ops::Range<usize>, done: bool) -> Body {
         let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: range.len() as u32 }, ..Body::default() };
         // Without lines only a look at them tells.
-        let mut again = self.tree.expr_lines.is_empty() && range.len() >= LONE;
+        let mut again = self.tree.expr_lines.is_empty() && range.len() >= LONE && !self.full;
         for &Draft { stmt, row, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
             // A line that comes back is one of a loop Luau wrote out.
-            again |= span.known() && span.first <= body.span.last;
+            again |= span.known() && span.first <= body.span.last && !self.full;
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
@@ -599,7 +608,8 @@ impl Shaper<'_> {
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
-        if again && let Some(list) = find_repeats(self.tree, self.closed, body.list, above) {
+        let until = std::mem::replace(&mut self.until, NONE);
+        if again && let Some(list) = find_repeats(self.tree, self.closed, body.list, above, until) {
             body.list = list;
             body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
         }

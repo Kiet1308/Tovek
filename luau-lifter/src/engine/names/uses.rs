@@ -224,6 +224,9 @@ pub(super) struct Made {
     pub place: Place,
     /// The function it is written in.
     pub parent: u32,
+    /// The times of its parameters and body.
+    pub visible: u32,
+    pub end: u32,
     /// Control can get to its end without a `return`.
     pub falls: bool,
     /// It calls `createElement`.
@@ -269,6 +272,8 @@ pub(super) struct Census {
     /// When each counting loop starts.
     pub counters: Vec<u32>,
     pub vectors: bool,
+    /// Something names a variable where none is declared.
+    pub outside: bool,
     open: Vec<Local>,
     stack: Vec<Id>,
 }
@@ -314,6 +319,7 @@ impl Census {
         self.returns.clear();
         self.counters.clear();
         self.vectors = false;
+        self.outside = false;
         self.open.clear();
         self.stack.clear();
         if !tree.functions.is_empty() {
@@ -331,10 +337,11 @@ impl Census {
                 function: 0,
                 loops: 0,
                 top: true,
+                outside: false,
             };
             walk.function(FnId(0));
-            let Walk { noted, bindings, open, stack, .. } = walk;
-            (self.noted, self.bindings, self.open, self.stack) = (noted, bindings, open, stack);
+            let Walk { noted, bindings, open, stack, outside, .. } = walk;
+            (self.noted, self.bindings, self.open, self.stack, self.outside) = (noted, bindings, open, stack, outside);
         }
         self.sort();
     }
@@ -388,6 +395,7 @@ struct Walk<'w> {
     function: u32,
     loops: u32,
     top: bool,
+    outside: bool,
 }
 
 /// Which operand it is; those behind the 255th are not told apart.
@@ -407,6 +415,8 @@ impl Walk<'_> {
         let flags = used.flags | if self.loops != 0 { LOOP } else { 0 };
         let binding = &mut self.bindings[local.index()];
         binding.count += 1;
+        // It is over, or was never there.
+        self.outside |= binding.end != u32::MAX;
         binding.kinds |= 1 << used.kind as u32;
         self.noted.push((local, Use { at, flags, function: self.function, ..used }));
     }
@@ -435,14 +445,17 @@ impl Walk<'_> {
         (self.function, self.loops, self.top) = (id.0, 0, id.0 == 0);
         self.out.functions[id.index()].parent = outer.0;
         let visible = self.tick();
+        self.out.functions[id.index()].visible = visible;
         for (index, at) in function.parameters.range().enumerate() {
             self.declare(self.tree.bindings[at], Home::Parameter(index as u16), visible);
         }
         if id.0 == 0 {
             self.tree.hoisted().for_each(|local| self.declare(local, Home::Local { top: true }, visible));
         }
-        self.out.functions[id.index()].falls = self.statements(function.body);
+        let falls = self.statements(function.body);
         self.close(outer.3);
+        let made = &mut self.out.functions[id.index()];
+        (made.falls, made.end) = (falls, self.clock);
         (self.function, self.loops, self.top) = (outer.0, outer.1, outer.2);
     }
 

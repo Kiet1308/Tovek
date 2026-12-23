@@ -36,13 +36,13 @@ fn one_thing_has_one_name() {
 #[test]
 fn tables_look_as_they_are_written() {
     let source = text(include_bytes!("fixtures/reads_well.luaubc"));
-    has(&source, ".name = name\n\tv3.size = size\n");
+    has(&source, "\tv.name = name\n\tv.size = size\n");
     has(&source, "= { 0.5, 1, 2 }\n");
 }
 
 #[test]
 fn a_group_too_long_for_a_line_opens() {
-    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\treturn (\n\t\tself.position.unit\n\t\t* self.direction.unit\n");
+    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\treturn (\n\t\tself.position.unit * self.direction.unit * self.size.unit * ");
 }
 
 /// `return (f())` makes a reader wonder where the lines say that there was a

@@ -129,6 +129,14 @@ pub(crate) fn declaration(chunk: &Chunk, function: &Function, pc: usize) -> Resu
     Ok(end)
 }
 
+/// Whether every class of a chunk has the methods its shape says.
+pub(crate) fn are_declared(chunk: &Chunk) -> bool {
+    chunk.functions.iter().all(|function| {
+        let mut classes = starts(&function.instructions).filter(|&pc| function.instructions[pc].code == LOP_NEWCLASS);
+        classes.all(|pc| declaration(chunk, function, pc).is_ok())
+    })
+}
+
 /// The names with two underscores that a method can have.
 #[rustfmt::skip]
 const METAMETHODS: [&[u8]; 17] = [

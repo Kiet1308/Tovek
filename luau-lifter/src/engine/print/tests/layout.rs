@@ -23,11 +23,11 @@ fn nested(b: &Build, statement: Line, depth: usize) -> Vec<Line> {
 #[test]
 fn short_tables_of_single_words_stay_on_one_line() {
     let named = |b: &Build, count: usize| {
-        let names = ["a", "b", "c", "d", "e"];
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
         b.record(&names[..count].iter().map(|&name| (name, b.number(1.0))).collect::<Vec<_>>())
     };
-    assert_eq!(returned(|b| named(b, 4)), "{ a = 1, b = 1, c = 1, d = 1 }");
-    assert!(returned(|b| named(b, 5)).starts_with("{\n\ta = 1,\n"));
+    assert_eq!(returned(|b| named(b, 7)), "{ a = 1, b = 1, c = 1, d = 1, e = 1, f = 1, g = 1 }");
+    assert!(returned(|b| named(b, 8)).starts_with("{\n\ta = 1,\n"));
     let words = |b: &Build, count: usize| b.array(&vec![b.global("w"); count]);
     assert_eq!(returned(|b| words(b, 8)), "{ w, w, w, w, w, w, w, w }");
     assert!(returned(|b| words(b, 9)).starts_with("{\n\tw,\n"));
@@ -124,7 +124,7 @@ fn indentation_takes_from_the_room() {
 #[test]
 fn one_item_keeps_its_brackets() {
     let child = |b: &Build, name: &str| {
-        let entries: Vec<_> = ["A", "B", "C", "D"].iter().map(|&name| (name, b.number(1.0))).collect();
+        let entries: Vec<_> = ["A", "B", "C", "D", "E", "F", "G"].iter().map(|&name| (name, b.number(1.0))).collect();
         b.call(b.global("New"), &[b.record(&[&[("Name", b.string(name))], &entries[..]].concat())])
     };
     let one = returned(|b| b.array(&[child(b, "only")]));
@@ -279,6 +279,17 @@ fn a_group_is_measured_with_a_space_inside_its_parentheses() {
 }
 
 #[test]
+fn many_short_arguments_fill_their_lines() {
+    let call = |last: fn(&Build) -> Id| {
+        returned(|b| b.call(b.global("f"), &[vec![b.path("part.Position"); 8], vec![last(b)]].concat()))
+    };
+    let row = ["part.Position"; 7].join(", ");
+    assert_eq!(call(|b| b.global("x")), format!("f(\n\t{row},\n\tpart.Position, x\n)"));
+    // One that is not short gives each a line.
+    assert_eq!(call(|b| b.binary(b.global("x"), Binary::Add, b.number(1.0))).lines().count(), 11);
+}
+
+#[test]
 fn a_value_too_long_for_its_line_hangs_from_its_operators() {
     let v = "v".repeat(40);
     let sum =
@@ -297,7 +308,21 @@ fn a_value_too_long_for_its_line_hangs_from_its_operators() {
         let end = b.binary(long(b, "second"), Binary::Concat, long(b, "third"));
         b.binary(long(b, "first"), Binary::Concat, b.binary(b.string(": "), Binary::Concat, end))
     };
-    assert_eq!(returned(text), format!("first(\"{v}\")\n\t.. \": \"\n\t.. second(\"{v}\")\n\t.. third(\"{v}\")"));
+    // The pieces of a text fill their lines.
+    assert_eq!(returned(text), format!("first(\"{v}\") .. \": \"\n\t.. second(\"{v}\") .. third(\"{v}\")"));
+    // And so do the words of a sum, but not what is a test each.
+    let word = |b: &Build| b.path("part.Position.Magnitude");
+    let words = |b: &Build| (1..6).fold(word(b), |sum, _| b.binary(sum, Binary::Add, word(b)));
+    let row = ["part.Position.Magnitude"; 4].join(" + ");
+    let rest = ["part.Position.Magnitude"; 2].join(" + ");
+    assert_eq!(returned(words), format!("{row}\n\t+ {rest}"));
+    assert_eq!(returned(|b| b.and(&[word(b); 6])).lines().count(), 6);
+    // But the source had two strings on two lines.
+    let lines = |b: &Build| {
+        let end = b.binary(b.string(&v), Binary::Concat, b.global("x"));
+        b.binary(b.string(&v), Binary::Concat, b.binary(b.string(&v), Binary::Concat, end))
+    };
+    assert_eq!(returned(lines), format!("\"{v}\"\n\t.. \"{v}\"\n\t.. \"{v}\" .. x"));
     // What binds less goes on at the same level.
     let either = |b: &Build| b.or(&[b.and(&[b.global("enabled"), long(b, "first"), long(b, "second")]), b.string("0")]);
     assert_eq!(returned(either), format!("enabled\n\tand first(\"{v}\")\n\tand second(\"{v}\")\n\tor \"0\""));
@@ -335,6 +360,16 @@ fn a_long_choice_hangs_from_its_keywords() {
         entry(80),
         format!("{{\n\tk = if condition then \"{v}\"\n\t\telseif condition then \"{v}\"\n\t\telse \"b\",\n}}")
     );
+    // One that has a line to itself goes there whole, if it fits.
+    let one = |width: usize| {
+        returned(|b| {
+            let choice = b.select(&[b.global("condition"), b.string("a".repeat(width))], b.string("b"));
+            b.record(&[("Transparency", choice), ("Color", b.number(1.0))])
+        })
+    };
+    let v = "a".repeat(80);
+    assert_eq!(one(80), format!("{{\n\tTransparency =\n\t\tif condition then \"{v}\" else \"b\",\n\tColor = 1,\n}}"));
+    assert!(one(100).contains("\n\tTransparency = if condition\n\t\tthen \""));
     // An `elseif` too long for the line breaks as the `if` does.
     let v = "a".repeat(100);
     assert!(entry(100).contains(&format!("\n\t\telseif condition\n\t\tthen \"{v}\"\n\t\telse")));

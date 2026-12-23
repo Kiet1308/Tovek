@@ -5,7 +5,7 @@ use super::*;
 /// This many entries of single words may share a line without the source
 /// saying so: list items, or fields.
 const SHORT_LIST: usize = 8;
-const SHORT_FIELDS: usize = 4;
+const SHORT_FIELDS: usize = 7;
 /// So many list items may, whatever they are.
 const FEW: usize = 3;
 /// A table on one line holds no call longer than this.
@@ -26,13 +26,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
         let source = self.rows.len();
         let numbers = self.is_numbers(items);
+        // One short entry is not worth three lines, whatever the source had.
+        let single = matches!(self.tree.items[items.range()], [item] if !self.opens && self.is_atomic(item.value));
         let spread = match self.source.rows(id, items, self.told(), &mut self.rows) {
+            Some(true) if single => {
+                self.rows.truncate(source);
+                None
+            }
             Some(true) if !(numbers && self.is_column(source)) => return self.open(items, Some(source)),
             Some(true) => None,
             None => self.source.spreads(id, items, self.at.next.line).filter(|&spread| !(spread && numbers)),
             on_line => on_line,
         };
-        if spread == Some(true) {
+        if spread == Some(true) && !single {
             return self.open(items, None);
         }
         let on_line = (spread == Some(false) || self.at.on_line) && !self.opens;
@@ -128,6 +134,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 Expr::Number(number) => return self.spelling.of(number, Place::Alone).is_atomic(number),
                 Expr::Field { base, .. } => base,
                 Expr::Index { base, key } if self.is_atomic(key) => base,
+                Expr::Unary { op: Unary::Length, value } => value,
                 Expr::Unary { op: Unary::Minus, value } => {
                     return matches!(self.tree.expr(value), Expr::Number(_) | Expr::Integer(_));
                 }
@@ -162,7 +169,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.tree.expr(item.value),
                 Expr::Call { .. } | Expr::Method { .. } | Expr::One(_) | Expr::Vector(_)
             );
-            short &= !call || self.column() - start <= SHORT_CALL;
+            // One of several lines may end left of where it begins.
+            short &= !call || self.column().checked_sub(start).is_some_and(|width| width <= SHORT_CALL);
             self.put(if last { " }" } else { ", " });
         }
         self.at.next = outer;

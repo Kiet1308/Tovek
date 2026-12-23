@@ -5,7 +5,7 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide, input, names, print,
+    CallFrames, build, calls, check, decide, input::{self, Guarded}, names, print,
     program::{self, Facts, Program},
     report::{Origins, Seen},
     schedule,
@@ -74,6 +74,19 @@ type Planned<'a> = Result<(Box<Ir<'a>>, Box<decide::Plan>), Fault>;
 impl Planner {
     /// `built`: the function with its calls back, if it is there already.
     fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
+        let planned = self.recorded(program, proto, calls, built);
+        let asks = |fault: &Fault| fault.reason == ssa::ASKS;
+        if program.ranges(proto).is_empty() || planned.as_ref().map_or_else(asks, |_| true) {
+            return planned;
+        }
+        // The VM never looks at the records of variables, so they may lie.
+        self.values.unrecorded = true;
+        let unrecorded = self.recorded(program, proto, calls, None);
+        self.values.unrecorded = false;
+        unrecorded.or(planned)
+    }
+
+    fn recorded<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
         let ir = match built {
             Some(built) => Ok(built.with(program, proto, restored)),
@@ -245,42 +258,48 @@ pub(in crate::engine) fn in_order<T>(
     facts: Facts,
     mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
+    let guarded = facts.guarded.clone();
     // What the VM rewrote is told by word.
-    chunk.settled = !facts.guarded.is_empty();
+    chunk.settled = !guarded.is_empty();
     let done = write(chunk, facts);
-    let Err(Stop::Asks(kept)) = &done else { return mended(chunk, done, &mut write) };
+    let Err(Stop::Asks(kept)) = &done else { return mended(chunk, done, guarded, &mut write) };
     // It asks what the code itself answers, so once more without these questions,
     // or with them if that leads nowhere.
     let mut before = input::settle(chunk, kept);
     chunk.settled = true;
-    let done = again(chunk, &mut write);
-    let done = mended(chunk, done, &mut write);
+    let done = again(chunk, Vec::new(), &mut write);
+    let done = mended(chunk, done, Vec::new(), &mut write);
     if before.is_empty() || !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
     input::exchange(chunk, &mut before);
-    let done = again(chunk, &mut write);
-    mended(chunk, done, &mut write)
+    let done = again(chunk, Vec::new(), &mut write);
+    mended(chunk, done, Vec::new(), &mut write)
 }
 
 /// What `write` has `done` with a chunk, or if that was nothing, does with its
 /// blocks in order.
-fn mended<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
+fn mended<T>(
+    chunk: &mut Chunk,
+    done: Result<T, Stop>,
+    mut guarded: Vec<Guarded>,
+    write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+) -> Result<T, Stop> {
     if !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
-    let mut before = input::mend(chunk);
+    let mut before = input::mend(chunk, &mut guarded);
     if before.is_empty() {
         return done;
     }
-    let mended = match again(chunk, write) {
+    let mended = match again(chunk, guarded, write) {
         Err(Stop::Asks(kept)) => {
             let mut before = input::settle(chunk, &kept);
             chunk.settled = true;
-            let done = again(chunk, write);
+            let done = again(chunk, Vec::new(), write);
             if done.is_err() {
                 input::exchange(chunk, &mut before);
-                again(chunk, write)
+                again(chunk, Vec::new(), write)
             } else {
                 done
             }
@@ -293,9 +312,9 @@ fn mended<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&C
     mended.or(done)
 }
 
-fn again<T>(chunk: &Chunk, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
+fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
     let facts = program::facts(chunk).map_err(|_| Stop::Refused(ProtoId(chunk.main as u32), Pc(0).fault("code that was put in order")))?;
-    write(chunk, facts)
+    write(chunk, Facts { guarded, ..facts })
 }
 
 /// The source of a chunk.
@@ -337,9 +356,10 @@ pub(in crate::engine) fn named(
 ) -> Result<(Tree, names::Names), Stop> {
     let reasons = origins.is_some();
     let mut tree = tree(program, settings, work, origins)?;
-    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
+    let vector3 = !tree.vectors.is_empty() && program.key == 203 && program.is_library(b"Vector3");
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
-    let names = names.ok_or_else(|| Stop::Refused(program.main(), Pc(0).fault("a class that hides what its methods read")))?;
+    let names = names.map_err(|why| Stop::Refused(program.main(), Pc(0).fault(why)))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -459,8 +479,7 @@ fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::
     let math = (vectors || !tree.fractions.is_empty())
         && program.is_library(b"math")
         && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
-    let game = vectors && program.key == 203 && program.is_library(b"Vector3");
-    let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
+    let vector = if names.vector3 { print::Constructor::Vector3 } else { print::Constructor::Create };
     let mut spelling = print::Spelling::new(math, vector, true, &tree.fractions);
     spelling.compact = settings.compact;
     spelling

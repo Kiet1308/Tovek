@@ -39,3 +39,15 @@ fn a_variable_stored_where_the_function_goes_on_is_declared_above() {
         assert!(source.contains(lines), "{lines}\n{source}");
     }
 }
+
+/// `luau-compile --binary -O1 -g2 --fflags=false records_that_lie.luau`, with one
+/// record of `drain` changed: `queue` is said to be in the register of `item`.
+/// The VM does not read these records.
+#[test]
+fn records_of_variables_that_lie_are_left_out() {
+    let source = luau_lifter::try_decompile_bytecode_with_options(
+        include_bytes!("fixtures/records_that_lie.luaubc"), 1, None, Default::default())
+        .expect("fixture decompiles");
+    assert!(source.contains("function()\n\t\t\t\treturn item\n"), "{source}");
+    assert!(source.contains("\t\t\titem += i\n"), "{source}");
+}
