@@ -157,6 +157,10 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
                 let second = at(of, second, depth + 1).filter(|own| own.rank >= MEANINGFUL);
                 second.or_else(|| at(of, first, depth + 1))
             }
+            // `options or {}`
+            Is::Variable if of.is(second) == Is::Table => {
+                chosen(of, first, depth).map(|own| Own { rank: own.rank.min(MEANINGFUL - 1), ..own })
+            }
             // Any other default may be no child at all.
             _ => at(of, first, depth + 1).filter(|own| own.name != w::child || of.is(second) == Is::Nil),
         },
@@ -165,7 +169,8 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
             let mut index = 0;
             while let Some(choice) = of.choice(value, index) {
                 index += 1;
-                if constant(of, choice) {
+                // `if game:IsLoaded() then require(x.Hud) else {}`
+                if constant(of, choice) || of.is(choice) == Is::Table {
                     continue;
                 }
                 // One that is only a variable may be shown as something else.
@@ -249,7 +254,8 @@ pub(super) fn either(pool: &mut Pool, one: Own, other: Own) -> Option<Own> {
     if !one.noun || !other.noun {
         return None;
     }
-    let end = pool.shared_end(one.name, other.name)?;
+    let of = |name| if matches!(name, w::black | w::white | w::red | w::green | w::blue | w::yellow) { w::color } else { name };
+    let end = pool.shared_end(of(one.name), of(other.name))?;
     let end = if pool.constant(end) { words::no_constant(pool.str(end)).map(|name| pool.word(&name))? } else { end };
     own(end, rank.min(50))
 }

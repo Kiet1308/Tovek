@@ -177,6 +177,8 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = x.CharacterAdded:Wait() print(a)", "character"),
         ("local a = Instance.new(\"Part\") print(a)", "part"),
         ("local a = Color3.fromRGB(1, 2, 3) print(a)", "color"),
+        ("local a, b = Color3.fromRGB(255, 255, 255), Color3.new() local c = f() and a or b print(a, b, c)", "white black color"),
+        ("local a, b = Color3.new(1, 0.5, 0), Color3.fromRGB(255, 255, 0) print(a, b)", "color yellow"),
         ("local a = Vector2.new(1, 2) local b = Vector2.new(3, 4) print(a, b)", "vector2 vector2_2"),
         ("local a = tonumber(x.PlaceId) print(a)", "placeId"),
         ("local a = tonumber(\"5\", 16) print(a)", "v"),
@@ -402,6 +404,14 @@ fn variables_that_change_have_a_role() {
         ("local a local function f(b) if b.Speed ~= a then a = b.Speed end end f()", "speed f p"),
         ("local a sig.Stopped:Once(function() a = true end) print(a)", "stopped"),
         ("local a = false local function f() if a then return end a = true wait(1) a = false end f()", "debounce f"),
+        ("local a, b = x.load() if not a then x.show(b) end", "success result"),
+        ("local a = false local function f() if a then return end a = true end f()", "done f"),
+        ("local a = false task.spawn(function() x() a = true end) while not a do wait() end", "done"),
+        ("local a = true task.spawn(function() while a do wait() end end) wait(5) a = false", "running"),
+        ("local a = true while a do a = false for i = 1, 3 do if x(i) then a = true end end end", "changed i"),
+        ("local a = true for i = 1, 3 do if not a then x(\",\") end x(i) a = false end", "first i"),
+        // All of them passed: it is not tested before it is stored.
+        ("local a = true for i = 1, 3 do if not x(i) then a = false end end if a then x() end", "flag i"),
         ("local a = true local function f() if a then print(1) end end function g() a = false end f()", "flag f"),
     ]);
 }
