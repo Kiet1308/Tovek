@@ -482,8 +482,8 @@ impl<'w> Namer<'w> {
     fn facts(&mut self) {
         self.on.recorded.clear();
         for &local in &self.census.order {
-            let Variable { debug, class, .. } = self.tree.locals[local.index()];
-            let recorded = if debug != 0 { debug } else { class };
+            let Variable { debug, class, exported, .. } = self.tree.locals[local.index()];
+            let recorded = if debug != 0 && !exported { debug } else { class };
             let (text, rank, why) = if recorded != 0 {
                 (Text(recorded - 1), RECORDED, Reason::Recorded)
             } else if let Some(function) = self.function_in(local)

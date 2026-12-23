@@ -307,6 +307,8 @@ pub(in crate::engine) enum Sort {
     Chosen,
     /// Has a body.
     Block,
+    /// `export` stands in front of it.
+    Exported,
 }
 
 /// The lines of a statement.
@@ -343,8 +345,6 @@ pub(in crate::engine) struct Variable {
     pub loops: bool,
     /// Held by a closure.
     pub captured: bool,
-    /// A closure shares it, not only its value.
-    pub shared: bool,
     /// Stored into after its declaration.
     pub assigned: bool,
     /// All it ever holds is a constant.
@@ -356,6 +356,8 @@ pub(in crate::engine) struct Variable {
     /// The name of the class it holds, one above the text's index: `class A`
     /// declares or stores an `A`.
     pub class: u32,
+    /// The script exports it, under that name.
+    pub exported: bool,
     /// Its annotation, one above the text's index.
     pub annotation: u32,
 }
@@ -484,6 +486,8 @@ pub(in crate::engine) struct Tree {
     pub texts: Texts,
     /// The statements that hold functions no code makes, each a `do`.
     pub lost: std::ops::Range<usize>,
+    /// What `export` declares, in order. Variables among them are globals here.
+    pub exported: Vec<Text>,
 }
 
 impl Tree {

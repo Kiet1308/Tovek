@@ -41,6 +41,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         })
     }
 
+    pub(super) fn export_class(&mut self, local: Local, class: u32) -> Print {
+        self.put("export ");
+        self.class(class, Some(Called { local, role: Role::Declaration }))
+    }
+
     /// `class name ... end`, which stores into what is called so.
     pub(super) fn store_class(&mut self, target: Id, class: u32) -> Print {
         let name = self.text_of(self.tree.classes[class as usize].name);

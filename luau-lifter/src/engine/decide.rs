@@ -11,7 +11,7 @@
 pub(in crate::engine) use operands::framed;
 
 use super::{program::Program, ssa::*};
-use crate::op_code::OpCode::LOP_NEWCLASS;
+use crate::{deserializer::function::LPF_USES_EXPORT, op_code::OpCode::LOP_NEWCLASS};
 
 mod assign;
 mod cells;
@@ -473,6 +473,9 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
     operands.find(ir, plan);
     if program.proto(ir.proto()).ops.has(LOP_NEWCLASS) {
         operands.classes(ir, plan);
+    }
+    if program.function(ir.proto()).flags & LPF_USES_EXPORT != 0 {
+        operands.exports(ir, plan);
     }
     if !operands.tables.is_empty() {
         tables.find(program, ir, operands, plan);

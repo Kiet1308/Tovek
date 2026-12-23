@@ -233,7 +233,7 @@ fn blocks(tree: &Tree, stmt: Stmt) -> Vec<List> {
     }
 }
 
-enum Part {
+pub(super) enum Part {
     Block(List),
     Stmt(usize),
     Expr(Id),
@@ -241,7 +241,7 @@ enum Part {
 
 /// Calls `look` with every expression in some parts of the tree. `functions`:
 /// also with those in functions there.
-fn visit(tree: &Tree, mut open: Vec<Part>, functions: bool, look: &mut impl FnMut(Id, Expr)) {
+pub(super) fn visit(tree: &Tree, mut open: Vec<Part>, functions: bool, look: &mut impl FnMut(Id, Expr)) {
     let all = |list: List| tree.list(list).iter().copied().map(Part::Expr);
     while let Some(part) = open.pop() {
         match part {

@@ -157,7 +157,11 @@ fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Vec<F
             }
         }
         let named = speller.namer.on.named[local.index()];
-        if named.rank >= FUNCTION {
+        if speller.namer.tree.locals[local.index()].exported {
+            // Nothing else has its name.
+            let place = speller.place(named.name);
+            speller.take(local, place, None);
+        } else if named.rank >= FUNCTION {
             speller.settle(local, named.name, named.rank == RECORDED);
         } else if unread && binding.unread() {
             match speller.unread(local) {
@@ -196,6 +200,11 @@ impl Speller<'_, '_> {
         // `getfenv(1)["not a name"]`.
         if missing {
             self.block(w::getfenv);
+        }
+        for &exported in &self.namer.tree.exported {
+            if let Some(word) = self.namer.pool.spelled(self.namer.source, exported) {
+                self.block(word);
+            }
         }
         // A vector constant is printed as a call of one of the two.
         if census.vectors {

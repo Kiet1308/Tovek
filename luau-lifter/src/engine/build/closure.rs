@@ -254,11 +254,10 @@ impl Builder<'_, '_> {
         self.work.holds.get(local.index()).copied().unwrap_or(NO_FUNCTION)
     }
 
-    /// What every call through this expression runs. A closure can store
-    /// another function into a variable that it shares.
+    /// What every call through this expression runs.
     pub(super) fn called_by(&self, callee: Id) -> FnId {
         match self.tree.expr(callee) {
-            Expr::Local(local) if !self.tree.locals[local.index()].shared => self.held(local),
+            Expr::Local(local) => self.held(local),
             _ => NO_FUNCTION,
         }
     }

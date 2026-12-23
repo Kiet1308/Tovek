@@ -17,6 +17,8 @@ pub(crate) const LPF_NATIVE_MODULE: u8 = 1 << 0;
 /// A function with the `@native` attribute.
 pub(crate) const LPF_NATIVE_FUNCTION: u8 = 1 << 2;
 const LPF_INLINABLE: u8 = 1 << 3;
+/// The script has `export` in it.
+pub(crate) const LPF_USES_EXPORT: u8 = 1 << 4;
 
 /// Bytecode type tags (`LuauBytecodeType` in Luau's `Bytecode.h`).
 pub const LBC_TYPE_NIL: u8 = 0;

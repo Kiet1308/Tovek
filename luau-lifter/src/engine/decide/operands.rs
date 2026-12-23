@@ -235,6 +235,18 @@ impl Operands {
         }
     }
 
+    /// `export function f` is stored in the table of the module at the end.
+    pub(super) fn exports(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        for (at, op) in ir.ops.iter().enumerate().filter(|(_, op)| op.closure.known() && op.writes.len() == 1) {
+            let of = &mut self.of[op.writes.start as usize];
+            let later = of.reader.known() && of.reader.0 > at as u32 + 1;
+            if of.uses == 1 && later && ir.op(of.reader).code == LOP_SETTABLEKS && plan.acts[at] == Act::Place {
+                (of.forced, of.told) = (true, 0);
+                plan.acts[at] = Act::Store;
+            }
+        }
+    }
+
     /// Whatever has not so many names at most is a variable.
     fn name_of(&mut self, ir: &Ir<'_>, plan: &mut Plan, value: ValueId, names: u32) {
         if self.of[value.index()].forced || ir.value(value).definition == Definition::Parameter {

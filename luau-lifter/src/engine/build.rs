@@ -11,6 +11,7 @@
 mod anew;
 mod call;
 mod closure;
+mod exports;
 mod folded;
 mod hints;
 mod lines;
@@ -215,6 +216,7 @@ impl Workspace {
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        exports::find(program, tree);
         anew::once(tree, &mut self.again);
         anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
@@ -340,7 +342,6 @@ impl Builder<'_, '_> {
             self.tree.locals.push(Variable {
                 debug: ir.ranges.get(var.range.index()).map_or(0, |range| range.name),
                 parameter: var.home == Home::Parameter,
-                shared: var.shared,
                 loops: matches!(var.home, Home::Loop(_)),
                 invented: var.invented,
                 register: if var.invented { u8::MAX } else { var.reg.0 },

@@ -78,7 +78,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                         unreachable!("joined as a function")
                     };
                     let name = self.tree.bindings[names.start as usize];
-                    self.define(Name::Local(name), self.tree.list(values)[0])?;
+                    self.define(Name::Local(name), self.tree.list(values)[0], false)?;
                 }
                 &Some(Join::Names(count)) => self.joined_names(at..at + count),
                 &Some(Join::Shift(count)) => self.joined_shift(at..at + count),
@@ -472,6 +472,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return self.chosen(taker, arms, other);
         }
         match self.tree.stmts[at] {
+            Stmt::Declare { names, values } if sort == Sort::Exported => {
+                let (name, value) = (self.tree.bindings[names.start as usize], self.tree.list(values)[0]);
+                return self.exported(Name::Local(name), value);
+            }
+            Stmt::Assign { targets, values } if sort == Sort::Exported => {
+                if let (&[target], &[value]) = (self.tree.list(targets), self.tree.list(values))
+                    && matches!(self.tree.expr(value), Expr::Function(_))
+                {
+                    return self.exported(Name::Target(target), value);
+                }
+                self.put("export local ");
+                return self.assign(targets, values);
+            }
             Stmt::Declare { names, values } => return self.declare(names, values, sort == Sort::Bare),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
             Stmt::Compound { op, target, value } => {
@@ -896,7 +909,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if let (&[name], &[value]) = (names, values)
             && self.names_its_function(value)
         {
-            return self.define(Name::Local(name), value);
+            return self.define(Name::Local(name), value, false);
         }
         self.put("local ");
         let mut spans = Vec::new();
@@ -923,7 +936,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             && self.names_its_function(value)
             && self.is_name(target, value)
         {
-            return self.define(Name::Target(target), value);
+            return self.define(Name::Target(target), value, false);
         }
         let mut spans = Vec::new();
         for (at, &target) in targets.iter().enumerate() {
@@ -988,14 +1001,24 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
+    /// `export function name() ... end` or `export class name ... end`.
+    fn exported(&mut self, name: Name, value: Id) -> Print {
+        match (self.tree.expr(value), name) {
+            (Expr::Class(class), Name::Local(local)) => self.export_class(local, class),
+            _ => self.define(name, value, true),
+        }
+    }
+
     /// `function name() ... end`, a whole statement.
-    fn define(&mut self, name: Name, value: Id) -> Print {
+    fn define(&mut self, name: Name, value: Id, exported: bool) -> Print {
         let Expr::Function(id) = self.tree.expr(value) else { unreachable!("a function") };
         let function = &self.tree.functions[id.index()];
         if function.native {
             self.put("@native ");
         }
-        if matches!(name, Name::Local(_)) {
+        if exported {
+            self.put("export ");
+        } else if matches!(name, Name::Local(_)) {
             self.put("local ");
         }
         let start = self.out.len();

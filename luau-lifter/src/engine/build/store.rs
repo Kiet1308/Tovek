@@ -133,7 +133,7 @@ impl Builder<'_, '_> {
         }
         if let Expr::Class(class) = self.tree.expr(expr) {
             self.holds_class(local, class);
-            if self.stores(var) == 1 {
+            if self.keeps_value(var) {
                 self.holds(local, CLASS);
             }
         }
