@@ -529,8 +529,9 @@ impl Flow {
     }
 
     /// Where the program goes on behind a loop: at the block that most of the
-    /// ways out of it lead to, the first of those. A lone `return` is an arm of
-    /// the body if there is another one.
+    /// ways out of it lead to. Of those rather in the loop around this one, right
+    /// from this one and not from one inside, at something else than a `return`,
+    /// and from the condition of the loop; and the first.
     fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32]) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
@@ -546,7 +547,8 @@ impl Flow {
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
         // The body of a `for` that always leaves on its first turn.
         let is_body = |at: u32| self.into[at as usize].iter().any(|&from| matches!(blocks.all[from as usize].exit, Exit::Enter { body, .. } if body == at));
-        let mut best = ((0, false, false), NONE);
+        let around = self.inside[head as usize];
+        let mut best = ((0, false, false, false, false), NONE);
         for &at in &self.order[first as usize..] {
             let Some(&ways) = reach.get(&at) else { continue };
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
@@ -555,7 +557,14 @@ impl Flow {
             if is_body(at) {
                 continue;
             }
-            let this = (ways.count_ones(), !returns(at), self.into[at as usize].iter().any(|&from| is_test(from)));
+            let from = &self.into[at as usize];
+            let this = (
+                ways.count_ones(),
+                around == NONE || self.is_in(around, at),
+                from.iter().any(|&from| self.loop_of(from) == head),
+                !returns(at),
+                from.iter().any(|&from| is_test(from)),
+            );
             if this > best.0 {
                 best = (this, at);
             }
