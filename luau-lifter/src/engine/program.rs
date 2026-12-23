@@ -169,6 +169,10 @@ pub(in crate::engine) struct Program<'a> {
     pub threads: bool,
     /// Some operation is there that only O1 and O2 write.
     pub optimized: bool,
+    /// The compiler keeps the register of a variable for all of its scope. That
+    /// of Roblox, and of Luau since its bytecode of version 14, gives it to the
+    /// next variable as soon as nothing reads the first any more.
+    pub keeps_registers: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
     lines: Vec<u32>,
@@ -193,6 +197,9 @@ const SEEN: u8 = 1;
 const BUILTIN: u8 = 2;
 const LIBRARY: u8 = 4;
 const WRITTEN: u8 = 8;
+
+/// What the opcodes of Roblox's bytecode are multiplied with.
+const ROBLOX: u8 = 203;
 
 /// No script is so long. Forged tables would make the arrays by line large.
 const LAST_LINE: u32 = 4 * 1024 * 1024;
@@ -220,6 +227,7 @@ impl<'a> Program<'a> {
             longest: functions.iter().map(|f| f.instructions.len()).max().unwrap_or(0),
             threads: true,
             optimized: false,
+            keeps_registers: true,
             libraries: !replaceable,
             lines: Vec::with_capacity(functions.iter().map(|f| f.instructions.len()).sum()),
             ranges: Vec::new(),
@@ -252,6 +260,7 @@ impl<'a> Program<'a> {
             this.protos.push(proto);
         }
         this.optimized = this.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
+        this.keeps_registers = key != ROBLOX && (chunk.version < 14 || !this.optimized);
         this.libraries &= !this.texts.environment;
         this.connect();
         this.record();

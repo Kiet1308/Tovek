@@ -122,6 +122,8 @@ mod names_in_scope;
 mod names_of_state_variables;
 #[path = "naming_shapes.rs"]
 mod naming_shapes;
+#[path = "newest_luau.rs"]
+mod newest_luau;
 #[path = "number_builtin_arguments.rs"]
 mod number_builtin_arguments;
 #[path = "numeric_loop_return.rs"]
