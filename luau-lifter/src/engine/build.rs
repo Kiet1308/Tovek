@@ -104,8 +104,8 @@ pub(in crate::engine) struct Workspace {
     list: Vec<Id>,
     /// The lines the operands of what is being built start on.
     starts: Vec<u32>,
-    /// The table made last if it was made with no room.
-    bare: Option<Id>,
+    /// The table made last if it is written as `{}`, and its room for a list.
+    bare: Option<(Id, u32)>,
     // ---- of the whole tree
     hints: hints::Hints,
     folded: folded::Folded,
