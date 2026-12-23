@@ -252,8 +252,13 @@ impl Namer<'_> {
             // What is named for the function that made it is none of these.
             Expr::Call { callee, .. } if best.rank() != 60 || self.frozen(callee) => match self.callee(value) {
                 Some((w::NOTHING, w::setmetatable)) => {
+                    let function = |used: &Use| used.kind == Kind::FieldSet && matches!(self.bare(used.other), Expr::Function(_));
                     if binding.function != 0 && binding.has(any(&[Kind::Returned])) {
                         best.offer(w::SELF, 59);
+                    } else if uses.iter().any(function) {
+                        // It takes from another one.
+                        best.offer(w::class, 59);
+                        self.exported(uses, best);
                     }
                 }
                 Some((w::table, w::freeze))
@@ -955,15 +960,7 @@ impl Namer<'_> {
             best.offer(w::class, 34);
         }
         if functions && binding.has(any(&[Kind::Stored])) {
-            // `return { Penalty = class }`.
-            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && self.source.bytes(used.name) != b"__index");
-            if let Some(used) = stored.next()
-                && stored.next().is_none()
-                && let name = self.pool.read(self.source, used.name)
-                && self.pool.type_like(name)
-            {
-                best.offer(name, 97);
-            }
+            self.exported(uses, best);
         }
         // `{ "rbxassetid://1", "rbxassetid://2" }`.
         let asset = |namer: &mut Self, item: &Item| {
@@ -973,6 +970,18 @@ impl Namer<'_> {
             best.offer(w::assetIds, 35);
         }
         self.filled(local, items, best);
+    }
+
+    /// `return { Penalty = class }`.
+    fn exported(&mut self, uses: &[Use], best: &mut Best) {
+        let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && self.source.bytes(used.name) != b"__index");
+        if let Some(used) = stored.next()
+            && stored.next().is_none()
+            && let name = self.pool.read(self.source, used.name)
+            && self.pool.type_like(name)
+        {
+            best.offer(name, 97);
+        }
     }
 
     /// What a table is filled with, and what is done with it then.
