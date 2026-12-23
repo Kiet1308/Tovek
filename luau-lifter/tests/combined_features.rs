@@ -141,5 +141,5 @@ fn an_assignment_may_be_the_first_thing_taken_back() {
 #[test]
 fn a_copy_of_a_shared_variable_stays_in_front_of_a_call() {
     let source = output(include_bytes!("fixtures/combined_copy_before_the_closure.luaubc"));
-    assert!(source.contains("local v2 = v\nlocal v3 = { next(), v2, v2 }\n") && source.ends_with("print(#v3)"), "{source}");
+    assert!(source.contains("local v2 = v\nlocal list = { next(), v2, v2 }\n") && source.ends_with("print(#list)"), "{source}");
 }
