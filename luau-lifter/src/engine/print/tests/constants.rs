@@ -16,12 +16,13 @@ fn unquoted(text: &str) -> Vec<u8> {
         let inner = &inner[..end];
         return inner.strip_prefix('\n').unwrap_or(inner).as_bytes().to_vec();
     }
-    let inner = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')).expect("quotes").as_bytes();
+    let quote = if text.starts_with('\'') { '\'' } else { '"' };
+    let inner = text.strip_prefix(quote).and_then(|text| text.strip_suffix(quote)).expect("quotes").as_bytes();
     let (mut bytes, mut at) = (Vec::new(), 0);
     while let Some(&byte) = inner.get(at) {
         at += 1;
         if byte != b'\\' {
-            assert!(!matches!(byte, b'"' | b'\n' | b'\r'), "{text}");
+            assert!(byte != quote as u8 && !matches!(byte, b'\n' | b'\r'), "{text}");
             bytes.push(byte);
             continue;
         }
@@ -172,11 +173,12 @@ fn strings_are_escaped_as_little_as_possible() {
         "it's",
         "a\u{7f}1",
         "",
+        "<a href=\"\\x\">",
     ]
     .iter()
     .map(|text| text.as_bytes().to_vec())
     .collect();
-    strings.push(vec![b'a', 0xff, b'b', 7, b'1']);
+    strings.insert(8, vec![b'a', 0xff, b'b', 7, b'1']);
     strings.extend((0..=255u8).flat_map(|first| (0..=255u8).map(move |second| vec![first, second])));
     strings.extend((0..256).map(|length| bits(length).map(|bits| (bits >> 32) as u8).collect()));
     let shown = texts(|b| strings.iter().map(|text| b.string(text)).collect(), &Spelling::default());
@@ -188,9 +190,10 @@ fn strings_are_escaped_as_little_as_possible() {
         r#""it's""#,
         r#""a\1271""#,
         r#""""#,
+        r#"'<a href="\\x">'"#,
         r#""a\255b\0071""#,
     ];
-    assert_eq!(shown[..8], some);
+    assert_eq!(shown[..9], some);
     for (text, shown) in strings.iter().zip(&shown) {
         assert_eq!(unquoted(shown), *text, "{shown}");
     }
