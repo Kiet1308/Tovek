@@ -983,7 +983,7 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         Binary::Add if is_place(of, left, depth) => own(w::position, 42),
         Binary::Add => own(axis_of(of, left, right)?, 25),
         // A CFrame times a vector is a point, times anything else a CFrame.
-        Binary::Mul if is_cframe(of, left) => {
+        Binary::Mul if is_cframe(of, left) || is_cframe(of, right) => {
             let point = match of.is(right) {
                 Is::Call { callee, .. } => {
                     matches!(of.is(callee), Is::Field { base, .. } if of.global(base) == Some(w::Vector3))

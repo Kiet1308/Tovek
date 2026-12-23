@@ -310,6 +310,13 @@ fn a_value_too_long_for_its_line_hangs_from_its_operators() {
     };
     // The pieces of a text fill their lines.
     assert_eq!(returned(text), format!("first(\"{v}\") .. \": \"\n\t.. second(\"{v}\") .. third(\"{v}\")"));
+    // And so do the words of a sum, but not what is a test each.
+    let word = |b: &Build| b.path("part.Position.Magnitude");
+    let words = |b: &Build| (1..6).fold(word(b), |sum, _| b.binary(sum, Binary::Add, word(b)));
+    let row = ["part.Position.Magnitude"; 4].join(" + ");
+    let rest = ["part.Position.Magnitude"; 2].join(" + ");
+    assert_eq!(returned(words), format!("{row}\n\t+ {rest}"));
+    assert_eq!(returned(|b| b.and(&[word(b); 6])).lines().count(), 6);
     // But the source had two strings on two lines.
     let lines = |b: &Build| {
         let end = b.binary(b.string(&v), Binary::Concat, b.global("x"));

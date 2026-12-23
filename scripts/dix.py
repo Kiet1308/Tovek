@@ -6,25 +6,30 @@ Any decompiler takes part through a command that reads Luau bytecode (raw, as
 docs/dix.md has the rules; this is what the numbers are:
 
 Correct, half of the index. Two halves of equal weight, real programs (Luau's
-benchmark programs) and generated ones (`fuzz_roundtrip`). A real program is
-one item: it is right when every level and every variant `emi_fuzz` makes of it
-does on the test VM what its bytecode did. Every factor of ten of right
-programs for each failure is worth 25 points:
+benchmark programs) and generated ones (`fuzz_roundtrip`). A file of a real
+program is one item, judged in every program it is part of while the other
+files stay as Luau compiled them: it is right when every level and every variant
+`emi_fuzz` makes of it does on the test VM what its bytecode did. Every factor
+of ten of right items for each failure is worth 25 points:
 
-    25 * log10((programs + 1) / (failed + 1)), at most 100
+    25 * log10((items + 1) / (failed + 1)), at most 100
 
 Struct, a quarter. How alike the output and the source are in structure
 (`source_fidelity.likeness`): names, layout and style are left aside.
 Names, a quarter. Every variable of the output is paired with the source
 variable used in the same places: F1 of the pairs with the same name.
-Both are means over files, and a file whose program is wrong gets 0.
+Both are means over open source modules, drawn from public repositories after
+the tools were frozen. Nobody can run a module, so both are multiplied by the
+share of real programs the tool gets right.
 
-Beside the index, not in it: calls Luau inlined that the output makes again,
+Beside the index, not in it: the index without generated programs, Struct and
+Names on the benchmark programs, calls Luau inlined that the output makes again,
 time, and what went wrong (another behavior, no Luau, no output, a service
 that did not take the file).
 
-    dix.py freeze  --out RUN --seed-from "where the seed will come from" --tool "Name=path/to/exe {input}" ...
-    dix.py prepare --out RUN --seed N --bench DIR --vendor DIR --public TSV --compiler EXE --vm EXE --ast EXE [--labeled EXE]
+    dix.py freeze  --out RUN --seed-from "where the seed will come from" --compiler EXE --vm EXE --ast EXE [--labeled EXE]
+                   --tool "Name=path/to/exe {input}" ...
+    dix.py prepare --out RUN --seed N --bench DIR
     dix.py collect --out RUN --tool "Name=path/to/exe {input}" ...
     dix.py score   --out RUN [--junk Name]
     dix.py board   --out RUN
@@ -42,27 +47,34 @@ compare with the source, and output that does not compile gets 0 there.
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 import concurrent.futures
 import contextlib
 import csv
+import datetime
 import difflib
 import hashlib
 import html
+import io
 import json
 import math
 import os
 from pathlib import Path
 import random
 import re
+import secrets
 import shlex
 import shutil
-import threading
 import statistics
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 
 from check_bench_runtime import CALL_LIMIT, DRIVER, compare, observe, requirements
 from emi_fuzz import decompile, line_starts, mutants, span
@@ -71,13 +83,22 @@ from source_fidelity import canonicalize, common_subsequence, likeness, parse_as
 
 SCHEMA = "dix-v2"
 LEVELS = tuple((o, g) for o in (0, 1, 2) for g in (0, 1, 2))
-PROFILES = ((0, 1), (1, 1), (2, 1), (2, 0))  # of real programs and modules
+PROFILES = ((0, 1), (1, 1), (2, 1), (2, 0))  # of real programs
 SIZES = (1, 2, 4, 8, 16)  # of generated programs, one after the other
 # What became of a program, the worst first.
 OUTCOMES = ("wrong", "broken", "refused", "service", "right")
 SERVICE = (None, 413, 429, 502, 503, 504)  # a service's own limits: size, time, load
 BOILERPLATE = "prequire"  # Luau's benchmark programs all begin with this helper
 ROUNDS = 2000  # of the bootstrap
+EMPTY = (b"return\n", b"return {}\n")  # a program that is taken for one of these shows nothing
+LEAST_NOTICED = 0.3  # of the planted errors: below this the tests are broken
+ASKED = "-3, -0.0, 0, 2.5"  # what the driver of generated programs asks, beside 1/0 and 0/0
+
+# Where the modules come from: Luau repositories of the 90 days before the freeze.
+GITHUB = ("https://api.github.com/search/repositories?per_page=100&page={}"
+          "&q=language:Luau+created:{}..{}+stars:%3E=2+fork:false")
+FOREIGN = re.compile(r"(^|/)(_?packages|devpackages|serverpackages|_index|node_modules|vendor|third_?party|tests?|__tests__)/"
+                     r"|\.(spec|test|d)\.luau?$", re.I)  # other people's code, and tests
 JUNK = ("i v k self x y a b name value index key result n t callback data config props state count node item "
         "player part event").split()
 
@@ -165,14 +186,15 @@ def keep(journal: Path, jobs, work, pool):
 class Bench:
     """The compiler, the test VM and the drivers of a plan."""
 
-    def __init__(self, out, tools, flags):
+    def __init__(self, out, tools, flags, asked=ASKED):
         self.out, self.flags, self.seen, self.lock = out, flags, {}, threading.Lock()
+        self.asking = FUZZ_DRIVER.replace(ASKED, asked)
         self.compiler, self.vm, self.ast = (Path(tools[name]["path"]) for name in ("compiler", "vm", "ast"))
 
     @classmethod
     def of(cls, out, plan):
         # Plans of the first version turned the flags of their compiler off.
-        return cls(out, plan["tools"], plan.get("flags", ["--fflags=false"]))
+        return cls(out, plan["tools"], plan.get("flags", ["--fflags=false"]), plan.get("asked", ASKED))
 
     def compile(self, source, level, debug, vector=False):
         flags = [*self.flags, *(["--vector-lib=vector", "--vector-ctor=create"] if vector else [])]
@@ -201,10 +223,10 @@ class Bench:
                 put(path, self.compile(path.with_suffix(".luau"), 1, 1, vector))
         return path
 
-    def compare(self, names, original, recovered):
+    def compare(self, names, original, recovered, traces=("true", "false")):
         """Whether two real programs do the same. A busy machine can push a
         run past its time limit, so a difference must show twice."""
-        drivers = [self.world(names, trace) for trace in ("true", "false")]
+        drivers = [self.world(names, trace) for trace in traces]
         return any(compare(self.vm, drivers, original, recovered, seen)[0] == "pass" for seen in (self.seen, None))
 
     def world(self, names, trace):
@@ -217,23 +239,25 @@ class Bench:
         return bool(lines) and lines[-1].startswith("chunk ok=true")
 
     def generated(self, chunk):
-        """What a generated program prints, None if it does not end well."""
+        """What a generated program prints, by hash; None if it does not end well."""
         try:
-            result = subprocess.run([str(self.vm), str(chunk), str(self.driver(FUZZ_DRIVER, vector=True))],
+            result = subprocess.run([str(self.vm), str(chunk), str(self.driver(self.asking, vector=True))],
                                     capture_output=True, timeout=30)
         except subprocess.TimeoutExpired:
             return None
         text = result.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
-        return None if result.returncode or "not enough memory" in text else comparable(text)
+        return None if result.returncode or "not enough memory" in text else digest(comparable(text).encode())
 
-    def same(self, case, chunks):
+    def same(self, case, chunks, traces=("true", "false")):
         """Whether `chunks` do what the inputs of the case do."""
         if [c.read_bytes() for c in chunks] == [c.read_bytes() for c in self.inputs(case)]:
             return True
         if case["suite"] == "fuzz":
-            return any(self.generated(chunks[0]) == case["reference"] for _ in range(2))
+            want = case["reference"]  # the text itself in plans of the first version
+            want = want if len(want) == 64 else digest(want.encode())
+            return any(self.generated(chunks[0]) == want for _ in range(2))
         fixed = self.fixed(case)
-        return self.compare(case["drivers"], self.inputs(case) + fixed, chunks + fixed)
+        return self.compare(case["drivers"], self.inputs(case) + fixed, chunks + fixed, traces)
 
 
 # ---------------------------------------------------------------- source facts
@@ -410,37 +434,127 @@ def scripts():
         "benchmark_vm/main.cpp")}
 
 
-def identify(spec):
-    """What `--tool Name=command` names: the files in the command by hash."""
+HARNESS = digest(json.dumps(scripts()).encode())[:8]  # results of other scripts are not taken for ours
+
+
+def identify(spec, parts=()):
+    """What `--tool Name=command` names, with a hash of the files in the
+    command and of those `--part Name=path` adds: what a script starts or loads."""
     label, _, command = spec.partition("=")
     if not command:
         raise SystemExit("--tool takes Name=command")
     tool = shlex.split(command, posix=False)
     files = [Path(word) for word in tool if Path(word).is_file()]
+    for part in (Path(path) for name, _, path in (part.partition("=") for part in parts) if name == label):
+        files += sorted(file for file in part.rglob("*") if file.is_file()) or [part]
     return dict(label=label, command=tool, kind="api" if tool[0] in ("http-raw", "http-json") else "cli",
                 sha256=digest(b"".join(file.read_bytes() for file in files)) if files else None)
 
 
 def freeze(args):
-    """Tools and scripts, written down before anybody knows the seed."""
+    """Tools and scripts, written down before anybody knows the seed. Its other
+    half, the salt, stays secret until every tool has answered: with the seed a
+    web service could draw the inputs and their sources itself."""
     if (args.out / "freeze.json").exists():
         raise SystemExit("already frozen; use another --out")
+    salt = secrets.token_hex(16)
+    put(args.out / "salt.txt", salt.encode())
     save(args.out / "freeze.json", dict(
-        frozen_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seed_from=args.seed_from,
-        scripts=scripts(), tools={tool["label"]: tool for tool in map(identify, args.tool)}))
+        frozen_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seed_from=args.seed_from, salt_sha256=digest(salt.encode()),
+        luau={name: dict(path=str(getattr(args, name)), sha256=digest(getattr(args, name).read_bytes()))
+              for name in ("compiler", "vm", "ast", "labeled") if getattr(args, name)},
+        scripts=scripts(), tools={tool["label"]: tool for tool in (identify(spec, args.part) for spec in args.tool)}))
+
+
+def unfrozen(out, plan):
+    """What is not as it was written down before the seed was known."""
+    if not (out / "freeze.json").exists():
+        return ["no freeze.json"]
+    frozen, now = read(out / "freeze.json"), scripts()
+    tools = [read(path) for path in sorted((out / "tools").glob("*/identity.json"))]
+    return [*(name for name in now if now[name] != frozen["scripts"].get(name)),
+            *(name for name, tool in plan["tools"].items() if tool != frozen.get("luau", {}).get(name)
+              or digest(Path(tool["path"]).read_bytes()) != tool["sha256"]),
+            *(tool["label"] for tool in tools if tool["kind"] != "control" and tool != frozen["tools"].get(tool["label"])),
+            *(["freeze.json"] if plan["freeze"] != digest((out / "freeze.json").read_bytes()) else [])]
 
 
 # ---------------------------------------------------------------- prepare
 
+def program(seed, size):
+    """(text, families) of a generated program. It prints a table's key 0
+    without a sign: 0 and -0 are one key, whichever was written first."""
+    units, families = generate(seed, size)
+    return source_of(units).replace("describe(key)", "describe(if key == 0 then 0 else key)"), families
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "decompiler-benchmark/1.0"})
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.read(30_000_000)
+        except urllib.error.HTTPError as error:
+            if error.code not in (403, 429) or attempt == 4:
+                raise
+            time.sleep(60)  # GitHub counts searches by the minute
+
+
+def draw_modules(out, frozen, seed, bench, count):
+    """`count` files, at most three of one repository, in an order the seed
+    decides: open source Luau written lately, so that no tool was made with it.
+    modules.json says where each comes from."""
+    until = datetime.date.fromisoformat(frozen["frozen_utc"][:10])
+    order = lambda text: digest(f"{seed}:{text}".encode())
+    found, files = [], {}
+    for page in range(1, 11):
+        rows = json.loads(fetch(GITHUB.format(page, until - datetime.timedelta(90), until)))["items"]
+        found += [row for row in rows if (row["license"] or {}).get("spdx_id", "NOASSERTION") != "NOASSERTION" and row["size"] < 20_000]
+        if len(rows) < 100:
+            break
+    for repository in sorted((row["full_name"] for row in found), key=order):
+        if len(files) >= count:
+            break
+        try:
+            with tarfile.open(fileobj=io.BytesIO(fetch(f"https://codeload.github.com/{repository}/tar.gz/HEAD"))) as archive:
+                commit = archive.pax_headers.get("comment")
+                texts = {member.name.partition("/")[2]: archive.extractfile(member).read() for member in archive
+                         if member.isfile() and member.name.endswith((".luau", ".lua")) and member.size < 200_000}
+        except (OSError, tarfile.TarError) as error:
+            print(f"{repository}: {error}", flush=True)
+            continue
+        taken = 0
+        for name in sorted((name for name in texts if not FOREIGN.search(name)), key=lambda name: order(f"{repository}/{name}")):
+            text = texts[name]
+            path = out / "modules" / repository.replace("/", ".").replace("__", "_") / (digest(text)[:16] + ".luau")
+            if taken == 3 or digest(text) in files or sum(bool(line.strip()) for line in text.splitlines()) < 20:
+                continue
+            put(path, text)
+            try:
+                names = bindings(parse_ast(bench.ast, path)) if bench.compile(path, 2, 1) else []
+            except ValueError:
+                names = []
+            if 5 * sum(bool(GENERATED.match(name)) for name in names) >= len(names):  # none, or written by a decompiler
+                path.unlink()
+                continue
+            files[digest(text)] = dict(repository=repository, commit=commit, file=name, path=path.relative_to(out).as_posix())
+            taken += 1
+    save(out / "modules.json", files)
+
+
 def prepare(args):
-    out, frozen = args.out, args.out / "freeze.json"
+    out, frozen = args.out, read(args.out / "freeze.json")
     if (out / "plan.json").exists():
         raise SystemExit("plan already frozen; use another --out")
-    if frozen.exists() and read(frozen)["scripts"] != scripts():
+    if frozen["scripts"] != scripts():
         raise SystemExit("the scripts are not those of freeze.json")
-    tools = {name: dict(path=str(getattr(args, name)), sha256=digest(getattr(args, name).read_bytes()))
-             for name in ("compiler", "vm", "ast", "labeled") if getattr(args, name)}
-    bench = Bench(out, tools, [])
+    seed = f"{args.seed}-{(out / 'salt.txt').read_text()}"
+    tools, rng = frozen["luau"], random.Random(f"{seed}:asked")
+    # A tool may run its input; it does not know what the test will ask.
+    asked = f"{rng.randint(-99, -2)}, -0.0, 0, {rng.randint(2, 99) + 0.25}, {rng.randint(2, 99)}"
+    bench = Bench(out, tools, [], asked)
+    if not (out / "modules.json").exists():
+        draw_modules(out, frozen, seed, bench, args.modules)
     cases, sources = [], {}
 
     def stash(raw):
@@ -472,10 +586,10 @@ def prepare(args):
                              source=label if (level, debug) == (2, 1) else None))
         for name, file in ((label, path), *((label_of(file, args.bench), file) for file in needed.values())):
             add_source(name, file)
-        rng = random.Random(f"{args.seed}:{label}")
+        rng = random.Random(f"{seed}:{label}")
         for variant in range(args.emi_variants):
             level, debug = ((2, 1), (2, 0))[variant % 2]
-            steps = mutants(path.read_bytes(), args.ast, rng, rng.randint(2, args.emi_operators))
+            steps = mutants(path.read_bytes(), bench.ast, rng, rng.randint(2, args.emi_operators))
             if not steps:
                 continue
             mutant = out / "work" / f"{label}-emi{variant}.luau"
@@ -488,62 +602,56 @@ def prepare(args):
 
     # Typed random programs, each at one level.
     def generated_job(number):
-        seed = random.Random(f"{args.seed}:{number}").getrandbits(48)
+        own = random.Random(f"{seed}:{number}").getrandbits(48)
         size = SIZES[number % len(SIZES)]
-        units, families = generate(seed, size)
-        text = out / "work" / f"fuzz{seed}.luau"
-        put(text, source_of(units).encode())
-        level, debug = random.Random(seed).choice(LEVELS)
+        source, families = program(own, size)
+        text = out / "work" / f"fuzz{own}.luau"
+        put(text, source.encode())
+        level, debug = random.Random(own).choice(LEVELS)
         raw = bench.compile(text, level, debug, vector=True)
         reference = raw and bench.generated(bench.input(stash(raw)))
-        return [dict(id=f"fuzz-{seed}", suite="fuzz", size=size, opt=level, debug=debug, input=digest(raw),
+        return [dict(id=f"fuzz-{own}", suite="fuzz", size=size, opt=level, debug=debug, input=digest(raw),
                      families=families, reference=reference)] if reference else []
 
-    # Public modules: compiled, never run.
+    # Modules: read, never run.
     def module_job(path):
-        label, rows = "public__" + label_of(path, args.vendor), []
-        for level, debug in PROFILES:
-            raw = bench.compile(path, level, debug)
-            if raw:
-                rows.append(dict(id=f"public-{label}-O{level}g{debug}", suite="public", program=label, opt=level,
-                                 debug=debug, input=stash(raw), source=label if (level, debug) == (2, 1) else None))
+        label = "public__" + label_of(path, out / "modules")
         add_source(label, path)
-        return rows
+        return [dict(id=f"public-{label}-O2g1", suite="public", program=label, opt=2, debug=1,
+                     input=stash(bench.compile(path, 2, 1)), source=label)]
 
     files = [p for p in sorted(args.bench.rglob("*")) if p.suffix in (".lua", ".luau") and p.name != "bench_support.lua"]
-    lines = [line.split("\t") for line in args.public.read_text(encoding="utf-8").splitlines()]
-    public = {args.vendor / cells[5] for cells in lines if cells[0] == "public-O2"}
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for job, items in ((program_job, files), (generated_job, range(args.programs)),
-                           (module_job, sorted(path for path in public if path.exists()))):
+                           (module_job, sorted((out / "modules").rglob("*.luau")))):
             cases.extend(row for rows in pool.map(job, items) for row in rows)
             print(f"{job.__name__}: {len(cases)} inputs so far", flush=True)
-        pairs = [row for rows in pool.map(lambda case: inline_pairs(args, out / sources[case["source"]], case["id"]),
-                                          [c for c in cases if c.get("source")]) for row in rows] if args.labeled else []
+        pairs = [row for rows in pool.map(lambda case: inline_pairs(tools, out / sources[case["source"]], case["id"]),
+                                          [c for c in cases if c.get("source")]) for row in rows] if "labeled" in tools else []
 
     save(out / "plan.json", dict(
-        schema=SCHEMA, created_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seed=args.seed,
-        freeze=digest(frozen.read_bytes()) if frozen.exists() else None, scripts=scripts(), tools=tools, flags=[],
+        schema=SCHEMA, created_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seed=seed, asked=asked,
+        freeze=digest((out / "freeze.json").read_bytes()), tools=tools, flags=[],
         sources=sources, cases=cases, inline_pairs=pairs,
-        contract="Frozen before any decompiler runs. Raw Luau bytecode (key 1). Every output is compiled again "
-                 "unchanged at the level of its input. Benchmark programs and public modules were seen in Tovek's "
-                 "development, and the generator is Tovek's; the generated programs and the variants are new."))
+        contract="Drawn after the tools were frozen, before any of them ran. Raw Luau bytecode (key 1). Every output is "
+                 "compiled again unchanged at the level of its input. The benchmark programs are public and were seen in "
+                 "Tovek's development, and the generator is Tovek's; generated programs, variants and modules are new."))
     check(args)
 
 
-def inline_pairs(args, path, case):
+def inline_pairs(tools, path, case):
     """Which calls Luau inlined, from the labels a patched compiler prints."""
     from bytecode_roundtrip import parse_chunk
     from inline_oracle import compile_labeled
     try:
-        raw, events = compile_labeled(args.compiler, args.labeled, path, 2, 1, ())
+        raw, events = compile_labeled(tools["compiler"]["path"], tools["labeled"]["path"], path, 2, 1, ())
     except (ValueError, subprocess.SubprocessError, OSError):
         return []
     chunk = parse_chunk(raw, 1)
     names = ["<main>" if index == chunk.main else (chunk.strings[p.name - 1].decode(errors="replace") if p.name else None)
              for index, p in enumerate(chunk.protos)]
     seen = collections.Counter((e["owner"], e["helper"]) for e in events if e["depth"] == 0)
-    owners = functions(parse_ast(args.ast, path))
+    owners = functions(parse_ast(Path(tools["ast"]["path"]), path))
     rows = []
     for (owner, helper), copies in sorted(seen.items()):
         if names[owner] and names[helper]:
@@ -556,13 +664,16 @@ def inline_pairs(args, path, case):
 
 # ---------------------------------------------------------------- check
 
-HARNESS = digest((DRIVER + FUZZ_DRIVER).encode())[:8]
+def file_of(case, place, texts):
+    """The file of a real program at a place of its case: first the program, then the modules it loads."""
+    return Path(texts[case["modules"][place - 1]]).stem if place else case["program"]
 
 
 def check(args):
-    """Leaves out inputs whose own source does not agree with itself, and
-    plants errors to see how many the tests notice. No decompiler takes part.
-    The answers stand in checked.json; plan.json stays as it is."""
+    """Leaves out inputs whose own source does not agree with itself, finds the
+    files a run says something about, and plants errors to see how many the
+    tests notice. No decompiler takes part. The answers stand in checked.json;
+    plan.json stays as it is."""
     out, plan = args.out, read(args.out / "plan.json")
     bench = Bench.of(out, plan)
 
@@ -612,33 +723,55 @@ def check(args):
         reasons = keep(out / f"checked-{HARNESS}.jsonl", groups, disagrees, pool)
         kept = {key: cases for key, cases in groups.items() if not reasons[key]}
 
-        def notices(case):
-            """For some errors planted in a text, whether the run shows them."""
-            text, rng = (out / texts[case["input"]]).read_bytes(), random.Random(f"planted:{case['id']}")
-            found = []
+        def shows(places, text, traces=("true", "false")):
+            """Whether a run of a program notices this text in place of its
+            file; None for one that compiles to the same or not at all."""
+            case, place = places[0]
             with tempfile.TemporaryDirectory(prefix="dix_", ignore_cleanup_errors=True) as folder:
                 path, chunk = Path(folder) / "text.luau", Path(folder) / "text.luaubc"
-                for error in planted(text, rng, 1 if case["suite"] == "fuzz" else 3):
-                    path.write_bytes(error)
-                    raw = bench.compile(path, case["opt"], case["debug"], case["suite"] == "fuzz")
-                    if raw and raw != bench.input(case["input"]).read_bytes():
-                        chunk.write_bytes(raw)
-                        found.append(not bench.same(case, [chunk, *bench.inputs(case)[1:]]))
-            return found
+                path.write_bytes(text)
+                raw = bench.compile(path, case["opt"], case["debug"], case["suite"] == "fuzz")
+                if not raw or raw == bench.inputs(case)[place].read_bytes():
+                    return None
+                chunk.write_bytes(raw)
+                for case, place in places:
+                    chunks = bench.inputs(case)
+                    chunks[place] = chunk
+                    if not bench.same(case, chunks, traces):
+                        return True
+                return False
 
-        real = {key: next(c for c in cases if c["source"]) for key, cases in kept.items() if cases[0]["suite"] == "run"}
-        stops = [key for key, ends in zip(real, pool.map(bench.finishes, real.values())) if not ends]
-        generated = {key: cases[0] for key, cases in kept.items() if cases[0]["suite"] == "fuzz"}
-        generated = dict(list(generated.items())[:300])
+        def notices(places):
+            """For some errors planted in a file, whether the runs show them."""
+            case, place = places[0]
+            text = (out / texts[bench.inputs(case)[place].stem]).read_bytes()
+            errors = planted(text, random.Random(digest(text)), 1 if case["suite"] == "fuzz" else 3)
+            return [seen for seen in (shows(places, error) for error in errors) if seen is not None]
+
+        runs = {key: next(c for c in cases if c["source"]) for key, cases in kept.items() if cases[0]["suite"] == "run"}
+        stops = [key for key, ends in zip(runs, pool.map(bench.finishes, runs.values())) if not ends]
+        part_of = collections.defaultdict(list)  # {file: [(program, place)]}
+        for case in (case for key, case in runs.items() if key not in stops):
+            for place in range(1 + len(case["modules"])):
+                part_of[file_of(case, place, texts)].append((case, place))
+        # A file counts when what the programs print is not the same without it.
+        tells = keep(out / f"tells-{HARNESS}.jsonl", part_of, lambda places:
+                     all(shows(places, text, ("false", "false")) for text in EMPTY), pool)
+        real = [name for name in part_of if tells[name]]
+        generated = [key for key, cases in kept.items() if cases[0]["suite"] == "fuzz"][:300]
         noticed = {}
-        for kind, cases in (("real", {k: c for k, c in real.items() if k not in stops}), ("generated", generated)):
-            answers = keep(out / f"planted-{HARNESS}.jsonl", cases, notices, pool).values()
+        for kind, files in (("real", {name: part_of[name] for name in real}),
+                            ("generated", {key: [(kept[key][0], 0)] for key in generated})):
+            answers = keep(out / f"planted-{HARNESS}.jsonl", files, notices, pool).values()
             noticed[kind] = [sum(map(sum, answers)), sum(map(len, answers))]
+    for kind, (seen, count) in noticed.items():
+        if seen < LEAST_NOTICED * count:
+            raise SystemExit(f"of {count} errors planted in {kind} programs only {seen} are noticed: the tests are broken")
     left_out = {case["id"]: reasons[key] for key, cases in groups.items() for case in cases if reasons[key]}
     save(out / "checked.json", dict(plan=digest((out / "plan.json").read_bytes()), harness=HARNESS, left_out=left_out,
-                                    stops=stops, planted=noticed, texts=texts))
-    print(f"left out: {len(left_out)} of {len(plan['cases'])} inputs; end in an error of their own: {len(stops)}; "
-          f"planted errors noticed: {noticed}", flush=True)
+                                    stops=stops, real=real, planted=noticed, texts=texts))
+    print(f"left out: {len(left_out)} of {len(plan['cases'])} inputs; of {len(runs)} programs {len(stops)} end in an error of "
+          f"their own; {len(real)} of {len(part_of)} files count; planted errors noticed: {noticed}", flush=True)
 
 
 def moved(text):
@@ -675,7 +808,7 @@ def collect(args):
     plan = read(args.out / "plan.json")
     inputs = inputs_of(plan, checked(args.out, plan)["left_out"])
     frozen = read(args.out / "freeze.json")["tools"] if (args.out / "freeze.json").exists() else None
-    for identity in map(identify, args.tool):
+    for identity in (identify(spec, args.part) for spec in args.tool):
         label, tool = identity["label"], identity["command"]
         if frozen is not None and frozen.get(label) != identity:
             raise SystemExit(f"{label}: not as in freeze.json")
@@ -685,17 +818,28 @@ def collect(args):
             raise SystemExit(f"{label}: another executable collected into this folder")
         save(folder / "identity.json", identity)
         service = Service(tool, args.rpm) if identity["kind"] == "api" else None
+        command = [str(Path(word).resolve()) if Path(word).is_file() else word for word in tool]
 
         def job(sha):
             receipt = folder / (sha + ".json")
-            if receipt.exists():
+            # A busy machine may be why an input took too long: another `collect` tries it again.
+            if receipt.exists() and read(receipt)["status"] != "timeout":
                 return read(receipt)
             chunk, output = args.out / "inputs" / (sha + ".luaubc"), folder / (sha + ".luau")
             if service:
                 row = service.decompile(chunk, output, args.timeout)
             else:
-                status, seconds = decompile(tool, chunk, output, args.timeout)
+                # The tool sees its input alone: the folder of the round holds the sources.
+                with tempfile.TemporaryDirectory(prefix="dix_", ignore_cleanup_errors=True) as alone:
+                    given, made = Path(alone) / "input.luaubc", Path(alone) / "output.luau"
+                    given.write_bytes(chunk.read_bytes())
+                    status, seconds = decompile(command, given, made, args.timeout, alone)
+                    if made.exists():
+                        put(output, made.read_bytes())
                 row = dict(status=status, seconds=seconds)
+            if receipt.exists() and row["status"] != "timeout":
+                for journal in folder.glob("*.jsonl"):
+                    journal.unlink(missing_ok=True)  # it was scored without this output
             save(receipt, row)
             return row
 
@@ -732,9 +876,6 @@ class Service:
         time.sleep(wait)
 
     def decompile(self, chunk, output, timeout):
-        import base64
-        import urllib.error
-        import urllib.request
         data = chunk.read_bytes()
         if self.kind == "http-raw":
             body, kind = data, "application/octet-stream"
@@ -852,11 +993,11 @@ def controls(args, plan, facts):
             "Source, names shuffled": lambda sha: shuffled(source(sha), parsed(sha)),
             "return nil": lambda sha: b"return nil\n"}
     if args.junk:
-        folder = out / "tools" / slug(args.junk)
+        collected = out / "tools" / slug(args.junk)
 
         def junk(sha):
-            path = folder / (sha + ".luau")
-            if read(folder / (sha + ".json"))["status"] != "output":
+            path = collected / (sha + ".luau")
+            if read(collected / (sha + ".json"))["status"] != "output":
                 return b""
             text = path.read_bytes()
             try:
@@ -906,32 +1047,44 @@ class Outputs:
             put(target, self.bench.compile(self.text(sha), case["opt"], case["debug"], vector) or b"")
         return target if target.stat().st_size else None
 
-    def outcome(self, case):
-        """One of OUTCOMES for one input with the modules it loads."""
-        chunks = []
-        for sha in (case["input"], *case.get("modules", [])):
+    def outcome(self, job):
+        """One of OUTCOMES for a case and the places of the files looked at."""
+        case, places = job
+        chunks = self.bench.inputs(case)
+        for place in places:
+            sha = chunks[place].stem
             receipt = self.receipts[sha]
             if receipt["status"] != "output":
                 return "service" if "http" in receipt and receipt["http"] in SERVICE else "refused"
-            chunks.append(self.rebuilt(sha, case))
+            chunks[place] = self.rebuilt(sha, case)
         if None in chunks:
             return "broken"
         return "right" if case["suite"] == "public" or self.bench.same(case, chunks) else "wrong"
 
 
-def tools_of(args, plan, facts):
-    """(outputs, {case: outcome}) of every tool, the source first: a test it
+def looks(case, together=False):
+    """{key: (case, places)}: each file of a case alone while the others stay as
+    Luau compiled them, so that a wrong module is one failure and not one for
+    every program that loads it; `together` as in index 1.1."""
+    places = range(1 + len(case.get("modules", [])))
+    if len(places) == 1:
+        return {case["id"]: (case, (0,))}
+    return {f"{case['id']}/{','.join(map(str, some))}": (case, some)
+            for some in ([tuple(places)] if together else [(place,) for place in places])}
+
+
+def tools_of(args, plan, jobs):
+    """(outputs, {key: outcome}) of every tool, the source first: a test it
     does not pass is no test, and scoring stops there."""
     bench = Bench.of(args.out, plan)
-    cases = {case["id"]: case for case in plan["cases"] if case["id"] not in facts["left_out"]}
     folders = [path.parent for path in (args.out / "tools").glob("*/identity.json")]
     for folder in sorted(folders, key=lambda folder: (folder.name != "source", folder.name)):
         outputs = Outputs(bench, folder)
-        missing = {sha for case in cases.values() for sha in (case["input"], *case.get("modules", []))} - outputs.receipts.keys()
+        missing = {chunk.stem for case, _ in jobs.values() for chunk in bench.inputs(case)} - outputs.receipts.keys()
         if missing:
             raise SystemExit(f"{outputs.label}: {len(missing)} inputs not collected")
         with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
-            outcomes = keep(folder / f"outcomes-{HARNESS}.jsonl", cases, outputs.outcome, pool)
+            outcomes = keep(folder / f"outcomes-{HARNESS}.jsonl", jobs, outputs.outcome, pool)
         if folder.name == "source":
             demand(all(outcome == "right" for outcome in outcomes.values()), outcomes)
         yield outputs, outcomes
@@ -952,9 +1105,8 @@ def read_files(args, plan, outputs, work, name):
                              str(outputs.text(case["input"])) if outputs.rebuilt(case["input"], case) else None,
                              helpers[case["id"]])
             for case in plan["cases"] if case.get("source") and case["id"] not in left_out}
-    version = digest((Path(__file__).parent / "source_fidelity.py").read_bytes())[:8]
     with concurrent.futures.ProcessPoolExecutor(args.workers) as pool:
-        return keep(outputs.folder / f"{name}-{version}.jsonl", jobs, work, pool)
+        return keep(outputs.folder / f"{name}-{HARNESS}.jsonl", jobs, work, pool)
 
 
 def measure(job):
@@ -984,53 +1136,66 @@ def inline(source, output, pairs):
     return 2 * both / (want + got) if want else None
 
 
-def points(programs, failed):
-    """25 for every factor of ten of right programs for each failure."""
-    return min(100.0, 25 * math.log10((programs + 1) / (failed + 1)))
+def points(items, failed):
+    """25 for every factor of ten of right items for each failure."""
+    return min(100.0, 25 * math.log10((items + 1) / (failed + 1)))
 
 
-def totals(row, draw, luck=None):
+def totals(row, draw, sizes, luck=None):
     """Index, Correct (and its halves), Struct and Names over `draw`: {kind:
-    {program: times}}. With `luck` (0..1 for each half) a half without failures
-    stands for what so many programs cannot rule out, the exact bound
-    `1 - luck ** (1 / n)` of its rate: no failure seen is no proof of none."""
-    halves = {}
-    for kind in ("real", "generated"):
-        count = sum(draw[kind].values())
-        if count:
-            failed = sum(draw[kind].get(program, 0) for program in row["failed"][kind])
-            if luck and not row["failed"][kind]:
-                failed = count * (1 - luck[kind] ** (1 / count))
-            halves[kind] = points(count, failed)
-    files = {**draw["real"], **draw["module"]}
+    {item: times}}, for as many items as `sizes` says. With `luck` (0..1 for
+    each half) every tool alike fails some more, as so many items cannot rule
+    out: `1 - luck ** (1 / n)` is the exact bound for a tool nobody saw fail.
+    The same for all, so a tool that is right wherever another is right is
+    never drawn below it."""
+    halves, right = {}, 1.0
+    for kind in (kind for kind in ("real", "generated") if sizes[kind]):
+        size = sizes[kind]
+        failed = size * sum(draw[kind].get(item, 0) for item in row["failed"][kind]) / sum(draw[kind].values())
+        unseen = size * (1 - luck[kind] ** (1 / size)) if luck else 0
+        halves[kind] = points(size, min(size, failed + unseen))
+        right = 1 - failed / size if kind == "real" else right
 
     def mean(values):
-        times = sum(files.get(key, 0) for key in values)
-        return 100 * sum(files.get(key, 0) * value for key, value in values.items()) / times if times else 0.0
+        times = sum(draw["module"].get(key, 0) for key in values)
+        return 100 * right * sum(draw["module"].get(key, 0) * value for key, value in values.items()) / times if times else 0.0
 
     correct, struct, names = statistics.mean(halves.values()), mean(row["struct"]), mean(row["names"])
-    return dict(index=correct / 2 + struct / 4 + names / 4, correct=correct, struct=struct, names=names, **halves)
+    readable = struct / 4 + names / 4
+    return dict(index=correct / 2 + readable, correct=correct, struct=struct, names=names, **halves,
+                without_generated=halves.get("real", 0) / 2 + readable)
 
 
-def uncertainty(rows, programs, seed):
-    """The 95% interval of every number and the ranks a tool may have. All
-    tools get the same draws of whole programs, so that a hard program moves
-    them together; two tools are apart when 95% of the differences are."""
+def group_of(kind, item):
+    """What errs together: the folder of a benchmark program, the repository of a module."""
+    return item if kind == "generated" else item.rpartition("__")[0] if kind == "real" else item.split("__")[1]
+
+
+def uncertainty(rows, items, seed):
+    """The 95% interval of every number and the ranks a tool may have. All tools
+    get the same draws of whole groups, so that a hard program moves them
+    together; two tools are apart when 99% of the differences are."""
     rng, drawn = random.Random(seed), {label: [] for label in rows}
+    groups = {kind: collections.defaultdict(list) for kind in items}
+    for kind, names in items.items():
+        for name in names:
+            groups[kind][group_of(kind, name)].append(name)
+    sizes = {kind: len(names) for kind, names in items.items()}
     for _ in range(ROUNDS):
-        draw = {kind: collections.Counter(rng.choices(names, k=len(names))) for kind, names in programs.items()}
+        draw = {kind: collections.Counter(name for group in rng.choices(list(some.values()), k=len(some)) for name in group)
+                for kind, some in groups.items()}
         luck = {"real": rng.random(), "generated": rng.random()}
         for label, row in rows.items():
-            drawn[label].append(totals(row, draw, luck))
-    ends = lambda values: (sorted(values)[int(0.025 * ROUNDS)], sorted(values)[int(0.975 * ROUNDS)])
+            drawn[label].append(totals(row, draw, sizes, luck))
+    ends = lambda values, tail: (sorted(values)[int(tail * ROUNDS)], sorted(values)[int((1 - tail) * ROUNDS)])
     for label, row in rows.items():
         row["interval"] = {}
         for key, value in row["scores"].items():
-            low, high = ends([one[key] for one in drawn[label]])
+            low, high = ends([one[key] for one in drawn[label]], 0.025)
             row["interval"][key] = [min(low, value), max(high, value)]
     ranked = [label for label, row in rows.items() if row["kind"] != "control"]
     for label in ranked:
-        apart = [ends([a["index"] - b["index"] for a, b in zip(drawn[label], drawn[other])]) for other in ranked if other != label]
+        apart = [ends([a["index"] - b["index"] for a, b in zip(drawn[label], drawn[other])], 0.005) for other in ranked if other != label]
         rows[label]["ranks"] = [1 + sum(high < 0 for _, high in apart), len(ranked) - sum(low > 0 for low, _ in apart)]
 
 
@@ -1040,47 +1205,50 @@ def score(args):
     plan = read(args.out / "plan.json")
     facts = checked(args.out, plan)
     controls(args, plan, facts)
-    programs = {"real": {}, "generated": {}, "module": {}}  # each {program: its cases}
+    items, jobs = {"real": {name: [] for name in facts["real"]}, "generated": {}, "module": {}}, {}  # {kind: {item: its keys}}
     for case in plan["cases"]:
-        name = case.get("program", case["id"])
-        # A program whose own source fails counts nowhere, with all its variants.
-        if case["id"] in facts["left_out"] or f"run-{name}-O2g1" in facts["left_out"]:
+        name, kind = case.get("program", case["id"]), {"fuzz": "generated", "public": "module"}.get(case["suite"], "real")
+        if case["id"] in facts["left_out"] or name in facts["stops"]:  # one that stops at an error shows nothing
             continue
-        # One that stops at an error of its own shows next to nothing: like a
-        # public module it is only read.
-        kind = "generated" if case["suite"] == "fuzz" else "module" if case["suite"] == "public" or name in facts["stops"] else "real"
-        programs[kind].setdefault(name, []).append(case["id"])
+        for key, look in looks(case).items():
+            item = file_of(case, look[1][0], facts["texts"]) if kind == "real" else name
+            if kind != "real" or item in items["real"]:
+                items[kind].setdefault(item, []).append(key)
+                jobs[key] = look
     sizes = {case["id"]: case["size"] for case in plan["cases"] if case.get("size")}
     rows, whole = {}, None
-    for outputs, outcomes in tools_of(args, plan, facts):
-        became = {kind: {name: min((outcomes[case] for case in cases), key=OUTCOMES.index) for name, cases in group.items()}
-                  for kind, group in programs.items()}
+    for outputs, outcomes in tools_of(args, plan, jobs):
+        became = {kind: {name: min((outcomes[key] for key in keys), key=OUTCOMES.index) for name, keys in group.items()}
+                  for kind, group in items.items()}
         right = {name for group in became.values() for name, outcome in group.items() if outcome == "right"}
         files = read_files(args, plan, outputs, measure, "files")
         whole = whole or files  # the source comes first
-        # A file counts where the source has something to find; a wrong program gets 0.
-        judged = lambda key: {name: file[key] or 0 if (file := files[name]) and name in right else 0
-                              for name in whole if whole[name][key] is not None}
+        # A file counts where the source has something to find; one that gives nothing to read gets 0.
+        found = lambda key, names: {name: (files[name] or {}).get(key) or 0 for name in names if whole[name][key] is not None}
+        mean = lambda key, names: 100 * statistics.mean(found(key, names).values()) if found(key, names) else None
         seconds = sorted(r["seconds"] for r in outputs.receipts.values() if r["status"] == "output")
         row = dict(label=outputs.label, kind=outputs.kind, files=files, outcomes=outcomes,
                    failed={kind: [name for name in group if name not in right] for kind, group in became.items()},
-                   struct=judged("struct"), names=judged("names"),
+                   struct=found("struct", items["module"]), names=found("names", items["module"]),
                    counts={kind: collections.Counter(group.values()) for kind, group in became.items()},
                    failed_by_size={size: [sum(sizes[name] == size for name in became["generated"] if name not in right),
                                           sum(sizes[name] == size for name in became["generated"])] for size in sorted(set(sizes.values()))},
-                   inline=100 * statistics.mean(judged("inline").values()) if judged("inline") else None,
+                   programs={key: mean(key, files.keys() - items["module"].keys()) for key in ("struct", "names")},
+                   inline=mean("inline", files),
                    median_ms=1000 * statistics.median(seconds) if seconds and outputs.kind != "control" else None)
-        row["scores"] = totals(row, {kind: dict.fromkeys(group, 1) for kind, group in programs.items()})
+        row["struct"], row["names"] = ({name: value if name in right else 0 for name, value in row[key].items()} for key in ("struct", "names"))
+        row["scores"] = totals(row, {kind: dict.fromkeys(group, 1) for kind, group in items.items()},
+                               {kind: len(group) for kind, group in items.items()})
         if outputs.label == "Source":
             demand(row["scores"]["struct"] == row["scores"]["names"] == 100, row["struct"] | row["names"])
         rows[outputs.label] = row
         print(f"{outputs.label}: " + " ".join(f"{key}={value:.1f}" for key, value in row["scores"].items()), flush=True)
-    uncertainty(rows, {kind: list(group) for kind, group in programs.items()}, plan["seed"])
+    uncertainty(rows, {kind: list(group) for kind, group in items.items()}, plan["seed"])
     for row in rows.values():
-        del row["struct"], row["names"]  # `files` has them, and `failed` the files that count 0
+        del row["struct"], row["names"]  # `files` has them
     save(args.out / "scores.json", dict(
-        schema=SCHEMA, scored_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), scripts=scripts(),
-        plan=facts["plan"], programs={kind: len(group) for kind, group in programs.items()},
+        schema=SCHEMA, scored_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), scripts=scripts(), changed=unfrozen(args.out, plan),
+        plan=facts["plan"], items={kind: len(group) for kind, group in items.items()},
         left_out=len(facts["left_out"]), planted=facts["planted"], results=rows))
 
 
@@ -1091,7 +1259,9 @@ def score_1(args):
     controls(args, plan, facts)
     cases = [case for case in plan["cases"] if case["id"] not in facts["left_out"]]
     results = {}
-    for outputs, outcomes in tools_of(args, plan, facts):
+    jobs = {case["id"]: looks(case, together=True).popitem() for case in cases}
+    for outputs, outcomes in tools_of(args, plan, dict(jobs.values())):
+        outcomes = {name: outcomes[key] for name, (key, _) in jobs.items()}
         if outputs.kind == "control" and outputs.label != "Source":
             continue
 
@@ -1166,30 +1336,34 @@ def board(args):
         return board_1(args)
     scores = read(args.out / "scores.json")
     rows = sorted(scores["results"].values(), key=lambda r: -r["scores"]["index"])
-    keys = ("index", "correct", "real", "generated", "struct", "names")
+    keys = [key for key in ("index", "correct", "real", "generated", "struct", "names", "without_generated") if key in rows[0]["scores"]]
     table = [["rank", "decompiler", *(name for key in keys for name in (key, f"{key} low", f"{key} high")),
-              *(f"{kind} {outcome}" for kind in ("real", "generated") for outcome in OUTCOMES), "inline", "ms a file"]]
+              *(f"{kind} {outcome}" for kind in ("real", "generated", "module") for outcome in OUTCOMES),
+              "programs struct", "programs names", "inline", "ms a file"]]
     number = lambda value: "" if value is None else f"{value:.1f}"
     for row in rows:
         ranks = "-".join(str(rank) for rank in sorted(set(row.get("ranks", []))))
-        table.append([ranks, row["label"], *(number(value) for key in keys if key in row["scores"]
-                                             for value in (row["scores"][key], *row["interval"][key])),
-                      *(row["counts"].get(kind, {}).get(outcome, 0) for kind in ("real", "generated") for outcome in OUTCOMES),
-                      number(row["inline"]), number(row["median_ms"])])
+        table.append([ranks, row["label"], *(number(value) for key in keys for value in (row["scores"][key], *row["interval"][key])),
+                      *(row["counts"][kind].get(outcome, 0) for kind in ("real", "generated", "module") for outcome in OUTCOMES),
+                      *map(number, (*row["programs"].values(), row["inline"], row["median_ms"]))])
     with (args.out / "dix-scores.csv").open("w", encoding="utf-8", newline="") as file:
         csv.writer(file, lineterminator="\n").writerows(table)
-    print(f"programs {scores['programs']}, inputs left out {scores['left_out']}")
+    if scores["changed"]:
+        print(f"NOT AS FROZEN BEFORE THE SEED: {', '.join(scores['changed'])}")
+    print(f"items {scores['items']}, inputs left out {scores['left_out']}")
     for kind, (seen, planted_errors) in scores["planted"].items():
         print(f"of {planted_errors} errors planted in {kind} programs the tests notice {100 * seen / max(1, planted_errors):.0f}%")
-    print("failures: " + "/".join(OUTCOMES[:-1]))
-    print(f"{'rank':>5} {'decompiler':28} {'index':>17} {'correct':>17} {'real':>15} {'generated':>20} {'struct':>6} {'names':>6} {'inline':>6} {'ms':>7}")
+    print("failures: " + "/".join(OUTCOMES[:-1]) + "; no gen.: the index without generated programs; programs: Struct and Names there")
+    print(f"{'rank':>5} {'decompiler':28} {'index':>17} {'correct':>17} {'real':>15} {'generated':>17} {'struct':>6} {'names':>6} "
+          f"{'modules':>8} {'no gen.':>7} {'programs':>10} {'inline':>6} {'ms':>7}")
     for row in rows:
         ranks = "-".join(str(rank) for rank in sorted(set(row.get("ranks", []))))
         ranged = lambda key: f"{row['scores'][key]:5.1f} [{row['interval'][key][0]:4.1f}-{row['interval'][key][1]:5.1f}]"
-        failed = lambda kind: "/".join(str(row["counts"].get(kind, {}).get(outcome, 0)) for outcome in OUTCOMES[:-1])
+        failed = lambda kind: "/".join(str(row["counts"][kind].get(outcome, 0)) for outcome in OUTCOMES[:-1])
         half = lambda kind: f"{row['scores'].get(kind, 0):5.1f} {failed(kind)}"
-        print(f"{ranks:>5} {row['label']:28} {ranged('index'):>17} {ranged('correct'):>17} {half('real'):>15} {half('generated'):>20} "
-              f"{row['scores']['struct']:6.1f} {row['scores']['names']:6.1f} {number(row['inline']):>6} {number(row['median_ms']):>7}")
+        print(f"{ranks:>5} {row['label']:28} {ranged('index'):>17} {ranged('correct'):>17} {half('real'):>15} {half('generated'):>17} "
+              f"{row['scores']['struct']:6.1f} {row['scores']['names']:6.1f} {failed('module'):>8} {row['scores']['without_generated']:7.1f} "
+              f"{'/'.join(map(number, row['programs'].values())):>10} {number(row['inline']):>6} {number(row['median_ms']):>7}")
 
 
 def board_1(args):
@@ -1284,14 +1458,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("stage", choices=("freeze", "prepare", "check", "collect", "score", "board"))
     parser.add_argument("--out", type=Path, required=True)
-    for name in ("bench", "vendor", "public", "compiler", "vm", "ast", "labeled"):
+    for name in ("bench", "compiler", "vm", "ast", "labeled"):
         parser.add_argument(f"--{name}", type=Path)
-    parser.add_argument("--seed", type=int, help="of the whole round; public, and unknown before `freeze`")
+    parser.add_argument("--seed", help="the public half of the seed of the whole round, unknown before `freeze`")
     parser.add_argument("--seed-from", help="where the seed will come from, said before anybody knows it")
     parser.add_argument("--programs", type=int, default=3000, help="generated programs to draw")
+    parser.add_argument("--modules", type=int, default=300, help="files to draw from public repositories")
     parser.add_argument("--emi-variants", type=int, default=2)
     parser.add_argument("--emi-operators", type=int, default=8)
     parser.add_argument("--tool", action="append", default=[], metavar='"Name=command {input}"')
+    parser.add_argument("--part", action="append", default=[], metavar="Name=path",
+                        help="a file or folder that belongs to a tool though its command does not name it")
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--rpm", type=float, default=55, help="requests a minute to an `http-*` decompiler")
     parser.add_argument("--junk", help="a collected tool to show again with names it does not need")
@@ -1300,11 +1477,11 @@ def main():
     parser.add_argument("--html", type=Path)
     args = parser.parse_args()
     args.out = args.out.resolve()
-    for stage, names in (("freeze", ("seed_from",)), ("prepare", ("seed", "bench", "vendor", "public", "compiler", "vm", "ast"))):
+    for stage, names in (("freeze", ("seed_from", "compiler", "vm", "ast")), ("prepare", ("seed", "bench"))):
         for name in names:
             if args.stage == stage and getattr(args, name) is None:
                 parser.error(f"--{name.replace('_', '-')} is required for {stage}")
-    for name in ("bench", "vendor", "public", "compiler", "vm", "ast", "labeled"):
+    for name in ("bench", "compiler", "vm", "ast", "labeled"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve(strict=True))
     globals()[args.stage](args)

@@ -818,30 +818,35 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let start = self.spine(id);
         self.led(start, false, deeper)?;
         self.at.level += deeper;
-        for at in start + 1..self.chain.len() {
-            self.follow(at)?;
-        }
+        self.follow(start)?;
         self.at.level -= deeper;
         self.chain.truncate(start);
         Ok(())
     }
 
-    /// The next operand of [`Self::chain`], on a new line. But the pieces of a
-    /// text fill their lines: they are read one after the other, and not
-    /// compared. Between two strings the source had a line break.
-    fn follow(&mut self, at: usize) -> Print {
-        let operand = self.chain[at];
-        let string = |operand: Operand| matches!(self.tree.expr(operand.value), Expr::String(_));
-        if operand.operator.bytes == Sign::of(Binary::Concat).bytes
-            && !(string(operand) && string(self.chain[at - 1]))
-            && self.fits(Mode::Strict, self.room(WIDTH), 0, |p| {
-                p.sign(operand.operator);
-                p.single(operand)
-            })?
-        {
-            return Ok(());
+    /// The operands of [`Self::chain`] behind the one at `start`, each on a new
+    /// line. But the pieces of a text fill their lines, and so does a sum of
+    /// words: they are read one after the other, and not compared. Between two
+    /// strings the source had a line break.
+    fn follow(&mut self, start: usize) -> Print {
+        let operands = &self.chain[start..];
+        let tests = operands.last().is_some_and(|last| [Sign::AND.bytes, Sign::OR.bytes].contains(&last.operator.bytes));
+        let words = !tests && operands.iter().all(|operand| self.is_word(operand.value));
+        let string = |p: &Self, at: usize| matches!(p.tree.expr(p.chain[at].value), Expr::String(_));
+        for at in start + 1..self.chain.len() {
+            let operand = self.chain[at];
+            let text = operand.operator.bytes == Sign::of(Binary::Concat).bytes;
+            let fills = if text { !(string(self, at) && string(self, at - 1)) } else { words };
+            let done = fills
+                && self.fits(Mode::Strict, self.room(WIDTH), 0, |p| {
+                    p.sign(operand.operator);
+                    p.single(operand)
+                })?;
+            if !done {
+                self.led(at, true, 0)?;
+            }
         }
-        self.led(at, true, 0)
+        Ok(())
     }
 
     /// An operand of [`Self::chain`], on a new line behind its operator.
@@ -891,9 +896,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.at.level += 1;
         let start = self.spine(id);
         self.led(start, true, 0)?;
-        for at in start + 1..self.chain.len() {
-            self.follow(at)?;
-        }
+        self.follow(start)?;
         self.chain.truncate(start);
         self.at.level -= 1;
         Ok(())
