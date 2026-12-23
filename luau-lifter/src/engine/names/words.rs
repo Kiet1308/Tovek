@@ -5,7 +5,7 @@
 //! never a keyword, and at most [`LONGEST`] of them are read.
 
 use super::{
-    pool::{By, CAPITAL, CAPITALIZED, COUNTED, LEGAL, LONGEST, Own, Pool, PLAIN, SHORT, SMALL, UNCAPITALIZED, Word},
+    pool::{By, CAPITAL, CAPITALIZED, COUNTED, LEGAL, LONGEST, Own, Pool, PLAIN, SHORT, SMALL, Start, UNCAPITALIZED, Word},
     vocabulary as w,
 };
 
@@ -147,6 +147,9 @@ impl Pool {
 
     /// What a setter sets: `color` of `SetColor`.
     pub fn of_setter(&mut self, function: Word) -> Option<Word> {
+        if !self.starts(function, Start::of("Set")) && !self.starts(function, Start::of("set")) {
+            return None;
+        }
         self.once(By::Setter, function, |_, function, name| {
             let set = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"));
             set.is_some_and(|set| set.starts_with(upper) && legal(set.as_bytes()) && camel_case(set, name))

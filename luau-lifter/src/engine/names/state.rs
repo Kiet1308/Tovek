@@ -59,6 +59,7 @@ impl Namer<'_> {
             best.offer(w::flag, 19);
         }
         if best.rank() < 61
+            && (binding.stores > 1 || binding.has(any(&[Kind::Operand])))
             && (only == NONE || matches!(self.tree.expr(only), Expr::Call { count: 0, .. } | Expr::Method { .. } | Expr::Local(_)))
             && let Some(clock) = self.clock_in(local, 0)
         {
@@ -200,7 +201,8 @@ impl Namer<'_> {
         }
         match self.bare(value) {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
-            Expr::Call { .. } => match self.callee(value) {
+            // What is named for the function that made it is none of these.
+            Expr::Call { callee, .. } if best.rank() != 60 || self.frozen(callee) => match self.callee(value) {
                 Some((w::NOTHING, w::setmetatable)) => {
                     if binding.function != 0 && binding.has(any(&[Kind::Returned])) {
                         best.offer(w::SELF, 59);
@@ -255,6 +257,15 @@ impl Namer<'_> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `table.freeze`, or a variable that may stand for it.
+    fn frozen(&mut self, callee: Id) -> bool {
+        match self.tree.expr(callee) {
+            Expr::Field { name, .. } => self.text(name) == w::freeze,
+            Expr::Local(_) => true,
+            _ => false,
         }
     }
 

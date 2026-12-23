@@ -116,6 +116,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
         pool,
         on: notes,
         asked: Asked::default(),
+        walked: roles::Walked::NOTHING,
     };
     methods::receivers(&mut namer);
     namer.facts();
@@ -307,6 +308,8 @@ struct Namer<'w> {
     script: Option<Option<Word>>,
     /// What the rules at work asked for so far.
     asked: Asked,
+    /// The loop that was looked at last.
+    walked: roles::Walked,
 }
 
 impl<'w> Namer<'w> {
@@ -676,6 +679,7 @@ impl Values for Namer<'_> {
         self.pool
     }
 
+    #[inline(always)]
     fn is(&mut self, mut value: Id) -> Is<Id> {
         while value != NONE
             && let Expr::One(inner) = self.tree.expr(value)
