@@ -54,4 +54,21 @@ function M.mixed(mix, spread, list)
 	return high + low
 end
 
+function M.shared(run, near, far)
+	local function both()
+		return near, far
+	end
+	if run(both) then
+		near, far = far, near
+	else
+		near, far = far, run(near)
+	end
+	return both
+end
+
+M.kinds = {
+	first = { invoke = function(self, item) return { "first-" .. tostring(item.name), item.price, self.count } end },
+	second = { count = 1 },
+}
+
 return M
