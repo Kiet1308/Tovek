@@ -361,10 +361,7 @@ fn loops_with_a_test_at_one_end() {
     // With a NaN `a < b` and `a >= b` are both false.
     check("while true do if a < b then break end f() end", "while not (a < b) do f() end");
     check("while true do f() if a then break end end", "repeat f() until a");
-    check(
-        "while true do f() if b then break end g() if a then break end end",
-        "repeat f() if b then break end g() until a",
-    );
+    check("while true do f() if b then break end g() if a then break end end", "repeat f() if b then break end g() until a");
     let same = [
         // There the test would run, here it does not.
         "while true do if x == 1 then f() continue end g() if a then break end end",

@@ -314,7 +314,7 @@ impl Checker<'_, '_> {
             }
         }
         let target = |&store: &OpId| match (ir.op(store).code, ir.word(store)) {
-            (LOP_MOVE, _) => plan.variable[moved(store).index()].0,
+            _ if !ir.op(store).writes.is_empty() => plan.variable[moved(store).index()].0,
             // Behind all variables of the function.
             (LOP_SETUPVAL, Word { b, .. }) => plan.vars.len() as u32 + u32::from(b),
             _ => NONE,

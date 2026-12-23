@@ -168,3 +168,27 @@ fn a_copy_that_is_read_twice_is_one_variable() {
     let source = output(include_bytes!("fixtures/combined_copy_read_twice.luaubc"));
     assert!(source.contains("\tlocal v = p\n\tshow(p, v - v, keep)\n"), "{source}");
 }
+
+/// -O2 -g0. A function that hands on whatever another one gives has no second
+/// result that is nil: the nil is what `quiet` gives, which gives nothing.
+#[test]
+fn nothing_is_known_behind_open_results() {
+    let source = output(include_bytes!("fixtures/combined_nil_behind_open_results.luaubc"));
+    assert!(source.contains("\tk = fn2(), -- inferred equivalent call\n"), "{source}");
+}
+
+/// -O0 -g0. `first, first = third % first, second`: which of the two is stored
+/// last is nothing an assignment says.
+#[test]
+fn a_variable_is_the_target_of_one_value() {
+    let source = output(include_bytes!("fixtures/combined_one_target_twice.luaubc"));
+    assert!(source.contains("\tlocal _ = p3 % p\n\tp = p2\n") && !source.contains("p, p ="), "{source}");
+}
+
+/// -O1 -g2. Nothing stands in the arms, so the tests jump to the `return`: the
+/// same one that the program gets to behind the empty arm.
+#[test]
+fn an_empty_arm_leads_to_the_return_behind_it() {
+    let source = output(include_bytes!("fixtures/combined_empty_arms_before_a_return.luaubc"));
+    assert!(source.contains("\tif value and not low and not high then\n\t\tif first then\n"), "{source}");
+}
