@@ -31,8 +31,8 @@ use crate::op_code::OpCode::*;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Draft {
     pub stmt: Stmt,
-    /// What the tree says of it: zero for an `if` and for a loop.
-    pub lines: Lines,
+    /// What the tree says of it, if it is known by now.
+    pub row: Row,
     /// All the lines of it and of what is inside, no `end` counted.
     pub span: Lines,
     /// How many statements it is, nested ones included.
@@ -104,8 +104,8 @@ pub(in crate::engine) struct Workspace {
     list: Vec<Id>,
     /// The lines the operands of what is being built start on.
     starts: Vec<u32>,
-    /// The table made last if it was made with no room.
-    bare: Option<Id>,
+    /// The table made last if it is written as `{}`, and its room for a list.
+    bare: Option<(Id, u32)>,
     // ---- of the whole tree
     hints: hints::Hints,
     folded: folded::Folded,
@@ -457,7 +457,7 @@ impl Builder<'_, '_> {
         // It is on no line of its own that anything tells.
         self.work.drafts.push(Draft {
             stmt: Stmt::Declare { names, values: List::EMPTY },
-            lines: Lines::default(),
+            row: Row { sort: Sort::Bare, ..Row::default() },
             span: Lines::default(),
             size: 1,
             leaves: false,
@@ -474,7 +474,7 @@ impl Builder<'_, '_> {
             let leaves = self.work.drafts.last().is_some_and(|last| last.leaves);
             let body = self.close_block(start, Around::Arm);
             if !body.is_empty() {
-                self.work.drafts.push(Draft { stmt: Stmt::Do(body), lines: Lines::default(), span, size, leaves });
+                self.work.drafts.push(Draft { stmt: Stmt::Do(body), row: Row::later(Lines::default()), span, size, leaves });
             }
             let around = self.work.open.iter().rev().find_map(|open| if let Open::Scope { last, .. } = open { Some(last.0) } else { None });
             self.next_close = around.unwrap_or(u32::MAX);
@@ -738,7 +738,7 @@ impl Builder<'_, '_> {
             let value = self.tree.leaf(Expr::False);
             let (names, values) = (self.names(&[self.local_of(var)]), self.list(&[value]));
             let stmt = Stmt::Declare { names, values };
-            self.work.drafts.push(Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false });
+            self.work.drafts.push(Draft { stmt, row: Row::later(Lines::default()), span: Lines::default(), size: 1, leaves: false });
         }
         // What another exit skips from here on may be all this one starts
         // with: then it lies inside, and the declaration above it.
@@ -826,7 +826,7 @@ impl Builder<'_, '_> {
             let names = List { start: base as u32, len: op.writes.len() as u32 };
             Stmt::Each { names, values, body }
         };
-        self.work.drafts.push(Draft { stmt, lines: Lines::default(), span, size, leaves: false });
+        self.work.drafts.push(Draft { stmt, row: Row::later(Lines::default()), span, size, leaves: false });
     }
 
     // ---- what the parts share
@@ -841,6 +841,9 @@ impl Builder<'_, '_> {
         self.fault.get_or_insert(pc.fault(reason));
     }
 
+    /// Adds a statement without a body to the block that is open. Inlined, so
+    /// that it is told apart where it is made.
+    #[inline(always)]
     pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
         let mut span = self.seen();
         self.begins(self.ir.op(self.op).end);
@@ -851,7 +854,8 @@ impl Builder<'_, '_> {
             lines.first = above + 1;
             span.first = span.first.max(above + 1);
         }
-        self.work.drafts.push(Draft { stmt, lines, span, size, leaves });
+        let row = self.tree.row(stmt, lines);
+        self.work.drafts.push(Draft { stmt, row, span, size, leaves });
     }
 
     pub(super) fn push(&mut self, expr: Expr, lines: Lines) -> Id {

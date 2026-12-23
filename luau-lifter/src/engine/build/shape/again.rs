@@ -89,7 +89,7 @@ impl Shaper<'_> {
             _ => {}
         }
         let leaves = matches!(stmt, Stmt::Return(_) | Stmt::Break | Stmt::Continue);
-        self.drafts.push(Draft { stmt, lines, span, size: 1, leaves });
+        self.drafts.push(Draft { stmt, row: Row::later(lines), span, size: 1, leaves });
     }
 
     fn arms_of(&mut self, arms: List, other: List) {

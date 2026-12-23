@@ -853,6 +853,13 @@ impl Namer<'_> {
                 best.offer(name, 97);
             }
         }
+        // `{ "rbxassetid://1", "rbxassetid://2" }`.
+        let asset = |namer: &mut Self, item: &Item| {
+            item.key == Key::Next && namer.string(item.value).is_some_and(|text| namer.pool.str(text).starts_with("rbxassetid://"))
+        };
+        if items.len() > 1 && items[..items.len().min(4)].iter().all(|item| asset(self, item)) {
+            best.offer(w::assetIds, 35);
+        }
         self.filled(local, items, best);
     }
 

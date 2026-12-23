@@ -282,6 +282,7 @@ impl Builder<'_, '_> {
             } else {
                 self.target(store)
             };
+            self.note_store(target);
             let target = self.place(target, Lines::default());
             self.work.list.push(target);
         }
