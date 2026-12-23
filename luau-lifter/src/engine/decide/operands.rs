@@ -3,7 +3,7 @@
 //! the control flow is. An operation nobody can notice and nobody reads says
 //! nothing, and so reads nothing either.
 
-use super::{Act, LiteralId, Operands, Plan};
+use super::{Act, Operands, Plan, Reading};
 use crate::{
     deserializer::constant::Constant,
     engine::{program::Ops, ssa::*},
@@ -11,7 +11,7 @@ use crate::{
     op_code::OpCode::*,
 };
 
-/// Bits of [`Operands::told`]: the value has its place in the frame of its
+/// Bits of [`Reading::told`]: the value has its place in the frame of its
 /// reader.
 pub(super) const FRAMED: u8 = 1;
 /// It is no copy, and its one reader stands in the same block and is neither a
@@ -19,40 +19,37 @@ pub(super) const FRAMED: u8 = 1;
 pub(super) const CLOSE: u8 = 2;
 /// It is a variable of a `for`.
 pub(super) const COUNTS: u8 = 4;
+/// Nothing about the operation that makes it asks for a name or for another
+/// order of its operands.
+pub(super) const EASY: u8 = 8;
+/// One of several results of an operation.
+pub(super) const SEVERAL: u8 = 16;
+/// A MOVE makes it.
+pub(super) const MOVED: u8 = 32;
 
 /// Copies are looked through, and what is returned has a place of its own.
 const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
-/// Operations that take their operands from a row of registers.
-const FRAMES: Ops = Ops::of(&[
-    LOP_CALL, LOP_NAMECALL, LOP_CONCAT, LOP_SETLIST, LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT,
+/// Calls and tables may ask for a name, `and` and `or` for another order.
+const HARD: Ops = Ops::of(&[
+    LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR,
+]);
+/// See [`Operands::moves`].
+const MOVES: Ops = Ops::of(&[
+    LOP_MOVE, LOP_GETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETUPVAL, LOP_CALL, LOP_NAMECALL,
 ]);
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
-        macro_rules! all {
-            ($($name:ident: $len:expr, $with:expr);+ $(;)?) => {$(
-                self.$name.clear();
-                self.$name.resize($len, $with);
-            )+};
-        }
-        all! {
-            uses: ir.values.len(), 0;
-            reader: ir.values.len(), OpId::NONE;
-            shared: ir.values.len(), false;
-            captured: ir.values.len(), false;
-            forced: ir.values.len(), false;
-            told: ir.values.len(), 0;
-            entry: ir.ops.len(), LiteralId::NONE;
-        }
+        self.of.clear();
+        self.of.resize(ir.values.len(), Reading::default());
         for capture in &ir.captures {
             if let Capture::Value(value) | Capture::Shared(value) = *capture {
-                self.captured[value.index()] = true;
+                self.of[value.index()].captured = true;
             }
         }
         for &Named { pc, .. } in ir.called {
-            let made = ir.op(ir.by_pc[pc.index()]).writes.start as usize;
-            self.captured[made] = true;
-            self.uses[made] = 1;
+            let made = &mut self.of[ir.op(ir.by_pc[pc.index()]).writes.start as usize];
+            (made.captured, made.uses) = (true, 1);
         }
     }
 
@@ -61,84 +58,149 @@ impl Operands {
     pub(super) fn find(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
         plan.acts.clear();
         plan.acts.resize(ir.ops.len(), Act::Nothing);
+        self.moves.clear();
+        self.closings.clear();
         // Every reader stands below, or behind a join.
-        for (at, op) in ir.ops.iter().enumerate().rev() {
-            if matches!(op.form, Form::Dead | Form::Step) || !ir.block(op.block).live {
-                continue;
-            }
-            let id = OpId(at as u32);
-            let needed = op.writes.range().any(|value| self.used(ir, ValueId(value as u32)));
-            let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
-            // A function nobody calls is still something to read, and so are the
-            // names and constants of a table.
-            let tells = op.closure.known()
-                || op.code == LOP_DUPTABLE
-                    && matches!(ir.constant(id), Some(Constant::TableWithConstants(pairs)) if pairs.iter().any(|pair| pair.1 >= 0));
-            if !needed && !open && !op.effect.acts() && !tells {
-                continue;
-            }
-            for &read in &ir.reads[op.reads.range()] {
-                self.uses[read.index()] += 1;
-                if !self.reader[read.index()].known() {
-                    self.reader[read.index()] = id;
-                    if FRAMES.has(op.code) && framed(ir, id, read) {
-                        self.told[read.index()] = FRAMED;
-                    }
+        for block in ir.blocks.iter().rev().filter(|block| block.live) {
+            for at in block.ops.range().rev() {
+                let op = &ir.ops[at];
+                let act = if let [value] = ir.values[op.writes.range()] {
+                    self.one_made(ir, OpId(at as u32), op, &value)
+                } else {
+                    self.others_made(ir, OpId(at as u32), op)
+                };
+                plan.acts[at] = act;
+                if MOVES.has(op.code) {
+                    self.moves.push(OpId(at as u32));
                 }
             }
-            plan.acts[at] = match op.writes.len() {
-                _ if matches!(op.form, Form::For { .. }) => {
-                    self.told[op.writes.range()].fill(COUNTS);
-                    Act::Nothing
-                }
-                _ if op.effect == Effect::Control => Act::Nothing,
-                0 if open => Act::Place,
-                0 => nothing_made(op),
-                _ if !needed && op.effect == Effect::Call => Act::Statement,
-                1 => self.one_made(ir, op),
-                count => {
-                    let given = self.reader[op.writes.start as usize];
-                    let first = ValueId(op.writes.start);
-                    // `in f()`: the last operands of the header.
-                    if given.known()
-                        && matches!(ir.op(given).form, Form::For { numeric: false, .. })
-                        && op.writes.range().all(|value| {
-                            self.uses[value] == 1 && self.reader[value] == given && ir.values[value].joined == 0
-                        })
-                        && ir.operands(given)[3 - count.min(3)] == first
-                    {
-                        Act::Place
-                    } else {
-                        self.forced[op.writes.range()].fill(true);
-                        Act::Store
-                    }
-                }
-            };
         }
+        self.moves.reverse();
+        self.closings.reverse();
         for join in ir.joins as usize..ir.values.len() {
-            self.force(ir, join);
+            self.of[join].forced = self.is_forced(ir, join);
         }
         self.see_through(ir, plan);
+    }
+
+    /// An operation with one result.
+    #[inline]
+    fn one_made(&mut self, ir: &Ir<'_>, id: OpId, op: &Op, value: &Value) -> Act {
+        let at = op.writes.start as usize;
+        let of = self.of[at];
+        let needed = of.uses != 0 || value.joined != 0 || of.shared;
+        if !needed && !op.effect.acts() && !tells(ir, id, op) {
+            return Act::Nothing;
+        }
+        self.read(ir, id, op);
+        if let Form::For { .. } = op.form {
+            self.of[at].told = COUNTS;
+            return Act::Nothing;
+        }
+        if !needed && op.effect == Effect::Call {
+            return Act::Statement;
+        }
+        let plain = of.uses == 1 && value.joined == 0 && !of.captured && !of.shared && !value.range.known();
+        let moves = op.code == LOP_MOVE;
+        if moves {
+            self.of[at].told |= MOVED;
+        }
+        if !plain && self.is_forced(ir, at) {
+            self.of[at].forced = true;
+            return Act::Store;
+        }
+        if moves {
+            return if of.uses == 1 && value.joined == 0 { Act::Forward } else { Act::Place };
+        }
+        self.tell(ir, op, at);
+        Act::Place
+    }
+
+    /// An operation with no result, or several.
+    fn others_made(&mut self, ir: &Ir<'_>, id: OpId, op: &Op) -> Act {
+        if matches!(op.form, Form::Dead | Form::Step) {
+            return Act::Nothing;
+        }
+        let writes = op.writes.range();
+        let needed = writes.clone().any(|value| self.used(ir, ValueId(value as u32)));
+        let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
+        if !needed && !open && !op.effect.acts() {
+            return Act::Nothing;
+        }
+        self.read(ir, id, op);
+        if let Form::For { .. } = op.form {
+            self.of[writes].iter_mut().for_each(|of| of.told = COUNTS | SEVERAL);
+            return Act::Nothing;
+        }
+        if let Effect::Close(_) = op.effect {
+            self.closings.push(id);
+        }
+        if op.effect == Effect::Control {
+            return Act::Nothing;
+        }
+        if writes.is_empty() {
+            return if open { Act::Place } else { nothing_made(op) };
+        }
+        if !needed && op.effect == Effect::Call {
+            return Act::Statement;
+        }
+        let first = ValueId(op.writes.start);
+        let given = self.of[first.index()].reader;
+        // `in f()`: the last operands of the header.
+        let listed = given.known()
+            && matches!(ir.op(given).form, Form::For { numeric: false, .. })
+            && writes.clone().all(|value| {
+                self.of[value].uses == 1 && self.of[value].reader == given && ir.values[value].joined == 0
+            })
+            && ir.operands(given)[3 - op.writes.len().min(3)] == first;
+        for of in &mut self.of[writes] {
+            of.told = SEVERAL;
+            of.forced = !listed;
+        }
+        if listed { Act::Place } else { Act::Store }
+    }
+
+    /// Count the operands of an operation that says something.
+    #[inline]
+    fn read(&mut self, ir: &Ir<'_>, id: OpId, op: &Op) {
+        let reads = &ir.reads[op.reads.range()];
+        let header = matches!(op.form, Form::For { .. });
+        let frame = if reads.is_empty() { None } else { frame(ir, id) };
+        for (index, read) in reads.iter().enumerate() {
+            let of = &mut self.of[read.index()];
+            of.uses += 1;
+            if !of.reader.known() {
+                of.reader = id;
+                let framed = match frame {
+                    Some((base, first)) => {
+                        index >= first && usize::from(ir.value(*read).reg.0) == usize::from(base) + index - first
+                    }
+                    None => header,
+                };
+                of.told = if framed { FRAMED } else { 0 };
+            }
+        }
     }
 
     /// Who reads a copy of a variable can read the variable, unless that is
     /// stored in between, which the order finds out. An upvalue nothing writes
     /// any more is such a variable, too.
     fn see_through(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
-        for (at, op) in ir.ops.iter().enumerate() {
+        for &id in &self.moves {
+            let op = ir.op(id);
             let upvalue = op.code == LOP_GETUPVAL && op.effect == Effect::Pure;
-            if op.code != LOP_MOVE && !upvalue || plan.acts[at] != Act::Store {
+            if op.code != LOP_MOVE && !upvalue || plan.acts[id.index()] != Act::Store {
                 continue;
             }
-            let value = op.writes.start as usize;
             let variable = upvalue || {
                 let read = ir.reads[op.reads.start as usize];
-                self.forced[read.index()] || ir.value(read).definition == Definition::Parameter
+                self.of[read.index()].forced || ir.value(read).definition == Definition::Parameter
             };
-            let own = self.shared[value] || self.captured[value] || ir.values[value].range.known();
-            if variable && !own && self.uses[value] > 1 && ir.values[value].joined == 0 {
-                self.forced[value] = false;
-                plan.acts[at] = if upvalue { Act::Place } else { Act::Forward };
+            let (of, value) = (&mut self.of[op.writes.start as usize], &ir.values[op.writes.start as usize]);
+            let own = of.shared || of.captured || value.range.known();
+            if variable && !own && of.uses > 1 && value.joined == 0 {
+                of.forced = false;
+                plan.acts[id.index()] = if upvalue { Act::Place } else { Act::Forward };
             }
         }
     }
@@ -146,61 +208,59 @@ impl Operands {
     /// Whether anything has to do with a value. One that nothing reads is no
     /// value of a variable that something reads.
     pub(super) fn used(&self, ir: &Ir<'_>, value: ValueId) -> bool {
-        self.uses[value.index()] != 0 || self.shared[value.index()] || ir.value(value).joined != 0
+        let of = &self.of[value.index()];
+        of.uses != 0 || of.shared || ir.value(value).joined != 0
     }
 
     /// Whether a value is a copy of a variable that several read through, as
     /// long as nothing else is known about its register.
     pub(super) fn seen_through(&self, value: ValueId) -> bool {
-        self.uses[value.index()] > 1 && !self.forced[value.index()]
-    }
-
-    fn one_made(&mut self, ir: &Ir<'_>, op: &Op) -> Act {
-        let id = op.writes.start as usize;
-        self.force(ir, id);
-        match op.code {
-            _ if self.forced[id] => Act::Store,
-            LOP_MOVE if self.uses[id] == 1 && ir.values[id].joined == 0 => Act::Forward,
-            code => {
-                if code != LOP_MOVE {
-                    self.tell(ir, op, id);
-                }
-                Act::Place
-            }
-        }
+        let of = &self.of[value.index()];
+        of.uses > 1 && !of.forced
     }
 
     /// The first stores into a table are its entries, and read it no more.
     pub(super) fn fill(&mut self, ir: &Ir<'_>, table: OpId, entries: u32) {
         let id = ir.op(table).writes.start as usize;
-        self.uses[id] -= entries;
-        self.force(ir, id);
+        self.of[id].uses -= entries;
+        self.of[id].forced = self.is_forced(ir, id);
         self.tell(ir, ir.op(table), id);
     }
 
     /// See [`CLOSE`].
     fn tell(&mut self, ir: &Ir<'_>, maker: &Op, value: usize) {
-        if self.uses[value] == 1 {
-            let reader = ir.op(self.reader[value]);
-            self.told[value] |= if reader.block == maker.block && !APART.has(reader.code) { CLOSE } else { 0 };
+        let of = &mut self.of[value];
+        if of.uses == 1 {
+            let reader = ir.op(of.reader);
+            if reader.block == maker.block && !APART.has(reader.code) {
+                let easy = maker.form == Form::Plain && !HARD.has(maker.code);
+                of.told |= if easy { CLOSE | EASY } else { CLOSE };
+            }
         }
     }
 
-    fn force(&mut self, ir: &Ir<'_>, id: usize) {
+    fn is_forced(&self, ir: &Ir<'_>, id: usize) -> bool {
         let value = &ir.values[id];
-        let (uses, reader) = (self.uses[id], self.reader[id]);
-        let tested = || matches!(ir.op(reader).code, LOP_JUMPIF | LOP_JUMPIFNOT);
-        self.forced[id] = self.shared[id]
-            || self.captured[id]
+        let Reading { uses, reader, shared, captured, .. } = self.of[id];
+        shared
+            || captured
             || match (uses, value.joined) {
                 // Something is noticed, but not its value.
                 (0, 0) => true,
                 (0, _) | (1, 0) => false,
-                (1, _) => !tested(),
+                (1, _) => !matches!(ir.op(reader).code, LOP_JUMPIF | LOP_JUMPIFNOT),
                 _ => true,
             }
-            || value.range.known() && !of_initializer(ir, value, uses, reader);
+            || value.range.known() && !of_initializer(ir, value, uses, reader)
     }
+}
+
+/// A function nobody calls is still something to read, and so are the names and
+/// constants of a table.
+fn tells(ir: &Ir<'_>, id: OpId, op: &Op) -> bool {
+    op.closure.known()
+        || op.code == LOP_DUPTABLE
+            && matches!(ir.constant(id), Some(Constant::TableWithConstants(pairs)) if pairs.iter().any(|pair| pair.1 >= 0))
 }
 
 fn nothing_made(op: &Op) -> Act {
