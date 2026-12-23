@@ -481,14 +481,7 @@ impl Walk<'_> {
                 if let (&[name], &[value]) = (names, values)
                     && let Expr::Class(class) = tree.expr(value)
                 {
-                    // So can the methods of a class make its objects.
-                    self.extended(class);
-                    if !tree.first_classes {
-                        let visible = self.tick();
-                        self.declare(name, Home::Local { top: self.top }, visible);
-                    }
-                    self.set(name, value, node, 0, DECLARED);
-                    self.methods(value, class, name);
+                    self.class_declared(name, value, class, node);
                     return true;
                 }
                 if let (&[name], &[value]) = (names, values)
@@ -518,22 +511,7 @@ impl Walk<'_> {
                 if let (&[target], &[value]) = (targets, values)
                     && let Expr::Class(class) = tree.expr(value)
                 {
-                    self.extended(class);
-                    match tree.expr(target) {
-                        Expr::Local(local) => {
-                            self.methods(value, class, local);
-                            self.set(local, value, node, 0, 0);
-                        }
-                        // It is called like the class.
-                        _ => {
-                            self.methods(value, class, Local(u32::MAX));
-                            if let Expr::Global(name) = tree.expr(target) {
-                                self.out.defined.push((name, value));
-                            }
-                            self.target(target, value);
-                            self.drain(base);
-                        }
-                    }
+                    self.class_stored(target, value, class, node);
                     return true;
                 }
                 for (index, &value) in values.iter().enumerate() {
@@ -1036,9 +1014,44 @@ impl Walk<'_> {
         }
     }
 
+    // Few scripts have classes: what is done for them stands apart from the walk.
+
+    #[cold]
+    fn class_declared(&mut self, name: Local, value: Id, class: u32, node: Id) {
+        self.extended(class);
+        // The methods of a class can make its objects.
+        if !self.tree.first_classes {
+            let visible = self.tick();
+            self.declare(name, Home::Local { top: self.top }, visible);
+        }
+        self.set(name, value, node, 0, DECLARED);
+        self.methods(value, class, name);
+    }
+
+    #[cold]
+    fn class_stored(&mut self, target: Id, value: Id, class: u32, node: Id) {
+        self.extended(class);
+        match self.tree.expr(target) {
+            Expr::Local(local) => {
+                self.methods(value, class, local);
+                self.set(local, value, node, 0, 0);
+            }
+            // It is called like the class.
+            _ => {
+                self.methods(value, class, Local(u32::MAX));
+                if let Expr::Global(name) = self.tree.expr(target) {
+                    self.out.defined.push((name, value));
+                }
+                let base = self.stack.len();
+                self.target(target, value);
+                self.drain(base);
+            }
+        }
+    }
+
     fn extended(&mut self, class: u32) {
         if let Some(base) = self.tree.classes[class as usize].base() {
-            let from = self.out.stack.len();
+            let from = self.stack.len();
             self.operand(base, Use::new(Kind::Extended, NONE));
             self.drain(from);
         }
