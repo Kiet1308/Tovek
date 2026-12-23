@@ -402,7 +402,7 @@ fn length_is_no_depth() {
         for (_, line) in &mut all {
             *line = 3;
         }
-        b.0.borrow_mut().tree.expr_lines[right.index()] = Lines::at(3);
+        b.0.borrow_mut().tree.expr_lines[right.index()].own = Lines::at(3);
         let text = b.print(&all);
         // Of `a` and `b` a line for every operand, of `d` one less, two for
         // every arm, `c`, and the `end`.
