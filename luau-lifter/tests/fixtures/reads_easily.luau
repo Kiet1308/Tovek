@@ -98,7 +98,7 @@ function M.nearest(list, from, limit, rules)
 end
 
 function M.shown(label, state)
-	label.BackgroundTransparency = if state:GetAttribute("Highlighted") then state:GetAttribute("Highlight") else 1
+	label.BackgroundTransparency = if state:GetAttribute("Highlight") then state:GetAttribute("Shade") else 1
 end
 
 return M

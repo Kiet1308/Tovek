@@ -100,5 +100,5 @@ fn a_loop_written_out_is_a_loop_without_lines() {
 /// Five lines say no more than the one the source has.
 #[test]
 fn a_choice_on_one_line_of_the_source_stays_there() {
-    has(".BackgroundTransparency = if instance:GetAttribute(\"Highlighted\") then instance:GetAttribute(\"Highlight\") else 1\n");
+    has(".BackgroundTransparency = if instance:GetAttribute(\"Highlight\") then instance:GetAttribute(\"Shade\") else 1\n");
 }
