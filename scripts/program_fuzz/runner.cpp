@@ -408,6 +408,14 @@ struct Job
         }
         bool b_cut;
         std::string b = execute(code, prelude, limit, b_cut);
+        // An output that goes on and on is no other one. A few calls more are.
+        if (b_cut && !a_cut)
+            b = execute(code, prelude, limit * 16, b_cut);
+        if (b_cut && !a_cut)
+        {
+            say(kind, name, "O" + std::to_string(o) + "g" + std::to_string(g) + "\tends\tdoes not end");
+            return false;
+        }
         size_t at = 0;
         while (at < a.size() && at < b.size() && a[at] == b[at])
             ++at;
