@@ -329,6 +329,9 @@ pub(in crate::engine) struct Tree {
     /// before it.
     pub functions: Vec<Function>,
     pub vectors: Vec<[f64; 4]>,
+    /// The number constants that are not whole, as they come: what they have in
+    /// common tells how each is best written.
+    pub fractions: Vec<f64>,
     /// Names no string of the chunk spells.
     pub texts: Vec<Box<str>>,
     /// The statements that hold functions no code makes, each a `do`.
@@ -345,7 +348,7 @@ impl Tree {
         }
         emptied!(
             exprs, expr_lines, reach, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
-            functions, vectors
+            functions, vectors, fractions
         )
     }
 

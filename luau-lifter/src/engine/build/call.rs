@@ -50,7 +50,7 @@ impl Builder<'_, '_> {
                 Place::Nil | Place::Nothing => Expr::Nil,
                 Place::Rest => Expr::VarArg,
                 Place::Boolean(value) => value::boolean(value),
-                Place::Number(number) => Expr::Number(number),
+                Place::Number(number) => self.number(number),
                 Place::Integer(number) => Expr::Integer(number),
                 Place::String(text) => Expr::String(Text(text)),
                 Place::Constant(proto, constant) => {

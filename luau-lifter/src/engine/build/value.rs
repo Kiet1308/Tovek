@@ -103,9 +103,16 @@ impl Builder<'_, '_> {
     pub(super) fn constant(&mut self, op: OpId, constant: Option<&Constant>) -> Expr {
         match constant {
             Some(&Constant::String(text)) if text != 0 => Expr::String(Text(text as u32 - 1)),
-            Some(&Constant::Number(number)) => Expr::Number(number),
+            Some(&Constant::Number(number)) => self.number(number),
             _ => self.rare_constant(op, constant),
         }
+    }
+
+    pub(super) fn number(&mut self, number: f64) -> Expr {
+        if number as i64 as f64 != number {
+            self.tree.fractions.push(number);
+        }
+        Expr::Number(number)
     }
 
     fn rare_constant(&mut self, op: OpId, constant: Option<&Constant>) -> Expr {
