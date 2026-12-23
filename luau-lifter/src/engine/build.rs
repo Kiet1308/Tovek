@@ -218,10 +218,10 @@ impl Workspace {
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
-        exports::find(program, tree);
         if !program.guarded.is_empty() {
             call::finish(tree);
         }
+        exports::find(program, tree);
         anew::once(tree, &mut self.again);
         anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
