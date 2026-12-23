@@ -223,7 +223,7 @@ const WRITTEN: u8 = 8;
 const METHOD: u8 = 16;
 
 /// No script is so long. Forged tables would make the arrays by line large.
-const LAST_LINE: u32 = 4 * 1024 * 1024;
+const LAST_LINE: i32 = 4 * 1024 * 1024;
 
 const NONE: u32 = u32::MAX;
 
@@ -281,7 +281,7 @@ impl<'a> Program<'a> {
 
     /// Whether a function behind this one has code on the line too.
     pub fn is_shared(&self, line: u32, by: ProtoId) -> bool {
-        self.last_on_line.get(line as usize).is_some_and(|&last| last > by.0 + 1)
+        line != 0 && self.last_on_line.get(line as usize).is_some_and(|&last| last > by.0 + 1)
     }
 
     /// Whether lines tell functions apart. In a script on one line they do not.
