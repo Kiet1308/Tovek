@@ -228,10 +228,11 @@ class Rounds(unittest.TestCase):
         self.out = Path(folder.name)
         self.tool = self.out / "tool.exe"
         self.tool.write_bytes(b"one")
+        dix.put(self.out / "lib/part.js", b"one")
 
     def args(self, **values):
         return argparse.Namespace(out=self.out, tool=[f"Mine={self.tool} {{input}}"], seed_from="a draw", timeout=1, rpm=1,
-                                  workers=1, **values)
+                                  workers=1, part=[f"Mine={self.out / 'lib'}"], **values)
 
     def plan(self):
         dix.save(self.out / "plan.json", dict(cases=[dict(id="a", input="1", modules=["2"]), dict(id="b", input="3")]))
@@ -248,9 +249,11 @@ class Rounds(unittest.TestCase):
         with mock.patch.object(dix, "decompile", return_value=("output", 1)) as run:
             dix.collect(self.args())
             self.assertEqual(sorted(call.args[1].stem for call in run.call_args_list), ["1", "2"])  # `b` is left out
-            self.tool.write_bytes(b"two")
-            with self.assertRaisesRegex(SystemExit, "freeze"):
-                dix.collect(self.args())
+            for file in (self.tool, self.out / "lib/part.js"):
+                file.write_bytes(b"two")
+                with self.assertRaisesRegex(SystemExit, "freeze"):
+                    dix.collect(self.args())
+                file.write_bytes(b"one")
 
     def test_the_check_belongs_to_its_plan(self):
         self.plan()

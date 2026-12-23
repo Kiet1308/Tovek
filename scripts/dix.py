@@ -410,13 +410,16 @@ def scripts():
         "benchmark_vm/main.cpp")}
 
 
-def identify(spec):
-    """What `--tool Name=command` names: the files in the command by hash."""
+def identify(spec, parts=()):
+    """What `--tool Name=command` names, with a hash of the files in the
+    command and of those `--part Name=path` adds: what a script starts or loads."""
     label, _, command = spec.partition("=")
     if not command:
         raise SystemExit("--tool takes Name=command")
     tool = shlex.split(command, posix=False)
     files = [Path(word) for word in tool if Path(word).is_file()]
+    for part in (Path(path) for name, _, path in (part.partition("=") for part in parts) if name == label):
+        files += sorted(file for file in part.rglob("*") if file.is_file()) or [part]
     return dict(label=label, command=tool, kind="api" if tool[0] in ("http-raw", "http-json") else "cli",
                 sha256=digest(b"".join(file.read_bytes() for file in files)) if files else None)
 
@@ -427,7 +430,7 @@ def freeze(args):
         raise SystemExit("already frozen; use another --out")
     save(args.out / "freeze.json", dict(
         frozen_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seed_from=args.seed_from,
-        scripts=scripts(), tools={tool["label"]: tool for tool in map(identify, args.tool)}))
+        scripts=scripts(), tools={tool["label"]: tool for tool in (identify(spec, args.part) for spec in args.tool)}))
 
 
 # ---------------------------------------------------------------- prepare
@@ -675,7 +678,7 @@ def collect(args):
     plan = read(args.out / "plan.json")
     inputs = inputs_of(plan, checked(args.out, plan)["left_out"])
     frozen = read(args.out / "freeze.json")["tools"] if (args.out / "freeze.json").exists() else None
-    for identity in map(identify, args.tool):
+    for identity in (identify(spec, args.part) for spec in args.tool):
         label, tool = identity["label"], identity["command"]
         if frozen is not None and frozen.get(label) != identity:
             raise SystemExit(f"{label}: not as in freeze.json")
@@ -1291,6 +1294,8 @@ def main():
     parser.add_argument("--emi-variants", type=int, default=2)
     parser.add_argument("--emi-operators", type=int, default=8)
     parser.add_argument("--tool", action="append", default=[], metavar='"Name=command {input}"')
+    parser.add_argument("--part", action="append", default=[], metavar="Name=path",
+                        help="a file or folder that belongs to a tool though its command does not name it")
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--rpm", type=float, default=55, help="requests a minute to an `http-*` decompiler")
     parser.add_argument("--junk", help="a collected tool to show again with names it does not need")
