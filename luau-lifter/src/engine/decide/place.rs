@@ -59,13 +59,13 @@ impl Walk<'_, '_> {
                 return None;
             }
             if pending || framed(ir, reader, value) {
-                return (self.program.exact || !self.is_receiver(maker, reader, value)).then_some(true);
+                return (self.program.is_exact(self.ir.proto()) || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
             return stands;
         }
         // All variables are recorded: this is none.
-        if self.program.exact {
+        if self.program.is_exact(self.ir.proto()) {
             return Some(true);
         }
         let forwards = self.plan.acts[maker.index()] == Act::Forward;
