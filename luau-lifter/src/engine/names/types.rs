@@ -100,7 +100,7 @@ fn parameter(tag: u8, chunk: &Chunk<'_>) -> Option<String> {
 }
 
 /// What a recorded type calls a parameter nothing else names.
-fn hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
+pub(in crate::engine) fn type_hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
     Some(match tag & !LBC_TYPE_OPTIONAL_BIT {
         LBC_TYPE_BOOLEAN => "flag".to_owned(),
         LBC_TYPE_VECTOR => "vector3".to_owned(),
@@ -296,7 +296,7 @@ impl Namer<'_> {
     /// What its recorded type calls a variable nothing else names.
     pub(super) fn type_word(&self, local: Local) -> Option<String> {
         match self.tree.locals[local.index()].hint {
-            0 => hint(self.tag(local)?, &self.chunk.userdata_type_names),
+            0 => type_hint(self.tag(local)?, &self.chunk.userdata_type_names),
             hint => Some(self.text(Text(hint - 1)).to_owned()),
         }
     }

@@ -4,7 +4,8 @@
 //! Each `fixtures/<name>.luau` was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false <name>.luau`, with `-O1` for
 //! `branches_without_a_body`, `-O0` for `list_after_a_scoped_local` and
-//! without `--fflags=false` for `key_read_before_a_call`;
+//! without `--fflags=false` for `key_read_before_a_call`,
+//! `value_held_over_a_call` and `methods_in_backtick_strings`;
 //! `table_for_a_shared_variable` with `-O2 -g2`, `loop_returning_its_variable`
 //! with `-O1 -g1`, both without `--fflags=false`.
 
@@ -72,6 +73,29 @@ fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
         assert_eq!(source.matches("local key = v\n").count(), 1, "{source}");
         assert_eq!(source.matches("v2[key] = callback(change)\n").count(), 1, "{source}");
         assert!(source.contains("\tinner() -- inferred equivalent call\n"), "{source}");
+    });
+}
+
+/// The same for a table something is stored into and for the first operand of a
+/// comparison: both are read behind the call.
+#[test]
+fn a_value_held_over_a_call_stays_in_its_local_in_an_inlined_function() {
+    outputs(include_bytes!("fixtures/value_held_over_a_call.luaubc"), |source| {
+        assert!(source.contains("\t\tlocal v2 = v\n\t\tv2.field = callback(change)\n"), "{source}");
+        assert!(source.contains("\t\tlocal v2 = v\n\t\tif v2 < callback(change) then return \"below\" end\n"), "{source}");
+        assert_eq!(source.matches("\tinner() -- inferred equivalent call\n").count(), 1, "{source}");
+        assert_eq!(source.matches("\treturn inner() -- inferred equivalent call\n").count(), 1, "{source}");
+    });
+}
+
+/// `("-"):rep(n)` gives one value, so a backtick string can end with it.
+#[test]
+fn a_backtick_string_can_end_with_a_method_of_a_string() {
+    outputs(include_bytes!("fixtures/methods_in_backtick_strings.luaubc"), |source| {
+        assert!(source.contains(".title = `{list}\\n{(\"-\"):rep(#list)}`\n"), "{source}");
+        assert!(source.contains(".total = (\"%s %d\"):format(list, (\"7\"):rep(count))\n"), "{source}");
+        assert!(source.contains(":Reply(`{(\"=\"):rep(count)}`)\n"), "{source}");
+        assert!(source.contains("\treturn `{list}: {(\".\"):rep(count)}`\n"), "{source}");
     });
 }
 

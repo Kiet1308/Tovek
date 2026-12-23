@@ -27,11 +27,11 @@ impl Builder<'_, '_> {
     /// Keeps what an operation gives for its reader.
     fn hold(&mut self, id: OpId, value: Id) {
         let op = self.ir.op(id);
-        for at in op.writes.range() {
-            self.work.built[at] = value;
-        }
-        if op.writes.is_empty() && op.produces.known() {
-            self.work.packs[op.produces.index()] = value;
+        match op.writes.len() {
+            0 if op.produces.known() => self.work.packs[op.produces.index()] = value,
+            0 => {}
+            1 => self.work.built[op.writes.start as usize] = value,
+            _ => self.work.built[op.writes.range()].fill(value),
         }
     }
 
@@ -43,7 +43,7 @@ impl Builder<'_, '_> {
                 self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
                 Local(self.tree.locals.len() as u32 - 1)
             }
-            var => self.work.locals[var.index()],
+            var => self.local_of(var),
         }
     }
 
@@ -101,11 +101,16 @@ impl Builder<'_, '_> {
     /// Stores into the variable of a value with the statement at `at`.
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
-        let local = self.work.locals[var.index()];
+        let local = self.local_of(var);
         let only = self.work.stores[var.index()] == 1;
         if only && self.program.exact {
             self.work.folded.note(local, self.tree.expr(expr));
         }
+        self.tree.locals[local.index()].constant = only
+            && matches!(
+                self.tree.expr(expr),
+                Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
+            );
         match self.tree.expr(expr) {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
@@ -221,7 +226,7 @@ impl Builder<'_, '_> {
         let ir = self.ir;
         let word = Word::from(ir.word(id));
         match ir.op(id).code {
-            LOP_SETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
+            LOP_SETGLOBAL => Expr::Global(self.name(id, word.aux as usize)),
             LOP_SETUPVAL => {
                 let local = self.upvalue(word.b);
                 self.tree.locals[local.index()].assigned = true;

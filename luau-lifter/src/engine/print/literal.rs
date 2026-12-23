@@ -24,7 +24,12 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     }
 
     pub(super) fn is_legal(&self, name: Text) -> bool {
-        is_name(self.text_of(name))
+        let Some(known) = self.legal.get(name.index()) else { return is_name(self.text_of(name)) };
+        known.get().unwrap_or_else(|| {
+            let legal = is_name(self.text_of(name));
+            known.set(Some(legal));
+            legal
+        })
     }
 
     pub(super) fn global(&mut self, name: Text) -> Print {
@@ -64,6 +69,13 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     // ---- strings
 
     pub(super) fn string(&mut self, text: &[u8]) -> Print {
+        if is_plain(text) {
+            self.has_room(text)?;
+            self.byte(b'"');
+            self.out.extend_from_slice(text);
+            self.byte(b'"');
+            return Ok(());
+        }
         if let Some(equals) = long_brackets(text) {
             let equals = &"================"[..equals];
             self.put("[");
@@ -92,18 +104,15 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         self.quoted(text)
     }
 
+    /// Not where a try is over with a part of it: no character takes more than
+    /// four bytes.
+    fn has_room(&self, text: &[u8]) -> Print {
+        if self.trying() && self.out.len() + text.len() / 4 > self.limit { Err(Stop::Over) } else { Ok(()) }
+    }
+
     /// Between quotes, on one line.
     fn quoted(&mut self, text: &[u8]) -> Print {
-        // No character takes more than four bytes.
-        if self.trying() && self.out.len() + text.len() / 4 > self.limit {
-            return Err(Stop::Over);
-        }
-        if text.iter().all(|&byte| PLAIN[usize::from(byte)]) {
-            self.byte(b'"');
-            self.out.extend_from_slice(text);
-            self.byte(b'"');
-            return Ok(());
-        }
+        self.has_room(text)?;
         let start = self.out.len();
         self.byte(b'"');
         let utf8 = std::str::from_utf8(text).ok();
@@ -180,6 +189,9 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     // ---- numbers
 
     pub(super) fn number(&mut self, number: f64, place: Place) {
+        if place != Place::Mask && is_whole(number) {
+            return decimal(&mut self.out, number);
+        }
         let sign = if number.is_sign_negative() { "-" } else { "" };
         match self.spelling.of(number, place) {
             Spelled::Decimal => decimal(&mut self.out, number),
@@ -252,7 +264,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
 /// The shortest decimal that reads back, whatever a program calls its `math`.
 fn decimal(out: &mut Vec<u8>, number: f64) {
-    if number.fract() == 0.0 && number.abs() < 1e15 {
+    if is_whole(number) && number.abs() < 1e15 {
         if number == 0.0 && number.is_sign_negative() {
             out.push(b'-');
         }
@@ -302,16 +314,31 @@ pub(super) fn hides(c: char) -> bool {
         || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// By byte: whether it stands for itself between quotes.
-const PLAIN: [bool; 256] = {
-    let mut all = [false; 256];
-    let mut byte = b' ';
-    while byte <= b'~' {
-        all[byte as usize] = byte != b'"' && byte != b'\\';
-        byte += 1;
-    }
-    all
-};
+/// Whether every byte stands for itself between quotes. Looks at eight at a
+/// time: most strings are plain.
+fn is_plain(text: &[u8]) -> bool {
+    const EACH: u64 = u64::from_le_bytes([1; 8]);
+    // The high bit of some byte is set iff one is not plain: of ASCII, a byte
+    // under a space or equal to what is taken away borrows from it.
+    let odd = |eight: u64| {
+        let quote = eight ^ EACH * b'"' as u64;
+        let backslash = eight ^ EACH * b'\\' as u64;
+        eight | eight.wrapping_sub(EACH * b' ' as u64) | eight.wrapping_add(EACH) | quote.wrapping_sub(EACH) | backslash.wrapping_sub(EACH)
+    };
+    let last = text.last_chunk().copied().unwrap_or_else(|| {
+        let mut last = [b' '; 8];
+        last[..text.len()].copy_from_slice(text);
+        last
+    });
+    let all = text.as_chunks().0.iter().fold(odd(u64::from_le_bytes(last)), |all, &eight| all | odd(u64::from_le_bytes(eight)));
+    all & EACH << 7 == 0
+}
+
+/// No digit stands behind the point, as far as 64 bits go: a larger number
+/// has none either, and prints the same by the longer way.
+pub(super) fn is_whole(number: f64) -> bool {
+    number as i64 as f64 == number
+}
 
 /// How many `=` the long brackets take a text can stand in as it is: prose of
 /// three lines or more. A pattern or a format reads best quoted.

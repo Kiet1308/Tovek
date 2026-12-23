@@ -309,7 +309,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new(), held: Vec::new() }]
 }
 
 #[test]
@@ -457,14 +457,6 @@ fn registers_a_call_ran_over_hold_nothing() {
     // The parts are put together where they lie.
     let concat = bc(LOP_CONCAT, 0, 1, 2);
     assert_eq!([0, 1, 2, 3].map(|read| after(concat, read)), [Ok(()), gone, gone, Ok(())]);
-}
-
-#[test]
-fn nils_behind_a_call_in_a_header_are_told_from_its_results() {
-    see(&read(SHAPES), "plain", |ir| {
-        let headers: Vec<_> = ops(ir, LOP_FORGPREP).map(|header| ir.explicit_nils(header)).collect();
-        assert_eq!(headers, [true, false]);
-    });
 }
 
 /// The names of the variables the values are, in the order of the values.

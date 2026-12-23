@@ -5,7 +5,7 @@
 //! whether the value has a name of its own, and how much it would add there.
 
 use super::{
-    operands::{frame, framed},
+    operands::{CLOSE, FRAMED, frame, framed},
     order::*,
     *,
 };
@@ -33,14 +33,22 @@ struct Asked {
     end: OpId,
     reader: OpId,
     value: ValueId,
-    seen: Seen,
+    from: From,
 }
 
 impl Walk<'_, '_> {
     /// Whether a value that is whole at `end` stands at its reader, and if so,
     /// whether it is an operand in the source for certain.
-    pub(super) fn stands(&mut self, end: OpId, from: From, value: ValueId, seen: &Seen) -> Option<bool> {
+    pub(super) fn stands(&mut self, start: OpId, end: OpId, from: From, value: ValueId) -> Option<bool> {
         let ir = self.ir;
+        let waits = self.top(end).copied();
+        let pending = waits.is_some_and(|waiting| waiting.pending > end);
+        let long = end.0.wrapping_sub(start.0) >= u32::from(DEEP);
+        // What holds for nearly all of them first.
+        let told = self.operands.told[value.index()];
+        if told & CLOSE != 0 && (pending || told & FRAMED != 0) && !long && self.style != Style::Plain {
+            return Some(true);
+        }
         let reader = self.operands.reader[value.index()];
         // A choice goes on the straight line of its first test.
         let maker = match from {
@@ -52,7 +60,11 @@ impl Walk<'_, '_> {
         // A copy of a variable means the variable, unless that may be stored
         // before some turn of a loop reads it.
         if forwards && self.copies_variable(maker) {
-            let steady = made == read || self.plan.straight(made, read) || seen.expires == OpId::NONE && seen.last == 0;
+            let steady = made == read || self.plan.straight(made, read) || {
+                self.look(OpId(end.0 + 1));
+                let seen = self.seen(from);
+                seen.expires == OpId::NONE && seen.last == 0
+            };
             return steady.then_some(false);
         }
         if self.operands.seen_through(value) {
@@ -70,9 +82,10 @@ impl Walk<'_, '_> {
             let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
             return framed.then_some(false);
         }
-        if seen.depth >= DEEP
-            || self.reads_badly(maker, reader, value)
-        {
+        if long {
+            self.look(OpId(end.0 + 1));
+        }
+        if long && self.seen(from).depth >= DEEP || self.reads_badly(maker, reader, value) {
             return None;
         }
         if self.style == Style::Plain {
@@ -107,8 +120,15 @@ impl Walk<'_, '_> {
         if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
             evidence = Frame::Variable;
         }
-        let waits = self.top(end).copied();
-        if evidence == Frame::Operand || waits.is_some_and(|waiting| waiting.pending > end) {
+        // An argument is copied at once, also for a call Luau copies.
+        if self.is_snapshot(maker, reader)
+            && ir.op(reader).code != LOP_RETURN
+            && !matches!(ir.op(reader).form, Form::Restored(_))
+            && !framed(ir, reader, value)
+        {
+            return None;
+        }
+        if evidence == Frame::Operand || pending {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
         let (line, below) = (if put_back { 0 } else { ir.line(maker) }, ir.line(reader));
@@ -121,8 +141,10 @@ impl Walk<'_, '_> {
             if self.is_snapshot(maker, reader) {
                 return None;
             }
-            let asked = Asked { maker, end, reader, value, seen: *seen };
-            return self.reads_well(&asked, waits).then_some(false);
+            let asked = Asked { maker, end, reader, value, from };
+            // Whether a value says what it is takes the longest to find out.
+            let named = ir.op(maker).closure.known();
+            return (self.reads_well(&asked, waits) && (named || !self.has_name(value))).then_some(false);
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
@@ -130,10 +152,10 @@ impl Walk<'_, '_> {
 
     /// Where Luau copies this function again, an upvalue is a variable that its
     /// reader takes behind the calls in between: they may have stored into it.
+    /// The copies it made before tell whether the source held the value.
     fn is_snapshot(&self, maker: OpId, reader: OpId) -> bool {
         let ir = self.ir;
-        ir.copied
-            && matches!(ir.op(maker).effect, Effect::ReadUpvalue(_))
+        matches!(ir.op(maker).effect, Effect::ReadUpvalue(slot) if ir.held.iter().any(|held| held.1 == slot))
             && ir.ops[maker.index()..reader.index()].iter().any(|op| op.effect == Effect::Call)
     }
 
@@ -273,15 +295,14 @@ impl Walk<'_, '_> {
     }
 
     /// P2: whether what may well be a variable reads better in place.
-    fn reads_well(&self, asked: &Asked, waits: Option<Waiting>) -> bool {
+    fn reads_well(&mut self, asked: &Asked, waits: Option<Waiting>) -> bool {
         let ir = self.ir;
-        let &Asked { maker, end, reader, value, seen } = asked;
+        let &Asked { maker, end, reader, value, from } = asked;
         if ir.op(maker).closure.known() {
             return self.named_by_reader(maker, reader);
         }
         // `return (f())` makes the reader stop.
-        if self.has_name(value)
-            || self.takes_parentheses(maker, reader)
+        if self.takes_parentheses(maker, reader)
             || ir.op(reader).code == LOP_RETURN && self.gives_many(From::Op(maker))
         {
             return false;
@@ -290,6 +311,8 @@ impl Walk<'_, '_> {
         if self.is_table(maker) && self.stored_by_name(reader, value) && self.is_next(end, reader) {
             return !self.is_one_of_several(reader);
         }
+        self.look(OpId(end.0 + 1));
+        let seen = self.seen(from);
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
         }
@@ -304,7 +327,7 @@ impl Walk<'_, '_> {
         let mut nodes = seen.nodes;
         let mut at = waits;
         while let Some(waiting) = at {
-            if waiting.reader == reader {
+            if waiting.reader == reader && self.unfinished(&waiting).is_none() {
                 nodes = nodes.saturating_add(self.seen(waiting.from).nodes);
             }
             at = self.waiting(waiting.below).copied();

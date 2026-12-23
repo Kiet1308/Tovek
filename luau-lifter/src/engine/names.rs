@@ -33,6 +33,7 @@ use rustc_hash::FxHasher;
 pub(in crate::engine) use check::misread;
 pub(in crate::engine) use own::Own;
 pub(in crate::engine) use registers::meaningful;
+pub(in crate::engine) use types::type_hint;
 pub use words::script_module_hint;
 
 use self::{

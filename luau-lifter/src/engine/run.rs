@@ -14,7 +14,7 @@ use super::{
     ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     tree::{FnId, Local, Tree},
 };
-use crate::deserializer::{chunk::Chunk, constant::Constant};
+use crate::deserializer::chunk::Chunk;
 
 pub(in crate::engine) struct Settings<'a> {
     pub key: u8,
@@ -87,7 +87,7 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
-        ir.copied = calls.helpers.get(ir.proto().index()) == Some(&true);
+        ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
         let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
@@ -122,18 +122,17 @@ pub(in crate::engine) struct Calls<'a> {
     pub recovered: calls::Recovered<'a>,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<Named>,
-    /// By function: whether one names it.
-    helpers: Vec<bool>,
+    /// Of the functions they name: the upvalues their copies held.
+    held: Vec<(ProtoId, u8)>,
 }
 
 impl<'a> Calls<'a> {
     pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
         let mut named = Vec::new();
-        let mut helpers = Vec::new();
+        let mut held = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
-                helpers.resize(program.protos.len(), false);
-                helpers[call.helper.index()] = true;
+                held.extend(call.held.iter().map(|&slot| (call.helper, slot)));
                 match call.callee {
                     Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
@@ -147,7 +146,14 @@ impl<'a> Calls<'a> {
         // One that is named inside as well comes first.
         named.sort_unstable();
         named.dedup_by_key(|named| (named.home, named.pc));
-        Self { recovered, named, helpers }
+        held.sort_unstable();
+        Self { recovered, named, held }
+    }
+
+    fn held_by(&self, helper: ProtoId) -> &[(ProtoId, u8)] {
+        let start = self.held.partition_point(|held| held.0 < helper);
+        let end = self.held.partition_point(|held| held.0 <= helper);
+        &self.held[start..end]
     }
 
     pub fn made_in(&self, home: ProtoId) -> &[Named] {
@@ -310,17 +316,14 @@ fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
 
 /// How the constants of a chunk are written.
 fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::Names) -> print::Spelling {
-    let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
-        // A whole number is written as it is.
-        Constant::Number(number) if number.fract() != 0.0 => Some(number),
-        _ => None,
-    });
+    let vectors = !tree.vectors.is_empty();
     // No variable has that name.
-    let math = program.is_library(b"math")
+    let math = (vectors || !tree.fractions.is_empty())
+        && program.is_library(b"math")
         && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
-    let game = program.key == 203 && program.is_library(b"Vector3");
+    let game = vectors && program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    let mut spelling = print::Spelling::new(math, vector, true, numbers);
+    let mut spelling = print::Spelling::new(math, vector, true, tree.fractions.iter().copied());
     spelling.compact = settings.compact;
     spelling
 }

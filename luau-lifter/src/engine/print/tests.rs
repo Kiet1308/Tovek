@@ -271,6 +271,7 @@ impl Build {
             tree.expr_lines.clear();
             tree.stmt_lines.clear();
         }
+        tree.reached();
     }
 
     pub fn with<T>(&self, use_it: impl FnOnce(&Tree, &Names, &[&[u8]]) -> T) -> T {

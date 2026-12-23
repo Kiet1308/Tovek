@@ -101,7 +101,7 @@ impl Builder<'_, '_> {
 
     /// A key of a template. The loader puts a zero where a store has to come.
     fn field(&mut self, table: OpId, key: usize, value: Option<&Constant>) {
-        let name = self.text(table, self.ir.constants.get(key));
+        let name = self.name(table, key);
         let value = if value.is_some() { self.constant(table, value) } else { Expr::Number(0.0) };
         let value = self.push(value, Lines::default());
         self.tree.items.push(Item { key: Key::Name(name), value, line: 0 });
@@ -111,7 +111,7 @@ impl Builder<'_, '_> {
     fn key(&mut self, store: OpId) -> Key {
         let ir = self.ir;
         match ir.op(store).code {
-            LOP_SETTABLEKS => Key::Name(self.text(store, ir.constant(store))),
+            LOP_SETTABLEKS => Key::Name(self.name(store, value::key_of(Word::from(ir.word(store))))),
             LOP_SETTABLEN => {
                 let index = f64::from(Word::from(ir.word(store)).c) + 1.0;
                 Key::Value(self.push(Expr::Number(index), Lines::default()))
@@ -132,6 +132,7 @@ impl Builder<'_, '_> {
         let top = self.line(table);
         let start = self.tree.items.len();
         let mut listed = 0;
+        let mut begin = ir.op(table).end.0;
         for (at, &store) in entries.iter().enumerate() {
             let op = ir.op(store);
             if op.code != LOP_SETLIST {
@@ -158,10 +159,12 @@ impl Builder<'_, '_> {
                 self.cut_last(base, None, op.consumes.known());
             }
             listed += self.work.list.len() - base;
+            let apart = self.item_lines(store, table, begin);
             for index in base..self.work.list.len() {
-                let line = self.work.written.item(store, index - base).unwrap_or(top);
+                let line = if apart { self.work.starts.get(index - base).copied().unwrap_or(0) } else { top };
                 self.tree.items.push(Item { key: Key::Next, value: self.work.list[index], line });
             }
+            begin = op.end.0;
             self.work.list.truncate(base);
         }
         List { start: start as u32, len: (self.tree.items.len() - start) as u32 }
@@ -195,7 +198,7 @@ impl Builder<'_, '_> {
         }
         let table = self.push(Expr::Table { items: List::EMPTY }, lines);
         let (names, values) = (self.names(&[module]), self.list(&[table]));
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         self.draft(Stmt::Declare { names, values }, Lines::at(lines.first), 1, false);
         for at in items.range() {
             let Item { key: Key::Name(name), value, line } = self.tree.items[at] else { unreachable!("all are names") };

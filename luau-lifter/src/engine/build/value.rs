@@ -3,34 +3,42 @@
 use super::*;
 use crate::deserializer::constant::Constant;
 
+/// In [`Workspace::built`]: somebody has taken the expression.
+const TAKEN: u32 = 1 << 31;
+
 impl Builder<'_, '_> {
     // ---- operands
 
     /// A value where it is read: the expression that waits, or its variable.
     pub(super) fn chosen(&mut self, value: ValueId) -> Id {
-        match self.plan.variable[value.index()] {
-            VarId::NONE => {
-                let built = self.work.built[value.index()];
-                if built != NONE {
-                    // A constant several operations read is written at each.
-                    let of = self.ir.value(value);
-                    return if of.reads + of.joined > 1 { self.again(built) } else { built };
-                }
-                // One that is part of another expression is only met here.
-                if let choice = self.plan.chosen[value.index()]
-                    && choice.known()
-                {
-                    let id = self.choice(choice);
-                    self.work.built[value.index()] = id;
-                    return id;
-                }
-                self.fail(self.op, "a value nothing makes");
-                self.push(Expr::Nil, Lines::default())
+        let var = self.plan.variable[value.index()];
+        if var.known() {
+            return self.local(self.local_of(var));
+        }
+        match self.work.built[value.index()] {
+            NONE => self.met(value),
+            built if built.0 & TAKEN == 0 => {
+                self.work.built[value.index()] = Id(built.0 | TAKEN);
+                built
             }
-            var => self.local(self.work.locals[var.index()]),
+            built => self.again(Id(built.0 & !TAKEN)),
         }
     }
 
+    /// One that is part of another expression is only met where it is read.
+    #[cold]
+    fn met(&mut self, value: ValueId) -> Id {
+        let choice = self.plan.chosen[value.index()];
+        if choice.known() {
+            let id = self.choice(choice);
+            self.work.built[value.index()] = Id(id.0 | TAKEN);
+            return id;
+        }
+        self.fail(self.op, "a value nothing makes");
+        self.push(Expr::Nil, Lines::default())
+    }
+
+    /// A constant several operations read is written at each.
     fn again(&mut self, id: Id) -> Id {
         match self.tree.expr(id) {
             leaf @ (Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_)
@@ -58,20 +66,14 @@ impl Builder<'_, '_> {
     pub(super) fn read_all(&mut self, op: OpId, first: usize) {
         let of = self.ir.op(op);
         let values = &self.plan.operands(of)[first..];
-        let mut packed = OpId::NONE;
+        let mut last = NONE;
         for &value in values {
-            // All results of a call are one expression where they stand.
-            let maker = self.ir.maker(value).filter(|&maker| {
-                self.ir.op(maker).writes.len() > 1 && !self.plan.variable[value.index()].known()
-            });
-            if let Some(maker) = maker {
-                if maker == packed {
-                    continue;
-                }
-                packed = maker;
-            }
             let id = self.chosen(value);
-            self.work.list.push(id);
+            // All results of a call are one expression where they stand.
+            if id != last {
+                self.work.list.push(id);
+                last = id;
+            }
         }
         if of.consumes.known() {
             let id = self.work.packs[of.consumes.index()];
@@ -85,8 +87,10 @@ impl Builder<'_, '_> {
 
     // ---- constants
 
-    pub(super) fn text(&mut self, op: OpId, constant: Option<&Constant>) -> Text {
-        match constant {
+    /// The string a constant is, by its number.
+    #[inline]
+    pub(super) fn name(&mut self, op: OpId, constant: usize) -> Text {
+        match self.ir.constants.get(constant) {
             Some(&Constant::String(name)) if name != 0 => Text(name as u32 - 1),
             _ => {
                 self.fail(op, "a name that is no string");
@@ -95,15 +99,29 @@ impl Builder<'_, '_> {
         }
     }
 
+    #[inline]
     pub(super) fn constant(&mut self, op: OpId, constant: Option<&Constant>) -> Expr {
+        match constant {
+            Some(&Constant::String(text)) if text != 0 => Expr::String(Text(text as u32 - 1)),
+            Some(&Constant::Number(number)) => self.number(number),
+            _ => self.rare_constant(op, constant),
+        }
+    }
+
+    pub(super) fn number(&mut self, number: f64) -> Expr {
+        if number as i64 as f64 != number {
+            self.tree.fractions.push(number);
+        }
+        Expr::Number(number)
+    }
+
+    fn rare_constant(&mut self, op: OpId, constant: Option<&Constant>) -> Expr {
         // As the shortest decimal that reads back as the narrow number.
         let wide = |part: f32| if part.is_finite() { part.to_string().parse().expect("a number") } else { f64::from(part) };
         let vector = match constant {
             Some(&Constant::Nil) => return Expr::Nil,
             Some(&Constant::Boolean(value)) => return boolean(value),
-            Some(&Constant::Number(number)) => return Expr::Number(number),
             Some(&Constant::Integer(number)) => return Expr::Integer(number),
-            Some(&Constant::String(text)) if text != 0 => return Expr::String(Text(text as u32 - 1)),
             Some(&Constant::Vector(x, y, z, w)) => [wide(x), wide(y), wide(z), wide(w)],
             Some(&Constant::VectorD(x, y, z, w)) => [x, y, z, w],
             _ => {
@@ -115,12 +133,16 @@ impl Builder<'_, '_> {
         Expr::Vector(self.tree.vectors.len() as u32 - 1)
     }
 
-    /// The constant an operation names, as an operand of it.
-    fn named(&mut self, op: OpId) -> Id {
-        let ir = self.ir;
-        let expr = self.constant(op, ir.constant(op));
-        let expr = self.unfolded(op, expr);
-        self.push(expr, Lines::default())
+    /// A constant an operation names, as an operand of it.
+    fn named(&mut self, op: OpId, constant: usize) -> Id {
+        let expr = self.constant(op, self.ir.constants.get(constant));
+        self.leaf(op, expr)
+    }
+
+    /// A constant or name where it is read.
+    fn leaf(&mut self, op: OpId, leaf: Expr) -> Id {
+        let leaf = if self.work.folded.is_done() { leaf } else { self.unfolded(op, leaf) };
+        self.push(leaf, Lines::default())
     }
 
     // ---- operations
@@ -128,43 +150,50 @@ impl Builder<'_, '_> {
     /// An operation as an expression, its operands taken where they wait.
     pub(super) fn value(&mut self, id: OpId) -> Id {
         let ir = self.ir;
-        let op = *ir.op(id);
-        let lines = self.lines(id);
-        let word = Word::from(ir.word(id));
-        if let Form::Restored(call) = op.form {
-            return self.restored(id, call);
-        }
-        if let Form::Boolean(comparison) = op.form {
-            let test = self.test(id);
-            return if comparison.negate { self.negate(test) } else { test };
-        }
-        let expr = match op.code {
-            LOP_MOVE => return self.read(id, 0),
-            LOP_GETVARARGS if self.function == FnId(0) && self.ir.parameters != 0 => return self.rest(lines),
-            LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_GETVARARGS => {
-                let leaf = match op.code {
-                    LOP_LOADNIL => Expr::Nil,
-                    LOP_LOADB => boolean(word.b != 0),
-                    LOP_LOADN => Expr::Number(word.d.into()),
-                    LOP_LOADK => self.constant(id, ir.constant(id)),
-                    LOP_GETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
-                    LOP_GETUPVAL => Expr::Local(self.upvalue(word.b)),
-                    _ => Expr::VarArg,
-                };
-                let leaf = self.unfolded(id, leaf);
-                return self.push(leaf, Lines::default());
+        let op = ir.op(id);
+        match op.form {
+            Form::Plain => {}
+            Form::Restored(call) => return self.restored(id, call),
+            Form::Boolean(comparison) => {
+                let test = self.test(id);
+                return if comparison.negate { self.negate(test) } else { test };
             }
-            LOP_GETIMPORT => return self.import(id, word.aux, lines),
-            LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => self.path(id, word),
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, lines),
+            _ => {}
+        }
+        let word = Word::from(ir.word(id));
+        // What the second operand is that the operation names itself.
+        let named = usize::from(word.c);
+        let binary = match op.code {
+            LOP_LOADK => return self.named(id, if word.code == LOP_LOADKX { word.aux as usize } else { word.d as usize }),
+            LOP_LOADN => return self.leaf(id, Expr::Number(word.d.into())),
+            LOP_LOADB => return self.leaf(id, boolean(word.b != 0)),
+            LOP_LOADNIL => return self.leaf(id, Expr::Nil),
+            LOP_GETUPVAL => {
+                let local = self.upvalue(word.b);
+                return self.leaf(id, Expr::Local(local));
+            }
+            LOP_GETGLOBAL => {
+                let name = self.name(id, word.aux as usize);
+                return self.leaf(id, Expr::Global(name));
+            }
+            LOP_GETVARARGS if self.function == FnId(0) && ir.parameters != 0 => return self.rest(self.lines(id)),
+            LOP_GETVARARGS => return self.leaf(id, Expr::VarArg),
+            LOP_GETIMPORT => return self.import(id, word.aux),
+            LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => {
+                let path = self.path(id, word);
+                return self.push(path, self.lines(id));
+            }
+            LOP_CALL | LOP_NAMECALL => return self.call(id),
+            LOP_MOVE => return self.read(id, 0),
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, self.lines(id)),
             LOP_NEWTABLE | LOP_DUPTABLE => {
                 let items = self.items(id, &[]);
-                let table = self.push(Expr::Table { items }, lines);
+                let table = self.push(Expr::Table { items }, self.lines(id));
                 self.note_bare(id, table);
                 return table;
             }
-            LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_CONCAT => {
+                let lines = self.lines(id);
                 let base = self.work.list.len();
                 self.read_all(id, 0);
                 let mut right = self.work.list.pop().expect("two operands");
@@ -184,46 +213,42 @@ impl Builder<'_, '_> {
                     LOP_MINUS => Unary::Minus,
                     _ => Unary::Length,
                 };
-                Expr::Unary { op: kind, value: self.read(id, 0) }
+                let value = self.read(id, 0);
+                return self.push(Expr::Unary { op: kind, value }, self.lines(id));
             }
             LOP_AND | LOP_ANDK | LOP_OR | LOP_ORK => {
                 let left = self.read(id, 0);
-                let right = if op.reads.len() == 1 { self.named(id) } else { self.read(id, 1) };
-                return self.join(matches!(op.code, LOP_AND | LOP_ANDK), left, right, lines);
+                let right = if op.reads.len() == 1 { self.named(id, named) } else { self.read(id, 1) };
+                return self.join(matches!(op.code, LOP_AND | LOP_ANDK), left, right, self.lines(id));
             }
-            code => {
-                let kind = match code {
-                    LOP_ADD | LOP_ADDK => Binary::Add,
-                    LOP_SUB | LOP_SUBK | LOP_SUBRK => Binary::Sub,
-                    LOP_MUL | LOP_MULK => Binary::Mul,
-                    LOP_DIV | LOP_DIVK | LOP_DIVRK => Binary::Div,
-                    LOP_IDIV | LOP_IDIVK => Binary::IDiv,
-                    LOP_MOD | LOP_MODK => Binary::Mod,
-                    LOP_POW | LOP_POWK => Binary::Pow,
-                    _ => {
-                        self.fail(id, "an operation that has no value");
-                        return self.push(Expr::Nil, lines);
-                    }
-                };
-                let operand = self.read(id, 0);
-                let (left, right) = if matches!(code, LOP_SUBRK | LOP_DIVRK) {
-                    (self.named(id), operand)
-                } else if op.reads.len() == 1 {
-                    (operand, self.named(id))
-                } else {
-                    (operand, self.read(id, 1))
-                };
-                if code == LOP_POWK
-                    && let Expr::Number(exponent) = self.tree.expr(right)
-                    && let Some(base) = self.folded(self.plan.operands(&op)[0], left)
-                    && let Some(number) = power(base, exponent)
-                {
-                    return self.push(Expr::Number(number), Lines::default());
-                }
-                Expr::Binary { op: kind, left, right }
+            LOP_ADD | LOP_ADDK => Binary::Add,
+            LOP_SUB | LOP_SUBK | LOP_SUBRK => Binary::Sub,
+            LOP_MUL | LOP_MULK => Binary::Mul,
+            LOP_DIV | LOP_DIVK | LOP_DIVRK => Binary::Div,
+            LOP_IDIV | LOP_IDIVK => Binary::IDiv,
+            LOP_MOD | LOP_MODK => Binary::Mod,
+            LOP_POW | LOP_POWK => Binary::Pow,
+            _ => {
+                self.fail(id, "an operation that has no value");
+                return self.push(Expr::Nil, Lines::default());
             }
         };
-        self.push(expr, lines)
+        let operand = self.read(id, 0);
+        let (left, right) = if matches!(op.code, LOP_SUBRK | LOP_DIVRK) {
+            (self.named(id, usize::from(word.b)), operand)
+        } else if op.reads.len() == 1 {
+            (operand, self.named(id, named))
+        } else {
+            (operand, self.read(id, 1))
+        };
+        if op.code == LOP_POWK
+            && let Expr::Number(exponent) = self.tree.expr(right)
+            && let Some(base) = self.folded(self.plan.operands(op)[0], left)
+            && let Some(number) = power(base, exponent)
+        {
+            return self.push(Expr::Number(number), Lines::default());
+        }
+        self.push(Expr::Binary { op: binary, left, right }, self.lines(id))
     }
 
     /// The number Luau makes of an operand when it compiles the output.
@@ -263,10 +288,7 @@ impl Builder<'_, '_> {
     pub(super) fn path(&mut self, id: OpId, word: Word) -> Expr {
         let base = self.prefix(id);
         match self.ir.op(id).code {
-            LOP_GETTABLEKS | LOP_SETTABLEKS => {
-                let ir = self.ir;
-                Expr::Field { base, name: self.text(id, ir.constant(id)) }
-            }
+            LOP_GETTABLEKS | LOP_SETTABLEKS => Expr::Field { base, name: self.name(id, key_of(word)) },
             LOP_GETTABLEN | LOP_SETTABLEN => {
                 let key = self.push(Expr::Number(f64::from(word.c) + 1.0), Lines::default());
                 Expr::Index { base, key }
@@ -293,15 +315,15 @@ impl Builder<'_, '_> {
         self.push(Expr::Call { callee, args, count: 2, marks: CallMarks::default() }, lines)
     }
 
-    fn import(&mut self, id: OpId, path: u32, lines: Lines) -> Id {
-        let constants = self.ir.constants;
-        let name = |at: u32| constants.get((path >> (20 - 10 * at)) as usize & 1023);
-        let root = self.text(id, name(0));
+    fn import(&mut self, id: OpId, path: u32) -> Id {
+        let mut name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
+        let root = name(self, 0);
         let mut value = self.push(Expr::Global(root), Lines::default());
-        for at in 1..path >> 30 {
-            let name = self.text(id, name(at));
+        let last = path >> 30;
+        for at in 1..last {
+            let name = name(self, at);
             // The last step has the lines, as any other read.
-            let lines = if at + 1 == path >> 30 { lines } else { Lines::default() };
+            let lines = if at + 1 == last { self.lines(id) } else { Lines::default() };
             value = self.push(Expr::Field { base: value, name }, lines);
         }
         value
@@ -345,7 +367,9 @@ impl Builder<'_, '_> {
                 let value = boolean(Word::from(ir.word(id)).aux & 1 != 0);
                 (Binary::Equal, self.push(value, Lines::default()))
             }
-            LOP_JUMPXEQKN | LOP_JUMPXEQKS => (Binary::Equal, self.named(id)),
+            LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
+                (Binary::Equal, self.named(id, Word::from(ir.word(id)).aux as usize & 0xff_ffff))
+            }
             _ => {
                 self.fail(id, "a test of nothing");
                 return left;
@@ -390,6 +414,16 @@ fn power(base: f64, exponent: f64) -> Option<f64> {
         _ => return None,
     };
     (done.to_bits() != base.powf(exponent).to_bits()).then_some(done)
+}
+
+/// The constant that names the field an operation reads or stores, or the
+/// method it calls.
+pub(super) fn key_of(word: Word) -> usize {
+    match word.code {
+        // The rest is a cache of the running program.
+        LOP_GETUDATAKS | LOP_SETUDATAKS | LOP_NAMECALLUDATA => word.aux as usize & 0xffff,
+        _ => word.aux as usize,
+    }
 }
 
 pub(super) fn boolean(value: bool) -> Expr {

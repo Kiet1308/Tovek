@@ -19,9 +19,12 @@ mod frames;
 mod operation;
 mod side;
 mod start;
+#[cfg(test)]
+mod tests;
 
 use super::{
     CallFrames,
+    decide::framed,
     lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
@@ -38,7 +41,6 @@ use std::cell::{OnceCell, RefCell};
 #[derive(Default)]
 pub(in crate::engine) struct Recovered<'a> {
     calls: Vec<Vec<Restored>>,
-    counts: Vec<u32>,
     /// Strings only an argument has, numbered on behind those of the chunk.
     pub texts: Vec<Box<str>>,
     raw: Vec<Option<Ir<'a>>>,
@@ -50,11 +52,6 @@ impl<'a> Recovered<'a> {
         self.calls.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
-    /// How many places call a function that Luau had copied it to.
-    pub fn count(&self, id: ProtoId) -> u32 {
-        self.counts.get(id.index()).copied().unwrap_or(0)
-    }
-
     /// The function without any call put back, if it was built on the way.
     pub fn raw(&mut self, id: ProtoId) -> Option<Ir<'a>> {
         self.raw.get_mut(id.index())?.take()
@@ -64,7 +61,6 @@ impl<'a> Recovered<'a> {
 /// Larger functions are never copied.
 const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
-const MOST_UPVALUES: usize = 200;
 /// How many functions to compare with a place before looking for ones that do
 /// the same, and how many of those to remember.
 const SOME: usize = 8;
@@ -84,7 +80,7 @@ pub(in crate::engine) fn recover<'a>(
             !program.protos.iter().any(|proto| proto.shares_lines)
         } else {
             // Code of a level that copies nothing.
-            !program.chunk.functions.iter().flat_map(|function| &function.instructions).any(crate::emitted_from_o1)
+            !program.optimized
         }
     {
         return Recovered::default();
@@ -104,12 +100,8 @@ pub(in crate::engine) fn recover<'a>(
         calls.iter_mut().for_each(|call| hand_on(program, ProtoId(id as u32), call));
     }
     say(&mut calls, unsaid, |helper| raw[helper.index()].get().and_then(Option::as_ref).is_some_and(is_flag));
-    let mut counts = vec![0; count];
-    for call in calls.iter().flatten() {
-        counts[call.helper.index()] += 1;
-    }
     let raw = raw.into_iter().map(|side| Some(side.into_inner()??.ir)).collect();
-    Recovered { calls, counts, texts, raw }
+    Recovered { calls, texts, raw }
 }
 
 type Calls = Vec<Vec<Restored>>;
@@ -1062,6 +1054,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 arguments: self.handed(side, copies, copy)?,
                 results: copy.found.results.iter().map(|result| result.0).collect(),
                 keeps: copy.found.keeps.clone(),
+                held: self.held(side, copy),
                 exact: copy.found.exact,
             });
             self.unsaid.extend(unsaid);
@@ -1081,6 +1074,29 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
         all.sort_unstable_by_key(|call| call.start);
         Some(all)
+    }
+
+    /// See [`Restored::held`]. What a frame takes is moved there in any case.
+    fn held(&self, side: &Side<'_>, copy: &Copy<'_>) -> Vec<u8> {
+        let ir = &side.ir;
+        let mut held = Vec::new();
+        let mut places = None;
+        let (start, end) = (copy.found.start, copy.found.end);
+        // Without lines a copy starts with its first other operation.
+        let block = ir.block(ir.op(start).block).ops.start;
+        let first = (block..start.0).rev().take_while(|&op| side.alone(OpId(op))).last().unwrap_or(start.0);
+        for op in (first..end.0).map(OpId).filter(|&op| ir.op(op).code == LOP_MOVE) {
+            let value = ValueId(ir.op(op).writes.start);
+            let reader = ir.value(value).reader;
+            if !(start..end).contains(&reader) || ir.op(reader).code == LOP_RETURN || framed(ir, reader, value) {
+                continue;
+            }
+            let from = Word::from(ir.word(op)).b;
+            let places = places.get_or_insert_with(|| self.places(ir.proto(), side, copy.helper).unwrap_or_default());
+            let slots = places.iter().enumerate().filter(|(_, place)| matches!(place, Variable::Cell(reg) if reg.0 == from));
+            held.extend(slots.map(|(slot, _)| slot as u8));
+        }
+        held
     }
 
     /// The arguments by where their values are made. `copies`: all others.
