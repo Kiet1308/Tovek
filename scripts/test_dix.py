@@ -626,9 +626,9 @@ pathlib.Path(sys.argv[2]).write_text(texts[hashlib.sha256(pathlib.Path(sys.argv[
             self.assertEqual(results["return nil"]["scores"]["index"], 0)
             self.assertEqual(results["Source, names v1"]["counts"]["real"], dict(right=2))
 
-            # Nothing is scored when the source itself is wrong: in a program, and in a module, which nobody runs.
+            # Nothing is scored when the source itself is wrong: in a generated program, and in a module, which nobody runs.
             source = out / "tools/source"
-            for old, new in (("box, 1, 7", "box, 1, 8"), ("first + 1", "first + 2")):
+            for old, new in (("describe(if key == 0 then 0 else key)", "0"), ("first + 1", "first + 2")):
                 shutil.rmtree(source / "rebuilt")
                 for path in source.glob("*.jsonl"):
                     path.unlink()
