@@ -10,6 +10,8 @@ members = [
     "luau-worker",
     "web-server",
 ]
+# The Lua 5.1 lifter and the crates only it uses are built when asked for.
+default-members = ["luau-lifter", "luau-worker", "web-server"]
 
 [workspace.package]
 edition = "2024"
@@ -32,8 +34,7 @@ lto = true
 # One codegen unit per crate so the optimizer sees each crate whole (on top of
 # fat `lto`). Slower to compile, faster at runtime.
 codegen-units = 1
-# `panic = "abort"` stays FORBIDDEN — the per-function `catch_unwind` recovery
-# depends on unwinding.
+# `panic = "abort"` stays FORBIDDEN: a panic costs its script, not the run.
 # panic = "abort"
 
 # Development builds that behave like release but compile in a fraction of the

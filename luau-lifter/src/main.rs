@@ -14,11 +14,6 @@ use std::path::PathBuf;
 // wall time ~1.5–1.7× (measured), byte-identical output. The mimalloc dependency
 // is target-gated off wasm32 (its C source has no wasm build); this binary is
 // never built for wasm, so the static is unconditional there.
-#[cfg(feature = "dhat-heap")]
-#[global_allocator]
-static ALLOC: dhat::Alloc = dhat::Alloc;
-
-#[cfg(not(feature = "dhat-heap"))]
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

@@ -1,0 +1,25 @@
+//! What Luau took apart is one thing again, and what an author wrote as
+//! several statements stays that.
+//!
+//! The accompanying source was compiled with `luau-compile --binary
+//! --fflags=false -O2 -g1 reads_easily.luau`.
+
+#[track_caller]
+fn has(part: &str) {
+    let source = luau_lifter::decompile_bytecode(include_bytes!("fixtures/reads_easily.luaubc"), 1);
+    assert!(source.contains(part), "no\n{part}\nin\n{source}");
+}
+
+/// The end of the loop above has the line of its header, which is none of the
+/// statement below it.
+#[test]
+fn a_loop_below_a_loop_is_no_row_of_calls() {
+    has("\tfor i = 48, 57 do\n\t\ttable.insert(result, callback(i))\n\tend\n\n\ttable.insert(result, callback(43))\n");
+}
+
+/// Each lands in the register of the variable, where no operand would be.
+#[test]
+fn every_step_of_a_variable_is_a_statement() {
+    has("\t\tsum += p.left(i)\n\t\tsum += p.right(i + 17)\n\t\tsum -= p2\n");
+    has("\t\tv = bit32.bxor(v, buffer.readu8(buf, i))\n\t\tv = v * 16777619 % 4294967296\n");
+}

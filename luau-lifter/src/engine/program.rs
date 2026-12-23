@@ -299,6 +299,7 @@ impl<'a> Program<'a> {
     }
 
     /// What the source calls a function.
+    #[cfg(test)]
     pub fn name(&self, id: ProtoId) -> Option<&'a [u8]> {
         self.string(self.function(id).function_name)
     }
@@ -312,11 +313,6 @@ impl<'a> Program<'a> {
     /// All places that make a function, in order.
     pub fn creations(&self, id: ProtoId) -> impl Iterator<Item = &Creation> {
         std::iter::successors(self.creation(id), |last| self.creations.get(last.next as usize))
-    }
-
-    /// The function it was written in.
-    pub fn parent(&self, id: ProtoId) -> Option<ProtoId> {
-        Some(self.creation(id)?.home)
     }
 
     /// Whether the code it was written in makes it at one place. A loop Luau
@@ -854,7 +850,7 @@ mod tests {
             let slots = program.slots(library);
             assert!(slots.iter().all(|slot| slot.readonly && !slot.written && slot.root.unwrap().home == main));
             assert_eq!((program.holds(library, 0), program.holds(library, 1)), (None, Some(step)));
-            assert_eq!(program.parent(library), Some(main));
+            assert_eq!(program.creation(library).map(|made| made.home), Some(main));
             assert!(program.made_once(library) && program.creation(main).is_none());
             // Through a function that only hands it on.
             assert!(program.slots(id("resetter"))[0].written);

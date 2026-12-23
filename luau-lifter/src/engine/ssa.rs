@@ -37,6 +37,7 @@ macro_rules! ids {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub(in crate::engine) struct $name(pub u32);
 
+        #[allow(dead_code)] // Not every kind needs all.
         impl $name {
             /// The place of one that is not there.
             pub const NONE: Self = Self(u32::MAX);
@@ -51,6 +52,7 @@ macro_rules! ids {
         }
     )+};
 }
+pub(in crate::engine) use ids;
 ids!(
     ProtoId,
     /// A VM word, AUX words counted.
@@ -148,11 +150,6 @@ pub(in crate::engine) enum Effect {
 }
 
 impl Effect {
-    /// Whether its place among the others can be noticed.
-    pub fn ordered(self) -> bool {
-        !matches!(self, Self::Pure | Self::Allocate)
-    }
-
     /// Whether a script can tell that the operation was left out.
     pub fn acts(self) -> bool {
         !matches!(self, Self::Pure | Self::Allocate | Self::ReadUpvalue(_))
@@ -613,13 +610,6 @@ impl<'a> Ir<'a> {
         }
     }
 
-    /// What a CAPTURE gives: [`crate::engine::program::Root`] names one.
-    pub fn captured(&self, word: Pc) -> Option<Capture> {
-        let op = self.op(self.by_pc[word.index()]);
-        let site = self.closures.get(op.closure.index())?;
-        self.captures[site.captures.range()].get((word.0 - op.pc.0) as usize - 1).copied()
-    }
-
     /// The function a value is, if this one makes it, through copies.
     pub fn function(&self, mut value: ValueId) -> Option<ProtoId> {
         loop {
@@ -660,31 +650,6 @@ impl<'a> Ir<'a> {
         }
     }
 
-    /// Whether the source writes the nils behind the one function a generic
-    /// `for` goes over: `in f(), nil, nil`. Without them `f` gives all three.
-    pub fn explicit_nils(&self, header: OpId) -> bool {
-        let Form::For { numeric: false, .. } = self.op(header).form else { return false };
-        let &[mut function, state, index] = self.operands(header) else { return false };
-        let base = self.value(state).reg.0 - 1;
-        let maker = |value| self.maker(value).map(|op| self.op(op));
-        let nil = |value| maker(value).is_some_and(|op| op.code == LOP_LOADNIL);
-        // A MOVE from a register above is a call that needed a place of its own;
-        // one from below is a variable.
-        if let Some(copy) = maker(function).filter(|op| op.code == LOP_MOVE) {
-            let copied = self.reads[copy.reads.start as usize];
-            if self.value(copied).reg.0 > base {
-                function = copied;
-            }
-        }
-        nil(state)
-            && nil(index)
-            && self.value(function).reg.0 >= base
-            && maker(function).is_some_and(|op| {
-                matches!(op.code, LOP_CALL | LOP_NAMECALL)
-                    && op.produces.known()
-                    && self.packs[op.produces.index()].demand == Demand::One
-            })
-    }
 }
 
 /// Storage that goes from function to function.

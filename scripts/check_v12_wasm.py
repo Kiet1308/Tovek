@@ -24,21 +24,29 @@ fn varint(mut n: u64, out: &mut Vec<u8>) {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn pointer_bits() -> u32 { usize::BITS }
+fn with_integer(magnitude: u64, negative: bool) -> Vec<u8> {
+    let mut body = vec![1, 0, 0, 0, 0, 0, 1, 22, 0, 1, 0]; // RETURN, no values
+    body.extend_from_slice(&[1, 9, u8::from(negative)]); // one constant
+    varint(magnitude, &mut body);
+    body.extend_from_slice(&[0; 6]); // children/debug/feedback
+    let mut bytes = vec![12, 3, 0, 0, 1];
+    varint(body.len() as u64, &mut bytes);
+    bytes.extend(body);
+    bytes.push(0);
+    bytes
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn check_integer_constants() -> u32 {
-    use deserializer::constant::Constant;
+    use deserializer::{bytecode::Bytecode, constant::Constant};
     let values = [0i64, 1 << 32, (1 << 32) + 1, i64::MAX, i64::MIN];
     for (index, value) in values.into_iter().enumerate() {
-        let mut bytes = vec![9, u8::from(value < 0)];
-        varint(value.unsigned_abs(), &mut bytes);
-        match Constant::parse(&bytes, 12) {
-            Ok(([], Constant::Integer(parsed))) if parsed == value => {},
-            _ => return 10 + index as u32,
+        let bytes = with_integer(value.unsigned_abs(), value < 0);
+        let Ok(Bytecode::Chunk(chunk)) = deserializer::deserialize(&bytes, 1) else { return 10 + index as u32; };
+        if !matches!(chunk.functions[0].constants[..], [Constant::Integer(parsed)] if parsed == value) {
+            return 10 + index as u32;
         }
     }
-    let mut invalid = vec![9, 0];
-    varint(1 << 63, &mut invalid);
-    if Constant::parse(&invalid, 12).is_ok() { return 20; }
+    if deserializer::deserialize(&with_integer(1 << 63, false), 1).is_ok() { return 20; }
     0
 }
 #[unsafe(no_mangle)]

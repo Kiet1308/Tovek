@@ -1,15 +1,7 @@
-//! Regression test for the closure-captured-local `local _ = …` bug.
+//! A variable that closures share is one variable from its declaration on,
+//! also where that only says nil, and is read when it is read.
 //!
-//! When a local is declared `nil` in a block that dominates the block where it
-//! is assigned a closure-capturing value, the SSA open-upvalue analysis used to
-//! leave that `nil` declaration out of the upvalue group. The decompiler then
-//! emitted a dead `local conn = nil`, re-declared the reassignment as a fresh
-//! `local`, collapsed a reader-less captured write to `local _ = …`, and the
-//! closures referenced the still-`nil` declaration — a runtime bug
-//! (`nil:Disconnect()`). The fix (`cfg/src/ssa/upvalues.rs::extend_open_backward`)
-//! pulls the declaration into the cell so every version is one variable.
-//!
-//! The fixture is the `-O2 -g0` bytecode (decode key 1) of:
+//! The first fixture is the `-O2 -g0` bytecode of:
 //! ```luau
 //! local UIS = game:GetService("UserInputService")
 //! local conn
@@ -64,4 +56,13 @@ fn closure_captured_nil_init_is_one_variable() {
         !out.contains("v:Disconnect()") && !out.contains("v2:Disconnect()"),
         "a closure still disconnects a dead nil local:\n{out}"
     );
+}
+
+/// `rebuild` makes another table each time, so a loop beside it may not count
+/// one that was there before. `-O2 -g0` of the source beside it.
+#[test]
+fn a_table_made_anew_in_a_closure_is_read_where_it_is_used() {
+    let out = luau_lifter::decompile_bytecode(include_bytes!("fixtures/nested_loop_upvalue_rebind.luaubc"), 1);
+    assert!(out.contains("\n\t\tfn(getFloors())\n\n\t\tfor i = 1, #list do\n\t\t\tprint(list[i])\n"), "{out}");
+    assert!(!out.contains(" = list\n"), "{out}");
 }

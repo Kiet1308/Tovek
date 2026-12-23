@@ -130,6 +130,8 @@ mod numeric_loop_return;
 mod observer_capture;
 #[path = "options.rs"]
 mod options;
+#[path = "reads_easily.rs"]
+mod reads_easily;
 #[path = "reads_well.rs"]
 mod reads_well;
 #[path = "record_layout.rs"]
