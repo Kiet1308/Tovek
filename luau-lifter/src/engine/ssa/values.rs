@@ -615,7 +615,13 @@ impl Builder<'_, '_> {
         match code {
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
                 op.effect = Effect::Allocate;
-                (op.closure, op.end) = self.closure(pc, word);
+                let copies = if self.work.copies { self.copies(pc, a) } else { Vec::new() };
+                let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
+                (op.closure, op.end) = self.closure(pc, word, &copies);
+                op.reads = Span::between(reads, self.ir.reads.len());
+                op.writes = Span::between(writes, self.ir.values.len());
+                self.push(op);
+                return Ok(op.end.0);
             }
             LOP_CONCAT => {
                 let (mut known, mut texts) = (true, true);
@@ -834,8 +840,30 @@ impl Builder<'_, '_> {
         id
     }
 
+    /// See [`Workspace::copies`]: a MOVE that has no word for each variable but
+    /// the closure's own, and what it gives.
+    fn copies(&mut self, pc: u32, own: u8) -> Vec<(u8, ValueId)> {
+        let mut copies = Vec::new();
+        let captured = self.ir.code[pc as usize + 1..].iter().take_while(|word| word.code == LOP_CAPTURE);
+        for word in captured.filter(|word| word.a == 0 && word.b != own) {
+            let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
+            let kind = self.read(word.b);
+            copies.push((word.b, self.make(Reg(self.function.max_stack_size), kind)));
+            self.push(Op {
+                pc: Pc(pc),
+                end: Pc(pc),
+                code: LOP_MOVE,
+                reads: Span::between(reads, reads + 1),
+                writes: Span::between(writes, writes + 1),
+                ..EMPTY
+            });
+            self.op.0 += 1;
+        }
+        copies
+    }
+
     /// A closure with what it captures; the word behind that.
-    fn closure(&mut self, pc: u32, word: Word) -> (SiteId, Pc) {
+    fn closure(&mut self, pc: u32, word: Word, copies: &[(u8, ValueId)]) -> (SiteId, Pc) {
         let code = self.ir.code;
         let shared = word.code == LOP_DUPCLOSURE;
         let child = if shared {
@@ -855,8 +883,9 @@ impl Builder<'_, '_> {
             let capture = if kind == 2 {
                 Capture::Parent(b)
             } else {
-                let value = ValueId(self.regs.get(b));
-                self.read(b);
+                let copy = copies.iter().find(|copy| kind == 0 && copy.0 == b).map(|copy| copy.1);
+                let value = copy.unwrap_or(ValueId(self.regs.get(b)));
+                self.take(value.0);
                 if kind == 0 { Capture::Value(value) } else { Capture::Shared(value) }
             };
             self.ir.captures.push(capture);

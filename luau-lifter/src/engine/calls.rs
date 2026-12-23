@@ -560,7 +560,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let ir = &home.ir;
             let made = ir.by_pc[creation.pc.index()];
             let value = ValueId(ir.op(made).writes.start);
-            ir.op(made).closure.known() && home.captured(value) != Taken::Shared && self.stays(home, value, made)
+            ir.op(made).closure.known() && !home.changes(value) && self.stays(home, value, made)
         })
     }
 
@@ -592,7 +592,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 None => {}
             }
         }
-        let kept = home.captured(table) != Taken::Shared && self.stays(home, table, last);
+        let kept = !home.changes(table) && self.stays(home, table, last);
         (ir.op(reader).code == LOP_SETTABLEKS && stored == value && kept)
             .then(|| (ir.op(maker).pc, name as u32 - 1, ir.op(last).pc))
     }
