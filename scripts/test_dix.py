@@ -82,6 +82,12 @@ class Alignment(unittest.TestCase):
         self.assertEqual(likeness(tree, two("v1", "v2")[1]), dict(struct=1, names=0, paired=1))
         self.assertEqual(likeness(tree, two("Speed", "v2")[1])["names"], 0.5)
 
+    def test_a_variable_belongs_to_the_one_it_shares_most_places_with(self):
+        _, tree = two("speed", "limit")  # the output lost `speed` and prints `limit` in its place
+        _, limit, _, warn = tree["body"]
+        merged = block(limit, call("print", warn["expr"]["args"][0]), warn)
+        self.assertAlmostEqual(likeness(tree, merged)["names"], 2 / 3)
+
     def test_underscores_are_no_part_of_a_name(self):
         _, tree = two("speed", "max_limit")
         self.assertEqual(likeness(tree, two("_Speed", "maxLimit")[1])["names"], 1)
@@ -522,7 +528,7 @@ class Whole(unittest.TestCase):
             local function twice(n) return n + n end
             for index = 1, 3 do print(part.double(index), twice(index), math.random(10)) end
             print(pcall(part.check, "x"))
-            return part.double(2)""",
+            return part.double(2), 'end'""",
         "one/part": """return {
             double = function(n) return n * 2 end,
             check = function(value) error("bad " .. value, 0) end,
@@ -535,7 +541,8 @@ class Whole(unittest.TestCase):
     # What a tool may do wrong in `one__main`: (text, text in its place, what becomes of the file).
     FAULTS = (("return part", 'print("more")\nreturn part', "wrong"), ("print(pcall(part.check, \"x\"))", "", "wrong"),
               ("box, 1, 7", "box, 1, 8", "wrong"), ("part.double(2)", "part.double(3)", "wrong"),
-              ("return part.double(2)", "error(4, 0)", "wrong"), ("local box", "local = box", "broken"))
+              ("return part.double(2)", "if true then error(4, 0) end return 4", "wrong"),
+              ("'end'", "'END'", "wrong"), ("local box", "local = box", "broken"))
 
     def test_a_round(self):
         folder = tempfile.TemporaryDirectory()
