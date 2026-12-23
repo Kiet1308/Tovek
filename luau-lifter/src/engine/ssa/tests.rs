@@ -8,7 +8,7 @@ const RANGES: &[u8] = include_bytes!("../../../tests/fixtures/ssa_ranges.luaubc"
 
 fn read(bytes: &[u8]) -> Chunk<'_> {
     match Input::read(bytes, 1, Default::default()) {
-        Ok(Input::Program(program)) => program.into_chunk(),
+        Ok(Input::Program(program)) => program.chunk,
         _ => panic!("no program"),
     }
 }
@@ -23,47 +23,24 @@ fn see(chunk: &Chunk<'_>, name: &str, look: impl FnOnce(&Ir<'_>)) {
     look(&ir);
 }
 
-fn bc(op_code: OpCode, a: u8, b: u8, c: u8) -> Instruction {
-    Instruction::BC { op_code, a, b, c, aux: 0 }
+fn bc(op_code: OpCode, a: u8, b: u8, c: u8) -> Word {
+    Word::bc(op_code, a, b, c)
 }
 
-fn ad(op_code: OpCode, a: u8, d: i16) -> Instruction {
-    Instruction::AD { op_code, a, d, aux: 0 }
+fn ad(op_code: OpCode, a: u8, d: i32) -> Word {
+    Word::ad(op_code, a, d)
 }
 
 /// The word behind an operation that has one.
-fn aux(word: Instruction, aux: u32) -> [Instruction; 2] {
-    let word = match word {
-        Instruction::BC { op_code, a, b, c, .. } => Instruction::BC { op_code, a, b, c, aux },
-        Instruction::AD { op_code, a, d, .. } => Instruction::AD { op_code, a, d, aux },
-        other => other,
-    };
-    [word, bc(LOP_NOP, 0, 0, 0)]
+fn aux(word: Word, aux: u32) -> [Word; 2] {
+    [word.with_aux(aux), Word::NOP]
 }
 
-fn program_of(parameters: u8, instructions: Vec<Instruction>, constants: Vec<Constant>) -> Chunk<'static> {
+fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>) -> Chunk<'static> {
     Chunk {
         version: 9,
         string_table: vec![b"math", b"max"],
-        functions: vec![Function {
-            max_stack_size: 12,
-            num_parameters: parameters,
-            num_upvalues: 0,
-            is_vararg: false,
-            flags: 0,
-            instructions,
-            constants,
-            functions: Vec::new(),
-            line_defined: 0,
-            function_name: 0,
-            line_gap_log2: None,
-            line_info_delta: None,
-            abs_line_info_delta: None,
-            has_debug_info: false,
-            debug_locals: Vec::new(),
-            debug_upvalue_name_indices: Vec::new(),
-            type_info: None,
-        }],
+        functions: vec![Function { max_stack_size: 12, num_parameters: parameters, instructions, constants, ..Function::default() }],
         main: 0,
         userdata_type_names: Vec::new(),
     }
@@ -94,7 +71,7 @@ fn all_fixtures_agree_with_the_oracle() {
         let bytes = std::fs::read(&path).unwrap();
         for key in [1, 203] {
             let Ok(Input::Program(program)) = Input::read(&bytes, key, Default::default()) else { continue };
-            let chunk = program.into_chunk();
+            let chunk = program.chunk;
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {
                 // One workspace for all: nothing may stay behind in it.
@@ -135,11 +112,11 @@ fn random_graphs_agree_with_the_oracle_or_have_no_loops_like_luaus() {
         // Loops that are nested: where they begin.
         let mut open = Vec::new();
         for at in 0..size {
-            let ahead = |random: &mut dyn FnMut(usize) -> usize| random(size - at) as i16;
+            let ahead = |random: &mut dyn FnMut(usize) -> usize| random(size - at) as i32;
             let (a, b) = (random(6) as u8, random(6) as u8);
             code.push(match random(12) {
                 0..=3 => bc(LOP_MOVE, a, b, 0),
-                4 => ad(LOP_LOADN, a, at as i16),
+                4 => ad(LOP_LOADN, a, at as i32),
                 5 | 6 => ad(LOP_JUMPIF, a, ahead(&mut random)),
                 7 => ad(LOP_JUMP, 0, ahead(&mut random)),
                 8 if nested => {
@@ -147,11 +124,11 @@ fn random_graphs_agree_with_the_oracle_or_have_no_loops_like_luaus() {
                     bc(LOP_ADD, a, b, a)
                 }
                 9 if nested => match open.pop() {
-                    Some(head) => ad(LOP_JUMPBACK, 0, (head as i16) - at as i16 - 1),
+                    Some(head) => ad(LOP_JUMPBACK, 0, (head as i32) - at as i32 - 1),
                     None => bc(LOP_NOT, a, b, 0),
                 },
-                8 => ad(LOP_JUMPBACK, 0, -(random(at + 1) as i16) - 1),
-                9 => ad(LOP_JUMPIFNOT, a, random(size) as i16 - at as i16 - 1),
+                8 => ad(LOP_JUMPBACK, 0, -(random(at + 1) as i32) - 1),
+                9 => ad(LOP_JUMPIFNOT, a, random(size) as i32 - at as i32 - 1),
                 10 => bc(LOP_RETURN, a, 2, 0),
                 _ => bc(LOP_RETURN, 0, 1, 0),
             });
@@ -171,13 +148,13 @@ fn random_graphs_agree_with_the_oracle_or_have_no_loops_like_luaus() {
 
 /// Whether every way back is a JUMPBACK to a word all that leads to it passes,
 /// and stays below that word.
-fn regular(code: &[Instruction]) -> bool {
+fn regular(code: &[Word]) -> bool {
     let ways = |at: usize| -> Vec<usize> {
-        let to = |d: i16| (at as i64 + 1 + i64::from(d)) as usize;
+        let to = |d: i32| (at as i64 + 1 + i64::from(d)) as usize;
         match code[at] {
-            Instruction::AD { op_code: LOP_JUMP | LOP_JUMPBACK, d, .. } => vec![to(d)],
-            Instruction::AD { op_code: LOP_JUMPIF | LOP_JUMPIFNOT, d, .. } => vec![to(d), at + 1],
-            Instruction::BC { op_code: LOP_RETURN, .. } => vec![],
+            Word { code: LOP_JUMP | LOP_JUMPBACK, d, .. } => vec![to(d)],
+            Word { code: LOP_JUMPIF | LOP_JUMPIFNOT, d, .. } => vec![to(d), at + 1],
+            Word { code: LOP_RETURN, .. } => vec![],
             _ => vec![at + 1],
         }
     };
@@ -198,7 +175,7 @@ fn regular(code: &[Instruction]) -> bool {
                 }
             }
             let within = |of: usize| found[of] && !(head..=at).contains(&of);
-            matches!(code[at], Instruction::AD { op_code: LOP_JUMPBACK, .. }) && !(0..code.len()).any(within)
+            matches!(code[at], Word { code: LOP_JUMPBACK, .. }) && !(0..code.len()).any(within)
         })
     })
 }
@@ -358,14 +335,14 @@ fn a_library_call_reads_its_operands_in_place() {
 #[test]
 fn an_odd_fallback_is_a_plain_call() {
     let code = |copied: u8| {
-        let mut code = vec![bc(LOP_FASTCALL1, 2, 0, 3), bc(LOP_MOVE, 3, copied, 0)];
-        code.extend(aux(ad(LOP_GETIMPORT, 2, 0), 1 << 30));
+        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3), bc(LOP_MOVE, 3, copied, 0)];
+        code.extend(aux(ad(LOP_GETIMPORT, 2, 0), 2 << 30 | 1 << 10));
         code.extend([bc(LOP_CALL, 2, 2, 2), bc(LOP_RETURN, 2, 2, 0)]);
-        program_of(2, code, vec![Constant::String(1)])
+        program_of(2, code, vec![Constant::String(1), Constant::String(2)])
     };
     check(&code(0), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
-        assert_eq!((ir.op(call).builtin, ir.operands(call)[1]), (Some(2), ValueId(0)));
+        assert_eq!((ir.op(call).builtin, ir.operands(call)[1]), (Some(18), ValueId(0)));
     })
     .unwrap();
     check(&code(1), |ir| {
@@ -381,7 +358,7 @@ fn an_odd_fallback_is_a_plain_call() {
 fn a_jump_too_far_for_its_word_is_followed() {
     let code = vec![
         ad(LOP_JUMP, 0, 1),
-        Instruction::E { op_code: LOP_JUMPX, e: 2 },
+        ad(LOP_JUMPX, 0, 2),
         ad(LOP_JUMPIF, 0, -2),
         bc(LOP_RETURN, 0, 1, 0),
         bc(LOP_RETURN, 0, 2, 0),
@@ -393,7 +370,7 @@ fn a_jump_too_far_for_its_word_is_followed() {
     })
     .unwrap();
     // `x += 0` for ever, with the way back too far.
-    let far = |e| [ad(LOP_JUMP, 0, 1), Instruction::E { op_code: LOP_JUMPX, e }];
+    let far = |e| [ad(LOP_JUMP, 0, 1), ad(LOP_JUMPX, 0, e)];
     let mut code = vec![bc(LOP_NOT, 0, 0, 0), ad(LOP_JUMPIF, 0, 0), bc(LOP_NOT, 0, 0, 0)];
     code.extend(far(-4));
     code.extend([ad(LOP_JUMPBACK, 0, -2), bc(LOP_RETURN, 0, 1, 0)]);
@@ -414,7 +391,7 @@ fn words_behind_the_last_return_need_no_way_on() {
 
 #[test]
 fn the_registers_of_a_loop_are_its_own() {
-    let numeric = |body: Instruction, read: u8| {
+    let numeric = |body: Word, read: u8| {
         let code = vec![ad(LOP_FORNPREP, 0, 2), body, ad(LOP_FORNLOOP, 0, -2), bc(LOP_RETURN, read, 2, 0)];
         check(&program_of(4, code, Vec::new()), |_| {})
     };
@@ -447,7 +424,7 @@ fn a_function_kept_beside_others_has_room_for_itself_alone() {
 
 #[test]
 fn registers_a_call_ran_over_hold_nothing() {
-    let after = |word: Instruction, read: u8| {
+    let after = |word: Word, read: u8| {
         check(&program_of(4, vec![word, bc(LOP_RETURN, read, 2, 0)], Vec::new()), |_| {})
     };
     let gone = Err("a register nothing has written");

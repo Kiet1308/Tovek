@@ -176,7 +176,7 @@ impl<'a> Compare<'_, 'a, '_> {
                 // A result is made in the function's own registers, and goes down to
                 // where the caller wants it.
                 let lands = at > first && {
-                    let word = Word::from(caller.ir.word(ops[at - 1].0));
+                    let word = caller.ir.word(ops[at - 1].0);
                     word.code == LOP_MOVE && word.a < word.b
                 };
                 if let Some(fit) = fit
@@ -312,7 +312,7 @@ impl<'a> Compare<'_, 'a, '_> {
         let ir = &caller.ir;
         let ends: Vec<(OpId, u32)> = trails.iter().map(|trail| trail.ops[trail.ops.len() - 1]).collect();
         let given = |op: OpId| {
-            let word = Word::from(ir.word(op));
+            let word = ir.word(op);
             (ir.op(op).code == LOP_RETURN && word.b != 0).then_some((word.b, if word.b == 1 { 0 } else { word.a }))
         };
         let first = given(ends[0].0)?;

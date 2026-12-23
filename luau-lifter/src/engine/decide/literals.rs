@@ -17,7 +17,7 @@ use crate::{
         program::{Ops, Program, is_name},
         ssa::*,
     },
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode::*,
 };
 
@@ -92,11 +92,11 @@ pub(in crate::engine) fn store_key(ir: &Ir<'_>, store: OpId) -> StoreKey {
         _ => StoreKey::Other,
     };
     match ir.word(store) {
-        Instruction::BC { op_code: LOP_SETTABLEN, c, .. } => StoreKey::Number(f64::from(c) + 1.0),
+        Word { code: LOP_SETTABLEN, c, .. } => StoreKey::Number(f64::from(c) + 1.0),
         _ if ir.op(store).code == LOP_SETTABLEKS => constant(ir.constant(store)),
         _ => match ir.maker(ir.operands(store)[1]) {
             Some(load) => match ir.word(load) {
-                Instruction::AD { op_code: LOP_LOADN, d, .. } => StoreKey::Number(f64::from(d)),
+                Word { code: LOP_LOADN, d, .. } => StoreKey::Number(f64::from(d)),
                 _ if ir.op(load).code == LOP_LOADK => constant(ir.constant(load)),
                 _ => StoreKey::Other,
             },
@@ -108,7 +108,7 @@ pub(in crate::engine) fn store_key(ir: &Ir<'_>, store: OpId) -> StoreKey {
 impl Table {
     fn new(ir: &Ir<'_>, op: OpId) -> Self {
         let shape = match (ir.word(op), ir.constant(op)) {
-            (Instruction::BC { op_code: LOP_NEWTABLE, b, aux, .. }, _) => {
+            (Word { code: LOP_NEWTABLE, b, aux, .. }, _) => {
                 let hash = b.checked_sub(1).map_or(0, |log| 1u32.checked_shl(u32::from(log)).unwrap_or(u32::MAX));
                 Shape::Sized { hash, array: aux }
             }
@@ -255,7 +255,7 @@ fn is_something(program: &Program<'_>, ir: &Ir<'_>, value: ValueId) -> bool {
             _ if ir.op(maker).code == LOP_CALL && ir.op(maker).form == Form::Plain => ir
                 .maker(ir.operands(maker)[0])
                 .is_some_and(|callee| library(program, ir, callee).is_some_and(builtins::makes)),
-            Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } if path >> 30 == 3 => {
+            Word { code: LOP_GETIMPORT, aux: path, .. } if path >> 30 == 3 => {
                 matches!(ir.constants.get((path >> 20 & 1023) as usize), Some(&Constant::String(root)) if program.string(root) == Some(b"Enum"))
             }
             _ => false,

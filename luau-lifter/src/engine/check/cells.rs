@@ -16,7 +16,6 @@
 //! program. So nothing may be stored in that variable from then on.
 
 use super::*;
-use crate::instruction::Instruction;
 
 /// The open cell of a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +105,7 @@ impl Checker<'_, '_> {
         }
         // The function itself stays in the register of the first result.
         if matches!((op.code, op.form), (LOP_CALL | LOP_NAMECALL, Form::Plain))
-            && let Instruction::BC { a: base, .. } = self.ir.word(id)
-            && self.work.cells.last().is_some_and(|cell| cell.reg.0 > base)
+            && self.work.cells.last().is_some_and(|cell| cell.reg.0 > self.ir.word(id).a)
         {
             return self.fault(id, "a variable closures share where a function runs");
         }

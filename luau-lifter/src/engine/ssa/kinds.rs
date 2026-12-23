@@ -1,7 +1,7 @@
 //! What is proven about values and effects by the operations alone. Names and
 //! recorded types of parameters are no proof.
 
-use super::{decode::Word, *};
+use super::*;
 use crate::op_code::ALL;
 
 /// What every operation of a code is, whatever stands beside it.
@@ -186,7 +186,7 @@ impl Builder<'_, '_> {
             Some(&Constant::String(name)) if name != 0 => self.program.fixed_library(name),
             _ => false,
         };
-        match (self.ir.op(maker).code, Word::from(self.ir.word(maker)).aux) {
+        match (self.ir.op(maker).code, self.ir.word(maker).aux) {
             (LOP_GETGLOBAL, name_of) => name(name_of),
             (LOP_GETIMPORT, path) => path >> 30 == 1 && name(path >> 20 & 1023),
             _ => false,

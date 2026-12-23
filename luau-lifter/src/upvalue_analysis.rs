@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use crate::{
     deserializer::{chunk::Chunk, constant::Constant, function::Function},
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode,
 };
 
@@ -791,8 +791,8 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
 
     for (pc, instruction) in function.instructions.iter().enumerate() {
         match *instruction {
-            Instruction::BC {
-                op_code: OpCode::LOP_GETUPVAL,
+            Word {
+                code: OpCode::LOP_GETUPVAL,
                 b,
                 ..
             } => record_access(
@@ -805,8 +805,8 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
                 &mut accesses,
                 &mut diagnostics,
             ),
-            Instruction::BC {
-                op_code: OpCode::LOP_SETUPVAL,
+            Word {
+                code: OpCode::LOP_SETUPVAL,
                 b,
                 ..
             } => record_access(
@@ -819,8 +819,8 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
                 &mut accesses,
                 &mut diagnostics,
             ),
-            Instruction::AD {
-                op_code: OpCode::LOP_NEWCLOSURE,
+            Word {
+                code: OpCode::LOP_NEWCLOSURE,
                 d,
                 ..
             } => closure_sites.push(analyze_closure_site(
@@ -832,8 +832,8 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
                 ClosureConstructor::NewClosure,
                 &mut claimed_captures,
             )),
-            Instruction::AD {
-                op_code: OpCode::LOP_DUPCLOSURE,
+            Word {
+                code: OpCode::LOP_DUPCLOSURE,
                 d,
                 ..
             } => closure_sites.push(analyze_closure_site(
@@ -852,8 +852,8 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
     for (pc, instruction) in function.instructions.iter().enumerate() {
         if matches!(
             instruction,
-            Instruction::BC {
-                op_code: OpCode::LOP_CAPTURE,
+            Word {
+                code: OpCode::LOP_CAPTURE,
                 ..
             }
         ) && !claimed_captures[pc]
@@ -925,7 +925,7 @@ fn analyze_closure_site(
     parent: &Function,
     parent_proto_id: usize,
     pc: usize,
-    operand: i16,
+    operand: i32,
     constructor: ClosureConstructor,
     claimed_captures: &mut [bool],
 ) -> ClosureSiteAnalysis {
@@ -964,8 +964,8 @@ fn analyze_closure_site(
             });
             break;
         };
-        let Instruction::BC {
-            op_code: OpCode::LOP_CAPTURE,
+        let Word {
+            code: OpCode::LOP_CAPTURE,
             a,
             b,
             ..
@@ -1052,8 +1052,8 @@ fn analyze_closure_site(
     let mut extra_pc = pc + 1 + expected;
     while matches!(
         parent.instructions.get(extra_pc),
-        Some(Instruction::BC {
-            op_code: OpCode::LOP_CAPTURE,
+        Some(Word {
+            code: OpCode::LOP_CAPTURE,
             ..
         })
     ) {
@@ -1322,7 +1322,7 @@ fn build_occurrences(
 
 fn resolve_child_proto(
     parent: &Function,
-    operand: i16,
+    operand: i32,
     constructor: ClosureConstructor,
 ) -> Option<usize> {
     let index = usize::try_from(operand).ok()?;
@@ -1341,117 +1341,48 @@ fn resolve_string(string_table: &[&[u8]], index: usize) -> Option<String> {
 }
 
 pub(crate) fn decode_source_lines(function: &Function) -> Vec<Option<u32>> {
-    let Some(gap_log2) = function.line_gap_log2 else {
-        return Vec::new();
-    };
-    let (Some(line_deltas), Some(abs_deltas)) = (
-        function.line_info_delta.as_ref(),
-        function.abs_line_info_delta.as_ref(),
-    ) else {
-        return Vec::new();
-    };
-
-    // PCs and their absolute-line intervals are both visited in order. Keep
-    // their wrapping prefix sums directly instead of allocating two temporary
-    // arrays before producing the same optional line for each instruction.
-    let mut last_offset = 0u8;
-    let mut last_line = 0i32;
-    let mut last_interval = usize::MAX;
-    let mut absolute_line = None;
-
-    (0..function.instructions.len())
-        .map(|pc| {
-            let interval = pc >> gap_log2;
-            if interval != last_interval {
-                // Consecutive PCs can advance by at most one interval, even
-                // when gap_log2 is zero. Missing metadata stays unknown.
-                last_interval = interval;
-                absolute_line = abs_deltas.get(interval).map(|&delta| {
-                    last_line = last_line.wrapping_add(delta as i32);
-                    last_line
-                });
-            }
-            last_offset = last_offset.wrapping_add(*line_deltas.get(pc)?);
-            let line = absolute_line?.checked_add(i32::from(last_offset))?;
-            u32::try_from(line).ok()
-        })
-        .collect()
+    let Some(lines) = &function.lines else { return Vec::new() };
+    let (mut offset, mut base) = (0u8, 0i32);
+    let runs = lines.offsets.chunks(1 << lines.gap).zip(lines.steps);
+    runs.flat_map(|(words, step)| {
+        base = base.wrapping_add(i32::from_le_bytes(*step));
+        let base = base;
+        words.iter().map(move |&delta| (base, delta))
+    })
+    .map(|(base, delta)| {
+        offset = offset.wrapping_add(delta);
+        u32::try_from(base.checked_add(i32::from(offset))?).ok()
+    })
+    .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deserializer::function::DebugLocal;
+    use crate::deserializer::function::{DebugLocal, Lines};
 
     #[test]
-    fn streaming_source_lines_match_prefix_arrays_with_wrapping_and_missing_metadata() {
-        fn reference(function: &Function) -> Vec<Option<u32>> {
-            let Some(gap) = function.line_gap_log2 else { return Vec::new(); };
-            let (Some(deltas), Some(absolute)) = (&function.line_info_delta, &function.abs_line_info_delta)
-                else { return Vec::new(); };
-            let mut last = 0u8;
-            let offsets: Vec<_> = deltas.iter().map(|&delta| {
-                last = last.wrapping_add(delta);
-                last
-            }).collect();
-            let mut last = 0i32;
-            let absolute: Vec<_> = absolute.iter().map(|&delta| {
-                last = last.wrapping_add(delta as i32);
-                last
-            }).collect();
-            (0..function.instructions.len()).map(|pc| {
-                let line = absolute.get(pc >> gap)?.checked_add(i32::from(*offsets.get(pc)?))?;
-                u32::try_from(line).ok()
-            }).collect()
-        }
-        for seed in 0..64usize {
-            for gap in [0, 1, 2, 3, 6, (usize::BITS - 1) as u8] {
-                let count = seed;
-                let instructions = vec![Instruction::BC { op_code: OpCode::LOP_NOP,
-                    a: 0, b: 0, c: 0, aux: 0 }; count];
-                let mut proto = function(0, 1, instructions);
-                proto.line_gap_log2 = Some(gap);
-                proto.line_info_delta = Some((0..(seed * 17) % 71)
-                    .map(|index| (index * 113 + seed * 97) as u8).collect());
-                proto.abs_line_info_delta = Some((0..seed % 13).map(|index|
-                    [0, 1, i32::MAX as u32, 1, u32::MAX, 0x8000_0000, 100][(index + seed) % 7]
-                ).collect());
-                for missing in 0..4 {
-                    let gap = proto.line_gap_log2;
-                    let deltas = proto.line_info_delta.take();
-                    let absolute = proto.abs_line_info_delta.take();
-                    if missing != 1 { proto.line_info_delta = deltas.clone(); }
-                    if missing != 2 { proto.abs_line_info_delta = absolute.clone(); }
-                    if missing == 3 { proto.line_gap_log2 = None; }
-                    assert_eq!(decode_source_lines(&proto), reference(&proto), "seed={seed}, gap={gap:?}, missing={missing}");
-                    proto.line_gap_log2 = gap;
-                    proto.line_info_delta = deltas;
-                    proto.abs_line_info_delta = absolute;
-                }
+    fn streaming_source_lines_match_prefix_arrays_with_wrapping() {
+        for words in 1..64usize {
+            for gap in [0, 1, 2, 3, 6, 31] {
+                let offsets: Vec<u8> = (0..words).map(|index| (index * 113 + words * 97) as u8).collect();
+                let steps: Vec<[u8; 4]> = (0..=(words - 1) >> gap)
+                    .map(|index| [0, 1, i32::MAX, 1, -1, i32::MIN, 100][(index + words) % 7].to_le_bytes())
+                    .collect();
+                let mut proto = function(0, 1, vec![Word::NOP; words]);
+                proto.lines = Some(Lines { gap, offsets: &offsets, steps: &steps });
+                let expected: Vec<_> = (0..words).map(|pc| {
+                    let offset = offsets[..=pc].iter().fold(0u8, |sum, &delta| sum.wrapping_add(delta));
+                    let base = steps[..=pc >> gap].iter().fold(0i32, |sum, &step| sum.wrapping_add(i32::from_le_bytes(step)));
+                    base.checked_add(i32::from(offset)).and_then(|line| u32::try_from(line).ok())
+                }).collect();
+                assert_eq!(decode_source_lines(&proto), expected, "words={words}, gap={gap}");
             }
         }
     }
 
-    fn function(num_upvalues: u8, max_stack_size: u8, instructions: Vec<Instruction>) -> Function {
-        Function {
-            max_stack_size,
-            num_parameters: 0,
-            num_upvalues,
-            is_vararg: false,
-            flags: 0,
-            instructions,
-            constants: Vec::new(),
-            functions: Vec::new(),
-            line_defined: 0,
-            function_name: 0,
-            line_gap_log2: None,
-            line_info_delta: None,
-            abs_line_info_delta: None,
-            has_debug_info: false,
-            debug_locals: Vec::<DebugLocal>::new(),
-            debug_upvalue_name_indices: Vec::new(),
-            type_info: None,
-        }
+    fn function<'a>(num_upvalues: u8, max_stack_size: u8, instructions: Vec<Word>) -> Function<'a> {
+        Function { num_upvalues, max_stack_size, instructions, ..Function::default() }
     }
 
     #[test]
@@ -1460,26 +1391,9 @@ mod tests {
             1,
             4,
             vec![
-                Instruction::AD {
-                    op_code: OpCode::LOP_NEWCLOSURE,
-                    a: 0,
-                    d: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
-                    a: 0,
-                    b: 2,
-                    c: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
-                    a: 2,
-                    b: 0,
-                    c: 0,
-                    aux: 0,
-                },
+                Word::ad(OpCode::LOP_NEWCLOSURE, 0, 0),
+                Word::bc(OpCode::LOP_CAPTURE, 0, 2, 0),
+                Word::bc(OpCode::LOP_CAPTURE, 2, 0, 0),
             ],
         );
         root.functions.push(1);
@@ -1487,20 +1401,8 @@ mod tests {
             2,
             1,
             vec![
-                Instruction::BC {
-                    op_code: OpCode::LOP_GETUPVAL,
-                    a: 0,
-                    b: 0,
-                    c: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_SETUPVAL,
-                    a: 0,
-                    b: 1,
-                    c: 0,
-                    aux: 0,
-                },
+                Word::bc(OpCode::LOP_GETUPVAL, 0, 0, 0),
+                Word::bc(OpCode::LOP_SETUPVAL, 0, 1, 0),
             ],
         );
         let chunk = Chunk {
@@ -1541,12 +1443,7 @@ mod tests {
         let mut root = function(
             0,
             1,
-            vec![Instruction::AD {
-                op_code: OpCode::LOP_NEWCLOSURE,
-                a: 0,
-                d: 0,
-                aux: 0,
-            }],
+            vec![Word::ad(OpCode::LOP_NEWCLOSURE, 0, 0)],
         );
         root.functions.push(1);
         let child = function(1, 1, Vec::new());
@@ -1584,32 +1481,15 @@ mod tests {
             0,
             1,
             vec![
-                Instruction::AD {
-                    op_code: OpCode::LOP_DUPCLOSURE,
-                    a: 0,
-                    d: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
-                    a: 1,
-                    b: 0,
-                    c: 0,
-                    aux: 0,
-                },
+                Word::ad(OpCode::LOP_DUPCLOSURE, 0, 0),
+                Word::bc(OpCode::LOP_CAPTURE, 1, 0, 0),
             ],
         );
         root.constants.push(Constant::Closure(1));
         let child = function(
             1,
             1,
-            vec![Instruction::BC {
-                op_code: OpCode::LOP_RETURN,
-                a: 0,
-                b: 1,
-                c: 0,
-                aux: 0,
-            }],
+            vec![Word::bc(OpCode::LOP_RETURN, 0, 1, 0)],
         );
         let chunk = Chunk {
             version: 9,
@@ -1639,19 +1519,8 @@ mod tests {
             0,
             1,
             vec![
-                Instruction::AD {
-                    op_code: OpCode::LOP_NEWCLOSURE,
-                    a: 0,
-                    d: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
-                    a: 1,
-                    b: 0,
-                    c: 0,
-                    aux: 0,
-                },
+                Word::ad(OpCode::LOP_NEWCLOSURE, 0, 0),
+                Word::bc(OpCode::LOP_CAPTURE, 1, 0, 0),
             ],
         );
         root.functions.push(1);
@@ -1696,17 +1565,9 @@ mod tests {
         let mut proto = function(
             0,
             1,
-            vec![Instruction::BC {
-                op_code: OpCode::LOP_RETURN,
-                a: 0,
-                b: 1,
-                c: 0,
-                aux: 0,
-            }],
+            vec![Word::bc(OpCode::LOP_RETURN, 0, 1, 0)],
         );
-        proto.line_gap_log2 = Some(0);
-        proto.line_info_delta = Some(vec![u8::MAX]);
-        proto.abs_line_info_delta = Some(vec![i32::MAX as u32]);
+        proto.lines = Some(Lines { gap: 0, offsets: &[u8::MAX], steps: &[[0xff, 0xff, 0xff, 0x7f]] });
 
         assert_eq!(decode_source_lines(&proto), vec![None]);
     }
@@ -1717,39 +1578,16 @@ mod tests {
             0,
             1,
             vec![
-                Instruction::AD {
-                    op_code: OpCode::LOP_NEWCLOSURE,
-                    a: 0,
-                    d: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
-                    a: 0,
-                    b: 0,
-                    c: 0,
-                    aux: 0,
-                },
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
-                    a: 0,
-                    b: 0,
-                    c: 0,
-                    aux: 0,
-                },
+                Word::ad(OpCode::LOP_NEWCLOSURE, 0, 0),
+                Word::bc(OpCode::LOP_CAPTURE, 0, 0, 0),
+                Word::bc(OpCode::LOP_CAPTURE, 0, 0, 0),
             ],
         );
         root.functions.push(1);
         let child = function(
             1,
             1,
-            vec![Instruction::BC {
-                op_code: OpCode::LOP_RETURN,
-                a: 0,
-                b: 1,
-                c: 0,
-                aux: 0,
-            }],
+            vec![Word::bc(OpCode::LOP_RETURN, 0, 1, 0)],
         );
         let chunk = Chunk {
             version: 9,
@@ -1774,13 +1612,7 @@ mod tests {
         let mut proto = function(
             1,
             1,
-            vec![Instruction::BC {
-                op_code: OpCode::LOP_RETURN,
-                a: 0,
-                b: 1,
-                c: 0,
-                aux: 0,
-            }],
+            vec![Word::bc(OpCode::LOP_RETURN, 0, 1, 0)],
         );
         proto.has_debug_info = true;
         proto.debug_upvalue_name_indices = Vec::new();
@@ -1816,13 +1648,7 @@ mod tests {
         let mut proto = function(
             0,
             1,
-            vec![Instruction::BC {
-                op_code: OpCode::LOP_RETURN,
-                a: 0,
-                b: 1,
-                c: 0,
-                aux: 0,
-            }],
+            vec![Word::bc(OpCode::LOP_RETURN, 0, 1, 0)],
         );
         proto.has_debug_info = true;
         proto.debug_locals.push(DebugLocal {

@@ -171,8 +171,8 @@ fn moves_before(side: &Side<'_>, (start, after): (OpId, OpId), ours: &Side<'_>, 
 fn hand_on(program: &Program<'_>, caller: ProtoId, call: &mut Restored) {
     let code = &program.function(caller).instructions;
     let quiet = |word: &Word| matches!(word.code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL);
-    let Some(load) = (0..call.start.index()).rev().find(|&pc| !quiet(&Word::from(code[pc]))) else { return };
-    let word = Word::from(code[load]);
+    let Some(load) = (0..call.start.index()).rev().find(|&pc| !quiet(&code[pc])) else { return };
+    let word = code[load];
     let parameters = usize::from(program.function(call.helper).num_parameters);
     if word.code != LOP_GETVARARGS || word.b < 2 || usize::from(word.b - 1) > parameters {
         return;
@@ -462,7 +462,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         };
         made(side, id, value).or_else(|| {
             let load = side.ir.maker(value).filter(|&load| side.ir.op(load).code == LOP_GETUPVAL)?;
-            let slot = usize::from(Word::from(side.ir.word(load)).b);
+            let slot = usize::from(side.ir.word(load).b);
             let Some(Identity::Value(home, held)) = self.variables(id)[slot] else { return None };
             made(self.raw(home)?, home, held.value)
         })
@@ -493,7 +493,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut count = 0;
         let mut upvalues = [false; 256];
         for op in (0..ir.ops.len() as u32).map(OpId) {
-            let word = Word::from(ir.word(op));
+            let word = ir.word(op);
             count += match ir.op(op).code {
                 _ if ir.op(op).form == Form::Dead => 0,
                 LOP_GETIMPORT => word.aux >> 30,
@@ -562,7 +562,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             // A call clears its frame, and variables stand below.
             if matches!(op.code, LOP_CALL | LOP_NAMECALL)
                 && op.form != Form::Dead
-                && Word::from(ir.code[op.pc.index()]).a <= reg
+                && ir.code[op.pc.index()].a <= reg
             {
                 return false;
             }
@@ -873,7 +873,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     ) -> OpId {
         let stores = ours.ir.ops[..from.index()].iter().filter(|op| op.code == LOP_SETUPVAL);
         let mut regs: Vec<Reg> = stores.filter_map(|op| {
-            match places[usize::from(Word::from(ours.ir.code[op.pc.index()]).b)] {
+            match places[usize::from(ours.ir.code[op.pc.index()].b)] {
                 Variable::Cell(reg) => Some(reg),
                 _ => None,
             }

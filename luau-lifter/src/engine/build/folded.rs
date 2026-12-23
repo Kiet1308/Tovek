@@ -8,7 +8,7 @@
 //! bytecode makes it anew, any literal that can have been the variable is.
 
 use super::*;
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
 #[derive(Default)]
 pub(super) struct Folded {
@@ -33,8 +33,7 @@ impl Folded {
         }
         for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
             let back = match *word {
-                Instruction::AD { op_code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP, d, .. } => i32::from(d),
-                Instruction::E { op_code: LOP_JUMPX, e } => e,
+                Word { code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP | LOP_JUMPX, d, .. } => d,
                 _ => continue,
             };
             let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };
@@ -69,9 +68,9 @@ impl Folded {
         let mut outside = true;
         for (slot, local) in tree.bindings[captures.range()].iter().enumerate() {
             let value = self.constants.get(local.index()).copied().unwrap_or(Expr::VarArg);
-            let touches = |word: &Instruction| {
+            let touches = |word: &Word| {
                 matches!(*word,
-                    Instruction::BC { op_code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } | Instruction::BC { op_code: LOP_CAPTURE, a: 2, b, .. }
+                    Word { code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } | Word { code: LOP_CAPTURE, a: 2, b, .. }
                         if usize::from(b) == slot)
             };
             if ir.code.iter().any(touches) {
@@ -85,7 +84,7 @@ impl Folded {
             let around = self.loops.partition_point(|around| around.1 < pc);
             let again = parent != FnId(0) || self.loops.get(around).is_some_and(|around| around.0 <= pc);
             let made = program.function(ProtoId(tree.functions[parent.index()].proto)).instructions[pc];
-            self.anew = again && matches!(made, Instruction::AD { op_code: LOP_NEWCLOSURE, .. });
+            self.anew = again && matches!(made, Word { code: LOP_NEWCLOSURE, .. });
         }
     }
 

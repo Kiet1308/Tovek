@@ -6,12 +6,15 @@
 use super::{decode::*, kinds::*, *};
 
 /// A register holds the value of this number, or a join that waits for a reader
-/// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`].
+/// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`] or
+/// [`SPOILT`].
 pub(super) type Held = u32;
 
 pub(super) const WAITING: u32 = 1 << 31;
 /// Nothing Luau reads: never written, or private to a loop.
 pub(super) const UNSET: u32 = u32::MAX;
+/// It held nothing on one of the ways that met.
+pub(super) const SPOILT: u32 = UNSET - 1;
 
 /// Different values meet in a register where a block begins.
 #[derive(Clone, Copy)]
@@ -114,8 +117,9 @@ impl Builder<'_, '_> {
 
     /// Something reads a join, or a register that holds nothing.
     fn want(&mut self, held: Held) {
-        if held == UNSET {
-            self.unset.get_or_insert(self.pc.fault("a register nothing has written"));
+        if held >= SPOILT {
+            let reason = if held == UNSET { "a register nothing has written" } else { "a register nothing has written on one way" };
+            self.unset.get_or_insert(self.pc.fault(reason));
             return;
         }
         let at = held ^ WAITING;
@@ -157,6 +161,7 @@ impl Builder<'_, '_> {
         self.work.late.clear();
         self.work.meetings.clear();
         self.work.wanted.clear();
+        self.work.frames.clear();
         self.start_ranges();
         self.start_places();
         for at in 0..self.ir.blocks.len() {
@@ -166,6 +171,10 @@ impl Builder<'_, '_> {
             self.ir.blocks[at].ops = Span::between(first, first);
             let jump = self.work.jumps.get(self.work.ends[at] as usize).copied();
             let (start, end) = (self.work.starts[at], self.work.starts[at + 1]);
+            while let Some(&(behind, outer)) = self.work.frames.last() && behind <= start {
+                self.frame = outer;
+                self.work.frames.pop();
+            }
             let behind = if self.ir.blocks[at].live {
                 self.enter(at);
                 self.live(start, end, jump.as_ref(), at == 0 && self.entry)?
@@ -222,12 +231,12 @@ impl Builder<'_, '_> {
             let pc = Pc(work.starts[at]);
             for (reg, now) in now.iter_mut().enumerate() {
                 let from = |edge: &EdgeId| done[source(edge) * regs.width + reg];
-                if *now == UNSET || !carried.has(reg as u8) && others.iter().all(|edge| from(edge) == *now) {
+                let same = others.iter().all(|edge| from(edge) == *now);
+                if same && (!carried.has(reg as u8) || *now >= SPOILT) {
                     continue;
                 }
-                // What holds nothing on one way may not be read.
-                if others.iter().any(|edge| from(edge) == UNSET) {
-                    *now = UNSET;
+                if *now >= SPOILT || others.iter().any(|edge| from(edge) >= SPOILT) {
+                    *now = SPOILT;
                     continue;
                 }
                 *now = WAITING | work.meetings.len() as u32;
@@ -247,7 +256,7 @@ impl Builder<'_, '_> {
             && last.form == Form::Step
             && last.code != LOP_JUMPBACK
         {
-            let word = Word::from(ir.code[last.pc as usize]);
+            let word = ir.code[last.pc as usize];
             let count = if word.code == LOP_FORNLOOP { 3 } else { 3 + word.aux as u8 };
             (word.a..word.a + count).for_each(|reg| regs.clear(reg));
         }
@@ -349,7 +358,7 @@ impl Builder<'_, '_> {
             self.next_copy += 1;
             return self.called(self.next_copy - 1);
         }
-        let word = Word::from(code[pc as usize]);
+        let word = code[pc as usize];
         if let Some(call) = &self.fast {
             match call.role(pc, word) {
                 Role::Operand => {
@@ -372,7 +381,7 @@ impl Builder<'_, '_> {
             let takes = match word.code {
                 LOP_CALL | LOP_CALLFB => word.b == 0,
                 LOP_RETURN => word.b == 0 && jump.is_some_and(|jump| jump.code == LOP_RETURN),
-                LOP_NAMECALL | LOP_NAMECALLUDATA => Word::from(code[pc as usize + 2]).b == 0,
+                LOP_NAMECALL | LOP_NAMECALLUDATA => code[pc as usize + 2].b == 0,
                 LOP_SETLIST => word.c == 0,
                 LOP_CLOSEUPVALS => true,
                 code => is_nothing(code),
@@ -410,7 +419,7 @@ impl Builder<'_, '_> {
     #[inline(always)]
     fn operation(&mut self, pc: u32) -> Result<u32, Fault> {
         use Kind::*;
-        let word = Word::from(self.ir.code[pc as usize]);
+        let word = self.ir.code[pc as usize];
         let Word { code, a, b, c, d, aux } = word;
         (self.op, self.pc) = (OpId(self.ir.ops.len() as u32), Pc(pc));
         let reads = self.ir.reads.len();
@@ -534,7 +543,7 @@ impl Builder<'_, '_> {
         // The object, or the function.
         self.read(if method { word.b } else { word.a });
         let (call, first, words) = if method {
-            let call = Word::from(self.ir.code[pc as usize + 2]);
+            let call = self.ir.code[pc as usize + 2];
             (call, 2, 3 + u32::from(call.code.has_aux()))
         } else {
             (word, 1, 1 + u32::from(word.code.has_aux()))
@@ -560,6 +569,9 @@ impl Builder<'_, '_> {
             self.regs.set(reg as u8, value.0);
         }
         // What runs has its own registers there.
+        if base < self.frame {
+            return Err(self.pc.fault("a loop whose own registers are written"));
+        }
         self.regs.clear_from(base + results);
         let produces = self.results(word.a, call.c);
         self.push(Op {
@@ -700,9 +712,12 @@ impl Builder<'_, '_> {
             }
             // The source evaluates the first value, the limit and the step.
             Form::For { numeric: true, .. } => {
-                [a + 2, a, a + 1].map(|reg| self.read(reg));
+                for reg in [a + 2, a, a + 1] {
+                    self.read(reg);
+                }
                 self.write(a + 2, Kind::Number);
                 (a..a + 2).for_each(|reg| self.regs.clear(reg));
+                self.lead_loop(jump, a);
             }
             Form::For { count, .. } => {
                 (a..a + 3).for_each(|reg| {
@@ -710,6 +725,7 @@ impl Builder<'_, '_> {
                 });
                 (a + 3..a + 3 + count).for_each(|reg| self.write(reg, Kind::Unknown));
                 (a..a + 3).for_each(|reg| self.regs.clear(reg));
+                self.lead_loop(jump, a);
             }
             _ => match jump.code {
                 // One the compiler wrote for a jump reads nothing.
@@ -741,6 +757,12 @@ impl Builder<'_, '_> {
         op.writes = Span::between(writes.min(self.ir.values.len()), self.ir.values.len());
         self.push(op);
         Ok(jump.end)
+    }
+
+    /// The registers of the body of a `for` stand above its own three.
+    fn lead_loop(&mut self, header: &Jump, base: u8) {
+        self.work.frames.push((self.work.jumps[header.other as usize].end, self.frame));
+        self.frame = u32::from(base) + 3;
     }
 
     /// The step of a `for` finds the registers of the protocol as the header
@@ -818,7 +840,7 @@ impl Builder<'_, '_> {
         self.write(word.a, Kind::Function);
         let start = self.ir.captures.len();
         let mut end = pc as usize + 1;
-        while let Some(Word { code: LOP_CAPTURE, a: kind, b, .. }) = code.get(end).map(|&word| Word::from(word)) {
+        while let Some(Word { code: LOP_CAPTURE, a: kind, b, .. }) = code.get(end).map(|&word| word) {
             end += 1;
             let capture = if kind == 2 {
                 Capture::Parent(b)
@@ -847,7 +869,7 @@ impl Builder<'_, '_> {
             for &edge in &ir.into[ir.blocks[block.index()].into.range()] {
                 let source = ir.edges[edge.index()].source.index();
                 let held = regs.at(source, usize::from(reg.0));
-                if held == UNSET {
+                if held >= SPOILT {
                     let pc = ir.ops[ir.blocks[block.index()].ops.start as usize].pc;
                     return Err(pc.fault("a register nothing has written on one way"));
                 }

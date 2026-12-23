@@ -702,7 +702,7 @@ impl Flow<'_, '_> {
         let load = self.ir.maker(value)?;
         match self.ir.word(load) {
             // Of a call that was put back this is only the first word.
-            Instruction::BC { b, .. } if self.ir.op(load).code == LOP_LOADB => Some(b != 0),
+            Word { b, .. } if self.ir.op(load).code == LOP_LOADB => Some(b != 0),
             _ => None,
         }
     }

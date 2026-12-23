@@ -2,7 +2,7 @@
 //! registers: what an argument was may be long overwritten where the call
 //! stands.
 
-use super::{decode::Word, operands::clobbered, values::*, *};
+use super::{operands::clobbered, values::*, *};
 
 /// A register whose value is asked for where a block begins.
 #[derive(Clone, Copy)]
@@ -68,7 +68,7 @@ impl Builder<'_, '_> {
         }
         // Whatever else the copy leaves in registers is its own.
         for &word in &self.ir.code[here.index()..call.end.index()] {
-            let (first, count) = clobbered(Word::from(word));
+            let (first, count) = clobbered(word);
             for reg in (first..first.saturating_add(count)).filter(|&reg| !call.keeps.contains(&Reg(reg))) {
                 self.regs.clear(reg);
             }
