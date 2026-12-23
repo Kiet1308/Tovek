@@ -80,3 +80,11 @@ fn a_closure_gets_a_copy_of_what_is_stored_again() {
     // Only there.
     assert!(source.contains("coroutine.yield(p)"), "{source}");
 }
+
+/// Neither the constant nor the function a variable begins with is all it ever
+/// has if a closure stores in it.
+#[test]
+fn what_a_closure_stores_in_is_no_constant_and_no_known_function() {
+    let source = function("stored_by_the_handler");
+    assert!(source.contains("\tcallback((fn(") && source.contains(" ^ 2)))\n"), "{source}");
+}
