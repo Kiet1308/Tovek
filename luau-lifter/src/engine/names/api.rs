@@ -183,7 +183,7 @@ pub(super) fn library_arguments(library: &str, member: &str, count: usize) -> &'
         ("Color3", "new", 3) => &["r", "g", "b"],
         ("Color3", "fromHSV", 3) => &["hue", "saturation", "value"],
         ("CFrame", "Angles" | "fromEulerAnglesXYZ" | "fromOrientation", 3) => &["rx", "ry", "rz"],
-        ("CFrame", "lookAt", _) => &["at", "lookAt"],
+        ("CFrame", "lookAt", _) => &["position", "target"],
         // `table.clear` and `table.freeze` take a dictionary just as well.
         ("table", "insert" | "remove" | "sort" | "concat" | "unpack" | "find" | "maxn", _) => &["list"],
         ("TweenInfo", "new", _) => {

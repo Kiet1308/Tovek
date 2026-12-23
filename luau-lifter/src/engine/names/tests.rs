@@ -103,6 +103,58 @@ fn check_all(cases: &[(&'static str, &str)]) {
 // ---- what a value calls itself
 
 #[test]
+fn a_letter_a_time_and_a_place_say_what_they_are() {
+    check_all(&[
+        ("local a = 1 local b = string.sub(x, a, a) print(b)", "v char"),
+        ("local a = 1 local b = x:sub(a, a + 1) print(b)", "v text"),
+        ("local a, b = string.byte(x, 1, 2) print(a, b)", "byte byte2"),
+        ("local a = os.clock() + 3 print(a)", "endTime"),
+        ("local a = os.clock() local b = (os.clock() - a) / 3 print(b)", "startTime progress"),
+        ("local a = x.Position + Vector3.new(0, 1, 0) print(a)", "position"),
+        ("local a = x.Position local b = a - y.Position print(b)", "position offset"),
+        ("local a = x.Position.X + x.Size.X * 0.5 print(a)", "x"),
+        // It may be a vector.
+        ("local a = y() + x() * (z.Size.X / 2) print(a)", "v"),
+        ("local a = x.a.X + x.b.Y print(a)", "v"),
+        ("local a = Symbol.named(\"Portal\") print(a)", "Portal"),
+        ("local a = Promise.all(x) print(a)", "promise"),
+        ("local a = x.Create(\"Part\") local b = x:Create(a, TweenInfo.new(1), {}) print(b)", "instance tween"),
+        ("local a, b = x.useBinding(1) print(a, b)", "state setState"),
+        ("local a = React.useMemo(function() return x:GetGuiInset() end, {}) print(a)", "guiInset"),
+        ("local a = CollectionService:GetTagged(\"Door\") print(a)", "doors"),
+        ("local a = CollectionService:GetTagged(\"Door\")[1] print(a)", "door"),
+        ("local a = settings.get(\"BOTTLE_SPEED\") print(a)", "bottleSpeed"),
+    ]);
+}
+
+#[test]
+fn uses_of_a_parameter_say_which_one_it_is() {
+    check_all(&[
+        // One of the things it is put among, or passed for each of.
+        ("x.f = function(a) table.insert(y.messages, 1, a) end", "message"),
+        ("x.f = function(a, b) y.players[a] = b end", "key player"),
+        ("x.f = function(a) table.insert(y.cleanupTable, a) end", "p"),
+        ("List.filter(x.groups, function(a) return a == 1 end)", "group"),
+        // What it is compared with.
+        ("x.f = function(a) return a == y.UserId end", "userId"),
+        ("x.f = function(a) return a == Enum.KeyCode.E end", "keyCode"),
+        ("x.f = function(a) return a == Config.Mode end", "p"),
+        // Two ends of one thing, and a parent.
+        ("x.f = function(a, b) y.Part0 = a y.Part1 = b y.Parent = b end", "part0 part1"),
+        ("x.f = function(a) y.Parent = a end", "parent"),
+    ]);
+}
+
+/// Set for a touch as well, it is no `isMouseButton1`.
+#[test]
+fn one_test_of_several_names_nothing() {
+    check(
+        "x.f = function(a) local b = false if a.kind == 1 then b = true else b = a.key == \"ButtonR2\" end if b then y() end end",
+        "p flag",
+    );
+}
+
+#[test]
 fn a_value_is_called_what_it_is_read_from() {
     check_all(&[
         ("local a = x.Humanoid print(a)", "humanoid"),
@@ -152,7 +204,8 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = x and y.Left or z.Left print(a)", "left"),
         ("local a = page:add_section() print(a)", "section"),
         ("local a = lib.on_surface(x) print(a)", "v"),
-        ("local a = f() if a == \"Sword\" then g() elseif a == \"Gun\" then h() end", "kind"),
+        ("local a = x[1] if a == \"Sword\" then g() elseif a == \"Gun\" then h() end", "kind"),
+        ("local a = f() if a == \"ok\" then g() elseif a == \"late\" then h() end", "result"),
         ("local a = config:Get({ \"Settings\", \"Volume\" }) print(a)", "volume"),
         ("local a = config:GetExpect(\"Settings.Volume\") print(a)", "volume"),
         ("local a = x:JSONDecode(y) print(a)", "decoded"),
@@ -706,6 +759,11 @@ fn spellings() {
         ("status", None),
         ("movies", None),
         ("boxes", Some("box")),
+        ("sizes", Some("size")),
+        ("promises", Some("promise")),
+        ("houses", Some("house")),
+        ("statuses", Some("status")),
+        ("classes", Some("class")),
         ("children", Some("child")),
         ("MAIL_KEYS", Some("mailKey")),
         ("pointList", Some("point")),

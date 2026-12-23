@@ -9,7 +9,7 @@ use super::{
     uses::{BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use},
     words,
 };
-use crate::engine::tree::{Binary, Expr, Id, Item, Key, Local, NONE, Stmt, Text, Unary};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, Local, NONE, Stmt, Text, Unary};
 
 /// Only the same source of time can tell how long something took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl<'t> Namer<'t> {
             return own::name(self, only);
         }
         let mut found: Option<Own> = None;
-        let (mut sources, mut nameless) = (0, false);
+        let (mut sources, mut nameless, mut compared, mut truths) = (0, false, false, 0);
         let mut copied = Agreed::Unseen;
         for store in self.stores(local) {
             if store.kind == Kind::Update || self.bare(store.node) == Expr::Nil {
@@ -112,6 +112,7 @@ impl<'t> Namer<'t> {
             let own = if store.has(RESULT) {
                 self.result(store)
             } else if self.is_constant(store.node) || self.step(local, store).is_some() {
+                truths += u32::from(self.bare(store.node) == Expr::True);
                 continue;
             } else if let Some(source) = self.local(store.node) {
                 // Kept aside and put back.
@@ -131,6 +132,7 @@ impl<'t> Namer<'t> {
                 }
             };
             sources += 1;
+            compared |= matches!(self.is(store.node), Is::Binary(Binary::Equal, ..));
             match (own, &mut found) {
                 (None, _) => nameless = true,
                 (Some(own), None) => found = Some(own),
@@ -143,7 +145,8 @@ impl<'t> Namer<'t> {
             Agreed::On(name) => name.is_some_and(|name| found.as_ref().is_some_and(|own| own.name == self.pool.str(name))),
             Agreed::Not => false,
         };
-        found.filter(|_| borne_out && (sources == 1 || !nameless))
+        // True for `Touch` as well, it is no `isMouseButton1`.
+        found.filter(|_| borne_out && (sources == 1 || !nameless) && !(compared && truths != 0))
     }
 
     /// One of several results of a call.
@@ -159,12 +162,12 @@ impl<'t> Namer<'t> {
         let name = if store.slot == 0 {
             other
                 .strip_prefix("set")
-                .filter(|rest| rest.starts_with(words::upper) && *rest != "State")
+                .filter(|rest| rest.starts_with(|c: char| c == '_' || c.is_ascii_uppercase()) && *rest != "State")
                 .and_then(words::camel)
         } else {
             Some(other)
                 .filter(|other| rank >= super::SETTLED && *other != "state")
-                .and_then(|state| words::kept(&("set".to_owned() + &words::capitalized(state))))
+                .and_then(|state| words::kept(&words::joined("set", state)))
         };
         // Open to what the next round knows of the other one.
         Some(name.map_or(Own { rank: own::MEANINGFUL - 1, ..own }, |name| Own {
@@ -200,6 +203,9 @@ impl<'t> Namer<'t> {
                     best.offer("METATABLE", 92)
                 }
                 Some(("string", "format") | ("table", "concat")) => self.message(uses, best),
+                Some((_, "useMemo")) if let Expr::Function(function) = self.bare(self.arguments(value)[0]) => {
+                    best.own(self.remembered(function));
+                }
                 Some(("table", "create")) => self.filled(uses, &[], best),
                 _ => {}
             },
@@ -242,6 +248,23 @@ impl<'t> Namer<'t> {
             }
             _ => {}
         }
+    }
+
+    /// `useMemo(function() return x.y end)` is what the function returns.
+    fn remembered(&self, function: FnId) -> Option<Own> {
+        let mut said = Agreed::Unseen;
+        for &(_, values) in self.census.returns(function) {
+            let &[value] = self.tree.list(values) else { continue };
+            if self.bare(value) != Expr::Nil {
+                let named = self.local(value).map(|local| self.name(local)).filter(|name| name.1 != 0);
+                said.note(match named {
+                    Some((name, rank)) => Some((name.to_owned(), rank)),
+                    None => own::name(self, value).filter(|own| own.noun).map(|own| (own.name.into_owned(), own.rank)),
+                });
+            }
+        }
+        let (name, rank) = said.on().flatten().filter(|(name, _)| !vague(name) && name != "result")?;
+        Some(Own { name: name.into(), rank: rank.min(50), noun: true })
     }
 
     /// `i / count` in `for i = 1, count do`.

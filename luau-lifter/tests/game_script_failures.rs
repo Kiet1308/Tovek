@@ -80,7 +80,7 @@ fn list_items_with_loops_stay_constructors() {
 fn elseif_tests_with_inlined_calls_stay_a_chain() {
     let source = decompile(include_bytes!("fixtures/elseif_inlined_tests.luaubc"));
     assert!(source.lines().count() < 150, "expanded to {} lines", source.lines().count());
-    assert_eq!(source.matches("\telseif text2 == ").count(), 14, "{source}");
+    assert_eq!(source.matches("\telseif char == ").count(), 14, "{source}");
     assert_eq!(source.matches(" and peek() == ").count(), 15, "{source}");
 }
 

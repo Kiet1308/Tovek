@@ -772,4 +772,8 @@ impl<'t> Values<'t> for Namer<'t> {
         let only = self.census.bindings[self.local(variable)?.index()].only;
         (only != NONE).then_some(only)
     }
+
+    fn same(&self, one: Id, other: Id) -> bool {
+        self.local(one).is_some_and(|local| self.local(other) == Some(local))
+    }
 }

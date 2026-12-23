@@ -188,6 +188,11 @@ pub(super) fn constant(name: &str) -> bool {
     name.contains(upper) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// `MAX_SPEED` as the name of something that is not always the same.
+pub(super) fn no_constant(name: &str) -> Option<String> {
+    camel(&name.to_ascii_lowercase().split('_').map(capitalized).collect::<String>())
+}
+
 /// The name of a class or a module: `Maid`, `RxBinderUtils`.
 pub(super) fn type_like(name: &str) -> bool {
     legal(name.as_bytes()) && name.starts_with(upper) && name.contains(|c: char| c.is_ascii_lowercase())
@@ -206,7 +211,9 @@ pub(super) fn vague_key(key: &str) -> bool {
 pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
     let mut name = camel(key.trim_start_matches('_')).ok_or(None)?;
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-    if stem.len() >= 2 && stem.len() < name.len() && !taken(stem) {
+    // `Part0` and `Part1` are two ends of one thing.
+    let end = matches!(&name[stem.len()..], "0" | "1");
+    if stem.len() >= 2 && stem.len() < name.len() && !end && !taken(stem) {
         name.truncate(stem.len());
     }
     if VAGUE_KEYS.contains(&name.as_str()) {
@@ -240,7 +247,7 @@ pub(super) fn of_lookup(path: &str) -> Option<String> {
         return None;
     }
     if constant(key) {
-        return of_key(key).ok();
+        return no_constant(key).and_then(|key| of_key(&key).ok());
     }
     let mut parts = key.split('_').filter(|part| !part.is_empty());
     let first = parts.next()?.to_owned();
@@ -353,7 +360,7 @@ fn given_by(name: &str) -> Option<&str> {
 fn noun(rest: &str) -> Option<&str> {
     let end = rest.strip_prefix(upper)?.find(upper).map_or(rest.len(), |at| at + 1);
     let connective = matches!(rest[..end].to_ascii_lowercase().as_str(), "and" | "or" | "from" | "to" | "with" | "by"
-        | "of" | "in" | "for" | "on" | "into" | "out" | "off" | "via" | "at" | "as" | "the" | "a");
+        | "of" | "in" | "for" | "on" | "into" | "out" | "off" | "via" | "at" | "as" | "where" | "when" | "the" | "a");
     (!connective).then_some(rest)
 }
 
@@ -683,7 +690,7 @@ pub(super) fn singular(name: &str) -> Option<String> {
             return None;
         }
         format!("{stem}y")
-    } else if ["ses", "xes", "zes", "ches", "shes"].iter().any(|end| lower.ends_with(end)) {
+    } else if adds_es(&lower) {
         cut(2)
     } else if !name.ends_with('s') || ["oes", "ss", "is", "us"].iter().any(|end| lower.ends_with(end)) {
         return None;
@@ -691,6 +698,14 @@ pub(super) fn singular(name: &str) -> Option<String> {
         cut(1)
     };
     if one.len() < 2 { None } else { camel(&one) }
+}
+
+/// Whether the plural of a word has an `e` more: `boxes`, `statuses`, but not
+/// `cases`, `houses` and `sizes`.
+fn adds_es(many: &str) -> bool {
+    ["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"].iter().any(|end| many.ends_with(end))
+        && !["caches", "aches", "axes"].iter().any(|end| many.ends_with(end))
+        || many.ends_with("uses") && !["auses", "ouses", "fuses", "cuses"].iter().any(|end| many.ends_with(end)) && many.len() > 4
 }
 
 /// One element of a collection: `part` of `parts`, `module` of `modulesByName`,
