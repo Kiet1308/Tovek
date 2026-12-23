@@ -89,10 +89,6 @@ pub(in crate::engine) struct Workspace {
     /// By value: the expression that waits for its reader.
     built: Vec<Id>,
     packs: Vec<Id>,
-    /// By variable: how many values it takes.
-    stores: Vec<u32>,
-    /// By variable: how many operations read it.
-    reads: Vec<u32>,
     /// By variable, in a function that has powers: the number it always is, or
     /// NaN.
     numbers: Vec<f64>,
@@ -113,7 +109,8 @@ pub(in crate::engine) struct Workspace {
     // ---- of the whole tree
     hints: hints::Hints,
     folded: folded::Folded,
-    /// Beside [`Tree::locals`]: the one function it ever holds.
+    /// Beside [`Tree::locals`], up to the last one that has any: the one
+    /// function it ever holds.
     holds: Vec<FnId>,
     /// Beside [`Tree::functions`]: the variable that holds it.
     holder: Vec<Local>,
@@ -163,6 +160,29 @@ impl Mark {
         work.again.retain(|function| function.index() < functions);
         work.tables.retain(|table| (table.2.0 as usize) < locals);
         work.hints.forget(Local(locals as u32));
+    }
+}
+
+/// How many values each variable takes and how many operations read it, once
+/// somebody asks.
+#[derive(Default)]
+pub(super) struct Counts {
+    known: bool,
+    all: Vec<(u32, u32)>,
+}
+
+impl Counts {
+    fn of(&mut self, ir: &Ir, plan: &Plan, var: VarId) -> (u32, u32) {
+        if !std::mem::replace(&mut self.known, true) {
+            self.all.clear();
+            self.all.resize(plan.vars.len(), (0, 0));
+            for (variable, value) in plan.variable.iter().zip(&ir.values).filter(|(variable, _)| variable.known()) {
+                let (stores, reads) = &mut self.all[variable.index()];
+                *stores += 1;
+                *reads += value.reads;
+            }
+        }
+        self.all[var.index()]
     }
 }
 
@@ -293,17 +313,7 @@ impl Builder<'_, '_> {
         work.built.resize(ir.values.len(), NONE);
         work.packs.clear();
         work.packs.resize(ir.packs.len(), NONE);
-        work.stores.clear();
-        work.stores.resize(plan.vars.len(), 0);
-        work.reads.clear();
-        work.reads.resize(plan.vars.len(), 0);
-        for (variable, value) in plan.variable.iter().zip(&ir.values) {
-            if variable.known() {
-                work.stores[variable.index()] += 1;
-                work.reads[variable.index()] += value.reads;
-            }
-        }
-        work.shape.once.clear();
+        work.shape.counts.known = false;
         work.shape.first = self.tree.exprs.len();
         work.numbers.clear();
         if program.proto(ir.proto()).ops.has(LOP_POWK) {
@@ -315,20 +325,14 @@ impl Builder<'_, '_> {
         let parameters = self.tree.bindings.len() as u32;
         self.first = Local(self.tree.locals.len() as u32);
         for (at, var) in plan.vars.iter().enumerate() {
-            let recorded = ir.ranges.get(var.range.index()).map_or(0, |range| range.name);
-            let local = Local(self.tree.locals.len() as u32);
             self.tree.locals.push(Variable {
-                debug: recorded,
+                debug: ir.ranges.get(var.range.index()).map_or(0, |range| range.name),
                 parameter: var.home == Home::Parameter,
                 loops: matches!(var.home, Home::Loop(_)),
                 invented: var.invented,
                 register: if var.invented { u8::MAX } else { var.reg.0 },
                 ..Variable::default()
             });
-            work.holds.push(NO_FUNCTION);
-            if work.reads[at] == 1 && work.stores[at] > 1 && recorded == 0 && !var.shared && !var.invented {
-                work.shape.once.push(local);
-            }
             if let Home::Before(op) = var.home {
                 let steps = ir.op(op).form == Form::Step;
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
@@ -357,7 +361,6 @@ impl Builder<'_, '_> {
             let local = match plan.variable.get(usize::from(reg)) {
                 Some(&var) if var.known() => Local(self.first.0 + var.0),
                 _ => {
-                    work.holds.push(NO_FUNCTION);
                     self.tree.locals.push(Variable { parameter: true, register: reg, ..Variable::default() });
                     Local(self.tree.locals.len() as u32 - 1)
                 }
@@ -902,7 +905,7 @@ impl Builder<'_, '_> {
         let mut lines = self.more;
         if self.since >= end || self.ir.lines.is_empty() {
         } else if self.plain {
-            lines.include(Lines::of(&self.ir.lines[self.since as usize..end as usize]));
+            lines.include(Lines::of(self.ir.lines, self.since as usize..end as usize));
         } else {
             for op in (self.ir.by_pc[self.since as usize].0..=self.op.0).map(OpId) {
                 if self.ir.block(self.ir.op(op).block).live {
@@ -926,6 +929,8 @@ impl Builder<'_, '_> {
         // the first and the last of several lies between them.
         let op = self.ir.op(op);
         let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
-        if first == last { Lines::at(first) } else { Lines::of(&[first, last]) }
+        let mut lines = Lines::at(first);
+        lines.include(Lines::at(last));
+        lines
     }
 }

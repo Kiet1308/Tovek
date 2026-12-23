@@ -151,15 +151,6 @@ impl Builder<'_, '_> {
     pub(super) fn value(&mut self, id: OpId) -> Id {
         let ir = self.ir;
         let op = ir.op(id);
-        match op.form {
-            Form::Plain => {}
-            Form::Restored(call) => return self.restored(id, call),
-            Form::Boolean(comparison) => {
-                let test = self.test(id);
-                return if comparison.negate { self.negate(test) } else { test };
-            }
-            _ => {}
-        }
         let word = Word::from(ir.word(id));
         // What the second operand is that the operation names itself.
         let named = usize::from(word.c);
@@ -183,6 +174,7 @@ impl Builder<'_, '_> {
                 let path = self.path(id, word);
                 return self.place(path, self.lines(id));
             }
+            LOP_CALL if let Form::Restored(call) = op.form => return self.restored(id, call),
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_MOVE => return self.read(id, 0),
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, self.lines(id)),
@@ -228,6 +220,10 @@ impl Builder<'_, '_> {
             LOP_IDIV | LOP_IDIVK => Binary::IDiv,
             LOP_MOD | LOP_MODK => Binary::Mod,
             LOP_POW | LOP_POWK => Binary::Pow,
+            _ if let Form::Boolean(comparison) = op.form => {
+                let test = self.test(id);
+                return if comparison.negate { self.negate(test) } else { test };
+            }
             _ => {
                 self.fail(id, "an operation that has no value");
                 return self.tree.leaf(Expr::Nil);
