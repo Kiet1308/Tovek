@@ -271,7 +271,9 @@ impl<'a> Side<'a> {
             _ if op.form == Form::Dead || !self.ir.block(op.block).live => false,
             LOP_CALL => !self.quiet(id),
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
-            _ => false,
+            // Only what is in a metatable, which globals and lists have none of.
+            LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => false,
+            _ => matches!(op.effect, Effect::Lookup | Effect::Store | Effect::Dynamic),
         }
     }
 

@@ -309,7 +309,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new(), held: Vec::new() }]
 }
 
 #[test]

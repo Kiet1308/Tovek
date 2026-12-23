@@ -138,8 +138,7 @@ pub(super) struct Walk<'x, 'a> {
     next: usize,
     /// Nothing asked yet about the expressions from here on.
     unseen: OpId,
-    /// Reading a variable that closures share is an event, so each operand is
-    /// looked at.
+    /// Closures share a variable, and reading that is an event, too.
     shares: bool,
 }
 
@@ -335,7 +334,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// Take the operands of an operation. Gives where the expression begins, if
     /// they were in order.
     fn gather(&mut self, id: OpId, op: &Op, act: Act) -> Result<OpId, Again> {
-        if !self.shares && let Some(start) = self.in_order(id, op, act) {
+        if let Some(start) = self.in_order(id, op, act) {
             return Ok(start);
         }
         self.look(id);
@@ -359,11 +358,16 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// Take them if they are what came to wait last, each above the one that is
     /// evaluated before it, and were made in the same way. Then the operations
     /// of each stand behind those of the one before, and behind what still waits.
+    /// Beside others, a shared variable or a copy of one can be read too early
+    /// or too late.
     fn in_order(&mut self, id: OpId, op: &Op, act: Act) -> Option<OpId> {
         if PARTICULAR.has(op.code) {
             return None;
         }
         let (mut top, mut start) = (self.top, id);
+        if self.shares && (op.reads.len() > 1 || op.consumes.known()) && self.reads_shared(op) {
+            return None;
+        }
         if op.consumes.known() {
             let producer = From::Op(self.ir.packs[op.consumes.index()].producer);
             let waiting = self.waiting(top).filter(|waiting| waiting.from == producer && waiting.start.known())?;
@@ -406,6 +410,13 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
         self.top = top;
         Some(start)
+    }
+
+    fn reads_shared(&self, op: &Op) -> bool {
+        self.ir.reads[op.reads.range()].iter().any(|&read| {
+            let variable = self.operand(read).0;
+            self.plan.var(variable).is_some_and(|var| var.shared)
+        })
     }
 
     /// Take an operand that is a variable, or that waits at the top.
