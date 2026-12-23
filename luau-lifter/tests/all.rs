@@ -60,6 +60,8 @@ mod deinline_local_tuple;
 mod deinline_outer_anchor;
 #[path = "deinline_specialized_shorter.rs"]
 mod deinline_specialized_shorter;
+#[path = "drawn_programs.rs"]
+mod drawn_programs;
 #[path = "duptable_template_refusal.rs"]
 mod duptable_template_refusal;
 #[path = "eager_operands.rs"]

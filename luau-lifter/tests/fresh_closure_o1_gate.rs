@@ -45,5 +45,5 @@ fn a_function_is_new_or_one_object_as_in_the_bytecode() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("local v2\nv2 = if tonumber(\"1\") == 1 then v[1] else v[2]\n"), "{source}");
     assert!(source.contains("local text = tostring(17)\n"), "{source}");
-    assert!(source.contains("[1] = fn, [2] = fn,") && source.matches("return 7").count() == 1, "{source}");
+    assert!(source.contains("[1] = fn,") && source.contains("[2] = fn,") && source.matches("return 7").count() == 1, "{source}");
 }

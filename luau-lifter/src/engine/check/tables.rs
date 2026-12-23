@@ -70,12 +70,13 @@ impl Checker<'_, '_> {
             self.late(id, 1)?;
         }
         // Nobody sees the store, but a key that is nil or no number raises.
-        let raises = self.ir.op(id).code == LOP_SETTABLE
-            && match self.constant(self.plan.operands(self.ir.op(id))[1]) {
-                None | Some(Plain::Nil) => true,
-                Some(Plain::Number(number)) => f64::from_bits(number).is_nan(),
-                Some(_) => false,
-            };
+        let raises = self.ir.op(id).code == LOP_SETTABLE && {
+            let key = self.plan.operands(self.ir.op(id))[1];
+            match (self.constant(key), self.ir.value(key).kind) {
+                (Some(Plain::Number(number)), _) => f64::from_bits(number).is_nan(),
+                (_, kind) => matches!(kind, Kind::Unknown | Kind::Nil | Kind::Number),
+            }
+        };
         if raises { self.happens(values::when(id) + 1, id) } else { Ok(()) }
     }
 

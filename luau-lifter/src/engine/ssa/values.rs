@@ -146,6 +146,9 @@ impl Builder<'_, '_> {
         self.ir.joins = self.ir.values.len() as u32;
         if !self.work.wanted.is_empty() {
             self.settle(width)?;
+        }
+        self.expose();
+        if !self.work.wanted.is_empty() {
             self.kinds();
         }
         self.landings();

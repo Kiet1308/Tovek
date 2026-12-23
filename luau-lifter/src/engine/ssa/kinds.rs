@@ -84,6 +84,57 @@ fn builtin_kind(id: u8) -> Kind {
 }
 
 impl Builder<'_, '_> {
+    /// A variable that a closure stores in holds anything once that is made,
+    /// and no value tells when it does: what was stored there says nothing.
+    pub(super) fn expose(&mut self) {
+        let ir = &self.ir;
+        let exposed = &mut self.work.exposed;
+        exposed.clear();
+        // By register: the first operation from which on it may be so.
+        let mut since: Vec<(Reg, u32)> = Vec::new();
+        for site in &ir.closures {
+            for (capture, slot) in ir.captures[site.captures.range()].iter().zip(self.program.slots(site.child)) {
+                if let Capture::Shared(value) = *capture
+                    && slot.written
+                {
+                    exposed.resize(ir.values.len(), false);
+                    exposed[value.index()] = true;
+                    let reg = ir.value(value).reg;
+                    if since.iter().all(|cell| cell.0 != reg) {
+                        since.push((reg, site.op.0));
+                    }
+                }
+            }
+        }
+        if since.is_empty() {
+            return;
+        }
+        let start = |block: BlockId| ir.block(block).ops.start;
+        // What stands above it in a loop is behind it on the next turn.
+        for edge in ir.edges.iter().filter(|edge| edge.target <= edge.source) {
+            for (_, since) in since.iter_mut().filter(|(_, since)| *since < ir.block(edge.source).ops.end) {
+                *since = (*since).min(start(edge.target));
+            }
+        }
+        for (at, value) in ir.values.iter().enumerate() {
+            let made = match value.definition {
+                Definition::Parameter => continue,
+                Definition::Result(op) => op.0,
+                Definition::Join { block, .. } => start(block),
+            };
+            exposed[at] |= since.iter().any(|&(reg, since)| reg == value.reg && since <= made);
+        }
+        for (value, _) in self.ir.values.iter_mut().zip(&self.work.exposed).filter(|(_, exposed)| **exposed) {
+            value.kind = Kind::Unknown;
+        }
+        for id in (0..self.ir.ops.len() as u32).map(OpId) {
+            let op = self.ir.op(id);
+            if DERIVED.has(op.code) && op.form != Form::Dead && self.ir.block(op.block).live {
+                self.kind(id);
+            }
+        }
+    }
+
     /// The kinds of the joins, and of what is made from them. A join takes the
     /// kind of the inputs from above; if those that come round a loop turn out
     /// to be of another, it is unknown, and all is done again.
@@ -100,7 +151,8 @@ impl Builder<'_, '_> {
                 while let Some(op) = waiting.next_if(|&op| self.ir.op(op).block < block) {
                     self.kind(op);
                 }
-                if rounds == 0 || self.ir.values[join].kind != Kind::Unknown {
+                let known = rounds == 0 && self.work.exposed.get(join) != Some(&true);
+                if known || self.ir.values[join].kind != Kind::Unknown {
                     let joins = self.ir.joins as usize..join;
                     self.ir.values[join].kind = self.met(join, |input| input.index() < made || joins.contains(&input.index()));
                 }
@@ -152,7 +204,8 @@ impl Builder<'_, '_> {
         }
         self.ir.ops[id.index()].effect = effect;
         for value in op.writes.range() {
-            self.ir.values[value].kind = kind;
+            let exposed = self.work.exposed.get(value) == Some(&true);
+            self.ir.values[value].kind = if exposed { Kind::Unknown } else { kind };
         }
     }
 

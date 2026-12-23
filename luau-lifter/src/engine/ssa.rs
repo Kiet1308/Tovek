@@ -691,6 +691,9 @@ pub(in crate::engine) struct Workspace {
     wanted: Vec<u32>,
     /// Operations whose kind may be known once those of the joins are.
     late: Vec<OpId>,
+    /// By value: a closure may have stored something else where it was; empty
+    /// if none can have.
+    exposed: Vec<bool>,
     /// The reads of joins, and who reads.
     loose: Vec<(u32, OpId)>,
     /// By register: the recorded variable in it.
