@@ -21,7 +21,7 @@ mod restore;
 mod tests;
 mod values;
 
-use super::program::{self, NOWHERE, Ops, Program, Range, comparison, opcode};
+use super::program::{self, NOWHERE, Ops, Program, Range, Slot, comparison, opcode};
 use crate::{
     deserializer::{constant::Constant, function::Function},
     instruction::Instruction,
@@ -717,9 +717,7 @@ pub(in crate::engine) struct Workspace {
     written: Vec<Option<Registers>>,
     carried: Vec<Registers>,
     part: Vec<u32>,
-    /// By block and register: what it holds, at the end of the block once that
-    /// is done.
-    held: Vec<values::Held>,
+    regs: values::Registry,
     // ---- values
     meetings: Vec<values::Meeting>,
     /// Those of them something reads.
@@ -765,11 +763,7 @@ struct Builder<'x, 'a> {
     block: BlockId,
     op: OpId,
     pc: Pc,
-    /// Of what it makes, as far as the code alone tells.
-    kind: Kind,
-    /// [`Workspace::held`], and where the registers of the block are in it.
-    held: Vec<values::Held>,
-    start: usize,
+    regs: values::Registry,
     /// The call whose copy comes next.
     next_copy: usize,
     /// The library call whose fast path came last.
@@ -778,8 +772,11 @@ struct Builder<'x, 'a> {
     open: Option<values::Open>,
     /// An operation read a register that holds nothing.
     unset: Option<Fault>,
-    /// Which bits of [`decode::Usual::more`] count here.
-    telling: u8,
+    /// The library function the operation at hand calls, or loads to call it.
+    builtin: Option<u8>,
+    slots: &'a [Slot],
+    /// See [`super::program::Proto::loads_library`].
+    library: bool,
 }
 
 /// Build one function, with `restored` calls in place of the code Luau copied.
@@ -823,14 +820,14 @@ pub(in crate::engine) fn build<'a>(
         block: BlockId(0),
         op: OpId::NONE,
         pc: Pc(0),
-        kind: Kind::Unknown,
-        held: Vec::new(),
-        start: 0,
+        regs: Default::default(),
         next_copy: 0,
         fast: None,
         open: None,
         unset: None,
-        telling: 0,
+        builtin: None,
+        slots: program.slots(proto),
+        library: program.proto(proto).loads_library,
         entry: false,
     };
     builder.jumps()?;
