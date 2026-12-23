@@ -776,12 +776,21 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if let Some(copy) = self.longest((id, side, false), (here, here), true, false, starts, scratch)
                 && (here.0..copy.found.end.0).all(|op| copied(OpId(op)).is_none())
                 && !copy.found.results.iter().any(|result| result.1.known() && of_another(result.1))
-                && !(made.contains(&ir.recorded(here)) && moves(self, copy.helper))
+                && !(made.contains(&ir.recorded(here)) && (moves(self, copy.helper) || self.made_on(id, side, copy.helper, here)))
             {
                 op = copy.found.end;
                 copies.push(copy);
             }
         }
+    }
+
+    /// Whether the caller makes a function on the line of an operation. What it
+    /// loads there may be an argument: `(function(x) return x + 2 end)(1)`.
+    fn made_on(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
+        let ir = &side.ir;
+        self.site(helper).is_some_and(|site| {
+            site.home == caller && ir.recorded(ir.by_pc[site.pc.index()]) == ir.recorded(op)
+        })
     }
 
     /// The function that explains the most of the code from an operation on.
