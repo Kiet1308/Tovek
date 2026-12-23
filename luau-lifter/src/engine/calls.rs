@@ -25,15 +25,15 @@ mod tests;
 use super::{
     CallFrames,
     decide::framed,
-    lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
+    stages::{Stage, timed},
 };
 use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
-use side::{Held, Side};
+use side::{Held, Side, Taken};
 use start::{Needs, Operand, Shape, Start, Starts, Walk, calls_out, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
@@ -367,7 +367,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             helpers.iter_mut().zip(seen).for_each(|(helper, seen)| *helper &= !seen);
         }
         let starts_of = |this: &Self, id: ProtoId, side: &Side<'_>, again| {
-            let mut starts = this.shape(id, side, again).starts(side, id);
+            let mut starts = this.shape(id, side, again).starts(side, &|| this.marks(id), id);
             if lines {
                 starts.retain(|start| program.is_shared(start.line, id));
             } else {
@@ -559,7 +559,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let Some(home) = self.raw(creation.home) else { return false };
             let ir = &home.ir;
             let made = ir.by_pc[creation.pc.index()];
-            ir.op(made).closure.known() && self.stays(home, ValueId(ir.op(made).writes.start), made)
+            let value = ValueId(ir.op(made).writes.start);
+            ir.op(made).closure.known() && home.captured(value) != Taken::Shared && self.stays(home, value, made)
         })
     }
 
@@ -591,7 +592,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 None => {}
             }
         }
-        (ir.op(reader).code == LOP_SETTABLEKS && stored == value && self.stays(home, table, last))
+        let kept = home.captured(table) != Taken::Shared && self.stays(home, table, last);
+        (ir.op(reader).code == LOP_SETTABLEKS && stored == value && kept)
             .then(|| (ir.op(maker).pc, name as u32 - 1, ir.op(last).pc))
     }
 
@@ -599,7 +601,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn stays(&self, home: &Side<'_>, value: ValueId, behind: OpId) -> bool {
         let ir = &home.ir;
         // Closures capture variables, and what nothing reads was one.
-        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || home.captured(value) {
+        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || home.captured(value) != Taken::Never {
             return true;
         }
         let reg = ir.value(value).reg.0;
@@ -799,8 +801,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut best: Option<Copy<'l>> = None;
         let mut tried = ProtoId::NONE;
         let line = side.ir.recorded(here);
-        let own = if bare { [0; 3] } else { prints(side, here, self.marks(id)) };
-        let mut known = false;
+        let own = if bare { [0; 3] } else { prints(side, here, &|| self.marks(id)) };
+        self.ahead.clear();
         let (mut turns, mut alike) = (0, Vec::new());
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
@@ -825,18 +827,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     None => self.raw(start.helper).map(|side| side as &Side<'_>),
                 };
             let Some(helper) = helper else { continue };
-            if !bare {
-                if !std::mem::replace(&mut known, true) {
-                    let mut ahead = std::mem::take(&mut self.ahead);
-                    places(side, here, (self.marks(id), self.functions(id, again)), &mut ahead);
-                    self.ahead = ahead;
-                }
-                let has = Needs { home, vectors, ..Needs::default() };
-                let shape = self.known[start.helper.index()].shapes[usize::from(again)].get().expect("it has starts");
-                if !shape.goes_on(helper, start, has, &self.ahead, &mut self.walk) {
-                    note(&mut alike);
-                    continue;
-                }
+            // Nearly every place on the line of a function is a copy of it. Without
+            // lines nearly none is.
+            let has = Needs { home, vectors, ..Needs::default() };
+            if !self.lines && !bare && !self.goes_on((id, side, here), helper, start, has, again) {
+                note(&mut alike);
+                continue;
             }
             // A function of a table that only calls another one says nothing new.
             let own = |op: OpId| {
@@ -847,11 +843,18 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             {
                 continue;
             }
-            tried = start.helper;
+            let last = std::mem::replace(&mut tried, start.helper);
             note(&mut alike);
-            let Some(first) = begin(side, here, start.loops, after) else { continue };
             let kind = (start.loops != 0, bare);
-            let Some(found) = self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch) else { continue };
+            let found = begin(side, here, start.loops, after)
+                .and_then(|first| self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch));
+            let Some(found) = found else {
+                // It may be one that starts with another operation.
+                if self.lines && !bare && !self.goes_on((id, side, here), helper, start, has, again) {
+                    tried = last;
+                }
+                continue;
+            };
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -877,6 +880,25 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
         }
         best
+    }
+
+    /// See [`Shape::goes_on`].
+    fn goes_on(
+        &mut self,
+        (id, side, here): (ProtoId, &Side<'_>, OpId),
+        helper: &Side<'_>,
+        start: &start::Start,
+        has: Needs,
+        again: bool,
+    ) -> bool {
+        let (mut ahead, mut walk) = (std::mem::take(&mut self.ahead), std::mem::take(&mut self.walk));
+        if ahead.is_empty() {
+            places(side, here, (&|| self.marks(id), self.functions(id, again)), &mut ahead);
+        }
+        let shape = self.known[start.helper.index()].shapes[usize::from(again)].get().expect("it has starts");
+        let goes_on = shape.goes_on((helper, &|| self.marks(start.helper)), start, has, &ahead, &mut walk);
+        (self.ahead, self.walk) = (ahead, walk);
+        goes_on
     }
 
     fn compare<'l>(
@@ -960,14 +982,15 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
-            return made(side, named).is_some_and(|made| side.dominates(made, op));
+            return made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
         }
         let mut inner = caller;
         loop {
             let Some(&site) = self.site(inner) else { return false };
             if site.home == creation.home {
                 let Some(home) = self.raw(site.home) else { return false };
-                return made(home, named).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
+                return made(home, named).zip(made(home, site.pc))
+                    .is_some_and(|(made, site)| home.dominates(made, site) && home.reaches(made, site));
             }
             inner = site.home;
         }
@@ -1031,7 +1054,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     _ => Some(Operand::Any),
                 }).collect())
             });
-            Box::new(Shape::new(side, (self.marks(id), self.functions(id, again)), own.unwrap_or_default()))
+            Box::new(Shape::new(side, self.functions(id, again), own.unwrap_or_default()))
         })
     }
 
@@ -1193,7 +1216,7 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId, reader: OpId)
         };
         // It may have been moved to where the caller wants it.
         let landed = |of: ValueId| {
-            of == value || ir.maker(of).is_some_and(|maker| ir.op(maker).code == LOP_MOVE && ir.operands(maker)[0] == value)
+            of == value || of.known() && ir.maker(of).is_some_and(|maker| ir.op(maker).code == LOP_MOVE && ir.operands(maker)[0] == value)
         };
         if let Some(&(reg, _)) = found.results.iter().find(|result| landed(result.1)) {
             return Some(ssa::Place::Made { pc: ir.op(found.start).pc, reg });

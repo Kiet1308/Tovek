@@ -34,6 +34,12 @@ function M.paid(list, paid)
 		if item.price <= 0 then continue end
 		paid(item)
 	end
+	for _, item in list do
+		if item:IsA("Tool") then
+			if item.price <= 0 then continue end
+			paid(item)
+		end
+	end
 end
 
 return M

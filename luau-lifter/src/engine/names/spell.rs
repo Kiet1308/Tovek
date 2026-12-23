@@ -380,9 +380,10 @@ impl Speller<'_, '_> {
     }
 }
 
-/// `part2` for `part`, `vector2_2` for `vector2`.
+/// `part2` for `part`, `vector2_2` for `vector2`, and `vector_2` for the
+/// second `vector`: `vector2` would be a type.
 fn counted(pool: &mut Pool, base: Word, number: u32) -> Word {
-    let digits = pool.is(base, COUNTED);
+    let digits = pool.is(base, COUNTED) || matches!(base, w::vector | w::udim);
     let word = pool.draft(|pool, name| {
         name.push_str(pool.str(base));
         if digits {

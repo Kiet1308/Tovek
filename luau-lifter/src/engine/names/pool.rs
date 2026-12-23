@@ -446,6 +446,14 @@ impl Pool {
         }
     }
 
+    /// The same once there are more than a script has: what is derived from a
+    /// word is the same in all of them.
+    pub fn forget_many(&mut self) {
+        if self.words.len() > 1024 {
+            self.forget();
+        }
+    }
+
     fn entry(&self, word: Word) -> &Entry {
         match word.known() {
             Some(at) => &WORDS[at],

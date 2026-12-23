@@ -8,11 +8,24 @@ use crate::{deserializer::constant::Constant, instruction::Word};
 /// So many `nil` can stand between two items of a list.
 const GAP: usize = 255;
 
+/// Whether the store of an entry can be noticed: nobody sees the table yet, but a
+/// key that is nil or no number raises.
+pub(super) fn raises(checker: &Checker<'_, '_>, entry: OpId) -> bool {
+    let op = checker.ir.op(entry);
+    op.code == LOP_SETTABLE && {
+        let key = checker.plan.operands(op)[1];
+        match (checker.constant(key), checker.ir.value(key).kind) {
+            (Some(Plain::Number(number)), _) => f64::from_bits(number).is_nan(),
+            (_, kind) => matches!(kind, Kind::Unknown | Kind::Nil | Kind::Number),
+        }
+    }
+}
+
 impl Checker<'_, '_> {
     /// A table constructor, evaluated for an operation behind its last entry.
     /// Nobody can see the table before that: whoever reads it reads this value,
     /// and that is either here or in the variable it is stored in after it.
-    pub(super) fn literal(&mut self, id: LiteralId, table: OpId, reader: OpId) -> Result<(), Fault> {
+    pub(super) fn literal(&mut self, id: LiteralId, table: OpId, reader: OpId) -> Proof {
         let plan = self.plan;
         let Some(&Literal { table: own, last, entries }) = plan.literals.get(id.index()) else {
             return self.fault(table, "a literal the plan does not have");
@@ -60,7 +73,7 @@ impl Checker<'_, '_> {
     }
 
     /// `name = value`, `[key] = value`.
-    fn entry(&mut self, id: OpId) -> Result<(), Fault> {
+    fn entry(&mut self, id: OpId) -> Proof {
         self.runs(id)?;
         let mut late = false;
         for at in 1..self.ir.op(id).reads.len() {
@@ -69,38 +82,35 @@ impl Checker<'_, '_> {
         if late {
             self.late(id, 1)?;
         }
-        // Nobody sees the store, but a key that is nil or no number raises.
-        let raises = self.ir.op(id).code == LOP_SETTABLE && {
-            let key = self.plan.operands(self.ir.op(id))[1];
-            match (self.constant(key), self.ir.value(key).kind) {
-                (Some(Plain::Number(number)), _) => f64::from_bits(number).is_nan(),
-                (_, kind) => matches!(kind, Kind::Unknown | Kind::Nil | Kind::Number),
-            }
-        };
-        if raises { self.happens(values::when(id) + 1, id) } else { Ok(()) }
+        if raises(self, id) { self.happens(values::when(id) + 1, id) } else { Ok(()) }
     }
 
     /// Items of the list, behind `listed` others.
-    fn items(&mut self, id: OpId, listed: usize) -> Result<usize, Fault> {
-        let first = (self.ir.word(id).aux as usize).wrapping_sub(1);
-        if first < listed || first - listed > GAP {
-            return self.fault(id, "a SETLIST index far past the array its constructor fills");
-        }
+    fn items(&mut self, id: OpId, listed: usize) -> Proof<usize> {
+        let listed = self.listed(id, listed)?;
         self.runs(id)?;
-        let count = self.ir.op(id).reads.len() - 1;
-        for at in 1..=count {
+        for at in 1..self.ir.op(id).reads.len() {
             self.operand(id, at)?;
         }
         if self.ir.op(id).consumes.known() {
             self.open(id)?;
         }
-        Ok(first + count)
+        Ok(listed)
+    }
+
+    /// How many items there are with those of a SETLIST behind `before` others.
+    pub(super) fn listed(&self, id: OpId, before: usize) -> Proof<usize> {
+        let first = (self.ir.word(id).aux as usize).wrapping_sub(1);
+        if first < before || first - before > GAP {
+            return self.fault(id, "a SETLIST index far past the array its constructor fills");
+        }
+        Ok(first + self.ir.op(id).reads.len() - 1)
     }
 
     /// The entries of a table made from a template are written in its order, so
     /// they have to be stored in that order. One that is there already can be
     /// stored again: it is written a second time, where it is stored.
-    fn template(&self, table: OpId, entry: OpId, from: usize) -> Result<usize, Fault> {
+    pub(super) fn template(&self, table: OpId, entry: OpId, from: usize) -> Proof<usize> {
         let Some(Constant::String(name)) = self.key(entry) else {
             return self.fault(entry, "an entry the template has no place for");
         };
@@ -135,7 +145,7 @@ impl Checker<'_, '_> {
     /// Luau makes a table as large as its literal says, and `pairs` goes over
     /// it by where the keys lie. So the hash part has to be the one the entries
     /// ask for.
-    fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Result<(), Fault> {
+    pub(super) fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
         let Word { b, aux: array, .. } = self.ir.word(table);
         if keyed == 0 {
             return Ok(());
@@ -170,10 +180,10 @@ impl Checker<'_, '_> {
 
     /// `base[key] op= value`: the base and the key are evaluated once, then the
     /// old value is read, then the operand.
-    pub(super) fn compound(&mut self, id: OpId, read: OpId) -> Result<(), Fault> {
+    pub(super) fn compound(&mut self, id: OpId, read: OpId) -> Proof {
         let (ir, plan) = (self.ir, self.plan);
         let bad = "no compound assignment";
-        let (store, load) = (ir.op(id), *ir.ops.get(read.index()).ok_or(ir.op(id).pc.fault(bad))?);
+        let (store, Some(&load)) = (ir.op(id), ir.ops.get(read.index())) else { return self.fault(id, bad) };
         let same_word = match (store.code, load.code) {
             (LOP_SETTABLE, LOP_GETTABLE) | (LOP_SETUPVAL, LOP_GETUPVAL) => true,
             (LOP_SETTABLEKS, LOP_GETTABLEKS) | (LOP_SETGLOBAL, LOP_GETGLOBAL) => {
@@ -248,7 +258,7 @@ impl Checker<'_, '_> {
 
     /// `a, t.b = x, y` or `a, t.b = f()`: tables and keys, then the values, then
     /// the stores from left to right.
-    pub(super) fn multiple(&mut self, id: OpId, at: u32) -> Result<(), Fault> {
+    pub(super) fn multiple(&mut self, id: OpId, at: u32) -> Proof {
         let (ir, plan) = (self.ir, self.plan);
         let Some(&Multiple { stores, call }) = plan.multiples.get(at as usize) else {
             return self.fault(id, "an assignment the plan does not have");

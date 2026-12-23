@@ -1,7 +1,8 @@
 //! The words the rules know, as numbers: `w::Parent` is the word `Parent`. One
 //! that a rule wants to use stands here; the compiler tells if it does not.
 
-#![allow(non_upper_case_globals)]
+// The keywords are known whether a rule names one or not.
+#![allow(dead_code, non_upper_case_globals)]
 
 use super::pool::Word;
 
@@ -151,7 +152,8 @@ vocabulary! {
     __len, __iter, __unm, __close, getDerivedStateFromProps, validateProps, Module,
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
-    Every, Any, All, Find, FindIndex, Partition,
+    Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
+    playSound, assetIds, vector2,
     ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
 }
 

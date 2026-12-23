@@ -1,17 +1,20 @@
-//! Only this module can admit a decoded chunk into the recovery pipeline.
+//! The way in: a script is read here, and refused if Luau could not have
+//! written it. No later stage looks for that again.
 
 mod graph;
+mod guards;
 
 use super::{
     Limits, budget,
-    lab::stages::{Stage, timed},
-    program::{Facts, facts},
+    program::{Facts, GUARDED, Refused, facts},
+    stages::{Stage, timed},
 };
 use crate::{
     DecompileDiagnostic, DecompileFailure,
     deserializer::{self, bytecode::Bytecode, chunk::Chunk},
 };
 pub(crate) use graph::validate_graph;
+pub(super) use guards::Guarded;
 
 /// A chunk Luau could have written, and what the check of it saw.
 pub(super) struct VerifiedChunk<'a> {
@@ -44,11 +47,17 @@ impl<'a> Input<'a> {
         }
         let decoded = timed(Stage::Read, || deserializer::deserialize(bytes, key))
             .map_err(|err| rejected("invalid_encoding", format!("deserialize: {err}")))?;
-        let chunk = match decoded {
+        let mut chunk = match decoded {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        let facts = timed(Stage::Facts, || facts(&chunk)).map_err(|refused| rejected(refused.code, refused.message))?;
+        let facts = timed(Stage::Facts, || match facts(&chunk) {
+            Err(refused) if refused.code == GUARDED => {
+                let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
+                Ok(Facts { guarded, ..facts(&chunk)? })
+            }
+            other => other,
+        }).map_err(|refused| rejected(refused.code, refused.message))?;
         facts.expansion.admit(limits)?;
         Ok(Self::Program(VerifiedChunk { chunk, facts }))
     }

@@ -56,6 +56,7 @@ import struct
 import subprocess
 import sys
 
+from check_bench_runtime import VECTOR3
 from expected_refusals import OPEN_CALL_ORDER_REFUSAL, refusal_outcome_matches
 
 VERSION = "typed-families-v3"
@@ -147,7 +148,8 @@ return function(input, flip)
 end
 '''
 
-DRIVER = r'''for _, input in {-3, -0.0, 0, 2.5, 1 / 0, 0 / 0} do
+DRIVER = VECTOR3 + r'''
+for _, input in {-3, -0.0, 0, 2.5, 1 / 0, 0 / 0} do
     for _, flip in {false, true} do
         print(f(input, flip))
     end
@@ -156,6 +158,9 @@ end
 
 FAMILIES = ("arithmetic", "capture", "metamethod", "method", "multret", "table", "control", "closure",
             "deinline", "shadow", "frames", "pressure")
+# What Luau does not promise between levels: which calls have a frame of their
+# own, and which closures are one object.
+LEVEL_FAMILIES = ("frames", "closure-identity")
 
 # Drawn independently of FAMILIES, each with this chance, from the seed's
 # own capture stream (see `Generator.capture_units`).
@@ -210,14 +215,18 @@ class ChunkUnit(list):
 
 
 class Generator:
-    def __init__(self, seed):
+    """With a `size` the program is one for `dix.py`: `size` parts instead of
+    one, and none of LEVEL_FAMILIES."""
+
+    def __init__(self, seed, size=None):
+        self.size = size
         self.rng = random.Random(seed)
         # A second stream: drawing the capture families never shifts `rng`.
         self.capture_rng = random.Random(f"capture-families:{seed}")
         # A third, for the de-inline families: it shifts neither.
         self.deinline_rng = random.Random(f"deinline-families:{seed}")
         count = self.rng.randint(1, 4)
-        self.families = set(self.rng.sample(FAMILIES, count))
+        self.families = set(self.rng.sample([f for f in FAMILIES if not size or f not in LEVEL_FAMILIES], count))
         self.locals = []  # numeric locals in scope: list of scopes
         self.loop_depth = 0
         self.counter = 0
@@ -687,7 +696,7 @@ class Generator:
                     self.service_handle, self.constant_args)
         units = []
         for family, build in zip(DEINLINE_FAMILIES, builders):
-            if rng.random() < DEINLINE_CHANCE:
+            if rng.random() < DEINLINE_CHANCE and not (self.size and family in LEVEL_FAMILIES):
                 self.families.add(family)
                 units += build()
         return units
@@ -927,6 +936,9 @@ class Generator:
         self.locals.append([])
         for _ in range(self.rng.randint(4, 10)):
             units.append(self.statement(3))
+        for _ in range((self.size or 1) - 1):
+            units.append(self.unit(self.block(3, self.rng.randint(4, 10))))
+            units += self.capture_units() + self.deinline_units()
         tail = []
         if self.has("deinline"):
             tail.append(self.inline_copies())
@@ -940,8 +952,8 @@ class Generator:
                 for unit in units]
 
 
-def generate(seed):
-    generator = Generator(seed)
+def generate(seed, size=None):
+    generator = Generator(seed, size)
     return generator.program(), sorted(generator.families)
 
 

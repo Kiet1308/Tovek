@@ -131,12 +131,30 @@ struct Cell {
     written: Last,
 }
 
+/// What happens to the registers closures share, in order.
+struct Shares {
+    /// The operations that end their variables, and from which register on.
+    closes: Vec<(u32, Reg)>,
+    /// By register, the operations that store in it.
+    stores: Vec<(Reg, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Taken {
+    Never,
+    Copied,
+    /// With its variable, which something stores in: Luau copies no function
+    /// that is in one, and the name may mean another function by then.
+    Shared,
+}
+
 pub(super) struct Side<'a> {
     pub ir: Ir<'a>,
     program: &'a Program<'a>,
     /// The registers closures share, and whether one of them stores in it: no
     /// call changes the others.
     cells: Vec<(Reg, bool, OnceCell<Cell>)>,
+    told: OnceCell<Shares>,
     noise: OnceCell<Last>,
     /// By block: the start of the loop around it, or of the next one out if it
     /// starts one itself.
@@ -145,7 +163,7 @@ pub(super) struct Side<'a> {
     /// passes it for stand right behind it, and the end of those.
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
-    captured: OnceCell<Vec<bool>>,
+    captured: OnceCell<Vec<Taken>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
     /// By operation: whether it runs while the items of a list are made.
@@ -167,7 +185,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
+        Self { ir, program, cells, told: OnceCell::new(), noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -187,27 +205,34 @@ impl<'a> Side<'a> {
         let (.., cell) = self.cells.iter().find(|cell| cell.0 == reg)?;
         Some(cell.get_or_init(|| {
             let ir = &self.ir;
-            let ops = 0..ir.ops.len() as u32;
-            let closes = |op: u32| matches!(ir.op(OpId(op)).effect, Effect::Close(from) if from <= reg);
-            let captures = |op: u32| {
-                let captures = self.captures(OpId(op));
-                captures.iter().any(|capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg))
-            };
-            let captured = ops.clone().filter_map(|op| match captures(op) {
-                true => Some((op, 1)),
-                false => closes(op).then_some((op, 0)),
-            });
-            let written = ir.values[..ir.joins as usize].iter().filter(|value| value.reg == reg);
-            let written = written.filter_map(|value| match value.definition {
-                Definition::Result(op) => Some(op.0),
-                _ => None,
-            });
+            let Shares { closes, stores } = self.told.get_or_init(|| self.look_at_shared());
+            let closes = || closes.iter().filter(|close| close.1 <= reg).map(|close| close.0);
+            let shared = |capture: &Capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg);
+            let captures = ir.closures.iter().filter(|site| ir.captures[site.captures.range()].iter().any(shared));
+            let mut captured: Vec<(u32, u32)> = captures.map(|site| (site.op.0, 1)).chain(closes().map(|op| (op, 0))).collect();
+            captured.sort_unstable();
+            let first = stores.partition_point(|store| store.0 < reg);
+            let written = stores[first..].iter().take_while(|store| store.0 == reg).map(|store| store.1);
             Cell {
-                captured: Last::any(ir, captured.collect()),
-                closed: Last::of(ir, self.around(), ops.filter(|&op| closes(op))),
+                captured: Last::any(ir, captured),
+                closed: Last::of(ir, self.around(), closes()),
                 written: Last::of(ir, self.around(), written),
             }
         }))
+    }
+
+    fn look_at_shared(&self) -> Shares {
+        let ir = &self.ir;
+        let mut shared = [false; 256];
+        self.cells.iter().for_each(|cell| shared[usize::from(cell.0.0)] = true);
+        let close = |(op, at): (&Op, u32)| if let Effect::Close(from) = op.effect { Some((at, from)) } else { None };
+        let store = |value: &Value| match value.definition {
+            Definition::Result(op) if shared[usize::from(value.reg.0)] => Some((value.reg, op.0)),
+            _ => None,
+        };
+        let mut stores: Vec<(Reg, u32)> = ir.values[..ir.joins as usize].iter().filter_map(store).collect();
+        stores.sort_unstable();
+        Shares { closes: ir.ops.iter().zip(0..).filter_map(close).collect(), stores }
     }
 
     /// The loops, inner ones first: each is the blocks from which control gets to
@@ -444,13 +469,26 @@ impl<'a> Side<'a> {
         (start..end).contains(&below[then_block.index()].0)
     }
 
-    /// Whether some closure of the function has a value.
-    pub fn captured(&self, value: ValueId) -> bool {
+    /// Whether the scope of what an operation makes may reach to another one: a
+    /// variable of a loop is not there behind it.
+    pub fn reaches(&self, made: OpId, to: OpId) -> bool {
+        let around = self.around();
+        let block = self.ir.op(made).block;
+        let head = |block: BlockId| self.ir.entries(block).iter().any(|edge| self.ir.edges[edge.index()].source >= block);
+        let lasting = if head(block) { block.0 } else { around[block.index()] };
+        let within = |&at: &u32| (around[at as usize] != NONE).then_some(around[at as usize]);
+        lasting == NONE || std::iter::successors(Some(self.ir.op(to).block.0), within).any(|at| at == lasting)
+    }
+
+    /// How the closures of the function have a value.
+    pub fn captured(&self, value: ValueId) -> Taken {
         self.captured.get_or_init(|| {
-            let mut captured = vec![false; self.ir.values.len()];
+            let mut captured = vec![Taken::Never; self.ir.values.len()];
             for capture in &self.ir.captures {
-                if let Capture::Value(value) | Capture::Shared(value) = *capture {
-                    captured[value.index()] = true;
+                match *capture {
+                    Capture::Value(value) => captured[value.index()] = Taken::Copied,
+                    Capture::Shared(value) => captured[value.index()] = Taken::Shared,
+                    Capture::Parent(_) => {}
                 }
             }
             captured

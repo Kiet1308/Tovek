@@ -604,7 +604,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             return match ir.restored[at as usize].callee {
                 Callee::Made(pc) => Some((ir.proto(), pc)),
                 Callee::Outer { home, pc } => Some((home, pc)),
-                Callee::Own => None,
             };
         }
         let held = self.caller.read(ir.operands(call)[0], self.caller.before(call));
@@ -1139,7 +1138,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 
     /// Go on with a block of the function once every way into it is known.
     fn merge(&mut self, world: u32, block: BlockId) -> Option<(OpId, Spot)> {
-        let ir = &self.helper.ir;
         if self.now.world != world {
             // Loops from here on are met anew.
             self.now.world = world;

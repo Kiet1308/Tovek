@@ -52,6 +52,18 @@ impl Namer<'_> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
+        if best.rank() == 0 && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) && binding.has(any(&[Kind::Tested])) {
+            // `local ok, text = load() if ok then`.
+            let mut stores = self.stores(local);
+            let several = |used: Use| {
+                used.has(RESULT)
+                    && used.slot == 0
+                    && matches!(self.tree.stmts[used.other.index()], Stmt::Declare { names, .. } if names.len > 1)
+            };
+            if stores.next().is_some_and(several) && stores.next().is_none() {
+                best.offer(w::success, 33);
+            }
+        }
         if best.rank() == 0
             && binding.stores != 0
             && self.stores(local).all(|store| !store.has(RESULT) && self.is_truth(store.node, 0))
@@ -146,6 +158,10 @@ impl Namer<'_> {
                     _ => own::name(self, store.node),
                 }
             };
+            // What stands in for a thing that is not there.
+            if own.is_none() && self.is(store.node) == Is::Table {
+                continue;
+            }
             sources += 1;
             compared |= matches!(self.is(store.node), Is::Binary(Binary::Equal, ..));
             match (own, found) {
@@ -417,6 +433,8 @@ impl Namer<'_> {
             }
             Expr::Unary { op: Unary::Minus, value } if is(value) => Some(Step::Same),
             Expr::Field { base, .. } | Expr::Index { base, .. } if is(base) => Some(Step::Same),
+            // `if type(x) == "function" then x = x() end`
+            Expr::Call { callee, .. } if is(callee) => Some(Step::Same),
             Expr::Call { .. } => {
                 let arguments = self.arguments(store.node);
                 let at = arguments.iter().position(|&argument| is(argument))?;
@@ -823,6 +841,14 @@ impl Namer<'_> {
         {
             best.offer(w::SELF, 59);
         }
+        // A record that changes.
+        if !functions
+            && items.len() > 1
+            && binding.has(any(&[Kind::FieldSet]))
+            && items.iter().all(|item| matches!(item.key, Key::Name(_)))
+        {
+            best.offer(w::state, 26);
+        }
         // `{ __mode = "k" }` is a metatable and no class.
         if (functions || empty) && self.is_class(local) || empty && binding.has(any(&[Kind::Receiver])) {
             best.offer(w::class, 34);
@@ -837,6 +863,13 @@ impl Namer<'_> {
             {
                 best.offer(name, 97);
             }
+        }
+        // `{ "rbxassetid://1", "rbxassetid://2" }`.
+        let asset = |namer: &mut Self, item: &Item| {
+            item.key == Key::Next && namer.string(item.value).is_some_and(|text| namer.pool.str(text).starts_with("rbxassetid://"))
+        };
+        if items.len() > 1 && items[..items.len().min(4)].iter().all(|item| asset(self, item)) {
+            best.offer(w::assetIds, 35);
         }
         self.filled(local, items, best);
     }
@@ -911,8 +944,10 @@ impl Namer<'_> {
         if values == Agreed::On(Fill::Connection) {
             best.offer(w::connections, 47);
         }
+        // Any key may be a text.
+        let key = word(keys).filter(|&key| key != w::text);
         if truths == fills {
-            match word(keys) {
+            match key {
                 Some(key) => {
                     let name = self.pool.str(key).to_owned() + "Set";
                     best.offer(self.pool.word(&name), 44)
@@ -925,7 +960,7 @@ impl Namer<'_> {
             let ends = |key: Word| {
                 self.pool.str(many).to_ascii_lowercase().ends_with(&self.pool.str(key).to_ascii_lowercase())
             };
-            match word(keys).filter(|&key| key != value && !ends(key)) {
+            match key.filter(|&key| key != value && !ends(key)) {
                 Some(key) => {
                     let name = format!("{}By{}", self.pool.str(many), words::capitalized(self.pool.str(key)));
                     best.offer(self.pool.word(&name), 47)

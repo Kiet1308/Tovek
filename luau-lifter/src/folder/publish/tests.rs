@@ -1,11 +1,10 @@
 use super::*;
 use crate::folder::{
-    process::Outcome,
-    tests::{TestDir, process_one, process_one_with_analysis},
+    process::{Done, Outcome},
+    tests::{TestDir, process_one},
     work::WorkKind,
 };
 use base64::prelude::*;
-use luau_lifter::DecompileOptions;
 
 #[test]
 fn outputs_are_written_only_where_they_differ() {
@@ -132,7 +131,7 @@ fn parent_junction_swap_cannot_redirect_raw_fallback_or_empty_publication() {
     }
 
     for work in &work {
-        let outcome = process_one(work, 1, &mut Vec::new(), false, DecompileOptions::default());
+        let outcome = process_one(work, None).outcome;
         assert!(
             matches!(outcome, Outcome::Fail(_)),
             "{} unexpectedly published through swapped parent",
@@ -289,14 +288,7 @@ fn analysis_empty_raw_output_replaces_a_hardlink_without_truncating_its_target()
         volt_export: None,
     };
 
-    let (outcome, entry, unavailable, source_written) = process_one_with_analysis(
-        &work,
-        1,
-        &mut Vec::new(),
-        false,
-        DecompileOptions::default(),
-        &temp.0.join("out/.tovek-analysis"),
-    );
+    let Done { outcome, entry, unavailable, record } = process_one(&work, Some(&temp.0.join("out/.tovek-analysis")));
 
     assert!(
         matches!(outcome, Outcome::Skipped),
@@ -309,7 +301,7 @@ fn analysis_empty_raw_output_replaces_a_hardlink_without_truncating_its_target()
     );
     assert!(entry.is_none());
     assert!(unavailable.is_none());
-    assert!(source_written.is_some());
+    assert!(record.is_some());
     assert_eq!(std::fs::read(&output).unwrap(), b"");
     assert_eq!(std::fs::read(&target).unwrap(), b"attacker-owned content");
     let mut original_content = String::new();
@@ -344,19 +336,12 @@ fn analysis_empty_raw_output_replaces_a_symlink_without_truncating_its_target() 
         volt_export: None,
     };
 
-    let (outcome, entry, unavailable, source_written) = process_one_with_analysis(
-        &work,
-        1,
-        &mut Vec::new(),
-        false,
-        DecompileOptions::default(),
-        &temp.0.join("out/.tovek-analysis"),
-    );
+    let Done { outcome, entry, unavailable, record } = process_one(&work, Some(&temp.0.join("out/.tovek-analysis")));
 
     assert!(matches!(outcome, Outcome::Skipped));
     assert!(entry.is_none());
     assert!(unavailable.is_none());
-    assert!(source_written.is_some());
+    assert!(record.is_some());
     assert!(
         !std::fs::symlink_metadata(&output)
             .unwrap()
@@ -597,13 +582,7 @@ fn source_fallback_without_analysis_writes_a_fresh_file() {
     };
 
     assert!(matches!(
-        process_one(
-            &work,
-            1,
-            &mut Vec::new(),
-            false,
-            DecompileOptions::default()
-        ),
+        process_one(&work, None).outcome,
         Outcome::Ok
     ));
     assert_eq!(std::fs::read(&work.output).unwrap(), source);

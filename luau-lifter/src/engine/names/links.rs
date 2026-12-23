@@ -287,7 +287,9 @@ impl Namer<'_> {
             } else {
                 None
             };
-            return Some(Named { name: name.unwrap_or(named.name), ..named });
+            // Two vectors a function takes are not `vector3` and `b`.
+            let rank = if matches!(named.name, w::vector3 | w::vector2 | w::vector) { TYPE } else { named.rank };
+            return Some(Named { name: name.unwrap_or(named.name), rank, ..named });
         }
         let own = own::name(self, value).filter(|own| own.noun && !says_nothing(own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };

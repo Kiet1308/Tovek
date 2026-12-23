@@ -5,13 +5,12 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide,
-    lab::stages::{Stage, timed},
-    names, print,
+    CallFrames, build, calls, check, decide, names, print,
     program::{Facts, Program},
     report::{Origins, Seen},
     schedule,
     ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    stages::{Stage, timed},
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::chunk::Chunk;
@@ -89,6 +88,7 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
+        ir.asked = calls.asked_in(ir.proto());
         ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
         ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
@@ -125,6 +125,9 @@ pub(in crate::engine) struct Calls {
     pub recovered: calls::Recovered,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<Named>,
+    /// By the function that makes them: see [`Ir::asked`].
+    homes: Vec<ProtoId>,
+    asked: Vec<(ProtoId, Pc)>,
     /// Of the functions they name: the upvalues their copies held.
     held: Vec<(ProtoId, u8)>,
     /// See [`Ir::copied`].
@@ -134,6 +137,7 @@ pub(in crate::engine) struct Calls {
 impl Calls {
     pub fn new(program: &Program, recovered: calls::Recovered) -> Self {
         let mut named = Vec::new();
+        let mut asked = Vec::new();
         let mut held = Vec::new();
         let mut helpers = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
@@ -144,9 +148,10 @@ impl Calls {
                     Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
                         named.push(Named { home, pc, here: false });
-                        copied(program, &recovered, id, home, call.helper, &mut named);
+                        let inner = inside(program, id, home);
+                        asked.push((home, (inner, pc)));
+                        copied(program, &recovered, inner, home, call.helper, &mut named);
                     }
-                    Callee::Own => named.extend(program.creation(id).map(|made| Named { home: made.home, pc: made.pc, here: false })),
                 }
             }
         }
@@ -154,8 +159,17 @@ impl Calls {
         named.sort_unstable();
         named.dedup_by_key(|named| (named.home, named.pc));
         held.sort_unstable();
+        asked.sort_unstable();
+        asked.dedup();
+        let (homes, asked) = asked.into_iter().unzip();
         helpers.sort_unstable();
-        Self { recovered, named, held, copied: helpers }
+        Self { recovered, named, homes, asked, held, copied: helpers }
+    }
+
+    pub fn asked_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
+        let start = self.homes.partition_point(|&other| other < home);
+        let end = self.homes.partition_point(|&other| other <= home);
+        &self.asked[start..end]
     }
 
     fn held_by(&self, helper: ProtoId) -> &[(ProtoId, u8)] {
@@ -171,16 +185,8 @@ impl Calls {
     }
 }
 
-/// Luau may have copied the code of `home` along, with the function `caller` in
-/// it. There it calls the `helper` that this copy makes.
-fn copied(
-    program: &Program,
-    recovered: &calls::Recovered,
-    caller: ProtoId,
-    home: ProtoId,
-    helper: ProtoId,
-    named: &mut Vec<Named>,
-) {
+/// The function that `home` itself makes with `caller` inside.
+fn inside(program: &Program, caller: ProtoId, home: ProtoId) -> ProtoId {
     let mut inner = caller;
     while let Some(made) = program.creations(inner).find(|made| made.home <= home) {
         if made.home == home {
@@ -188,6 +194,19 @@ fn copied(
         }
         inner = made.home;
     }
+    inner
+}
+
+/// Luau may have copied the code of `home` along, with the function `inner` in
+/// it. There it calls the `helper` that this copy makes.
+fn copied(
+    program: &Program,
+    recovered: &calls::Recovered,
+    inner: ProtoId,
+    home: ProtoId,
+    helper: ProtoId,
+    named: &mut Vec<Named>,
+) {
     for other in program.creations(inner).filter(|made| made.home != home) {
         named.extend(program.creations(helper).filter(|made| {
             made.home == other.home

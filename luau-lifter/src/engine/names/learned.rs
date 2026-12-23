@@ -12,7 +12,10 @@ use super::{
     uses::{DECLARED, Home, Kind, Place, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE};
+use crate::{
+    deserializer::function::{LBC_TYPE_NUMBER, LBC_TYPE_STRING},
+    engine::tree::{Binary, Expr, FnId, Id, Local, NONE},
+};
 
 pub(super) const TABLE: &[u8] = include_bytes!("learned_names.tsv");
 
@@ -370,7 +373,11 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             start: Usage::NONE.word(&[what]).next(),
             kind: if named.name == w::instance || binding.has(any(&[Kind::Field])) {
                 Known::Thing { named: !free }
-            } else if namer.census.uses(local).iter().any(|&used| namer.reckons(used)) {
+            } else if namer.is_of(local, LBC_TYPE_STRING) {
+                Known::Text
+            } else if namer.is_of(local, LBC_TYPE_NUMBER)
+                || namer.census.uses(local).iter().any(|&used| namer.reckons(used))
+            {
                 Known::Number
             } else if namer.census.uses(local).iter().any(|&used| namer.meets_a_text(used)) {
                 Known::Text

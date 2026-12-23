@@ -21,7 +21,7 @@ use crate::{
 };
 
 thread_local! {
-    /// Its words are those of one question.
+    /// Its words are those of the last questions.
     static POOL: RefCell<Pool> = RefCell::default();
 }
 
@@ -36,7 +36,7 @@ pub(in crate::engine) fn has_name(program: &Program<'_>, ir: &Ir<'_>, value: Val
             }
             _ => own::name(&mut registers, Part::Value(value)),
         };
-        pool.forget();
+        pool.forget_many();
         own.is_some_and(|own| own.rank >= MEANINGFUL)
     })
 }

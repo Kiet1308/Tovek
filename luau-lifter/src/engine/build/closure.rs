@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
-    instruction::Word,
+    engine::program,
 };
 
 /// Puts a function into the tree whose body is still to be written.
@@ -21,15 +21,7 @@ pub(super) fn declare(
 ) -> FnId {
     let id = FnId(tree.functions.len() as u32);
     let function = program.function(proto);
-    let mut lines = Lines::default();
-    let mut ends = false;
-    if let [.., last] = program.lines(proto) {
-        lines.include(Lines::at(function.line_defined as u32));
-        program.lines(proto).iter().for_each(|&line| lines.include(Lines::at(line)));
-        // One that falls off its end returns there.
-        ends = *last == lines.last
-            && matches!(function.instructions.last(), Some(Word { code: LOP_RETURN, b: 1, .. }));
-    }
+    let &program::Proto { reach: lines, ends, .. } = program.proto(proto);
     tree.functions.push(Function {
         proto: proto.0,
         parent,
@@ -148,10 +140,6 @@ impl Builder<'_, '_> {
         let found = match callee {
             Callee::Made(pc) if call.member.is_some() => self.member(self.function, pc, call.helper),
             Callee::Made(pc) => self.made(self.function, pc),
-            Callee::Own => {
-                let own = functions[self.function.index()];
-                self.made(own.parent, Pc(own.pc))
-            }
             Callee::Outer { home, pc } => {
                 let mut around = self.function;
                 loop {
@@ -186,10 +174,21 @@ impl Builder<'_, '_> {
         (function, holder)
     }
 
+    /// Notes the one function a variable ever holds.
+    pub(super) fn holds(&mut self, local: Local, function: FnId) {
+        let holds = &mut self.work.holds;
+        holds.resize(holds.len().max(local.index() + 1), NO_FUNCTION);
+        holds[local.index()] = function;
+    }
+
+    pub(super) fn held(&self, local: Local) -> FnId {
+        self.work.holds.get(local.index()).copied().unwrap_or(NO_FUNCTION)
+    }
+
     /// The prototype every call through this expression runs.
     pub(super) fn known(&self, callee: Id) -> Option<ProtoId> {
         let Expr::Local(local) = self.tree.expr(callee) else { return None };
-        match self.work.holds[local.index()] {
+        match self.held(local) {
             NO_FUNCTION | hints::EMPTY_TABLE => None,
             function => Some(ProtoId(self.tree.functions[function.index()].proto)),
         }

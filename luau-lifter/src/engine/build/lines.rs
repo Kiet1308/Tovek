@@ -80,7 +80,7 @@ impl Builder<'_, '_> {
 
     /// Whether anything from the word `begin` up to `end` stands below a line.
     fn goes_below(&self, begin: u32, end: usize, line: u32) -> bool {
-        self.ir.lines[begin as usize..end].iter().fold(0, |last, &line| last.max(line)) > line
+        Lines::of(self.ir.lines, begin as usize..end).last > line
     }
 
     /// The register behind the last one that open results start in.

@@ -10,8 +10,7 @@ pub mod validate;
 mod work;
 
 use process::{
-    AnalysisManifestEntry, AnalysisUnavailable, DuplicateMemo, GeneratedSourceRecord, Outcome, compact_wrapper_payload,
-    process_one_preloaded, size_pool,
+    AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, compact_wrapper_payload, size_pool,
 };
 use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained,
@@ -87,7 +86,7 @@ pub fn run_with_cache(
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
     let cache = match cache_dir {
-        Some(_) if cache::diagnostic_environment() => {
+        Some(_) if luau_lifter::requires_fresh_decompilation() => {
             eprintln!("cache bypassed: diagnostic environment requires fresh execution");
             None
         }
@@ -127,37 +126,30 @@ pub fn run_with_cache(
 
     size_pool(threads);
 
-    // Decompile in parallel. map_init gives each worker a reusable base64 scratch
-    // buffer so we don't reallocate it per file.
-    type Row = (
-        Outcome,
-        Option<AnalysisManifestEntry>,
-        Option<AnalysisUnavailable>,
-        Option<GeneratedSourceRecord>,
-        Option<(u64, String)>,
-    );
-    let process_text = |w: &Work, text: std::io::Result<Vec<u8>>, b64: &mut Vec<u8>,
-                        memo: Option<&DuplicateMemo>,
-                        writer: Option<&OutputWriter>| {
-            let text = match text {
-                Ok(text) => text,
-                Err(error) => return (Outcome::Fail(format!("read: {error}")), None, None, None, None),
-            };
-            let digest = emit_upvalue_analysis.then(|| (text.len() as u64, sha256_hex(&text)));
-            let (outcome, entry, unavailable, source) = process_one_preloaded(
-                w, &text, key, b64, verbose, options,
-                emit_upvalue_analysis.then_some(analysis_root.as_path()), cache.as_ref(), memo, writer,
-            );
-            (outcome, entry, unavailable, source, digest)
-        };
-    let process = |w: &Work, b64: &mut Vec<u8>, writer: Option<&OutputWriter>| {
-        process_text(w, std::fs::read(&w.input), b64, None, writer)
+    let run = process::Run {
+        key,
+        options,
+        verbose,
+        analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
+        cache: cache.as_ref(),
+    };
+    // The size and hash of what was read of it, and how it went.
+    type Row = (Option<(u64, String)>, Done);
+    let process = |item: &Work, text: std::io::Result<Vec<u8>>, scratch: &mut Vec<u8>, memo: Option<&DuplicateMemo>,
+                   writer: Option<&OutputWriter>| {
+        match text {
+            Ok(text) => {
+                let digest = emit_upvalue_analysis.then(|| (text.len() as u64, sha256_hex(&text)));
+                (digest, process::script(&run, item, &text, scratch, memo, writer))
+            }
+            Err(error) => (None, Done::failed(format!("read: {error}"))),
+        }
     };
     // A cache that already holds artifacts mostly answers by file: keep that
     // I/O parallel per file, without a grouping pass reading and hashing
     // every input first (measured ~3% slower on a warm corpus).
     let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
-    let run = |writer: Option<&OutputWriter>| -> Vec<Row> { if grouped {
+    let all = |writer: Option<&OutputWriter>| -> Vec<Row> { if grouped {
         // Schedule each distinct payload/naming context independently, with
         // no cache or a cold one. Grouping by module hint alone serializes an
         // entire dump of unrelated ModuleScript.lua files. The per-group memo
@@ -190,29 +182,29 @@ pub fn run_with_cache(
             group.iter().map(|&index| {
                 let text = texts[index].lock().unwrap().take()
                     .unwrap_or_else(|| std::fs::read(&work[index].input));
-                (index, process_text(&work[index], text, &mut b64, memo, writer))
+                (index, process(&work[index], text, &mut b64, memo, writer))
             }).collect::<Vec<_>>()
         });
         let mut ordered = (0..work.len()).map(|_| None).collect::<Vec<_>>();
         for (index, outcome) in grouped.into_iter().flatten() { ordered[index] = Some(outcome); }
         ordered.into_iter().map(Option::unwrap).collect()
     } else {
-        work.par_iter().map_init(Vec::<u8>::new, |b64, item| process(item, b64, writer)).collect()
+        work.par_iter().map_init(Vec::new, |b64, item| process(item, std::fs::read(&item.input), b64, None, writer)).collect()
     } };
     let (mut outcomes, mut unwritten) = if rayon::current_num_threads() > 1 {
-        OutputWriter::scope(|writer| run(Some(writer)))
+        OutputWriter::scope(|writer| all(Some(writer)))
     } else {
-        (run(None), Default::default())
+        (all(None), Default::default())
     };
     for (item, row) in work.iter().zip(&mut outcomes) {
         if !unwritten.is_empty() && let Some(error) = unwritten.remove(&item.output) {
-            row.0 = Outcome::Fail(format!("write: {error}"));
+            row.1.outcome = Outcome::Fail(format!("write: {error}"));
         }
     }
 
     // Hash the bytes actually consumed by each worker, without a second read
     // or a race between hashing an input and later decompiling a changed file.
-    let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.4.as_ref()));
+    let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
 
     if let Some(cache) = &cache {
         eprintln!("TOVEK_CACHE {}", cache.report());
@@ -251,14 +243,14 @@ pub fn run_with_cache(
     }
     let mut unavailable = 0usize;
     let mut generated_sources = Vec::new();
-    for (w, (o, entry, analysis_unavailable, source_record, _)) in work.iter().zip(outcomes) {
-        if let Some(source_record) = source_record {
+    for (w, (_, done)) in work.iter().zip(outcomes) {
+        if let Some(source_record) = done.record {
             generated_sources.push(source_record);
         }
-        if let Some(entry) = entry {
+        if let Some(entry) = done.entry {
             entries.push(entry);
         }
-        if let Some(analysis_unavailable) = analysis_unavailable {
+        if let Some(analysis_unavailable) = done.unavailable {
             unavailable += 1;
             diagnostics.push(FolderDiagnostic {
                 export_id: w
@@ -272,7 +264,7 @@ pub fn run_with_cache(
                 evidence: None,
             });
         }
-        match o {
+        match done.outcome {
             Outcome::Ok => ok += 1,
             Outcome::Skipped => {
                 skipped += 1;
