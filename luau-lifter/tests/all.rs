@@ -98,3 +98,13 @@ mod varargs_handed_on;
 mod vector_spelling;
 mod whole_file_function;
 mod wrapped_by_another_function;
+
+/// A file that is not named above would never run.
+#[test]
+fn every_file_is_here() {
+    let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests")).unwrap();
+    for name in files.map(|file| file.unwrap().file_name().into_string().unwrap()) {
+        let Some(module) = name.strip_suffix(".rs").filter(|&module| module != "all") else { continue };
+        assert!(include_str!("all.rs").contains(&format!("\nmod {module};\n")), "{name} is not in tests/all.rs");
+    }
+}
