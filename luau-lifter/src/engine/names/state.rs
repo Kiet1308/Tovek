@@ -934,10 +934,6 @@ impl Namer<'_> {
             }
             return;
         }
-        let word = |fill: Agreed<Fill>| match fill {
-            Agreed::On(Fill::Word(word)) => Some(word),
-            _ => None,
-        };
         if elements >= 2 {
             best.offer(w::children, 48);
         }
@@ -945,7 +941,7 @@ impl Namer<'_> {
             best.offer(w::connections, 47);
         }
         // Any key may be a text.
-        let key = word(keys).filter(|&key| key != w::text);
+        let key = keys.word().filter(|&key| key != w::text);
         if truths == fills {
             match key {
                 Some(key) => {
@@ -954,19 +950,8 @@ impl Namer<'_> {
                 }
                 None => best.offer(w::set, 32),
             }
-        } else if let Some(value) = word(values)
-            && let Some(many) = self.pool.many(value)
-        {
-            let ends = |key: Word| {
-                self.pool.str(many).to_ascii_lowercase().ends_with(&self.pool.str(key).to_ascii_lowercase())
-            };
-            match key.filter(|&key| key != value && !ends(key)) {
-                Some(key) => {
-                    let name = format!("{}By{}", self.pool.str(many), words::capitalized(self.pool.str(key)));
-                    best.offer(self.pool.word(&name), 47)
-                }
-                None => best.offer(many, 47),
-            }
+        } else if let Some(name) = values.word().and_then(|value| self.pool.many_by(value, key)) {
+            best.offer(name, 47);
         } else if matches!(values, Agreed::On(Fill::Changed)) {
             best.offer(w::values, 30);
         }
@@ -987,7 +972,7 @@ impl Namer<'_> {
     }
 
     /// Notes one more of the things in a table. `red` and `lightRed` are both red.
-    fn filled_with(&mut self, said: &mut Agreed<Fill>, value: Id) {
+    pub(super) fn filled_with(&mut self, said: &mut Agreed<Fill>, value: Id) {
         let fill = self.fill(value);
         if let (Agreed::On(Fill::Word(seen)), Fill::Word(other)) = (*said, fill)
             && seen != other
@@ -1017,9 +1002,18 @@ impl Namer<'_> {
     }
 }
 
+impl Agreed<Fill> {
+    pub(super) fn word(self) -> Option<Word> {
+        match self {
+            Agreed::On(Fill::Word(word)) => Some(word),
+            _ => None,
+        }
+    }
+}
+
 /// What a thing in a table is called.
 #[derive(Clone, Copy, PartialEq)]
-enum Fill {
+pub(super) enum Fill {
     Word(Word),
     Connection,
     /// Named after what was done to it.

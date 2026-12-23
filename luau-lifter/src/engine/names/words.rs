@@ -141,6 +141,15 @@ impl Pool {
         })
     }
 
+    /// What a table of such things is called: `buttonsByName`, or `buttons`.
+    pub fn many_by(&mut self, value: Word, key: Option<Word>) -> Option<Word> {
+        let many = self.many(value)?;
+        let said = self.str(many).to_ascii_lowercase();
+        let Some(key) = key.filter(|&key| key != value && !said.ends_with(&self.str(key).to_ascii_lowercase())) else { return Some(many) };
+        let name = format!("{}By{}", self.str(many), capitalized(self.str(key)));
+        Some(self.word(&name))
+    }
+
     pub fn singular(&mut self, name: Word) -> Option<Word> {
         self.draft(|pool, one| write_singular(pool.str(name), one))
     }

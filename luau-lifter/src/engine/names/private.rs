@@ -9,12 +9,13 @@
 use rustc_hash::FxHashSet;
 
 use super::{
-    Namer, own,
+    Agreed, Namer, own,
     pool::{By, GENERATED, Word},
+    state::Fill,
     uses::Place,
     vocabulary as w, words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Stmt, Text};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Stmt, Text, Unary};
 
 /// What a method says of the field it reads or stores.
 const TOLD: u8 = 200;
@@ -22,11 +23,18 @@ const RECORDED: u8 = 255;
 /// All that is known is what kind of value it is.
 const KIND: u8 = 1;
 
-/// The names of all private members, in the order of the classes.
-pub(super) fn spell(namer: &mut Namer<'_>) -> Vec<String> {
+/// The names of all private members, in the order of the classes, and those of
+/// them that are only counted.
+pub(super) fn spell(namer: &mut Namer<'_>) -> (Vec<String>, Vec<Text>) {
     let classes = &namer.chunk.classes;
     let count = namer.chunk.private_count();
-    let mut said = Said { best: vec![(w::NOTHING, 0); count], first: namer.source.strings.len() };
+    let mut said = Said {
+        best: vec![(w::NOTHING, 0); count],
+        filled: vec![[Agreed::Unseen; 2]; count],
+        stored: vec![Agreed::Unseen; count],
+        added: vec![Agreed::Unseen; count],
+        first: namer.source.strings.len(),
+    };
     said.gather(namer);
     // Classes that stand one in the other have the outermost in common.
     let outermost = |mut class: usize| {
@@ -37,6 +45,7 @@ pub(super) fn spell(namer: &mut Namer<'_>) -> Vec<String> {
     };
     let mut taken = FxHashSet::default();
     let mut names = vec![String::new(); count];
+    let mut only_counted = Vec::new();
     // The outer ones count first: Luau writes them behind those within.
     for (index, class) in classes.iter().enumerate().rev() {
         let family = outermost(index);
@@ -48,6 +57,9 @@ pub(super) fn spell(namer: &mut Namer<'_>) -> Vec<String> {
                 (_, 0) => ("_method".to_owned(), true),
                 (name, _) => (format!("_{}", namer.pool.str(name)), false),
             };
+            if counted {
+                only_counted.push(Text((said.first + at) as u32));
+            }
             let mut name = if counted { format!("{base}1") } else { base.clone() };
             let mut next = 2;
             while !taken.insert((family, name.clone())) {
@@ -57,12 +69,18 @@ pub(super) fn spell(namer: &mut Namer<'_>) -> Vec<String> {
             names[at] = name;
         }
     }
-    names
+    (names, only_counted)
 }
 
 struct Said {
     /// By private member: the best name so far, and how much it says.
     best: Vec<(Word, u8)>,
+    /// What each is filled with, if it is a table, and under what keys.
+    filled: Vec<[Agreed<Fill>; 2]>,
+    /// The variables that are stored in it.
+    stored: Vec<Agreed<Fill>>,
+    /// What all that is added to it makes it.
+    added: Vec<Agreed<Option<Word>>>,
     /// The first of their texts.
     first: usize,
 }
@@ -105,6 +123,9 @@ impl Said {
             match *statement {
                 Stmt::Assign { targets, values } => {
                     for (&target, &value) in tree.list(targets).iter().zip(tree.list(values)) {
+                        if let Expr::Index { base, key } = tree.expr(target) {
+                            self.fill(namer, base, Some(key), value);
+                        }
                         let Expr::Field { name: field, .. } = tree.expr(target) else { continue };
                         // `self._owner = owner` of `setOwner`.
                         if let Some(local) = namer.local(value)
@@ -116,7 +137,11 @@ impl Said {
                         {
                             self.offer(namer, field, own, TOLD);
                         }
-                        if let Some(own) = own::name(namer, value) {
+                        if namer.local(value).is_some() {
+                            if let Some(stored) = field.index().checked_sub(self.first).and_then(|at| self.stored.get_mut(at)) {
+                                namer.filled_with(stored, value);
+                            }
+                        } else if let Some(own) = own::name(namer, value) {
                             self.offer(namer, field, own.name, own.rank.max(KIND + 1));
                         }
                         let kind = match namer.bare(value) {
@@ -131,21 +156,68 @@ impl Said {
                     }
                 }
                 Stmt::Compound { op: Binary::Add | Binary::Sub, target, value } => {
-                    if let Expr::Field { name, .. } = tree.expr(target)
-                        && tree.expr(value) == Expr::Number(1.0)
-                    {
+                    let Expr::Field { name, .. } = tree.expr(target) else { continue };
+                    if tree.expr(value) == Expr::Number(1.0) {
                         self.offer(namer, name, w::count, KIND + 1);
+                    }
+                    if let Some(added) = name.index().checked_sub(self.first).and_then(|at| self.added.get_mut(at)) {
+                        // The time of all frames is the time gone by.
+                        let frames = namer.local(value).is_some_and(|value| matches!(namer.name(value).0, w::dt | w::deltaTime));
+                        added.note(frames.then_some(w::elapsed));
                     }
                 }
                 _ => {}
             }
         }
         for &(call, _) in &census.calls {
+            if namer.callee(call) == Some((w::table, w::insert))
+                && let &[table, .., value] = namer.arguments(call)
+            {
+                self.fill(namer, table, None, value);
+            }
+            if let Some((w::string, _)) = namer.callee(call)
+                && let Some(&text) = namer.arguments(call).first()
+                && let Expr::Field { name, .. } = namer.bare(text)
+            {
+                self.offer(namer, name, w::text, KIND + 1);
+            }
             if let Expr::Call { callee, .. } = tree.expr(call)
                 && let Expr::Field { name, .. } = tree.expr(callee)
             {
                 self.offer(namer, name, w::callback, KIND + 1);
             }
+        }
+        for at in 0..self.best.len() {
+            let ([values, keys], name) = (self.filled[at], Text((self.first + at) as u32));
+            let many = match values {
+                Agreed::On(Fill::Connection) => Some(w::connections),
+                _ => values.word().and_then(|value| namer.pool.many_by(value, keys.word().filter(|&key| key != w::text))),
+            };
+            if let Some(many) = many {
+                self.offer(namer, name, many, 47);
+            }
+            // The first of a list is no `next`, and neither is the last a `prev`.
+            if let Some(stored) = self.stored[at].word().filter(|name| !matches!(*name, w::next | w::prev | w::previous)) {
+                self.offer(namer, name, stored, 45);
+            }
+            if let Some(Some(sum)) = self.added[at].on() {
+                self.offer(namer, name, sum, 40);
+            }
+        }
+    }
+
+    /// `self._data[key] = value`, or a list that gets one more.
+    fn fill(&mut self, namer: &mut Namer<'_>, table: Id, key: Option<Id>, value: Id) {
+        let Expr::Field { name, .. } = namer.bare(table) else { return };
+        let Some([values, keys]) = name.index().checked_sub(self.first).and_then(|at| self.filled.get_mut(at)) else { return };
+        if namer.bare(value) != Expr::Nil {
+            namer.filled_with(values, value);
+        }
+        // `list[#list + 1] = value` has no keys.
+        if let Some(key) = key
+            && !matches!(namer.bare(key), Expr::Binary { left, .. } if matches!(namer.bare(left), Expr::Unary { op: Unary::Length, .. }))
+        {
+            namer.filled_with(keys, key);
         }
     }
 }

@@ -619,6 +619,11 @@ impl Pool {
         if read & WHOLE == 0 { Word(read) } else { w::NOTHING }
     }
 
+    /// A text of the input that is no word: a name with nothing to say.
+    pub fn hide(&mut self, text: Text) {
+        self.read[text.index()] = NO_WORD;
+    }
+
     /// A text of the input as a name, however long, if it is one.
     pub fn spelled(&mut self, source: Source<'_>, text: Text) -> Option<Word> {
         self.read(source, text);

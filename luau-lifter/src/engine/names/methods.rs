@@ -124,7 +124,7 @@ fn real_classes(namer: &Namer<'_>) -> Vec<(u64, u32)> {
     let locals = namer.census.order.iter().filter_map(|&local| {
         Some((local_path(local), class(namer.binding(local).only)?))
     });
-    let globals = namer.census.defined.iter().filter_map(|&(name, value)| Some((joined(2, name.0), class(value)?)));
+    let globals = namer.census.defined.iter().filter_map(|&(name, value)| Some((global_path(name), class(value)?)));
     let mut real: Vec<_> = locals.chain(globals).collect();
     real.sort_unstable();
     real
@@ -152,7 +152,7 @@ fn definitions(namer: &Namer<'_>) -> Vec<Definition> {
         });
         let fields = namer.census.tables.iter().filter_map(|&(table, field)| Some((table, namer.path(field)?)));
         let classes = namer.census.defined.iter().filter_map(|&(name, value)| {
-            matches!(namer.tree.expr(value), Expr::Class(_)).then(|| (value, joined(2, name.0)))
+            matches!(namer.tree.expr(value), Expr::Class(_)).then(|| (value, global_path(name)))
         });
         let mut owners: Vec<(Id, u64)> = tables.chain(fields).chain(classes).collect();
         owners.sort_unstable();
@@ -175,6 +175,10 @@ fn real_class(real: &[(u64, u32)], path: u64) -> Option<u32> {
     real.binary_search_by_key(&path, |class| class.0).ok().map(|at| real[at].1)
 }
 
+fn global_path(name: Text) -> u64 {
+    joined(2 << 32, name.0)
+}
+
 /// Of another range than those of globals: neither may be taken for the other.
 fn local_path(local: Local) -> u64 {
     joined(1 << 32, local.0)
@@ -189,6 +193,25 @@ impl Namer<'_> {
     pub(super) fn is_real_class(&self, callee: Id) -> bool {
         let real = &self.on.tables.real;
         !real.is_empty() && self.path(callee).is_some_and(|path| real_class(real, path).is_some())
+    }
+
+    /// The `__init` that a call of a class of Luau runs: its own, or that of a
+    /// class it extends.
+    pub(super) fn constructor(&self, callee: Id) -> Option<FnId> {
+        let (real, tree) = (&self.on.tables.real, self.tree);
+        let mut class = callee;
+        for _ in 0..real.len() {
+            let found = &tree.classes[real_class(real, self.path(class)?)? as usize];
+            let members = &tree.members[found.members.range()];
+            match members.iter().find(|member| member.method != NONE && self.source.bytes(member.name) == b"__init") {
+                Some(init) => {
+                    let Expr::Function(init) = tree.expr(init.method) else { return None };
+                    return Some(init);
+                }
+                None => class = found.base()?,
+            }
+        }
+        None
     }
 
     /// What the class of Luau is called that an object in a variable is of.
@@ -219,7 +242,7 @@ impl Namer<'_> {
         let root = loop {
             match self.bare(at) {
                 Expr::Local(local) => break local_path(local),
-                Expr::Global(name) => break joined(2 << 32, name.0),
+                Expr::Global(name) => break global_path(name),
                 Expr::Field { base, name } => {
                     names.push(name);
                     at = base;

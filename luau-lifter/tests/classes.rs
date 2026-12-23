@@ -1,6 +1,6 @@
 //! Classes of Luau, bytecode version 100, read as their author wrote them.
 //!
-//! `classes.luau` and `classes_apart.luau` were compiled with luau 751,
+//! `classes.luau`, `classes_apart.luau` and `classes_named.luau` were compiled with luau 751,
 //! `classes_first.luau` with 736, whose classes have another form:
 //! `luau-compile --binary -O1 -g1 --fflags=DebugLuauUserDefinedClasses=true`.
 
@@ -30,7 +30,7 @@ fn a_class_has_its_fields_and_methods() {
     for source in CLASSES.map(text) {
         has(&source, "local open class Entity\n\tpublic name\n\tpublic hp\n\n\tfunction __init(self, name, hp)\n\t\tself.name = name\n");
         has(&source, "\tend\n\n\tfunction __tostring(self)\n\t\treturn \"<\" .. self.name .. \">\"\n\tend\nend\n");
-        has(&source, "local class Boss extends Entity\n\tpublic phase\n\tprivate _rage\n\tprivate _data\n\n");
+        has(&source, "local class Boss extends Entity\n\tpublic phase\n\tprivate _rage\n\tprivate _");
         has(&source, "\t\tEntity.__init(self, name, 100)\n");
         has(&source, "\t\treturn Entity.describe(self) .. \"!\"\n");
         // One that has no `self` is told apart from one that has.
@@ -49,12 +49,35 @@ fn private_members_are_called_after_their_use() {
         has(&source, "\tfunction getRage(self)\n\t\treturn self._rage\n");
         has(&source, "\t\tself._rage += 1\n");
         has(&source, "\t\t\treturn self._rage\n\t\tend\n");
-        has(&source, "\t\tself._data[#self._data + 1] = ");
     }
+    for source in [CLASSES[0], CLASSES[1]].map(text) {
+        has(&source, "\t\tself._data[#self._data + 1] = p\n");
+    }
+    // With debug information what goes in has a name.
+    has(&text(CLASSES[2]), "\t\tself._whats[#self._whats + 1] = what\n");
     // A method keeps the name a function has.
     has(&text(CLASSES[0]), "\tprivate function _note(self, p)\n");
     has(&text(CLASSES[0]), "\t\treturn self:_note(\"hit\"), function()\n");
     has(&text(CLASSES[1]), "\tprivate function _method1(self, p)\n");
+}
+
+/// What is put into a table, stored from a variable or added up says it too, and
+/// so does a call of the class of what its `__init` takes.
+#[test]
+fn private_members_and_parameters_are_called_after_what_they_get() {
+    let source = text(include_bytes!("fixtures/classes_named.luaubc"));
+    has(&source, "\tfunction __init(self, signal, callback)\n\t\tself.connected = true\n\t\tself._signal = signal\n");
+    has(&source, "\tprivate _connections\n\tprivate _elapsed\n\tprivate _callback\n");
+    has(&source, "\t\tfor _, connection in self._connections do\n");
+    has(&source, "\t\tself._toolsById[id] = Tool(id)\n");
+    has(&source, "\t\tlocal tool = self._toolsById[key]\n\t\tself._tool = tool\n");
+}
+
+/// Luau makes every function in a class anew, so nothing has to say that.
+#[test]
+fn a_function_in_a_class_needs_no_variable() {
+    let source = text(include_bytes!("fixtures/classes_named.luaubc"));
+    has(&source, "callback or function(a, b)\n\t\t\treturn a - b\n");
 }
 
 #[test]
