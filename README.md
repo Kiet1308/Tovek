@@ -3,13 +3,13 @@
   <img alt="Tovek" src="docs/assets/brand/tovek-logo.svg" height="64">
 </picture></h1>
 
-**A high-readability, high-performance Luau decompiler.** **Tovek V3 Beta**
+**A high-readability, high-performance Luau decompiler.** **Tovek V3**
 
 [![Tovek V3 Beta: watch the film](docs/changelog/v3-beta/og.jpg)](https://kiet1308.github.io/Tovek/changelog/v3-beta/)
 
-[**Download V3 Beta for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v3-beta) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [What’s new in V3 Beta](https://kiet1308.github.io/Tovek/changelog/v3-beta/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
+[**Download V3 for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v3.0) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [What’s new in V3 Beta](https://kiet1308.github.io/Tovek/changelog/v3-beta/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
 
-Builds are published for Windows x86_64, Linux x86_64, Linux aarch64 and macOS on Apple silicon. Each package holds the two programs, `luau-lifter` (CLI) and `web-server` (local HTTP server), plus the licence; the executor client scripts live in this repository. The release tag is `v3-beta`; Rust package versions are `3.0.0-beta.1`.
+Builds are published for Windows x86_64, Linux x86_64, Linux aarch64 and macOS on Apple silicon. Each package holds the two programs, `luau-lifter` (CLI) and `web-server` (local HTTP server), plus the licence; the executor client scripts live in this repository. The release tag is `v3.0`; Rust package versions are `3.0.0`.
 
 [**💬 Join the Tovek Discord →**](https://discord.gg/phY6VUDSF7)
 
@@ -25,6 +25,26 @@ stay local and must not be committed or uploaded to GitHub, including release
 assets, workflow artifacts or Git LFS.
 
 ---
+
+## What's new in V3
+
+One engine for every function. The Beta gave about a tenth of the functions, and
+every script compiled with full debug info, to the engine of V2; that one is gone.
+
+- None of 46,491 real scripts is refused, as with the Beta. In 9,000
+  of them 12,719 calls are back where the compiler had copied a function, from 12,525.
+- Functions that no code creates any more, because Luau dropped the branch around them, are
+  printed too.
+- Parameters are called `self`, or after the field they are stored in, more often; counters,
+  sums, last values and lists have names of their own.
+- `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
+  statements, temporaries or `:format`; no parentheses around library calls.
+- Folded vectors stand where they are used instead of in a `createVector` at the top.
+- An output that is compiled again at the levels of its input makes a new function or one
+  object where the bytecode does, and tables of the same size, so `==` and `pairs` agree.
+- The decompiler on the website is 1.8 MB, from 6.6 MB.
+- `--engine`, `--no-synth-helpers` and `--synthesize-arithmetic-loops` are accepted and do
+  nothing. `--emit-binding-provenance` writes schema 2.
 
 ## What's new in V3 Beta
 
