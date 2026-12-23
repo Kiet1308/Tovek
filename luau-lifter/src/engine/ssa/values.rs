@@ -3,7 +3,13 @@
 //! the graph told which registers that one changes. So a join is made only
 //! where two values meet, and only if something reads it.
 
-use super::{decode::*, kinds::USUAL, operands::{Frame, operands, simple}, *};
+use super::{
+    decode::*,
+    graph::NO_JUMP,
+    kinds::{ALWAYS, OF_LIBRARY, USUAL},
+    operands::{Frame, Shape, operands},
+    *,
+};
 
 /// A register holds the value of this number, or a join that waits for a reader
 /// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`].
@@ -29,7 +35,7 @@ const MOST_HELD: usize = 1 << 26;
 
 /// An open pack and the register it starts at.
 #[derive(Clone, Copy)]
-struct Open {
+pub(super) struct Open {
     pack: PackId,
     base: u8,
 }
@@ -63,7 +69,7 @@ impl Builder<'_, '_> {
     /// Something reads a join, or a register that holds nothing.
     fn want(&mut self, held: Held) {
         if held == UNSET {
-            self.unset = true;
+            self.unset.get_or_insert(self.pc.fault("a register nothing has written"));
             return;
         }
         let at = held ^ WAITING;
@@ -106,41 +112,175 @@ impl Builder<'_, '_> {
         }
         self.work.loose.clear();
         self.work.late.clear();
-        self.library = self.program.proto(self.ir.proto()).loads_library;
+        self.telling = if self.program.proto(self.ir.proto()).loads_library { ALWAYS | OF_LIBRARY } else { ALWAYS };
         self.work.meetings.clear();
         self.work.wanted.clear();
-        self.work.next_pair = 0;
         self.start_ranges();
         self.start_places();
-        let mut open = None;
         for at in 0..self.ir.blocks.len() {
-            let block = self.ir.blocks[at];
-            if !block.live {
-                let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
-                for op in &mut self.ir.ops[block.ops.range()] {
-                    op.block = BlockId(at as u32);
-                    op.reads = Span::between(reads, reads);
-                    op.writes = Span::between(writes, writes);
-                }
-                continue;
-            }
             (self.start, self.block) = (at * width, BlockId(at as u32));
-            self.enter(at, width);
-            for op in block.ops.range() {
-                self.step(OpId(op as u32), &mut open)?;
+            let first = self.ir.ops.len();
+            // Set before the values are: the first operation asks for it.
+            self.ir.blocks[at].ops = Span::between(first, first);
+            let live = self.ir.blocks[at].live;
+            if live {
+                self.enter(at, width);
             }
-            if let Some(Open { pack, .. }) = open {
+            if at == 0 && self.entry {
+                self.entry_op();
+            }
+            let (pc, end) = (self.work.starts[at], self.work.starts[at + 1]);
+            let end_of = if live { self.live(at, pc, end)? } else { self.dead(at, pc, end) };
+            if end_of != end {
+                return Err(Pc(pc).fault("a jump into an operation"));
+            }
+            if let Some(fault) = self.unset {
+                return Err(fault);
+            }
+            if let Some(Open { pack, .. }) = self.open {
                 let producer = self.ir.packs[pack.index()].producer;
                 return Err(self.ir.op(producer).pc.fault("open results that nothing takes"));
             }
+            self.ir.blocks[at].ops.end = self.ir.ops.len() as u32;
         }
         self.ir.joins = self.ir.values.len() as u32;
         if !self.work.wanted.is_empty() {
             self.settle(width)?;
             self.kinds();
         }
+        self.landings();
         self.work.held = std::mem::take(&mut self.held);
         Ok(())
+    }
+
+    /// The one before a loop at the first word, which has no word of its own.
+    fn entry_op(&mut self) {
+        let op = Op { form: Form::Dead, block: self.block, ..EMPTY };
+        (self.op, self.pc) = (OpId(0), Pc(0));
+        if self.work.next_event == 0 {
+            self.arrive(&op);
+        }
+        let here = Span::between(0, 0);
+        let writes = Span::between(self.ir.values.len(), self.ir.values.len());
+        self.ir.ops.push(Op { reads: here, writes, ..op });
+    }
+
+    /// The jump that ends a block.
+    fn jump_of(&self, block: usize) -> Option<Jump> {
+        let at = self.work.ends[block];
+        (at != NO_JUMP).then(|| self.work.jumps[at as usize])
+    }
+
+    /// The operations of a block, and the word behind them.
+    fn live(&mut self, block: usize, mut pc: u32, end: u32) -> Result<u32, Fault> {
+        let jump = self.jump_of(block);
+        let last = jump.map_or(end, |jump| jump.pc);
+        let code = self.ir.code;
+        loop {
+            // So far nothing but the words themselves matters.
+            let copy = self.ir.restored.get(self.next_copy).map_or(u32::MAX, |copy| copy.start.0);
+            let quiet = if self.open.is_some() || self.fast.is_some() { 0 } else { last.min(copy).min(self.work.next_event) };
+            while pc < quiet {
+                let word = Word::from(code[pc as usize]);
+                let usual = &USUAL[word.code as usize];
+                if usual.shape == Shape::Other {
+                    break;
+                }
+                self.plain(pc, word, usual);
+                pc += u32::from(usual.words);
+            }
+            if pc >= end {
+                return Ok(pc);
+            }
+            pc = self.step(pc, jump.as_ref().filter(|jump| jump.pc == pc))?;
+        }
+    }
+
+    /// Nothing gets here, so nothing has a value.
+    fn dead(&mut self, block: usize, mut pc: u32, end: u32) -> u32 {
+        let jump = self.jump_of(block);
+        while pc < end {
+            let op = match self.region(pc) {
+                Some(copy) => {
+                    self.fast = None;
+                    self.next_copy = copy as usize + 1;
+                    self.call_of(copy)
+                }
+                None => {
+                    let mut fast = self.fast.take();
+                    let op = self.decode(pc, jump.as_ref().filter(|jump| jump.pc == pc), &mut fast);
+                    self.fast = fast;
+                    op
+                }
+            };
+            let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
+            let op = Op {
+                block: self.block,
+                reads: Span::between(reads, reads),
+                writes: Span::between(writes, writes),
+                ..op
+            };
+            pc = self.push(op);
+        }
+        pc
+    }
+
+    /// Note an operation that is done. The word behind it.
+    #[inline(always)]
+    fn push(&mut self, op: Op) -> u32 {
+        let id = OpId(self.ir.ops.len() as u32);
+        let (Pc(pc), Pc(end)) = (op.pc, op.end);
+        // One word or two, mostly: what is too much goes again.
+        let by_pc = &mut self.ir.by_pc;
+        by_pc.extend_from_slice(&[id; 2]);
+        if end - pc > 2 {
+            by_pc.resize(end as usize, id);
+        }
+        by_pc.truncate(end as usize);
+        if op.form == Form::Step && op.code != LOP_JUMPBACK {
+            let header = self.header();
+            if let Form::For { step, .. } = &mut self.ir.ops[header.index()].form {
+                *step = id;
+            }
+        }
+        self.ir.ops.push(op);
+        end
+    }
+
+    /// The header of the loop whose step ends the block at hand.
+    fn header(&self) -> OpId {
+        let jumps = &self.work.jumps;
+        let step = &jumps[self.work.ends[self.block.index()] as usize];
+        self.ir.by_pc[jumps[step.other as usize].pc as usize]
+    }
+
+    /// An operation of up to three registers and one result.
+    #[inline(always)]
+    fn plain(&mut self, pc: u32, word: Word, usual: &Usual) {
+        (self.op, self.pc) = (OpId(self.ir.ops.len() as u32), Pc(pc));
+        let first = self.ir.reads.len();
+        let writes = usual.shape.read(word, self);
+        let reads = Span::between(first, self.ir.reads.len());
+        let (mut effect, mut kind) = (usual.effect, usual.kind);
+        if usual.more & self.telling != 0 {
+            self.wait(self.op, usual.code, reads);
+            (effect, kind) = self.known(word, reads);
+        }
+        let made = self.ir.values.len();
+        if writes {
+            let value = self.make(Reg(word.a), kind);
+            self.held[self.start + usize::from(word.a)] = value.0;
+        }
+        self.push(Op {
+            pc: Pc(pc),
+            end: Pc(pc + u32::from(usual.words)),
+            block: self.block,
+            code: usual.code,
+            effect,
+            reads,
+            writes: Span::between(made, made + usize::from(writes)),
+            ..EMPTY
+        });
     }
 
     /// What the registers hold where a block begins.
@@ -149,7 +289,7 @@ impl Builder<'_, '_> {
         let ir = &mut self.ir;
         let (before, now) = self.held.split_at_mut(at * width);
         let now = &mut now[..width];
-        let pc = ir.ops[ir.blocks[at].ops.start as usize].pc;
+        let pc = Pc(work.starts[at]);
         let source = |edge: &EdgeId| ir.edges[edge.index()].source.index();
         let entries = &ir.into[ir.blocks[at].into.range()];
         // The jumps back come last: they are from below.
@@ -190,30 +330,45 @@ impl Builder<'_, '_> {
             }
         }
         // Behind a `for` its registers are free.
-        if at > 0 {
-            let last = ir.op(OpId(ir.blocks[at - 1].ops.end - 1));
+        if at > 0 && let Some(last) = work.jumps.get(work.ends[at - 1] as usize) {
             if last.form == Form::Step && last.code != LOP_JUMPBACK {
-                let word = Word::from(ir.code[last.pc.index()]);
+                let word = Word::from(ir.code[last.pc as usize]);
                 let count = if word.code == LOP_FORNLOOP { 3 } else { 3 + word.aux as u8 };
                 now[usize::from(word.a)..][..usize::from(count)].fill(UNSET);
             }
         }
     }
 
-    fn step(&mut self, id: OpId, open: &mut Option<Open>) -> Result<(), Fault> {
-        let op = *self.ir.op(id);
-        (self.op, self.pc) = (id, op.pc);
-        self.kind = USUAL[op.code as usize].kind;
-        if op.pc.0 >= self.work.next_event {
-            self.arrive(op);
-        }
+    /// Any operation. The word behind it.
+    fn step(&mut self, pc: u32, jump: Option<&Jump>) -> Result<u32, Fault> {
         let code = self.ir.code;
-        let word = Word::from(code[op.pc.index()]);
+        let id = OpId(self.ir.ops.len() as u32);
+        (self.op, self.pc) = (id, Pc(pc));
+        let mut op = match self.ir.restored.get(self.next_copy) {
+            Some(copy) if copy.start.0 <= pc => {
+                if copy.start.0 != pc || copy.end.0 <= pc || copy.end.index() >= code.len() {
+                    return Err(self.pc.fault("a call over words that are no copy"));
+                }
+                self.fast = None;
+                self.next_copy += 1;
+                self.call_of(self.next_copy as u32 - 1)
+            }
+            _ => {
+                let mut fast = self.fast.take();
+                let op = self.decode(pc, jump, &mut fast);
+                self.fast = fast;
+                op
+            }
+        };
+        let usual = USUAL[op.code as usize];
+        self.kind = usual.kind;
+        if pc >= self.work.next_event {
+            self.arrive(&op);
+        }
+        let word = Word::from(code[pc as usize]);
         let base = self.start + usize::from(word.a);
         let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
-        let (mut consumes, mut produces) = (PackId::NONE, PackId::NONE);
         match op.form {
-            Form::Plain if open.is_none() && simple(word, self) => {}
             Form::Dead => {
                 // An operand put where the plain call of a fast path wants it.
                 if op.code == LOP_MOVE {
@@ -222,27 +377,28 @@ impl Builder<'_, '_> {
             }
             Form::Restored(at) => {
                 let results = self.restore(at as usize)?;
-                produces = self.pack(id, results);
+                op.produces = self.pack(id, results);
             }
             Form::Step if op.code == LOP_JUMPBACK => {}
-            Form::Step => self.renew(id, base, word.code == LOP_FORNLOOP)?,
+            Form::Step => self.renew(base, word.code == LOP_FORNLOOP)?,
             Form::For { numeric, .. } => {
                 operands(code, &op, 0, self);
                 self.held[base..base + if numeric { 2 } else { 3 }].fill(UNSET);
             }
             Form::Plain | Form::Boolean(_) => {
-                let call = if op.code == LOP_NAMECALL { Word::from(code[op.pc.index() + 2]) } else { word };
+                let call = if op.code == LOP_NAMECALL { Word::from(code[pc as usize + 2]) } else { word };
                 let takes = match op.code {
                     LOP_CALL | LOP_NAMECALL | LOP_RETURN => call.b == 0,
                     LOP_SETLIST => call.c == 0,
+                    LOP_NATIVECALL => return Err(op.pc.fault("an operation only a running program has")),
                     _ => false,
                 };
                 let mut top = 0;
                 if takes {
-                    let taken = open.take().ok_or_else(|| op.pc.fault("all results of nothing"))?;
+                    let taken = self.open.take().ok_or_else(|| op.pc.fault("all results of nothing"))?;
                     self.ir.packs[taken.pack.index()].consumer = id;
-                    (consumes, top) = (taken.pack, taken.base);
-                } else if open.is_some() && op.builtin.is_none() && op.code != LOP_CLOSEUPVALS {
+                    (op.consumes, top) = (taken.pack, taken.base);
+                } else if self.open.is_some() && op.builtin.is_none() && op.code != LOP_CLOSEUPVALS {
                     // Only the function of a library call is loaded behind its
                     // arguments, and only there it cannot be told.
                     return Err(op.pc.fault("open results that something else runs before"));
@@ -250,46 +406,44 @@ impl Builder<'_, '_> {
                 operands(code, &op, top, self);
                 match op.code {
                     LOP_CALL | LOP_NAMECALL => {
-                        produces = self.results(id, call.a, call.c, open);
+                        op.produces = self.results(id, call.a, call.c);
                         // What runs has its own registers there.
                         let kept = base + usize::from(call.c.saturating_sub(1));
                         self.held[kept..self.start + usize::from(self.function.max_stack_size)].fill(UNSET);
                     }
-                    LOP_GETVARARGS => produces = self.results(id, word.a, word.b, open),
+                    LOP_GETVARARGS => op.produces = self.results(id, word.a, word.b),
                     // The VM puts the parts together where they lie.
                     LOP_CONCAT => (word.b..=word.c).filter(|&reg| reg != word.a).for_each(|reg| {
                         self.held[self.start + usize::from(reg)] = UNSET;
                     }),
-                    LOP_NEWCLOSURE | LOP_DUPCLOSURE => self.closure(id, word, reads),
-                    LOP_RETURN if !self.ir.restored.is_empty() && !takes => consumes = self.returned(id, reads),
+                    LOP_NEWCLOSURE | LOP_DUPCLOSURE => op.closure = self.closure(id, &op, word, reads),
+                    LOP_RETURN if !self.ir.restored.is_empty() && !takes => op.consumes = self.returned(id, reads),
                     _ => {}
                 }
             }
         }
-        if self.unset {
-            return Err(op.pc.fault("a register nothing has written"));
+        if let Some(fault) = self.unset {
+            return Err(fault);
         }
-        let ir = &mut self.ir;
-        let op = &mut ir.ops[id.index()];
         op.block = self.block;
-        op.reads = Span::between(reads, ir.reads.len());
+        op.reads = Span::between(reads, self.ir.reads.len());
         // `return f()` takes the results of the call before back.
-        op.writes = Span::between(writes.min(ir.values.len()), ir.values.len());
-        (op.produces, op.consumes) = (produces, consumes);
-        let more = USUAL[op.code as usize].more && (self.library || op.code != LOP_GETTABLEKS);
-        if (more || op.builtin.is_some()) && op.form != Form::Dead {
+        op.writes = Span::between(writes.min(self.ir.values.len()), self.ir.values.len());
+        let judged = (usual.more & self.telling != 0 || op.builtin.is_some()) && op.form != Form::Dead;
+        if judged {
+            self.wait(id, op.code, op.reads);
+        }
+        let end = self.push(op);
+        if judged {
             self.kind(id);
         }
-        Ok(())
+        Ok(end)
     }
 
     /// The step of a `for` finds the registers of the protocol as the header
     /// left them, and makes the variables of a generic one again.
-    fn renew(&mut self, step: OpId, base: usize, numeric: bool) -> Result<(), Fault> {
-        while self.work.pairs[self.work.next_pair].0 < step {
-            self.work.next_pair += 1;
-        }
-        let made = self.ir.op(self.work.pairs[self.work.next_pair].1).writes;
+    fn renew(&mut self, base: usize, numeric: bool) -> Result<(), Fault> {
+        let made = self.ir.op(self.header()).writes;
         let held = &mut self.held[base..];
         if held[..3] != if numeric { [UNSET, UNSET, made.start] } else { [UNSET; 3] } {
             return Err(self.pc.fault("a loop whose own registers are written"));
@@ -303,7 +457,7 @@ impl Builder<'_, '_> {
     }
 
     /// The pack of an operation that gives as many values as asked for.
-    fn results(&mut self, producer: OpId, base: u8, asked: u8, open: &mut Option<Open>) -> PackId {
+    fn results(&mut self, producer: OpId, base: u8, asked: u8) -> PackId {
         let demand = match asked {
             0 => Demand::Open,
             1 => Demand::Discard,
@@ -312,7 +466,7 @@ impl Builder<'_, '_> {
         };
         let pack = self.pack(producer, demand);
         if demand == Demand::Open {
-            *open = Some(Open { pack, base });
+            self.open = Some(Open { pack, base });
         }
         pack
     }
@@ -348,9 +502,8 @@ impl Builder<'_, '_> {
     }
 
     /// What it captures was read just now, in the order of the words.
-    fn closure(&mut self, id: OpId, word: Word, mut read: usize) {
+    fn closure(&mut self, id: OpId, op: &Op, word: Word, mut read: usize) -> SiteId {
         let ir = &mut self.ir;
-        let op = *ir.op(id);
         let shared = op.code == LOP_DUPCLOSURE;
         let child = if shared {
             match self.function.constants[word.d as usize] {
@@ -372,13 +525,14 @@ impl Builder<'_, '_> {
                 }
             });
         }
-        ir.ops[id.index()].closure = SiteId(ir.closures.len() as u32);
+        let site = SiteId(ir.closures.len() as u32);
         ir.closures.push(Site {
             op: id,
             child: ProtoId(child as u32),
             shared,
             captures: Span::between(start, ir.captures.len()),
         });
+        site
     }
 
     /// Everything is read: give the joins that are needed their inputs and

@@ -22,7 +22,7 @@ impl Builder<'_, '_> {
     }
 
     /// Open the ranges that begin at an operation or above it.
-    pub(super) fn arrive(&mut self, op: Op) {
+    pub(super) fn arrive(&mut self, op: &Op) {
         // The entry before a loop at the first word has no word of its own.
         if op.pc != op.end {
             self.note_places(op.pc);
