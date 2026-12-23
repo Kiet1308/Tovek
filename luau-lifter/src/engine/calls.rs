@@ -77,7 +77,7 @@ pub(in crate::engine) fn recover<'a>(
             !program.protos.iter().any(|proto| proto.shares_lines)
         } else {
             // Code of a level that copies nothing.
-            !program.chunk.functions.iter().flat_map(|function| &function.instructions).any(crate::emitted_from_o1)
+            !program.optimized
         }
     {
         return Recovered::default();

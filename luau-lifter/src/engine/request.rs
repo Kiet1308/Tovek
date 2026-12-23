@@ -9,7 +9,7 @@ use super::{
     run::{self, Settings, Stop, Workspace},
 };
 use crate::{
-    DecompileArtifact, DecompileDiagnostic, DecompileFailure, code_names_environment_function, compile_error_source,
+    DecompileArtifact, DecompileDiagnostic, DecompileFailure,
     deserializer::{chunk::Chunk, constant::Constant},
     instruction::Instruction,
     op_code::OpCode::*,
@@ -33,7 +33,7 @@ pub(super) fn run<'a>(
     let input = match prepared.unwrap_or_else(|| Input::read(request.bytecode, request.encode_key, limits))? {
         Input::CompilerMessage(message) => {
             let mut output = budget::Output::new(message.len(), limits.output_bytes);
-            compile_error_source(&message, &mut output).map_err(|_| output.error())?;
+            compiler_message(&message, &mut output).map_err(|_| output.error())?;
             return Ok(DecompileArtifact { source: output.source, upvalue_analysis: None });
         }
         Input::Program(input) => input,
@@ -90,7 +90,7 @@ pub(super) fn run<'a>(
 /// replaced: `getfenv(1)["a b"]` reads another one then.
 fn hides_a_global(chunk: &Chunk) -> bool {
     // Few chunks have the word at all.
-    if !chunk.string_table.iter().any(|text| matches!(*text, b"getfenv" | b"setfenv")) || !code_names_environment_function(chunk) {
+    if !chunk.string_table.iter().any(|text| matches!(*text, b"getfenv" | b"setfenv")) || !names_the_environment(chunk) {
         return false;
     }
     chunk.functions.iter().any(|function| {
@@ -108,6 +108,18 @@ fn hides_a_global(chunk: &Chunk) -> bool {
     })
 }
 
+/// Whether code names getfenv or setfenv, as a global or as a key
+/// (`_G.setfenv`). The name of a variable is none in code.
+fn names_the_environment(chunk: &Chunk) -> bool {
+    chunk.functions.iter().flat_map(|function| &function.constants).any(|constant| match *constant {
+        Constant::String(index) => index
+            .checked_sub(1)
+            .and_then(|index| chunk.string_table.get(index))
+            .is_some_and(|name| matches!(*name, b"getfenv" | b"setfenv")),
+        _ => false,
+    })
+}
+
 fn refusal(stop: Stop) -> DecompileFailure {
     let Stop::Refused(proto, fault) = stop else { return budget::exceeded("output_bytes") };
     let message = format!("prototype {}, pc {}: {}", proto.0, fault.pc.0, fault.reason);
@@ -118,4 +130,22 @@ fn refusal(stop: Stop) -> DecompileFailure {
         message: message.clone(),
     };
     DecompileFailure { message, diagnostics: vec![diagnostic] }
+}
+
+/// A script Roblox could not compile is stored as a zero version byte and the
+/// compiler's message, which is not Luau. Written as comments, one per line:
+/// a lone `\r` ends a Luau comment as `\n` does, so both split lines.
+fn compiler_message(message: &str, output: &mut impl std::fmt::Write) -> std::fmt::Result {
+    output.write_str("-- Roblox could not compile this script")?;
+    let message = message.replace("\r\n", "\n");
+    let message = message.trim_end_matches(['\n', '\r']);
+    if message.is_empty() {
+        return Ok(());
+    }
+    output.write_str(":")?;
+    for line in message.split(['\n', '\r']) {
+        output.write_str(if line.is_empty() { "\n--" } else { "\n-- " })?;
+        output.write_str(line)?;
+    }
+    Ok(())
 }

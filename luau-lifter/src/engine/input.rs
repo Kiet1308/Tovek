@@ -1,6 +1,8 @@
 //! Only this module can admit a decoded chunk into the recovery pipeline.
 
 mod graph;
+mod spelled;
+
 use super::{
     Limits, budget,
     lab::stages::{Stage, timed},
@@ -8,7 +10,6 @@ use super::{
 use crate::{
     DecompileDiagnostic, DecompileFailure, bytecode_validate,
     deserializer::{self, bytecode::Bytecode, chunk::Chunk},
-    validate_source_spellings,
 };
 pub(crate) use graph::validate_graph;
 
@@ -51,7 +52,7 @@ impl<'a> Input<'a> {
             let seen = bytecode_validate::validate(&chunk).map_err(|err| rejected("instruction", err))?;
             let expansion = graph(&seen)?;
             expansion.admit(limits)?;
-            validate_source_spellings(&chunk, &seen).map_err(|err| rejected("unspellable", err))?;
+            spelled::validate(&chunk, &seen).map_err(|err| rejected("unspellable", err))?;
             bytecode_validate::admit_open_call_order(&chunk, &seen)
                 .map_err(|err| rejected("open_call_order", err))?;
             Ok(Self::Program(VerifiedChunk(chunk, expansion)))
