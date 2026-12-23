@@ -102,12 +102,18 @@ impl Builder<'_, '_> {
         self.work.shape.counts.of(self.ir, self.plan, var).0
     }
 
+    /// Whether a variable never holds anything but its one value: a closure may
+    /// store in one that is shared.
+    fn keeps_value(&mut self, var: VarId) -> bool {
+        self.stores(var) == 1 && !self.plan.vars[var.index()].shared
+    }
+
     /// Stores into the variable of a value with the statement at `at`.
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
         let local = self.local_of(var);
         let made = self.tree.expr(expr);
-        if self.program.is_exact(self.ir.proto()) && self.stores(var) == 1 {
+        if self.program.is_exact(self.ir.proto()) && self.keeps_value(var) {
             self.work.folded.note(local, made);
         }
         self.tree.locals[local.index()].constant = matches!(
@@ -117,11 +123,11 @@ impl Builder<'_, '_> {
         match made {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
-                if self.stores(var) == 1 {
+                if self.keeps_value(var) {
                     self.holds(local, function);
                 }
             }
-            Expr::Number(number) if !self.work.numbers.is_empty() && self.stores(var) == 1 => {
+            Expr::Number(number) if !self.work.numbers.is_empty() && self.keeps_value(var) => {
                 self.work.numbers[var.index()] = number;
             }
             _ => {}

@@ -7,16 +7,26 @@ and debug levels. Passing compilation and proving dataflow equivalence
 are separate observations. The latter applies to the modeled bytecode
 semantics. These jobs do not run Roblox services.
 
-The lock in `source-proofs.json` addresses each profile separately. A
-newly proved profile cannot offset a lost proof, a new disagreement or a
-missing profile. Preserve all three requested levels even when the
-compiler emits identical bytes for more than one of them.
+Every profile runs twice: as version 9, which the public compiler writes by default,
+and as version 14 with the flags of Roblox. The locks `source-proofs.json` and
+`source-proofs-v14.json` address each profile separately. A newly proved profile cannot
+offset a lost proof, a new disagreement or a missing profile. Preserve all three
+requested levels even when the compiler emits identical bytes for more than one of them.
+The validator knows less of version 14, so more of it is `unknown` there.
 
 A proof can be lost because the output reads better: `return f(x)` for
 `local y = f(x) return y`, or a call written into the argument that takes its
-value. Lower a lock entry only with other evidence for that profile. Run the
-original and the output in the mock world (`scripts/mock_world`) at the input's
-level and at `-O1`, and say in the commit that every event agreed.
+value. Lower an entry only with other evidence for that profile:
+`scripts/mock_sources.py` runs the original and the output in the mock world at the
+input's level and compares every event. CI does so for all profiles. Then let the run
+write its lock:
+
+```sh
+python3 scripts/public_source_roundtrip.py ... --proof-lock docs/engine-v3/source-proofs.json --write-proof-lock public
+```
+
+The names are `public`, `libraries` and `support`, for `docs/source_corpus_v2.json`,
+`source-holdout.json` and `source-support.json`. Say in the commit why proofs were lost.
 
 ## Optimization directives
 

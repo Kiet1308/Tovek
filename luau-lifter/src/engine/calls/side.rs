@@ -166,6 +166,8 @@ pub(super) struct Side<'a> {
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
     captured: OnceCell<Vec<Taken>>,
+    /// The first and the last block of each loop.
+    loops: OnceCell<Vec<(BlockId, BlockId)>>,
     /// By recorded range: how many values it has.
     ranged: OnceCell<Vec<u32>>,
     /// By value and by input: the next input that is the same value, from one.
@@ -189,7 +191,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, told: OnceCell::new(), noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), ranged: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
+        Self { ir, program, cells, told: OnceCell::new(), noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), loops: OnceCell::new(), ranged: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -475,14 +477,16 @@ impl<'a> Side<'a> {
     }
 
     /// Whether the scope of what an operation makes may reach to another one: a
-    /// variable of a loop is not there behind it.
+    /// variable of a loop is not there behind it. One that never goes round is
+    /// written as a loop too.
     pub fn reaches(&self, made: OpId, to: OpId) -> bool {
-        let around = self.around();
-        let block = self.ir.op(made).block;
-        let head = |block: BlockId| self.ir.entries(block).iter().any(|edge| self.ir.edges[edge.index()].source >= block);
-        let lasting = if head(block) { block.0 } else { around[block.index()] };
-        let within = |&at: &u32| (around[at as usize] != NONE).then_some(around[at as usize]);
-        lasting == NONE || std::iter::successors(Some(self.ir.op(to).block.0), within).any(|at| at == lasting)
+        let loops = self.loops.get_or_init(|| {
+            let back = self.ir.edges.iter().filter(|edge| edge.target <= edge.source);
+            back.map(|edge| (edge.target, edge.source)).collect()
+        });
+        let (made, to) = (self.ir.op(made).block, self.ir.op(to).block);
+        let within = |of: BlockId, &(head, latch): &(BlockId, BlockId)| (head..=latch).contains(&of);
+        loops.iter().all(|lasting| !within(made, lasting) || within(to, lasting))
     }
 
     /// Whether the variable of a value may hold another one: something stores in

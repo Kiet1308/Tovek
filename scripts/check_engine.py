@@ -34,8 +34,7 @@ def cases(public):
         yield 203 if path.stem in ROBLOX else 1, Path("fixtures", path.stem + ".lua"), path
     if public:
         report = json.loads(public.read_bytes())
-        passed, coverage = select_audit_rows(report, public=True)
-        for row in passed + coverage["refusals"]:
+        for row in select_audit_rows(report, public=True):
             name = Path(row["repo"], f"O{row['opt']}", row["file"]).with_suffix(".lua")
             yield 1, name, Path(row["input"])
 

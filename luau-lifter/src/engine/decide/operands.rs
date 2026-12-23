@@ -6,16 +6,14 @@
 use super::{Act, Operands, Plan, Reading};
 use crate::{
     deserializer::constant::Constant,
-    engine::{program::Ops, ssa::*},
+    engine::{program::Codes, ssa::*},
     instruction::Word,
     op_code::OpCode::*,
 };
 
-/// Bits of [`Reading::told`]: the value has its place in the frame of its
-/// reader.
-pub(super) const FRAMED: u8 = 1;
-/// It is no copy, and its one reader stands in the same block and is neither a
-/// copy nor a `return`.
+/// Bits of [`Reading::told`]: the value is no copy, and its one reader stands in
+/// the same block and is neither a copy nor a `return`: that one may take it from
+/// a row of registers.
 pub(super) const CLOSE: u8 = 2;
 /// It is a variable of a `for`.
 pub(super) const COUNTS: u8 = 4;
@@ -26,22 +24,28 @@ pub(super) const EASY: u8 = 8;
 pub(super) const SEVERAL: u8 = 16;
 /// A MOVE makes it.
 pub(super) const MOVED: u8 = 32;
+/// It is a new table.
+pub(super) const FRESH: u8 = 64;
 
-/// Copies are looked through, and what is returned has a place of its own.
-const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
+static TABLES: Codes = Codes::of(&[LOP_NEWTABLE, LOP_DUPTABLE]);
 /// Calls and tables may ask for a name, `and` and `or` for another order.
-const HARD: Ops = Ops::of(&[
+static HARD: Codes = Codes::of(&[
     LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR,
 ]);
 /// See [`Operands::moves`].
-const MOVES: Ops = Ops::of(&[
+static MOVES: Codes = Codes::of(&[
     LOP_MOVE, LOP_GETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETUPVAL, LOP_CALL, LOP_NAMECALL,
 ]);
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
         self.of.clear();
-        self.of.resize(ir.values.len(), Reading::default());
+        self.of.extend(ir.values.iter().map(|value| Reading { uses: value.reads, reader: value.reader, ..Reading::NONE }));
+        self.mark(ir);
+    }
+
+    /// What functions made here have, and calls put back name.
+    fn mark(&mut self, ir: &Ir<'_>) {
         for capture in &ir.captures {
             if let Capture::Value(value) | Capture::Shared(value) = *capture {
                 self.of[value.index()].captured = true;
@@ -49,71 +53,112 @@ impl Operands {
         }
         for &Named { pc, .. } in ir.called {
             let made = &mut self.of[ir.op(ir.by_pc[pc.index()]).writes.start as usize];
-            (made.captured, made.uses) = (true, 1);
+            made.captured = true;
+            made.uses += 1;
         }
     }
 
     /// The acts of the plan as they are if the control flow has nothing
     /// against it. What closures share is known already.
     pub(super) fn find(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
-        plan.acts.clear();
-        plan.acts.resize(ir.ops.len(), Act::Nothing);
-        self.moves.clear();
-        self.closings.clear();
-        // Every reader stands below, or behind a join.
-        for block in ir.blocks.iter().rev().filter(|block| block.live) {
-            for at in block.ops.range().rev() {
-                let op = &ir.ops[at];
-                let act = if let [value] = ir.values[op.writes.range()] {
-                    self.one_made(ir, OpId(at as u32), op, &value)
-                } else {
-                    self.others_made(ir, OpId(at as u32), op)
-                };
-                plan.acts[at] = act;
-                if MOVES.has(op.code) {
-                    self.moves.push(OpId(at as u32));
-                }
-            }
+        if !self.sort(ir, plan) {
+            // What says nothing reads nothing, and neither may what it reads.
+            self.count(ir);
+            self.sort(ir, plan);
         }
-        self.moves.reverse();
-        self.closings.reverse();
         for join in ir.joins as usize..ir.values.len() {
             self.of[join].forced = self.is_forced(ir, join);
         }
         self.see_through(ir, plan);
     }
 
+    /// Say what each operation is, as far as its results tell. False: one that
+    /// says nothing is counted as a reader.
+    fn sort(&mut self, ir: &Ir<'_>, plan: &mut Plan) -> bool {
+        let mut right = true;
+        plan.acts.clear();
+        plan.acts.resize(ir.ops.len(), Act::Nothing);
+        self.moves.clear();
+        self.closings.clear();
+        self.tables.clear();
+        for block in ir.blocks.iter().filter(|block| block.live) {
+            for at in block.ops.range() {
+                let (id, op) = (OpId(at as u32), &ir.ops[at]);
+                let act = if op.writes.len() == 1 { self.one_made(ir, id, op) } else { self.others_made(ir, id, op) };
+                right &= act != Act::Nothing || op.reads.is_empty() || op.effect == Effect::Control || is_header(op);
+                plan.acts[at] = act;
+                if MOVES.has(op.code) {
+                    self.moves.push(id);
+                }
+            }
+        }
+        right
+    }
+
+    /// Count the readers of each value, but for operations that say nothing.
+    fn count(&mut self, ir: &Ir<'_>) {
+        for of in &mut self.of {
+            *of = Reading { shared: of.shared, ..Reading::NONE };
+        }
+        self.mark(ir);
+        // Every reader stands below, or behind a join.
+        for (at, op) in ir.ops.iter().enumerate().rev() {
+            if self.is_needed(ir, op) || says(ir, OpId(at as u32), op) {
+                for read in &ir.reads[op.reads.range()] {
+                    let of = &mut self.of[read.index()];
+                    of.uses += 1;
+                    if !of.reader.known() {
+                        of.reader = OpId(at as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    fn is_needed(&self, ir: &Ir<'_>, op: &Op) -> bool {
+        op.writes.range().any(|value| self.used(ir, ValueId(value as u32)))
+    }
+
     /// An operation with one result.
-    #[inline]
-    fn one_made(&mut self, ir: &Ir<'_>, id: OpId, op: &Op, value: &Value) -> Act {
+    fn one_made(&mut self, ir: &Ir<'_>, id: OpId, op: &Op) -> Act {
         let at = op.writes.start as usize;
-        let of = self.of[at];
+        let (value, of) = (&ir.values[at], &mut self.of[at]);
+        // Nearly all: an operand of one other operation.
+        let plain = of.uses == 1 && value.joined == 0 && !(of.captured | of.shared) && !value.range.known();
+        if plain && !matches!(op.form, Form::For { .. }) {
+            if op.code == LOP_MOVE {
+                of.told = MOVED;
+                return Act::Forward;
+            }
+            of.told = told(ir, op, of, true);
+            if TABLES.has(op.code) {
+                self.tables.push(id);
+            }
+            return Act::Place;
+        }
         let needed = of.uses != 0 || value.joined != 0 || of.shared;
-        if !needed && !op.effect.acts() && !tells(ir, id, op) {
+        if !needed && !says(ir, id, op) {
             return Act::Nothing;
         }
-        self.read(ir, id, op);
-        if let Form::For { .. } = op.form {
-            self.of[at].told = COUNTS;
+        if TABLES.has(op.code) {
+            self.tables.push(id);
+        }
+        if is_header(op) {
+            of.told = COUNTS;
             return Act::Nothing;
         }
         if !needed && op.effect == Effect::Call {
             return Act::Statement;
         }
-        let plain = of.uses == 1 && value.joined == 0 && !of.captured && !of.shared && !value.range.known();
-        let moves = op.code == LOP_MOVE;
-        if moves {
-            self.of[at].told |= MOVED;
+        let forced = self.is_forced(ir, at);
+        let of = &mut self.of[at];
+        of.forced = forced;
+        of.told = if op.code == LOP_MOVE { MOVED } else { told(ir, op, of, value.joined == 0) };
+        match op.code {
+            _ if forced => Act::Store,
+            LOP_MOVE if of.uses == 1 && value.joined == 0 => Act::Forward,
+            _ => Act::Place,
         }
-        if !plain && self.is_forced(ir, at) {
-            self.of[at].forced = true;
-            return Act::Store;
-        }
-        if moves {
-            return if of.uses == 1 && value.joined == 0 { Act::Forward } else { Act::Place };
-        }
-        self.tell(ir, op, at);
-        Act::Place
     }
 
     /// An operation with no result, or several.
@@ -122,13 +167,11 @@ impl Operands {
             return Act::Nothing;
         }
         let writes = op.writes.range();
-        let needed = writes.clone().any(|value| self.used(ir, ValueId(value as u32)));
-        let open = op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open;
-        if !needed && !open && !op.effect.acts() {
+        let needed = !writes.is_empty() && self.is_needed(ir, op);
+        if !needed && !says(ir, id, op) {
             return Act::Nothing;
         }
-        self.read(ir, id, op);
-        if let Form::For { .. } = op.form {
+        if is_header(op) {
             self.of[writes].iter_mut().for_each(|of| of.told = COUNTS | SEVERAL);
             return Act::Nothing;
         }
@@ -139,7 +182,7 @@ impl Operands {
             return Act::Nothing;
         }
         if writes.is_empty() {
-            return if open { Act::Place } else { nothing_made(op) };
+            return if is_open(ir, op) { Act::Place } else { nothing_made(op) };
         }
         if !needed && op.effect == Effect::Call {
             return Act::Statement;
@@ -158,28 +201,6 @@ impl Operands {
             of.forced = !listed;
         }
         if listed { Act::Place } else { Act::Store }
-    }
-
-    /// Count the operands of an operation that says something.
-    #[inline]
-    fn read(&mut self, ir: &Ir<'_>, id: OpId, op: &Op) {
-        let reads = &ir.reads[op.reads.range()];
-        let header = matches!(op.form, Form::For { .. });
-        let frame = if reads.is_empty() { None } else { frame(ir, id) };
-        for (index, read) in reads.iter().enumerate() {
-            let of = &mut self.of[read.index()];
-            of.uses += 1;
-            if !of.reader.known() {
-                of.reader = id;
-                let framed = match frame {
-                    Some((base, first)) => {
-                        index >= first && usize::from(ir.value(*read).reg.0) == usize::from(base) + index - first
-                    }
-                    None => header,
-                };
-                of.told = if framed { FRAMED } else { 0 };
-            }
-        }
     }
 
     /// Who reads a copy of a variable can read the variable, unless that is
@@ -224,19 +245,7 @@ impl Operands {
         let id = ir.op(table).writes.start as usize;
         self.of[id].uses -= entries;
         self.of[id].forced = self.is_forced(ir, id);
-        self.tell(ir, ir.op(table), id);
-    }
-
-    /// See [`CLOSE`].
-    fn tell(&mut self, ir: &Ir<'_>, maker: &Op, value: usize) {
-        let of = &mut self.of[value];
-        if of.uses == 1 {
-            let reader = ir.op(of.reader);
-            if reader.block == maker.block && !APART.has(reader.code) {
-                let easy = maker.form == Form::Plain && !HARD.has(maker.code);
-                of.told |= if easy { CLOSE | EASY } else { CLOSE };
-            }
-        }
+        self.of[id].told = told(ir, ir.op(table), &self.of[id], ir.values[id].joined == 0);
     }
 
     fn is_forced(&self, ir: &Ir<'_>, id: usize) -> bool {
@@ -255,12 +264,36 @@ impl Operands {
     }
 }
 
-/// A function nobody calls is still something to read, and so are the names and
+/// Whether an operation says something even if nothing needs what it makes. A
+/// function nobody calls is still something to read, and so are the names and
 /// constants of a table.
-fn tells(ir: &Ir<'_>, id: OpId, op: &Op) -> bool {
-    op.closure.known()
+fn says(ir: &Ir<'_>, id: OpId, op: &Op) -> bool {
+    op.effect.acts() && op.form != Form::Dead && op.form != Form::Step
+        || op.closure.known()
+        || is_open(ir, op)
         || op.code == LOP_DUPTABLE
             && matches!(ir.constant(id), Some(Constant::TableWithConstants(pairs)) if pairs.iter().any(|pair| pair.1 >= 0))
+}
+
+fn is_open(ir: &Ir<'_>, op: &Op) -> bool {
+    op.produces.known() && ir.packs[op.produces.index()].demand == Demand::Open
+}
+
+fn is_header(op: &Op) -> bool {
+    matches!(op.form, Form::For { .. })
+}
+
+/// Bits of [`Reading::told`] for what one operation makes. `alone`: it goes into
+/// no join.
+fn told(ir: &Ir<'_>, maker: &Op, of: &Reading, alone: bool) -> u8 {
+    let table = if TABLES.has(maker.code) { FRESH } else { 0 };
+    if of.uses != 1 || of.forced {
+        return table;
+    }
+    let reader = ir.op(of.reader);
+    let close = reader.block == maker.block && reader.code != LOP_MOVE && reader.code != LOP_RETURN;
+    let easy = maker.form == Form::Plain && !HARD.has(maker.code) && alone;
+    table | if close { CLOSE | if easy { EASY } else { 0 } } else { 0 }
 }
 
 fn nothing_made(op: &Op) -> Act {

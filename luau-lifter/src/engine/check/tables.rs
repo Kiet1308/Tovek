@@ -10,7 +10,7 @@ const GAP: usize = 255;
 
 /// Whether the store of an entry can be noticed: nobody sees the table yet, but a
 /// key that is nil or no number raises.
-pub(super) fn raises(checker: &Checker<'_, '_>, entry: OpId) -> bool {
+fn raises(checker: &Checker<'_, '_>, entry: OpId) -> bool {
     let op = checker.ir.op(entry);
     op.code == LOP_SETTABLE && {
         let key = checker.plan.operands(op)[1];
@@ -92,31 +92,26 @@ impl Checker<'_, '_> {
 
     /// Items of the list, behind `listed` others.
     fn items(&mut self, id: OpId, listed: usize) -> Proof<usize> {
-        let listed = self.listed(id, listed)?;
+        let first = (self.ir.word(id).aux as usize).wrapping_sub(1);
+        if first < listed || first - listed > GAP {
+            return self.fault(id, "a SETLIST index far past the array its constructor fills");
+        }
         self.runs(id)?;
         self.quiet += 1;
-        for at in 1..self.ir.op(id).reads.len() {
+        let count = self.ir.op(id).reads.len() - 1;
+        for at in 1..=count {
             self.operand(id, at)?;
         }
         if self.ir.op(id).consumes.known() {
             self.open(id)?;
         }
-        Ok(listed)
-    }
-
-    /// How many items there are with those of a SETLIST behind `before` others.
-    pub(super) fn listed(&self, id: OpId, before: usize) -> Proof<usize> {
-        let first = (self.ir.word(id).aux as usize).wrapping_sub(1);
-        if first < before || first - before > GAP {
-            return self.fault(id, "a SETLIST index far past the array its constructor fills");
-        }
-        Ok(first + self.ir.op(id).reads.len() - 1)
+        Ok(first + count)
     }
 
     /// The entries of a table made from a template are written in its order, so
     /// they have to be stored in that order. One that is there already can be
     /// stored again: it is written a second time, where it is stored.
-    pub(super) fn template(&self, table: OpId, entry: OpId, from: usize) -> Proof<usize> {
+    fn template(&self, table: OpId, entry: OpId, from: usize) -> Proof<usize> {
         let Some(Constant::String(name)) = self.key(entry) else {
             return self.fault(entry, "an entry the template has no place for");
         };
@@ -151,7 +146,7 @@ impl Checker<'_, '_> {
     /// Luau makes a table as large as its literal says, and `pairs` goes over
     /// it by where the keys lie. So the hash part has to be the one the entries
     /// ask for.
-    pub(super) fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
+    fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
         let Word { b, aux: array, .. } = self.ir.word(table);
         if keyed == 0 {
             return Ok(());
@@ -340,7 +335,12 @@ impl Checker<'_, '_> {
         if begin != 0 && begin != stores.len() {
             return self.fault(id, "`local` in front of some of the targets");
         }
-        for &store in stores {
+        // Which of several variables is stored first nobody can tell.
+        let mut stores = stores.to_vec();
+        if stores.iter().all(|&store| !ir.op(store).writes.is_empty()) {
+            stores.sort_unstable();
+        }
+        for store in stores {
             if Multiple::makes(ir, store) {
                 self.store(moved(store), store)?;
                 continue;

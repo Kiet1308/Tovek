@@ -352,7 +352,8 @@ impl Poll {
 
 /// Names what has no name yet, or one that only tells its kind.
 pub(super) fn fill(namer: &mut Namer<'_>) {
-    for &local in &namer.census.order {
+    for at in 0..namer.on.open.len() {
+        let local = namer.on.open[at];
         let named = namer.on.named[local.index()];
         let weak = named.rank != 0 && named.rank < own::MEANINGFUL && super::weak(named.name);
         // The word for an operation, or for any number, is no better than none.

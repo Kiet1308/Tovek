@@ -370,7 +370,7 @@ mod tests {
             acts: vec![Act::Store; 20],
             ..Plan::default()
         };
-        let operands = Operands { of: vec![Reading::default(); 4], ..Operands::default() };
+        let operands = Operands { of: vec![Reading::NONE; 4], ..Operands::default() };
         let mut lives: Vec<_> = vars.iter().zip(0..).map(|(&(start, end), var)| life(var, start, end)).collect();
         share(&mut lives, &operands, 1, &mut plan);
         // Two results of one call stay two variables.

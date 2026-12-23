@@ -78,14 +78,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if self.trying() {
                 self.mode = mode;
                 let column = self.column();
-                self.steady &=
-                    column <= WIDTH - 3 && (hugs || on_line || few || short && short_calls && column <= ONE_LINE);
+                // Whoever has it on the line of the source sees the end of that.
+                let ends = if on_line { WIDTH } else { WIDTH - 3 };
+                self.steady &= column <= ends && (hugs || on_line || few || short && short_calls && column <= ONE_LINE);
             }
             return Ok(());
         }
         let flat = |p: &mut Self| p.flat(items).map(drop);
         let flat_calls = |p: &mut Self| if p.flat(items)? { Ok(()) } else { Err(Stop::Over) };
-        if on_line && self.fits(Mode::Strict, self.room(WIDTH), 0, flat)?
+        // What would open on a second look (a long function) opens the table.
+        if on_line && self.attempt(Mode::Strict, self.room(WIDTH), 0, flat)? == Tried::Kept
             || short && self.fits(Mode::Strict, self.room(ONE_LINE), 0, flat_calls)?
         {
             return Ok(());

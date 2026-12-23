@@ -297,6 +297,8 @@ pub(in crate::engine) struct Operands {
     pub moves: Vec<OpId>,
     /// Where Luau closes what closures share, in order.
     pub closings: Vec<OpId>,
+    /// The operations that make a table, in order.
+    pub tables: Vec<OpId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
     /// Stores into tables that are no entries, nor is what follows them.
@@ -321,10 +323,9 @@ pub(in crate::engine) struct Reading {
     pub told: u8,
 }
 
-impl Default for Reading {
-    fn default() -> Self {
-        Self { uses: 0, reader: OpId::NONE, forced: false, shared: false, captured: false, told: 0 }
-    }
+impl Reading {
+    pub const NONE: Self =
+        Self { uses: 0, reader: OpId::NONE, forced: false, shared: false, captured: false, told: 0 };
 }
 
 /// A stretch of the program in which a variable can be declared: the function,
@@ -469,7 +470,7 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
     webs.reset(ir.values.len());
     cells::find(ir, operands, webs, cells);
     operands.find(ir, plan);
-    if program.proto(ir.proto()).ops.any(literals::TABLES) {
+    if !operands.tables.is_empty() {
         tables.find(program, ir, operands, plan);
     }
     flow::flow(ir, operands, flow, plan, ranges)
