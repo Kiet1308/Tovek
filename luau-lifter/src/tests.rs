@@ -1080,10 +1080,10 @@ fn batch_isolates_per_item_failure() {
 #[test]
 fn results_by_size_keep_index_order() {
     for sizes in [vec![], vec![0], vec![0, 0, 0], vec![5, 900, 1, 40, 40, 3, 0, 2, 7]] {
-        let started = parking_lot::Mutex::new(Vec::new());
-        let results = par_by_size(&sizes, |index| { started.lock().push(index); index * 2 });
+        let started = std::sync::Mutex::new(Vec::new());
+        let results = par_by_size(&sizes, |index| { started.lock().unwrap().push(index); index * 2 });
         assert_eq!(results, (0..sizes.len()).map(|index| index * 2).collect::<Vec<_>>());
-        assert_eq!(started.lock().len(), sizes.len());
+        assert_eq!(started.lock().unwrap().len(), sizes.len());
     }
 }
 

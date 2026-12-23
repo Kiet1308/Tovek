@@ -9,7 +9,7 @@ use super::{group::{Exit, Goal, Whole}, tail::Skipped, *};
 pub(super) struct Scope {
     /// What stands behind it.
     pub exit: u32,
-    /// Where a `continue` goes.
+    /// Where a `continue` goes, or [`NONE`].
     pub again: u32,
 }
 
@@ -220,7 +220,7 @@ impl Flow<'_, '_> {
             if self.meets(to, scope.exit) || to == self.plan.loops[frame.lasting as usize].latch.0 + 1 {
                 return Way::Break;
             }
-            if self.meets(to, scope.again) {
+            if scope.again != NONE && self.meets(to, scope.again) {
                 return Way::Continue;
             }
         }

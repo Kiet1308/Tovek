@@ -80,7 +80,9 @@ impl Namer<'_> {
     /// The literal all stores into its field `Name` give it.
     fn title(&mut self, local: Local) -> Option<Word> {
         let mut title = Agreed::Unseen;
-        for used in self.census.uses(local).iter().filter(|used| used.kind == Kind::FieldSet && used.word == w::Name) {
+        let source = self.source;
+        let named = |used: &&Use| used.kind == Kind::FieldSet && source.bytes(used.name) == b"Name";
+        for used in self.census.uses(local).iter().filter(named) {
             title.note(self.string(used.other));
         }
         title.on()?
@@ -784,7 +786,8 @@ impl Namer<'_> {
         if binding.has(any(&[Kind::FieldSet])) {
             for used in uses.iter().filter(|used| used.kind == Kind::FieldSet) {
                 functions = functions || function(self, used.other);
-                told(self, used.word, used.other);
+                let key = self.text(used.name);
+                told(self, key, used.other);
             }
         }
         if let Some(Some(class)) = class.on() {
@@ -817,12 +820,13 @@ impl Namer<'_> {
         }
         if functions && binding.has(any(&[Kind::Stored])) {
             // `return { Penalty = class }`.
-            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && used.word != w::__index);
+            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && self.source.bytes(used.name) != b"__index");
             if let Some(used) = stored.next()
                 && stored.next().is_none()
-                && self.pool.type_like(used.word)
+                && let name = self.pool.read(self.source, used.name)
+                && self.pool.type_like(name)
             {
-                best.offer(used.word, 97);
+                best.offer(name, 97);
             }
         }
         self.filled(local, items, best);

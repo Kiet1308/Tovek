@@ -2,7 +2,7 @@
 //! together. A worker never waits for bytes while holding its job. The
 //! next completion refills every slot for which a smaller job still fits.
 
-use super::{FileScope, Mutex, Reverse};
+use super::{FileScope, Mutex, Reverse, locked};
 use rayon::ScopeFifo;
 use std::collections::BTreeSet;
 
@@ -75,7 +75,7 @@ fn fill<'scope, R: Send, F: Fn(usize) -> R + Sync>(
     work: &'scope F,
 ) {
     loop {
-        let Some((index, pending)) = queue.lock().take() else {
+        let Some((index, pending)) = locked(queue).take() else {
             return;
         };
         scope.spawn_fifo(move |scope| {
@@ -83,7 +83,7 @@ fn fill<'scope, R: Send, F: Fn(usize) -> R + Sync>(
                 let _scope = FileScope::enter(pending);
                 work(index)
             };
-            queue.lock().publish(index, result);
+            locked(queue).publish(index, result);
             fill(scope, queue, work);
         });
     }
@@ -98,7 +98,7 @@ pub(super) fn run<R: Send>(
 ) {
     let queue = Mutex::new(Queue::new(sizes, results, workers, budget));
     rayon::scope_fifo(|scope| fill(scope, &queue, work));
-    debug_assert!(queue.into_inner().pending.is_empty());
+    debug_assert!(locked(&queue).pending.is_empty());
 }
 
 #[cfg(test)]
