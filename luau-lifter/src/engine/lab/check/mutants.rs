@@ -411,7 +411,7 @@ fn copy(plan: &Plan) -> Plan {
     }
     copied!(
         reads, variable, vars, acts, reversed, literals, entries, multiples, stores, scopes, nodes, choices, chosen,
-        loops, tails, ends, line,
+        loops, tails, ends, line, full,
     )
 }
 
@@ -430,7 +430,7 @@ fn text(program: &Program, all: &[Planned], other: Option<(usize, &Plan)>) -> Re
             .map_err(|fault| format!("build: {}", fault.reason))?;
         at += 1;
     }
-    let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false, reasons: false }, &mut names::Workspace::default()).ok_or("no names")?;
+    let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false, reasons: false }, &mut names::Workspace::default())?;
     print::print(&tree, &names, &program.chunk.string_table, &[], &print::Spelling::default(), usize::MAX, &mut Default::default())
         .ok_or("too long".into())
 }

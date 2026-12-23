@@ -21,6 +21,8 @@ pub(super) fn again(tree: &mut Tree, no_nan: bool) {
             above: UNKNOWN,
             no_nan,
             roomy: true,
+            full: false,
+            until: NONE,
         };
         let body = shaper.tree.functions[at].body;
         shaper.block(body);
