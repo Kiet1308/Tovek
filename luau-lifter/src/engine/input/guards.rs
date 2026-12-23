@@ -148,7 +148,7 @@ fn numbering(proof: &mut Proof<'_, '_>, count: usize) -> Option<usize> {
             let others: Vec<usize> = others.filter(|&start| starts.iter().all(|known| known.0 != start)).collect();
             starts.extend(others.into_iter().filter(|&start| proof.holds(copy, number as usize - start)).map(|start| (start, 1)));
         }
-        starts.retain(|&(_, votes)| votes > 0);
+        starts.retain(|&(_, votes)| votes >= 0);
         true
     });
     starts.into_iter().max_by_key(|&(_, votes)| votes).map(|(start, _)| start)
