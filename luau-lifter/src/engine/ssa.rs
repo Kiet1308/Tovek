@@ -346,6 +346,9 @@ pub(in crate::engine) struct Restored {
     /// Registers that hold variables closures share, which the helper stores
     /// in. As with any call, they keep the value they had here.
     pub keeps: Vec<Reg>,
+    /// Upvalues of the helper that the copy took into a register of its own
+    /// before it went on.
+    pub held: Vec<u8>,
     /// Every way out of the helper gives exactly these many.
     pub exact: bool,
 }
@@ -396,9 +399,9 @@ pub(in crate::engine) struct Ir<'a> {
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [Named],
-    /// A restored call names this function: Luau copies it there again, and what
-    /// is an upvalue here is a register then.
-    pub copied: bool,
+    /// See [`Restored::held`], for the calls of this function: Luau copies it
+    /// there again, and what is an upvalue here is a register then.
+    pub held: &'a [(ProtoId, u8)],
     /// The words that have a line of a function Luau copied.
     pub foreign: Vec<Foreign>,
 }

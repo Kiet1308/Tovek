@@ -107,6 +107,13 @@ impl Walk<'_, '_> {
         if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
             evidence = Frame::Variable;
         }
+        // An argument is copied at once, also for a call Luau copies.
+        let copied = ir.op(reader).code == LOP_RETURN
+            || matches!(ir.op(reader).form, Form::Restored(_))
+            || framed(ir, reader, value);
+        if !copied && self.is_snapshot(maker, reader) {
+            return None;
+        }
         let waits = self.top(end).copied();
         if evidence == Frame::Operand || waits.is_some_and(|waiting| waiting.pending > end) {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
@@ -130,10 +137,10 @@ impl Walk<'_, '_> {
 
     /// Where Luau copies this function again, an upvalue is a variable that its
     /// reader takes behind the calls in between: they may have stored into it.
+    /// The copies it made before tell whether the source held the value.
     fn is_snapshot(&self, maker: OpId, reader: OpId) -> bool {
         let ir = self.ir;
-        ir.copied
-            && matches!(ir.op(maker).effect, Effect::ReadUpvalue(_))
+        matches!(ir.op(maker).effect, Effect::ReadUpvalue(slot) if ir.held.iter().any(|held| held.1 == slot))
             && ir.ops[maker.index()..reader.index()].iter().any(|op| op.effect == Effect::Call)
     }
 

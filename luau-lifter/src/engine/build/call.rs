@@ -16,6 +16,15 @@ impl Builder<'_, '_> {
         self.cut_last(base, (op.code == LOP_CALL).then_some((id, first)), op.consumes.known());
         let list = self.take_list(base);
         let count = list.len as u16;
+        // A method of a string gives one result and needs no parentheses. In a
+        // backtick string the printer has to know that it always gives one.
+        let shown = self.tree.list(list).last().copied().filter(|&last| {
+            op.code == LOP_NAMECALL && matches!(self.tree.expr(last), Expr::Method { .. }) && self.is_single(last)
+        });
+        if let Some(last) = shown {
+            let one = self.push(Expr::One(last), Lines::default());
+            self.tree.args[list.range()][list.len as usize - 1] = one;
+        }
         let expr = if op.code == LOP_NAMECALL {
             let ir = self.ir;
             Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
@@ -24,6 +33,12 @@ impl Builder<'_, '_> {
             Expr::Call { callee: first, args: list.start, count, marks }
         };
         let call = self.push(expr, lines);
+        // Any other call takes it as it was.
+        if let Some(last) = shown
+            && !print::is_backtick(self.tree, &self.program.chunk.string_table, call)
+        {
+            self.tree.args[list.range()][list.len as usize - 1] = last;
+        }
         self.argument_lines(id, call);
         call
     }
