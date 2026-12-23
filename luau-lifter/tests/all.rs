@@ -51,6 +51,7 @@ mod iteration_cell;
 mod kept_source_shapes;
 mod late_readability;
 mod library_constants;
+mod locals_of_exclusive_arms;
 mod locals_over_limit_debug_names;
 mod long_elseif_chain;
 mod loop_return_skips_loop_tail;
