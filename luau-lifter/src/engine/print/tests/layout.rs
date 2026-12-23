@@ -353,6 +353,16 @@ fn a_long_choice_hangs_from_its_keywords() {
         entry(80),
         format!("{{\n\tk = if condition then \"{v}\"\n\t\telseif condition then \"{v}\"\n\t\telse \"b\",\n}}")
     );
+    // One that has a line to itself goes there whole, if it fits.
+    let one = |width: usize| {
+        returned(|b| {
+            let choice = b.select(&[b.global("condition"), b.string("a".repeat(width))], b.string("b"));
+            b.record(&[("Transparency", choice), ("Color", b.number(1.0))])
+        })
+    };
+    let v = "a".repeat(80);
+    assert_eq!(one(80), format!("{{\n\tTransparency =\n\t\tif condition then \"{v}\" else \"b\",\n\tColor = 1,\n}}"));
+    assert!(one(100).contains("\n\tTransparency = if condition\n\t\tthen \""));
     // An `elseif` too long for the line breaks as the `if` does.
     let v = "a".repeat(100);
     assert!(entry(100).contains(&format!("\n\t\telseif condition\n\t\tthen \"{v}\"\n\t\telse")));

@@ -44,9 +44,9 @@ fn long_choices_are_statements_and_hang_in_the_compact_style() {
         assert!(source.contains(&format!("\tlocal {long}\n\tif flag then\n\t\t{long} = p * ")), "{source}");
         assert!(source.contains(&format!("\n\telse\n\t\t{long} = p2 * ")), "{source}");
         let compact = luau_lifter::try_decompile_bytecode_with_options(bytes, 1, None, options).unwrap();
-        // The final name leaves no room for the arms.
-        assert!(compact.contains(&format!("\tlocal {long} = if flag\n\t\tthen p * ")), "{compact}");
-        assert!(compact.contains("\n\t\telse p2 * "), "{compact}");
+        // The final name leaves no room beside it, but all fits on the next line.
+        assert!(compact.contains(&format!("\tlocal {long} =\n\t\tif flag then p * ")), "{compact}");
+        assert!(compact.contains(" else p2 * "), "{compact}");
         for line in source.lines().chain(compact.lines()) {
             let columns = line.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum::<usize>();
             assert!(columns <= 120, "{columns} columns: {line}");

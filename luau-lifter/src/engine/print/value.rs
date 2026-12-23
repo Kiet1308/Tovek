@@ -773,7 +773,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let level = self.at.level;
         match self.tree.expr(id) {
             Expr::Select { arms, other } => {
-                if self.fits(Mode::Strict, room, 0, |p| p.value(id))? {
+                if self.fits(Mode::Strict, room, 0, |p| p.value(id))? || arms.len == 2 && self.below_whole(id)? {
                     return Ok(());
                 }
                 self.at.level += 1;
@@ -789,6 +789,27 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
         self.at.level = level;
         Ok(())
+    }
+
+    /// The value of an assignment on the next line, if all of it fits there.
+    fn below_whole(&mut self, id: Id) -> Result<bool, Stop> {
+        if !self.out.ends_with(b"= ") {
+            return Ok(false);
+        }
+        let (at, out, events) = (self.at, self.out.len(), self.events.len());
+        self.out.pop();
+        self.at.level += 1;
+        self.line_break()?;
+        self.indent();
+        let fits = self.fits(Mode::Strict, self.room(WIDTH), 0, |p| p.value(id))?;
+        self.at.level = at.level;
+        if !fits {
+            self.at = at;
+            self.out.truncate(out - 1);
+            self.out.push(b' ');
+            self.events.truncate(events);
+        }
+        Ok(fits)
     }
 
     /// The operands of a chain that is too long: the first one here, the
