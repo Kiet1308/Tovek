@@ -92,7 +92,7 @@ fn the_positive_test_stands_first() {
     // The short case would get lost below the long one.
     stays(
         "if not a then f() else
-            g(1) g(2) g(3) g(4) g(5) g(6) g(7) g(8) g(9)
+            g(1) g(3) g(4) g(6) g(7) g(9) g(10) g(13) g(15)
         end",
     );
     stays("if a ~= b then f() else g() end");
@@ -240,21 +240,21 @@ fn lines_tell_a_chain_from_two_tests() {
 #[test]
 fn the_rest_of_a_loop_behind_a_guard() {
     unlined(
-        "for i = 1, 2 do if a then f(1) f(2) f(3) f(4) end end",
-        "for i = 1, 2 do if not a then continue end f(1) f(2) f(3) f(4) end",
+        "for i = 1, 2 do if a then f(1) f(3) f(4) f(8) end end",
+        "for i = 1, 2 do if not a then continue end f(1) f(3) f(4) f(8) end",
     );
     unlined(
-        "for i = 1, 2 do if a then f(1) if b then f(2) f(3) f(4) f(5) end end end",
-        "for i = 1, 2 do if not a then continue end f(1) if not b then continue end f(2) f(3) f(4) f(5) end",
+        "for i = 1, 2 do if a then f(1) if b then f(2) f(4) f(5) f(9) end end end",
+        "for i = 1, 2 do if not a then continue end f(1) if not b then continue end f(2) f(4) f(5) f(9) end",
     );
     let same = [
-        "for i = 1, 2 do if a then f(1) f(2) f(3) end end",
-        "for i = 1, 2 do if a then f(1) f(2) f(3) f(4) end g() end",
-        "for i = 1, 2 do if a then f(1) f(2) f(3) f(4) return end end",
-        "for i = 1, 2 do if a then f(1) f(2) f(3) f(4) else g() end end",
-        "for i = 1, 2 do if a < b then f(1) f(2) f(3) f(4) end end",
+        "for i = 1, 2 do if a then f(1) f(3) f(4) end end",
+        "for i = 1, 2 do if a then f(1) f(3) f(4) f(8) end g() end",
+        "for i = 1, 2 do if a then f(1) f(3) f(4) f(8) return end end",
+        "for i = 1, 2 do if a then f(1) f(3) f(4) f(8) else g() end end",
+        "for i = 1, 2 do if a < b then f(1) f(3) f(4) f(8) end end",
         // `until` may read what the guard would skip.
-        "repeat if a then f(1) f(2) f(3) f(4) end until b",
+        "repeat if a then f(1) f(3) f(4) f(8) end until b",
     ];
     same.into_iter().for_each(|source| unlined(source, source));
 }
@@ -319,10 +319,10 @@ fn lines_tell_a_guard_from_a_nested_rest() {
 
 
                 and b.x then
-                f(1) f(2) f(3) f(4)
+                f(1) f(3) f(4) f(8)
             end
         end",
-        "for i = 1, 2 do if not a.x then continue end if b.x then f(1) f(2) f(3) f(4) end end",
+        "for i = 1, 2 do if not a.x then continue end if b.x then f(1) f(3) f(4) f(8) end end",
     );
 }
 
@@ -493,14 +493,10 @@ fn a_test_that_is_returned() {
 
 #[test]
 fn a_loop_luau_wrote_out() {
-    // All from one line that has room for a header and an `end`.
-    stays("f(1) f(2) f(3)");
-    lined(
-        "if a then
-            f(1) f(2) f(3)
-        end",
-        "if a then f(1) f(2) f(3) end",
-    );
+    // Two on one line may be two statements, three that count are a loop.
+    lined("f(1) f(2)", "f(1) f(2)");
+    lined("f() f() f()", "f() f() f()");
+    lined("f(1) f(2) f(3)", "for i = 1, 3 do f(i) end");
     lined(
         "
 
@@ -522,6 +518,32 @@ fn a_loop_luau_wrote_out() {
         end",
         "if a then for i = 1, 2 do f(i) g(i) end end",
     );
+    // Other numbers are made of the one that counts.
+    lined(
+        "
+
+        f(0, t[1], 9) f(4, t[2], 8) f(8, t[3], 7)",
+        "for i = 0, 2 do f(i * 4, t[i + 1], 9 - i) end",
+    );
+    lined(
+        "
+
+        f(1, 0, 5) f(2, 8, 5) f(3, 16, 5)",
+        "for i = 0, 2 do f(i + 1, i * 8, 5) end",
+    );
+    // Without lines it takes four, or three of several statements.
+    unlined("f(1) f(2) f(3)", "f(1) f(2) f(3)");
+    unlined("g() f(1) f(2) f(3) f(4) g()", "g() for i = 1, 4 do f(i) end g()");
+    unlined("f() f() f() f()", "for i = 1, 4 do f() end");
+    unlined(
+        "local a = g(1) f(a, 2) local b = g(2) f(b, 4) local c = g(3) f(c, 6)",
+        "for i = 1, 3 do local a = g(i) f(a, i * 2) end",
+    );
+    // Something reads what the last pass leaves behind.
+    let read = "local a = g(1) f(a) local b = g(2) f(b) local c = g(3) f(c) h(c)";
+    unlined(read, read);
+    unlined("f(1) f(2) f(4) f(8)", "f(1) f(2) f(4) f(8)");
+    unlined("f(0.1) f(0.2) f(0.3) f(0.4)", "f(0.1) f(0.2) f(0.3) f(0.4)");
     let same = [
         // Any two numbers are a progression.
         "
@@ -535,6 +557,10 @@ fn a_loop_luau_wrote_out() {
         "
 
         f(1, 5) f(2, 6) f(3, 8)",
+        // The numbers of a loop that Luau writes out are whole here.
+        "
+
+        f(1, 0.5) f(2, 1.5) f(3, 2.5)",
     ];
     for source in same {
         lined(source, source);
