@@ -1128,6 +1128,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             if !breaks(&self.order.seen[self.before(literal, id).index()]) {
                 continue;
             }
+            let mut broken = Vec::new();
             for entry in self.plan.literals[literal.index()].entries.range() {
                 let entry = self.plan.entries[entry];
                 if entry >= id {
@@ -1138,7 +1139,8 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
                 for index in 1..self.ir.op(entry).reads.len() {
                     match self.operand(self.ir.operands(entry)[index]) {
-                        (_, Some(from)) if breaks(&self.seen(from)) => {
+                        (_, Some(from)) if breaks(&self.seen(from)) && !broken.contains(&from) => {
+                            broken.push(from);
                             let first = self.bind(from);
                             again = again.min(first);
                         }
@@ -1207,8 +1209,13 @@ impl<'x, 'a> Walk<'x, 'a> {
             return self.bind(from);
         }
         let mut parts = Vec::new();
+        // `x - x` reads one copy twice.
         let reads = |op: OpId, first: usize, parts: &mut Vec<From>| {
-            parts.extend(ir.operands(op).iter().skip(first).filter_map(|&read| self.operand(read).1));
+            for from in ir.operands(op).iter().skip(first).filter_map(|&read| self.operand(read).1) {
+                if !parts.contains(&from) {
+                    parts.push(from);
+                }
+            }
             if ir.op(op).consumes.known() {
                 parts.push(From::Op(ir.packs[ir.op(op).consumes.index()].producer));
             }

@@ -160,3 +160,11 @@ fn an_argument_goes_the_way_the_compiler_went() {
     let source = output(include_bytes!("fixtures/combined_bit_test_that_went_well.luaubc"));
     assert!(source.contains("\nprint(pick(1)) -- inferred equivalent call"), "{source}");
 }
+
+/// -O1 -g1. Both operands are one copy of a variable that a closure shares,
+/// and that copy is a statement.
+#[test]
+fn a_copy_that_is_read_twice_is_one_variable() {
+    let source = output(include_bytes!("fixtures/combined_copy_read_twice.luaubc"));
+    assert!(source.contains("\tlocal v = p\n\tshow(p, v - v, keep)\n"), "{source}");
+}
