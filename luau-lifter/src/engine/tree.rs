@@ -212,13 +212,9 @@ impl Lines {
     }
 
     pub fn include(&mut self, other: Self) {
-        if !other.known() {
-        } else if !self.known() {
-            *self = other;
-        } else {
-            self.first = self.first.min(other.first);
-            self.last = self.last.max(other.last);
-        }
+        // One that is not known is above all.
+        self.first = self.first.wrapping_sub(1).min(other.first.wrapping_sub(1)).wrapping_add(1);
+        self.last = self.last.max(other.last);
     }
 }
 
@@ -262,6 +258,35 @@ impl Reach {
     pub fn lines(self) -> Lines {
         Lines { first: if self.last == 0 { 0 } else { self.first }, last: self.last }
     }
+}
+
+/// What the printer has to know of a statement before it looks at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) enum Sort {
+    #[default]
+    Plain,
+    /// A declaration without a value. Luau compiles `local x = nil` to the same.
+    Bare,
+    /// A variable stored into another.
+    Copy,
+    /// It stores or returns the value of one `if` expression.
+    Chosen,
+    /// Has a body.
+    Block,
+}
+
+/// The lines of a statement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Row {
+    pub sort: Sort,
+    /// Those of the store, the `return` or the bare declaration itself.
+    pub own: Lines,
+    /// The line it starts on. A header without a line stands above its body.
+    pub first: u32,
+    /// The last line of what one without a body stores, returns or calls...
+    pub last: u32,
+    /// ...which may close further below.
+    pub asks: bool,
 }
 
 /// What the plan knows about a variable that its name or its declaration
@@ -371,7 +396,7 @@ pub(in crate::engine) struct Tree {
     pub restored: Vec<(Id, FnId)>,
     pub arms: Vec<Arm>,
     pub stmts: Vec<Stmt>,
-    pub stmt_lines: Vec<Lines>,
+    pub stmt_lines: Vec<Row>,
     pub bindings: Vec<Local>,
     pub locals: Vec<Variable>,
     /// The function each variable belongs to is the last one starting at or
@@ -483,7 +508,8 @@ impl Tree {
         *reach = Reach { asks: true, parts: true, ..reach.with(Reach::of(Lines::at(line))) };
     }
 
-    /// Finds the reach of all anew, for trees whose lines are filled in later.
+    /// Finds what follows from the lines anew, for trees where they are filled in
+    /// later.
     #[cfg(test)]
     pub fn reached(&mut self) {
         for at in 0..self.expr_lines.len() {
@@ -492,6 +518,94 @@ impl Tree {
                 all = Reach { asks: true, parts: true, ..all.with(Reach::of(Lines::at(part.2))) };
             }
             self.expr_lines[at].reach = all;
+        }
+        for at in 0..self.stmt_lines.len() {
+            self.stmt_lines[at] = self.row(self.stmts[at], self.stmt_lines[at].own);
+        }
+    }
+
+    /// Adds a statement, behind those in it. `own`: the lines of its store.
+    pub fn say(&mut self, stmt: Stmt, own: Lines) {
+        self.stmt_lines.push(self.row(stmt, own));
+        self.stmts.push(stmt);
+    }
+
+    /// Puts another statement in the place of one.
+    pub fn say_instead(&mut self, at: usize, stmt: Stmt) {
+        self.stmt_lines[at] = self.row(stmt, self.stmt_lines[at].own);
+        self.stmts[at] = stmt;
+    }
+
+    fn row(&self, stmt: Stmt, own: Lines) -> Row {
+        let sort = self.sort(stmt);
+        if self.expr_lines.is_empty() {
+            return Row { sort, ..Row::default() };
+        }
+        let reach = |id: Id| self.expr_lines[id.index()].reach;
+        let all = |list: List| self.list(list).iter().fold(Reach::NONE, |all, &id| all.with(reach(id)));
+        let (above, held) = match stmt {
+            Stmt::Declare { values, .. } | Stmt::Return(values) => (Reach::NONE, all(values)),
+            Stmt::Assign { targets, values } => (all(targets), all(values)),
+            Stmt::Compound { target, value, .. } => (reach(target), reach(value)),
+            Stmt::Call(call) => (Reach::NONE, reach(call)),
+            Stmt::Break | Stmt::Continue => (Reach::NONE, Reach::NONE),
+            Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. } | Stmt::Do(_) => {
+                return Row { sort, own, first: self.header(stmt, own), ..Row::default() };
+            }
+        };
+        let first = Reach::of(own).with(above).with(held).lines().first;
+        Row { sort, own, first, last: held.last, asks: held.asks }
+    }
+
+    fn sort(&self, stmt: Stmt) -> Sort {
+        let one = |list: List| if let &[id] = self.list(list) { Some(self.expr(id)) } else { None };
+        match stmt {
+            Stmt::Declare { names, values } => match one(values) {
+                Some(Expr::Select { .. }) => Sort::Chosen,
+                Some(Expr::Nil) => Sort::Bare,
+                Some(_) => Sort::Plain,
+                None if values.len > names.len || self.list(values).iter().any(|&id| self.expr(id) != Expr::Nil) => Sort::Plain,
+                None => Sort::Bare,
+            },
+            Stmt::Assign { targets, values } => match (one(values), one(targets)) {
+                (Some(Expr::Select { .. }), _) => Sort::Chosen,
+                (Some(Expr::Local(_)), Some(Expr::Local(_))) => Sort::Copy,
+                _ => Sort::Plain,
+            },
+            Stmt::Return(values) if let Some(Expr::Select { .. }) = one(values) => Sort::Chosen,
+            Stmt::Return(_) | Stmt::Compound { .. } | Stmt::Call(_) | Stmt::Break | Stmt::Continue => Sort::Plain,
+            _ => Sort::Block,
+        }
+    }
+
+    /// The line a statement with a body starts on.
+    fn header(&self, stmt: Stmt, own: Lines) -> u32 {
+        let (header, body) = match stmt {
+            Stmt::If { arms, .. } => {
+                let Arm { test, body, line } = self.arms[arms.start as usize];
+                let mut lines = self.reach(test);
+                lines.include(Lines::at(line));
+                (lines, body)
+            }
+            Stmt::While { test, body } => (self.reach(test), body),
+            Stmt::Count { from, to, step, body, .. } => {
+                let mut lines = self.reach(step);
+                lines.include(self.reach(from));
+                lines.include(self.reach(to));
+                (lines, body)
+            }
+            Stmt::Each { values, body, .. } => {
+                let mut lines = Lines::default();
+                self.list(values).iter().for_each(|&value| lines.include(self.reach(value)));
+                (lines, body)
+            }
+            Stmt::Do(body) => (own, body),
+            Stmt::Repeat { body, .. } => (Lines::default(), body),
+            _ => return own.first,
+        };
+        match header.first {
+            0 if !body.is_empty() => self.stmt_lines[body.start as usize].first.saturating_sub(1),
+            line => line,
         }
     }
 
@@ -525,7 +639,7 @@ impl Tree {
     }
 
     pub fn lines_at(&self, statement: usize) -> Lines {
-        self.stmt_lines.get(statement).copied().unwrap_or_default()
+        self.stmt_lines.get(statement).map_or(Lines::default(), |row| row.own)
     }
 
     /// How deep statements stand one in the other. Those of a body come before
@@ -578,7 +692,7 @@ impl Tree {
         for (at, (stmt, line)) in stmts.into_iter().zip(lines).enumerate() {
             while let Some(&(_, new)) = added.next_if(|new| new.0 == at) {
                 self.stmts.push(new);
-                self.stmt_lines.push(Lines::default());
+                self.stmt_lines.push(Row::default());
             }
             self.stmts.push(stmt);
             self.stmt_lines.push(line);

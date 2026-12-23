@@ -165,7 +165,7 @@ impl Workspace {
         }
         let main = tree.functions[0].body.range();
         let mut stmts = tree.stmts[main.clone()].to_vec();
-        let mut lines = tree.stmt_lines[main].to_vec();
+        let mut lines: Vec<_> = tree.stmt_lines[main].iter().map(|row| row.own).collect();
         let locals: u32 = stmts.iter().map(|stmt| if let Stmt::Declare { names, .. } = stmt { names.len } else { 0 }).sum();
         let most = blocks.iter().map(|block| block.1).max().expect("one is there");
         let returns = usize::from(matches!(stmts.last(), Some(Stmt::Return(_))));
@@ -184,7 +184,6 @@ impl Workspace {
 
 fn append(tree: &mut Tree, stmts: &[Stmt], lines: &[Lines]) -> List {
     let start = tree.stmts.len() as u32;
-    tree.stmts.extend_from_slice(stmts);
-    tree.stmt_lines.extend_from_slice(lines);
+    stmts.iter().zip(lines).for_each(|(&stmt, &own)| tree.say(stmt, own));
     List { start, len: stmts.len() as u32 }
 }

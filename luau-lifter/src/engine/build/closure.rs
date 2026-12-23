@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
-    instruction::Word,
+    engine::program,
 };
 
 /// Puts a function into the tree whose body is still to be written.
@@ -21,15 +21,7 @@ pub(super) fn declare(
 ) -> FnId {
     let id = FnId(tree.functions.len() as u32);
     let function = program.function(proto);
-    let mut lines = Lines::default();
-    let mut ends = false;
-    if let [.., last] = program.lines(proto) {
-        lines.include(Lines::at(function.line_defined as u32));
-        program.lines(proto).iter().for_each(|&line| lines.include(Lines::at(line)));
-        // One that falls off its end returns there.
-        ends = *last == lines.last
-            && matches!(function.instructions.last(), Some(Word { code: LOP_RETURN, b: 1, .. }));
-    }
+    let &program::Proto { reach: lines, ends, .. } = program.proto(proto);
     tree.functions.push(Function {
         proto: proto.0,
         parent,

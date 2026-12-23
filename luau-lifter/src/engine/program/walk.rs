@@ -224,7 +224,22 @@ impl<'c> Walk<'c> {
         self.facts.slots.resize(slots + usize::from(function.num_upvalues), Slot::default());
         let (lines, shares_lines) = self.lines();
         let jumps = self.facts.jumps.len();
-        self.proto = Proto { lines, shares_lines, slots: Span::between(slots, self.facts.slots.len()), ..Proto::EMPTY };
+        let mut reach = Lines::default();
+        let mut ends = false;
+        if let code_lines @ [.., last] = &self.facts.lines[lines.range()] {
+            reach = Lines::of(code_lines);
+            reach.include(Lines::at(function.line_defined as u32));
+            ends = *last == reach.last && matches!(code[code.len() - 1], Word { code: LOP_RETURN, b: 1, .. });
+        }
+        self.proto = Proto {
+            lines,
+            shares_lines,
+            reach,
+            ends,
+            typed: function.type_info.as_ref().is_some_and(|types| !types.local_types.is_empty()),
+            slots: Span::between(slots, self.facts.slots.len()),
+            ..Proto::EMPTY
+        };
         self.expansion = Expansion { words: code.len(), instances: 1, depth: 1 };
         self.ordered &= function.functions.iter().all(|&child| child < id);
         self.targets.clear(code.len());

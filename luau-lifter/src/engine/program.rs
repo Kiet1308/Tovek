@@ -5,7 +5,10 @@
 
 mod walk;
 
-use super::ssa::{self, operands::clobbered, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span};
+use super::{
+    ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span, operands::clobbered},
+    tree::Lines,
+};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -62,6 +65,13 @@ pub(in crate::engine) struct Proto {
     /// Some of its code stands on a line where a function behind it has code:
     /// only then such a copy can be of this one.
     pub lends_lines: bool,
+    /// The lines from its header to its last one, if its code has any.
+    pub reach: Lines,
+    /// The last of them is known to be that of its `end`: one that falls off
+    /// its end returns there.
+    pub ends: bool,
+    /// Types are recorded for its variables.
+    pub typed: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
     /// Runs of the side arrays of [`Program`].
@@ -79,6 +89,9 @@ impl Proto {
         loads_library: false,
         shares_lines: false,
         lends_lines: false,
+        reach: Lines { first: 0, last: 0 },
+        ends: false,
+        typed: false,
         creation: NONE,
         lines: Span { start: 0, end: 0 },
         ranges: Span { start: 0, end: 0 },

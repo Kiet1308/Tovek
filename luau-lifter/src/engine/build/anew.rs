@@ -176,7 +176,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         if body.is_empty() {
             tree.functions[function.index()].body = List { start: tree.stmts.len() as u32, len: 1 };
             tree.stmts.push(says);
-            tree.stmt_lines.push(Lines::default());
+            tree.stmt_lines.push(Row::default());
         } else {
             added.push((body.start as usize, says));
         }
