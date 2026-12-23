@@ -326,6 +326,8 @@ impl Checker<'_, '_> {
             if block.lands == at {
                 return self.fault(OpId(block.ops.start), "statements nothing goes on to");
             }
+            self.met += 1;
+            self.acting += self.ir.ops[block.ops.range()].iter().filter(|op| values::acts(op)).count() as u32;
             self.led += block.out.len() as u32;
             if self.work.through.contains(&at) {
                 self.empty(at)?;
@@ -360,10 +362,21 @@ impl Checker<'_, '_> {
         }
         self.stand_at(at);
         self.cover(at);
+        self.met += 1;
         self.begin_row(OpId(block.ops.start));
         let last = OpId(block.ops.end - 1);
-        for op in block.ops.range() {
+        let quick = !self.shares && self.plan.scopes.is_empty();
+        let mut op = block.ops.start as usize;
+        while op < block.ops.end as usize {
+            if quick {
+                let end = block.ops.end.min(self.next_begin.0) as usize;
+                op = if op < end { self.along(op, end) } else { op };
+                if op == block.ops.end as usize {
+                    break;
+                }
+            }
             let id = OpId(op as u32);
+            self.acting += u32::from(values::acts(self.ir.op(id)));
             if id >= self.next_begin {
                 self.at = id;
                 self.begin(id)?;
@@ -386,6 +399,7 @@ impl Checker<'_, '_> {
                 self.at = id;
                 self.end_scopes();
             }
+            op += 1;
         }
         self.here = last;
         let next = self.end(at, last)?;
