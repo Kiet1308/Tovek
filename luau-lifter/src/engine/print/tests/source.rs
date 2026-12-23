@@ -111,6 +111,14 @@ fn entries_keep_their_rows() {
     // A row the reader would have to scroll for goes on below.
     let long = rows(&[2; 8], |b, _| b.string("x".repeat(30)));
     assert_eq!(long.lines().map(|line| line.matches(',').count()).collect::<Vec<_>>(), [0, 5, 3, 0]);
+    // It does so in front of a small table, not inside of it.
+    let pair = |b: &Build, _: usize| {
+        let item = |value| Item { key: Key::Next, value, line: 2 };
+        b.on(2, b.items(&[item(b.string("x".repeat(20))), item(b.number(1.0))]))
+    };
+    let long = rows(&[2; 6], pair);
+    assert!(long.lines().all(|line| !line.ends_with('{') || line == "{"), "{long}");
+    assert_eq!(long.lines().map(|line| line.matches(" },").count()).collect::<Vec<_>>(), [0, 3, 3, 0]);
     // Rows of data that long are made even instead.
     assert_eq!(rows(&[2; 48], number).lines().count(), 5);
 }

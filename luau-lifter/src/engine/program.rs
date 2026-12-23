@@ -3,20 +3,26 @@
 //! variables the compiler recorded and which globals are the libraries. One
 //! walk over the code gathers it.
 
-use super::ssa::{self, Capture, Pc, ProtoId, RangeId, Reg, Span};
+mod walk;
+
+use super::{
+    ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span, operands::clobbered},
+    tree::Lines,
+};
 use crate::{
     deserializer::{
         chunk::Chunk,
         constant::Constant,
         function::{Function, LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
     },
-    instruction::Instruction,
+    instruction::Word,
     op_code::{
-        AUX,
+        ALL,
         OpCode::{self, *},
     },
 };
 use std::sync::OnceLock;
+pub(in crate::engine) use walk::{Facts, walk as facts};
 
 /// A set of operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,13 +62,57 @@ pub(in crate::engine) struct Proto {
     /// Some of its code stands on a line where a function before it has code:
     /// only then it can hold a copy of one Luau inlined.
     pub shares_lines: bool,
+    /// Some of its code stands on a line where a function behind it has code:
+    /// only then such a copy can be of this one.
+    pub lends_lines: bool,
+    /// The lines from its header to its last one, if its code has any.
+    pub reach: Lines,
+    /// The last of them is known to be that of its `end`: one that falls off
+    /// its end returns there.
+    pub ends: bool,
+    /// Types are recorded for its variables.
+    pub typed: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
     /// Runs of the side arrays of [`Program`].
     lines: Span,
     ranges: Span,
     slots: Span,
+    jumps: Span,
 }
+
+impl Proto {
+    /// One that nothing is seen of yet.
+    const EMPTY: Self = Self {
+        ops: Ops(0),
+        returns_one: true,
+        loads_library: false,
+        shares_lines: false,
+        lends_lines: false,
+        reach: Lines { first: 0, last: 0 },
+        ends: false,
+        typed: false,
+        creation: NONE,
+        lines: Span { start: 0, end: 0 },
+        ranges: Span { start: 0, end: 0 },
+        slots: Span { start: 0, end: 0 },
+        jumps: Span { start: 0, end: 0 },
+    };
+}
+
+/// An operation that moves control: every one that jumps, and every RETURN.
+/// One stands behind the last word of each block that does not run into the
+/// next. A comparison with the two booleans it loads is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Jump {
+    /// Its first word; the longer jump it may have been given stands before it.
+    pub pc: u32,
+    /// The word it jumps to, over the longer jump; [`NOWHERE`] of a RETURN.
+    pub target: u32,
+}
+
+/// The target of what does not jump.
+pub(in crate::engine) const NOWHERE: u32 = u32::MAX;
 
 /// A place that makes a closure of `child`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,11 +204,20 @@ pub(in crate::engine) struct Program<'a> {
     pub threads: bool,
     /// Some operation is there that only O1 and O2 write.
     pub optimized: bool,
+    /// The compiler keeps the register of a variable for all of its scope. That
+    /// of Roblox, and of Luau since its bytecode of version 14, gives it to the
+    /// next variable as soon as nothing reads the first any more.
+    pub keeps_registers: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
+    /// The host may have put functions of its own in their place.
+    pub replaceable: bool,
     lines: Vec<u32>,
+    /// See [`Facts::last_on_line`].
+    last_on_line: Vec<u32>,
     ranges: Vec<Range>,
     slots: Vec<Slot>,
+    jumps: Vec<Jump>,
     /// By string: what a global of this name is.
     globals: Vec<u8>,
     /// By slot: see [`Self::holds`].
@@ -177,61 +236,49 @@ const SEEN: u8 = 1;
 const BUILTIN: u8 = 2;
 const LIBRARY: u8 = 4;
 const WRITTEN: u8 = 8;
+/// A source can call a method so.
+const METHOD: u8 = 16;
+
+/// What the opcodes of Roblox's bytecode are multiplied with.
+const ROBLOX: u8 = 203;
 
 /// No script is so long. Forged tables would make the arrays by line large.
-const LAST_LINE: u32 = 4 * 1024 * 1024;
+const LAST_LINE: i32 = 4 * 1024 * 1024;
 
 const NONE: u32 = u32::MAX;
-
-pub(in crate::engine) fn opcode(instruction: Instruction) -> OpCode {
-    match instruction {
-        Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. } => op_code,
-    }
-}
 
 impl<'a> Program<'a> {
     /// `replaceable`: any library function may be another one.
     pub fn new(chunk: &'a Chunk<'a>, key: u8, replaceable: bool) -> Self {
-        let functions = &chunk.functions;
+        let facts = facts(chunk).unwrap_or_else(|refused| panic!("no program: {}", refused.message));
+        Self::with(chunk, facts, key, replaceable)
+    }
+
+    pub fn with(chunk: &'a Chunk<'a>, facts: Facts, key: u8, replaceable: bool) -> Self {
+        let texts = texts(&chunk.string_table);
+        let optimized = facts.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
         let mut this = Self {
             chunk,
             key,
-            protos: Vec::with_capacity(functions.len()),
-            creations: Vec::with_capacity(functions.len()),
-            texts: texts(&chunk.string_table),
+            optimized,
+            keeps_registers: key != ROBLOX && (chunk.version < 14 || !optimized),
+            protos: facts.protos,
+            creations: facts.creations,
+            texts,
             exact: false,
-            distinct_lines: 0,
-            longest: functions.iter().map(|f| f.instructions.len()).max().unwrap_or(0),
-            threads: true,
-            optimized: false,
-            libraries: !replaceable,
-            lines: Vec::with_capacity(functions.iter().map(|f| f.instructions.len()).sum()),
+            distinct_lines: facts.distinct_lines,
+            longest: facts.longest,
+            threads: facts.threads,
+            libraries: !replaceable && !facts.hidden && !texts.environment,
+            replaceable,
+            lines: facts.lines,
+            last_on_line: facts.last_on_line,
             ranges: Vec::new(),
-            slots: Vec::with_capacity(functions.iter().map(|f| usize::from(f.num_upvalues)).sum()),
-            globals: vec![0; chunk.string_table.len()],
+            slots: facts.slots,
+            jumps: facts.jumps,
+            globals: facts.globals,
             held: OnceLock::new(),
         };
-        // By line: the first function with code there, counted from 1.
-        let mut owners = Vec::with_capacity(1024);
-        for (id, function) in functions.iter().enumerate() {
-            let slots = this.slots.len();
-            this.slots.resize(slots + usize::from(function.num_upvalues), Slot::default());
-            let (lines, shares_lines) = this.decode_lines(id, function, &mut owners);
-            let mut proto = Proto {
-                ops: Ops::default(),
-                returns_one: true,
-                loads_library: false,
-                shares_lines,
-                creation: NONE,
-                lines,
-                ranges: Span::default(),
-                slots: Span::between(slots, this.slots.len()),
-            };
-            this.walk(ProtoId(id as u32), function, &mut proto);
-            this.protos.push(proto);
-        }
-        this.optimized = this.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
-        this.libraries &= !this.texts.environment;
         this.connect();
         this.record();
         this
@@ -241,7 +288,7 @@ impl<'a> Program<'a> {
         &self.protos[id.index()]
     }
 
-    pub fn function(&self, id: ProtoId) -> &'a Function {
+    pub fn function(&self, id: ProtoId) -> &'a Function<'a> {
         &self.chunk.functions[id.index()]
     }
 
@@ -252,6 +299,11 @@ impl<'a> Program<'a> {
     /// The line of each word, 0 if unknown; empty if the function has none.
     pub fn lines(&self, id: ProtoId) -> &[u32] {
         &self.lines[self.proto(id).lines.range()]
+    }
+
+    /// Whether a function behind this one has code on the line too.
+    pub fn is_shared(&self, line: u32, by: ProtoId) -> bool {
+        line != 0 && self.last_on_line.get(line as usize).is_some_and(|&last| last > by.0 + 1)
     }
 
     /// Whether lines tell functions apart. In a script on one line they do not.
@@ -267,12 +319,18 @@ impl<'a> Program<'a> {
         &self.slots[self.proto(id).slots.range()]
     }
 
+    /// In the order of the words.
+    pub fn jumps(&self, id: ProtoId) -> &[Jump] {
+        &self.jumps[self.proto(id).jumps.range()]
+    }
+
     /// A string by its number in a constant or a name, which count from 1.
     pub fn string(&self, index: usize) -> Option<&'a [u8]> {
         self.chunk.string_table.get(index.checked_sub(1)?).copied()
     }
 
     /// What the source calls a function.
+    #[cfg(test)]
     pub fn name(&self, id: ProtoId) -> Option<&'a [u8]> {
         self.string(self.function(id).function_name)
     }
@@ -288,11 +346,6 @@ impl<'a> Program<'a> {
         std::iter::successors(self.creation(id), |last| self.creations.get(last.next as usize))
     }
 
-    /// The function it was written in.
-    pub fn parent(&self, id: ProtoId) -> Option<ProtoId> {
-        Some(self.creation(id)?.home)
-    }
-
     /// Whether the code it was written in makes it at one place. A loop Luau
     /// wrote out makes it at several, and none of them has the name.
     pub fn made_once(&self, id: ProtoId) -> bool {
@@ -305,10 +358,9 @@ impl<'a> Program<'a> {
         let count = usize::from(self.function(creation.child).num_upvalues);
         let first = creation.pc.index() + 1;
         self.function(creation.home).instructions[first..first + count].iter().map(|word| match *word {
-            Instruction::BC { a: 0, b, .. } => Captured::Value(Reg(b)),
-            Instruction::BC { a: 1, b, .. } => Captured::Shared(Reg(b)),
-            Instruction::BC { b, .. } => Captured::Parent(b),
-            _ => unreachable!("the input was checked"),
+            Word { a: 0, b, .. } => Captured::Value(Reg(b)),
+            Word { a: 1, b, .. } => Captured::Shared(Reg(b)),
+            Word { b, .. } => Captured::Parent(b),
         })
     }
 
@@ -377,125 +429,6 @@ impl<'a> Program<'a> {
     /// Library functions keep the signatures they have at load.
     pub fn standard(&self) -> bool {
         self.libraries
-    }
-
-    /// Decode the lines of a function, and see which ones others have.
-    fn decode_lines(&mut self, id: usize, function: &Function, owners: &mut Vec<u32>) -> (Span, bool) {
-        let start = self.lines.len();
-        let mut shares = false;
-        let (Some(gap), Some(deltas), Some(absolute)) =
-            (function.line_gap_log2, &function.line_info_delta, &function.abs_line_info_delta)
-        else {
-            return (Span::between(start, start), false);
-        };
-        let (mut base, mut offset, mut line) = (0i32, 0u8, 0);
-        let mut enter = |line: u32| {
-            if line == 0 {
-                return;
-            }
-            let at = line as usize;
-            if at >= owners.len() {
-                owners.resize(at + 1, 0);
-            }
-            if owners[at] == 0 {
-                owners[at] = id as u32 + 1;
-                self.distinct_lines += 1;
-            } else {
-                shares |= owners[at] != id as u32 + 1;
-            }
-        };
-        for (words, &step) in deltas.chunks(1 << gap).zip(absolute) {
-            base = base.wrapping_add(step as i32);
-            for (at, &delta) in words.iter().enumerate() {
-                if delta != 0 || at == 0 {
-                    offset = offset.wrapping_add(delta);
-                    line = base.wrapping_add(i32::from(offset)).max(0) as u32;
-                    if line > LAST_LINE {
-                        line = 0;
-                    }
-                    enter(line);
-                }
-                self.lines.push(line);
-            }
-        }
-        (Span::between(start, self.lines.len()), shares)
-    }
-
-    /// The one walk over the code of a function.
-    fn walk(&mut self, id: ProtoId, function: &Function, proto: &mut Proto) {
-        let code = &function.instructions;
-        let slots = proto.slots.start as usize;
-        let mut unthreaded = false;
-        let mut pc = 0;
-        while pc < code.len() {
-            let word = code[pc];
-            let op = opcode(word);
-            proto.ops.insert(op);
-            let (watched, words) = LOOKED_AT[op as usize];
-            pc += usize::from(words);
-            if !watched {
-                continue;
-            }
-            let pc = pc - usize::from(words);
-            match word {
-                Instruction::BC { op_code: LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => {
-                    if let Some(name) = global(function, aux) {
-                        let known = self.classify(name, if op == LOP_SETGLOBAL { WRITTEN } else { 0 });
-                        proto.loads_library |= op == LOP_GETGLOBAL && known & LIBRARY != 0;
-                    }
-                }
-                Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => {
-                    if let Some(name) = global(function, aux >> 20 & 1023) {
-                        proto.loads_library |= self.classify(name, 0) & LIBRARY != 0 && aux >> 30 == 1;
-                    }
-                }
-                Instruction::BC { op_code: LOP_SETUPVAL, b, .. } => self.slots[slots + usize::from(b)].written = true,
-                Instruction::BC { op_code: LOP_RETURN, b, .. } => proto.returns_one &= b == 2,
-                Instruction::AD { op_code: LOP_JUMP, d, .. } => {
-                    let target = (pc + 1).wrapping_add_signed(d as isize);
-                    unthreaded |= match code.get(target) {
-                        Some(&Instruction::AD { op_code: LOP_JUMP, d, .. }) => d >= 0,
-                        Some(Instruction::BC { op_code: LOP_RETURN, .. }) => true,
-                        _ => false,
-                    };
-                }
-                Instruction::AD { op_code: LOP_NEWCLOSURE | LOP_DUPCLOSURE, d, .. } => {
-                    let child = if op == LOP_NEWCLOSURE {
-                        function.functions.get(d as usize).copied()
-                    } else {
-                        match function.constants.get(d as usize) {
-                            Some(&Constant::Closure(child)) => Some(child),
-                            _ => None,
-                        }
-                    };
-                    let child = ProtoId(child.expect("the input was checked") as u32);
-                    self.creations.push(Creation { home: id, child, pc: Pc(pc as u32), next: NONE });
-                }
-                _ => {}
-            }
-        }
-        proto.returns_one &= proto.ops.has(LOP_RETURN);
-        // A function with a jump too far for 16 bits is left as it is.
-        self.threads &= !unthreaded || proto.ops.has(LOP_JUMPX);
-    }
-
-    /// Know the global called so, and whether something stores to it.
-    fn classify(&mut self, name: usize, written: u8) -> u8 {
-        let known = &mut self.globals[name - 1];
-        if *known & SEEN == 0 {
-            let name = self.chunk.string_table[name - 1];
-            *known = SEEN;
-            if is_builtin(name) {
-                *known |= BUILTIN;
-            } else if is_library(name) {
-                *known |= BUILTIN | LIBRARY;
-            } else if !is_name(name) {
-                // Reached through `getfenv` only.
-                self.libraries = false;
-            }
-        }
-        *known |= written;
-        *known
     }
 
     /// Where each function is made, and what that says about its upvalues.
@@ -581,7 +514,7 @@ impl<'a> Program<'a> {
                 for local in &types.local_types {
                     // The type of a temporary is told for one operation.
                     let first = function.instructions.get(local.start_pc);
-                    let first = first.map_or(1, |&word| 1 + usize::from(opcode(word).has_aux()));
+                    let first = first.map_or(1, |&word| 1 + usize::from(word.code.has_aux()));
                     if local.end_pc > local.start_pc + first {
                         add(local.register, local.start_pc, local.end_pc, 0, true);
                     }
@@ -595,7 +528,7 @@ impl<'a> Program<'a> {
             let looped = |range: &Range| {
                 range.start.0 != 0
                     && matches!(function.instructions[range.start.index() - 1],
-                        Instruction::AD { op_code, a, .. } if HEADERS.has(op_code) && range.reg.0 >= a)
+                        Word { code: op_code, a, .. } if HEADERS.has(op_code) && range.reg.0 >= a)
             };
             found.sort_by_key(|(at, range)| {
                 (range.start, std::cmp::Reverse(range.end), if looped(range) { usize::MAX - at } else { *at })
@@ -614,20 +547,44 @@ impl<'a> Program<'a> {
     }
 }
 
-/// Whether [`Program::walk`] has anything to learn from an operation, and how
-/// many words it takes.
-const LOOKED_AT: [(bool, u8); 256] = {
-    let some = Ops::of(&[
-        LOP_GETGLOBAL, LOP_SETGLOBAL, LOP_GETIMPORT, LOP_SETUPVAL, LOP_RETURN, LOP_JUMP, LOP_NEWCLOSURE, LOP_DUPCLOSURE,
-    ]);
-    let mut all = [(false, 1); 256];
-    let mut at = 0;
-    while at < 128 {
-        all[at] = (some.0 >> at & 1 != 0, 1 + (AUX >> at & 1) as u8);
-        at += 1;
+/// What the compiler can put a longer jump in front of.
+const JUMPS: Ops = Ops::of(&[
+    LOP_JUMP, LOP_JUMPBACK, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_JUMPIFEQ, LOP_JUMPIFLE, LOP_JUMPIFLT, LOP_JUMPIFNOTEQ,
+    LOP_JUMPIFNOTLE, LOP_JUMPIFNOTLT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS, LOP_FORNPREP,
+    LOP_FORNLOOP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_FORGLOOP,
+]);
+
+/// Whether a word is a JUMPX that is the longer jump of the operation behind it.
+pub(in crate::engine) fn is_trampoline(code: &[Word], pc: usize) -> bool {
+    pc > 0
+        && matches!(code[pc], Word { code: LOP_JUMPX, .. })
+        && code[pc - 1].code == LOP_JUMP
+        && code[pc - 1].d() == 1
+        && code.get(pc + 1).is_some_and(|over| over.d() == -2 && JUMPS.has(over.code))
+}
+
+/// `JUMPIFcmp +2; LOADB r x +1; LOADB r y`: the comparison as a value. `next`:
+/// the word behind it.
+pub(in crate::engine) fn comparison(word: Word, code: &[Word], next: usize) -> Option<Comparison> {
+    if word.d() != 2 {
+        return None;
     }
-    all
-};
+    let jumps_on_true = match word.code {
+        LOP_JUMPIFEQ | LOP_JUMPIFLT | LOP_JUMPIFLE => true,
+        LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => false,
+        LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => word.aux >> 31 == 0,
+        _ => return None,
+    };
+    let [
+        Word { code: LOP_LOADB, a: result, b, c: 1, .. },
+        Word { code: LOP_LOADB, a: other, b: jumped, c: 0, .. },
+        ..,
+    ] = *code.get(next..)?
+    else {
+        return None;
+    };
+    (result == other && matches!((b, jumped), (0, 1) | (1, 0))).then_some(Comparison { result: Reg(result), negate: (b == 1) == jumps_on_true })
+}
 
 /// The number of the string a constant is.
 fn global(function: &Function, constant: u32) -> Option<usize> {
@@ -728,7 +685,7 @@ mod tests {
 
     fn with(bytes: &[u8], look: impl FnOnce(&Program<'_>, &dyn Fn(&str) -> ProtoId)) {
         let Ok(Input::Program(program)) = Input::read(bytes, 1, Default::default()) else { panic!("no program") };
-        let chunk = program.into_chunk();
+        let chunk = program.chunk;
         let program = Program::new(&chunk, 1, false);
         look(&program, &|name| {
             let named = |id: &u32| program.name(ProtoId(*id)) == Some(name.as_bytes());
@@ -754,7 +711,7 @@ mod tests {
             let slots = program.slots(library);
             assert!(slots.iter().all(|slot| slot.readonly && !slot.written && slot.root.unwrap().home == main));
             assert_eq!((program.holds(library, 0), program.holds(library, 1)), (None, Some(step)));
-            assert_eq!(program.parent(library), Some(main));
+            assert_eq!(program.creation(library).map(|made| made.home), Some(main));
             assert!(program.made_once(library) && program.creation(main).is_none());
             // Through a function that only hands it on.
             assert!(program.slots(id("resetter"))[0].written);
@@ -766,12 +723,12 @@ mod tests {
     #[test]
     fn a_copy_that_is_written_is_not_constant() {
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
-        let mut chunk = read.into_chunk();
+        let mut chunk = read.chunk;
         let named = |function: &Function| chunk.string_table[function.function_name - 1] == b"spin";
         let spin = chunk.functions.iter().position(|function| function.function_name != 0 && named(function)).unwrap();
         assert!(Program::new(&chunk, 1, false).slots(ProtoId(spin as u32))[0].readonly);
         for word in &mut chunk.functions[spin].instructions {
-            if let Instruction::BC { op_code: code @ LOP_GETUPVAL, .. } = word {
+            if let Word { code: code @ LOP_GETUPVAL, .. } = word {
                 *code = LOP_SETUPVAL;
             }
         }
@@ -783,22 +740,22 @@ mod tests {
         with(SHAPES, |program, _| {
             let main = program.function(program.main());
             let imports: Vec<_> = main.instructions.iter().filter_map(|word| match *word {
-                Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => Some(program.fixed_import(main, aux)),
+                Word { code: LOP_GETIMPORT, aux, .. } => Some(program.fixed_import(main, aux)),
                 _ => None,
             }).collect();
             // `math` and `shared`.
             assert_eq!(imports, [true, true]);
         });
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
-        let mut chunk = read.into_chunk();
+        let mut chunk = read.chunk;
         assert!(!Program::new(&chunk, 1, true).standard());
         let math = chunk.string_table.iter().position(|text| *text == b"math").unwrap() + 1;
         assert!(Program::new(&chunk, 1, false).fixed_library(math));
         // One store makes this one anybody's, and no other.
         let main = &mut chunk.functions[chunk.main];
         main.constants.push(Constant::String(math));
-        let store = Instruction::BC { op_code: LOP_SETGLOBAL, a: 0, b: 0, c: 0, aux: main.constants.len() as u32 - 1 };
-        main.instructions.extend([store, Instruction::BC { op_code: LOP_NOP, a: 0, b: 0, c: 0, aux: 0 }]);
+        let store = Word::bc(LOP_SETGLOBAL, 0, 0, 0).with_aux(main.constants.len() as u32 - 1);
+        main.instructions.extend([store, Word::bc(LOP_NOP, 0, 0, 0)]);
         let program = Program::new(&chunk, 1, false);
         assert!(!program.fixed_library(math) && program.standard());
         chunk.string_table.push(b"getfenv");
@@ -813,14 +770,15 @@ mod tests {
         });
         // No script is so long: arrays by line would take gigabytes.
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
-        let mut chunk = read.into_chunk();
-        chunk.functions[0].abs_line_info_delta.as_mut().unwrap()[0] = 1 << 30;
+        let mut chunk = read.chunk;
+        let far = [(1i32 << 30).to_le_bytes()];
+        chunk.functions[0].lines.as_mut().unwrap().steps = &far;
         assert!(Program::new(&chunk, 1, false).lines(ProtoId(0)).iter().all(|&line| line == 0));
         // The third function on the lines of the first.
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
-        let mut chunk = read.into_chunk();
-        let step = chunk.functions[0].abs_line_info_delta.clone();
-        chunk.functions[2].abs_line_info_delta = step;
+        let mut chunk = read.chunk;
+        let steps = chunk.functions[0].lines.unwrap().steps;
+        chunk.functions[2].lines.as_mut().unwrap().steps = steps;
         assert!(Program::new(&chunk, 1, false).protos[2].shares_lines);
     }
 }

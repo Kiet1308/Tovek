@@ -1,5 +1,5 @@
 use super::{Read, Reader, constant::Constant};
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugLocal {
@@ -23,13 +23,12 @@ pub const LBC_TYPE_NIL: u8 = 0;
 pub const LBC_TYPE_BOOLEAN: u8 = 1;
 pub const LBC_TYPE_NUMBER: u8 = 2;
 pub const LBC_TYPE_STRING: u8 = 3;
+#[cfg(test)]
 pub const LBC_TYPE_TABLE: u8 = 4;
 pub const LBC_TYPE_FUNCTION: u8 = 5;
 pub const LBC_TYPE_THREAD: u8 = 6;
-pub const LBC_TYPE_USERDATA: u8 = 7;
 pub const LBC_TYPE_VECTOR: u8 = 8;
 pub const LBC_TYPE_BUFFER: u8 = 9;
-pub const LBC_TYPE_INTEGER: u8 = 10;
 pub const LBC_TYPE_ANY: u8 = 15;
 pub const LBC_TYPE_TAGGED_USERDATA_BASE: u8 = 64;
 pub const LBC_TYPE_TAGGED_USERDATA_END: u8 = 64 + 32;
@@ -120,23 +119,32 @@ impl FunctionTypeInfo {
     }
 }
 
-#[derive(Debug)]
-pub struct Function {
+/// Where each word stands in the source, as the bytecode has it: the line of a
+/// word is the sum of the steps up to its run of `1 << gap` words, and of the
+/// offsets up to it, which wrap at a byte.
+#[derive(Debug, Clone, Copy)]
+pub struct Lines<'a> {
+    pub gap: u8,
+    /// By word.
+    pub offsets: &'a [u8],
+    /// By run; little endian.
+    pub steps: &'a [[u8; 4]],
+}
+
+#[derive(Debug, Default)]
+pub struct Function<'a> {
     pub max_stack_size: u8,
     pub num_parameters: u8,
     pub num_upvalues: u8,
     pub is_vararg: bool,
     /// `LuauProtoFlag` bits (`LPF_*`).
     pub flags: u8,
-    //pub instructions: Vec<u32>,
-    pub instructions: Vec<Instruction>,
+    pub instructions: Vec<Word>,
     pub constants: Vec<Constant>,
     pub functions: Vec<usize>,
     pub line_defined: usize,
     pub function_name: usize,
-    pub line_gap_log2: Option<u8>,
-    pub line_info_delta: Option<Vec<u8>>,
-    pub abs_line_info_delta: Option<Vec<u32>>,
+    pub lines: Option<Lines<'a>>,
     pub has_debug_info: bool,
     pub debug_locals: Vec<DebugLocal>,
     /// Ordered one-based string-table indices, one entry per upvalue slot.
@@ -146,48 +154,29 @@ pub struct Function {
     pub type_info: Option<FunctionTypeInfo>,
 }
 
-impl Function {
-    fn parse_instructions(words: &[u8], encode_key: u8) -> Read<Vec<Instruction>> {
-        let mut words = words.chunks_exact(4).map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")));
-        let mut instructions = Vec::with_capacity(words.len());
-        while let Some(word) = words.next() {
-            let instruction = Instruction::parse(word, encode_key).ok_or("an unknown operation")?;
-            if !instruction.op_code().has_aux() {
-                instructions.push(instruction);
-                continue;
-            }
-            let aux = words.next().ok_or("the second word of an operation is missing")?;
-            instructions.push(instruction.with_aux(aux));
-            instructions.push(Instruction::NOP);
-        }
-        Ok(instructions)
-    }
-
-    pub(crate) fn parse(reader: &mut Reader<'_>, encode_key: u8, version: u8) -> Read<Self> {
+impl<'a> Function<'a> {
+    pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
         let [max_stack_size, num_parameters, num_upvalues, is_vararg, flags] = reader.array()?;
         let type_info = FunctionTypeInfo::parse(reader.string()?);
         let words = reader.number()?;
         if words == 0 {
-            return Err("a function without code");
+            return Err(&"a function without code");
         }
-        let code = reader.take(words.checked_mul(4).ok_or("a list is longer than the bytecode")?)?;
-        let instructions = Self::parse_instructions(code, encode_key)?;
+        let code = reader.take(words.checked_mul(4).ok_or(&"a list is longer than the bytecode")?)?;
+        let instructions = Word::read_all(code.as_chunks().0, encode_key)?;
         let constants = reader.list(|reader| Constant::parse(reader, version))?;
         let functions = reader.list(Reader::number)?;
         let line_defined = reader.number()?;
         let function_name = reader.number()?;
-        let (mut line_gap_log2, mut line_info_delta, mut abs_line_info_delta) = (None, None, None);
+        let mut lines = None;
         if reader.byte()? != 0 {
             let gap = reader.byte()?;
             // The VM shifts 32 bits.
             if gap >= 32 {
-                return Err("lines too far apart");
+                return Err(&"lines too far apart");
             }
-            line_gap_log2 = Some(gap);
-            line_info_delta = Some(reader.take(words)?.to_vec());
-            let lines = reader.take((((words - 1) >> gap) + 1) * 4)?.chunks_exact(4);
-            abs_line_info_delta =
-                Some(lines.map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes"))).collect());
+            let offsets = reader.take(words)?;
+            lines = Some(Lines { gap, offsets, steps: reader.take((((words - 1) >> gap) + 1) * 4)?.as_chunks().0 });
         }
         let has_debug_info = reader.byte()? != 0;
         let (mut debug_locals, mut debug_upvalue_name_indices) = (Vec::new(), Vec::new());
@@ -207,7 +196,7 @@ impl Function {
         if version >= 11 {
             for _ in 0..reader.count()? {
                 if reader.byte()? != 0 {
-                    return Err("feedback of an unknown kind");
+                    return Err(&"feedback of an unknown kind");
                 }
                 reader.number()?;
             }
@@ -228,9 +217,7 @@ impl Function {
             functions,
             line_defined,
             function_name,
-            line_gap_log2,
-            line_info_delta,
-            abs_line_info_delta,
+            lines,
             has_debug_info,
             debug_locals,
             debug_upvalue_name_indices,
@@ -241,7 +228,7 @@ impl Function {
 
 #[cfg(test)]
 mod tests {
-    use super::{Function, FunctionTypeInfo, Reader, TypedLocal};
+    use super::{Function, FunctionTypeInfo, Reader, TypedLocal, Word};
 
     #[test]
     fn parses_type_info_block() {
@@ -348,12 +335,12 @@ mod tests {
     #[test]
     fn rejects_truncated_aux_instruction() {
         // GETGLOBAL has a two-word encoding, but only its opcode word is present.
-        assert!(Function::parse_instructions(&[7, 0, 0, 0], 1).is_err());
+        assert!(Word::read_all(&[[7, 0, 0, 0]], 1).is_err());
     }
 
     #[test]
     fn rejects_invalid_opcode_without_panicking() {
-        assert!(Function::parse_instructions(&[96, 0, 0, 0], 1).is_err());
+        assert!(Word::read_all(&[[96, 0, 0, 0]], 1).is_err());
     }
 
     #[test]

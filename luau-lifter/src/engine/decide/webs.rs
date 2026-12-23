@@ -36,8 +36,4 @@ impl Webs {
     pub fn any(&self) -> bool {
         self.joined
     }
-
-    pub fn same(&mut self, a: ValueId, b: ValueId) -> bool {
-        self.root(a) == self.root(b)
-    }
 }

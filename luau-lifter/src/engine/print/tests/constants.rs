@@ -1,13 +1,101 @@
-//! Literals, and the spellings of folded constants. While the old modules are
-//! here, they are asked as well.
+//! Literals, and the spellings of folded constants. What is printed is read
+//! again as Luau reads it.
 
 use super::*;
-use ast::{Block, Literal, RValue, Return};
 use std::f64::consts::PI;
 
-/// How the old printer writes a value.
-fn old(literal: Literal) -> String {
-    literal.to_string()
+/// The bytes of a string literal.
+fn unquoted(text: &str) -> Vec<u8> {
+    if let Some(rest) = text.strip_prefix('[') {
+        let level = rest.find('[').expect("a long bracket");
+        let close = format!("]{}]", "=".repeat(level));
+        let inner = &rest[level + 1..];
+        // The first one closes it.
+        let end = inner.find(&close).expect("the same bracket");
+        assert_eq!(end + close.len(), inner.len(), "{text}");
+        let inner = &inner[..end];
+        return inner.strip_prefix('\n').unwrap_or(inner).as_bytes().to_vec();
+    }
+    let inner = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')).expect("quotes").as_bytes();
+    let (mut bytes, mut at) = (Vec::new(), 0);
+    while let Some(&byte) = inner.get(at) {
+        at += 1;
+        if byte != b'\\' {
+            assert!(!matches!(byte, b'"' | b'\n' | b'\r'), "{text}");
+            bytes.push(byte);
+            continue;
+        }
+        at += 1;
+        match inner[at - 1] {
+            b'z' => at += inner[at..].iter().take_while(|byte| byte.is_ascii_whitespace()).count(),
+            b'0'..=b'9' => {
+                let digits = inner[at - 1..].iter().take(3).take_while(|byte| byte.is_ascii_digit()).count();
+                bytes.push(std::str::from_utf8(&inner[at - 1..][..digits]).unwrap().parse().unwrap());
+                at += digits - 1;
+            }
+            byte => bytes.push(match byte {
+                b'a' => 7,
+                b'b' => 8,
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'v' => 11,
+                b'f' => 12,
+                b'r' => b'\r',
+                b'"' | b'\\' => byte,
+                _ => panic!("{text}"),
+            }),
+        }
+    }
+    bytes
+}
+
+/// The number that an expression of numbers gives: `-math.pi / 2`.
+fn computed(text: &str) -> f64 {
+    fn factor(text: &mut &str) -> f64 {
+        let taken = |text: &mut &str, word| text.strip_prefix(word).map(|rest| *text = rest).is_some();
+        if taken(text, "-") {
+            return -factor(text);
+        }
+        let turns = taken(text, "math.rad");
+        if taken(text, "(") {
+            let inner = product(text);
+            assert!(taken(text, ")"));
+            return if turns { inner * (PI / 180.0) } else { inner };
+        }
+        if taken(text, "math.pi") {
+            return PI;
+        }
+        if taken(text, "math.huge") {
+            return f64::INFINITY;
+        }
+        let end = text.find([' ', ')']).unwrap_or(text.len());
+        let number = text[..end].parse().expect("a number");
+        *text = &text[end..];
+        number
+    }
+    fn product(text: &mut &str) -> f64 {
+        let mut left = factor(text);
+        while let Some(rest) = text.strip_prefix([' ']).filter(|rest| rest.starts_with(['*', '/'])) {
+            let times = rest.starts_with('*');
+            *text = &rest[2..];
+            let right = factor(text);
+            left = match times {
+                true => left * right,
+                // What the machine that compiles makes of it.
+                false if left == 0.0 && right == 0.0 => -f64::NAN,
+                false => left / right,
+            };
+        }
+        left
+    }
+    let mut rest = text;
+    let number = product(&mut rest);
+    assert!(rest.is_empty(), "{text}");
+    number
+}
+
+fn same(left: f64, right: f64) -> bool {
+    left.to_bits() == right.to_bits() || left.is_nan() && right.is_nan() && left.is_sign_negative() == right.is_sign_negative()
 }
 
 /// Pseudo random bits, the same every time.
@@ -61,8 +149,14 @@ fn numbers_read_back_to_the_same_bits() {
     numbers.extend(bits(4000).map(|bits| (bits as i64 >> (bits % 60)) as f64));
     let shown = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &Spelling::default());
     for (&number, shown) in numbers.iter().zip(&shown) {
-        assert_eq!(*shown, old(Literal::Number(number)), "{number:?}");
+        assert!(same(computed(shown), number), "{number:?}: {shown}");
     }
+    let some = [
+        "0", "-0", "1", "-1", "0.1", "1000000000000000", "1e16", "999999999999999", "1e100", "0.00001", "1e-7", "1.5e-7",
+        "1.7976931348623157e308", "2.2250738585072014e-308", "1e999", "-1e999", "-(0 / 0)", "(0 / 0)", "3.141592653589793",
+        "9007199254740992", "0.5", "1.2345678901234568e20",
+    ];
+    assert_eq!(shown[..some.len()], some);
     let whole = [0, 5, -42, 9007199254740993, i64::MAX, i64::MIN];
     let shown = texts(|b| whole.iter().map(|&number| b.add(Expr::Integer(number))).collect(), &Spelling::default());
     assert_eq!(shown, ["0i", "5i", "-42i", "9007199254740993i", "9223372036854775807i", "0x8000000000000000i"]);
@@ -86,10 +180,19 @@ fn strings_are_escaped_as_little_as_possible() {
     strings.extend((0..=255u8).flat_map(|first| (0..=255u8).map(move |second| vec![first, second])));
     strings.extend((0..256).map(|length| bits(length).map(|bits| (bits >> 32) as u8).collect()));
     let shown = texts(|b| strings.iter().map(|text| b.string(text)).collect(), &Spelling::default());
-    assert_eq!(shown[1], "\"café\\n1\"");
-    assert_eq!(shown[7], "\"a\\255b\\0071\"");
+    let some = [
+        r#""đăng nhập 7 ngày - ô_ngày_giờ ✓""#,
+        r#""café\n1""#,
+        r#""界\194\1337\194\1598é""#,
+        r#""\0\f\t\r\n\"\\'0""#,
+        r#""it's""#,
+        r#""a\1271""#,
+        r#""""#,
+        r#""a\255b\0071""#,
+    ];
+    assert_eq!(shown[..8], some);
     for (text, shown) in strings.iter().zip(&shown) {
-        assert_eq!(*shown, old(Literal::String(text.clone())), "{text:?}");
+        assert_eq!(unquoted(shown), *text, "{shown}");
     }
 }
 
@@ -147,8 +250,10 @@ fn prose_stands_between_long_brackets() {
     }
     let shown = texts(|b| strings.iter().map(|text| b.string(text)).collect(), &Spelling::default());
     for (text, shown) in strings.iter().zip(&shown) {
-        assert_eq!(*shown, old(Literal::String(text.clone())));
+        assert_eq!(unquoted(shown), *text, "{shown}");
     }
+    // Only so many signs are looked for.
+    assert_eq!(shown.iter().position(|shown| !shown.starts_with('[')), Some(shown.len() - 1));
 }
 
 /// `\z` skips space, also that of the string.
@@ -166,7 +271,7 @@ fn binary_data_goes_over_several_lines() {
         (0..40).fold(body, |body, _| vec![b.branch(&[(b.global("a"), &body)], &[])])
     });
     assert!(deep.lines().count() < 95, "{deep}");
-    assert_eq!(text, old_program(Literal::String(data)));
+    assert_eq!(unquoted(&text), data);
     assert_eq!(value(|b| b.string([b' '; 540])).lines().count(), 1);
     // Tried on the line of the call, where it cannot stay.
     let call = value(|b| b.call(b.global("f"), &[b.string([0; 300]), b.number(1.0)]));
@@ -177,27 +282,8 @@ fn binary_data_goes_over_several_lines() {
     assert!(call.starts_with("f(\"\\0\\240\\159"), "{call}");
 }
 
-fn old_program(value: impl Into<RValue>) -> String {
-    let text = Block(vec![Return::new(vec![value.into()]).into()]).to_string();
-    text.strip_prefix("return ").unwrap().to_owned()
-}
-
-/// `x * number` and `number` as the old passes spell them.
-fn old_spelled(fractions: &ast::spell_constants::Fractions, number: f64, operand: bool, math: bool) -> String {
-    let literal = || RValue::from(Literal::Number(number));
-    let one = || RValue::from(ast::Global::from("x"));
-    let value = if operand { ast::Binary::new(one(), literal(), ast::BinaryOperation::Mul).into() } else { literal() };
-    let mut body = Block(vec![Return::new(vec![value]).into()]);
-    fractions.spell(&mut body);
-    ast::library_constants::spell_library_constants(
-        &mut body,
-        ast::library_constants::Libraries { math, vector3: false },
-    );
-    body.to_string()["return ".len()..].to_owned()
-}
-
 #[test]
-fn folded_numbers_are_spelled_as_the_old_passes_do() {
+fn spelled_numbers_give_the_same_bits() {
     let mut numbers = vec![
         PI,
         -PI,
@@ -235,7 +321,6 @@ fn folded_numbers_are_spelled_as_the_old_passes_do() {
     numbers.extend(
         bits(600).map(|bits| (bits % 5000) as f64 / (bits >> 40 & 1023) as f64).filter(|number| number.is_finite()),
     );
-    let fractions = ast::spell_constants::Fractions::of_constants(numbers.iter().copied());
     for math in [true, false] {
         let spelling = Spelling::new(math, Constructor::Create, false, numbers.iter().copied());
         let alone = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &spelling);
@@ -244,8 +329,11 @@ fn folded_numbers_are_spelled_as_the_old_passes_do() {
             &spelling,
         );
         for (at, &number) in numbers.iter().enumerate() {
-            assert_eq!(alone[at], old_spelled(&fractions, number, false, math), "{number:?}");
-            assert_eq!(beside[at], old_spelled(&fractions, number, true, math), "x * {number:?}");
+            let factor = beside[at].strip_prefix("x * ").expect("the product");
+            let whole = !factor.contains(' ') || factor.starts_with('(') && factor.ends_with(')');
+            assert!(whole && same(computed(factor), number), "{number:?}: {}", beside[at]);
+            assert!(same(computed(&alone[at]), number), "{number:?}: {}", alone[at]);
+            assert!(math || !alone[at].contains("math") && !factor.contains("math"), "{factor}");
         }
     }
 }
@@ -353,11 +441,6 @@ fn vectors_are_made_by_the_constructor_of_their_host() {
     // The compiler folds the sign of a whole vector into its parts.
     assert_eq!(shown([-0.0, -10.0, -0.0, 0.0], Vector3, false), "-Vector3.new(0, 10, 0)");
     assert_eq!(shown([-1.0, -10.0, -3.0, 0.0], Vector3, false), "Vector3.new(-1, -10, -3)");
-    for parts in [[0.1f32, -0.0, 3.5], [-0.0, -10.0, -0.0], [1e-7, 1e10, 16777216.0], [f32::NAN, 1.0, 2.0]] {
-        let mut body = Block(vec![Return::new(vec![Literal::Vector(parts[0], parts[1], parts[2]).into()]).into()]);
-        ast::library_constants::spell_vector3_constants(&mut body);
-        // As the bridge and the builder widen them: by their shortest decimal.
-        let wide = parts.map(|part| if part.is_nan() { f64::from(part) } else { part.to_string().parse().unwrap() });
-        assert_eq!(format!("return {}", shown([wide[0], wide[1], wide[2], 0.0], Vector3, false)), body.to_string());
-    }
+    assert_eq!(shown([1e-7, 1e10, 16777216.0, 0.0], Vector3, false), "Vector3.new(1e-7, 10000000000, 16777216)");
+    assert_eq!(shown([f64::NAN, 1.0, 2.0, 0.0], Vector3, false), "Vector3.new(-(0 / 0), 1, 2)");
 }

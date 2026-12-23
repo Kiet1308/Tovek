@@ -28,6 +28,8 @@ mod closure_captured_local;
 mod closure_over_the_value_before;
 #[path = "collapsed_conditional_stays_ssa.rs"]
 mod collapsed_conditional_stays_ssa;
+#[path = "combined_features.rs"]
+mod combined_features;
 #[path = "constructors_waiting_for_fields.rs"]
 mod constructors_waiting_for_fields;
 #[path = "continue_past_final_break.rs"]
@@ -60,6 +62,8 @@ mod deinline_local_tuple;
 mod deinline_outer_anchor;
 #[path = "deinline_specialized_shorter.rs"]
 mod deinline_specialized_shorter;
+#[path = "drawn_programs.rs"]
+mod drawn_programs;
 #[path = "duptable_template_refusal.rs"]
 mod duptable_template_refusal;
 #[path = "eager_operands.rs"]
@@ -122,6 +126,8 @@ mod names_in_scope;
 mod names_of_state_variables;
 #[path = "naming_shapes.rs"]
 mod naming_shapes;
+#[path = "newest_luau.rs"]
+mod newest_luau;
 #[path = "number_builtin_arguments.rs"]
 mod number_builtin_arguments;
 #[path = "numeric_loop_return.rs"]
@@ -130,6 +136,8 @@ mod numeric_loop_return;
 mod observer_capture;
 #[path = "options.rs"]
 mod options;
+#[path = "reads_easily.rs"]
+mod reads_easily;
 #[path = "reads_well.rs"]
 mod reads_well;
 #[path = "record_layout.rs"]

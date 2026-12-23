@@ -159,7 +159,7 @@ fn line_info_shows_copies_of_one_line_helpers() {
     // A copy making the helper's inner closure on its one line is the
     // helper's; a one-line helper copied right below its definition is too.
     let closure = decompile(CLOSURE_ON_ONE_LINE);
-    assert!(closure.contains("local function setScale(p, scale) -- 2 equivalent calls inferred from this helper
+    assert!(closure.contains("local function setScale(entry, scale) -- 2 equivalent calls inferred from this helper
 "), "{closure}");
     let swap = decompile(ONE_LINE_HELPER);
     assert_eq!(swap.matches("= swap() -- inferred equivalent call").count(), 3, "{swap}");
@@ -172,7 +172,7 @@ fn a_call_tail_stays_one_return_after_the_if() {
     assert_eq!(source.matches("return self.Hooks:After(self) or self.Response").count(), 1, "{source}");
     assert!(source.contains("	if self.Response == nil then
 "), "{source}");
-    assert!(source.contains("	return tonumber(value:match(\"(%d+)$\")) or math.huge
+    assert!(source.contains("	return tonumber(text:match(\"(%d+)$\")) or math.huge
 "), "{source}");
 }
 
@@ -539,7 +539,7 @@ fn joined_guards_and_a_negation_given_as_its_truth_are_a_call() {
 #[test]
 fn a_comparison_turned_over_is_a_negated_call() {
     let source = decompile(NEGATED_COMPARISON);
-    assert!(source.contains("\t\tif not isWordChar(text) and text ~= \"-\" then -- inferred equivalent call\n"), "{source}");
+    assert!(source.contains("\t\tif not isWordChar(char) and char ~= \"-\" then -- inferred equivalent call\n"), "{source}");
     assert!(!source.contains("== nil"), "{source}");
 }
 

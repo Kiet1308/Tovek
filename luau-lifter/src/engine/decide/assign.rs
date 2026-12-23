@@ -5,7 +5,7 @@
 //! are all there before the first store.
 
 use super::{operands::framed, webs::Webs, *};
-use crate::{engine::program::Ops, instruction::Instruction, op_code::OpCode::*};
+use crate::{engine::program::Ops, instruction::Word, op_code::OpCode::*};
 
 const ARITHMETIC: Ops = Ops::of(&[
     LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK,
@@ -98,10 +98,10 @@ impl Finder<'_, '_> {
             read = copied;
         }
         let same = match (ir.word(store), ir.word(read)) {
-            (Instruction::BC { op_code: LOP_SETTABLE, .. }, Instruction::BC { op_code: LOP_GETTABLE, .. }) => true,
+            (Word { code: LOP_SETTABLE, .. }, Word { code: LOP_GETTABLE, .. }) => true,
             (
-                Instruction::BC { op_code: LOP_SETTABLEN, c, .. },
-                Instruction::BC { op_code: LOP_GETTABLEN, c: d, .. },
+                Word { code: LOP_SETTABLEN, c, .. },
+                Word { code: LOP_GETTABLEN, c: d, .. },
             ) => c == d,
             _ => {
                 let name = |op: OpId| match ir.constant(op) {
@@ -180,12 +180,14 @@ impl Finder<'_, '_> {
         let (x, y) = (ir.operands(a), ir.operands(b));
         ir.op(a).code == ir.op(b).code
             && x[..x.len() - 1] == y[..y.len() - 1]
-            && match (ir.word(a), ir.word(b)) {
-                (Instruction::BC { op_code: LOP_SETUPVAL, b, .. }, Instruction::BC { b: other, .. }) => b == other,
-                (Instruction::BC { c, aux, op_code, .. }, Instruction::BC { c: d, aux: other, .. }) => {
-                    if op_code == LOP_SETTABLEN { c == d } else { op_code == LOP_SETTABLE || aux == other }
+            && {
+                let (word, other) = (ir.word(a), ir.word(b));
+                match word.code {
+                    LOP_SETUPVAL => word.b == other.b,
+                    LOP_SETTABLEN => word.c == other.c,
+                    LOP_SETTABLE => true,
+                    _ => word.aux == other.aux,
                 }
-                _ => true,
             }
     }
 

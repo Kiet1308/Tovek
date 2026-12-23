@@ -375,7 +375,6 @@ impl Checker<'_, '_> {
                         self.gather(id);
                     }
                     (self.at, self.here) = (id, id);
-                    self.may_stand(id)?;
                     self.statement(id)?;
                 }
             }
@@ -443,7 +442,7 @@ impl Checker<'_, '_> {
 
     /// No statement can stand in the condition of a loop. That of a `repeat`
     /// can have some above it in its block, if nothing jumps to the condition.
-    fn may_stand(&mut self, op: OpId) -> Proof {
+    pub(super) fn may_stand(&mut self, op: OpId) -> Proof {
         match self.work.rounds.last() {
             Some(
                 &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },

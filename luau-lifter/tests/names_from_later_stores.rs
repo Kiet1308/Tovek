@@ -1,9 +1,8 @@
-//! Names a later store gives, and names of what a script loads by its own
-//! loader. One game of the corpus loads every module through a `Require` it
-//! makes itself, and 4,954 of its locals read `Require2`, `Require10`: the
-//! name of the loader, numbered. They now read as `require` would name them.
+//! Names a later store gives, and names of what a script loads by its own loader:
+//! as `require` would name them, not `Require2`, `Require10`.
 //!
-//! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
+//! The accompanying source was compiled with
+//! `luau-compile --binary -O1 -g1`.
 
 fn decompile() -> String {
     let bytecode = include_bytes!("fixtures/names_from_later_stores.luaubc");

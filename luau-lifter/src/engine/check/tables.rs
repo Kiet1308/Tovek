@@ -3,7 +3,7 @@
 
 use super::state::Plain;
 use super::*;
-use crate::{deserializer::constant::Constant, instruction::Instruction};
+use crate::{deserializer::constant::Constant, instruction::Word};
 
 /// So many `nil` can stand between two items of a list.
 const GAP: usize = 255;
@@ -12,12 +12,13 @@ const GAP: usize = 255;
 /// key that is nil or no number raises.
 pub(super) fn raises(checker: &Checker<'_, '_>, entry: OpId) -> bool {
     let op = checker.ir.op(entry);
-    op.code == LOP_SETTABLE
-        && match checker.constant(checker.plan.operands(op)[1]) {
-            None | Some(Plain::Nil) => true,
-            Some(Plain::Number(number)) => f64::from_bits(number).is_nan(),
-            Some(_) => false,
+    op.code == LOP_SETTABLE && {
+        let key = checker.plan.operands(op)[1];
+        match (checker.constant(key), checker.ir.value(key).kind) {
+            (Some(Plain::Number(number)), _) => f64::from_bits(number).is_nan(),
+            (_, kind) => matches!(kind, Kind::Unknown | Kind::Nil | Kind::Number),
         }
+    }
 }
 
 impl Checker<'_, '_> {
@@ -99,8 +100,7 @@ impl Checker<'_, '_> {
 
     /// How many items there are with those of a SETLIST behind `before` others.
     pub(super) fn listed(&self, id: OpId, before: usize) -> Proof<usize> {
-        let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
-        let first = (first as usize).wrapping_sub(1);
+        let first = (self.ir.word(id).aux as usize).wrapping_sub(1);
         if first < before || first - before > GAP {
             return self.fault(id, "a SETLIST index far past the array its constructor fills");
         }
@@ -146,7 +146,7 @@ impl Checker<'_, '_> {
     /// it by where the keys lie. So the hash part has to be the one the entries
     /// ask for.
     pub(super) fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
-        let Instruction::BC { b, aux: array, .. } = self.ir.word(table) else { unreachable!("a NEWTABLE") };
+        let Word { b, aux: array, .. } = self.ir.word(table);
         if keyed == 0 {
             return Ok(());
         }
@@ -156,15 +156,15 @@ impl Checker<'_, '_> {
         let (mut next, mut other) = (1, false);
         for &entry in entries {
             let number = match self.ir.word(entry) {
-                Instruction::BC { op_code: LOP_SETTABLEN, c, .. } => Some(f64::from(c) + 1.0),
-                Instruction::BC { op_code: LOP_SETTABLE, .. } => {
+                Word { code: LOP_SETTABLEN, c, .. } => Some(f64::from(c) + 1.0),
+                Word { code: LOP_SETTABLE, .. } => {
                     match self.constant(self.plan.operands(self.ir.op(entry))[1]) {
                         Some(Plain::Number(number)) => Some(f64::from_bits(number)),
                         Some(Plain::String(_)) => continue,
                         _ => None,
                     }
                 }
-                Instruction::BC { op_code: LOP_SETLIST, .. } => None,
+                Word { code: LOP_SETLIST, .. } => None,
                 _ => continue,
             };
             let inside = next <= array && number == Some(f64::from(next));
@@ -193,8 +193,8 @@ impl Checker<'_, '_> {
             _ => false,
         };
         let slot = |op: OpId| match ir.word(op) {
-            Instruction::BC { op_code: LOP_SETUPVAL | LOP_GETUPVAL, b, .. } => b,
-            Instruction::BC { op_code: LOP_SETTABLEN | LOP_GETTABLEN, c, .. } => c,
+            Word { code: LOP_SETUPVAL | LOP_GETUPVAL, b, .. } => b,
+            Word { code: LOP_SETTABLEN | LOP_GETTABLEN, c, .. } => c,
             _ => 0,
         };
         let (stored, loaded) = (plan.operands(store), plan.operands(&load));
@@ -315,7 +315,7 @@ impl Checker<'_, '_> {
         let target = |&store: &OpId| match (ir.op(store).code, ir.word(store)) {
             (LOP_MOVE, _) => plan.variable[moved(store).index()].0,
             // Behind all variables of the function.
-            (LOP_SETUPVAL, Instruction::BC { b, .. }) => plan.vars.len() as u32 + u32::from(b),
+            (LOP_SETUPVAL, Word { b, .. }) => plan.vars.len() as u32 + u32::from(b),
             _ => NONE,
         };
         let targets: Vec<VarId> = stores.iter().map(target).map(VarId).collect();

@@ -93,8 +93,8 @@ impl Checker<'_, '_> {
         let maker = self.ir.maker(value)?;
         match (self.ir.op(maker).code, self.ir.word(maker)) {
             (LOP_LOADNIL, _) => Some(Plain::Nil),
-            (LOP_LOADB, crate::instruction::Instruction::BC { b, .. }) => Some(Plain::Boolean(b != 0)),
-            (LOP_LOADN, crate::instruction::Instruction::AD { d, .. }) => Some(Plain::Number(f64::from(d).to_bits())),
+            (LOP_LOADB, Word { b, .. }) => Some(Plain::Boolean(b != 0)),
+            (LOP_LOADN, word) => Some(Plain::Number(f64::from(word.d()).to_bits())),
             (LOP_LOADK, _) => match self.ir.constant(maker)? {
                 Constant::Nil => Some(Plain::Nil),
                 Constant::Boolean(value) => Some(Plain::Boolean(*value)),

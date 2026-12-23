@@ -1,14 +1,8 @@
-//! A loop's early return can share its bytecode block with an outer branch.
-//! Such a return terminates the function; it is not a second loop continuation.
-//! The reported Events payload is Roblox-encoded v13 bytecode, extracted
-//! byte-for-byte from the user's failed-export wrapper (the leading 0x0d is
-//! the version byte, not whitespace).
+//! A `return` in a loop can share its instruction with one outside. It ends the
+//! function; it is no second way on from the loop, whose end has another `return`.
 //!
-//! Its processEvents loop shares an early RETURN with an outer branch, while
-//! exhaustion has a different RETURN. Treating both as continuing exits made
-//! loop discovery require a nonexistent common post-dominator. Only terminal
-//! single-return blocks may now be emitted per incoming path; the exhaustion
-//! path, phi transfers and closure/capture checks retain their usual proof.
+//! The fixture is bytecode of version 13 as Roblox encodes it: its first byte is
+//! the version, not a line break.
 
 const EVENTS: &[u8] = include_bytes!("fixtures/events_shared_return.luaubc");
 // Source: docs/failure_fixtures/semantic_roundtrip/loop_shared_return.luau,

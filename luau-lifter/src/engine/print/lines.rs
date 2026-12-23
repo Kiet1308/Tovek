@@ -16,87 +16,30 @@ pub(super) enum Start {
 
 pub(super) struct Source<'a> {
     tree: &'a Tree,
-    /// Beside the expressions: the lines of each and of all below it. Of a
-    /// function only those of its own code. Empty if no line is known.
-    spans: Vec<Lines>,
-    /// Beside them: where each ends, as told by [`PLAIN`], [`ASK`], or the
-    /// line and two for a table whose entries tell it.
-    ends: Vec<Cell<u32>>,
+    /// Beside the expressions: one above the line a table ends on whose entries
+    /// tell it, once that is asked for. Empty if no line is known.
+    pub ends: Vec<Cell<u32>>,
 }
 
-/// Ends on the last line of [`Source::spans`].
-const PLAIN: u32 = 0;
-/// Has brackets or a body that may close further below.
-const ASK: u32 = 1;
-
 impl<'a> Source<'a> {
-    pub fn new(tree: &'a Tree) -> Self {
-        let count = tree.expr_lines.len();
-        let mut source = Self { tree, spans: Vec::with_capacity(count), ends: Vec::with_capacity(count) };
-        if count == 0 {
-            return source;
-        }
-        let mut parts = tree.parts.iter().peekable();
-        for (at, expr) in tree.exprs.iter().enumerate() {
-            let mut lines = tree.expr_lines[at];
-            let mut end = PLAIN;
-            match *expr {
-                Expr::Nil
-                | Expr::True
-                | Expr::False
-                | Expr::VarArg
-                | Expr::Number(_)
-                | Expr::Integer(_)
-                | Expr::String(_)
-                | Expr::Vector(_)
-                | Expr::Local(_)
-                | Expr::Global(_) => {}
-                Expr::Function(function) => {
-                    lines.include(from(tree.functions[function.index()].lines, lines.first));
-                    end = ASK;
-                }
-                Expr::Table { items } => {
-                    if !items.is_empty() {
-                        end = ASK;
-                    }
-                    for item in &tree.items[items.range()] {
-                        if let Key::Value(key) = item.key {
-                            lines.include(source.spans[key.index()]);
-                        }
-                        lines.include(source.spans[item.value.index()]);
-                        lines.include(Lines::at(item.line));
-                    }
-                }
-                _ => {
-                    tree.operands(Id(at as u32), &mut |operand| {
-                        lines.include(source.spans[operand.index()]);
-                        end |= source.ends[operand.index()].get().min(ASK);
-                    });
-                    while let Some(&(_, _, line)) = parts.next_if(|part| part.0.index() == at) {
-                        lines.include(Lines::at(line));
-                        end = ASK;
-                    }
-                }
-            }
-            source.spans.push(lines);
-            source.ends.push(Cell::new(end));
-        }
-        source
+    /// `ends`: storage for them.
+    pub fn new(tree: &'a Tree, mut ends: Vec<Cell<u32>>) -> Self {
+        ends.clear();
+        ends.resize(tree.expr_lines.len(), Cell::new(0));
+        Self { tree, ends }
     }
 
     pub fn known(&self) -> bool {
-        !self.spans.is_empty()
+        !self.ends.is_empty()
     }
 
     /// The lines of a value and all it holds.
     pub fn of(&self, id: Id) -> Lines {
-        self.spans.get(id.index()).copied().unwrap_or_default()
+        self.tree.reach(id)
     }
 
-    fn of_all(&self, ids: &[Id]) -> Lines {
-        let mut lines = Lines::default();
-        ids.iter().for_each(|&id| lines.include(self.of(id)));
-        lines
+    fn reach(&self, id: Id) -> Reach {
+        self.tree.expr_lines[id.index()].reach
     }
 
     // ---- statements
@@ -108,57 +51,19 @@ impl<'a> Source<'a> {
         lines.first
     }
 
-    /// The line a statement starts on. A header without a line stands above
-    /// its body.
+    /// The line a statement starts on.
     pub fn first(&self, statement: usize) -> u32 {
-        if !self.known() {
-            return 0;
-        }
-        let tree = self.tree;
-        let above = |header: Lines, body: List| match header.first {
-            0 if !body.is_empty() => self.first(body.start as usize).saturating_sub(1),
-            line => line,
-        };
-        match tree.stmts[statement] {
-            Stmt::If { arms, .. } => {
-                let arm = &tree.arms[arms.start as usize];
-                above(Lines::at(self.arm(arm)), arm.body)
-            }
-            Stmt::Do(body) => above(tree.lines_at(statement), body),
-            Stmt::While { test, body } => above(self.of(test), body),
-            Stmt::Repeat { body, .. } => above(Lines::default(), body),
-            Stmt::Count { from, to, step, body, .. } => {
-                let mut lines = self.of_all(&[from, to]);
-                lines.include(self.of(step));
-                above(lines, body)
-            }
-            Stmt::Each { values, body, .. } => above(self.of_all(tree.list(values)), body),
-            _ => self.simple(statement).first,
-        }
-    }
-
-    /// The lines of a statement without a body.
-    fn simple(&self, statement: usize) -> Lines {
-        let mut lines = self.tree.lines_at(statement);
-        match self.tree.stmts[statement] {
-            Stmt::Declare { values, .. } | Stmt::Return(values) => lines.include(self.of_all(self.tree.list(values))),
-            Stmt::Assign { targets, values } => {
-                lines.include(self.of_all(self.tree.list(targets)));
-                lines.include(self.of_all(self.tree.list(values)));
-            }
-            Stmt::Compound { target, value, .. } => lines.include(self.of_all(&[target, value])),
-            Stmt::Call(call) => lines.include(self.of(call)),
-            _ => {}
-        }
-        lines
+        self.tree.stmt_lines.get(statement).map_or(0, |row| row.first)
     }
 
     /// The line a statement ends on, given the line `next` a later one starts on.
     fn last(&self, statement: usize, next: u32) -> u32 {
         let tree = self.tree;
-        let end_of_all = |values: List, start: u32| {
-            tree.list(values).iter().fold(start, |end, &value| end.max(self.end(value, start, next)))
-        };
+        let Row { sort, own, first, last, asks } = tree.stmt_lines[statement];
+        // Nothing of it closes on a line nobody tells.
+        if sort != Sort::Block && !asks && first != 0 && own.last <= first {
+            return first.max(last);
+        }
         match tree.stmts[statement] {
             Stmt::If { arms, other } => {
                 let arm = &tree.arms[arms.last().expect("an if has an arm")];
@@ -177,27 +82,27 @@ impl<'a> Source<'a> {
                 end - u32::from(guarded && end > header)
             }
             Stmt::Do(body) | Stmt::While { body, .. } | Stmt::Count { body, .. } | Stmt::Each { body, .. } => {
-                self.closed(body, self.first(statement), next)
+                self.closed(body, first, next)
             }
             Stmt::Repeat { body, until } => match self.of(until).last {
-                0 => self.closed(body, self.first(statement), next),
+                0 => self.closed(body, first, next),
                 line => line,
             },
             simple => {
-                let start = self.simple(statement).first;
+                if first == 0 {
+                    return 0;
+                }
                 // Where a call put back may stand on any of several lines, what
                 // it gives belongs to the next statement.
-                let own = tree.lines_at(statement).last;
+                if matches!(simple, Stmt::Declare { .. }) && own.last > first && next == own.last + 1 {
+                    return own.last;
+                }
+                let start = if let Stmt::Compound { .. } = simple { first.max(own.last) } else { first };
                 match simple {
-                    _ if start == 0 => 0,
-                    Stmt::Declare { .. } if own > start && next == own + 1 => own,
-                    Stmt::Call(call) => start.max(self.end(call, start, next)),
+                    _ if !asks => start.max(last),
+                    Stmt::Call(value) | Stmt::Compound { value, .. } => start.max(self.end(value, start, next)),
                     Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => {
-                        end_of_all(values, start)
-                    }
-                    Stmt::Compound { value, .. } => {
-                        let start = start.max(tree.lines_at(statement).last);
-                        start.max(self.end(value, start, next))
+                        tree.list(values).iter().fold(start, |end, &value| end.max(self.end(value, start, next)))
                     }
                     _ => start,
                 }
@@ -274,10 +179,12 @@ impl<'a> Source<'a> {
                 0 => start,
                 line => line,
             };
+            if !self.reach(id).asks {
+                return end.max(start).max(self.of(id).last);
+            }
             match self.ends[id.index()].get() {
-                PLAIN => return end.max(start).max(self.of(id).last),
-                ASK => {}
-                known => return end.max(known - 2),
+                0 => {}
+                known => return end.max(known - 1),
             }
             match self.tree.expr(id) {
                 Expr::Call { callee: first, args, count, .. } | Expr::Method { object: first, args, count, .. } => {
@@ -308,7 +215,7 @@ impl<'a> Source<'a> {
     }
 
     fn end_of_function(&self, function: &Function, start: u32, next: u32) -> u32 {
-        let last = from(function.lines, start).last;
+        let last = function.lines.below(start).last;
         if last == 0 {
             return start;
         }
@@ -325,7 +232,7 @@ impl<'a> Source<'a> {
     fn end_of_table(&self, id: Id, items: List, start: u32, next: u32) -> u32 {
         if let Some((end, apart)) = self.entries(id, items, next, |_| {}) {
             let end = end + u32::from(apart);
-            self.ends[id.index()].set(end + 2);
+            self.ends[id.index()].set(end + 1);
             return end;
         }
         let items = &self.tree.items[items.range()];
@@ -358,7 +265,7 @@ impl<'a> Source<'a> {
     /// The lines of the arguments of a call that start one.
     pub fn parts(&self, call: Id) -> &'a [(Id, u32, u32)] {
         let parts = &self.tree.parts;
-        if parts.is_empty() || self.ends.get(call.index()).is_none_or(|end| end.get() == PLAIN) {
+        if self.tree.expr_lines.get(call.index()).is_none_or(|lines| !lines.reach.parts) {
             return &[];
         }
         let start = parts.partition_point(|part| part.0 < call);
@@ -512,12 +419,6 @@ impl<'a> Source<'a> {
         let spread = items.len() > 1 && next - start >= items.len() as u32 + 2;
         (!spread || items.iter().all(|item| self.tree.is_literal(item.value))).then_some(spread)
     }
-}
-
-/// `lines` without what stands above `start`: a copy the compiler put into a
-/// function keeps the lines of the function it comes from.
-fn from(lines: Lines, start: u32) -> Lines {
-    if lines.known() { Lines { first: lines.first.max(start), last: lines.last.max(start) } } else { lines }
 }
 
 /// Looks up the lines of arguments, asked for in order.

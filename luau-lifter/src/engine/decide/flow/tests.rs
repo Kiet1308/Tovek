@@ -18,7 +18,7 @@ const PAST_CODE: &[u8] = include_bytes!("../../../../tests/fixtures/control_past
 
 fn read(bytes: &[u8]) -> Chunk<'_> {
     match Input::read(bytes, 1, Default::default()) {
-        Ok(Input::Program(program)) => program.into_chunk(),
+        Ok(Input::Program(program)) => program.chunk,
         _ => panic!("no program"),
     }
 }
@@ -210,11 +210,11 @@ fn a_loop_jumped_into_that_nothing_goes_round_is_none() {
     let mut chunk = read(SHAPES);
     let named = |function: &Function| chunk.string_table.get(function.function_name.wrapping_sub(1)) == Some(&&b"goes_round_never"[..]);
     let id = chunk.functions.iter().position(named).expect("a function of this name");
-    let word = |op_code, a, b, c| Instruction::BC { op_code, a, b, c, aux: 0 };
-    let jump = |op_code, a, d| Instruction::AD { op_code, a, d, aux: 0 };
+    let word = |op_code, a, b, c| Word::bc(op_code, a, b, c);
+    let jump = |op_code, a, d| Word::ad(op_code, a, d);
     let function = &mut chunk.functions[id];
     (function.num_parameters, function.max_stack_size) = (2, 4);
-    (function.line_gap_log2, function.line_info_delta, function.abs_line_info_delta) = (None, None, None);
+    function.lines = None;
     function.instructions = vec![
         word(LOP_GETTABLEN, 3, 0, 0),
         jump(LOP_JUMPIF, 3, 1),

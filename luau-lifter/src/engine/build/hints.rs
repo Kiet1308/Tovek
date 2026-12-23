@@ -52,11 +52,7 @@ impl Hints {
                 let mut value = tree.args[at as usize];
                 // A call is one value for the declaration as it is.
                 for _ in 0..if let Expr::Table { .. } = tree.expr(value) { 1 } else { 2 } {
-                    tree.exprs.push(Expr::One(value));
-                    if !tree.expr_lines.is_empty() {
-                        tree.expr_lines.push(Lines::default());
-                    }
-                    value = Id(tree.exprs.len() as u32 - 1);
+                    value = tree.push(Expr::One(value), Lines::default());
                 }
                 tree.args[at as usize] = value;
             }
@@ -117,7 +113,7 @@ impl Builder<'_, '_> {
             let Open::For { header, values, .. } = *open else { return false };
             let own = self.plan.variable[self.ir.op(header).writes.start as usize];
             own.known()
-                && self.work.locals[own.index()] == counter
+                && self.local_of(own) == counter
                 && matches!(*self.tree.list(values), [from, to, NONE]
                     if self.tree.expr(from) == Expr::Number(1.0)
                         && matches!(self.tree.expr(to), Expr::Number(turns) if (1.0..=TURNS).contains(&turns)))

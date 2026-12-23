@@ -402,7 +402,7 @@ fn length_is_no_depth() {
         for (_, line) in &mut all {
             *line = 3;
         }
-        b.0.borrow_mut().tree.expr_lines[right.index()] = Lines::at(3);
+        b.0.borrow_mut().tree.expr_lines[right.index()].own = Lines::at(3);
         let text = b.print(&all);
         // Of `a` and `b` a line for every operand, of `d` one less, two for
         // every arm, `c`, and the `end`.
@@ -423,7 +423,7 @@ fn many_calls_in_a_row_take_a_moment() {
         let body = [b.run(last)];
         b.finish(&body);
         let start = std::time::Instant::now();
-        let text = b.with(|tree, names, strings| print(tree, names, strings, &Spelling::default(), usize::MAX));
+        let text = b.with(|tree, names, strings| print(tree, names, strings, &Spelling::default(), usize::MAX, &mut Workspace::default()));
         assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
         text.expect("no limit").lines().count()
     };

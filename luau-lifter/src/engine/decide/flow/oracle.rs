@@ -560,7 +560,7 @@ impl Oracle<'_, '_> {
 
     fn boolean(&self, value: ValueId) -> Option<bool> {
         match self.ir.word(self.ir.maker(value)?) {
-            Instruction::BC { op_code: LOP_LOADB, b, .. } => Some(b != 0),
+            Word { code: LOP_LOADB, b, .. } => Some(b != 0),
             _ => None,
         }
     }

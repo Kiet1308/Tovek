@@ -282,10 +282,7 @@ impl Checker<'_, '_> {
         Some(match self.ir.op(op).code {
             LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLT | LOP_JUMPIFLE => true,
             LOP_JUMPIFNOT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => false,
-            LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => match self.ir.word(op) {
-                crate::instruction::Instruction::AD { aux, .. } => aux >> 31 == 0,
-                _ => return None,
-            },
+            LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => self.ir.word(op).aux >> 31 == 0,
             _ => return None,
         })
     }

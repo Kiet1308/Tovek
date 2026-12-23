@@ -1,7 +1,5 @@
-//! Code no jump reaches has no values in the IR. The core's constructor
-//! finder and copy webs indexed its ops anyway and panicked, which lost the
-//! whole file (Blox Fruits CannonController, Pet Simulator 99 OverlayGallery).
-//! See the fixture's source for how the bytecode was made.
+//! Code no jump reaches holds no values, and nothing asks it for one. See the source
+//! of the fixture for how the bytecode was made.
 
 #[test]
 fn code_after_an_unconditional_return_is_no_panic() {

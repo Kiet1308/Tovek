@@ -1,12 +1,8 @@
-//! A conditional collapsed into an `and`/`or` value keeps SSA form.
+//! A value that `and` and `or` choose is a new value: a variable that held another
+//! one before keeps it for those who still read that.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O1 -g1 --fflags=false collapsed_conditional_stays_ssa.luau`.
-//! `structure_bool_conditional` assigned the collapsed value to the join's phi
-//! parameter while other paths still reached the phi: a second definition,
-//! across which destruction joined the parameter's old value to another
-//! variable. `best` then overwrote its stack count with `nil` and returned
-//! `math.min(x, x)`.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/collapsed_conditional_stays_ssa.luaubc");
 

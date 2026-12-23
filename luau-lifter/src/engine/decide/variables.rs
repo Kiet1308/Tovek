@@ -9,9 +9,6 @@
 use super::{operands::COUNTS, webs::Webs, *};
 use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
 
-/// What the opcodes of Roblox's bytecode are multiplied with.
-const ROBLOX: u8 = 203;
-
 #[derive(Default)]
 pub(super) struct Variables {
     /// By block: part of an expression that begins above it, or of the condition
@@ -288,9 +285,8 @@ impl Variables {
     /// Without records: what the registers tell. A register belongs to a
     /// parameter for good, and an update stores into the variable it reads.
     /// Any other value is a store only if the compiler keeps the register of a
-    /// variable for all of its scope. That of Roblox gives it away as soon as
-    /// nothing reads the variable any more, and the scopes of an inlined
-    /// function end without a trace.
+    /// variable for all of its scope; the scopes of an inlined function end
+    /// without a trace.
     fn evidence(
         &mut self,
         program: &Program<'_>,
@@ -301,7 +297,7 @@ impl Variables {
         plan: &Plan,
         ranges: &Ranges,
     ) {
-        let keeps = style == Style::Tight || program.key != ROBLOX && !program.proto(ir.proto()).shares_lines;
+        let keeps = style == Style::Tight || program.keeps_registers && !program.proto(ir.proto()).shares_lines;
         let width = usize::from(program.function(ir.proto()).max_stack_size);
         if self.held.len() < width {
             self.held.resize(width, (ValueId::NONE, 0));
@@ -342,8 +338,8 @@ impl Variables {
                     if reg < usize::from(ir.parameters) {
                         operands.forced[value] |= operands.reader[value].known() && !self.is_inner(value) && !part;
                     }
-                    if (keeps || op.code == LOP_MOVE)
-                        && self.replaces(program, ir, operands, plan, ranges, OpId(id as u32), range, keeps)
+                    if (keeps || op.code == LOP_MOVE || webs.any() && self.held[reg].0.known())
+                        && self.replaces(program, ir, operands, webs, plan, ranges, OpId(id as u32), range, keeps)
                     {
                         operands.forced[value] = true;
                         // So the one before was a variable.
@@ -380,6 +376,7 @@ impl Variables {
         program: &Program<'_>,
         ir: &Ir<'_>,
         operands: &Operands,
+        webs: &mut Webs,
         plan: &Plan,
         ranges: &Ranges,
         id: OpId,
@@ -401,20 +398,37 @@ impl Variables {
         let moved = call.is_some();
         let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
         let reader = operands.reader[value];
+        let mut is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
             && !operands.captured[value]
             && !(operands.captured[old.index()] && !operands.shared[old.index()])
             && ranges.encloses(around, range)
-            && ranges.around(around) == ranges.around(range)
+            && (ranges.around(around) == ranges.around(range) || is_step())
             // `return f(x)`, if that is all the same.
             && !(ir.op(reader).code == LOP_RETURN
                 && ir.op(reader).reads.len() == 1
                 && call.is_none_or(|call| place::gives_one(program, ir, call)))
-            && ((keeps || moved) && self.reads(ir, operands, plan, op, old, 8)
+            && ((keeps || moved || is_step()) && self.reads(ir, operands, plan, op, old, 8)
                 // `x = f()`
                 || keeps && moved && held.0.known())
+    }
+
+    /// `x += a` above `x = x * b % c`: whether what is made of a value in the
+    /// register of a variable is the next value of that.
+    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, old: ValueId, mut value: ValueId) -> bool {
+        for _ in 0..32 {
+            if webs.root(value) == webs.root(old) {
+                return true;
+            }
+            let reader = operands.reader[value.index()];
+            if !reader.known() || ir.op(reader).writes.len() != 1 {
+                return false;
+            }
+            value = ValueId(ir.op(reader).writes.start);
+        }
+        false
     }
 
     /// Put a value into its register, and join it with the variable there if

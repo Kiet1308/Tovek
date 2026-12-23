@@ -10,7 +10,7 @@ use super::{
     order::*,
     *,
 };
-use crate::{builtins, deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
+use crate::{builtins, deserializer::constant::Constant, instruction::Word, op_code::OpCode::*};
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +94,14 @@ impl Walk<'_, '_> {
         if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
             evidence = Frame::Variable;
         }
+        // An argument is copied at once, also for a call Luau copies.
+        if self.is_snapshot(maker, reader)
+            && ir.op(reader).code != LOP_RETURN
+            && !matches!(ir.op(reader).form, Form::Restored(_))
+            && !framed(ir, reader, value)
+        {
+            return None;
+        }
         if evidence == Frame::Operand || pending {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
@@ -165,10 +173,10 @@ impl Walk<'_, '_> {
 
     /// Where Luau copies this function again, an upvalue is a variable that its
     /// reader takes behind the calls in between: they may have stored into it.
+    /// The copies it made before tell whether the source held the value.
     fn is_snapshot(&self, maker: OpId, reader: OpId) -> bool {
         let ir = self.ir;
-        ir.copied
-            && matches!(ir.op(maker).effect, Effect::ReadUpvalue(_))
+        matches!(ir.op(maker).effect, Effect::ReadUpvalue(slot) if ir.held.iter().any(|held| held.1 == slot))
             && ir.ops[maker.index()..reader.index()].iter().any(|op| op.effect == Effect::Call)
     }
 
@@ -494,7 +502,7 @@ impl Walk<'_, '_> {
 
     /// The last name of an import.
     fn import(&self, load: OpId) -> Option<&[u8]> {
-        let Instruction::AD { aux: path, .. } = self.ir.word(load) else { return None };
+        let path = self.ir.word(load).aux;
         let index = path >> [0, 20, 10, 0][(path >> 30) as usize] & 1023;
         match self.ir.constants.get(index as usize) {
             Some(&Constant::String(name)) => self.program.string(name),
@@ -554,7 +562,7 @@ pub(super) fn gives_one(program: &Program<'_>, ir: &Ir<'_>, call: OpId) -> bool 
 
 /// The library function an import is, if nobody can change it.
 pub(super) fn library<'a>(program: &Program<'a>, ir: &Ir<'_>, load: OpId) -> Option<builtins::Path<'a>> {
-    let Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
+    let Word { code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
     if !program.fixed_import(program.function(ir.proto()), path) {
         return None;
     }
