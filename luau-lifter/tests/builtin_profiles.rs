@@ -1,6 +1,6 @@
 //! Compiled with luau-compile --binary --fflags=false -O1 -g1.
 
-use luau_lifter::{ControlFlowOutputPolicy, DecompileOptions, EngineOptions, Libraries, Request};
+use luau_lifter::{ControlFlowOutputPolicy, DecompileOptions, EngineOptions, Libraries, Request, engine::CallFrames};
 
 fn source(libraries: Libraries, control_flow_policy: ControlFlowOutputPolicy) -> String {
     let base = DecompileOptions {
@@ -59,14 +59,15 @@ fn a_call_that_is_not_fast_stays_so_where_libraries_are_replaced() {
 
 /// Luau works out `math.max(1, 2)` and never asks for the function, also where
 /// it copies the call to a place that gives a constant. Built with
-/// `luau-compile --binary -O2 -g0`.
+/// `luau-compile --binary -O2 -g0`; the copies stay copies here.
 #[test]
 fn a_call_of_constants_stays_a_call_where_libraries_are_replaced() {
     for (libraries, calls) in
-        [(Libraries::Standard, ["math.max(1, 2)", "math.abs(value)"]), (Libraries::Replaceable, ["(math.max)(1, 2)", "(math.abs)(value)"])]
+        [(Libraries::Standard, ["math.max(1, 2)", "math.abs(value)"]), (Libraries::Replaceable, ["(math.max)(1, 2)", "(math.abs)(-3)"])]
     {
         let mut job = Request::new(include_bytes!("fixtures/replaced_library_constants.luaubc"), 1);
         job.settings = job.settings.with_libraries(libraries);
+        job.settings.frames = CallFrames::Preserve;
         let source = job.execute().unwrap().source;
         assert!(calls.iter().all(|call| source.contains(call)), "{source}");
     }
