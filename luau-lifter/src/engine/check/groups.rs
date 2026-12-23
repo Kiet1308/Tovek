@@ -253,21 +253,9 @@ impl Checker<'_, '_> {
         }
         let ops = self.ir.blocks[at as usize].ops;
         self.met += 1;
-        self.begin_row(OpId(ops.start));
-        self.here = OpId(ops.end - 1);
-        let mut op = ops.start as usize;
-        while op < ops.end as usize {
-            if !self.shares {
-                op = self.along(op, ops.end as usize);
-                if op == ops.end as usize {
-                    break;
-                }
-            }
+        for op in ops.range() {
             let id = OpId(op as u32);
             self.acting += u32::from(values::acts(self.ir.op(id)));
-            if !matches!(self.plan.acts[op], Act::Nothing | Act::Forward) {
-                self.gather(id);
-            }
             let alone = match self.plan.acts[op] {
                 Act::Nothing | Act::Place | Act::Forward => true,
                 Act::Literal(literal) | Act::Entry(literal) => {
@@ -281,7 +269,6 @@ impl Checker<'_, '_> {
                 return self.fault(id, "a statement inside an expression");
             }
             self.passes(id)?;
-            op += 1;
         }
         Ok(())
     }
@@ -302,7 +289,7 @@ impl Checker<'_, '_> {
         let (Some(taken), 2) = (self.taken_when(op), out.len()) else {
             return self.fault(op, "a condition that tests nothing");
         };
-        self.perform(op)?;
+        self.run(op)?;
         let tested =
             matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT).then(|| self.plan.operands(self.ir.op(op))[0]);
         for (edge, truth) in [(out.start, taken), (out.start + 1, !taken)] {
@@ -349,7 +336,7 @@ impl Checker<'_, '_> {
         self.ends(edge, goal, Given::Value(value), output)?;
         let var = self.plan.variable[value.index()];
         if !var.known() {
-            return if self.here == end && self.is_row(value, end) { Ok(()) } else { self.place(value, end) };
+            return self.place(value, end);
         }
         self.look(var, value, end)?;
         // It was taken out of its register by the copy to the join.
