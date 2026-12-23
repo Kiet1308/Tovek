@@ -21,3 +21,14 @@ fn numeric_loop_returns_structure_and_rebuild() {
         assert!(source.contains(call), "{call} not rebuilt:\n{source}");
     }
 }
+
+/// Built with `luau-compile --binary -O1 -g0`: the variable of the loop and the
+/// value behind the loop are in one register where they are returned, but no
+/// jump takes the variable out of its loop.
+#[test]
+fn a_loop_variable_is_returned_inside_the_loop() {
+    let bytecode = include_bytes!("fixtures/loop_variable_returned.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tprint(i)\n\t\treturn i\n\tend\n"), "{source}");
+    assert!(source.contains("\n\treturn math\nend\n"), "{source}");
+}
