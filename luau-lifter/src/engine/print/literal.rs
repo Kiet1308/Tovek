@@ -38,7 +38,8 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             return Ok(());
         }
         self.put("getfenv(1)[");
-        self.quoted(self.text_of(name))?;
+        let text = self.text_of(name);
+        self.quoted(text, std::str::from_utf8(text).is_ok())?;
         self.byte(b']');
         Ok(())
     }
@@ -94,14 +95,15 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             self.put("]");
             return Ok(());
         }
-        if text.len() >= LONG_BINARY && (text.contains(&0) || std::str::from_utf8(text).is_err()) {
+        let valid = std::str::from_utf8(text).is_ok();
+        if text.len() >= LONG_BINARY && (!valid || text.contains(&0)) {
             if !self.trying() {
                 self.wrapped(text);
                 return Ok(());
             }
             self.steady = false;
         }
-        self.quoted(text)
+        self.quoted(text, valid)
     }
 
     /// Not where a try is over with a part of it: no character takes more than
@@ -110,27 +112,26 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         if self.trying() && self.out.len() + text.len() / 4 > self.limit { Err(Stop::Over) } else { Ok(()) }
     }
 
-    /// Between quotes, on one line.
-    fn quoted(&mut self, text: &[u8]) -> Print {
+    /// Between quotes, on one line. `valid`: it is UTF-8, so its characters are
+    /// shown.
+    fn quoted(&mut self, text: &[u8], valid: bool) -> Print {
         self.has_room(text)?;
         self.byte(b'"');
-        let utf8 = std::str::from_utf8(text).ok();
+        let stops = if valid { &STOPS } else { &ODD };
+        // A character of several bytes takes one column.
+        let mut wide = if valid { text.iter().filter(|&&byte| continues(byte)).count() } else { 0 };
         let mut done = 0;
         let mut at = 0;
-        let mut wide = 0;
-        while let Some(plain) = text[at..].iter().position(|&byte| !PLAIN[usize::from(byte)]) {
-            at += plain;
+        while let Some(shown) = text[at..].iter().position(|&byte| stops[usize::from(byte)]) {
+            at += shown;
             let mut end = at + 1;
-            if text[at] >= 0x80
-                && let Some(text) = utf8
-            {
-                let c = text[at..].chars().next().expect("one starts here");
-                end = at + c.len_utf8();
-                if !hides(c) {
-                    wide += end - at - 1;
+            if valid && text[at] >= 0x80 {
+                end = at + if text[at] < 0xE0 { 2 } else { 3 };
+                if !std::str::from_utf8(&text[at..end]).is_ok_and(|text| text.chars().any(hides)) {
                     at = end;
                     continue;
                 }
+                wide -= end - at - 1;
             }
             self.out.extend_from_slice(&text[done..at]);
             for at in at..end {
@@ -140,7 +141,6 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         }
         self.out.extend_from_slice(&text[done..]);
         self.byte(b'"');
-        // A character of several bytes takes one column.
         self.at.wide += wide;
         if self.trying() {
             self.limit += wide;
@@ -325,12 +325,24 @@ pub(super) fn hides(c: char) -> bool {
         || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// By byte: whether it stands for itself between quotes.
-const PLAIN: [bool; 256] = {
-    let mut all = [false; 256];
+/// By byte: whether it does not stand for itself between quotes.
+const ODD: [bool; 256] = {
+    let mut all = [true; 256];
     let mut byte = b' ';
     while byte <= b'~' {
-        all[byte as usize] = byte != b'"' && byte != b'\\';
+        all[byte as usize] = byte == b'"' || byte == b'\\';
+        byte += 1;
+    }
+    all
+};
+
+/// The same in a text that is UTF-8. Of the bytes characters begin with only
+/// three may begin one that [`hides`].
+const STOPS: [bool; 256] = {
+    let mut all = ODD;
+    let mut byte = 0x80;
+    while byte < 256 {
+        all[byte] = matches!(byte, 0xC2 | 0xE2 | 0xEF);
         byte += 1;
     }
     all
@@ -396,4 +408,19 @@ fn long_brackets(text: &[u8]) -> Option<usize> {
     }
     let equals = taken.trailing_ones() as usize;
     (equals <= 16).then_some(equals)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every character that is not shown begins with a byte that is looked at.
+    #[test]
+    fn hidden_characters_are_looked_at() {
+        for c in ('\0'..=char::MAX).filter(|&c| hides(c)) {
+            let mut bytes = [0; 4];
+            let text = c.encode_utf8(&mut bytes);
+            assert!(STOPS[usize::from(text.as_bytes()[0])] && text.len() <= 3, "{c:?}");
+        }
+    }
 }

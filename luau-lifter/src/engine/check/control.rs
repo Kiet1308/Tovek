@@ -364,17 +364,8 @@ impl Checker<'_, '_> {
                 self.at = id;
                 self.begin(id)?;
             }
-            let says = match self.plan.acts[op] {
-                Act::Nothing | Act::Place | Act::Forward => false,
-                // One without a variable stands where it is read.
-                Act::Literal(literal) | Act::Entry(literal) => self.plan.literals.get(literal.index()).is_none_or(|literal| {
-                    self.plan.variable[self.ir.op(literal.table).writes.start as usize].known()
-                }),
-                _ => true,
-            };
-            if says {
+            if !matches!(self.plan.acts[op], Act::Nothing | Act::Place | Act::Forward) {
                 self.at = id;
-                self.may_stand(id)?;
                 self.statement(id)?;
             }
             if self.shares {
@@ -440,7 +431,7 @@ impl Checker<'_, '_> {
 
     /// No statement can stand in the condition of a loop. That of a `repeat`
     /// can have some above it in its block, if nothing jumps to the condition.
-    fn may_stand(&mut self, op: OpId) -> Proof {
+    pub(super) fn may_stand(&mut self, op: OpId) -> Proof {
         match self.work.rounds.last() {
             Some(
                 &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },

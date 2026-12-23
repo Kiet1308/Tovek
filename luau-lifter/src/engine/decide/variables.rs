@@ -9,9 +9,6 @@
 use super::{operands::COUNTS, webs::Webs, *};
 use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
 
-/// What the opcodes of Roblox's bytecode are multiplied with.
-const ROBLOX: u8 = 203;
-
 #[derive(Default)]
 pub(super) struct Variables {
     /// By block: part of an expression that begins above it, or of the condition
@@ -288,9 +285,8 @@ impl Variables {
     /// Without records: what the registers tell. A register belongs to a
     /// parameter for good, and an update stores into the variable it reads.
     /// Any other value is a store only if the compiler keeps the register of a
-    /// variable for all of its scope. That of Roblox gives it away as soon as
-    /// nothing reads the variable any more, and the scopes of an inlined
-    /// function end without a trace.
+    /// variable for all of its scope; the scopes of an inlined function end
+    /// without a trace.
     fn evidence(
         &mut self,
         program: &Program<'_>,
@@ -301,7 +297,7 @@ impl Variables {
         plan: &Plan,
         ranges: &Ranges,
     ) {
-        let keeps = style == Style::Tight || program.key != ROBLOX && !program.proto(ir.proto()).shares_lines;
+        let keeps = style == Style::Tight || program.keeps_registers && !program.proto(ir.proto()).shares_lines;
         let width = usize::from(program.function(ir.proto()).max_stack_size);
         if self.held.len() < width {
             self.held.resize(width, (ValueId::NONE, 0));
@@ -342,7 +338,7 @@ impl Variables {
                     if reg < usize::from(ir.parameters) {
                         operands.forced[value] |= operands.reader[value].known() && !self.is_inner(value) && !part;
                     }
-                    if (keeps || op.code == LOP_MOVE || webs.any())
+                    if (keeps || op.code == LOP_MOVE || webs.any() && self.held[reg].0.known())
                         && self.replaces(program, ir, operands, webs, plan, ranges, OpId(id as u32), range, keeps)
                     {
                         operands.forced[value] = true;

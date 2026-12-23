@@ -193,8 +193,7 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
     }
     let list = List { start: tree.stmts.len() as u32, len: made.len() as u32 };
     for (stmt, lines, known) in made {
-        tree.stmts.push(stmt);
-        tree.stmt_lines.push(lines);
+        tree.say(stmt, lines);
         closed.push(known);
     }
     Some(list)

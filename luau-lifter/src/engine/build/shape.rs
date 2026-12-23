@@ -564,8 +564,7 @@ impl Shaper<'_> {
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
-            self.tree.stmts.push(stmt);
-            self.tree.stmt_lines.push(lines);
+            self.tree.say(stmt, lines);
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
@@ -665,7 +664,10 @@ impl Shaper<'_> {
     }
 
     fn write_arms(&mut self, arms: List) {
-        self.tree.arms.extend(self.arms[arms.range()].iter().rev());
+        match self.arms[arms.range()] {
+            [arm] => self.tree.arms.push(arm),
+            ref all => self.tree.arms.extend(all.iter().rev()),
+        }
     }
 
     /// Puts the statements of a closed block back to be looked at.
@@ -791,7 +793,7 @@ impl Shaper<'_> {
             return false;
         }
         for (at, values) in stores {
-            self.tree.stmts[at] = Stmt::Return(values);
+            self.tree.say_instead(at, Stmt::Return(values));
             self.closed[at].leaves = true;
         }
         self.done.remove(declared);
@@ -1126,8 +1128,7 @@ impl Shaper<'_> {
             self.todo.push(rest);
         }
         let way = List { start: self.tree.stmts.len() as u32, len: 1 };
-        self.tree.stmts.push(Stmt::Continue);
-        self.tree.stmt_lines.push(Lines::default());
+        self.tree.say(Stmt::Continue, Lines::default());
         self.closed.push(Closed { span: Lines::default(), size: 1, leaves: true });
         for range in guards.into_iter().rev() {
             let test = part(self.tree, range);
