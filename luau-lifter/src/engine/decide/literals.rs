@@ -96,7 +96,7 @@ pub(in crate::engine) fn store_key(ir: &Ir<'_>, store: OpId) -> StoreKey {
         _ if ir.op(store).code == LOP_SETTABLEKS => constant(ir.constant(store)),
         _ => match ir.maker(ir.operands(store)[1]) {
             Some(load) => match ir.word(load) {
-                Word { code: LOP_LOADN, d, .. } => StoreKey::Number(f64::from(d)),
+                word if word.code == LOP_LOADN => StoreKey::Number(f64::from(word.d())),
                 _ if ir.op(load).code == LOP_LOADK => constant(ir.constant(load)),
                 _ => StoreKey::Other,
             },

@@ -69,9 +69,8 @@ pub(super) fn likeness(function: &Function, marks: &[u64]) -> u64 {
     };
     let mut all = mix(function.instructions.len() as u64, u64::from(function.num_parameters));
     for &word in &function.instructions {
-        let Word { code, a, b, c, d, aux } = word;
-        let fields = u64::from_le_bytes([code as u8, a, b, c, 0, 0, 0, 0]);
-        all = mix(mix(all, fields | (d as u32 as u64) << 32), u64::from(aux));
+        let Word { code, a, b, c, aux } = word;
+        all = mix(all, u64::from(u32::from_le_bytes([code as u8, a, b, c])) << 32 | u64::from(aux));
     }
     all = function.constants.iter().fold(all, of);
     all = function.functions.iter().fold(all, |all, &child| mix(all, child as u64));

@@ -423,96 +423,103 @@ impl Builder<'_, '_> {
     fn operation(&mut self, pc: u32) -> Result<u32, Fault> {
         use Kind::*;
         let word = self.ir.code[pc as usize];
-        let Word { code, a, b, c, d, aux } = word;
+        let Word { code, a, b, c, aux } = word;
         (self.op, self.pc) = (OpId(self.ir.ops.len() as u32), Pc(pc));
         let reads = self.ir.reads.len();
         let constant = |at: usize| self.ir.constants.get(at);
-        // What it does, and what it writes to `a`.
-        let (effect, made) = match code {
-            LOP_LOADNIL => (Effect::Pure, Some(Nil)),
-            LOP_LOADB => (Effect::Pure, Some(Boolean)),
-            LOP_LOADN => (Effect::Pure, Some(Number)),
-            LOP_LOADK => (Effect::Pure, Some(kind_of(constant(d as usize)))),
-            LOP_LOADKX => (Effect::Pure, Some(kind_of(constant(aux as usize)))),
-            LOP_NEWTABLE | LOP_DUPTABLE => (Effect::Allocate, Some(Table)),
+        // What it does, what it writes to `a` and how many words it has. Said
+        // here and not looked up, so that the processor knows the next word
+        // before it is done with this one.
+        let (effect, made, words) = match code {
+            LOP_LOADNIL => (Effect::Pure, Some(Nil), 1),
+            LOP_LOADB => (Effect::Pure, Some(Boolean), 1),
+            LOP_LOADN => (Effect::Pure, Some(Number), 1),
+            LOP_LOADK => (Effect::Pure, Some(kind_of(constant(word.d() as usize))), 1),
+            LOP_LOADKX => (Effect::Pure, Some(kind_of(constant(aux as usize))), 2),
+            LOP_NEWTABLE => (Effect::Allocate, Some(Table), 2),
+            LOP_DUPTABLE => (Effect::Allocate, Some(Table), 1),
             LOP_GETIMPORT => {
                 let fixed = self.program.fixed_import(self.function, aux);
-                (if fixed { Effect::Pure } else { Effect::Lookup }, Some(Unknown))
+                (if fixed { Effect::Pure } else { Effect::Lookup }, Some(Unknown), 2)
             }
             LOP_GETGLOBAL => {
                 let fixed = matches!(constant(aux as usize), Some(&Constant::String(name)) if self.program.fixed_global(name));
-                (if fixed { Effect::Pure } else { Effect::Lookup }, Some(Unknown))
+                (if fixed { Effect::Pure } else { Effect::Lookup }, Some(Unknown), 2)
             }
             LOP_GETUPVAL => {
                 let readonly = self.slots[usize::from(b)].readonly;
-                (if readonly { Effect::Pure } else { Effect::ReadUpvalue(b) }, Some(Unknown))
+                (if readonly { Effect::Pure } else { Effect::ReadUpvalue(b) }, Some(Unknown), 1)
             }
             LOP_SETUPVAL => {
                 self.read(a);
-                (Effect::WriteUpvalue(b), None)
+                (Effect::WriteUpvalue(b), None, 1)
             }
             LOP_SETGLOBAL => {
                 self.read(a);
-                (Effect::Store, None)
+                (Effect::Store, None, 2)
             }
             LOP_MOVE => {
                 let kind = self.read(b);
                 self.doubt(kind);
-                (Effect::Pure, Some(kind))
+                (Effect::Pure, Some(kind), 1)
             }
             LOP_GETTABLEKS | LOP_GETUDATAKS => {
                 // What an import of two names is, where the table of constants
                 // is too long for one.
                 let member = self.library && self.is_library(self.regs.get(b));
                 self.read(b);
-                (if member { Effect::Pure } else { Effect::Lookup }, Some(Unknown))
+                (if member { Effect::Pure } else { Effect::Lookup }, Some(Unknown), 2)
             }
             LOP_GETTABLEN => {
                 self.read(b);
-                (Effect::Lookup, Some(Unknown))
+                (Effect::Lookup, Some(Unknown), 1)
             }
             LOP_GETTABLE => {
                 self.read(b);
                 self.read(c);
-                (Effect::Lookup, Some(Unknown))
+                (Effect::Lookup, Some(Unknown), 1)
             }
-            LOP_SETTABLEKS | LOP_SETUDATAKS | LOP_SETTABLEN => {
+            LOP_SETTABLEKS | LOP_SETUDATAKS => {
                 self.read(b);
                 self.read(a);
-                (Effect::Store, None)
+                (Effect::Store, None, 2)
+            }
+            LOP_SETTABLEN => {
+                self.read(b);
+                self.read(a);
+                (Effect::Store, None, 1)
             }
             LOP_SETTABLE => {
                 self.read(b);
                 self.read(c);
                 self.read(a);
-                (Effect::Store, None)
+                (Effect::Store, None, 1)
             }
             LOP_NOT => {
                 self.read(b);
-                (Effect::Pure, Some(Boolean))
+                (Effect::Pure, Some(Boolean), 1)
             }
             LOP_ANDK | LOP_ORK => {
                 self.read(b);
-                (Effect::Pure, Some(Unknown))
+                (Effect::Pure, Some(Unknown), 1)
             }
             LOP_MINUS | LOP_LENGTH | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK
             | LOP_SUBRK | LOP_DIVRK => {
                 let kind = self.read(if matches!(code, LOP_SUBRK | LOP_DIVRK) { c } else { b });
                 self.doubt(kind);
                 let (effect, kind) = derived(code, kind, kind);
-                (effect, Some(kind))
+                (effect, Some(kind), 1)
             }
             LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
                 let (left, right) = (self.read(b), self.read(c));
                 self.doubt(if left == Unknown { left } else { right });
                 let (effect, kind) = derived(code, left, right);
-                (effect, Some(kind))
+                (effect, Some(kind), 1)
             }
             LOP_CALL | LOP_CALLFB | LOP_NAMECALL | LOP_NAMECALLUDATA => return self.call(pc, word),
             _ => return self.other(pc, word),
         };
-        let Usual { code, words, .. } = USUAL[code as usize];
-        let end = pc + u32::from(words);
+        let end = pc + words;
         let writes = self.ir.values.len();
         if let Some(kind) = made {
             let value = self.make(Reg(a), kind);
@@ -521,7 +528,7 @@ impl Builder<'_, '_> {
         self.push(Op {
             pc: Pc(pc),
             end: Pc(end),
-            code,
+            code: USUAL[code as usize].code,
             effect: if self.builtin.is_some() { Effect::Pure } else { effect },
             reads: Span::between(reads, self.ir.reads.len()),
             writes: Span::between(writes, self.ir.values.len()),
@@ -832,12 +839,12 @@ impl Builder<'_, '_> {
         let code = self.ir.code;
         let shared = word.code == LOP_DUPCLOSURE;
         let child = if shared {
-            match self.function.constants[word.d as usize] {
+            match self.function.constants[word.d() as usize] {
                 Constant::Closure(child) => child,
                 _ => unreachable!("the input was checked"),
             }
         } else {
-            self.function.functions[word.d as usize]
+            self.function.functions[word.d() as usize]
         };
         // It has itself before it takes what it captures.
         self.write(word.a, Kind::Function);

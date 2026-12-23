@@ -362,7 +362,7 @@ impl<'c> Walk<'c> {
     /// it: `next`, or behind the words that belong to it.
     #[inline(always)]
     fn operation(&mut self, pc: usize, next: usize, word: Word) -> Checked<usize> {
-        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d);
+        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d());
         let aux = word.aux as usize;
         match word.code {
             LOP_LOADK => self.literal(pc, d as usize)?,
@@ -546,7 +546,7 @@ impl<'c> Walk<'c> {
         self.targets.set(target);
         self.unthreaded |= self.code[pc].code == LOP_JUMP
             && match self.code[target] {
-                Word { code: LOP_JUMP, d, .. } => d >= 0,
+                word if word.code == LOP_JUMP => word.d() >= 0,
                 word => word.code == LOP_RETURN,
             };
         let target = self.far.take().unwrap_or(target as u32);
@@ -573,7 +573,7 @@ impl<'c> Walk<'c> {
             self.open = None;
             return Ok(next + 2);
         }
-        self.jumps(pc, word.d)?;
+        self.jumps(pc, word.d())?;
         Ok(next)
     }
 
@@ -581,9 +581,9 @@ impl<'c> Walk<'c> {
     fn closure(&mut self, pc: usize, word: Word) -> Checked<usize> {
         let function = self.function;
         let child = if word.code == LOP_NEWCLOSURE {
-            Some(*function.functions.get(word.d as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
+            Some(*function.functions.get(word.d() as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
         } else {
-            match self.constant(pc, word.d as usize)? {
+            match self.constant(pc, word.d() as usize)? {
                 &Constant::Closure(child) => Some(child),
                 _ => None,
             }
@@ -664,7 +664,7 @@ impl<'c> Walk<'c> {
             return Err(self.error(pc, "generic-for result count"));
         }
         self.register(pc, usize::from(word.a) + 2 + count)?;
-        self.jumps(pc, word.d)?;
+        self.jumps(pc, word.d())?;
         let Some(header) = self.headers.pop() else {
             return Err(refused(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id)));
         };

@@ -117,7 +117,7 @@ impl<'a> Registers<'_, 'a> {
         match (op.code, word) {
             (LOP_LOADNIL, _) => Is::Nil,
             (LOP_LOADB, Word { b, .. }) => Is::Boolean(b != 0),
-            (LOP_LOADN, Word { d, .. }) => Is::Number(d.into()),
+            (LOP_LOADN, word) => Is::Number(word.d().into()),
             (LOP_LOADK, _) => self.constant(id),
             (LOP_MOVE, _) => self.is(read(0)),
             (LOP_GETGLOBAL, _) => Is::Global(self.key(id)),

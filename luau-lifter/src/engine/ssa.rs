@@ -292,7 +292,7 @@ const EMPTY: Op = Op {
 /// The constant an operation names, as [`Ir::constant`] has it.
 fn constant_of(word: Word) -> Option<usize> {
     Some(match word.code {
-        LOP_LOADK | LOP_DUPTABLE => word.d as usize,
+        LOP_LOADK | LOP_DUPTABLE => word.d() as usize,
         LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASSMEMBER => {
             word.aux as usize
         }

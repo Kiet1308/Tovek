@@ -94,7 +94,7 @@ impl Checker<'_, '_> {
         match (self.ir.op(maker).code, self.ir.word(maker)) {
             (LOP_LOADNIL, _) => Some(Plain::Nil),
             (LOP_LOADB, Word { b, .. }) => Some(Plain::Boolean(b != 0)),
-            (LOP_LOADN, Word { d, .. }) => Some(Plain::Number(f64::from(d).to_bits())),
+            (LOP_LOADN, word) => Some(Plain::Number(f64::from(word.d()).to_bits())),
             (LOP_LOADK, _) => match self.ir.constant(maker)? {
                 Constant::Nil => Some(Plain::Nil),
                 Constant::Boolean(value) => Some(Plain::Boolean(*value)),

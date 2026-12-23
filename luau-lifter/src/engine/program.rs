@@ -521,14 +521,15 @@ const JUMPS: Ops = Ops::of(&[
 pub(in crate::engine) fn is_trampoline(code: &[Word], pc: usize) -> bool {
     pc > 0
         && matches!(code[pc], Word { code: LOP_JUMPX, .. })
-        && matches!(code[pc - 1], Word { code: LOP_JUMP, d: 1, .. })
-        && matches!(code.get(pc + 1), Some(&Word { code: op_code, d: -2, .. }) if JUMPS.has(op_code))
+        && code[pc - 1].code == LOP_JUMP
+        && code[pc - 1].d() == 1
+        && code.get(pc + 1).is_some_and(|over| over.d() == -2 && JUMPS.has(over.code))
 }
 
 /// `JUMPIFcmp +2; LOADB r x +1; LOADB r y`: the comparison as a value. `next`:
 /// the word behind it.
 pub(in crate::engine) fn comparison(word: Word, code: &[Word], next: usize) -> Option<Comparison> {
-    if word.d != 2 {
+    if word.d() != 2 {
         return None;
     }
     let jumps_on_true = match word.code {
