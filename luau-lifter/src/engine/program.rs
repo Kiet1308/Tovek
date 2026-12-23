@@ -59,6 +59,9 @@ pub(in crate::engine) struct Proto {
     /// Some of its code stands on a line where a function before it has code:
     /// only then it can hold a copy of one Luau inlined.
     pub shares_lines: bool,
+    /// Some of its code stands on a line where a function behind it has code:
+    /// only then such a copy can be of this one.
+    pub lends_lines: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
     /// Runs of the side arrays of [`Program`].
@@ -75,6 +78,7 @@ impl Proto {
         returns_one: true,
         loads_library: false,
         shares_lines: false,
+        lends_lines: false,
         creation: NONE,
         lines: Span { start: 0, end: 0 },
         ranges: Span { start: 0, end: 0 },
@@ -190,6 +194,8 @@ pub(in crate::engine) struct Program<'a> {
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
     lines: Vec<u32>,
+    /// See [`Facts::last_on_line`].
+    last_on_line: Vec<u32>,
     ranges: Vec<Range>,
     slots: Vec<Slot>,
     jumps: Vec<Jump>,
@@ -241,6 +247,7 @@ impl<'a> Program<'a> {
             threads: facts.threads,
             libraries: !replaceable && !facts.hidden && !texts.environment,
             lines: facts.lines,
+            last_on_line: facts.last_on_line,
             ranges: Vec::new(),
             slots: facts.slots,
             jumps: facts.jumps,
@@ -267,6 +274,11 @@ impl<'a> Program<'a> {
     /// The line of each word, 0 if unknown; empty if the function has none.
     pub fn lines(&self, id: ProtoId) -> &[u32] {
         &self.lines[self.proto(id).lines.range()]
+    }
+
+    /// Whether a function behind this one has code on the line too.
+    pub fn is_shared(&self, line: u32, by: ProtoId) -> bool {
+        self.last_on_line.get(line as usize).is_some_and(|&last| last > by.0 + 1)
     }
 
     /// Whether lines tell functions apart. In a script on one line they do not.

@@ -11,7 +11,7 @@ use super::{
     program::{Facts, Program},
     report::{Origins, Seen},
     schedule,
-    ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::chunk::Chunk;
@@ -68,12 +68,12 @@ thread_local! {
 type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
 
 impl Planner {
-    /// `raw`: the function without any call put back, if it is there already.
-    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, raw: Option<Ir<'a>>) -> Planned<'a> {
+    /// `built`: the function with its calls back, if it is there already.
+    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
-        let ir = match raw {
-            Some(ir) if restored.is_empty() => Ok(ir),
-            _ => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
+        let ir = match built {
+            Some(built) => Ok(built.with(program, proto, restored)),
+            None => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
         };
         let planned = ir.and_then(|ir| self.planned(program, calls, ir));
         if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) }
@@ -118,16 +118,16 @@ impl Planner {
 }
 
 /// The calls that are put back.
-pub(in crate::engine) struct Calls<'a> {
-    pub recovered: calls::Recovered<'a>,
+pub(in crate::engine) struct Calls {
+    pub recovered: calls::Recovered,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<Named>,
     /// Of the functions they name: the upvalues their copies held.
     held: Vec<(ProtoId, u8)>,
 }
 
-impl<'a> Calls<'a> {
-    pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
+impl Calls {
+    pub fn new(program: &Program, recovered: calls::Recovered) -> Self {
         let mut named = Vec::new();
         let mut held = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
@@ -243,7 +243,8 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     } else {
         Default::default()
     };
-    let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+    let mut built = std::mem::take(&mut recovered.built);
+    built.resize_with(program.protos.len(), || None);
     let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
@@ -253,8 +254,8 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let mut ahead = Vec::new();
     if schedule::workers(functions.len(), words) > 1 {
         let weight = |&(id, _): &(usize, _)| functions[id].instructions.len();
-        ahead = schedule::functions(raw.drain(..).enumerate().collect(), words, weight, |(_, (id, raw))| {
-            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, raw)))
+        ahead = schedule::functions(built.drain(..).enumerate().collect(), words, weight, |(_, (id, built))| {
+            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, built)))
         });
     }
     build.begin(program, settings.no_nan, &mut tree);
@@ -264,7 +265,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         let refused = |fault| Stop::Refused(proto, fault);
         // One made at two places is written at both.
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
-        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, raw.get_mut(proto.index()).and_then(Option::take)));
+        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
         let (mut ir, mut plan) = planned.map_err(refused)?;
         let first = Local(tree.locals.len() as u32);
         if let Err(fault) = timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)) {
