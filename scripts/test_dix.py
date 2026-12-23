@@ -221,6 +221,16 @@ class Same(unittest.TestCase):
             self.assertEqual(run.call_count, 7)  # a difference must show twice
 
 
+    def test_a_difference_between_real_programs_must_show_twice(self):
+        bench = dix.Bench(Path(), dict.fromkeys(("compiler", "vm", "ast"), dict(path="")), [])
+        bench.world = lambda names, trace: trace
+        for answers, same in ((["pass"], True), (["fail", "pass"], True), (["fail", "fail"], False), (["partial", "timeout"], False)):
+            with mock.patch.object(dix, "compare", side_effect=[(answer, 0, None) for answer in answers]) as run:
+                self.assertEqual(bench.compare("", [], []), same)
+                self.assertEqual([call.args[1] for call in run.call_args_list], [["true", "false"]] * len(answers))
+                self.assertEqual([call.args[4] for call in run.call_args_list], [bench.seen, None][:len(answers)])
+
+
 SIZES = dict(real=1, generated=100, module=1)
 
 
@@ -280,7 +290,8 @@ class Points(unittest.TestCase):
         for one in rows.values():
             for key, (low, high) in one["interval"].items():
                 self.assertTrue(low <= one["scores"][key] <= high)
-        self.assertLess(rows["a"]["interval"]["generated"][0], rows["a"]["scores"]["generated"] - 10)
+        # 0 of 100 leaves rates up to 3.6%, the lower end of a 95% interval.
+        self.assertAlmostEqual(rows["a"]["interval"]["generated"][0], dix.points(100, 3.6), delta=3)
 
     def test_the_files_of_one_repository_are_drawn_together(self):
         self.assertEqual([dix.group_of("module", "public__owner.repo__abc"), dix.group_of("real", "tests__zef__main"),
@@ -303,7 +314,7 @@ class Score(unittest.TestCase):
         m = "public__one__m"
         cases = [case("run-x__a-O2g1", "run", program="x__a", modules=["b"]), case("emi-x__a-0", "emi", program="x__a"),
                  case("run-x__b-O2g1", "run", program="x__b"), case("run-x__c-O2g1", "run", program="x__c", modules=["b"]),
-                 case("run-x__d-O2g1", "run", program="x__d"), case("emi-x__d-0", "emi", program="x__d"),
+                 case("run-x__d-O2g1", "run", program="x__d"),
                  case("run-x__e-O2g1", "run", program="x__e"), case("fuzz-1", "fuzz", size=1), case("fuzz-2", "fuzz", size=4),
                  case(f"public-{m}", "public", program=m)]
         tool = lambda label, kind: argparse.Namespace(label=label, kind=kind, receipts={})

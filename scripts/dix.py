@@ -1208,8 +1208,7 @@ def score(args):
     items, jobs = {"real": {name: [] for name in facts["real"]}, "generated": {}, "module": {}}, {}  # {kind: {item: its keys}}
     for case in plan["cases"]:
         name, kind = case.get("program", case["id"]), {"fuzz": "generated", "public": "module"}.get(case["suite"], "real")
-        # A program whose own source fails counts nowhere, with all its variants, and one that stops at an error shows nothing.
-        if case["id"] in facts["left_out"] or f"run-{name}-O2g1" in facts["left_out"] or name in facts["stops"]:
+        if case["id"] in facts["left_out"] or name in facts["stops"]:  # one that stops at an error shows nothing
             continue
         for key, look in looks(case).items():
             item = file_of(case, look[1][0], facts["texts"]) if kind == "real" else name
