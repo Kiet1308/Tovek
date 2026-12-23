@@ -85,7 +85,7 @@ fn all_fixtures_agree_with_the_oracle() {
                     let cut = build(&program, id, &calls, &mut Workspace::default()).unwrap();
                     regions::compare_region(&ir, &cut, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
                 }
-                work.recycle(ir);
+                work.recycle(*ir);
                 functions += 1;
             }
         }
@@ -287,7 +287,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Outer { home: ProtoId(0), pc: Pc(0) }, member: None, arguments, results, exact: true, keeps: Vec::new(), held: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Outer { home: ProtoId(0), pc: Pc(0) }, member: None, arguments, results, exact: true, filled: false, keeps: Vec::new(), held: Vec::new() }]
 }
 
 #[test]

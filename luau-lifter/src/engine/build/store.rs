@@ -98,7 +98,7 @@ impl Builder<'_, '_> {
     }
 
     /// How many values a variable takes.
-    fn stores(&mut self, var: VarId) -> u32 {
+    pub(super) fn stores(&mut self, var: VarId) -> u32 {
         self.work.shape.counts.of(self.ir, self.plan, var).0
     }
 

@@ -14,7 +14,7 @@ fn entries_stand_on_the_lines_of_the_source() {
         .expect("the fixture decompiles");
     let written = include_str!("fixtures/tables_on_lines.luau").replace('\r', "");
     let (_, written) = written.split_once("= ...\n").expect("a head of its own");
-    let written = [("local class", "local object"), ("class", "object"), ("items.", "v2."), ("drops", "v"), ("local data", "local v3"), ("data", "v3")]
+    let written = [("local class", "local object"), ("class", "object"), ("items.", "v2."), ("drops", "v"), ("local data", "local list2"), (", data", ", list2")]
         .iter()
         .fold(written.to_owned(), |text, (name, printed)| text.replace(name, printed));
     assert_eq!(source.trim_end(), format!("local v, v2 = ...\n{}", written.trim_end()));

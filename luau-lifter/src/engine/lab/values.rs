@@ -72,7 +72,7 @@ fn planned(
             }
             Err(fault) => failed = failed.or(Some(said(id, fault))),
         }
-        values.recycle(ir);
+        values.recycle(*ir);
     }
     match failed {
         Some(error) if out.is_empty() => Err(error),
@@ -197,7 +197,7 @@ fn truth(chunk: &Chunk, key: u8, name: &str) -> String {
             }
         }
         work.recycle(plan);
-        values.recycle(ir);
+        values.recycle(*ir);
     }
     String::new()
 }

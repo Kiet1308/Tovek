@@ -66,7 +66,8 @@ pub(super) enum Kind {
     /// `y.name += x`, `slot` the operator.
     Added,
     /// What is done with a field of it: `slot` one of [`SCREEN`],
-    /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`].
+    /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`]; or with one of the things in
+    /// it: [`ELEMENT`], stored under `name`.
     Inner,
     Other,
 }
@@ -109,6 +110,8 @@ pub(super) const INSTANCE: u8 = 2;
 pub(super) const GIVEN: u8 = 8;
 /// `x.a or 5`.
 pub(super) const OPTIONAL: u8 = 4;
+/// `y.name = x[key]`.
+pub(super) const ELEMENT: u8 = 16;
 
 const NO_NAME: Text = Text(u32::MAX);
 
@@ -639,6 +642,8 @@ impl Walk<'_> {
                 Expr::Function(_) => FUNCTION,
                 Expr::Call { .. } | Expr::Method { .. } => CALLED,
                 Expr::Index { .. } => ONE_OF,
+                // `x[key] or default`
+                Expr::Or(list) if matches!(self.tree.expr(self.tree.list(list)[0]), Expr::Index { .. }) => ONE_OF,
                 Expr::One(_) => STORED & !LATER,
                 _ => 0,
             };
@@ -692,9 +697,27 @@ impl Walk<'_> {
             _ => {
                 if let Some(local) = self.kept(value) {
                     self.note(local, Use { flags: THROUGH, ..used });
+                } else if let Some(local) = self.taken_from(value) {
+                    self.note(local, Use { name, slot: ELEMENT, ..Use::new(Kind::Inner, NONE) });
                 }
                 self.stack.push(value);
             }
+        }
+    }
+
+    /// `x` of `x[key]` and of `x[key] or default`.
+    fn taken_from(&self, value: Id) -> Option<Local> {
+        let tree = self.tree;
+        let one = match tree.expr(value) {
+            Expr::Or(list) => tree.list(list)[0],
+            _ => value,
+        };
+        match tree.expr(one) {
+            Expr::Index { base, .. } => match tree.expr(base) {
+                Expr::Local(local) => Some(local),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -708,6 +731,10 @@ impl Walk<'_> {
         };
         match tree.expr(value) {
             Expr::Or(list) => local(tree.list(list)[0]),
+            Expr::Unary { op: Unary::Not, value } => match tree.expr(value) {
+                Expr::Unary { op: Unary::Not, value } => local(value),
+                _ => None,
+            },
             Expr::Select { arms, other } => {
                 let &[test, then] = tree.list(arms) else { return None };
                 let Expr::Binary { op: op @ (Binary::Equal | Binary::NotEqual), left, right } = tree.expr(test) else {

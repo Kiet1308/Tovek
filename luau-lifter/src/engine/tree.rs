@@ -470,7 +470,9 @@ impl Tree {
         self.exprs.push(Expr::Nil);
     }
 
-    /// Adds an expression, behind those it is made of.
+    /// Adds an expression, behind those it is made of. Inlined: most callers
+    /// know what kind of expression it is.
+    #[inline(always)]
     pub fn push(&mut self, expr: Expr, lines: Lines) -> Id {
         self.placed(expr, lines, |tree| tree.reach_of(expr, lines))
     }
@@ -498,6 +500,7 @@ impl Tree {
         Id(self.exprs.len() as u32 - 1)
     }
 
+    #[inline(always)]
     fn reach_of(&self, expr: Expr, lines: Lines) -> Reach {
         let mut all = Reach::of(lines);
         let mut add = |id: Id| all = all.with(self.expr_lines[id.index()].reach);

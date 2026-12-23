@@ -66,6 +66,6 @@ fn items_behind_a_statement_are_stored_one_by_one() {
 fn a_list_with_a_hole_keeps_its_room() {
     let bytecode = include_bytes!("fixtures/room_for_a_hole.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
-    assert!(source.contains("\nlocal v = { nil, nil, nil }\nv[1] = 1\nprint(3)\nv[3] = 3\nprint(#v)\n"), "{source}");
-    assert!(source.contains("\nlocal v2 = {}\nv2[1] = 1\nv2[2] = 2\n"), "{source}");
+    assert!(source.contains("\nlocal list = { nil, nil, nil }\nlist[1] = 1\nprint(3)\nlist[3] = 3\nprint(#list)\n"), "{source}");
+    assert!(source.contains("\nlocal list2 = {}\nlist2[1] = 1\nlist2[2] = 2\n"), "{source}");
 }

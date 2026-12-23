@@ -43,6 +43,6 @@ fn stock_bytecode_keeps_the_assignment_it_was() {
 fn a_register_whose_variable_has_ended_begins_another() {
     let source = decompile(include_bytes!("fixtures/registers_used_again.luaubc"), 1);
     let loop_body = "\n\t\tlocal v = i * sum\n\t\tresult[i] = v\n\t\tcallback(p.name, callback(v, v))\n\tend\n";
-    let behind_the_cell = "\n\tlocal v2 = { p }\n\tcallback(p.name, callback(v2, v2))\nend";
+    let behind_the_cell = "\n\tlocal list = { p }\n\tcallback(p.name, callback(list, list))\nend";
     assert!(source.contains(loop_body) && source.contains(behind_the_cell), "{source}");
 }
