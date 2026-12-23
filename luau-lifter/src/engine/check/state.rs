@@ -417,6 +417,11 @@ impl Checker<'_, '_> {
             self.clock = Clock { done: self.clock.done.max(clock.done), read: self.clock.read.max(clock.read) };
             way = next;
         }
+        if self.shares
+            && let Some(from) = self.ir.closed_above(BlockId(block))
+        {
+            self.close_cells(from, OpId(self.ir.block(BlockId(block)).ops.start));
+        }
         for join in joins {
             let join = ValueId(join);
             let var = self.plan.variable[join.index()];

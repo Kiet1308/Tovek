@@ -85,3 +85,12 @@ fn keys_raise_as_luau_has_it_and_entries_do_not() {
     assert!(source.contains("[(0 / 0)] = 1\nlocal v"), "{source}");
     assert!(source.contains("if Next(1) or { 1, 2, 3 } then\n"), "{source}");
 }
+
+/// -O1 -g2. Luau closed a variable declared behind one `continue` of a `repeat`
+/// only where the turn runs to its end, not in front of another `continue`.
+#[test]
+fn a_continue_that_closes_nothing_ends_the_scope_all_the_same() {
+    let source = output(include_bytes!("fixtures/combined_continue_behind_a_continue.luaubc"));
+    assert!(source.contains("\tif count ~= skipped then\n\t\tlocal ok, message = pcall(attempt, count)\n"), "{source}");
+    assert!(source.contains("\t\tif not ok then\n\t\t\tprint(\"again\")\n\t\tend\n\tend\nuntil count >= 3\n"), "{source}");
+}
