@@ -22,13 +22,16 @@ fn library_replacement_and_control_flow_are_independent() {
         let portable = source(Libraries::Replaceable, control);
         let standard = source(Libraries::Standard, control);
         let compatibility = source(Libraries::Compatibility, control);
-        assert!(portable.contains("return (math.abs("), "{portable}");
-        assert!(portable.contains("((math.max("), "{portable}");
+        // Copied to where a constant is passed, Luau would work the call out by
+        // itself, whoever replaced the function.
+        assert!(portable.contains("return ((math.abs)("), "{portable}");
+        assert!(portable.contains("(((math.max)("), "{portable}");
         assert!(standard.contains("return math.abs("), "{standard}");
         assert!(!standard.contains("((math.max("), "{standard}");
         // Nobody replaces the libraries unless the request says so.
         assert_eq!(compatibility, standard);
-        for text in [portable, standard, compatibility] {
+        assert!(portable.contains("return ((math.modf)("), "{portable}");
+        for text in [standard, compatibility] {
             assert!(text.contains("return (math.modf("), "{text}");
         }
     }

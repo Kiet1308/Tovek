@@ -189,6 +189,8 @@ pub(in crate::engine) struct Program<'a> {
     pub optimized: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
+    /// The host may have put functions of its own in their place.
+    pub replaceable: bool,
     lines: Vec<u32>,
     ranges: Vec<Range>,
     slots: Vec<Slot>,
@@ -240,6 +242,7 @@ impl<'a> Program<'a> {
             longest: facts.longest,
             threads: facts.threads,
             libraries: !replaceable && !facts.hidden && !texts.environment,
+            replaceable,
             lines: facts.lines,
             ranges: Vec::new(),
             slots: facts.slots,

@@ -202,7 +202,7 @@ impl Builder<'_, '_> {
                 Expr::Local(local) => self.tree.locals[local.index()].parameter,
                 _ => false,
             };
-            return !self.program.standard()
+            return self.program.replaceable
                 && self.program.optimized
                 && !args.is_empty()
                 && self.tree.list(args).iter().all(constant);

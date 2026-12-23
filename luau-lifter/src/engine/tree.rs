@@ -377,24 +377,24 @@ impl Tree {
 
     /// Adds an expression, behind those it is made of.
     pub fn push(&mut self, expr: Expr, lines: Lines) -> Id {
-        self.add(expr, lines, |tree| tree.reach_of(expr, lines))
+        self.placed(expr, lines, |tree| tree.reach_of(expr, lines))
     }
 
     /// Adds one that is made of no others: a name or a literal, which has no
     /// line.
     #[inline(always)]
     pub fn leaf(&mut self, expr: Expr) -> Id {
-        self.add(expr, Lines::default(), |_| Reach::NONE)
+        self.placed(expr, Lines::default(), |_| Reach::NONE)
     }
 
     /// Adds one that is made of `inner` alone.
     #[inline(always)]
     pub fn around(&mut self, expr: Expr, lines: Lines, inner: Id) -> Id {
-        self.add(expr, lines, |tree| Reach::of(lines).with(tree.expr_lines[inner.index()].reach))
+        self.placed(expr, lines, |tree| Reach::of(lines).with(tree.expr_lines[inner.index()].reach))
     }
 
     #[inline(always)]
-    fn add(&mut self, expr: Expr, lines: Lines, reach: impl FnOnce(&Self) -> Reach) -> Id {
+    fn placed(&mut self, expr: Expr, lines: Lines, reach: impl FnOnce(&Self) -> Reach) -> Id {
         if !self.expr_lines.is_empty() {
             let reach = reach(self);
             self.expr_lines.push(Placed { own: lines, reach });
