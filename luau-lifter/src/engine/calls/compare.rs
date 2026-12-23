@@ -289,6 +289,7 @@ pub(super) struct Scratch<'a> {
     spare: Vec<State<'a>>,
     changes: Vec<Change<'a>>,
     operands: Vec<Entry<'a>>,
+    here: Vec<Arrival>,
 }
 
 pub(super) struct Compare<'x, 'a, 'p> {
@@ -318,6 +319,8 @@ pub(super) struct Compare<'x, 'a, 'p> {
     changes: Vec<Change<'a>>,
     /// Storage for what an operation reads.
     pub operands: Vec<Entry<'a>>,
+    /// The ways into the block that is next.
+    here: Vec<Arrival>,
     pub steps: u32,
 }
 
@@ -352,6 +355,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             spare: std::mem::take(&mut scratch.spare),
             changes: std::mem::take(&mut scratch.changes),
             operands: std::mem::take(&mut scratch.operands),
+            here: std::mem::take(&mut scratch.here),
             steps: STEPS,
         }
     }
@@ -359,7 +363,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
         self.spare.append(&mut self.waiting);
         (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
-        (scratch.changes, scratch.operands) = (self.changes, self.operands);
+        (scratch.changes, scratch.operands, scratch.here) = (self.changes, self.operands, self.here);
     }
 
     /// Try the arguments until `finish` takes one. Of tries that assume
@@ -1141,10 +1145,23 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             self.now.world = world;
             self.now.heads[block.index()..].fill(NOWHERE);
         }
-        let (mut here, others): (Vec<Arrival>, Vec<Arrival>) = std::mem::take(&mut self.now.arrivals)
-            .into_iter()
-            .partition(|arrival| (arrival.world, arrival.block) == (world, block));
-        self.now.arrivals = others;
+        let mut here = std::mem::take(&mut self.here);
+        here.clear();
+        self.now.arrivals.retain(|arrival| {
+            let others = (arrival.world, arrival.block) != (world, block);
+            if !others {
+                here.push(*arrival);
+            }
+            others
+        });
+        let next = self.meet(block, &mut here);
+        self.here = here;
+        next
+    }
+
+    /// `here`: all ways into the block.
+    fn meet(&mut self, block: BlockId, here: &mut Vec<Arrival>) -> Option<(OpId, Spot)> {
+        let ir = &self.helper.ir;
         let spot = here[0].spot;
         if here.iter().any(|arrival| arrival.spot.next != spot.next) {
             // The compiler knew where some of them go on.
@@ -1177,27 +1194,27 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let meet = self.now.meets.len() as u32;
         let joins = self.now.joins.len() as u32;
         self.now.meets.push(Meet { taken: NOWHERE, next: spot.next, joins });
-        for arrival in &here {
+        for arrival in &*here {
             self.keep_to(arrival.spot, place)?;
             self.take_in(meet, arrival.spot.reach, arrival.joins);
         }
-        let mut met = Vec::new();
-        for index in 0..ir.joins(block).count() + self.cells.len() {
+        // The joins, and then the shared variables.
+        let met = self.now.entries.len();
+        let count = ir.joins(block).count();
+        for index in 0..count + self.cells.len() {
             let entries = here.iter().map(|arrival| self.resolve(self.now.entries[arrival.joins as usize + index]));
             let entry = entries.reduce(|a, b| if a == b { a } else { Entry::Unknown }).unwrap_or(Entry::Unknown);
             let same = !looped && entry != Entry::Unknown;
-            met.push(if same { entry } else { Entry::Join(joins + index as u32) });
+            self.now.entries.push(if same { entry } else { Entry::Join(joins + index as u32) });
             self.now.joins.push(Join { meet, index: index as u32, entry: None });
         }
-        for (join, entry) in ir.joins(block).zip(&met) {
-            self.now.known[join.index()] = *entry;
+        for (join, at) in ir.joins(block).zip(met..) {
+            self.now.known[join.index()] = self.now.entries[at];
         }
         if looped {
             self.now.heads[block.index()] = meet;
         }
-        let cells = self.now.entries.len() as u32;
-        self.now.entries.extend_from_slice(&met[met.len() - self.cells.len()..]);
-        Some((first, self.settle(place, NOWHERE, (cells, spot.missing))?))
+        Some((first, self.settle(place, NOWHERE, ((met + count) as u32, spot.missing))?))
     }
 
     /// The first operation on the way from both places.
