@@ -323,7 +323,7 @@ impl Variables {
                         && operands.reader[value].known()
                         && !self.is_inner(value)
                         && !self.part[at];
-                    if self.replaces(program, ir, operands, plan, ranges, OpId(id as u32), range, keeps) {
+                    if self.replaces(program, ir, operands, webs, plan, ranges, OpId(id as u32), range, keeps) {
                         operands.forced[value] = true;
                         // So the one before was a variable.
                         let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
@@ -361,6 +361,7 @@ impl Variables {
         program: &Program<'_>,
         ir: &Ir<'_>,
         operands: &Operands,
+        webs: &mut Webs,
         plan: &Plan,
         ranges: &Ranges,
         id: OpId,
@@ -382,20 +383,37 @@ impl Variables {
         let moved = call.is_some();
         let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
         let reader = operands.reader[value];
+        let mut is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
             && !operands.captured[value]
             && !(operands.captured[old.index()] && !operands.shared[old.index()])
             && ranges.encloses(around, range)
-            && ranges.around(around) == ranges.around(range)
+            && (ranges.around(around) == ranges.around(range) || is_step())
             // `return f(x)`, if that is all the same.
             && !(ir.op(reader).code == LOP_RETURN
                 && ir.op(reader).reads.len() == 1
                 && call.is_none_or(|call| place::gives_one(program, ir, call)))
-            && ((keeps || moved) && self.reads(ir, operands, plan, op, old, 8)
+            && ((keeps || moved || is_step()) && self.reads(ir, operands, plan, op, old, 8)
                 // `x = f()`
                 || keeps && moved && held.0.known())
+    }
+
+    /// `x += a` above `x = x * b % c`: whether what is made of a value in the
+    /// register of a variable is the next value of that.
+    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, old: ValueId, mut value: ValueId) -> bool {
+        for _ in 0..32 {
+            if webs.root(value) == webs.root(old) {
+                return true;
+            }
+            let reader = operands.reader[value.index()];
+            if !reader.known() || ir.op(reader).writes.len() != 1 {
+                return false;
+            }
+            value = ValueId(ir.op(reader).writes.start);
+        }
+        false
     }
 
     /// Put a value into its register, and join it with the variable there if
