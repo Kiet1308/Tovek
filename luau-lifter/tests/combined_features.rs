@@ -152,3 +152,11 @@ fn a_break_skips_no_close_of_the_last_turn() {
     assert!(source.starts_with("local count = 0\nrepeat\n") && source.ends_with("\nuntil count >= 3"), "{source}");
     assert!(source.contains("\tif ready() then\n\t\tbreak\n\tend\n"), "{source}");
 }
+
+/// -O2 -g2. Luau worked `pick(3)` out: 0. So does `pick(0)` leave 0 in the
+/// arm, but it does not get there: no bit of 0 is set.
+#[test]
+fn an_argument_goes_the_way_the_compiler_went() {
+    let source = output(include_bytes!("fixtures/combined_bit_test_that_went_well.luaubc"));
+    assert!(source.contains("\nprint(pick(1)) -- inferred equivalent call"), "{source}");
+}

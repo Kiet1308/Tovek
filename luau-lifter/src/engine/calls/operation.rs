@@ -57,8 +57,8 @@ impl<'a> Compare<'_, 'a, '_> {
     fn truth(&self, entry: Entry<'a>) -> Option<bool> {
         match entry {
             Entry::Given(constant) => Some(constant.truth()),
-            // Numbers and strings do.
-            Entry::Folded(_) => Some(true),
+            // Numbers and strings do, but `bit32.btest` gives a boolean.
+            Entry::Folded(fold) => (self.now.folds[fold as usize].rule != Rule::Library(33)).then_some(true),
             Entry::Parameter(at) if self.now.truthy >> at & 1 != 0 => Some(true),
             Entry::Parameter(at) if self.now.falsy >> at & 1 != 0 => Some(false),
             _ => None,
