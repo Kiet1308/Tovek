@@ -539,7 +539,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// ` += value`, behind the target.
     fn compound(&mut self, op: Binary, value: Id) -> Print {
-        self.put(super::value::operator(op).trim_end());
+        self.put(Sign::of(op).text().trim_end());
         self.put("= ");
         self.hanging(value)
     }

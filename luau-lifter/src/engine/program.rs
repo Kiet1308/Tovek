@@ -53,6 +53,24 @@ impl Ops {
     }
 }
 
+/// The same as a table, for a set that is asked for at every operation.
+pub(in crate::engine) struct Codes([bool; 256]);
+
+impl Codes {
+    pub const fn of(codes: &[OpCode]) -> Self {
+        let (mut all, mut at) = ([false; 256], 0);
+        while at < codes.len() {
+            all[codes[at] as usize] = true;
+            at += 1;
+        }
+        Self(all)
+    }
+
+    pub fn has(&self, code: OpCode) -> bool {
+        self.0[code as usize]
+    }
+}
+
 /// One function of the chunk. [`Program::function`] has the rest.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::engine) struct Proto {
@@ -343,6 +361,12 @@ impl<'a> Program<'a> {
     /// In the order of the words.
     pub fn jumps(&self, id: ProtoId) -> &[Jump] {
         &self.jumps[self.proto(id).jumps.range()]
+    }
+
+    /// Whether the compiler recorded the variables of a function. The VM keeps
+    /// none of one it rewrote.
+    pub fn is_exact(&self, id: ProtoId) -> bool {
+        self.exact && self.guarded.binary_search_by_key(&id.index(), |call| call.caller).is_err()
     }
 
     /// A string by its number in a constant or a name, which count from 1.

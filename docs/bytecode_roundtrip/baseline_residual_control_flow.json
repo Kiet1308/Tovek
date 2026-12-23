@@ -1,8 +1,7 @@
 {
  "provenance": {
   "compiler_commit": "c2ec0d4e5ca50796ba174a7565298f59aa572268",
-  "lifter_sha256": "778005572654c3edce6d243bfb99cc1a2d31692b2e36ffd4128e9ab80719bd8e",
-  "review": "V2.8 incoming-read checkpoint: retained builtin calls and eager snapshots change signatures; existing comparison rules are unchanged. Refusals remain separate from equivalence totals.",
+  "review": "Made again for the V3 core: 39 prototypes that were not equivalent became 7. Two scripts that were refused come out now, each with one of them.",
   "evidence": "docs/v2_8/incoming_read_timing.md; /workspace/work/v28/eager-key/baseline-review-final/release-oracle-review.json",
   "previous_baseline": {
    "lifter_commit": "d31366187777b49430fd1164e00e7aece3df6beb",
@@ -17,81 +16,55 @@
  },
  "summary": {
   "inputs": 7,
-  "protos": 137,
-  "exact": 79,
-  "equiv": 19,
-  "differ": 39,
+  "protos": 177,
+  "exact": 161,
+  "equiv": 9,
+  "differ": 7,
   "missing": 0,
   "extra": 0,
-  "equiv_ratio": 0.71533
+  "equiv_ratio": 0.96045
  },
  "files": [
   {
    "file": "ReplicatedStorage/Cmdr/Server commands/Admin/teleportServer",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
    "file": "ReplicatedStorage/FusionPackage/Components/Base/Container",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 7
   },
   {
    "file": "ReplicatedStorage/Part_Icles/Emit",
-   "status": "expected_refusal",
-   "nonequiv": 0,
-   "protos": 7,
-   "refusal": {
-    "fixture_sha256": "21e608c5bcba1563d60d06b212606cf63700a1ba4677586fdfe81be5b4c0f380",
-    "bytecode_sha256": "1244e04cecaa6e56fc00eb0cb481adea1d3a396e9138416ffeb221af85ff1c09",
-    "key": 203,
-    "mode": "strict",
-    "reason": "cannot preserve open call results across an operation without a tuple-order proof",
-    "prototype": 2,
-    "pc": 1149,
-    "exit_code": 1,
-    "stdout": "",
-    "stderr": "prototype 2, pc 1149: cannot preserve open call results across an operation without a tuple-order proof\n"
-   },
-   "input_sha256": "1244e04cecaa6e56fc00eb0cb481adea1d3a396e9138416ffeb221af85ff1c09"
+   "status": "ok",
+   "nonequiv": 1,
+   "protos": 7
   },
   {
    "file": "ReplicatedStorage/Shared/Information/Abilities",
    "status": "ok",
-   "nonequiv": 4,
+   "nonequiv": 0,
    "protos": 8
   },
   {
    "file": "ReplicatedStorage/Shared/TimeManager/MeshEmitter/init",
    "status": "ok",
-   "nonequiv": 13,
+   "nonequiv": 2,
    "protos": 32
   },
   {
    "file": "StarterPlayer/StarterCharacterScripts/Animate.client",
-   "status": "expected_refusal",
-   "nonequiv": 0,
-   "protos": 33,
-   "refusal": {
-    "fixture_sha256": "4ce85ae6fb3713ff8537fac52696149b0c533c305a59fb0cf74193a80b9290e4",
-    "bytecode_sha256": "ee5ea32bb814d948bbf9fbcd67ac0318f9760c4fec6004faf276e96e0a2712d9",
-    "key": 203,
-    "mode": "strict",
-    "reason": "cannot preserve open call results across an operation without a tuple-order proof",
-    "prototype": 6,
-    "pc": 58,
-    "exit_code": 1,
-    "stdout": "",
-    "stderr": "prototype 6, pc 58: cannot preserve open call results across an operation without a tuple-order proof\n"
-   },
-   "input_sha256": "ee5ea32bb814d948bbf9fbcd67ac0318f9760c4fec6004faf276e96e0a2712d9"
+   "status": "ok",
+   "nonequiv": 1,
+   "protos": 33
   },
   {
    "file": "StarterPlayer/StarterPlayerScripts/PlayerModule/ControlModule/ClickToMoveController",
    "status": "ok",
-   "nonequiv": 19,
+   "nonequiv": 3,
    "protos": 88
   }
  ]

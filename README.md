@@ -100,96 +100,34 @@ The public profiles cover 171 source files at three optimization levels.
 See the [release evaluation](https://kiet1308.github.io/Tovek/changelog/v2/#evaluation)
 for scope, methodology and remaining regressions.
 
-### Core capabilities
+### What it does
 
-- **Name inference.** Locals and parameters get meaningful names derived from how they're
-  used: `:Connect` → `connection`, `:Clone()` → `clone`, `:LoadAnimation` → `track`,
-  `Color3.new` → `color`, `Vector3.new` → `vector`, `GetAttribute("Speed")` → `speed`,
-  event signatures → `dt` / `input` / `player` / `child`, `tonumber`/`tostring` results,
-  and more — falling back to `v*` only when nothing can be inferred soundly.
-- **Service & `require` preservation.** `game:GetService(...)` and `require(...)` handles
-  are kept as single named locals at the top of the chunk instead of being folded into
-  every use site, so the dependency surface of a script is obvious at a glance.
-- **OOP recovery.** Method tables defined with an explicit `self` first parameter are
-  rendered back with colon-call syntax (`function T:method()`), the way they were written.
-- **Reverses the Luau optimizer.** Tovek undoes `-O2` inlining — single-use temporaries,
-  inlined expressions, and exploded table constructors are reassembled. Computed React event
-  keys, drained `children` fields, callbacks, props and nested child tables are rebuilt from the
-  leaves upward into declarative UI trees. Every line a recovered helper call starts on ends with
-  `-- inferred equivalent call` (the call's first line when a function or table argument follows):
-  the bytecode holds the helper's code there instead of a call, so hooking the helper does not
-  catch that place, however sure the recovery is.
-  It is a call that behaves the same, which alone says nothing about where the source called
-  the helper. The helper's definition line states how many such calls the output holds:
+- **Names.** A variable is called after what the bytecode recorded, what its value
+  calls itself (`game:GetService("Players")` is `Players`, `:Clone()` a `clone`), what is
+  done with it (a counter is `count`, a sum `sum`, a table of texts `texts`), or what calls
+  say of each other. Where nothing tells, it stays `v` or `p` with a number.
+- **Calls come back.** Luau `-O2` copies small functions into the code that calls them,
+  works out what it can of constant arguments and writes out short loops. Tovek compares
+  such code with the functions of the script, operation by operation, and puts the call
+  back where both do the same on the same values. Every line such a call starts on ends
+  with `-- inferred equivalent call`: the bytecode holds the code of the function there, so
+  a hook on the function does not catch that place. The function says how many there are:
   `local function emit(part, n) -- 3 equivalent calls inferred from this helper`.
-  Luau keeps a helper's own lines on the code it inlines, so line info tells how many copies of
-  each helper a function holds. A small helper (`if c then c:Disconnect() end`, `a + (b - a) * t`)
-  is rebuilt in a function only where its exact matches there are exactly those copies, and a call
-  claiming a constant argument its copy folded away only where the function holds that helper's
-  code at all. A copy Luau folded whole into one constant (`frames(13)` as
-  `0.21666666666666667` for `return n / 60`) becomes the call where every use of that constant in
-  the function is such a copy and an argument folds back to it bit for bit, by Luau's own constant
-  folding rules (never through a library call, which a script may replace). A copy with constant
-  arguments folded into its code (`part.Transparency = 0.5` for `fade(part, 0.5)` and `1 - k`) is
-  matched by solving for those arguments the same way, where its numbers are the copies' own and
-  its matches are exactly the helper's copies in the function. Line info only admits a match,
-  never proves one; without it (`-g0`) such code stays as written.
-- **Idiomatic cleanup.** Compound assignments, backtick string interpolation (where
-  `("...%*"):format(x)` gives one value; a spreading last argument, constructor tail or `return`
-  keeps `:format`, as a replaced `string.format` may return more),
-  left-associated `and`/`or` (far fewer redundant parentheses), exact numeric literals, dropped
-  needless `\'` escapes, and removal of redundant local copies, constant-only branches and
-  discarded pure expressions. Roblox constructors retain their calls because global
-  bindings can be replaced. Callback fields keep assignment syntax, long identifiers stay intact, and
-  function-heavy returned tables recover a named module shape. Oversized truthy-selection
-  chains return to `if`/`elseif`, while long left-associated concatenations become a named
-  accumulator with `..=` updates instead of a parenthesized one-line wall.
-- **Modern bytecode coverage.** Reads Luau serialization **v4–v14** and **v100** (classes), including v12
-  size-delimited prototypes, 64-bit cost metadata, call feedback and `CALLFB`, and the
-  v14 `FASTPCALL` fast path for `pcall`/`xpcall`, which decompiles to the same source as
-  v9 (`pcall(require, script.Parent.Config)`, not a hoisted `local require2 = require`).
-  v12 and v14 are each covered by 252 compiler/runtime profiles and the 513 public
-  recompile profiles; v12 also has malformed-input checks and executed wasm32 reader
-  tests. v13 double-vector serialization has targeted coverage; v15 is unsupported.
-  Luau classes, still behind a flag in Luau (`DebugLuauUserDefinedClasses`), come back as
-  `class` declarations: fields and methods, `open`, `extends`, private members, and
-  `Point { x = 1 }` where the source made an object so. The bytecode has no names for private
-  members; they are named after what the class does with them (`getBalance` returns
-  `self._balance`). Both the form of Luau 0.751 and the first one (0.736) are read.
-  Runtime-mutated `CMPPROTO` guards are explicitly rejected because their
-  prototype-identity predicate cannot be faithfully reconstructed in source. See the
-  [v12 validation and limits](https://kiet1308.github.io/Tovek/changelog/v2/#bytecode-v12).
-- **Literal and runtime fidelity.** Integer constants retain their signed 64-bit value
-  and `i` suffix; recompilation requires Luau's `LuauIntegerType2` feature. Vector
-  constants in generic Luau bytecode capture the standard `vector.create` function
-  at chunk entry, preserving their behavior across later environment changes and
-  O0/O1/O2 recompilation. Roblox client bytecode can spell constants as `Vector3.new`
-  under Roblox's readonly standard constructor; a generic FASTCALL fallback proves
-  only compiler configuration and keeps the snapshot. A
-  chunk with no room for that binding (no free register, or a closure already holding
-  200 upvalues) spells the constant `vector.create(...)` in place instead, under the
-  environment assumption below.
-- **Validated output.** Public regression fixtures are checked with Luau's own
-  parser, compiler and VM. V2 passes all 513 public parse/recompile profiles and
-  the expanded suite of 246 runtime profiles. These checks cover the tested
-  inputs; they do not prove equivalence for every program.
-  CI also exercises all nine input/output O0/O1/O2 combinations at g0/g2 for
-  selected semantic regressions. Reports distinguish runtime passes, expected
-  refusals and exact compiler-sensitive baseline profiles. New or changed
-  mismatches fail even when the original source also changes across compiler
-  optimization levels.
-  See [V2.8 verification and remaining limits](docs/v2_8/ACCEPTANCE.md) for
-  the tested scope and before/after recovery results.
-
-### Performance
-
-- Cached analysis facts and binding summaries reduce repeated work in large
-  functions, while bounded rescans limit control-flow traversal costs.
-- **mimalloc** supplies per-thread allocation caches.
-- **Parallel** per-function lifting and folder decompilation use rayon.
-- **Deterministic, byte-identical output** across thread counts keeps results
-  reproducible and easy to compare.
-- An optional bounded artifact cache speeds up repeated folder workflows.
+- **Shape.** `if`, `elseif`, guards, loops, `and`/`or`, `t.x += 1`, backtick strings,
+  `function T:method()`, tables with their entries, and line breaks where the line numbers
+  in the bytecode have them.
+- **Numbers.** `math.pi`, `math.rad(30)`, `7 / 60`, `Color3.new(190 / 255, ...)` and hexadecimal
+  masks, wherever they are the same constant bit for bit. 64-bit integers keep their `i`.
+  A folded vector is `Vector3.new(x, y, z)` in bytecode from Roblox, `vector.create(x, y, z)`
+  elsewhere.
+- **Bytecode versions 4 to 14**, with the fast calls, call feedback and `FASTPCALL` of
+  Roblox. A call that the VM had rewritten while the script ran (`CMPPROTO`) is the call it was.
+- **Classes** of Luau, which are still behind a flag there (`DebugLuauUserDefinedClasses`, bytecode
+  version 100): `class Dog extends Animal` with its fields, methods and private members, and
+  `Dog { name = "Rex" }`. The bytecode has only numbers for private members, so each is named after
+  what the class does with it: `getBalance` returns `self._balance`.
+- **The same bytes** for any number of threads. A folder is decompiled in parallel; an
+  optional cache makes repeated runs of a folder fast.
 
 ### Better tooling
 
@@ -203,112 +141,39 @@ for scope, methodology and remaining regressions.
 
 ---
 
-## Output and validation
+## What is promised
 
-The [V2 release article](https://kiet1308.github.io/Tovek/changelog/v2/#evaluation)
-compares the validated V2 output with v0.9 beta, including readability gains,
-runtime checks and remaining regressions. The [UI reconstruction example](https://kiet1308.github.io/Tovek/changelog/v2/#ui-trees)
-illustrates how module exports can be reconstructed into a table.
+Compiled again at the optimization and debug level of its input, the output does what
+the bytecode does, in the same order. Before anything is written, a plan of the source is
+proven against the bytecode. If there is no such plan the script is refused, with the
+function, the place and the reason; no part of a source is ever printed as if it were
+all of it.
 
-The output keeps the bytecode's behavior under one assumption about the
-environment, the one Luau's own import resolution makes: a global path the script
-never assigns (`print`, `Vector2.new`) keeps the value it had when the script
-loaded. Luau resolves such a path once and reads it again only after code calls
-getfenv/setfenv on the script's environment. A script that names getfenv or
-setfenv itself is decompiled without the assumption; other scripts are assumed not
-to call them on it.
+That rests on these assumptions:
 
-A recovered helper (a function Luau's `-O2` inlined, or code found equal to one)
-runs in a call frame of its own where the bytecode ran the code inline, as Luau's
-inliner removed that frame. Code of the script that reads frames (`debug.info` of
-a caller, or of a function or its name) is never moved into a helper, nor code
-calling one that reads past its caller's source (its caller's name, or a frame
-above): the caller it sees may become the helper, in the same script. Code in
-other scripts, and the methods of objects, are assumed not to inspect this
-script's frames.
+- **Libraries are what they are.** A global the script never stores into (`print`,
+  `Vector2.new`) keeps the value it had when the script was loaded, as Luau's own imports
+  assume. A script that names `getfenv` or `setfenv` is decompiled without this.
+  `--preserve-builtin-arity` drops it for the functions of the libraries.
+- **Other scripts do not look at this one's call stack.** A call that was put back has a
+  frame that the copied code did not have. Where the script itself looks at frames
+  (`debug.info`, `debug.traceback`), functions it could notice are not called.
+- **At another level the output is another program**, as any source is: `-O2` works out
+  library calls on constants, `-O1` makes one object of a function that takes nothing that
+  changes, and both read some variables later than `-O0`.
 
-A rebuilt call that names a constant the copy folded away (`fade(part, true)`)
-stands only where the copy is larger than the call: a copy reduced to one call
-of its own size (`table.clone(t)` for `Copy(t)`) keeps its code. Such a constant
-is never inferred where the copy still reads the argument the caller passed (a
-function literal capturing it). A helper
-stored under its own name (`M.Copy = Copy`) keeps its `local function` beside
-that store where its calls are rebuilt, and prints as `function M.Copy`
-otherwise. An unnamed function literal capturing nothing that `-O2` inlined
-everywhere (`local scramble = function`) comes back as a local function
-before its first rebuilt call; without one it stays out, as before. Where
-copies of two helpers cover the same statements, the call standing for more
-code wins (a helper over another one inlined into it); two standing for the
-same code keep it inline.
+Where it takes something odd to keep the behaviour, the output has it: `local tag` and
+`tag = 7` for a function that has to be a new object each time, `({})` or a key in brackets
+where the size of a table decides the order of `pairs`, `(f(x))` where only one result is
+wanted. Hand-made bytecode can still have a table size no source gives; then `pairs` may
+go in another order.
 
-A function literal that Luau shares (one capturing only top-level locals or
-itself) is one closure object at every site `-O2` inlined it to, as all copies
-load one constant. Copies left inline whose identity can be seen (stored,
-passed, compared or returned) are printed as one binding. Copies that capture
-variables the output cannot show to hold one value stay separate literals, and
-compare unequal where the bytecode may compare equal. Code holding such a
-literal is never rebuilt into a helper call: the call would load the helper's
-own constant, one object for every caller, where each calling function's copy
-loaded a constant of its own. A literal bound to a local of the helper that is
-only ever called (a local recursive function such as `deepCopy`) is the
-exception: no code can tell those objects apart. A literal the bytecode makes
-anew on every run keeps doing so: where a copy left inline captures a local
-holding a constant (an `-O2` copy of `bind("y")`), that local is declared
-first and assigned after (`local tag` / `tag = "y"`), since Luau would fold
-the constant into the literal and share one closure object. With `-g2` Luau
-keeps capturing a local declared with a constant (one new closure per run)
-while it folds every read of it into the literal's body; that literal reads
-the local again where its body holds the constant (`return tag`), or names it
-first where the body holds it nowhere (`local _ = DEBUG`, as for `if DEBUG
-then` folded away). The shared constant also caches: the first copy to run
-fills it with its captures, and a copy whose captures differ makes a new
-closure on every run. Where one copy runs before every other and another
-captures a value that can never equal its own (a local bound to a different
-function, such as each loop's `local function h` passed to an inlined
-`bind(h)`), that copy stays new on every run too.
+Refused is what no source says, all of it from patched bytecode: a method or, beside
+`getfenv`, a global whose name is no identifier; a fast call whose fallback calls another
+function; a loop prepared for `next` over something else; a NaN with a payload.
 
-Bytecode that no source spells is refused rather than approximated: a NAMECALL
-method that is no identifier, a FASTCALL whose fallback names another function
-than its builtin, a loop prepared for `next` or `ipairs` over another generator,
-a NaN constant with a payload `0 / 0` does not make, a global
-that is no identifier in a script naming getfenv or setfenv, and output that would
-need more locals or registers than Luau allows.
-
-Table reconstruction uses bounded proofs to preserve allocation and store order,
-including native bulk growth for open SETLIST; an open list store without that
-proof is refused. Recovery covers mixed positional/keyed prefixes and preserves
-invalid-key errors before later field effects. A captured register key is
-snapshotted after its field value, preserving mutations made by a callback.
-Proved incoming captured keys are snapshotted before their field values;
-ambiguous capture contexts remain refused. The output behaves like the input when
-compiled at the input's optimization level. Compiled at another level, Luau's own -O2
-inlining, builtin folding and FASTCALL arity change the timing of some reads and
-lookups, usually exactly as they would for the original source; where the bytecode
-cannot tell which of two spellings the source used, the output may differ from the
-source there too. Every such case known to the cross-optimization audit is reviewed. An actual builtin call prints as
-`(math.abs)(-17)` only where recompiling the plain spelling at the input's level
-would fold it (all arguments constant) or fast-call a builtin the input called
-plainly, either of which would bypass a replaced builtin. Open call results that
-cross an operation other than a FASTCALL fallback's callee load are refused: a
-scalar temporary would lose arbitrary return values, and a wrapper would add a call
-frame.
-Preallocated hash tables remain a compatibility exception: an empty one still
-emits `{}`, as does a constructor whose fields cannot carry the allocation, and
-`pairs`/`next` order is not guaranteed for them. This exception does not justify
-folding populated constructors or matching helpers without a layout proof.
-
-A table keeps its keys and values, and list items stay list items, but not always
-its internal layout: a constructor that takes later stores can size the table
-differently. What depends only on the layout can differ, as the language leaves
-it open: the order `pairs` and `next` visit keys, `#` of a table with `nil` holes
-(any border), and the sign a zero key keeps when a store spelled with the other
-sign lands on its slot while the slot holds `nil` (`{[0] = nil}`, then `t[-0] = v`:
-the store keeps `[0]` if the slot is still there, and creates `[-0]` if a later key
-took the slot or a resize dropped it).
-
-Public regression fixtures, pinned corpus manifests and the CI workflow remain in
-this repository. Private bytecode, generated output and internal research reports
-stay local. No fresh matched comparison with hosted decompilers is claimed for V2.
+How that is tested is in [docs/v3_engine.md](docs/v3_engine.md), how the engine works too.
+Private bytecode and output from it are not part of this repository.
 
 ---
 
@@ -624,10 +489,16 @@ viên xử lý; xóa literal khỏi source không tự xoay khóa trên deployme
 ### Kiểm thử hồi quy của đợt deep review
 
 `scripts/check_deep_review.py` biên dịch fixture bằng Luau 0.736, chạy bytecode
-gốc bằng VM, decompile, biên dịch lại và so sánh hành vi. Script bao gồm các
-fixture C1–C12 trong `_harness/_bugs`, với cả ba mức tối ưu. Các file `.dec.luau`
-cũ đã được bỏ vì không được harness kiểm tra và không còn phản ánh kết quả hiện tại.
-Kết quả mới được sinh vào `--work`, kèm bytecode và `result.json` từng ca.
+gốc bằng VM, decompile, biên dịch lại và so sánh hành vi, với cả ba mức tối ưu.
+Chương trình thay hàm thư viện được decompile với `--preserve-builtin-arity`.
+`--cross-optimization` biên dịch output ở mức khác với input: ở đó output phải làm
+như input hoặc như chính source ở mức ấy; ngoại lệ đã xem xét nằm trong
+`docs/failure_fixtures/deep_review_cross_level_limits.json`. Kết quả được sinh vào
+`--work`, kèm bytecode và `result.json` từng ca.
+
+`scripts/semantic_roundtrip.py` chạy mọi chương trình trong
+`docs/failure_fixtures/semantic_roundtrip` trước và sau khi decompile, ở bytecode v9
+hoặc v14 (`--bytecode-version`) và mọi mức debug (`--debug-level`).
 
 ```sh
 python scripts/check_deep_review.py --compiler /path/to/luau-compile --vm /path/to/benchmark-vm --lifter target/release/luau-lifter --work out/deep-review

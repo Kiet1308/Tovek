@@ -56,7 +56,7 @@ impl Lost {
     /// or all it names in one piece.
     fn is_copied(&mut self, program: &Program, id: ProtoId) -> bool {
         let last = program.function(id).instructions.len() - 1;
-        if !program.lines_tell() {
+        if !program.lines_tell() || program.lines(id).is_empty() {
             let names = names(program, id);
             let mut after = (id.0 + 1..program.protos.len() as u32).map(ProtoId);
             return names.is_empty() || after.any(|other| self::names(program, other).windows(names.len()).any(|part| part == names));

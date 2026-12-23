@@ -88,6 +88,8 @@ pub(in crate::engine) struct Input<'a> {
     pub script: Option<&'a str>,
     /// No name comes twice in the file.
     pub unique: bool,
+    /// [`Names::reason`] will be asked for.
+    pub reasons: bool,
 }
 
 /// Storage that goes from script to script.
@@ -113,21 +115,29 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     let mut namer = guessed(tree, input, pool, census, notes);
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
-    namer.decide(true);
+    namer.decide_again();
     let methods = spell::spell(&mut namer, speller, input.unique)?;
     let types = types::annotations(&mut namer);
-    let said = namer.on.named.iter().map(|named| (named.why, named.rank)).collect();
-    let mut new = |text: &str| {
-        tree.texts.push(text);
+    let mut said = Vec::new();
+    if input.reasons {
+        said.extend(namer.on.named.iter().map(|named| (named.why, named.rank)));
+    }
+    // The words of the script go along as one text.
+    let base = tree.texts.append(pool.texts());
+    let mut new = |word: Word| {
+        match pool.part(word) {
+            Some((start, length)) => tree.texts.push_part(base + start, length),
+            None => tree.texts.push(pool.str(word)),
+        }
         Text((input.chunk.string_table.len() + tree.texts.len()) as u32 - 1)
     };
-    let of = speller.spelled.iter().map(|&name| pool.text(name, &mut new)).collect();
+    let of = speller.texts(&mut new);
     // One above the index, as the tree wants it.
     for (local, name) in types.parameters {
-        tree.locals[local.index()].annotation = pool.text(name, &mut new).0 + 1;
+        tree.locals[local.index()].annotation = speller.text(name, &mut new).0 + 1;
     }
     for (function, name) in types.results {
-        tree.functions[function.index()].returns = pool.text(name, &mut new).0 + 1;
+        tree.functions[function.index()].returns = speller.text(name, &mut new).0 + 1;
     }
     for function in methods {
         tree.functions[function.index()].method = true;
@@ -147,16 +157,28 @@ fn guessed<'w>(
     pool.begin(source);
     census.fill(source, pool);
     notes.begin(source, census);
-    let mut namer =
-        Namer { chunk: input.chunk, tree, source, census, file: input.script, script: None, pool, on: notes, asked: Asked::default() };
+    let mut namer = Namer {
+        chunk: input.chunk,
+        tree,
+        source,
+        census,
+        file: input.script,
+        script: None,
+        pool,
+        on: notes,
+        asked: Asked::default(),
+        walked: roles::Walked::NOTHING,
+    };
     methods::receivers(&mut namer);
     namer.facts();
     links::meet(&mut namer);
-    for round in 0..3 {
-        if round != 0 && !links::follow(&mut namer) && round == 2 {
-            break;
-        }
-        namer.decide(round != 0);
+    namer.decide();
+    let before = namer.on.now;
+    links::follow(&mut namer);
+    namer.decide_again();
+    // The calls say the same again where nothing has another name.
+    if namer.on.now != before && links::follow(&mut namer) {
+        namer.decide_again();
     }
     namer
 }
@@ -198,6 +220,12 @@ struct Notes {
     /// Beside them: when each got its name, in renamings.
     renamed: Vec<u32>,
     now: u32,
+    /// Variables in the order they are declared: those the bytecode names, those
+    /// that are still without a good name, and those that are one of the things
+    /// in a collection.
+    recorded: Vec<(Local, Text)>,
+    open: Vec<Local>,
+    elements: Vec<Local>,
     /// Beside them: parameters some call passes a literal string.
     told: Vec<bool>,
     /// Beside them: the clock its times are read from, if asked for.
@@ -312,6 +340,8 @@ struct Namer<'w> {
     script: Option<Option<Word>>,
     /// What the rules at work asked for so far.
     asked: Asked,
+    /// The loop that was looked at last.
+    walked: roles::Walked,
 }
 
 impl<'w> Namer<'w> {
@@ -442,6 +472,7 @@ impl<'w> Namer<'w> {
 
     /// Names nobody has to guess, and that of the table a script returns.
     fn facts(&mut self) {
+        self.on.recorded.clear();
         for &local in &self.census.order {
             let Variable { debug, class, .. } = self.tree.locals[local.index()];
             let recorded = if debug != 0 { debug } else { class };
@@ -456,6 +487,7 @@ impl<'w> Namer<'w> {
             };
             if let Some(name) = self.pool.spelled(self.source, text).filter(|name| *name != w::UNREAD) {
                 self.rename(local, Named { name, rank, noun: rank == RECORDED, why });
+                self.on.recorded.push((local, text));
             }
         }
         if let Some(module) = self.module()
@@ -493,34 +525,51 @@ impl<'w> Namer<'w> {
         (made && binding.home == Home::Local { top: true }).then_some(local)
     }
 
-    /// Gives every variable, or only those still in want of a name, the best
-    /// its evidence says.
-    fn decide(&mut self, again: bool) {
+    /// Gives every variable the best its evidence says.
+    fn decide(&mut self) {
+        self.on.open.clear();
+        self.on.elements.clear();
         for &local in &self.census.order {
-            let rank = self.on.named[local.index()].rank;
-            let done = if again {
-                rank >= own::MEANINGFUL || !self.on.waits[local.index()].has_news(local, &self.on.renamed)
-            } else {
-                rank >= FUNCTION
-            };
-            if done {
-                continue;
+            if self.on.named[local.index()].rank < FUNCTION {
+                self.judge(local);
             }
-            self.asked = Asked::default();
-            // The same evidence says more once other names are known.
-            if let Some((mut own, why)) = self.evidence(local)
-                && own.rank >= rank
-            {
-                if let Some(kept) = self.kept_spelling(local)
-                    && self.pool.camel(kept) == Some(own.name)
-                    && self.script() != Some(kept)
-                {
-                    own.name = kept;
-                }
-                self.set(local, own, why);
+            if self.on.named[local.index()].rank < own::MEANINGFUL {
+                self.on.open.push(local);
             }
-            self.on.waits[local.index()] = Asked { when: self.on.now, ..self.asked };
+            if self.binding(local).has(uses::ONE_OF) {
+                self.on.elements.push(local);
+            }
         }
+    }
+
+    /// The same for those that are still in want of a name.
+    fn decide_again(&mut self) {
+        let open = std::mem::take(&mut self.on.open);
+        for &local in &open {
+            if self.on.named[local.index()].rank < own::MEANINGFUL
+                && self.on.waits[local.index()].has_news(local, &self.on.renamed)
+            {
+                self.judge(local);
+            }
+        }
+        self.on.open = open;
+    }
+
+    fn judge(&mut self, local: Local) {
+        self.asked = Asked::default();
+        // The same evidence says more once other names are known.
+        if let Some((mut own, why)) = self.evidence(local)
+            && own.rank >= self.on.named[local.index()].rank
+        {
+            if let Some(kept) = self.kept_spelling(local)
+                && self.pool.camel(kept) == Some(own.name)
+                && self.script() != Some(kept)
+            {
+                own.name = kept;
+            }
+            self.set(local, own, why);
+        }
+        self.on.waits[local.index()] = Asked { when: self.on.now, ..self.asked };
     }
 
     /// The name of a member of something known by its name, for a variable that
@@ -668,8 +717,42 @@ impl Values for Namer<'_> {
         self.pool
     }
 
-    fn is(&mut self, value: Id) -> Is<Id> {
+    fn global(&mut self, value: Id) -> Option<Word> {
         match self.bare(value) {
+            Expr::Global(name) => Some(self.text(name)),
+            _ => None,
+        }
+    }
+
+    fn literal(&mut self, value: Id) -> Option<Word> {
+        match self.bare(value) {
+            Expr::String(text) => Some(self.text(text)),
+            _ => None,
+        }
+    }
+
+    fn number(&mut self, value: Id) -> Option<f64> {
+        match self.bare(value) {
+            Expr::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn is_nil(&mut self, value: Id) -> bool {
+        self.bare(value) == Expr::Nil
+    }
+
+    fn is_variable(&mut self, value: Id) -> bool {
+        self.local(value).is_some()
+    }
+
+    fn is(&mut self, mut value: Id) -> Is<Id> {
+        while value != NONE
+            && let Expr::One(inner) = self.tree.expr(value)
+        {
+            value = inner;
+        }
+        match if value == NONE { Expr::Nil } else { self.tree.expr(value) } {
             Expr::Nil => Is::Nil,
             Expr::True => Is::Boolean(true),
             Expr::False => Is::Boolean(false),

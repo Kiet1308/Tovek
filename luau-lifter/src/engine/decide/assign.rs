@@ -35,8 +35,8 @@ impl Finder<'_, '_> {
         let ir = self.ir;
         // The stores of a run that was looked at already.
         let mut done = OpId(0);
-        for at in 0..ir.ops.len() as u32 {
-            let id = OpId(at);
+        for at in 0..self.operands.moves.len() {
+            let id = self.operands.moves[at];
             let op = ir.op(id);
             match op.code {
                 LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN if self.plan.acts[id.index()] == Act::Statement => {
@@ -83,7 +83,7 @@ impl Finder<'_, '_> {
     fn placed(&self, value: ValueId) -> Option<OpId> {
         let maker = self.ir.maker(value)?;
         let stands = matches!(self.plan.acts[maker.index()], Act::Place | Act::Forward | Act::Literal(_));
-        (stands && !self.operands.forced[value.index()] && self.operands.uses[value.index()] == 1).then_some(maker)
+        (stands && !self.operands.of[value.index()].forced && self.operands.of[value.index()].uses == 1).then_some(maker)
     }
 
     /// `t[k] = t[k] + v` where the table was looked up once.
@@ -117,17 +117,17 @@ impl Finder<'_, '_> {
         // What no variable holds stands in place for the two.
         for &place in places {
             let Some(maker) = ir.maker(place).filter(|&maker| ir.op(maker).writes.len() == 1) else { continue };
-            let only = self.operands.uses[place.index()] == 2
+            let only = self.operands.of[place.index()].uses == 2
                 && ir.value(place).joined == 0
-                && !self.operands.captured[place.index()]
-                && !self.operands.shared[place.index()]
+                && !self.operands.of[place.index()].captured
+                && !self.operands.of[place.index()].shared
                 && !ir.value(place).range.known()
                 && self.plan.acts[maker.index()] == Act::Store
                 && ir.op(maker).code != LOP_MOVE;
             if only {
-                self.operands.uses[place.index()] = 1;
-                self.operands.reader[place.index()] = read;
-                self.operands.forced[place.index()] = false;
+                self.operands.of[place.index()].uses = 1;
+                self.operands.of[place.index()].reader = read;
+                self.operands.of[place.index()].forced = false;
                 self.plan.acts[maker.index()] = Act::Place;
             }
         }
@@ -225,7 +225,7 @@ impl Finder<'_, '_> {
             self.plan.stores.truncate(start);
             return call;
         }
-        self.operands.forced[op.writes.range()].fill(false);
+        self.operands.of[op.writes.range()].iter_mut().for_each(|of| of.forced = false);
         self.plan.acts[call.index()] = Act::Place;
         if count == 1 {
             // One result alone is an operand like any other.
@@ -235,7 +235,7 @@ impl Finder<'_, '_> {
         for at in start..self.plan.stores.len() {
             let store = self.plan.stores[at];
             for value in ir.op(store).writes.range() {
-                self.operands.forced[value] = true;
+                self.operands.of[value].forced = true;
                 self.plan.acts[store.index()] = Act::Store;
             }
         }
@@ -255,9 +255,9 @@ impl Finder<'_, '_> {
             return;
         }
         for at in op.writes.range().take(count) {
-            let copy = self.operands.reader[at];
-            let once = self.operands.uses[at] == 1 && ir.values[at].joined == 0 && !ir.values[at].range.known();
-            if !once || self.operands.captured[at] || self.operands.shared[at] {
+            let copy = self.operands.of[at].reader;
+            let once = self.operands.of[at].uses == 1 && ir.values[at].joined == 0 && !ir.values[at].range.known();
+            if !once || self.operands.of[at].captured || self.operands.of[at].shared {
                 continue;
             }
             let moves = |id: OpId| ir.op(id).code == LOP_MOVE && ir.op(id).form == Form::Plain;
@@ -273,13 +273,13 @@ impl Finder<'_, '_> {
                         && ir.value(ir.operands(id)[0]).reg != reg
                         && ir.values[between.writes.start as usize].reg != reg
             };
-            if !self.operands.captured[to]
-                && !self.operands.shared[to]
+            if !self.operands.of[to].captured
+                && !self.operands.of[to].shared
                 && op.writes.range().all(|other| ir.values[other].reg != reg)
                 && (call.0 + 1..copy.0).map(OpId).all(apart)
             {
                 self.webs.join(ValueId(at as u32), ValueId(to as u32));
-                self.operands.forced[at] = false;
+                self.operands.of[at].forced = false;
                 self.direct.push(copy);
             }
         }
@@ -291,11 +291,11 @@ impl Finder<'_, '_> {
         let (mut value, mut copies) = (result, 0);
         loop {
             let at = value.index();
-            let once = self.operands.uses[at] == 1 && ir.value(value).joined == 0 && !self.operands.captured[at];
-            if !once || self.operands.shared[at] || ir.value(value).range.known() {
+            let once = self.operands.of[at].uses == 1 && ir.value(value).joined == 0 && !self.operands.of[at].captured;
+            if !once || self.operands.of[at].shared || ir.value(value).range.known() {
                 return None;
             }
-            let store = self.operands.reader[at];
+            let store = self.operands.of[at].reader;
             if ir.operands(store).last() != Some(&value) {
                 return None;
             }
@@ -314,7 +314,7 @@ impl Finder<'_, '_> {
             if self.plan.acts[store.index()] != Act::Forward {
                 return None;
             }
-            let reader = self.operands.reader[to.index()];
+            let reader = self.operands.of[to.index()].reader;
             let down_again = ir.op(reader).code == LOP_MOVE && self.goes_down(reader);
             if down && !framed(ir, reader, to) && !down_again {
                 return Some((store, copies));
@@ -349,7 +349,7 @@ impl Finder<'_, '_> {
                 }
                 Act::Place if op.writes.len() == 1 => {
                     // An operand of one of them; one read behind is kept too.
-                    let reader = self.operands.reader[op.writes.start as usize];
+                    let reader = self.operands.of[op.writes.start as usize].reader;
                     if reader > end && self.kept(reader) == Some(id) && reader.0 == end.0 + 1 {
                         end = reader;
                     }
@@ -376,22 +376,28 @@ impl Finder<'_, '_> {
             return None;
         }
         stores.sort_unstable();
-        // They are the variables that were read, not new ones.
-        let shared = |&(_, store): &(OpId, OpId)| self.operands.shared[ir.op(store).writes.start as usize];
-        if stores.iter().any(shared) {
+        // Those that closures share are the variables that were read, not new
+        // ones, and nobody looks at them between the stores.
+        let quiet = || ir.ops[first.index()..=end.index()].iter().all(|op| op.effect == Effect::Pure);
+        let settled = |&(_, store): &(OpId, OpId)| {
+            let value = ValueId(ir.op(store).writes.start);
+            let mut reads = (first.0..=end.0).flat_map(|at| ir.operands(OpId(at)));
+            !self.operands.of[value.index()].shared || reads.any(|&read| self.webs.one(read, value)) && quiet()
+        };
+        if !stores.iter().all(settled) {
             return None;
         }
         for &(_, store) in &stores {
             let value = ValueId(ir.op(store).writes.start);
             let old = (first.0..=end.0)
                 .flat_map(|at| ir.operands(OpId(at)))
-                .find(|&&read| ir.value(read).reg == ir.value(value).reg && !self.operands.captured[read.index()]);
+                .find(|&&read| ir.value(read).reg == ir.value(value).reg && !self.operands.of[read.index()].captured);
             if let Some(&old) = old
-                && !self.operands.captured[value.index()]
+                && !self.operands.of[value.index()].captured
             {
                 self.webs.join(old, value);
             }
-            self.operands.forced[value.index()] = true;
+            self.operands.of[value.index()].forced = true;
         }
         let start = self.plan.stores.len();
         self.plan.stores.extend(stores.iter().map(|&(_, store)| store));

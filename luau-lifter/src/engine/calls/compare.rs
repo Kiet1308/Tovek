@@ -24,8 +24,9 @@ use crate::{
 };
 
 /// How many ways to choose the arguments one comparison may try, and how many
-/// operations all of them may look at.
-const TRIES: usize = 96;
+/// operations all of them may look at. Of some twenty thousand copies in real
+/// code none took more than 34.
+const TRIES: usize = 40;
 const STEPS: u32 = 20_000;
 /// Operations in a row that only move values.
 const QUIET: usize = 256;
@@ -284,9 +285,8 @@ pub(super) enum Turn {
 /// Storage that goes from one comparison to the next.
 #[derive(Default)]
 pub(super) struct Scratch<'a> {
-    now: State<'a>,
-    waiting: Vec<State<'a>>,
-    spare: Vec<State<'a>>,
+    waiting: Vec<Box<State<'a>>>,
+    spare: Vec<Box<State<'a>>>,
     changes: Vec<Change<'a>>,
     operands: Vec<Entry<'a>>,
     here: Vec<Arrival>,
@@ -305,6 +305,9 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub cells: Vec<(u8, Reg)>,
     /// Parameters the function writes itself.
     pub written: u64,
+    /// By operation of the function: whether one from there on may be the first
+    /// of the caller. Empty if nobody knows.
+    hopes: &'x [bool],
     /// The first operation of the caller.
     pub start: OpId,
     /// The function starts with a loop, and so does the copy.
@@ -313,9 +316,10 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub bare: bool,
     /// The caller may take more results than the function ever gives.
     pub fill: bool,
-    pub now: State<'a>,
-    pub waiting: Vec<State<'a>>,
-    pub spare: Vec<State<'a>>,
+    /// The try at hand, those that wait and those that are done.
+    pub now: Box<State<'a>>,
+    pub waiting: Vec<Box<State<'a>>>,
+    pub spare: Vec<Box<State<'a>>>,
     changes: Vec<Change<'a>>,
     /// Storage for what an operation reads.
     pub operands: Vec<Entry<'a>>,
@@ -327,7 +331,7 @@ pub(super) struct Compare<'x, 'a, 'p> {
 impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn new(
         pool: &'x mut Pool<'p>,
-        (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
+        (helper, written, places, hopes): (&'x Side<'a>, u64, &'x [Variable], &'x [bool]),
         (caller, slots, start): (&'x Side<'a>, &'x [u8], OpId),
         functions: Functions<'x>,
         (looped, bare): (bool, bool),
@@ -337,6 +341,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             Variable::Cell(reg) => Some((slot as u8, reg)),
             _ => None,
         });
+        let mut spare = std::mem::take(&mut scratch.spare);
         Self {
             pool,
             helper,
@@ -346,13 +351,14 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             functions,
             cells: cells.collect(),
             written,
+            hopes,
             start,
             looped,
             bare,
             fill: false,
-            now: std::mem::take(&mut scratch.now),
+            now: spare.pop().unwrap_or_default(),
             waiting: std::mem::take(&mut scratch.waiting),
-            spare: std::mem::take(&mut scratch.spare),
+            spare,
             changes: std::mem::take(&mut scratch.changes),
             operands: std::mem::take(&mut scratch.operands),
             here: std::mem::take(&mut scratch.here),
@@ -362,7 +368,8 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 
     pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
         self.spare.append(&mut self.waiting);
-        (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
+        self.spare.push(self.now);
+        (scratch.waiting, scratch.spare) = (self.waiting, self.spare);
         (scratch.changes, scratch.operands, scratch.here) = (self.changes, self.operands, self.here);
     }
 
@@ -485,7 +492,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     }
 
     fn operation(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        if spot.missing != 0 && self.sees_unfinished(op, spot.missing) {
+        if spot.missing != 0 && self.sees_unfinished(op, spot.missing)
+            || self.now.pairs.is_empty() && self.hopes.get(op.index()) == Some(&false)
+        {
             return None;
         }
         let word = self.helper.ir.word(op);

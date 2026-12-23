@@ -38,7 +38,7 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
         if held.known() {
             webs.join(*held, value);
         }
-        operands.shared[value.index()] = true;
+        operands.of[value.index()].shared = true;
         *held = value;
     };
     let loops = ir.edges.iter().any(|edge| edge.kind == EdgeKind::Back);

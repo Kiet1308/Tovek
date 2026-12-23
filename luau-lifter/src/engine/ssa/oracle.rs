@@ -460,7 +460,7 @@ pub(in crate::engine) fn check(ir: &Ir<'_>, function: &Function) -> Result<(), S
                 let &value = reads.next().ok_or_else(|| format!("pc {pc}: a read is missing"))?;
                 ensure!(oracle.origins(value) == *writes, "pc {pc}: v{} is not what is there: {writes:?}", value.0);
                 let count = &mut counts[value.index()];
-                count.0 += u32::from(count.1 != id);
+                count.0 += 1;
                 count.1 = id;
                 Ok(())
             })?;
@@ -468,7 +468,7 @@ pub(in crate::engine) fn check(ir: &Ir<'_>, function: &Function) -> Result<(), S
                 // It names its arguments by where they are made.
                 for value in reads.by_ref() {
                     let count = &mut counts[value.index()];
-                    count.0 += u32::from(count.1 != id);
+                    count.0 += 1;
                     count.1 = id;
                 }
             }

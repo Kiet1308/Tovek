@@ -209,7 +209,7 @@ impl Text<'_, '_> {
     /// Whether a value stands at its one reader.
     fn placed(&self, id: ValueId) -> bool {
         let operands = self.kept.operands;
-        operands.uses[id.index()] == 1 && self.ir.value(id).joined == 0 && !operands.forced[id.index()]
+        operands.of[id.index()].uses == 1 && self.ir.value(id).joined == 0 && !operands.of[id.index()].forced
             && (self.ir.maker(id).is_some() || self.kept.plan.chosen[id.index()].known())
     }
 
@@ -263,7 +263,7 @@ impl Text<'_, '_> {
     /// The operand of a test, which may go along as the value.
     fn tested(&self, test: OpId, id: ValueId) -> String {
         let made = self.ir.maker(id).is_some_and(|maker| self.ir.op(maker).block == self.ir.op(test).block);
-        if made && self.kept.operands.uses[id.index()] == 1 && self.ir.op(test).block.index() < usize::MAX
+        if made && self.kept.operands.of[id.index()].uses == 1 && self.ir.op(test).block.index() < usize::MAX
             && self.kept.plan.ends[self.ir.op(test).block.index()] != End::Next
             && matches!(self.kept.plan.ends[self.ir.op(test).block.index()], End::Operand | End::Choose(_) | End::Header)
         {
@@ -315,7 +315,10 @@ impl Text<'_, '_> {
             values.push(format!("{}...", self.made(ir.packs[op.consumes.index()].producer)));
         }
         let constant = || ir.constant(id).map_or_else(String::new, |constant| self.constant(constant));
-        let entry = self.kept.operands.entry[id.index()];
+        let entry = match self.kept.plan.acts[id.index()] {
+            Act::Entry(literal) | Act::Literal(literal) => literal,
+            _ => LiteralId::NONE,
+        };
         match op.code {
             _ if matches!(op.form, Form::Restored(_)) => format!("put_back({})", values.join(", ")),
             _ if matches!(op.form, Form::Boolean(_)) => format!("({:?} {} {})", op.code, values.join(" "), constant()).replace("LOP_JUMP", ""),

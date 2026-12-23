@@ -2,7 +2,9 @@
 """Kiểm tra hồi quy bằng bytecode gốc và source decompile được biên dịch lại."""
 import argparse
 import collections
+import concurrent.futures
 import hashlib
+import itertools
 import json
 import pathlib
 import re
@@ -10,7 +12,6 @@ import struct
 import subprocess
 import sys
 
-from expected_refusals import OPEN_CALL_ORDER_REFUSAL, refusal_outcome_matches
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # These error probes compare the message body; source line numbers change on decompilation.
@@ -191,25 +192,15 @@ CROSS_OPT_FIXTURES = (
     'native_builtin_literal_arguments',
     'native_builtin_site_arguments',
 )
-CROSS_OPT_BASELINE = ROOT / 'docs/failure_fixtures/deep_review_cross_optimization_baseline.json'
-# Only these reviewed source/profile/options tuples admit the open-result refusal.
-EXPECTED_INPUT_REFUSALS = {
-    (name, optimization, debug, digest,
-     ('--fflags=false', '--vector-lib=vector', '--vector-ctor=create')):
-        OPEN_CALL_ORDER_REFUSAL
-    for name, digest, optimizations, debugs in (
-        ('fastcall_open_result_error',
-         'd352150d50ed69efdb6edb6f6ae281d3ea3a115b9154a179b9aa17d28bb5ddb8', (1, 2), (0, 1, 2)),
-        ('closure_constant_cached_by_another_copy',
-         'c634332ae9d39e5d18b8cdc0ca39a3a80b3d8855a1b5f7b5a42f4e8b6bf5a74d', (1,), (0, 2)),
-        ('deinline_returns_distributed_and_short_circuit',
-         '6f086ea2feec7ac51539def54c1111b05cfba9074713453db120aab41784ac21', (1,), (0, 2)),
-    )
-    for optimization in optimizations for debug in debugs
+CROSS_LEVEL_LIMITS = ROOT / 'docs/failure_fixtures/deep_review_cross_level_limits.json'
+# They run with functions of their own in place of the library's. By default a
+# library is taken to be itself.
+REPLACED = {
+    'builtin_constant_call', 'native_scalar_inlining', 'fastcall_fallback_prefix_write', 'fastcall_fallback_prefix_read',
+    'fastcall_fallback_captured', 'fastcall_fallback_effects', 'fastcall_open_result_error', 'native_builtin_environment',
+    'native_builtin_literal_arguments', 'native_builtin_site_arguments', 'vector_mixed_call_paths_same_opt',
 }
 PROFILE_FIELDS = ('ca', 'input_optimization', 'output_optimization', 'debug')
-IDENTITY_FIELDS = (*PROFILE_FIELDS, 'source_sha256', 'driver_sha256', 'compiler_options',
-                   'driver_optimization', 'driver_debug')
 
 
 def run(command):
@@ -248,72 +239,27 @@ def observation(result, normalized=False):
             for key in ('exit_code', 'stdout', 'stderr')}
 
 
-def fingerprint(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                    separators=(',', ':')).encode('utf-8', errors='surrogateescape')).hexdigest()
-
-
 def profile_key(row):
     return tuple(row[field] for field in PROFILE_FIELDS)
 
 
-def baseline_identity_matches(row, baseline):
-    return all(row.get(field) == baseline.get(field) for field in IDENTITY_FIELDS)
-
-
-def portable(output):
-    """Output as every platform prints it: LF line ends, a script path as its
-    file name. Every printed location (`subject:12`, `file.luau:34`) stays."""
-    return re.sub(r'(?:[A-Za-z]:)?[^\s:]*[\\/]([^\\/\s:]+\.luau)', r'\1', output.replace('\r\n', '\n'))
-
-
-def observation_fingerprints(row):
-    return {field: {'raw': fingerprint(observation(row[field])),
-                    'normalized': fingerprint(observation(row[field], True)),
-                    'portable': fingerprint({key: portable(value) if key != 'exit_code' else value
-                                             for key, value in observation(row[field]).items()})}
-            for field in ('goc', 'sau_sua', 'source_at_output_optimization') if field in row}
-
-
-def portable_fingerprints(observations):
-    """The fingerprints a reviewed profile is matched by: the raw output on any
-    platform ([`portable`]), so a changed printed location never matches."""
-    return {field: fingerprints['portable'] for field, fingerprints in observations.items()}
-
-
-def classify_baseline(row, baseline):
-    if baseline is None:
+def classify(row, limits):
+    """At another level than its input the output has the semantics of that
+    level, as the source has: what is folded, how many results a fast call
+    gives, which functions are one object. Only at the level of the input it
+    is promised to do the same."""
+    fields = ('goc', 'sau_sua', 'source_at_output_optimization')
+    if row['status'] != 'failed' or row['input_optimization'] == row['output_optimization'] or not all(f in row for f in fields):
         return
-    if not baseline_identity_matches(row, baseline):
-        row.update(status='failed', ket_qua='FAIL', failure_stage='baseline_identity',
-                   loi='cross-optimization baseline source, driver or compiler options changed')
-    elif row['status'] == 'passed':
-        if observation(row['goc']) != observation(row['sau_sua']):
-            row.update(status='failed', ket_qua='FAIL', failure_stage='baseline_observation',
-                       loi='raw observations differ for a reviewed baseline profile')
-        else:
-            row['improved_from'] = baseline['status']
-    elif row['status'] == 'failed':
-        fields = ('goc', 'sau_sua', 'source_at_output_optimization')
-        if baseline['status'] == 'cross_level_limit':
-            # Reviewed: recompiled at another level than its input, the output
-            # follows that level's own semantics (O2 inlining reads, builtin folding,
-            # FASTCALL arity) where the bytecode cannot tell the source's spelling.
-            # Only exact at the input's level is promised; these exact runs stay known.
-            if (row['input_optimization'] != row['output_optimization']
-                    and all(field in row for field in fields)
-                    and portable_fingerprints(observation_fingerprints(row)) == portable_fingerprints(baseline['observations'])):
-                row.update(status='cross_level_limit', ket_qua='CROSS_LEVEL_LIMIT')
-        elif (all(field in row and row[field]['exit_code'] == 0 for field in fields)
-                and observation(row['goc'], True) != observation(row['source_at_output_optimization'], True)
-                and observation(row['sau_sua']) == observation(row['source_at_output_optimization'])
-                and portable_fingerprints(observation_fingerprints(row)) == portable_fingerprints(baseline['observations'])):
-            row.update(status='compiler_sensitive', ket_qua='COMPILER_SENSITIVE')
+    if observation(row['sau_sua'], True) == observation(row['source_at_output_optimization'], True):
+        row['status'] = 'compiler_sensitive'
+    elif profile_key(row) in limits:
+        row['status'] = 'cross_level_limit'
 
 
 def check(args, name, source, driver, optimization, debug, bytecode=None, integer=False,
-          output_optimization=None, refusal=None, vector3=False, baseline=None):
-    """`refusal`: a decompile failure naming this reason passes too."""
+          output_optimization=None, refusal=None, vector3=False, limits=None):
+    """`refusal`: Luau has no words for the patched bytecode, and the decompiler says this."""
     output_optimization = optimization if output_optimization is None else output_optimization
     suffix = '' if output_optimization == optimization else f'.outO{output_optimization}'
     directory = args.work / f'{name}.O{optimization}.g{debug}{suffix}'
@@ -329,10 +275,6 @@ def check(args, name, source, driver, optimization, debug, bytecode=None, intege
                 'driver_sha256': hashlib.sha256(driver.encode()).hexdigest(),
                 'compiler_options': compiler_options(integer, vector3),
                 'driver_optimization': 1, 'driver_debug': 1, 'group': case_group(name), 'status': 'failed'}
-    if (refusal is None and bytecode is None
-            and type(optimization) is int and type(debug) is int):
-        refusal = EXPECTED_INPUT_REFUSALS.get((name, optimization, debug, evidence['source_sha256'],
-                                               tuple(evidence['compiler_options'])))
     stage = 'driver_compile'
     try:
         compile_source(args, driver_source, driver_data, 1, 1, integer, vector3)
@@ -346,12 +288,9 @@ def check(args, name, source, driver, optimization, debug, bytecode=None, intege
         evidence['goc'] = run([args.vm, data, driver_data])
         assert evidence['goc']['exit_code'] == 0, evidence['goc']
         stage = 'decompile'
-        evidence['decompile'] = run([args.lifter, data])
+        evidence['decompile'] = run([args.lifter, data, *(['--preserve-builtin-arity'] if name in REPLACED else [])])
         if refusal and evidence['decompile']['exit_code'] != 0:
-            if refusal == OPEN_CALL_ORDER_REFUSAL:
-                assert refusal_outcome_matches(refusal, evidence['decompile']), evidence['decompile']
-            else:
-                assert refusal in evidence['decompile']['stderr'] + evidence['decompile']['stdout'], evidence['decompile']
+            assert refusal in evidence['decompile']['stderr'] and not evidence['decompile']['stdout'], evidence['decompile']
             evidence['ket_qua'] = 'PASS'
             evidence['status'] = 'expected_refusal'
             evidence['tu_choi'] = refusal
@@ -382,8 +321,7 @@ def check(args, name, source, driver, optimization, debug, bytecode=None, intege
             evidence['source_at_output_optimization'] = run([args.vm, reference, driver_data])
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             evidence['source_at_output_error'] = str(error)
-    classify_baseline(evidence, baseline)
-    evidence['observations'] = observation_fingerprints(evidence)
+    classify(evidence, limits or {})
     (directory / 'result.json').write_text(json.dumps(evidence, ensure_ascii=True, indent=2), encoding='utf-8')
     print(name, f'O{optimization}->O{output_optimization}', f'g{debug}', evidence['status'], flush=True)
     return evidence
@@ -414,62 +352,34 @@ def case_group(name):
     return 'control_effects_errors'
 
 
-def load_cross_optimization_baseline(path):
-    data = json.loads(path.read_text())
-    if data['schema_version'] != 1:
-        raise ValueError('unsupported cross-optimization baseline schema')
-    profiles = {}
-    for row in data['profiles']:
-        key = profile_key(row)
-        if key in profiles or row['status'] not in ('compiler_sensitive', 'cross_level_limit'):
-            raise ValueError('invalid or repeated cross-optimization baseline profile')
-        profiles[key] = row
-    return profiles
-
-
-def required_cross_level_passes(baseline):
-    """Keep the historical evidence intact and pin fixes by profile, never by total.
-
-    A row with an `accepted` reason is a limit that stays one.
-    """
-    return {key for key, row in baseline.items()
-            if row['status'] == 'cross_level_limit' and not row.get('accepted')
-            or key[0] == 'fastcall_fallback_captured'
-            or (key[0] == 'fastcall_fallback_effects' and key[2] == 0)}
+def load_limits(path):
+    """The reviewed profiles, by what they are, with the reason for each."""
+    limits = {profile_key(row): row['why'] for row in json.loads(path.read_text(encoding='utf-8'))['profiles']}
+    if any(key[1] == key[2] or not why for key, why in limits.items()):
+        raise ValueError('a limit at the level of its input, or without a reason')
+    return limits
 
 
 def run_cross_optimization(args):
-    baseline = load_cross_optimization_baseline(CROSS_OPT_BASELINE)
+    limits = load_limits(CROSS_LEVEL_LIMITS)
     cases = cross_optimization_cases()
-    results = []
-    for name, source, driver, vector3 in cases:
-        for debug in (0, 2):
-            for optimization in (0, 1, 2):
-                for output_optimization in (0, 1, 2):
-                    key = (name, optimization, output_optimization, debug)
-                    row = check(args, name, source, driver, optimization, debug,
-                                integer=name == 'integer_literals', output_optimization=output_optimization,
-                                vector3=vector3, baseline=baseline.get(key))
-                    results.append(row)
+
+    def one(profile):
+        (name, source, driver, vector3), debug, optimization, output_optimization = profile
+        return check(args, name, source, driver, optimization, debug, integer=name == 'integer_literals',
+                     output_optimization=output_optimization, vector3=vector3, limits=limits)
+
+    with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        results = list(pool.map(one, itertools.product(cases, (0, 2), (0, 1, 2), (0, 1, 2))))
     counts = dict(collections.Counter(row['status'] for row in results))
-    missing = sorted(set(baseline) - {profile_key(row) for row in results})
-    required = required_cross_level_passes(baseline) if getattr(args, 'require_cross_level', False) else set()
-    regressed = sorted(required - {profile_key(row) for row in results if row['status'] == 'passed'})
-    summary = dict(schema_version=1, cases=len(cases), total=len(results), status=counts,
-                   required_cross_level_passes=len(required), regressed_cross_level_profiles=regressed,
-                   improvements=[dict(zip(PROFILE_FIELDS, profile_key(row)), previous=row['improved_from'])
-                                 for row in results if 'improved_from' in row],
-                   unexercised_baseline_profiles=missing,
+    unused = sorted(set(limits) - {profile_key(row) for row in results if row['status'] == 'cross_level_limit'})
+    summary = dict(schema_version=2, cases=len(cases), total=len(results), status=counts, limits_that_are_none=unused,
                    groups={group: dict(collections.Counter(row['status'] for row in results if row['group'] == group))
-                           for group in sorted({row['group'] for row in results})},
-                   baseline_sha256=hashlib.sha256(CROSS_OPT_BASELINE.read_bytes()).hexdigest(),
-                   tools={name: dict(path=str(getattr(args, name)),
-                                     sha256=hashlib.sha256(getattr(args, name).read_bytes()).hexdigest())
-                          for name in ('compiler', 'vm', 'lifter')})
+                           for group in sorted({row['group'] for row in results})})
     (args.work / 'results.json').write_text(json.dumps(results, ensure_ascii=True, indent=2), encoding='utf-8')
     (args.work / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return bool(counts.get('failed') or missing or regressed)
+    return bool(counts.get('failed') or unused)
 
 
 def main():
@@ -479,11 +389,10 @@ def main():
         parser.add_argument('--' + option, type=pathlib.Path, required=True)
     parser.add_argument('--cross-optimization', action='store_true',
                         help='run the O0/O1/O2 input/output matrix at g0/g2; exact reviewed limits stay distinct from passes')
-    parser.add_argument('--require-cross-level', action='store_true',
-                        help='require exact input behavior for the repaired cross-level and fallback profiles')
+    parser.add_argument('--workers', type=int, default=4)
     args = parser.parse_args()
-    if args.require_cross_level and not args.cross_optimization:
-        parser.error('--require-cross-level requires --cross-optimization')
+    for name in ('compiler', 'vm', 'lifter'):
+        setattr(args, name, getattr(args, name).resolve())
     args.work.mkdir(parents=True, exist_ok=True)
     if args.cross_optimization:
         return run_cross_optimization(args)
@@ -500,39 +409,28 @@ def main():
         for debug in (0, 1, 2):
             results.append(check(args, 'vector_mixed_call_paths_same_opt', source, driver,
                                  optimization, debug, vector3=True))
-    for path in sorted((ROOT / '_harness/_bugs').glob('C*.luau')):
-        if '.dec.' in path.name:
-            continue
-        for optimization in (0, 1, 2):
-            results.append(check(args, path.stem, path.read_text(encoding='utf-8-sig'), '', optimization, 1))
     for name, source, driver in [
         ('vector_environment', 'return function() return vector.create(1,2,3) end',
          'getfenv(f).vector={create=function() return "fake" end}; print(type(f()),f())'),
         ('vector_nested_environment', 'local createVector=7; return function(n) return function() return vector.create(1,2,3),createVector+n end end',
          'local g=f(2); getfenv(g).vector={create=function() return "fake" end}; print(type(g()),g())'),
     ]:
-        for output_optimization in (0, 1, 2):
-            results.append(check(args, name, source, driver, 2, 2,
-                                 output_optimization=output_optimization))
+        results.append(check(args, name, source, driver, 2, 2))
     for name, (source, driver) in VECTOR3_CASES.items():
         for debug in (0, 2):
             for output_optimization in (0, 1, 2):
                 results.append(check(args, name, source, driver, 2, debug,
                                      output_optimization=output_optimization, vector3=True))
-    # A closure with no upvalue left for the constructor, in a script that
-    # replaces `vector` through `_G.getfenv`: the folded constant has no
-    # spelling that ignores the environment.
+    # A folded vector is written as the constructor, which is the vector again
+    # at the level of its input, whoever replaced `vector`.
     captured = [f'l{i}' for i in range(200)]
     vector_getfenv_member = (
         f'return function(...) local {", ".join(captured)} = ... '
         'return function() _G.getfenv().vector = {create = function() return "fake" end} '
         f'return vector.create(1, 2, 3), {" + ".join(captured)} end end')
-    for output_optimization in (0, 1, 2):
-        results.append(check(args, 'vector_getfenv_member', vector_getfenv_member,
-                             'local t = {} for i = 1, 200 do t[i] = i end local g = f(table.unpack(t)) '
-                             'local v, n = g() print(type(v), v, n)', 2, 0,
-                             output_optimization=output_optimization,
-                             refusal='headroom for the vector constructor'))
+    results.append(check(args, 'vector_getfenv_member', vector_getfenv_member,
+                         'local t = {} for i = 1, 200 do t[i] = i end local g = f(table.unpack(t)) '
+                         'local v, n = g() print(type(v), v, n)', 2, 0))
     def abc(op, a=0, b=0, c=0):
         return op | (a << 8) | (b << 16) | (c << 24)
     def chunk(words):

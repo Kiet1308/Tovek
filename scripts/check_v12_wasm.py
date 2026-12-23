@@ -70,9 +70,8 @@ pub extern "C" fn check_v12_costs() -> u32 {
         let Ok(deserializer::bytecode::Bytecode::Chunk(chunk)) =
             deserializer::deserialize(&bytes, 1) else { return 10 + index as u32; };
         if chunk.main != 1 || chunk.functions.len() != 2 { return 20 + index as u32; }
-        if !matches!(chunk.functions[1].instructions[0], instruction::Instruction::AD {
-            op_code: op_code::OpCode::LOP_LOADN, d: 43, ..
-        }) { return 30 + index as u32; }
+        let first = chunk.functions[1].instructions[0];
+        if first.code != op_code::OpCode::LOP_LOADN || first.d() != 43 { return 30 + index as u32; }
     }
     0
 }

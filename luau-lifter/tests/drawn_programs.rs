@@ -75,3 +75,34 @@ fn a_function_a_closure_replaces_can_give_more() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
     assert!(source.contains("print((fn()))") && source.contains("return { (fn()) }"), "{source}");
 }
+
+/// Copied into place, a table is in a variable that a closure has before its
+/// entries are looked up, and the code of a function whose variable is another
+/// one by then is no call of it.
+#[test]
+fn copied_functions_and_the_variables_closures_have() {
+    let bytecode = include_bytes!("fixtures/drawn_at_o2.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\tstate = {}\n\tstate[1] = Beta.Item\n"), "{source}");
+    assert!(source.contains("\t\tc = game:Get(Beta.find(\"1\"))\n"), "{source}");
+    assert_eq!(source.matches("inferred").count(), 2, "{source}");
+}
+
+/// Luau lets a function that was copied into place take `value` itself, though
+/// the next turn stores in it: the source needs a copy there.
+#[test]
+fn a_closure_gets_a_copy_of_what_is_stored_again() {
+    let bytecode = include_bytes!("fixtures/copy_for_a_closure.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\t\t\tlocal v2 = v\n") && source.contains("coroutine.yield(v2)"), "{source}");
+    // Only there.
+    assert!(source.contains("coroutine.yield(p)"), "{source}");
+}
+
+/// Neither the constant nor the function a variable begins with is all it ever
+/// has if a closure stores in it.
+#[test]
+fn what_a_closure_stores_in_is_no_constant_and_no_known_function() {
+    let source = function("stored_by_the_handler");
+    assert!(source.contains("\tcallback((fn(") && source.ends_with(" ^ 2)))"), "{source}");
+}

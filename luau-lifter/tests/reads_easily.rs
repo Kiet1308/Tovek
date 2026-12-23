@@ -2,7 +2,7 @@
 //! several statements stays that.
 //!
 //! The accompanying source was compiled with `luau-compile --binary
-//! --fflags=false -O2 -g1 reads_easily.luau`.
+//! --fflags=true -O2 -g1 reads_easily.luau` 0.736.
 
 #[track_caller]
 fn has(part: &str) {
@@ -28,6 +28,25 @@ fn every_step_of_a_variable_is_a_statement() {
 /// for what is no number.
 #[test]
 fn a_comparison_without_an_opposite_is_a_guard() {
-    has("\t\tif item.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+    has("\t\tif tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
     has("\t\tif not tool:IsA(\"Tool\") or tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+}
+
+/// They are stores into the variables the loop had, not into new ones.
+#[test]
+fn what_a_loop_leaves_goes_on_as_the_same_variables() {
+    has("\tend\n\tv, v2 = callback(v, v2, 3)\n\tv, v2 = callback2(v2, v, v)\n\tv, v2 = callback(v, v2, v)\n\treturn v + v2\n");
+}
+
+/// Closures that share both may look at them only between statements.
+#[test]
+fn a_swap_of_shared_variables_is_one_statement() {
+    has("\t\tp, value = value, p\n\telse\n");
+    has("\t\tlocal v = value\n\t\tvalue = callback(p)\n\t\tp = v\n");
+}
+
+/// The function does not open inside the brackets.
+#[test]
+fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
+    has("\tfirst = {\n\t\tinvoke = function(p, p2) return { \"first-\" .. tostring(p2.name), p2.price, p.count } end,\n\t},\n");
 }

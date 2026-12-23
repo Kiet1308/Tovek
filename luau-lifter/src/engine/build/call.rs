@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
                     self.work.list.push(id);
                     continue;
                 }
-                Place::Nil | Place::Nothing => Expr::Nil,
+                Place::Nil | Place::Nothing | Place::Unsaid => Expr::Nil,
                 Place::Rest => Expr::VarArg,
                 Place::Boolean(value) => value::boolean(value),
                 Place::Number(number) => self.number(number),

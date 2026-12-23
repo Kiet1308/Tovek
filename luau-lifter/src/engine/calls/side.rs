@@ -7,7 +7,10 @@
 //! value as long as no script code ran since it was stored. [`Held::epoch`]
 //! tells the contents after different calls apart.
 
-use super::constant::{Const, Pool};
+use super::{
+    constant::{Const, Pool},
+    ends::Handed,
+};
 use crate::{
     deserializer::constant::Constant,
     engine::{program::Program, ssa::*},
@@ -143,8 +146,7 @@ struct Shares {
 pub(super) enum Taken {
     Never,
     Copied,
-    /// With its variable, which something stores in: Luau copies no function
-    /// that is in one, and the name may mean another function by then.
+    /// With its variable, which something stores in.
     Shared,
 }
 
@@ -164,6 +166,10 @@ pub(super) struct Side<'a> {
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
     captured: OnceCell<Vec<Taken>>,
+    /// The first and the last block of each loop.
+    loops: OnceCell<Vec<(BlockId, BlockId)>>,
+    /// By recorded range: how many values it has.
+    ranged: OnceCell<Vec<u32>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
     /// By operation: whether it runs while the items of a list are made.
@@ -185,7 +191,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, told: OnceCell::new(), noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
+        Self { ir, program, cells, told: OnceCell::new(), noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), loops: OnceCell::new(), ranged: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -410,7 +416,7 @@ impl<'a> Side<'a> {
             let ir = &self.ir;
             let mut ends = vec![0; ir.ops.len()];
             for op in (0..ir.ops.len() as u32).map(OpId).filter(|&op| ir.op(op).code == LOP_SETLIST) {
-                // One that nothing gets to has no operands.
+                // Nothing leads to one without operands.
                 if let Some(table) = ir.operands(op).first().and_then(|&table| ir.maker(table)) {
                     ends[table.index()] = op.0;
                 }
@@ -468,14 +474,33 @@ impl<'a> Side<'a> {
     }
 
     /// Whether the scope of what an operation makes may reach to another one: a
-    /// variable of a loop is not there behind it.
+    /// variable of a loop is not there behind it. One that never goes round is
+    /// written as a loop too.
     pub fn reaches(&self, made: OpId, to: OpId) -> bool {
-        let around = self.around();
-        let block = self.ir.op(made).block;
-        let head = |block: BlockId| self.ir.entries(block).iter().any(|edge| self.ir.edges[edge.index()].source >= block);
-        let lasting = if head(block) { block.0 } else { around[block.index()] };
-        let within = |&at: &u32| (around[at as usize] != NONE).then_some(around[at as usize]);
-        lasting == NONE || std::iter::successors(Some(self.ir.op(to).block.0), within).any(|at| at == lasting)
+        let loops = self.loops.get_or_init(|| {
+            let back = self.ir.edges.iter().filter(|edge| edge.target <= edge.source);
+            back.map(|edge| (edge.target, edge.source)).collect()
+        });
+        let (made, to) = (self.ir.op(made).block, self.ir.op(to).block);
+        let within = |of: BlockId, &(head, latch): &(BlockId, BlockId)| (head..=latch).contains(&of);
+        loops.iter().all(|lasting| !within(made, lasting) || within(to, lasting))
+    }
+
+    /// Whether the variable of a value may hold another one: something stores in
+    /// it, here or in a closure. Luau copies no function that is in one, and
+    /// the name may mean another function by then.
+    pub fn changes(&self, value: ValueId) -> bool {
+        let &Value { joined, range, .. } = self.ir.value(value);
+        let count = || {
+            let mut counts = vec![0u32; self.ir.ranges.len()];
+            for value in self.ir.values.iter().filter(|value| value.range.known()) {
+                counts[value.range.index()] += 1;
+            }
+            counts
+        };
+        joined != 0
+            || self.captured(value) == Taken::Shared
+            || range.known() && self.ranged.get_or_init(count)[range.index()] > 1
     }
 
     /// How the closures of the function have a value.
@@ -521,22 +546,22 @@ impl<'a> Side<'a> {
 
     // ---- operations in one form
 
-    /// The arguments of a call that was put back, but for those its function
-    /// never looks at.
-    pub fn handed(&self, id: OpId) -> Vec<Option<Result<ValueId, Const<'a>>>> {
+    /// The arguments of a call that was put back.
+    pub fn handed(&self, id: OpId) -> Vec<Handed<'a>> {
         let Form::Restored(at) = self.ir.op(id).form else { return Vec::new() };
         let call = &self.ir.restored[at as usize];
         let mut values = self.ir.operands(id).iter().skip(usize::from(matches!(call.callee, Callee::Made(_))));
-        call.arguments.iter().map(|argument| Some(Err(match *argument {
-            Place::Made { .. } | Place::Entered { .. } => return Some(Ok(*values.next().expect("read by the call"))),
-            Place::Nothing | Place::Rest => return None,
+        call.arguments.iter().map(|argument| Handed::Constant(match *argument {
+            Place::Made { .. } | Place::Entered { .. } => return Handed::Value(*values.next().expect("read by the call")),
+            Place::Nothing | Place::Rest => return Handed::Nothing,
+            Place::Unsaid => return Handed::Unsaid,
             Place::Nil => Const::Nil,
             Place::Boolean(value) => Const::Boolean(value),
             Place::Number(value) => Const::number(value),
             Place::Integer(value) => Const::Integer(value),
             Place::String(text) => Const::String(text),
             Place::Constant(id, at) => Pool::constant(&self.program.function(id).constants[at as usize]),
-        }))).collect()
+        })).collect()
     }
 
     pub fn constant(&self, id: OpId) -> Option<&'a Constant> {

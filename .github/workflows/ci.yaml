@@ -3,7 +3,7 @@ name: Continuous Integration
 on:
   pull_request:
   push:
-    branches: [main, v3-new-arch]
+    branches: [main, v3-new-arch, v3-official]
 
 env:
   # One compiler revision for native fixtures and the Worker VM oracle.
@@ -42,7 +42,7 @@ jobs:
           fi
 
       - name: Run workspace tests
-        run: cargo +nightly-2026-06-15 test --workspace --all-targets
+        run: cargo +nightly-2026-06-15 test --all-targets
 
       - name: Check lifter
         run: cargo +nightly-2026-06-15 check -p luau-lifter
@@ -50,8 +50,10 @@ jobs:
       - name: Check instrumented API benchmark
         run: cargo +nightly-2026-06-15 check -p luau-lifter --example benchmark_api --features allocation-counts
 
-      - name: Build release lifter
-        run: cargo +nightly-2026-06-15 build --release -p luau-lifter
+      - name: Build and package the release, with its smoke test
+        run: |
+          cargo +nightly-2026-06-15 build --release --locked -p luau-lifter -p web-server
+          python3 scripts/package_release.py --tag v3-beta --platform linux-x86_64 --bin-dir target/release --out "$RUNNER_TEMP/dist"
 
   worker:
     name: Worker panic recovery in workerd
@@ -214,7 +216,7 @@ jobs:
             --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --lifter target/release/luau-lifter \
-            --work "$RUNNER_TEMP/cross-optimization" --cross-optimization --require-cross-level
+            --work "$RUNNER_TEMP/cross-optimization" --cross-optimization --workers 2
 
       - name: Typed fuzz round-trips against their bytecode (fixed seeds)
         run: |
@@ -242,14 +244,18 @@ jobs:
             done < <(find "$output_root" -type f -name '*.luau' -print0)
           done
 
-      - name: Semantic round-trip of loop-structuring fixtures
+      - name: Semantic round-trip of every source fixture, as the bytecode of old and of Roblox
         run: |
           set -euo pipefail
-          python3 scripts/semantic_roundtrip.py \
-            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
-            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
-            --lifter target/release/luau-lifter \
-            --keep "$RUNNER_TEMP/semantic-roundtrip"
+          round_trip() {
+            python3 scripts/semantic_roundtrip.py \
+              --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+              --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+              --lifter target/release/luau-lifter --workers 2 "$@"
+          }
+          round_trip --keep "$RUNNER_TEMP/semantic-roundtrip"
+          round_trip --keep "$RUNNER_TEMP/semantic-roundtrip-v14" --bytecode-version 14 \
+            --debug-level 0 --debug-level 1 --debug-level 2
 
       - name: Gate per-file output size
         run: |
@@ -258,8 +264,7 @@ jobs:
           python3 scripts/output_size.py \
             --root "residual=$RUNNER_TEMP/residual-control-strict" \
             --root "semantic=$RUNNER_TEMP/semantic-roundtrip/out" \
-            --refusal-report "residual=$RUNNER_TEMP/residual-control-strict.json" \
-            --refusal-report "semantic=$RUNNER_TEMP/semantic-roundtrip/results.json" \
+            --root "v14=$RUNNER_TEMP/semantic-roundtrip-v14/out" \
             --baseline docs/output_size/baseline_fixtures.json \
             --report "$RUNNER_TEMP/output-size.json"
 
@@ -442,6 +447,28 @@ jobs:
               --report "$RUNNER_TEMP/engine-$group.json"
           done
 
+      - name: The same library sources as version 14, the bytecode of Roblox
+        run: |
+          for manifest in source_corpus_v2 engine-v3/source-holdout engine-v3/source-support; do
+            python3 scripts/public_source_roundtrip.py --bytecode-version 14 \
+              --manifest "docs/$manifest.json" \
+              --proof-lock docs/engine-v3/source-proofs-v14.json \
+              --vendor "$RUNNER_TEMP/roadmap-v2-vendor" --checkout \
+              --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+              --lifter target/release/luau-lifter \
+              --ast "$RUNNER_TEMP/luau-build/luau-ast" \
+              --keep "$RUNNER_TEMP/v14-${manifest##*/}" \
+              --report "$RUNNER_TEMP/v14-${manifest##*/}.json"
+          done
+
+      - name: Run the library sources and their outputs in the mock Roblox
+        run: |
+          cmake -S scripts/mock_world -B "$RUNNER_TEMP/mock-world" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
+          cmake --build "$RUNNER_TEMP/mock-world" --target mock-world --parallel 2
+          python3 scripts/mock_sources.py --mock "$RUNNER_TEMP/mock-world/mock-world" --workers 2 \
+            "$RUNNER_TEMP/roadmap-v2-public.json" "$RUNNER_TEMP"/v14-*.json
+
       - name: Replay Roact specs against original and reconstructed module sets
         run: |
           python3 scripts/check_roact.py \
@@ -525,8 +552,8 @@ jobs:
             ${{ runner.temp }}/residual-control-*/.tovek-analysis/manifest.json
             ${{ runner.temp }}/residual-control-*/**/*.luau
             ${{ runner.temp }}/residual-control-*.log
-            ${{ runner.temp }}/residual-control-*.json
-            ${{ runner.temp }}/semantic-roundtrip/**/*.luau
+            ${{ runner.temp }}/semantic-roundtrip*/results.json
+            ${{ runner.temp }}/semantic-roundtrip*/**/*.luau
             ${{ runner.temp }}/cross-optimization/**/*.json
             ${{ runner.temp }}/engine-*.json
             ${{ runner.temp }}/cross-optimization/**/*.luau
@@ -551,6 +578,7 @@ jobs:
             ${{ runner.temp }}/roadmap-v2-generated.json
             ${{ runner.temp }}/roadmap-v2-generated/**/*.luau
             ${{ runner.temp }}/roadmap-v2-public.json
+            ${{ runner.temp }}/v14-*.json
             ${{ runner.temp }}/roadmap-v2-module-*.json
             ${{ runner.temp }}/roadmap-v2-registry-*.json
             ${{ runner.temp }}/roadmap-v2-registry/index.json

@@ -175,8 +175,9 @@ fn real_class(real: &[(u64, u32)], path: u64) -> Option<u32> {
     real.binary_search_by_key(&path, |class| class.0).ok().map(|at| real[at].1)
 }
 
+/// Of another range than those of globals: neither may be taken for the other.
 fn local_path(local: Local) -> u64 {
-    joined(1, local.0)
+    joined(1 << 32, local.0)
 }
 
 impl Namer<'_> {
@@ -218,7 +219,7 @@ impl Namer<'_> {
         let root = loop {
             match self.bare(at) {
                 Expr::Local(local) => break local_path(local),
-                Expr::Global(name) => break joined(2, name.0),
+                Expr::Global(name) => break joined(2 << 32, name.0),
                 Expr::Field { base, name } => {
                     names.push(name);
                     at = base;
@@ -362,7 +363,7 @@ impl Script {
                 {
                     self.objects.push((local, Some(path)));
                 }
-                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(w::setmetatable) => {
+                Is::Call { callee, count: 2 } if namer.global(callee) == Some(w::setmetatable) => {
                     self.objects.push((local, namer.path(namer.arguments(only)[1])));
                 }
                 Is::Method { name: w::extend, .. } => self.components.push(local_path(local)),

@@ -39,6 +39,7 @@ fn aux(word: Word, aux: u32) -> [Word; 2] {
 fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>) -> Chunk<'static> {
     Chunk {
         version: 9,
+        bytes: &[],
         string_table: vec![b"math", b"max"],
         functions: vec![Function { max_stack_size: 12, num_parameters: parameters, instructions, constants, ..Function::default() }],
         main: 0,
