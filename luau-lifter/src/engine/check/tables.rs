@@ -14,9 +14,10 @@ fn raises(checker: &Checker<'_, '_>, entry: OpId) -> bool {
     let op = checker.ir.op(entry);
     op.code == LOP_SETTABLE && {
         let key = checker.plan.operands(op)[1];
-        match (checker.constant(key), checker.ir.value(key).kind) {
-            (Some(Plain::Number(number)), _) => f64::from_bits(number).is_nan(),
-            (_, kind) => matches!(kind, Kind::Unknown | Kind::Nil | Kind::Number),
+        match checker.ir.maker(key).map(|load| (checker.ir.op(load).code, checker.ir.constant(load))) {
+            Some((LOP_LOADN, _)) => false,
+            Some((LOP_LOADK, Some(constant))) => !constant.is_key(),
+            _ => matches!(checker.ir.value(key).kind, Kind::Unknown | Kind::Nil | Kind::Number),
         }
     }
 }
@@ -82,7 +83,11 @@ impl Checker<'_, '_> {
         if late {
             self.late(id, 1)?;
         }
-        if raises(self, id) { self.happens(values::when(id) + 1, id) } else { Ok(()) }
+        if raises(self, id) {
+            return self.happens(values::when(id) + 1, id);
+        }
+        self.quiet += 1;
+        Ok(())
     }
 
     /// Items of the list, behind `listed` others.
@@ -92,6 +97,7 @@ impl Checker<'_, '_> {
             return self.fault(id, "a SETLIST index far past the array its constructor fills");
         }
         self.runs(id)?;
+        self.quiet += 1;
         let count = self.ir.op(id).reads.len() - 1;
         for at in 1..=count {
             self.operand(id, at)?;

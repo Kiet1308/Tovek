@@ -247,11 +247,11 @@ fn say(calls: &mut [Vec<Restored>], mut unsaid: Vec<Unsaid>, flag: impl Fn(Proto
             let of = calls.iter().flatten().filter(|call| call.helper == helper);
             of.filter(|call| call.arguments.get(index) == Some(&ssa::Place::Boolean(true))).count()
         };
-        if index == 0 && flag(helper) || same.len() <= given() {
-            for place in same {
-                let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
-                call.expect("it is there").arguments[index] = ssa::Place::Boolean(false);
-            }
+        let said = index == 0 && flag(helper) || same.len() <= given();
+        let argument = if said { ssa::Place::Boolean(false) } else { ssa::Place::Nothing };
+        for place in same {
+            let call = calls[place.caller.index()].iter_mut().find(|call| call.start == place.start);
+            call.expect("it is there").arguments[index] = argument;
         }
     }
     for call in calls.iter_mut().flatten() {
@@ -1204,7 +1204,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let reader = ir.by_pc[call.start.index()];
             let arguments = side.handed(reader).into_iter().zip(&call.arguments);
             let arguments = arguments.map(|(argument, &before)| match argument {
-                Some(Ok(value)) => place(side, copies, value, reader),
+                Handed::Value(value) => place(side, copies, value, reader),
                 _ => Some(before),
             });
             all.push(Restored { arguments: arguments.collect::<Option<_>>()?, ..call.clone() });
@@ -1254,7 +1254,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     of(side.ir.proto()).or_else(|| of(copy.helper))?
                 }
             }),
-            Handed::Unsaid | Handed::Nothing => Some(ssa::Place::Nothing),
+            Handed::Unsaid => Some(ssa::Place::Unsaid),
+            Handed::Nothing => Some(ssa::Place::Nothing),
         }).collect()
     }
 }

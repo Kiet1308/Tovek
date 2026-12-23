@@ -849,8 +849,11 @@ impl<'x, 'a> Walk<'x, 'a> {
         let ir = self.ir;
         ir.op(entry).code == LOP_SETTABLE && {
             let key = ir.operands(entry)[1];
-            let constant = ir.maker(key).is_some_and(|op| matches!(ir.op(op).code, LOP_LOADK | LOP_LOADN));
-            !constant && !matches!(ir.value(key).kind, Kind::String | Kind::Boolean | Kind::Table | Kind::Function)
+            match ir.maker(key).map(|op| (ir.op(op).code, ir.constant(op))) {
+                Some((LOP_LOADN, _)) => false,
+                Some((LOP_LOADK, Some(constant))) => !constant.is_key(),
+                _ => !matches!(ir.value(key).kind, Kind::String | Kind::Boolean | Kind::Table | Kind::Function),
+            }
         }
     }
 
