@@ -62,6 +62,8 @@ const DEFAULT: u32 = 10;
 /// Guards join up to so many tests, and up to that many nodes.
 const JOINED: usize = 4;
 const JOINED_NODES: u32 = 48;
+/// The arms of one `if`.
+const ARMS: u32 = 960;
 
 impl Builder<'_, '_> {
     fn shaper(&mut self) -> Shaper<'_> {
@@ -963,6 +965,10 @@ impl Shaper<'_> {
     /// Whether an `if` behind one all arms of which leave is its `elseif`.
     fn is_elseif(&self, draft: Draft, arms: List) -> bool {
         let Some(&Draft { stmt: Stmt::If { arms: above, .. }, span, .. }) = self.done.last() else { return false };
+        // Luau reads no more than a thousand arms of one `if`.
+        if above.len + arms.len > ARMS {
+            return false;
+        }
         let known = span.known() && draft.span.known();
         // No room for an `end` between them.
         if known && draft.span.first <= span.last && span.first != span.last {

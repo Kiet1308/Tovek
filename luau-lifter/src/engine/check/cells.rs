@@ -63,10 +63,11 @@ impl Checker<'_, '_> {
             }
         }
         // A call put back in a function inside names this one, whenever it runs.
+        // A variable is shared because something stores in it.
         for &Named { pc, .. } in self.ir.called {
             let made = self.ir.by_pc[pc.index()];
             let var = self.plan.variable[self.ir.op(made).writes.start as usize];
-            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1) {
+            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1 || known.shared != NONE) {
                 return self.fault(made, "a function that is called by a name it does not keep");
             }
         }
@@ -223,7 +224,18 @@ impl Checker<'_, '_> {
     /// What a closure takes. It reads copies now; what it shares it only knows.
     pub(super) fn captured(&mut self, id: OpId) -> Result<(), Fault> {
         let op = self.ir.op(id);
-        let captures = self.ir.closures[op.closure.index()].captures;
+        let Site { captures, child, .. } = self.ir.closures[op.closure.index()];
+        // Calls put back inside name functions that have to be there by now, but
+        // for the one that is made.
+        let asked = self.ir.asked;
+        let first = asked.partition_point(|asked| asked.0 < child);
+        for &(_, pc) in asked[first..].iter().take_while(|asked| asked.0 == child) {
+            let made = self.ir.by_pc[pc.index()];
+            let value = ValueId(self.ir.op(made).writes.start);
+            if made != id {
+                self.look(self.plan.variable[value.index()], value, id)?;
+            }
+        }
         let mut index = op.reads.start as usize;
         for &capture in &self.ir.captures[captures.range()] {
             let (Capture::Value(raw) | Capture::Shared(raw)) = capture else { continue };

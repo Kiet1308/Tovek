@@ -431,6 +431,9 @@ pub(in crate::engine) struct Ir<'a> {
     /// Asked for where a host may replace the libraries: whether a restored
     /// call names this function.
     pub copied: bool,
+    /// By a function made here: the words of [`Self::called`] that calls put
+    /// back in it name.
+    pub asked: &'a [(ProtoId, Pc)],
     /// See [`Restored::held`], for the calls of this function: Luau copies it
     /// there again, and what is an upvalue here is a register then.
     pub held: &'a [(ProtoId, u8)],
