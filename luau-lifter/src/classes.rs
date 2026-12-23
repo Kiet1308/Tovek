@@ -11,14 +11,13 @@
 use rustc_hash::FxHashMap;
 
 use crate::{
-    bytecode_validate::starts,
     deserializer::{
         chunk::{Chunk, Class},
         constant::{ClassShape, Constant},
         function::Function,
     },
     engine::is_name,
-    instruction::{Instruction, Word},
+    instruction::Word,
     op_code::OpCode::*,
 };
 
@@ -48,11 +47,11 @@ pub(crate) struct Method {
 }
 
 /// The methods of the class that the NEWCLASS at `pc` makes.
-pub(crate) fn methods(code: &[Instruction], pc: usize) -> impl Iterator<Item = Method> {
-    let class = Word::from(code[pc]).a;
+pub(crate) fn methods(code: &[Word], pc: usize) -> impl Iterator<Item = Method> {
+    let class = code[pc].a;
     let mut next = pc + 2;
     std::iter::from_fn(move || {
-        let word = |at: usize| code.get(at).map(|&word| Word::from(word));
+        let word = |at: usize| code.get(at).copied();
         let first = next;
         let mut closure = first;
         while let Some(load) = word(closure)
@@ -77,7 +76,7 @@ pub(crate) fn methods(code: &[Instruction], pc: usize) -> impl Iterator<Item = M
 /// that its shape says, in that order, and nothing else.
 pub(crate) fn declaration(chunk: &Chunk, function: &Function, pc: usize) -> Result<usize, &'static str> {
     let code = &function.instructions[..];
-    let Word { a, b, c, aux, .. } = Word::from(code[pc]);
+    let Word { a, b, c, aux, .. } = code[pc];
     let register = |reg: u8| reg < function.max_stack_size;
     // The VM writes the class before it reads the superclass.
     if !register(a) || b != NO_BASE && !register(b) || a == b || c > 1 {
@@ -110,7 +109,7 @@ pub(crate) fn declaration(chunk: &Chunk, function: &Function, pc: usize) -> Resu
     let (mut public, mut hidden) = (&shape.methods[..], 0..u32::from(shape.private_methods));
     let mut end = pc + 2;
     for Method { member, .. } in methods(code, pc) {
-        let Word { b, aux, .. } = Word::from(code[member]);
+        let Word { b, aux, .. } = code[member];
         let next = match b {
             0 => public.split_off_first().map(|&at| at as u32),
             1 => hidden.next(),
@@ -139,7 +138,7 @@ const METAMETHODS: [&[u8]; 17] = [
 
 /// The classes of a chunk while [`lower`] looks at it.
 struct Finder<'c> {
-    functions: &'c [Function],
+    functions: &'c [Function<'c>],
     main: usize,
     declared: Vec<Declared>,
     classes: Vec<Class>,
@@ -176,7 +175,7 @@ pub(crate) fn lower(chunk: &mut Chunk) -> Result<(), String> {
     let hidden: Vec<bool> = read.iter().zip(&class_in).map(|(read, class)| !read && class.is_some()).collect();
     for Declared { home, pc, class } in declared {
         let function = &mut chunk.functions[home];
-        let shape = Word::from(function.instructions[pc]).aux as usize;
+        let shape = function.instructions[pc].aux as usize;
         if let Constant::ClassShape(shape) = &mut function.constants[shape] {
             shape.class = class;
         }
@@ -188,9 +187,7 @@ pub(crate) fn lower(chunk: &mut Chunk) -> Result<(), String> {
         for (pc, child) in children {
             let slots = slots[child]..slots[child + 1];
             for (word, _) in function.instructions[pc + 1..].iter_mut().zip(&hidden[slots]).filter(|(_, hidden)| **hidden) {
-                if let Instruction::BC { a, .. } = word {
-                    *a |= HIDDEN;
-                }
+                word.a |= HIDDEN;
             }
         }
         let class = |slot: u8| Some(slots[id] + usize::from(slot)).filter(|&slot| hidden[slot]).and_then(|slot| class_in[slot]);
@@ -204,6 +201,16 @@ pub(crate) fn lower(chunk: &mut Chunk) -> Result<(), String> {
     Ok(())
 }
 
+/// The words operations start at.
+fn starts(code: &[Word]) -> impl Iterator<Item = usize> {
+    let mut next = 0;
+    std::iter::from_fn(move || {
+        let pc = next;
+        next += 1 + usize::from(code.get(pc)?.code.has_aux());
+        Some(pc)
+    })
+}
+
 /// The closures a function makes: the word and the function.
 fn closures(function: &Function) -> impl Iterator<Item = (usize, usize)> {
     starts(&function.instructions).filter_map(|pc| Some((pc, closure(function, pc)?)))
@@ -211,10 +218,10 @@ fn closures(function: &Function) -> impl Iterator<Item = (usize, usize)> {
 
 /// The function a word makes a closure of.
 fn closure(function: &Function, pc: usize) -> Option<usize> {
-    let Instruction::AD { op_code, d, .. } = function.instructions[pc] else { return None };
-    match op_code {
-        LOP_NEWCLOSURE => Some(function.functions[d as usize]),
-        LOP_DUPCLOSURE => match function.constants[d as usize] {
+    let word = function.instructions[pc];
+    match word.code {
+        LOP_NEWCLOSURE => Some(function.functions[word.d() as usize]),
+        LOP_DUPCLOSURE => match function.constants[word.d() as usize] {
             Constant::Closure(child) => Some(child),
             _ => None,
         },
@@ -266,9 +273,7 @@ fn name_members(
 ) -> Result<(), usize> {
     let mut known = FxHashMap::default();
     for pc in 0..function.instructions.len() {
-        let Instruction::BC { op_code: code @ (LOP_GETPRIVATEFIELD | LOP_SETPRIVATEFIELD), a, b, c, aux } = function.instructions[pc] else {
-            continue;
-        };
+        let Word { code: code @ (LOP_GETPRIVATEFIELD | LOP_SETPRIVATEFIELD), c, aux, .. } = function.instructions[pc] else { continue };
         let (number, flags) = (aux as usize & 0xff, aux as usize);
         let text = strings + member(c, flags & METHOD != 0, number).ok_or(pc)?;
         let constants = &mut function.constants;
@@ -277,12 +282,12 @@ fn name_members(
             constants.push(Constant::String(text + 1));
             constants.len() as u32 - 1
         });
-        let op_code = match code {
+        let code = match code {
             LOP_SETPRIVATEFIELD => LOP_SETTABLEKS,
             _ if flags & NAMECALL != 0 => LOP_NAMECALL,
             _ => LOP_GETTABLEKS,
         };
-        function.instructions[pc] = Instruction::BC { op_code, a, b, c, aux };
+        function.instructions[pc] = Word { code, aux, ..function.instructions[pc] };
     }
     Ok(())
 }
@@ -294,7 +299,7 @@ fn load_first(function: &mut Function) -> Result<(), &'static str> {
     let mut next = 0;
     while next < function.instructions.len() {
         let pc = next;
-        let word = Word::from(function.instructions[pc]);
+        let word = function.instructions[pc];
         next += 1 + usize::from(word.code.has_aux());
         if word.code != LOP_NEWCLASS {
             continue;
@@ -314,20 +319,13 @@ fn load_first(function: &mut Function) -> Result<(), &'static str> {
             let mut taken = function.instructions[closure..member + 2].to_vec();
             let mut at = first;
             while at < closure {
-                let words = 1 + usize::from(Word::from(function.instructions[at]).code.has_aux());
-                let from = Word::from(function.instructions[at]).a;
+                let words = 1 + usize::from(function.instructions[at].code.has_aux());
+                let from = function.instructions[at].a;
                 let to = function.max_stack_size;
                 function.max_stack_size = to.checked_add(1).ok_or("a class with too many constants")?;
-                for word in &mut function.instructions[at..at + 1] {
-                    let (Instruction::BC { a, .. } | Instruction::AD { a, .. }) = word else { continue };
-                    *a = to;
-                }
-                for word in &mut taken {
-                    if let Instruction::BC { op_code: LOP_CAPTURE, a: 0, b, .. } = word
-                        && *b == from
-                    {
-                        *b = to;
-                    }
+                function.instructions[at].a = to;
+                for word in taken.iter_mut().filter(|word| (word.code, word.a, word.b) == (LOP_CAPTURE, 0, from)) {
+                    word.b = to;
                 }
                 loads.extend_from_slice(&function.instructions[at..at + words]);
                 at += words;
@@ -341,7 +339,7 @@ fn load_first(function: &mut Function) -> Result<(), &'static str> {
 }
 
 impl<'c> Finder<'c> {
-    fn new(functions: &'c [Function], main: usize) -> Result<Self, String> {
+    fn new(functions: &'c [Function<'c>], main: usize) -> Result<Self, String> {
         let mut home = vec![None; functions.len()];
         let mut slots = vec![0];
         for (id, function) in functions.iter().enumerate() {
@@ -376,7 +374,7 @@ impl<'c> Finder<'c> {
             let code = &function.instructions;
             let mut shapes = Vec::new();
             for pc in starts(code) {
-                let Word { code: LOP_NEWCLASS, aux: shape, .. } = Word::from(code[pc]) else { continue };
+                let Word { code: LOP_NEWCLASS, aux: shape, .. } = code[pc] else { continue };
                 let Constant::ClassShape(shape_of) = &function.constants[shape as usize] else { unreachable!("the input was checked") };
                 let ClassShape { private_fields, private_methods, .. } = **shape_of;
                 shapes.push(shape);
@@ -414,13 +412,13 @@ impl<'c> Finder<'c> {
         let functions = self.functions;
         for (id, function) in functions.iter().enumerate() {
             for word in &function.instructions {
-                if let Instruction::BC { op_code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } = *word {
+                if let Word { code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } = *word {
                     self.read[self.slots[id] + usize::from(b)] = true;
                 }
             }
             for (pc, child) in closures(function) {
                 for (slot, word) in (self.slots[child]..self.slots[child + 1]).zip(&function.instructions[pc + 1..]) {
-                    if let Instruction::BC { a: 2, b, .. } = *word {
+                    if let Word { a: 2, b, .. } = *word {
                         self.read[self.slots[id] + usize::from(b)] |= self.read[slot];
                     }
                 }
@@ -436,13 +434,13 @@ impl<'c> Finder<'c> {
             for (pc, child) in closures(function) {
                 while let Some(declared) = classes.next_if(|declared| declared.pc < pc) {
                     let end = methods(&function.instructions, declared.pc).last().map_or(0, |last| last.member);
-                    around = Some((Word::from(function.instructions[declared.pc]).a, end, Owner::Class(declared.class)));
+                    around = Some((function.instructions[declared.pc].a, end, Owner::Class(declared.class)));
                 }
                 let own = around.filter(|&(_, end, _)| pc < end);
                 for (slot, word) in (self.slots[child]..self.slots[child + 1]).zip(&function.instructions[pc + 1..]) {
                     let class = match *word {
-                        Instruction::BC { a: 0, b, .. } => own.filter(|&(reg, ..)| reg == b).map(|(.., class)| class),
-                        Instruction::BC { a: 2, b, .. } => self.class_in[self.slots[id] + usize::from(b)],
+                        Word { a: 0, b, .. } => own.filter(|&(reg, ..)| reg == b).map(|(.., class)| class),
+                        Word { a: 2, b, .. } => self.class_in[self.slots[id] + usize::from(b)],
                         _ => None,
                     };
                     let first = !std::mem::replace(&mut self.given[slot], true);

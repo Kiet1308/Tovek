@@ -28,7 +28,7 @@ impl<'a> Bytecode<'a> {
                     .or_else(|err| Chunk::parse(&mut first.clone(), encode_key, FIRST_CLASSES).map_err(|_| err))
                     .map(Self::Chunk)
             }
-            _ => Err("no version of Luau bytecode that is known"),
+            _ => Err(&"no version of Luau bytecode that is known"),
         }
     }
 }

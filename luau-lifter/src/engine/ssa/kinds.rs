@@ -1,24 +1,22 @@
 //! What is proven about values and effects by the operations alone. Names and
 //! recorded types of parameters are no proof.
 
-use super::{
-    decode::{Usual, Word},
-    operands::Shape,
-    *,
-};
+use super::*;
 use crate::op_code::ALL;
 
-/// Bits of [`Usual::more`].
-pub(super) const ALWAYS: u8 = 1;
-/// Only in a function that loads a library as a whole.
-pub(super) const OF_LIBRARY: u8 = 2;
+/// What every operation of a code is, whatever stands beside it.
+#[derive(Clone, Copy)]
+pub(super) struct Usual {
+    /// The plain one of several names for one thing.
+    pub code: OpCode,
+    /// As long as nothing is known of its operands.
+    pub effect: Effect,
+    pub words: u8,
+}
 
-/// By the code of the bytecode: what is known of an operation while nothing is
-/// known of its operands.
+/// By the code of the bytecode.
 pub(super) const USUAL: [Usual; 256] = {
-    use Kind::*;
-    let none = Usual { code: LOP_NOP, effect: Effect::Pure, kind: Unknown, more: 0, shape: Shape::Other, words: 1 };
-    let mut all = [none; 256];
+    let mut all = [Usual { code: LOP_NOP, effect: Effect::Pure, words: 1 }; 256];
     let mut at = 0;
     while at < ALL.len() {
         let raw = ALL[at];
@@ -32,47 +30,77 @@ pub(super) const USUAL: [Usual; 256] = {
             LOP_CONSTRUCT => LOP_DUPTABLE,
             raw => raw,
         };
-        let (effect, kind, more) = match code {
-            LOP_LOADNIL => (Effect::Pure, Nil, 0),
-            LOP_LOADB | LOP_NOT => (Effect::Pure, Boolean, 0),
-            LOP_LOADN => (Effect::Pure, Number, 0),
-            LOP_LOADK | LOP_MOVE | LOP_AND | LOP_OR => (Effect::Pure, Unknown, ALWAYS),
-            LOP_NOP | LOP_GETVARARGS | LOP_ANDK | LOP_ORK => (Effect::Pure, Unknown, 0),
-            LOP_NEWTABLE | LOP_DUPTABLE => (Effect::Allocate, Table, 0),
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE => (Effect::Allocate, Function, 0),
-            // `__len` must give a number.
-            LOP_LENGTH => (Effect::Dynamic, Number, ALWAYS),
-            LOP_GETIMPORT | LOP_GETGLOBAL => (Effect::Lookup, Unknown, ALWAYS),
-            LOP_GETTABLEKS => (Effect::Lookup, Unknown, OF_LIBRARY),
-            LOP_GETTABLE | LOP_GETTABLEN => (Effect::Lookup, Unknown, 0),
+        let effect = match code {
+            LOP_LOADNIL | LOP_LOADB | LOP_NOT | LOP_LOADN | LOP_LOADK | LOP_MOVE | LOP_AND | LOP_OR | LOP_NOP
+            | LOP_GETVARARGS | LOP_ANDK | LOP_ORK => Effect::Pure,
+            LOP_NEWTABLE | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE => Effect::Allocate,
+            LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETTABLEKS | LOP_GETTABLE | LOP_GETTABLEN => Effect::Lookup,
             // A class is one object however often its declaration runs, which gives
             // it its methods again. One that cannot be extended raises.
             LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASS => {
-                (Effect::Store, Unknown, 0)
+                Effect::Store
             }
-            LOP_CALL | LOP_NAMECALL => (Effect::Call, Unknown, 0),
-            LOP_FORNPREP => (Effect::Control, Number, 0),
-            LOP_RETURN | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_FORNLOOP | LOP_FORGPREP
-            | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => (Effect::Control, Unknown, 0),
-            // Arithmetic, comparisons, `..` and upvalues.
-            _ => (Effect::Dynamic, Unknown, ALWAYS),
+            LOP_CALL | LOP_NAMECALL => Effect::Call,
+            LOP_FORNPREP | LOP_RETURN | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_FORNLOOP
+            | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => Effect::Control,
+            _ => Effect::Dynamic,
         };
-        all[raw as usize] = Usual { code, effect, kind, more, shape: Shape::of(raw), words: 1 + raw.has_aux() as u8 };
+        all[raw as usize] = Usual { code, effect, words: 1 + raw.has_aux() as u8 };
         at += 1;
     }
     all
 };
 
-/// Those that are told by their operands.
+/// The kind of a constant an operation loads.
+pub(super) fn kind_of(constant: Option<&Constant>) -> Kind {
+    match constant {
+        Some(Constant::Number(_)) => Kind::Number,
+        Some(Constant::String(_)) => Kind::String,
+        Some(Constant::Boolean(_)) => Kind::Boolean,
+        Some(Constant::Nil) => Kind::Nil,
+        _ => Kind::Unknown,
+    }
+}
+
+/// What an operation on one or two values does and gives, by their kinds. If
+/// it has one, `right` is the same as `left`: its constant is of the right kind.
+#[inline(always)]
+pub(super) fn derived(code: OpCode, left: Kind, right: Kind) -> (Effect, Kind) {
+    use Kind::*;
+    match code {
+        LOP_AND | LOP_OR => (Effect::Pure, if left == right { left } else { Unknown }),
+        // `__len` must give a number.
+        LOP_LENGTH => (if left == String { Effect::Pure } else { Effect::Dynamic }, Number),
+        // Only two tables or two userdata have an `__eq`.
+        LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ => {
+            let plain = !matches!(left, Unknown | Table) || !matches!(right, Unknown | Table);
+            (if plain { Effect::Control } else { Effect::Dynamic }, Unknown)
+        }
+        LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => {
+            let plain = left == right && matches!(left, Number | String);
+            (if plain { Effect::Control } else { Effect::Dynamic }, Unknown)
+        }
+        // Arithmetic.
+        _ if left == Number && right == Number => (Effect::Pure, Number),
+        _ => (Effect::Dynamic, Unknown),
+    }
+}
+
+/// Those that [`derived`] tells of, and the two like them.
 const DERIVED: Ops = Ops::of(&[
     LOP_MOVE, LOP_AND, LOP_OR, LOP_LENGTH, LOP_MINUS, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK,
     LOP_IDIVK, LOP_SUBRK, LOP_DIVRK, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_CONCAT,
     LOP_JUMPIFEQ, LOP_JUMPIFNOTEQ, LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE,
 ]);
 
+/// The same for `..`. `texts`: all parts are strings or numbers.
+pub(super) fn concatenated(texts: bool) -> (Effect, Kind) {
+    if texts { (Effect::Allocate, Kind::String) } else { (Effect::Dynamic, Kind::Unknown) }
+}
+
 /// The result of a library function by its id, where it has one kind only.
 #[rustfmt::skip]
-fn builtin_kind(id: u8) -> Kind {
+pub(super) fn builtin_kind(id: u8) -> Kind {
     match id {
         // math without frexp and modf, bit32 without btest, string.len, rawlen
         2..=13 | 15..=19 | 21..=32 | 34..=39 | 43 | 46..=48 | 55 | 56 | 58 | 64 | 89 => Kind::Number,
@@ -87,6 +115,61 @@ fn builtin_kind(id: u8) -> Kind {
 }
 
 impl Builder<'_, '_> {
+    /// A variable that a closure stores in holds anything once that is made,
+    /// and no value tells when it does: what was stored there says nothing.
+    pub(super) fn expose(&mut self) {
+        let ir = &self.ir;
+        let exposed = &mut self.work.exposed;
+        exposed.clear();
+        // By register: the first operation from which on it may be so.
+        let mut since: Vec<(Reg, u32)> = Vec::new();
+        for site in &ir.closures {
+            for (capture, slot) in ir.captures[site.captures.range()].iter().zip(self.program.slots(site.child)) {
+                if let Capture::Shared(value) = *capture
+                    && slot.written
+                {
+                    exposed.resize(ir.values.len(), false);
+                    exposed[value.index()] = true;
+                    let reg = ir.value(value).reg;
+                    if since.iter().all(|cell| cell.0 != reg) {
+                        since.push((reg, site.op.0));
+                    }
+                }
+            }
+        }
+        if since.is_empty() {
+            return;
+        }
+        let start = |block: BlockId| ir.block(block).ops.start;
+        // What stands above it in a loop is behind it on the next turn.
+        for edge in ir.edges.iter().filter(|edge| edge.target <= edge.source) {
+            for (_, since) in since.iter_mut().filter(|(_, since)| *since < ir.block(edge.source).ops.end) {
+                *since = (*since).min(start(edge.target));
+            }
+        }
+        for (at, value) in ir.values.iter().enumerate() {
+            let made = match value.definition {
+                Definition::Parameter => continue,
+                Definition::Result(op) => op.0,
+                Definition::Join { block, .. } => start(block),
+            };
+            exposed[at] |= since.iter().any(|&(reg, since)| reg == value.reg && since <= made);
+        }
+        let mut told = false;
+        for (value, _) in self.ir.values.iter_mut().zip(&self.work.exposed).filter(|(_, exposed)| **exposed) {
+            told |= std::mem::take(&mut value.kind) != Kind::Unknown;
+        }
+        if !told {
+            return;
+        }
+        for id in (0..self.ir.ops.len() as u32).map(OpId) {
+            let op = self.ir.op(id);
+            if DERIVED.has(op.code) && op.form != Form::Dead && self.ir.block(op.block).live {
+                self.kind(id);
+            }
+        }
+    }
+
     /// The kinds of the joins, and of what is made from them. A join takes the
     /// kind of the inputs from above; if those that come round a loop turn out
     /// to be of another, it is unknown, and all is done again.
@@ -103,7 +186,8 @@ impl Builder<'_, '_> {
                 while let Some(op) = waiting.next_if(|&op| self.ir.op(op).block < block) {
                     self.kind(op);
                 }
-                if rounds == 0 || self.ir.values[join].kind != Kind::Unknown {
+                let known = rounds == 0 && self.work.exposed.get(join) != Some(&true);
+                if known || self.ir.values[join].kind != Kind::Unknown {
                     let joins = self.ir.joins as usize..join;
                     self.ir.values[join].kind = self.met(join, |input| input.index() < made || joins.contains(&input.index()));
                 }
@@ -133,114 +217,43 @@ impl Builder<'_, '_> {
         if kinds.all(|kind| kind == first) { first } else { Kind::Unknown }
     }
 
-    /// What the operands and the constant of an operation tell of it, once
-    /// they are known.
-    pub(super) fn kind(&mut self, id: OpId) {
-        let op = *self.ir.op(id);
-        let word = Word::from(self.ir.word(id));
-        let (mut effect, mut kind) = self.known(word, op.reads);
+    /// What the operands of an operation tell of it, once those of joins do.
+    fn kind(&mut self, id: OpId) {
+        let ir = &mut self.ir;
+        let op = *ir.op(id);
+        let of = |ir: &Ir, index: usize| ir.value(ir.reads[op.reads.start as usize + index]).kind;
+        let (mut effect, mut kind) = match op.code {
+            LOP_MOVE => (Effect::Pure, of(ir, 0)),
+            LOP_CONCAT => {
+                concatenated((0..op.reads.len()).all(|index| matches!(of(ir, index), Kind::Number | Kind::String)))
+            }
+            code => derived(code, of(ir, 0), of(ir, op.reads.len() - 1)),
+        };
         if let Form::Boolean(_) = op.form {
             kind = Kind::Boolean;
             if effect == Effect::Control {
                 effect = Effect::Pure;
             }
         }
-        if let Some(builtin) = op.builtin {
-            if op.code != LOP_CALL {
-                effect = Effect::Pure;
-            } else if op.writes.len() == 1 && self.program.standard() {
-                // Of two results the second is nil.
-                kind = builtin_kind(builtin);
-            }
+        if op.builtin.is_some() {
+            effect = Effect::Pure;
         }
-        self.ir.ops[id.index()].effect = effect;
+        ir.ops[id.index()].effect = effect;
         for value in op.writes.range() {
-            self.ir.values[value].kind = kind;
-        }
-    }
-
-    /// Whether the operands tell more of the operation at hand than they do now:
-    /// joins have no kind yet while the values are made.
-    #[inline(always)]
-    pub(super) fn wait(&mut self, id: OpId, code: OpCode, reads: Span) {
-        if !self.work.meetings.is_empty()
-            && DERIVED.has(code)
-            && self.ir.reads[reads.range()].iter().any(|&value| self.kind_of(value) == Kind::Unknown)
-        {
-            self.work.late.push(id);
-        }
-    }
-
-    fn kind_of(&self, value: ValueId) -> Kind {
-        self.ir.values.get(value.index()).map_or(Kind::Unknown, |value| value.kind)
-    }
-
-    /// The effect of a plain operation and the kind of its result.
-    pub(super) fn known(&self, word: Word, reads: Span) -> (Effect, Kind) {
-        use Kind::*;
-        let ir = &self.ir;
-        let Usual { effect, kind, code, .. } = USUAL[word.code as usize];
-        let of = |index: u32| self.kind_of(ir.reads[(reads.start + index) as usize]);
-        let all = |fits: fn(Kind) -> bool| ir.reads[reads.range()].iter().all(|&value| fits(self.kind_of(value)));
-        match code {
-            LOP_LOADK => {
-                let kind = match constant_of(word).and_then(|at| ir.constants.get(at)) {
-                    Some(Constant::Number(_)) => Number,
-                    Some(Constant::String(_)) => String,
-                    Some(Constant::Boolean(_)) => Boolean,
-                    Some(Constant::Nil) => Nil,
-                    _ => Unknown,
-                };
-                (effect, kind)
-            }
-            LOP_MOVE => (effect, of(0)),
-            LOP_AND | LOP_OR if of(0) == of(1) => (effect, of(0)),
-            LOP_LENGTH if of(0) == String => (Effect::Pure, kind),
-            LOP_MINUS | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_SUBRK
-            | LOP_DIVRK | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV
-                if all(|kind| kind == Number)
-                    && constant_of(word).is_none_or(|at| matches!(ir.constants.get(at), Some(Constant::Number(_)))) =>
-            {
-                (Effect::Pure, Number)
-            }
-            LOP_CONCAT if all(|kind| matches!(kind, Number | String)) => (Effect::Allocate, String),
-            // Only two tables or two userdata have an `__eq`.
-            LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ if (0..2).any(|index| !matches!(of(index), Unknown | Table)) => {
-                (Effect::Control, kind)
-            }
-            LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE
-                if of(0) == of(1) && matches!(of(0), Number | String) =>
-            {
-                (Effect::Control, kind)
-            }
-            LOP_GETIMPORT if self.program.fixed_import(self.function, word.aux) => (Effect::Pure, kind),
-            LOP_GETGLOBAL => match ir.constants.get(word.aux as usize) {
-                Some(&Constant::String(name)) if self.program.fixed_global(name) => (Effect::Pure, kind),
-                _ => (effect, kind),
-            },
-            // What an import of two names is, where the table of constants is
-            // too long for one.
-            LOP_GETTABLEKS if self.library(ir.reads[reads.start as usize]) => (Effect::Pure, kind),
-            LOP_GETUPVAL => {
-                let slot = self.program.slots(ir.proto())[usize::from(word.b)];
-                (if slot.readonly { Effect::Pure } else { Effect::ReadUpvalue(word.b) }, kind)
-            }
-            LOP_SETUPVAL => (Effect::WriteUpvalue(word.b), kind),
-            LOP_CLOSEUPVALS => (Effect::Close(Reg(word.a)), kind),
-            LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => (Effect::Control, kind),
-            _ => (effect, kind),
+            let exposed = self.work.exposed.get(value) == Some(&true);
+            ir.values[value].kind = if exposed { Kind::Unknown } else { kind };
         }
     }
 
     /// Whether a value is a library table nobody writes.
-    fn library(&self, value: ValueId) -> bool {
-        let made = self.ir.values.get(value.index()).map(|value| value.definition);
+    pub(super) fn is_library(&self, held: u32) -> bool {
+        let made = self.ir.values.get(held as usize).map(|value| value.definition);
         let Some(Definition::Result(maker)) = made else { return false };
         let name = |constant: u32| match self.function.constants.get(constant as usize) {
             Some(&Constant::String(name)) if name != 0 => self.program.fixed_library(name),
             _ => false,
         };
-        match (self.ir.op(maker).code, Word::from(self.ir.word(maker)).aux) {
+        match (self.ir.op(maker).code, self.ir.word(maker).aux) {
             (LOP_GETGLOBAL, name_of) => name(name_of),
             (LOP_GETIMPORT, path) => path >> 30 == 1 && name(path >> 20 & 1023),
             _ => false,

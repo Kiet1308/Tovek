@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use crate::{
     classes::HIDDEN,
     deserializer::{bytecode::CLASSES, chunk::Chunk, constant::Constant},
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode,
 };
 
@@ -83,8 +83,8 @@ fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
         let mut pc = 0;
         while pc < parent.instructions.len() {
             match parent.instructions[pc] {
-                Instruction::BC {
-                    op_code: OpCode::LOP_SETUPVAL,
+                Word {
+                    code: OpCode::LOP_SETUPVAL,
                     b,
                     ..
                 } => {
@@ -93,16 +93,15 @@ fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
                     }
                     writes[offsets[parent_id] + usize::from(b)] = true;
                 }
-                Instruction::BC {
-                    op_code: OpCode::LOP_CAPTURE,
+                Word {
+                    code: OpCode::LOP_CAPTURE,
                     ..
                 } => return Err("orphan capture"),
-                Instruction::AD {
-                    op_code: op @ (OpCode::LOP_NEWCLOSURE | OpCode::LOP_DUPCLOSURE),
-                    d,
+                Word {
+                    code: op @ (OpCode::LOP_NEWCLOSURE | OpCode::LOP_DUPCLOSURE),
                     ..
                 } => {
-                    let index = usize::try_from(d).map_err(|_| "negative constructor index")?;
+                    let index = usize::try_from(parent.instructions[pc].d()).map_err(|_| "negative constructor index")?;
                     let child_id = if op == OpCode::LOP_NEWCLOSURE {
                         *parent.functions.get(index).ok_or("child index")?
                     } else {
@@ -117,8 +116,8 @@ fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
                         if captures > 200_000 {
                             return Err("capture edge budget");
                         }
-                        let Instruction::BC {
-                            op_code: OpCode::LOP_CAPTURE,
+                        let Word {
+                            code: OpCode::LOP_CAPTURE,
                             a,
                             b,
                             ..
@@ -202,45 +201,16 @@ mod tests {
     use super::*;
     use crate::deserializer::function::Function;
 
-    fn bc(op_code: OpCode, a: u8, b: u8) -> Instruction {
-        Instruction::BC {
-            op_code,
-            a,
-            b,
-            c: 0,
-            aux: 0,
-        }
+    fn bc(op_code: OpCode, a: u8, b: u8) -> Word {
+        Word::bc(op_code, a, b, 0)
     }
-    fn make(op_code: OpCode, d: i16) -> Instruction {
-        Instruction::AD {
-            op_code,
-            a: 0,
-            d,
-            aux: 0,
-        }
+    fn make(op_code: OpCode, d: i32) -> Word {
+        Word::ad(op_code, 0, d)
     }
-    fn function(upvalues: u8, instructions: Vec<Instruction>, children: Vec<usize>) -> Function {
-        Function {
-            max_stack_size: 4,
-            num_parameters: 0,
-            num_upvalues: upvalues,
-            is_vararg: false,
-            flags: 0,
-            instructions,
-            constants: Vec::new(),
-            functions: children,
-            line_defined: 0,
-            function_name: 0,
-            line_gap_log2: None,
-            line_info_delta: None,
-            abs_line_info_delta: None,
-            has_debug_info: false,
-            debug_locals: Vec::new(),
-            debug_upvalue_name_indices: Vec::new(),
-            type_info: None,
-        }
+    fn function(upvalues: u8, instructions: Vec<Word>, children: Vec<usize>) -> Function<'static> {
+        Function { max_stack_size: 4, num_upvalues: upvalues, instructions, functions: children, ..Function::default() }
     }
-    fn chunk(functions: Vec<Function>) -> Chunk<'static> {
+    fn chunk(functions: Vec<Function<'static>>) -> Chunk<'static> {
         Chunk {
             version: 9,
             main: 0,

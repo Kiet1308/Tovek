@@ -170,12 +170,13 @@ const PASSES: usize = 32;
 /// `f(1) f(2) f(3)` from one line, as Luau writes out a short loop: a block
 /// with `for i = 1, 3 do f(i) end` in its place. `above` is the line above it.
 pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: List, above: u32) -> Option<List> {
-    let mut made: Vec<(Stmt, Lines, Closed)> = Vec::new();
-    let mut at = block.start as usize;
+    let (mut at, first) = block.range().find_map(|at| Some((at, passes(tree, closed, block, above, at)?)))?;
+    let known = |tree: &Tree, closed: &[Closed], at: usize| (tree.stmts[at], tree.lines_at(at), closed[at]);
+    let mut made: Vec<_> = (block.start as usize..at).map(|at| known(tree, closed, at)).collect();
+    let mut found = Some(first);
     let end = block.range().end;
-    let mut found = false;
     while at < end {
-        if let Some((length, passes, counter)) = passes(tree, closed, block, above, at) {
+        if let Some((length, passes, counter)) = found.take().or_else(|| passes(tree, closed, block, above, at)) {
             let body = List { start: at as u32, len: length as u32 };
             let stmt = write_loop(tree, body, passes, counter);
             let mut inside = Closed { size: 1, ..Closed::default() };
@@ -185,19 +186,14 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
             }
             made.push((stmt, Lines::default(), inside));
             at += length * passes;
-            found = true;
         } else {
-            made.push((tree.stmts[at], tree.lines_at(at), closed[at]));
+            made.push(known(tree, closed, at));
             at += 1;
         }
     }
-    if !found {
-        return None;
-    }
     let list = List { start: tree.stmts.len() as u32, len: made.len() as u32 };
     for (stmt, lines, known) in made {
-        tree.stmts.push(stmt);
-        tree.stmt_lines.push(lines);
+        tree.say(stmt, lines);
         closed.push(known);
     }
     Some(list)

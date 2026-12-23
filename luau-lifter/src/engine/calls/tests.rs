@@ -4,7 +4,6 @@
 use super::*;
 use crate::{
     deserializer::{bytecode::Bytecode, chunk::Chunk, deserialize},
-    instruction::Instruction,
 };
 
 const CALLS: &[u8] = include_bytes!("../../../tests/fixtures/restored_calls.luaubc");
@@ -23,28 +22,22 @@ fn restored(chunk: &Chunk) -> Vec<(usize, std::ops::Range<usize>)> {
 }
 
 /// The word with another operation that takes the same operands.
-fn changed(word: Instruction) -> Option<Instruction> {
-    let other = |op_code| {
-        Some(match op_code {
-            LOP_ADD => LOP_SUB,
-            LOP_SUB => LOP_ADD,
-            LOP_MUL => LOP_DIV,
-            LOP_ADDK => LOP_SUBK,
-            LOP_SUBK => LOP_ADDK,
-            LOP_MULK => LOP_DIVK,
-            LOP_DIVK => LOP_MULK,
-            LOP_JUMPIF => LOP_JUMPIFNOT,
-            LOP_JUMPIFNOT => LOP_JUMPIF,
-            LOP_JUMPIFNOTLT => LOP_JUMPIFLT,
-            LOP_JUMPIFNOTLE => LOP_JUMPIFLE,
-            _ => return None,
-        })
+fn changed(word: Word) -> Option<Word> {
+    let code = match word.code {
+        LOP_ADD => LOP_SUB,
+        LOP_SUB => LOP_ADD,
+        LOP_MUL => LOP_DIV,
+        LOP_ADDK => LOP_SUBK,
+        LOP_SUBK => LOP_ADDK,
+        LOP_MULK => LOP_DIVK,
+        LOP_DIVK => LOP_MULK,
+        LOP_JUMPIF => LOP_JUMPIFNOT,
+        LOP_JUMPIFNOT => LOP_JUMPIF,
+        LOP_JUMPIFNOTLT => LOP_JUMPIFLT,
+        LOP_JUMPIFNOTLE => LOP_JUMPIFLE,
+        _ => return None,
     };
-    Some(match word {
-        Instruction::BC { op_code, a, b, c, aux } => Instruction::BC { op_code: other(op_code)?, a, b, c, aux },
-        Instruction::AD { op_code, a, d, aux } => Instruction::AD { op_code: other(op_code)?, a, d, aux },
-        Instruction::E { .. } => return None,
-    })
+    Some(Word { code, ..word })
 }
 
 #[test]

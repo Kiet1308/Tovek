@@ -21,24 +21,24 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// Open the ranges that begin at an operation or above it.
-    pub(super) fn arrive(&mut self, op: &Op) {
-        // The entry before a loop at the first word has no word of its own.
-        if op.pc != op.end {
-            self.note_places(op.pc);
+    /// Open the ranges that begin at a word or above it. `entry`: no operation
+    /// has the word, it is before a loop at the first one.
+    pub(super) fn arrive(&mut self, pc: Pc, entry: bool) {
+        if !entry {
+            self.note_places(pc);
         }
         let (ir, work) = (&mut self.ir, &mut *self.work);
-        while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= op.pc) {
+        while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= op.pc || in_copy(self.program, ir.restored, ir.ranges, id) {
+            if range.owner != id || range.end <= pc || in_copy(self.program, ir.restored, ir.ranges, id) {
                 continue;
             }
             work.active[usize::from(range.reg.0)] = id;
             // Native code counts the initializer as inside.
             if !range.native {
-                match self.held[self.start + usize::from(range.reg.0)] {
-                    UNSET => {}
+                match self.regs.get(range.reg.0) {
+                    SPOILT.. => {}
                     held if held >= WAITING => work.meetings[(held ^ WAITING) as usize].range = id,
                     held => ir.values[held as usize].range = id,
                 }

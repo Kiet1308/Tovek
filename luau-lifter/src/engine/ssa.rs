@@ -14,20 +14,19 @@ mod graph;
 mod kinds;
 mod labels;
 pub(in crate::engine) mod oracle;
-mod operands;
+pub(in crate::engine) mod operands;
 mod ranges;
 mod restore;
 #[cfg(test)]
 mod tests;
 mod values;
 
-use super::program::{self, NOWHERE, Ops, Program, Range, comparison, opcode};
+use super::program::{self, NOWHERE, Ops, Program, Range, Slot, comparison};
 use crate::{
     deserializer::{constant::Constant, function::Function},
-    instruction::Instruction,
     op_code::OpCode::{self, *},
 };
-pub(in crate::engine) use decode::Word;
+pub(in crate::engine) use crate::instruction::Word;
 use graph::Registers;
 use labels::Jump;
 
@@ -293,7 +292,7 @@ const EMPTY: Op = Op {
 /// The constant an operation names, as [`Ir::constant`] has it.
 fn constant_of(word: Word) -> Option<usize> {
     Some(match word.code {
-        LOP_LOADK | LOP_DUPTABLE => word.d as usize,
+        LOP_LOADK | LOP_DUPTABLE => word.d() as usize,
         LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASS | LOP_CONSTRUCT => {
             word.aux as usize
         }
@@ -380,6 +379,9 @@ pub(in crate::engine) struct Restored {
     /// Registers that hold variables closures share, which the helper stores
     /// in. As with any call, they keep the value they had here.
     pub keeps: Vec<Reg>,
+    /// Upvalues of the helper that the copy took into a register of its own
+    /// before it went on.
+    pub held: Vec<u8>,
     /// Every way out of the helper gives exactly these many.
     pub exact: bool,
 }
@@ -392,15 +394,13 @@ pub(in crate::engine) enum Callee {
     /// A variable of the function `home`, which this one lies in: the closure
     /// made there at the word. A slot it has already, if any.
     Outer { home: ProtoId, pc: Pc },
-    /// The function itself.
-    Own,
 }
 
 /// A checked bytecode function in the form the later stages work on.
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Ir<'a> {
     pub proto: u32,
-    pub code: &'a [Instruction],
+    pub code: &'a [Word],
     pub constants: &'a [Constant],
     /// By word, 0 if unknown; empty if the function has no lines.
     pub lines: &'a [u32],
@@ -430,9 +430,15 @@ pub(in crate::engine) struct Ir<'a> {
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [Named],
-    /// A restored call names this function: Luau copies it there again, and what
-    /// is an upvalue here is a register then.
+    /// By a function made here: the words of [`Self::called`] that calls put
+    /// back in it name.
+    pub asked: &'a [(ProtoId, Pc)],
+    /// Asked for where a host may replace the libraries: whether a restored
+    /// call names this function.
     pub copied: bool,
+    /// See [`Restored::held`], for the calls of this function: Luau copies it
+    /// there again, and what is an upvalue here is a register then.
+    pub held: &'a [(ProtoId, u8)],
     /// The words that have a line of a function Luau copied.
     pub foreign: Vec<Foreign>,
 }
@@ -452,7 +458,7 @@ impl Ir<'_> {
         &self.ops[id.index()]
     }
 
-    pub fn word(&self, id: OpId) -> Instruction {
+    pub fn word(&self, id: OpId) -> Word {
         self.code[self.op(id).pc.index()]
     }
 
@@ -462,7 +468,7 @@ impl Ir<'_> {
 
     /// Whether an operation is a CONSTRUCT. A call put back can begin with that word.
     fn constructs(&self, id: OpId) -> bool {
-        self.op(id).code == LOP_DUPTABLE && Word::from(self.word(id)).code == LOP_CONSTRUCT
+        self.op(id).code == LOP_DUPTABLE && self.word(id).code == LOP_CONSTRUCT
     }
 
     /// The functions an operation makes: one, or the methods of a class.
@@ -476,7 +482,7 @@ impl Ir<'_> {
     /// and nobody looks what is in it.
     pub fn evaluated(&self, op: &Op) -> usize {
         match op.code {
-            LOP_NEWCLASS => usize::from(Word::from(self.code[op.pc.index()]).b != crate::classes::NO_BASE).min(op.reads.len()),
+            LOP_NEWCLASS => usize::from(self.code[op.pc.index()].b != crate::classes::NO_BASE).min(op.reads.len()),
             _ if op.closure.known() => 0,
             _ => op.reads.len(),
         }
@@ -587,8 +593,8 @@ impl<'a> Ir<'a> {
             // What loads its constants has the line of the function already.
             let mut start = call.start.index();
             let line = self.lines[start];
-            let loads = |word: Instruction| {
-                matches!(Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+            let loads = |word: Word| {
+                matches!(word.code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
             };
             while start > before && self.lines[start - 1] == line && loads(self.code[start - 1]) {
                 start -= 1;
@@ -669,7 +675,7 @@ impl<'a> Ir<'a> {
         if let Form::Restored(_) = self.op(id).form {
             return None;
         }
-        self.constants.get(constant_of(Word::from(self.word(id)))?)
+        self.constants.get(constant_of(self.word(id))?)
     }
 
     /// Whether an operand is copied into the frame of the operation, where the
@@ -680,7 +686,7 @@ impl<'a> Ir<'a> {
         match op.code {
             // The fast path of a library call reads a variable in place.
             LOP_CALL if op.builtin.is_some() && index != 0 => {
-                let base = Word::from(self.word(id)).a;
+                let base = self.word(id).a;
                 usize::from(self.value(self.operands(id)[index]).reg.0) == usize::from(base) + index
             }
             LOP_CALL | LOP_CONCAT => true,
@@ -722,15 +728,19 @@ pub(in crate::engine) struct Workspace {
     written: Vec<Option<Registers>>,
     carried: Vec<Registers>,
     part: Vec<u32>,
-    /// By block and register: what it holds, at the end of the block once that
-    /// is done.
-    held: Vec<values::Held>,
+    regs: values::Registry,
+    /// The `for` loops around: the word behind each, and [`Builder::frame`]
+    /// outside of it.
+    frames: Vec<(u32, u32)>,
     // ---- values
     meetings: Vec<values::Meeting>,
     /// Those of them something reads.
     wanted: Vec<u32>,
     /// Operations whose kind may be known once those of the joins are.
     late: Vec<OpId>,
+    /// By value: a closure may have stored something else where it was; empty
+    /// if none can have.
+    exposed: Vec<bool>,
     /// The reads of joins, and who reads.
     loose: Vec<(u32, OpId)>,
     /// By register: the recorded variable in it.
@@ -747,23 +757,71 @@ pub(in crate::engine) struct Workspace {
     next_event: u32,
 }
 
+/// An [`Ir`] without what it borrows, to be kept beside the calls it has back.
+pub(in crate::engine) struct Built(Ir<'static>);
+
+macro_rules! own {
+    ($of:expr, $($name:ident),+) => {
+        Ir { $($name: $of.$name,)+ joins: $of.joins, ..Ir::default() }
+    };
+}
+
+impl Built {
+    fn of(ir: Ir<'_>) -> Self {
+        Self(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign))
+    }
+
+    /// The function again. `restored`: the calls it was built with.
+    pub fn with<'a>(self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Ir<'a> {
+        Ir::begin(self.0, program, proto, restored)
+    }
+}
+
+impl<'a> Ir<'a> {
+    pub fn kept(self) -> Built {
+        Built::of(self)
+    }
+
+    /// `own`: the lists, whatever is in them.
+    fn begin(own: Ir<'a>, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Self {
+        let function = program.function(proto);
+        Self {
+            proto: proto.0,
+            code: &function.instructions,
+            constants: &function.constants,
+            lines: program.lines(proto),
+            ranges: program.ranges(proto),
+            parameters: function.num_parameters,
+            vararg: function.is_vararg,
+            restored,
+            ..own
+        }
+    }
+}
+
+/// So many functions leave their storage behind: a script may have thousands.
+const SPARE: usize = 64;
+
 impl Workspace {
     /// Take the storage of a function nobody needs any more.
     pub fn recycle(&mut self, ir: Ir<'_>) {
-        macro_rules! emptied {
-            ($($name:ident),+) => {
-                Ir { $($name: { let mut all = ir.$name; all.clear(); all },)+ ..Ir::default() }
-            };
+        self.take_back(ir.kept());
+    }
+
+    pub fn take_back(&mut self, Built(mut ir): Built) {
+        macro_rules! clear {
+            ($($name:ident),+) => { $(ir.$name.clear();)+ };
         }
-        self.spare.push(emptied!(
-            ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign
-        ));
+        if self.spare.len() < SPARE {
+            clear!(ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
+            self.spare.push(ir);
+        }
     }
 }
 
 struct Builder<'x, 'a> {
     program: &'a Program<'a>,
-    function: &'a Function,
+    function: &'a Function<'a>,
     ir: Ir<'a>,
     work: &'x mut Workspace,
     /// The first block only enters the loop at the first word.
@@ -772,11 +830,10 @@ struct Builder<'x, 'a> {
     block: BlockId,
     op: OpId,
     pc: Pc,
-    /// Of what it makes, as far as the code alone tells.
-    kind: Kind,
-    /// [`Workspace::held`], and where the registers of the block are in it.
-    held: Vec<values::Held>,
-    start: usize,
+    regs: values::Registry,
+    /// The registers below belong to the `for` loops around: no call has its
+    /// frame there.
+    frame: u32,
     /// The call whose copy comes next.
     next_copy: usize,
     /// The library call whose fast path came last.
@@ -785,8 +842,11 @@ struct Builder<'x, 'a> {
     open: Option<values::Open>,
     /// An operation read a register that holds nothing.
     unset: Option<Fault>,
-    /// Which bits of [`decode::Usual::more`] count here.
-    telling: u8,
+    /// The library function the operation at hand calls, or loads to call it.
+    builtin: Option<u8>,
+    slots: &'a [Slot],
+    /// See [`super::program::Proto::loads_library`].
+    library: bool,
 }
 
 /// Build one function, with `restored` calls in place of the code Luau copied.
@@ -810,18 +870,7 @@ pub(in crate::engine) fn build<'a>(
     make_room(&mut spare.by_pc, words + 1, most + 1);
     make_room(&mut spare.reads, words, most);
     make_room(&mut spare.values, words, most);
-    let lines = program.lines(proto);
-    let ir = Ir {
-        proto: proto.0,
-        code: &function.instructions,
-        constants: &function.constants,
-        lines,
-        ranges: program.ranges(proto),
-        parameters: function.num_parameters,
-        vararg: function.is_vararg,
-        restored,
-        ..spare
-    };
+    let ir = Ir::begin(spare, program, proto, restored);
     let mut builder = Builder {
         program,
         function,
@@ -830,14 +879,15 @@ pub(in crate::engine) fn build<'a>(
         block: BlockId(0),
         op: OpId::NONE,
         pc: Pc(0),
-        kind: Kind::Unknown,
-        held: Vec::new(),
-        start: 0,
+        regs: Default::default(),
+        frame: 0,
         next_copy: 0,
         fast: None,
         open: None,
         unset: None,
-        telling: 0,
+        builtin: None,
+        slots: program.slots(proto),
+        library: program.proto(proto).loads_library,
         entry: false,
     };
     builder.jumps()?;

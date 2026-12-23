@@ -1,5 +1,5 @@
 use super::{Read, Reader, bytecode::CLASSES, constant::Constant};
-use crate::{instruction::Instruction, op_code::OpCode};
+use crate::{instruction::Word, op_code::OpCode::LOP_CONSTRUCT};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugLocal {
@@ -119,23 +119,32 @@ impl FunctionTypeInfo {
     }
 }
 
-#[derive(Debug)]
-pub struct Function {
+/// Where each word stands in the source, as the bytecode has it: the line of a
+/// word is the sum of the steps up to its run of `1 << gap` words, and of the
+/// offsets up to it, which wrap at a byte.
+#[derive(Debug, Clone, Copy)]
+pub struct Lines<'a> {
+    pub gap: u8,
+    /// By word.
+    pub offsets: &'a [u8],
+    /// By run; little endian.
+    pub steps: &'a [[u8; 4]],
+}
+
+#[derive(Debug, Default)]
+pub struct Function<'a> {
     pub max_stack_size: u8,
     pub num_parameters: u8,
     pub num_upvalues: u8,
     pub is_vararg: bool,
     /// `LuauProtoFlag` bits (`LPF_*`).
     pub flags: u8,
-    //pub instructions: Vec<u32>,
-    pub instructions: Vec<Instruction>,
+    pub instructions: Vec<Word>,
     pub constants: Vec<Constant>,
     pub functions: Vec<usize>,
     pub line_defined: usize,
     pub function_name: usize,
-    pub line_gap_log2: Option<u8>,
-    pub line_info_delta: Option<Vec<u8>>,
-    pub abs_line_info_delta: Option<Vec<u32>>,
+    pub lines: Option<Lines<'a>>,
     pub has_debug_info: bool,
     pub debug_locals: Vec<DebugLocal>,
     /// Ordered one-based string-table indices, one entry per upvalue slot.
@@ -150,59 +159,38 @@ const FEEDBACK_CALL: u8 = 0;
 const FEEDBACK_CONSTRUCT: u8 = 1;
 
 /// CONSTRUCT names a slot, and that the constant it is about.
-fn name_templates(code: &mut [Instruction], templates: &[(usize, usize)]) -> Read<()> {
-    for word in code {
-        if let Instruction::BC { op_code: OpCode::LOP_CONSTRUCT, aux, .. } = word {
-            let at = templates.binary_search_by_key(&(*aux as usize), |&(slot, _)| slot);
-            let template = at.ok().and_then(|at| u32::try_from(templates[at].1).ok());
-            *aux = template.ok_or("an object without a template")?;
-        }
+fn name_templates(code: &mut [Word], templates: &[(usize, usize)]) -> Read<()> {
+    for word in code.iter_mut().filter(|word| word.code == LOP_CONSTRUCT) {
+        let at = templates.binary_search_by_key(&(word.aux as usize), |&(slot, _)| slot);
+        let template = at.ok().and_then(|at| u32::try_from(templates[at].1).ok());
+        word.aux = template.ok_or(&"an object without a template")?;
     }
     Ok(())
 }
 
-impl Function {
-    fn parse_instructions(words: &[u8], encode_key: u8) -> Read<Vec<Instruction>> {
-        let mut words = words.chunks_exact(4).map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")));
-        let mut instructions = Vec::with_capacity(words.len());
-        while let Some(word) = words.next() {
-            let instruction = Instruction::parse(word, encode_key).ok_or("an unknown operation")?;
-            if !instruction.op_code().has_aux() {
-                instructions.push(instruction);
-                continue;
-            }
-            let aux = words.next().ok_or("the second word of an operation is missing")?;
-            instructions.push(instruction.with_aux(aux));
-            instructions.push(Instruction::NOP);
-        }
-        Ok(instructions)
-    }
-
-    pub(crate) fn parse(reader: &mut Reader<'_>, encode_key: u8, version: u8) -> Read<Self> {
+impl<'a> Function<'a> {
+    pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
         let [max_stack_size, num_parameters, num_upvalues, is_vararg, flags] = reader.array()?;
         let type_info = FunctionTypeInfo::parse(reader.string()?);
         let words = reader.number()?;
         if words == 0 {
-            return Err("a function without code");
+            return Err(&"a function without code");
         }
-        let code = reader.take(words.checked_mul(4).ok_or("a list is longer than the bytecode")?)?;
-        let mut instructions = Self::parse_instructions(code, encode_key)?;
+        let code = reader.take(words.checked_mul(4).ok_or(&"a list is longer than the bytecode")?)?;
+        let mut instructions = Word::read_all(code.as_chunks().0, encode_key)?;
         let constants = reader.list(|reader| Constant::parse(reader, version))?;
         let functions = reader.list(Reader::number)?;
         let line_defined = reader.number()?;
         let function_name = reader.number()?;
-        let (mut line_gap_log2, mut line_info_delta, mut abs_line_info_delta) = (None, None, None);
+        let mut lines = None;
         if reader.byte()? != 0 {
             let gap = reader.byte()?;
             // The VM shifts 32 bits.
             if gap >= 32 {
-                return Err("lines too far apart");
+                return Err(&"lines too far apart");
             }
-            line_gap_log2 = Some(gap);
-            line_info_delta = Some(reader.take(words)?.to_vec());
-            let lines = reader.take((((words - 1) >> gap) + 1) * 4)?.chunks_exact(4);
-            abs_line_info_delta =
-                Some(lines.map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes"))).collect());
+            let offsets = reader.take(words)?;
+            lines = Some(Lines { gap, offsets, steps: reader.take((((words - 1) >> gap) + 1) * 4)?.as_chunks().0 });
         }
         let has_debug_info = reader.byte()? != 0;
         let (mut debug_locals, mut debug_upvalue_name_indices) = (Vec::new(), Vec::new());
@@ -221,7 +209,7 @@ impl Function {
                 match (reader.byte()?, reader.number()?) {
                     (FEEDBACK_CALL, _) => {}
                     (FEEDBACK_CONSTRUCT, template) if version == CLASSES => templates.push((slot, template)),
-                    _ => return Err("feedback of an unknown kind"),
+                    _ => return Err(&"feedback of an unknown kind"),
                 }
             }
             if !templates.is_empty() {
@@ -235,7 +223,7 @@ impl Function {
         }
         // The two forms of classes have one number.
         if version == CLASSES && !reader.rest().is_empty() {
-            return Err("a function that ends too early");
+            return Err(&"a function that ends too early");
         }
         Ok(Self {
             max_stack_size,
@@ -248,9 +236,7 @@ impl Function {
             functions,
             line_defined,
             function_name,
-            line_gap_log2,
-            line_info_delta,
-            abs_line_info_delta,
+            lines,
             has_debug_info,
             debug_locals,
             debug_upvalue_name_indices,
@@ -261,7 +247,7 @@ impl Function {
 
 #[cfg(test)]
 mod tests {
-    use super::{Function, FunctionTypeInfo, Reader, TypedLocal};
+    use super::{Function, FunctionTypeInfo, Reader, TypedLocal, Word};
 
     #[test]
     fn parses_type_info_block() {
@@ -368,12 +354,12 @@ mod tests {
     #[test]
     fn rejects_truncated_aux_instruction() {
         // GETGLOBAL has a two-word encoding, but only its opcode word is present.
-        assert!(Function::parse_instructions(&[7, 0, 0, 0], 1).is_err());
+        assert!(Word::read_all(&[[7, 0, 0, 0]], 1).is_err());
     }
 
     #[test]
     fn rejects_invalid_opcode_without_panicking() {
-        assert!(Function::parse_instructions(&[96, 0, 0, 0], 1).is_err());
+        assert!(Word::read_all(&[[96, 0, 0, 0]], 1).is_err());
     }
 
     #[test]

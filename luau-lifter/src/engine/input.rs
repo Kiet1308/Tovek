@@ -1,24 +1,33 @@
-//! Only this module can admit a decoded chunk into the recovery pipeline.
+//! The way in: a script is read here, and refused if Luau could not have
+//! written it. No later stage looks for that again.
 
 mod graph;
-mod spelled;
 
 use super::{
     Limits, budget,
-    lab::stages::{Stage, timed},
+    program::{Facts, Ops, facts},
+    stages::{Stage, timed},
 };
 use crate::{
     DecompileDiagnostic, DecompileFailure,
-    bytecode_validate::{self, set},
     classes,
-    deserializer::{self, bytecode::Bytecode, chunk::Chunk},
+    deserializer::{
+        self,
+        bytecode::{Bytecode, CLASSES},
+        chunk::Chunk,
+    },
     op_code::OpCode::{LOP_GETPRIVATEFIELD, LOP_NEWCLASS, LOP_SETPRIVATEFIELD},
 };
 pub(crate) use graph::validate_graph;
 
-const CLASSES: u128 = set(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
+/// What [`classes::lower`] has to look at.
+const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
 
-pub(super) struct VerifiedChunk<'a>(Chunk<'a>, budget::Expansion);
+/// A chunk Luau could have written, and what the check of it saw.
+pub(super) struct VerifiedChunk<'a> {
+    pub chunk: Chunk<'a>,
+    pub facts: Facts,
+}
 
 pub(super) enum Input<'a> {
     CompilerMessage(String),
@@ -49,31 +58,13 @@ impl<'a> Input<'a> {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        timed(Stage::Validate, || {
-            let graph = |seen| validate_graph(&chunk.functions, chunk.main, seen).map_err(|err| rejected("prototype_graph", err));
-            if chunk.main >= chunk.functions.len() {
-                graph(&[])?;
-            }
-            let seen = bytecode_validate::validate(&chunk).map_err(|err| rejected("instruction", err))?;
-            let expansion = graph(&seen)?;
-            expansion.admit(limits)?;
-            spelled::validate(&chunk, &seen).map_err(|err| rejected("unspellable", err))?;
-            if seen.iter().any(|seen| seen.any(CLASSES)) {
-                classes::lower(&mut chunk).map_err(|err| rejected("classes", err))?;
-            }
-            bytecode_validate::admit_open_call_order(&chunk, &seen)
-                .map_err(|err| rejected("open_call_order", err))?;
-            Ok(Self::Program(VerifiedChunk(chunk, expansion)))
-        })
-    }
-}
-
-impl<'a> VerifiedChunk<'a> {
-    pub fn expansion(&self) -> budget::Expansion {
-        self.1
-    }
-
-    pub(super) fn into_chunk(self) -> Chunk<'a> {
-        self.0
+        let look = |chunk: &Chunk<'_>| timed(Stage::Facts, || facts(chunk)).map_err(|refused| rejected(refused.code, refused.message));
+        let mut facts = look(&chunk)?;
+        if chunk.version == CLASSES && facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {
+            classes::lower(&mut chunk).map_err(|message| rejected("classes", message))?;
+            facts = look(&chunk)?;
+        }
+        facts.expansion.admit(limits)?;
+        Ok(Self::Program(VerifiedChunk { chunk, facts }))
     }
 }

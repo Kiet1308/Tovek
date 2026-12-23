@@ -161,6 +161,7 @@ pub(crate) fn is_fast((library, name): Path) -> bool {
         b"string" => matches!(name, b"byte" | b"char" | b"len" | b"sub"),
         b"table" => matches!(name, b"insert" | b"unpack"),
         b"bit32" | b"buffer" | b"vector" | b"integer" => true,
+        b"Vector3" => name == b"new",
         _ => false,
     }
 }

@@ -1,4 +1,4 @@
-//! Shapes of game scripts that failed whole or never finished (#10, #11, #12).
+//! Shapes of game scripts that once were refused, or never finished.
 //!
 //! Each `fixtures/<name>.luau` was compiled with Luau 0.745:
 //! `luau-compile --binary -O2 -g1 <name>.luau`.
@@ -80,7 +80,7 @@ fn list_items_with_loops_stay_constructors() {
 fn elseif_tests_with_inlined_calls_stay_a_chain() {
     let source = decompile(include_bytes!("fixtures/elseif_inlined_tests.luaubc"));
     assert!(source.lines().count() < 150, "expanded to {} lines", source.lines().count());
-    assert_eq!(source.matches("\telseif text2 == ").count(), 14, "{source}");
+    assert_eq!(source.matches("\telseif char == ").count(), 14, "{source}");
     assert_eq!(source.matches(" and peek() == ").count(), 15, "{source}");
 }
 
@@ -103,11 +103,13 @@ fn a_captured_variable_is_not_the_loops_own() {
 /// "residual goto/label would be invalid Luau" (fuzzing): `local n = 0.5`
 /// takes a register the `for` loop before held, and a closure captures it
 /// by reference (an assignment Luau dropped as dead code). Its value is
-/// assigned no earlier value of the loop's: a variable of its own.
+/// assigned no earlier value of the loop's: a variable of its own. Declared
+/// apart from its value it is stored into for Luau too, which would share the
+/// function between all calls otherwise.
 #[test]
 fn a_captured_variable_in_a_loop_register_is_its_own() {
     let source = decompile(include_bytes!("fixtures/captured_after_loop.luaubc"));
-    assert!(source.contains("\tfor i = 1, 10 do\n\t\temit(i)\n\tend\n\tlocal v = 0.5\n"), "{source}");
+    assert!(source.contains("\tfor i = 1, 10 do\n\t\temit(i)\n\tend\n\tlocal v\n\tv = 0.5\n"), "{source}");
 }
 
 /// "an open SETLIST without a proved native constructor" (fuzzing): the last of

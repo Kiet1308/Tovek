@@ -1,17 +1,13 @@
-//! Names for the locals a script keeps its state in. A local that starts as
-//! `false`, `0` or `""` and is stored again later had no name (`v3`): the
-//! literal it starts from counted as a value that names nothing, which
-//! outvoted every later store. About one generic local in ten of the game
-//! corpus is such a cell. They are now named from what is stored and where:
-//! a flag a search sets before `break`, a flag the handler of an event sets,
-//! what a comparison keeps of a value for next time, the text a loop builds,
-//! the time frames add up to.
+//! Names for the locals a script keeps its state in. One that starts as `false`, `0`
+//! or `""` is named from what is stored later and where: a flag a search sets before
+//! `break`, a flag the handler of an event sets, what a comparison keeps of a value
+//! for next time, the text a loop builds, the time frames add up to.
 //!
-//! A name the bytecode gives a function is a fact. A local whose name is a
-//! guess (`local clone = stand:Clone()`) took it first and the function
-//! printed as `clone2`; the guess now gives way.
+//! A name the bytecode gives a function is a fact, and goes before one that is a
+//! guess (`local clone = stand:Clone()`).
 //!
-//! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
+//! The accompanying source was compiled with
+//! `luau-compile --binary -O1 -g1`.
 
 fn decompile() -> String {
     let bytecode = include_bytes!("fixtures/names_of_state_variables.luaubc");

@@ -7,10 +7,9 @@ use super::{
 #[derive(Debug)]
 pub struct Chunk<'a> {
     pub version: u8,
-    // String bytes stay in the caller's bytecode until lifting finishes. AST
-    // literals and public reports still take ownership of the bytes they need.
+    /// The bytes themselves stay in the bytecode.
     pub string_table: Vec<&'a [u8]>,
-    pub functions: Vec<Function>,
+    pub functions: Vec<Function<'a>>,
     pub main: usize,
     /// Types version 3: names of the host userdata types referenced by tagged
     /// type tags (`LBC_TYPE_TAGGED_USERDATA_BASE + index`), keyed by that
@@ -36,16 +35,16 @@ pub struct Class {
 }
 
 impl<'a> Chunk<'a> {
-    /// A place for the name of each private member, behind the string table.
-    pub(crate) fn private_texts(&self) -> Vec<Box<str>> {
-        let count = self.classes.iter().map(|class| usize::from(class.private_fields) + usize::from(class.private_methods)).sum();
-        vec!["".into(); count]
+    /// How many private members its classes have. Their names stand behind the
+    /// string table.
+    pub(crate) fn private_count(&self) -> usize {
+        self.classes.iter().map(|class| usize::from(class.private_fields) + usize::from(class.private_methods)).sum()
     }
 
     pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
         let types_version = reader.byte()?;
         if types_version > 3 {
-            return Err("no version of type information that is known");
+            return Err(&"no version of type information that is known");
         }
         let string_table = reader.list(Reader::string)?;
         let mut userdata_type_names = Vec::new();

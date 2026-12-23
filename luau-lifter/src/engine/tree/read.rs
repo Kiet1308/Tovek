@@ -148,8 +148,7 @@ impl Parser {
             self.eat(";");
         }
         let start = self.tree.stmts.len() as u32;
-        self.tree.stmts.extend(&own);
-        self.tree.stmt_lines.extend(&lines);
+        own.iter().zip(&lines).for_each(|(&stmt, &line)| self.tree.say(stmt, line));
         List { start, len: own.len() as u32 }
     }
 

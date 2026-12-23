@@ -5,9 +5,10 @@
 //! means another variable than it should. The exit code says whether every file
 //! was decompiled and read without one.
 
-use crate::decompile_core::{
-    Outcome, acquire_output_generation_lock, build_work, invalidate_analysis_manifest,
-    precreate_dirs, process_one_capture, size_pool,
+use super::{
+    process::{Outcome, Run, capture, size_pool},
+    publish::{acquire_output_generation_lock, invalidate_analysis_manifest, precreate_dirs},
+    work::build_work,
 };
 use luau_lifter::EngineOptions;
 use rayon::prelude::*;
@@ -105,10 +106,11 @@ pub fn run(
     }
     size_pool(threads);
 
+    let settings = Run { key, options, verbose: false, analysis: None, cache: None };
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .map_init(Vec::<u8>::new, |b64, w| {
-            let (outcome, source) = process_one_capture(w, key, b64, false, options);
+            let (outcome, source) = capture(&settings, w, b64);
             let mut rec = FileRecord {
                 rel: w.rel.clone(),
                 output: w.output.clone(),
@@ -121,10 +123,7 @@ pub fn run(
             };
             match outcome {
                 Outcome::Ok => {
-                    let s = source.unwrap_or_default();
-                    // The file ends with one more.
-                    rec.line_count = s.bytes().filter(|&b| b == b'\n').count() + 1;
-                    rec.status = Status::Ok;
+                    rec.line_count = source.bytes().filter(|&byte| byte == b'\n').count();
                 }
                 Outcome::Skipped => rec.status = Status::Skipped,
                 Outcome::Fail(reason) => {

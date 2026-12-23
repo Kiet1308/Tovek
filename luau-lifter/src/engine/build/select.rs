@@ -306,9 +306,9 @@ pub(super) fn is_literal(tree: &Tree, id: Id) -> bool {
 /// or table in it. Of one that has such a part and more than [`WALKED`] others
 /// those of the first.
 pub(super) fn lines_in(tree: &Tree, id: Id) -> Lines {
-    match tree.reach.get(id.index()) {
+    match tree.expr_lines.get(id.index()) {
         None => Lines::default(),
-        Some(reach) if !reach.asks => reach.lines(),
+        Some(lines) if !lines.reach.asks => lines.reach.lines(),
         _ => {
             let mut lines = Lines::default();
             walk(tree, id, WALKED, |id| {

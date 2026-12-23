@@ -6,27 +6,23 @@
 //! tells. Only for the others the words are gone back to find who wrote what.
 
 use super::*;
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
 /// The registers a word writes, or whose table it stores into.
-fn writes(word: Instruction) -> std::ops::Range<usize> {
-    let (first, count) = match word {
-        Instruction::BC { op_code, a, b, c, .. } => match op_code {
-            LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
-            | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_CAPTURE | LOP_SETGLOBAL | LOP_SETUPVAL
-            | LOP_NEWCLASSMEMBER | LOP_RETURN => (0, 0),
-            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => (b, 1),
-            LOP_CALL | LOP_CALLFB => (a, usize::from(c).max(2) - 1),
-            LOP_GETVARARGS => (a, usize::from(b).max(2) - 1),
-            LOP_NAMECALL | LOP_NAMECALLUDATA => (a, 2),
-            _ => (a, 1),
-        },
-        Instruction::AD {
-            op_code: LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE,
-            a,
-            ..
-        } => (a, 1),
-        _ => (0, 0),
+fn writes(word: Word) -> std::ops::Range<usize> {
+    let Word { code, a, b, c, .. } = word;
+    let (first, count) = match code {
+        LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
+        | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_CAPTURE | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER
+        | LOP_RETURN | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPX | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE
+        | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
+        | LOP_JUMPXEQKN | LOP_JUMPXEQKS | LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGPREP | LOP_FORGPREP_NEXT
+        | LOP_FORGPREP_INEXT | LOP_FORGLOOP => (0, 0),
+        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => (b, 1),
+        LOP_CALL | LOP_CALLFB => (a, usize::from(c).max(2) - 1),
+        LOP_GETVARARGS => (a, usize::from(b).max(2) - 1),
+        LOP_NAMECALL | LOP_NAMECALLUDATA => (a, 2),
+        _ => (a, 1),
     };
     usize::from(first)..usize::from(first) + count
 }
@@ -48,7 +44,7 @@ impl Builder<'_, '_> {
     fn operands_on_lines(&mut self, id: OpId, begin: u32, first: usize, count: usize, start: u32, top: u32) -> bool {
         let ir = self.ir;
         let line = |mut pc: usize| {
-            while matches!(ir.code.get(pc), Some(Instruction::BC { op_code: LOP_NOP, .. })) {
+            while matches!(ir.code.get(pc), Some(Word { code: LOP_NOP, .. })) {
                 pc += 1;
             }
             ir.lines.get(pc).copied().filter(|&line| line >= start).unwrap_or(0)
@@ -90,7 +86,7 @@ impl Builder<'_, '_> {
     /// The register behind the last one that open results start in.
     fn end_of_open(&self, id: OpId) -> usize {
         let producer = self.ir.packs[self.ir.op(id).consumes.index()].producer;
-        usize::from(Word::from(self.ir.word(producer)).a) + 1
+        usize::from(self.ir.word(producer).a) + 1
     }
 
     /// Notes the arguments of the call built last that start lines of their own.
@@ -102,7 +98,7 @@ impl Builder<'_, '_> {
         let op = ir.op(id);
         let method = op.code == LOP_NAMECALL;
         let pc = op.pc.index() + 2 * usize::from(method);
-        let Instruction::BC { a, b, .. } = ir.code[pc] else { unreachable!("a call") };
+        let Word { a, b, .. } = ir.code[pc];
         let base = usize::from(a);
         // What is called stands in its register; an object may be a variable.
         let called = ir.operands(id)[0];
@@ -137,7 +133,7 @@ impl Builder<'_, '_> {
         if ir.lines.is_empty() {
             return false;
         }
-        let Instruction::BC { b: first, c: count, .. } = ir.word(id) else { unreachable!("a SETLIST") };
+        let Word { b: first, c: count, .. } = ir.word(id);
         let first = usize::from(first);
         let end = if count == 0 { self.end_of_open(id) } else { first + usize::from(count) - 1 };
         let top = ir.recorded(table);

@@ -51,10 +51,10 @@ impl ClassShape {
         let name = reader.number()?;
         let [private_fields, private_methods] = if version == CLASSES { reader.array()? } else { [0; 2] };
         let (fields, methods) = (reader.number()?, reader.number()?);
-        let public = |all: usize, private: u8| all.checked_sub(private.into()).ok_or("a class with too few members");
+        let public = |all: usize, private: u8| all.checked_sub(private.into()).ok_or(&"a class with too few members");
         let (fields, methods) = (public(fields, private_fields)?, public(methods, private_methods)?);
         if fields.checked_add(methods).is_none_or(|members| members > reader.rest().len()) {
-            return Err("a list is longer than the bytecode");
+            return Err(&"a list is longer than the bytecode");
         }
         let mut names = |count| (0..count).map(|_| reader.number()).collect::<Read<Vec<_>>>();
         Ok(Self { name, fields: names(fields)?, methods: names(methods)?, private_fields, private_methods, class: 0 })
@@ -86,12 +86,12 @@ impl Constant {
                 let negative = reader.byte()? != 0;
                 let magnitude = reader.wide()?;
                 if magnitude > (i64::MAX as u64) + u64::from(negative) {
-                    return Err("an integer does not fit 64 bits");
+                    return Err(&"an integer does not fit 64 bits");
                 }
                 Self::Integer(if negative { (magnitude as i64).wrapping_neg() } else { magnitude as i64 })
             }
             CONSTANT_CLASS_SHAPE => Self::ClassShape(Box::new(ClassShape::parse(reader, version)?)),
-            _ => return Err("a constant of an unknown kind"),
+            _ => return Err(&"a constant of an unknown kind"),
         })
     }
 }

@@ -10,8 +10,7 @@ use crate::{
         constant::Constant,
         function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
     },
-    engine::is_name,
-    instruction::Instruction,
+    engine::program::{self, is_name},
 };
 
 /// Puts a function into the tree whose body is still to be written.
@@ -26,15 +25,7 @@ pub(super) fn declare(
 ) -> FnId {
     let id = FnId(tree.functions.len() as u32);
     let function = program.function(proto);
-    let mut lines = Lines::default();
-    let mut ends = false;
-    if let [.., last] = program.lines(proto) {
-        lines.include(Lines::at(function.line_defined as u32));
-        program.lines(proto).iter().for_each(|&line| lines.include(Lines::at(line)));
-        // One that falls off its end returns there.
-        ends = *last == lines.last
-            && matches!(function.instructions.last(), Some(Instruction::BC { op_code: LOP_RETURN, b: 1, .. }));
-    }
+    let &program::Proto { reach: lines, ends, .. } = program.proto(proto);
     tree.functions.push(Function {
         proto: proto.0,
         parent,
@@ -87,7 +78,7 @@ impl Builder<'_, '_> {
                         self.fail(op, "a captured value without a variable");
                         continue;
                     }
-                    var => self.work.locals[var.index()],
+                    var => self.local_of(var),
                 },
                 Capture::Parent(slot) => self.upvalue(slot),
                 // Nothing shows that the function has it.
@@ -96,7 +87,7 @@ impl Builder<'_, '_> {
                         Some(slot) => self.upvalue(slot),
                         None => {
                             let own = self.plan.variable[self.ir.op(op).writes.start as usize];
-                            self.work.locals.get(own.index()).copied().unwrap_or(NO_LOCAL)
+                            if own.known() { self.local_of(own) } else { NO_LOCAL }
                         }
                     };
                     self.tree.bindings.push(class);
@@ -107,6 +98,13 @@ impl Builder<'_, '_> {
             self.tree.bindings.push(local);
         }
         let captures = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
+        if self.ir.op(op).code == LOP_DUPCLOSURE
+            && let Some(same) = self.made_before(op, site.child, captures)
+        {
+            self.tree.bindings.truncate(start);
+            self.work.again.push(same);
+            return self.push(Expr::Function(same), lines);
+        }
         let child = declare(self.program, self.tree, self.work, site.child, self.function, site.pc, captures);
         // Its `end` is the last line of the statement that makes it.
         self.more.include(Lines::at(self.tree.functions[child.index()].lines.last));
@@ -125,7 +123,7 @@ impl Builder<'_, '_> {
             self.fail(id, "a class without a shape");
             return self.push(Expr::Nil, lines);
         };
-        let word = Word::from(ir.word(id));
+        let word = ir.word(id);
         let base = if word.b == NO_BASE { NONE } else { self.read(id, 0) };
         if base != NONE && !self.names_a_class(base) {
             self.fail(id, "a superclass no source can name");
@@ -135,13 +133,13 @@ impl Builder<'_, '_> {
         let fields = usize::from(shape.private_fields);
         let mut members = Vec::with_capacity(shape.fields.len() + fields + ir.sites(op).len());
         for &name in &shape.fields {
-            members.push(Member { name: self.text(id, ir.constants.get(name)), private: false, method: NONE });
+            members.push(Member { name: self.name(id, name), private: false, method: NONE });
         }
         members.extend((0..fields).map(|number| Member { name: private(number), private: true, method: NONE }));
         for (site, method) in ir.sites(op).iter().zip(methods(ir.code, op.pc.index())) {
-            let method = Word::from(ir.code[method.member]);
+            let method = ir.code[method.member];
             let hidden = method.b != 0;
-            let name = if hidden { private(fields + method.aux as usize) } else { self.text(id, ir.constants.get(method.aux as usize)) };
+            let name = if hidden { private(fields + method.aux as usize) } else { self.name(id, method.aux as usize) };
             let function = self.closure(id, *site, lines);
             if let Expr::Function(function) = self.tree.expr(function) {
                 self.tree.functions[function.index()].unnamed = false;
@@ -151,7 +149,7 @@ impl Builder<'_, '_> {
         let start = self.tree.members.len();
         self.tree.members.extend_from_slice(&members);
         let members = List { start: start as u32, len: members.len() as u32 };
-        let name = self.text(id, ir.constants.get(shape.name));
+        let name = self.name(id, shape.name);
         self.tree.classes.push(Class { name, open: word.c != 0, base, members });
         self.classes += 1;
         self.push(Expr::Class(self.tree.classes.len() as u32 - 1), lines)
@@ -165,6 +163,25 @@ impl Builder<'_, '_> {
             _ => false,
         };
         name(base) || matches!(self.tree.expr(base), Expr::Field { base, .. } | Expr::Index { base, .. } if name(base))
+    }
+
+    /// The function that an operation makes again where Luau wrote out a loop or
+    /// copied a function twice: it is one object at all those places. One with a
+    /// variable of its own there reads better written where it is.
+    fn made_before(&self, op: OpId, child: ProtoId, captures: List) -> Option<FnId> {
+        let (home, pc) = (self.ir.proto(), self.ir.op(op).pc);
+        let mut places = self.program.creations(child).skip_while(|made| made.home < home);
+        let first = places.next().filter(|first| (first.home, first.pc < pc) == (home, true))?;
+        if self.ir.op(self.ir.by_pc[first.pc.index()]).code == LOP_NEWCLASS {
+            // A method stays in its class.
+            return None;
+        }
+        let at = self.tree.functions[1..].binary_search_by_key(&(self.function, first.pc.0), |made| (made.parent, made.pc)).ok()?;
+        let taken = |list: List| &self.tree.bindings[list.range()];
+        (self.plan.acts[op.index()] != Act::Store
+            && self.work.holder[at + 1] == NO_LOCAL
+            && taken(self.tree.functions[at + 1].captures) == taken(captures))
+            .then_some(FnId(at as u32 + 1))
     }
 
     /// The function a closure made at `pc` of `home` is, and the variable that
@@ -192,10 +209,6 @@ impl Builder<'_, '_> {
         let found = match callee {
             Callee::Made(pc) if call.member.is_some() => self.member(self.function, pc, call.helper),
             Callee::Made(pc) => self.made(self.function, pc),
-            Callee::Own => {
-                let own = functions[self.function.index()];
-                self.made(own.parent, Pc(own.pc))
-            }
             Callee::Outer { home, pc } => {
                 let mut around = self.function;
                 loop {

@@ -1,7 +1,4 @@
-mod batch;
-mod decompile_core;
-mod decompile_cache;
-mod validate;
+mod folder;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -199,7 +196,7 @@ fn main() {
                     luau_lifter::stats::enable(path, String::new());
                 }
                 let options = a.settings.build(a.emit_binding_provenance, a.compact_annotations);
-                let code = batch::run_with_cache(
+                let code = folder::run_with_cache(
                     &a.src,
                     &a.out,
                     key,
@@ -227,7 +224,7 @@ fn main() {
                         finish(2);
                     }
                 };
-                let code = validate::run(
+                let code = folder::validate::run(
                     &a.src,
                     &a.out,
                     key,

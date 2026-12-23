@@ -42,8 +42,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let mut at = range.start;
         // The line the statement at `at` starts on.
         let mut line = 0;
-        // Whether the statement above became an `if`.
-        let mut above = false;
+        // Whether the statement above became an `if`, and where its text ends.
+        let (mut above, mut ended) = (false, (0, 0));
         while at < range.end {
             let mut tight = false;
             if at != range.start {
@@ -68,6 +68,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             // A statement in a function stands in the middle of another one.
             let site = std::mem::take(&mut self.at.site);
             self.indent();
+            let text = self.out.len();
             match &join {
                 None => self.statement(at)?,
                 Some(Join::Function) => {
@@ -83,21 +84,41 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 &Some(Join::Shift(count)) => self.joined_shift(at..at + count),
             }
             self.at.next = outer;
-            // Luau would read the bracket below as arguments.
-            if next < range.end && self.starts_with_bracket(next) && self.may_be_called(next - 1) {
-                self.byte(b';');
+            // Luau would read the bracket as arguments of what stands above.
+            let mut start = start;
+            if at != range.start && self.out[text] == b'(' && self.may_be_called(at - 1) {
+                self.insert(ended, b';');
+                start += 1;
             }
+            ended = (self.out.len(), self.events.len());
             self.end_site();
             self.at.site = site;
-            above = self.at.line != start && join.is_none() && self.choice(self.tree.stmts[at]).is_some();
+            above = self.tree.stmt_lines[at].sort == Sort::Chosen
+                && self.at.line != start
+                && self.choice(self.tree.stmts[at]).is_some();
             if above && tight {
-                self.out.insert(start, b'\n');
-                self.at.line += 1;
-                self.events[events..].iter_mut().for_each(|(_, range)| *range = range.start + 1..range.end + 1);
+                self.insert((start, events), b'\n');
+                ended.0 += 1;
             }
             at = next;
         }
         Ok(())
+    }
+
+    /// Puts a byte in front of text of this statement that is there already, and
+    /// of the events from an index on.
+    fn insert(&mut self, (at, events): (usize, usize), byte: u8) {
+        self.out.insert(at, byte);
+        self.at.line += 1;
+        for (what, range) in &mut self.events[events..] {
+            *range = range.start + 1..range.end + 1;
+            // It has none if it is empty.
+            if let What::Function { name, .. } = what
+                && !name.is_empty()
+            {
+                *name = name.start + 1..name.end + 1;
+            }
+        }
     }
 
     fn nested(&mut self, body: List) -> Print {
@@ -116,10 +137,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn blank_before(&self, at: usize, end: usize, line: u32) -> Option<bool> {
         // A bare declaration with no line of its own stands above what the
         // block goes on with.
-        let bare = |at: usize| self.declared_bare(at).is_some() && !self.tree.lines_at(at).known();
-        if self.source.known()
-            && bare(at)
+        let row = &self.tree.stmt_lines[at];
+        if row.sort == Sort::Bare
             && at + 1 < end
+            && self.source.known()
+            && !row.own.known()
             && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
         {
             return Some(blank);
@@ -271,19 +293,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
-    /// The names of a declaration without a value. Luau compiles `local x = nil`
-    /// to the same.
+    /// The names of a declaration without a value.
     fn declared_bare(&self, at: usize) -> Option<List> {
-        let Stmt::Declare { names, values } = self.tree.stmts[at] else { return None };
-        let bare =
-            values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
-        bare.then_some(names)
+        match self.tree.stmts[at] {
+            Stmt::Declare { names, .. } if self.tree.stmt_lines[at].sort == Sort::Bare => Some(names),
+            _ => None,
+        }
     }
 
     fn join(&self, range: Range<usize>) -> Option<Join> {
         let start = range.start;
-        match self.tree.stmts[start] {
-            Stmt::Declare { .. } => {
+        match self.tree.stmt_lines[start].sort {
+            Sort::Bare => {
                 if self.is_function(start, range.end) {
                     return Some(Join::Function);
                 }
@@ -304,7 +325,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 let count = count - usize::from(count > 1 && self.is_function(start + count - 1, range.end));
                 (count > 1).then_some(Join::Names(count))
             }
-            Stmt::Assign { .. } => self.shift(range).map(Join::Shift),
+            Sort::Copy => self.shift(range).map(Join::Shift),
             _ => None,
         }
     }
@@ -392,35 +413,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- the semicolon
 
-    fn starts_with_bracket(&self, at: usize) -> bool {
-        let mut id = match self.tree.stmts[at] {
-            Stmt::Call(call) => call,
-            Stmt::Assign { targets, .. } => self.tree.list(targets)[0],
-            Stmt::Compound { target, .. } => target,
-            _ => return false,
-        };
-        // The prefix of a path or call, down to where it starts.
-        loop {
-            id = match self.tree.expr(id) {
-                Expr::Field { base, .. } | Expr::Index { base, .. } => base,
-                Expr::Call { marks, .. } if marks.grouped => return true,
-                Expr::Call { callee, .. } => callee,
-                Expr::Method { object, .. } => object,
-                _ => return false,
-            };
-            if self.prefix_groups(id) {
-                return true;
-            }
-            if let Expr::One(value) = self.tree.expr(id) {
-                // A table prints the parentheses itself.
-                if !matches!(self.tree.expr(value), Expr::Call { .. } | Expr::Method { .. }) {
-                    return true;
-                }
-                id = value;
-            }
-        }
-    }
-
     /// Whether the statement ends in a name or a closing bracket, not in a
     /// keyword, a literal or `}`.
     fn may_be_called(&self, at: usize) -> bool {
@@ -472,13 +464,15 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// A statement from here on, on the line that is already begun.
     fn statement(&mut self, at: usize) -> Print {
-        if !self.trying()
+        let sort = self.tree.stmt_lines[at].sort;
+        if sort == Sort::Chosen
+            && !self.trying()
             && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
         {
             return self.chosen(taker, arms, other);
         }
         match self.tree.stmts[at] {
-            Stmt::Declare { names, values } => return self.declare(names, values, self.declared_bare(at).is_some()),
+            Stmt::Declare { names, values } => return self.declare(names, values, sort == Sort::Bare),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
             Stmt::Compound { op, target, value } => {
                 self.target(target)?;

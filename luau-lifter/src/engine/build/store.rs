@@ -1,7 +1,6 @@
 //! Operations that are statements, and values that go to variables.
 
 use super::*;
-use crate::instruction::Instruction;
 
 impl Builder<'_, '_> {
     /// Says what an operation says in the program.
@@ -27,11 +26,11 @@ impl Builder<'_, '_> {
     /// Keeps what an operation gives for its reader.
     fn hold(&mut self, id: OpId, value: Id) {
         let op = self.ir.op(id);
-        for at in op.writes.range() {
-            self.work.built[at] = value;
-        }
-        if op.writes.is_empty() && op.produces.known() {
-            self.work.packs[op.produces.index()] = value;
+        match op.writes.len() {
+            0 if op.produces.known() => self.work.packs[op.produces.index()] = value,
+            0 => {}
+            1 => self.work.built[op.writes.start as usize] = value,
+            _ => self.work.built[op.writes.range()].fill(value),
         }
     }
 
@@ -43,7 +42,7 @@ impl Builder<'_, '_> {
                 self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
                 Local(self.tree.locals.len() as u32 - 1)
             }
-            var => self.work.locals[var.index()],
+            var => self.local_of(var),
         }
     }
 
@@ -101,12 +100,18 @@ impl Builder<'_, '_> {
     /// Stores into the variable of a value with the statement at `at`.
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
-        let local = self.work.locals[var.index()];
-        // What closures share is stored by one of them.
-        let only = self.work.stores[var.index()] == 1 && !self.plan.vars[var.index()].shared;
+        let local = self.local_of(var);
+        let once = self.work.stores[var.index()] == 1;
+        // What closures share can be stored by one of them.
+        let only = once && !self.plan.vars[var.index()].shared;
         if only && self.program.exact {
             self.work.folded.note(local, self.tree.expr(expr));
         }
+        self.tree.locals[local.index()].constant = once
+            && matches!(
+                self.tree.expr(expr),
+                Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
+            );
         match self.tree.expr(expr) {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
@@ -159,7 +164,7 @@ impl Builder<'_, '_> {
             return self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
         }
         self.note_store(target);
-        let target = self.push(target, Lines::default());
+        let target = self.place(target, Lines::default());
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
@@ -224,11 +229,11 @@ impl Builder<'_, '_> {
             }
             // A statement stands between the items and their table.
             LOP_SETLIST => {
-                let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
+                let first = self.ir.word(id).aux;
                 for at in 1..op.reads.len() {
                     let value = self.read(id, at);
                     let base = self.read(id, 0);
-                    let key = self.push(Expr::Number(f64::from(first) + at as f64 - 1.0), Lines::default());
+                    let key = self.tree.leaf(Expr::Number(f64::from(first) + at as f64 - 1.0));
                     self.assign(Expr::Index { base, key }, value, lines);
                 }
             }
@@ -243,9 +248,9 @@ impl Builder<'_, '_> {
     /// What a store writes to.
     fn target(&mut self, id: OpId) -> Expr {
         let ir = self.ir;
-        let word = Word::from(ir.word(id));
+        let word = ir.word(id);
         match ir.op(id).code {
-            LOP_SETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
+            LOP_SETGLOBAL => Expr::Global(self.name(id, word.aux as usize)),
             LOP_SETUPVAL => {
                 let local = self.upvalue(word.b);
                 self.tree.locals[local.index()].assigned = true;
@@ -297,7 +302,7 @@ impl Builder<'_, '_> {
             } else {
                 self.target(store)
             };
-            let target = self.push(target, Lines::default());
+            let target = self.place(target, Lines::default());
             self.work.list.push(target);
         }
         let targets = self.take_list(base);

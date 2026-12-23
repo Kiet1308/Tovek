@@ -24,6 +24,7 @@ mod request;
 mod run;
 pub(crate) mod schedule;
 mod ssa;
+mod stages;
 mod tree;
 
 pub use crate::options::{

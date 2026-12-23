@@ -11,7 +11,7 @@
 //! [`tail`] has the jumps past code, which only copies of functions make.
 
 use super::*;
-use crate::{instruction::Instruction, op_code::OpCode::*};
+use crate::{instruction::Word, op_code::OpCode::*};
 
 mod group;
 pub(in crate::engine) mod oracle;
@@ -146,6 +146,6 @@ pub(in crate::engine) fn jumps_when(ir: &Ir<'_>, test: OpId) -> bool {
     match ir.op(test).code {
         LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT => true,
         LOP_JUMPIFNOT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT => false,
-        _ => matches!(ir.word(test), Instruction::AD { aux, .. } if aux >> 31 == 0),
+        _ => ir.word(test).aux >> 31 == 0,
     }
 }

@@ -41,7 +41,7 @@ P fn beforeEach 0	fn	57
 P fn clamp01 0	x	50
 P fn deepClone 0	value	52
 P fn deepFreeze 0	value	44
-P fn event 2	cx	49
+P fn event 2	context	49
 P fn fromHex 0	hex	62
 P fn fromString 0	str	44
 P fn init 1	args	45
@@ -64,7 +64,7 @@ P fnl each 0/1	fn	54
 P fnl extension 0/1	path	43
 P fnl file 0/1	path	64
 P fnl freeze 0/1	value	40
-P fnl init 0/3	cx	40
+P fnl init 0/3	context	40
 P fnl init 1/3	args	47
 P fnl key 1/3	key	45
 P fnl luminance 0/1	color	45
@@ -95,7 +95,7 @@ P fnw partition 0	array	41
 P fnw path 0	path	42
 P fnw reference 0	node	40
 P fnw rich 0	text	42
-P fnw toast 0	cx	41
+P fnw toast 0	context	41
 P fnw until 0	predicate	43
 P fnw visit 0	node	41
 P fnw where 1	predicate	75
@@ -104,18 +104,18 @@ P m GetRankInGroup 	player	60
 P m GetState 	humanoid	51
 P m Kick 	player	51
 P m Value 	scope	80
-P m command 	cx	58
+P m command 	context	58
 P m connect 	event	57
-P m copy 	cx	54
+P m copy 	context	54
 P m entity 	world	71
-P m exit 	cx	66
+P m exit 	context	66
 P m fail 	call	48
-P m frame 	cx	63
-P m new_block 	cx	89
-P m open 	cx	75
+P m frame 	context	63
+P m new_block 	context	89
+P m open 	context	75
 P m query 	world	65
-P m render 	cx	82
-P m toast 	cx	78
+P m render 	context	82
+P m toast 	context	78
 P m wait 	call	47
 P opn == sub()	prefix	40
 P opn or clock	clock	60
@@ -150,10 +150,10 @@ P r UserInputType 	input	61
 P r ViewportSize 	camera	58
 P r ZIndex 	props	54
 P r access 	node	75
-P r agents 	cx	43
+P r agents 	context	43
 P r alt 	key	72
 P r attributes 	node	41
-P r canvas 	cx	52
+P r canvas 	context	52
 P r colon 	node	65
 P r condition 	node	56
 P r connect 	event	48
@@ -167,13 +167,13 @@ P r expressions 	node	57
 P r func 	node	64
 P r genericPacks 	node	57
 P r generics 	node	62
-P r layout 	cx	60
+P r layout 	context	60
 P r meta 	key	61
 P r operand 	node	60
 P r operator 	node	42
 P r parameters 	node	72
 P r prev 	node	42
-P r session 	cx	72
+P r session 	context	72
 P r shift 	key	65
 P r stdout 	result	44
 P r subscribe 	props	44
@@ -270,9 +270,9 @@ l a fail 0	message	36
 l a formatValue 0	value	32
 l a frexp 0	value	33
 l a fromMatrix 0	position	32
-l a init 0	cx	44
+l a init 0	context	44
 l a isDir 0	path	26
-l a key 2	cx	42
+l a key 2	context	42
 l a literal 0	value	57
 l a node 2	children	32
 l a noise 0	x	27
@@ -488,9 +488,9 @@ l w _next 	prev	49
 l w actions 	props	29
 l w failed 	results	26
 l w passed 	results	33
-l w render 	cx	34
+l w render 	context	34
 l w row 	record	35
-l w toast 	cx	58
+l w toast 	context	58
 p a Fire 0	player	41
 p a Observer 0	scope	67
 p a Value 0	scope	53
@@ -641,11 +641,11 @@ p cb map#1 1	index	56
 p cb new#0 0	resolve	32
 p cb next#0 0	item	43
 p cb next#0 1	err	54
-p cb on#1 1	cx	55
+p cb on#1 1	context	55
 p cb onChange#0 0	newValue	52
 p cb pcall#3 0	result	45
 p cb reduce#1 1	value	37
-p cb timer#1 0	cx	56
+p cb timer#1 0	context	56
 p cb xpcall#1 0	err	51
 p cbp Chatted:Connect#0 0	message	36
 p cbp Completed:Connect#0 0	state	43
@@ -668,10 +668,10 @@ p cbp TouchMoved:Connect#0 0	input	47
 p cbp andThen():catch#0 0	err	54
 p cbp dataStore:UpdateAsync#1 0	old	47
 p cbp pick():next#0 0	item	70
-p cbp process.run#2 1	cx	53
+p cbp process.run#2 1	context	53
 p cbp route.link#0 0	link	70
-p cbp tern.on#1 1	cx	86
-p cbp tern.timer#1 0	cx	61
+p cbp tern.on#1 1	context	86
+p cbp tern.timer#1 0	context	61
 p fn BrickColor 0	value	44
 p fn ColorSequenceKeypoint 0	value	46
 p fn Connect 1	fn	30
@@ -745,7 +745,7 @@ p fn ensureDir 0	path	60
 p fn enum 0	enum	25
 p fn error 0	message	31
 p fn event 0	state	37
-p fn event 2	cx	58
+p fn event 2	context	58
 p fn exhaustiveMatch 0	value	75
 p fn exists 0	path	88
 p fn exit 0	code	29
@@ -779,7 +779,7 @@ p fn isFile 0	path	55
 p fn it 0	name	60
 p fn jsonEncode 0	value	53
 p fn key 1	key	38
-p fn key 2	cx	42
+p fn key 2	context	42
 p fn list 0	path	29
 p fn metadata 0	path	50
 p fn move 1	delta	26
@@ -799,7 +799,7 @@ p fn playToolAnimation 0	animName	90
 p fn playToolAnimation 1	transitionTime	90
 p fn playToolAnimation 3	priority	90
 p fn plural 1	word	65
-p fn poll 0	cx	26
+p fn poll 0	context	26
 p fn post 0	state	37
 p fn push 1	value	32
 p fn px 0	x	33
@@ -944,7 +944,7 @@ p fnl hash 0/2	x	40
 p fnl hash 0/3	x	47
 p fnl hash 1/2	y	49
 p fnl hash 1/3	y	47
-p fnl host 0/1	cx	33
+p fnl host 0/1	context	33
 p fnl impulse 0/1	velocity	56
 p fnl in 1/3	lo	33
 p fnl in 2/3	hi	34
@@ -1127,7 +1127,7 @@ p fnw configure 0	options	30
 p fnw connect 1	callback	26
 p fnw constant 0	value	26
 p fnw convert 0	value	29
-p fnw cwd 0	cx	37
+p fnw cwd 0	context	37
 p fnw damage 1	amount	25
 p fnw days 0	y	33
 p fnw debug 0	message	26
@@ -1154,7 +1154,7 @@ p fnw file 0	path	30
 p fnw finite 0	value	29
 p fnw fixture 0	name	35
 p fnw flatten 1	depth	29
-p fnw focused 0	cx	33
+p fnw focused 0	context	33
 p fnw frames 0	count	27
 p fnw generic 0	node	31
 p fnw greater 0	expected	32
@@ -1193,7 +1193,7 @@ p fnw optional 0	value	25
 p fnw options 0	options	29
 p fnw owned 0	player	27
 p fnw ownership 0	player	42
-p fnw pane 0	cx	31
+p fnw pane 0	context	31
 p fnw part 0	part	27
 p fnw percent 0	value	26
 p fnw pixel 0	x	43
@@ -1345,11 +1345,11 @@ p r Uri 	content	29
 p r UserId 	player	58
 p r UserInputState 	input	75
 p r UserInputType 	input	67
-p r agents 	cx	49
+p r agents 	context	49
 p r c 	node	42
 p r case 	test	62
 p r coins 	data	48
-p r cols 	cx	43
+p r cols 	context	43
 p r condition 	node	25
 p r controls 	props	75
 p r cx 	state	33
@@ -1358,8 +1358,8 @@ p r force 	options	42
 p r func 	node	34
 p r head 	queue	30
 p r headers 	request	33
-p r hosts 	cx	65
-p r layout 	cx	48
+p r hosts 	context	65
+p r layout 	context	48
 p r local 	node	26
 p r message 	err	33
 p r method 	request	30
@@ -1367,7 +1367,7 @@ p r ok 	result	56
 p r page 	state	29
 p r phase 	state	37
 p r query 	request	29
-p r session 	cx	86
+p r session 	context	86
 p r statements 	block	46
 p r stderr 	result	29
 p r stdout 	result	36
