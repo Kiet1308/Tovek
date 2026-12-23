@@ -310,7 +310,8 @@ fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
         match word.code {
             LOP_NOP | LOP_COVERAGE | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
             | LOP_FASTCALL3 | LOP_FASTPCALL => pc += 1 + usize::from(word.code.has_aux()),
-            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d()) > pc => pc = target(ir, pc, word.d()),
+            // The jump back of a loop that is no loop any more goes forwards.
+            LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK if target(ir, pc, word.d()) > pc => pc = target(ir, pc, word.d()),
             LOP_RETURN => return (if word.b == 1 { 0 } else { u32::from(word.a) }, 1 << 16 | u32::from(word.b)),
             _ => return (pc as u32, 0),
         }

@@ -536,9 +536,8 @@ gì chính Luau làm khác nhau giữa các mức tối ưu (từ -O1 POWK tính
 frame; DUPCLOSURE chỉ dùng chung closure từ -O1, nên mọi hàm in ra là `fn`) và
 những gì phụ thuộc layout bảng (thứ tự `pairs`, `#` khi có lỗ `nil`, dấu của key
 `0` trên slot đang giữ `nil`). Địa chỉ heap mà một chunk bị sửa in ra (string
-`"function"` bị đổi tên) được so như một token. CI chạy 80 seed cố định mỗi lần push;
-workflow `Nightly fuzz` chạy một dải seed mới mỗi đêm và giữ chương trình đã rút
-gọn của ca lỗi.
+`"function"` bị đổi tên) được so như một token. CI chạy 80 seed cố định mỗi lần push.
+Đây cũng là nguồn chương trình sinh của DIX (`scripts/dix.py`), nên bộ sinh giữ nguyên.
 
 ```sh
 python scripts/fuzz_roundtrip.py --compiler /path/to/luau-compile --vm /path/to/benchmark-vm --lifter target/release/luau-lifter --seeds 500 --mutate --reduce --work out/fuzz --report out/fuzz.json
@@ -555,21 +554,33 @@ Hàm mà script đưa ra ngoài (`:Connect(...)`, `task.spawn`, bảng trả v�
 với đối số giả; hạt giống của thế giới giả đổi một số giá trị thành chuỗi, số hay `nil`
 để đi vào nhiều nhánh.
 
-`scripts/mock_fuzz.py` biến đổi mã Luau bất kỳ rồi so từng biến thể với chính bytecode
-của nó, nên phép biến đổi không cần giữ nguyên hành vi. Các phép biến đổi lấy từ những
-dạng đã từng gây lỗi: dồn câu lệnh vào một dòng, tách biểu thức ra biến tạm, vế phải của
-`and`/`or` tính trước, hàm phụ dùng chung giữa các hàm xử lý sự kiện, `...` chuyển tiếp,
-vòng thông dịch với biến sống qua các lượt, bảng có metatable. Ca lỗi được rút gọn bằng
-cách bỏ dần câu lệnh và giữ trong `--work`.
+`scripts/mock_sources.py` chạy mã nguồn thư viện (báo cáo của
+`public_source_roundtrip.py`) hoặc mọi file bytecode dưới một thư mục theo cách đó.
 
 ```sh
 cmake -S scripts/mock_world -B out/mock-world -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
 cmake --build out/mock-world --target mock-world --parallel 4
-python scripts/mock_fuzz.py --tool "target/release/luau-lifter {input}" --mock out/mock-world/mock-world --compiler /path/to/luau-compile --ast /path/to/luau-ast --source luau-lifter/tests/fixtures --seeds 2000 --work out/mock-fuzz --report out/mock-fuzz.json
+python scripts/mock_sources.py --mock out/mock-world/mock-world --lifter target/release/luau-lifter --key 203 --work out/mock --bytecode DIR
 ```
 
-`--tool` đưa nhiều lần thì mỗi ca rút một cấu hình. `--bytecode DIR --key 203` so thẳng
-các file bytecode Roblox có sẵn thay vì biến đổi source.
+### Chương trình không ai viết
+
+`scripts/program_fuzz.py` là fuzzer chính. Mỗi seed là một chương trình, thuộc một trong
+ba loại: nhiều tính năng gặp nhau, vài biến bị ghi đi ghi lại, và hàm nhỏ mà -O2 chép vào
+chỗ gọi. Mỗi seed chọn vài tính năng làm chủ đề và bỏ hẳn vài tính năng khác. Chương trình
+chạy với thư viện thật (NaN, -0, buffer, vector, coroutine, metamethod), và
+`scripts/program_fuzz/runner.cpp` so mọi giá trị được ghi, trả về hay ném ra giữa bytecode
+và output, ở mức tối ưu của đầu vào và ở vài mức khác. Mọi việc chạy theo lô trong một tiến
+trình: khoảng 1.500 chương trình mỗi phút với bốn luồng. Ca lỗi được rút gọn trên cây của
+chương trình và giữ trong `--work`. Workflow `Nightly fuzz` chạy một dải seed mới mỗi đêm.
+
+```sh
+cmake -S scripts/program_fuzz -B out/program-fuzz -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
+cmake --build out/program-fuzz --target program-fuzz --parallel 4
+python scripts/program_fuzz.py --lifter target/release/luau-lifter --runner out/program-fuzz/program-fuzz --start 1000 --seeds 2000 --work out/fuzz
+```
+
+`--flags 1` bật mọi flag của Luau (bytecode mới nhất), `--wide 10` sinh toàn chương trình lớn.
 
 Manifest phân tích batch dùng `corpus_hash_algorithm: ordered-content-sha256-v2`:
 băm đường dẫn theo thứ tự cùng SHA-256 của chính dữ liệu mỗi worker đã đọc.

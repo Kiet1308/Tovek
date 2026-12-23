@@ -1,4 +1,4 @@
--- What scripts/grammar_fuzz.py found.
+-- What drawn programs showed.
 -- luau-compile --binary -O1 -g1
 local drawn = {}
 

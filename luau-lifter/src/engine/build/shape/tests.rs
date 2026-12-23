@@ -531,6 +531,8 @@ fn a_loop_luau_wrote_out() {
         f(1, 0, 5) f(2, 8, 5) f(3, 16, 5)",
         "for i = 0, 2 do f(i + 1, i * 8, 5) end",
     );
+    // `x * x * x` is not always `x ^ i` with a 3.
+    unlined("f(x ^ 2) f(x ^ 3) f(x ^ 4) f(x ^ 5)", "f(x ^ 2) f(x ^ 3) f(x ^ 4) f(x ^ 5)");
     // Without lines it takes four, or three of several statements.
     unlined("f(1) f(2) f(3)", "f(1) f(2) f(3)");
     unlined("g() f(1) f(2) f(3) f(4) g()", "g() for i = 1, 4 do f(i) end g()");

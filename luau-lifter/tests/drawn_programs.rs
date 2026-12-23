@@ -1,4 +1,4 @@
-//! Programs that `scripts/grammar_fuzz.py` drew and the output did not match,
+//! Programs drawn from a grammar that the output did not match,
 //! or was refused for, reduced to what each was about.
 
 fn function(name: &str) -> String {
@@ -140,4 +140,14 @@ fn what_two_ways_return_is_in_a_variable() {
     let source = function("returned_on_two_ways");
     assert_eq!(source.matches("callback()").count(), 1, "{source}");
     assert!(source.contains(" = callback() or p\n") && source.contains("then return v end"), "{source}");
+}
+
+/// `i * -4` and `(i - 1) * -4` would be `-0` on the first turn.
+#[test]
+fn a_loop_written_out_counts_down_from_zero_without_a_sign() {
+    let bytecode = include_bytes!("fixtures/drawn_at_o2.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("for i = 1, 3 do\n\tEmit(4 - i * 4, i)\nend"), "{source}");
+    // Nor is `0` the same as `-0`.
+    assert!(source.contains("Emit(0)\nEmit(-0)\nEmit(-0)"), "{source}");
 }
