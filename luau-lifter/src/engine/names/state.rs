@@ -282,6 +282,7 @@ impl Namer<'_> {
                     let own = self.remembered(function);
                     best.own(own);
                 }
+                Some((_, w::useCallback)) => best.offer(w::callback, 21),
                 Some((w::table, w::create)) => self.filled(local, &[], best),
                 Some((w::table, w::freeze))
                     if let Some(&frozen) = self.arguments(value).first()

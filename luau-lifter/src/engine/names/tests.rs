@@ -395,6 +395,8 @@ fn variables_that_change_have_a_role() {
     check_all(&[
         ("local a = 0 for _, b in x do a = a + b end print(a)", "sum _ v"),
         ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
+        ("local a = 1 for _, b in x do a = a + b * 2 + 1 end print(a)", "sum _ v"),
+        ("local a = x.CFrame if y then a = z * CFrame.new(0, 1, 0) end print(a)", "cframe"),
         ("local a = 1 while t[a] do a += 1 end", "i"),
         ("local a = 0 while f() do a += task.wait() end print(a)", "elapsed"),
         ("local a = #x while f() do a -= 1 end print(a)", "count"),
@@ -463,6 +465,7 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = { Speed = 5, Kind = y.Kind } x.play(y, a)", "v"),
         ("local function f(a) self._loadedSignal:Connect(a) end f()", "f onLoaded"),
         ("local a = { x = 1, y = f() } React.createElement(\"Frame\", a)", "props"),
+        ("local a = React.useCallback(function() end, {}) print(a)", "callback"),
         // Where it goes in is no thing, and what is looked for in it is one.
         ("local function f(a, b) table.insert(x.Parts, a, b) return table.find(x.Parts, b) end f()", "f index part"),
         // Two that change places.
@@ -597,6 +600,8 @@ fn a_recorded_type_names_what_nothing_else_does() {
 fn two_parameters_of_a_kind() {
     check("function f(a, b) return a.x * b.x + a.y * b.y end", "a b");
     check("function f(a, b) return a.x + b end", "p p2");
+    // One has a name: the other is no `b` without an `a`.
+    check("local function f(a, b) return g(a) * g(b) end print(f(x.Speed, 1), f(y.Speed, z()))", "f speed p");
     check("table.sort(x, function(p, q) return p.Order < q.Order end)", "a b");
 }
 
