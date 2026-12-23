@@ -1019,3 +1019,24 @@ fn a_start_a_length_and_a_key_everybody_knows() {
         ("local function f(a) return { hidden = not not a } end", "f hidden"),
     ]);
 }
+
+/// Whatever a key, a method or a text is, taking it apart for a name does not
+/// fail: `data["123"]` has no first letter.
+#[test]
+fn no_word_is_too_odd() {
+    let parts = ["", "a", "B", "1", "_", "-", "é", "s", "is", "get", "On", "By", "To", "Id", "Data", "List", "MAX"];
+    let count = parts.len();
+    for at in 0..count.pow(3) {
+        let word = [at / count / count, at / count % count, at % count].map(|part| parts[part]).concat();
+        let mut source = format!(
+            "local a = x[\"{word}\"] print(a) for _, b in x[\"{word}\"] do print(b.z) end \
+             local c = x:Get(\"{word}\") print(c) local d = f(\"{word}\") print(d) local e = {{}} e[\"{word}\"] = 1 print(e) \
+             local g = {{ \"{word}\", \"{word}\" }} print(g[f()]) x[\"{word}\"] = function(h) print(h) end \
+             local i = x[\"{word}\"].Name print(i) local j = #x[\"{word}\"] print(j)"
+        );
+        if crate::engine::program::is_name(word.as_bytes()) {
+            source += &format!(" local k = x.{word}(1) print(k) x.{word}:Connect(function(l) print(l) end) local m = x:{word}() print(m)");
+        }
+        run(Box::leak(source.into_boxed_str()), None, false);
+    }
+}
