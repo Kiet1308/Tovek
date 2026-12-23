@@ -1,6 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["luau-lifter", "luau-worker", "web-server"]
+members = [
+    "cfg",
+    "ast",
+    "lua51-lifter",
+    "lua51-deserializer",
+    "luau-lifter",
+    "restructure",
+    "luau-worker",
+    "web-server",
+]
+# The Lua 5.1 lifter and the crates only it uses are built when asked for.
+default-members = ["luau-lifter", "luau-worker", "web-server"]
 
 [workspace.package]
 edition = "2024"
