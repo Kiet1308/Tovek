@@ -644,7 +644,7 @@ fn adds_es(many: &str) -> bool {
     ends(many, "es")
         && (one_of(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
             && !one_of(&["caches", "aches", "axes"])
-            || many.len() > 4 && ends(many, "uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
+            || many.len() > 4 && ends(many, "uses") && !many.ends_with("Uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
 }
 
 /// Writes one element of a collection: `part` of `parts`, `module` of

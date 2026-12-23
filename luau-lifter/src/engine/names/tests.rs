@@ -1017,5 +1017,11 @@ fn a_start_a_length_and_a_key_everybody_knows() {
         ("local Data = require(x.Data) local a = x[Data] print(a.z)", "Data data"),
         ("local a = require(x.GlobalConfig).get() print(a.z)", "globalConfig"),
         ("local function f(a) return { hidden = not not a } end", "f hidden"),
+        ("local a = x.GameId == y.staging_game_id print(a)", "isStagingGame"),
+        ("local a = x.player == LocalPlayer print(a)", "flag"),
+        ("local a = f() and \"x\" or \"\" print(a)", "text"),
+        ("local a if f() then a = \"x\" elseif g() then a = \"y\" end print(a)", "text"),
+        ("local a = f() and \"x\" or 1 print(a)", "v"),
+        ("local a = {} for b in x do table.insert(a, b) end print(#a)", "keys key"),
     ]);
 }

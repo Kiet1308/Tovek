@@ -1024,7 +1024,7 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
                     };
                 }
             }
-            if op == Binary::Equal { is_item(of, left, right) } else { None }
+            if op == Binary::Equal { is_item(of, left, right).or_else(|| is_one(of, left, right)) } else { None }
         }
         _ => None,
     }
@@ -1233,6 +1233,27 @@ fn is_item<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Own
     let kind = if item.len() < 3 { words::capitalized(kind) } else { String::new() };
     let name = format!("is{kind}{}", words::capitalized(item));
     own(pool.word(&name), 60)
+}
+
+/// `player == LocalPlayer` is `isLocalPlayer`, `game.GameId ==
+/// Places.staging_game_id` is `isStagingGame`: one of the things on the left.
+fn is_one<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Own> {
+    let mut named = |value| match of.is(value) {
+        Is::Field { key, .. } => of.pool().of_key(key).ok(),
+        Is::Variable => of.called(value).map(|(name, _)| name).filter(|&name| !super::state::vague(of.pool(), name)),
+        _ => None,
+    };
+    let (any, one) = (named(left)?, named(right)?);
+    let pool = of.pool();
+    // `production_game_id` is said in the same way as `GameId`.
+    let said = |name| words::of_title(pool.str(name)).map(|name| words::capitalized(&name));
+    let (any, one) = (said(any)?, said(one)?);
+    if one.len() == any.len() || one.len() > 24 || !one.ends_with(&any) {
+        return None;
+    }
+    let one = one.strip_suffix("Id").unwrap_or(&one);
+    let name = "is".to_owned() + one;
+    own(pool.word(&name), 44)
 }
 
 /// The thing a value was taken from, by its name: `rootPart` of
