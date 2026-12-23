@@ -378,7 +378,16 @@ impl Texts {
     }
 
     pub fn get(&self, at: usize) -> &str {
-        &self.all[self.start(at)..self.ends[at] as usize]
+        &self.all[self.range(at)]
+    }
+
+    fn range(&self, at: usize) -> std::ops::Range<usize> {
+        self.start(at)..self.ends[at] as usize
+    }
+
+    /// All of them.
+    pub fn bytes(&self) -> &[u8] {
+        self.all.as_bytes()
     }
 
     pub fn truncate(&mut self, count: usize) {
@@ -645,7 +654,7 @@ impl Tree {
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {
             Some(text) => text,
-            None => self.texts.get(id.index() - strings.len()).as_bytes(),
+            None => &self.texts.bytes()[self.texts.range(id.index() - strings.len())],
         }
     }
 

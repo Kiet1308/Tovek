@@ -7,14 +7,33 @@ use crate::engine::program::is_name;
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
 
+/// Adds a word that lies in `around`. Most are short: so many bytes are copied
+/// always, and what stands behind the word falls off again. A copy that asks
+/// for the size takes three times as long, as no two in a row are alike.
+fn write(out: &mut Vec<u8>, word: &[u8], around: &[u8]) {
+    const SHORT: usize = 32;
+    let at = (word.as_ptr() as usize).wrapping_sub(around.as_ptr() as usize);
+    if word.len() <= SHORT
+        && let Some(wide) = around.get(at..).and_then(|rest| rest.first_chunk::<SHORT>())
+    {
+        let end = out.len() + word.len();
+        out.extend_from_slice(wide);
+        out.truncate(end);
+    } else {
+        out.extend_from_slice(word);
+    }
+}
+
 impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     pub(super) fn text_of(&self, text: Text) -> &'a [u8] {
         self.tree.text(self.strings, text)
     }
 
-    /// Bytes that are known to be plain ASCII.
+    /// A name, as it is.
     pub(super) fn plain(&mut self, text: Text) {
-        self.out.extend_from_slice(self.text_of(text));
+        let around = if text.index() < self.strings.len() { self.bytes } else { self.tree.texts.bytes() };
+        let word = self.text_of(text);
+        write(&mut self.out, word, around);
     }
 
     pub(super) fn local(&mut self, local: Local, role: Role) {
@@ -73,7 +92,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         if is_plain(text) {
             self.has_room(text)?;
             self.byte(b'"');
-            self.out.extend_from_slice(text);
+            write(&mut self.out, text, self.bytes);
             self.byte(b'"');
             return Ok(());
         }
@@ -259,10 +278,10 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 /// The shortest decimal that reads back, whatever a program calls its `math`.
 fn decimal(out: &mut Vec<u8>, number: f64) {
     if is_whole(number) && number.abs() < 1e15 {
-        if number == 0.0 && number.is_sign_negative() {
+        if number.is_sign_negative() {
             out.push(b'-');
         }
-        return out.extend_from_slice(itoa::Buffer::new().format(number as i64).as_bytes());
+        return whole(out, number.abs() as u64);
     }
     // Of a few digits, which is what most have: the only decimal as short that
     // reads as the number.
@@ -271,7 +290,7 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         if number < 0.0 {
             out.push(b'-');
         }
-        out.extend_from_slice(itoa::Buffer::new().format(millionths / 1_000_000).as_bytes());
+        whole(out, millionths / 1_000_000);
         let mut digits = *b".000000";
         let mut rest = millionths % 1_000_000;
         for digit in digits[1..].iter_mut().rev() {
@@ -279,7 +298,9 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
             rest /= 10;
         }
         let shown = digits.iter().rposition(|&digit| digit != b'0').expect("the point is no digit");
-        return out.extend_from_slice(&digits[..=shown]);
+        let end = out.len() + shown + 1;
+        out.extend_from_slice(&digits);
+        return out.truncate(end);
     }
     let mut buffer = ryu::Buffer::new();
     let text = if number.is_nan() {
@@ -293,6 +314,20 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         text.strip_suffix(".0").unwrap_or(text)
     };
     out.extend_from_slice(text.as_bytes());
+}
+
+/// The digits of a number. Most are small: four digits are made always, and
+/// the zeros in front moved out.
+fn whole(out: &mut Vec<u8>, number: u64) {
+    if number >= 10_000 {
+        return out.extend_from_slice(itoa::Buffer::new().format(number).as_bytes());
+    }
+    let number = number as u32;
+    let digits = [number / 1000, number / 100 % 10, number / 10 % 10, number % 10].map(|digit| b'0' + digit as u8);
+    let zeros = u32::from(number < 10) + u32::from(number < 100) + u32::from(number < 1000);
+    let end = out.len() + 4 - zeros as usize;
+    out.extend_from_slice(&(u32::from_le_bytes(digits) >> (8 * zeros)).to_le_bytes());
+    out.truncate(end);
 }
 
 fn escape(out: &mut Vec<u8>, byte: u8, next: Option<u8>) {
