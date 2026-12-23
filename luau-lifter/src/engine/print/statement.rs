@@ -40,15 +40,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let range = body.range();
         let outer = self.at.next;
         let mut at = range.start;
-        // The line the statement at `at` starts on.
-        let mut line = 0;
-        // Whether the statement above became an `if`.
-        let mut above = false;
+        // The lines the statement at `at` and the one above it start on.
+        let (mut line, mut first) = (if range.len() > 1 { self.source.first(at) } else { 0 }, 0);
+        // Whether the statement above became an `if`, and where its text ends.
+        let (mut above, mut ended) = (false, 0);
         while at < range.end {
+            let bare = self.declared_bare(at);
             let mut tight = false;
             if at != range.start {
                 self.newline();
-                let told = self.blank_before(at, range.end, line);
+                let told = self.blank_before(at, range.end, first, line, bare.is_some());
                 if told.unwrap_or_else(|| self.stands_apart(at, above)) {
                     self.newline();
                 } else {
@@ -56,20 +57,24 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 }
             }
             let (start, events) = (self.at.line, self.events.len());
-            let join = self.join(at..range.end);
+            let join = self.join(at..range.end, bare);
             let next = at
                 + match join {
                     None => 1,
                     Some(Join::Function) => 2,
                     Some(Join::Names(count) | Join::Shift(count)) => count,
                 };
-            line = if next < range.end { self.source.first(next) } else { 0 };
+            if self.source.known() {
+                first = if next == at + 1 { line } else { self.source.first(next - 1) };
+                line = if next < range.end { self.source.first(next) } else { 0 };
+            }
             self.at.next = if next < range.end { Next::told(line) } else { outer.inside(1) };
             // A statement in a function stands in the middle of another one.
             let site = std::mem::take(&mut self.at.site);
             self.indent();
+            let text = self.out.len();
             match &join {
-                None => self.statement(at)?,
+                None => self.statement(at, bare.is_some())?,
                 Some(Join::Function) => {
                     let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) =
                         (self.tree.stmts[at], self.tree.stmts[at + 1])
@@ -83,21 +88,40 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 &Some(Join::Shift(count)) => self.joined_shift(at..at + count),
             }
             self.at.next = outer;
-            // Luau would read the bracket below as arguments.
-            if next < range.end && self.starts_with_bracket(next) && self.may_be_called(next - 1) {
-                self.byte(b';');
+            // Luau would read the bracket as arguments of what stands above.
+            let mut added = 0;
+            if at != range.start && self.out[text] == b'(' && self.may_be_called(at - 1) {
+                self.insert(ended, b';');
+                added = 1;
             }
+            ended = self.out.len();
             self.end_site();
             self.at.site = site;
-            above = self.at.line != start && join.is_none() && self.choice(self.tree.stmts[at]).is_some();
+            above = self.at.line != start + added && join.is_none() && self.choice(self.tree.stmts[at]).is_some();
             if above && tight {
-                self.out.insert(start, b'\n');
-                self.at.line += 1;
-                self.events[events..].iter_mut().for_each(|(_, range)| *range = range.start + 1..range.end + 1);
+                self.insert(start + added, b'\n');
+                ended += 1;
             }
             at = next;
         }
         Ok(())
+    }
+
+    /// Puts a byte in front of text of this statement that is there already.
+    fn insert(&mut self, at: usize, byte: u8) {
+        self.out.insert(at, byte);
+        self.at.line += 1;
+        let moved = |range: &mut Range<usize>| {
+            if range.start >= at {
+                *range = range.start + 1..range.end + 1;
+            }
+        };
+        for (what, range) in self.events.iter_mut().rev() {
+            moved(range);
+            if let What::Function { name, .. } = what {
+                moved(name);
+            }
+        }
     }
 
     fn nested(&mut self, body: List) -> Print {
@@ -112,19 +136,20 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- blank lines and joins
 
-    /// What the source has above the statement that starts on `line`.
-    fn blank_before(&self, at: usize, end: usize, line: u32) -> Option<bool> {
-        // A bare declaration with no line of its own stands above what the
-        // block goes on with.
-        let bare = |at: usize| self.declared_bare(at).is_some() && !self.tree.lines_at(at).known();
-        if self.source.known()
-            && bare(at)
+    /// What the source has above the statement that starts on `line`, below one
+    /// that does on `first`. `bare`: it is a declaration without a value.
+    fn blank_before(&self, at: usize, end: usize, first: u32, line: u32, bare: bool) -> Option<bool> {
+        // Such a one with no line of its own stands above what the block goes
+        // on with.
+        if bare
             && at + 1 < end
-            && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
+            && self.source.known()
+            && !self.tree.lines_at(at).known()
+            && let Some(blank) = self.source.blank_between(at - 1, first, self.source.first(at + 1), 1)
         {
             return Some(blank);
         }
-        self.source.blank_between(at - 1, line, 0)
+        self.source.blank_between(at - 1, first, line, 0)
     }
 
     /// The same where the source does not tell. `above`: the statement before
@@ -274,15 +299,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// to the same.
     fn declared_bare(&self, at: usize) -> Option<List> {
         let Stmt::Declare { names, values } = self.tree.stmts[at] else { return None };
-        let bare =
-            values.len <= names.len && self.tree.list(values).iter().all(|&value| self.tree.expr(value) == Expr::Nil);
-        bare.then_some(names)
+        let nil = |&value: &Id| matches!(self.tree.expr(value), Expr::Nil);
+        (values.len <= names.len && self.tree.list(values).iter().all(nil)).then_some(names)
     }
 
-    fn join(&self, range: Range<usize>) -> Option<Join> {
+    /// `bare`: what [`Self::declared_bare`] says of the first.
+    fn join(&self, range: Range<usize>, bare: Option<List>) -> Option<Join> {
         let start = range.start;
         match self.tree.stmts[start] {
             Stmt::Declare { .. } => {
+                bare?;
                 if self.is_function(start, range.end) {
                     return Some(Join::Function);
                 }
@@ -391,35 +417,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- the semicolon
 
-    fn starts_with_bracket(&self, at: usize) -> bool {
-        let mut id = match self.tree.stmts[at] {
-            Stmt::Call(call) => call,
-            Stmt::Assign { targets, .. } => self.tree.list(targets)[0],
-            Stmt::Compound { target, .. } => target,
-            _ => return false,
-        };
-        // The prefix of a path or call, down to where it starts.
-        loop {
-            id = match self.tree.expr(id) {
-                Expr::Field { base, .. } | Expr::Index { base, .. } => base,
-                Expr::Call { marks, .. } if marks.grouped => return true,
-                Expr::Call { callee, .. } => callee,
-                Expr::Method { object, .. } => object,
-                _ => return false,
-            };
-            if self.prefix_groups(id) {
-                return true;
-            }
-            if let Expr::One(value) = self.tree.expr(id) {
-                // A table prints the parentheses itself.
-                if !matches!(self.tree.expr(value), Expr::Call { .. } | Expr::Method { .. }) {
-                    return true;
-                }
-                id = value;
-            }
-        }
-    }
-
     /// Whether the statement ends in a name or a closing bracket, not in a
     /// keyword, a literal or `}`.
     fn may_be_called(&self, at: usize) -> bool {
@@ -469,14 +466,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- statements
 
     /// A statement from here on, on the line that is already begun.
-    fn statement(&mut self, at: usize) -> Print {
-        if !self.trying()
+    /// `bare`: it is a declaration without a value.
+    fn statement(&mut self, at: usize, bare: bool) -> Print {
+        if let Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) = self.tree.stmts[at]
+            && let &[value] = self.tree.list(values)
+            && matches!(self.tree.expr(value), Expr::Select { .. })
+            && !self.trying()
             && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
         {
             return self.chosen(taker, arms, other);
         }
         match self.tree.stmts[at] {
-            Stmt::Declare { names, values } => return self.declare(names, values, self.declared_bare(at).is_some()),
+            Stmt::Declare { names, values } => return self.declare(names, values, bare),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
             Stmt::Compound { op, target, value } => {
                 self.target(target)?;
@@ -541,6 +542,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         Ok(())
     }
 
+    /// The statement a body is.
+    fn only(&mut self, body: List) -> Print {
+        let at = body.start as usize;
+        self.statement(at, self.declared_bare(at).is_some())
+    }
+
     /// ` += value`, behind the target.
     fn compound(&mut self, op: Binary, value: Id) -> Print {
         self.put(super::value::operator(op).trim_end());
@@ -561,7 +568,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.newline();
             }
             self.indent();
-            self.statement(at)?;
+            self.only(List { start: at as u32, len: 1 })?;
             self.end_site();
             if self.declared_bare(at).is_some() {
                 self.byte(b' ');
@@ -773,7 +780,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 p.put("if ");
                 p.value(arm.test)?;
                 p.put(" then ");
-                p.statement(arm.body.start as usize)?;
+                p.only(arm.body)?;
                 p.put(" end");
                 // A comment would not say which part it is about.
                 if p.restored == restored { Ok(()) } else { Err(Stop::Over) }
@@ -1044,7 +1051,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let restored = self.restored;
         let on_line = |p: &mut Self| {
             p.byte(b' ');
-            p.statement(function.body.start as usize)?;
+            p.only(function.body)?;
             p.byte(b' ');
             Ok(())
         };
