@@ -705,7 +705,7 @@ impl Builder<'_, '_> {
     fn leave_past(&mut self, id: TailId, test: NodeId, op: OpId) {
         let start = self.work.drafts.len();
         let tail = self.plan.tails[id.index()];
-        let (How::Flag(var) | How::Further(var)) = tail.how;
+        let var = tail.how.flag();
         let flag = self.local_of(var);
         self.tree.locals[flag.index()].assigned = true;
         let (target, value) = (self.local(flag), self.tree.leaf(Expr::True));
@@ -730,9 +730,8 @@ impl Builder<'_, '_> {
         let tails = &self.plan.tails;
         let tail = tails[id.index()];
         // The first tail with a flag declares it, above all its exits.
-        if let How::Flag(var) = tail.how
-            && !tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var))
-        {
+        let var = tail.how.flag();
+        if !tails[..id.index()].iter().any(|tail| tail.how.flag() == var) {
             let value = self.tree.leaf(Expr::False);
             let (names, values) = (self.names(&[self.local_of(var)]), self.list(&[value]));
             let stmt = Stmt::Declare { names, values };

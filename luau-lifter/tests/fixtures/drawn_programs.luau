@@ -33,4 +33,31 @@ function drawn.text_for_a_key(list, value, unknown)
 	return { [tostring(value)] = Object, (unknown.a and nil or nil), list() }
 end
 
+-- Loops of one turn: Luau sends the `break` of the inner one to where that of the
+-- outer one goes, and nothing stands between them.
+function drawn.breaks_in_a_row(use)
+	for item = 1, 2 do
+		repeat
+			local count = nil
+			use(function()
+				count = item
+			end)
+			break
+		until use()
+		break
+	end
+	use(1)
+end
+
+-- The `return` goes where the function ends, but no `continue` does.
+function drawn.return_in_a_repeat(ask)
+	repeat
+		if ask(1) then
+			ask(2)
+			return
+		end
+		local more = ask(3)
+	until ask(4)
+end
+
 print(drawn)
