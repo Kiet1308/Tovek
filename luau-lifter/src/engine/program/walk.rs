@@ -304,14 +304,15 @@ impl<'c> Walk<'c> {
     /// Every string is there, and every number has a spelling.
     fn constants(&self) -> Checked<()> {
         let strings = self.chunk.string_table.len();
-        // Texts and numbers come mixed, but nearly all of them are right.
-        let odd = |constant: &Constant| match *constant {
-            Constant::String(name) => name > strings,
-            Constant::Number(value) => value.is_nan(),
-            Constant::Vector(..) | Constant::VectorD(..) => true,
-            _ => false,
-        };
-        if !self.function.constants.iter().fold(false, |odds, constant| odds | odd(constant)) {
+        // Nearly all of them are right, but texts and numbers come mixed: so each
+        // is asked for all at once, whatever it is.
+        let (mut last, mut odd) = (0, false);
+        for constant in &self.function.constants {
+            last = last.max(if let Constant::String(name) = *constant { name } else { 0 });
+            odd |= if let Constant::Number(value) = *constant { value.is_nan() } else { false };
+            odd |= matches!(constant, Constant::Vector(..) | Constant::VectorD(..));
+        }
+        if last <= strings && !odd {
             return Ok(());
         }
         for constant in &self.function.constants {
@@ -399,10 +400,10 @@ impl<'c> Walk<'c> {
     /// it: `next`, or behind the words that belong to it.
     #[inline(always)]
     fn operation(&mut self, pc: usize, next: usize, word: Word) -> Checked<usize> {
-        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d());
+        let (a, b, c) = (usize::from(word.a), usize::from(word.b), usize::from(word.c));
         let aux = word.aux as usize;
         match word.code {
-            LOP_LOADK => self.literal(pc, d as usize)?,
+            LOP_LOADK => self.literal(pc, word.d() as usize)?,
             LOP_LOADKX => self.literal(pc, aux)?,
             LOP_GETTABLEKS | LOP_SETTABLEKS => drop(self.string(pc, aux)?),
             LOP_GETUDATAKS | LOP_SETUDATAKS => drop(self.string(pc, aux & 0xffff)?),
@@ -415,7 +416,7 @@ impl<'c> Walk<'c> {
                 self.global(name, WRITTEN);
             }
             LOP_GETIMPORT => {
-                self.constant(pc, d as usize)?;
+                self.constant(pc, word.d() as usize)?;
                 let count = word.aux >> 30;
                 if count == 0 {
                     return Err(self.error(pc, "import path"));
@@ -491,9 +492,9 @@ impl<'c> Walk<'c> {
                 }
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(pc, word),
-            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT => self.jumps(pc, d)?,
+            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT => self.jumps(pc, word.d())?,
             LOP_JUMPX => {
-                self.jumps(pc, d)?;
+                self.jumps(pc, word.d())?;
                 if is_trampoline(self.code, pc) {
                     // It is the jump of the operation behind it, and the word
                     // before only passes it.
@@ -538,17 +539,17 @@ impl<'c> Walk<'c> {
                     return Err(self.error(pc, "table size"));
                 }
             }
-            LOP_DUPTABLE => self.template(pc, d as usize)?,
+            LOP_DUPTABLE => self.template(pc, word.d() as usize)?,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
                 self.fast_call(pc, word)?;
             }
             LOP_FORNPREP | LOP_FORNLOOP => {
                 self.register(pc, a + 2)?;
-                self.jumps(pc, d)?;
+                self.jumps(pc, word.d())?;
             }
             LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT => {
                 self.register(pc, a + 2)?;
-                self.jumps(pc, d)?;
+                self.jumps(pc, word.d())?;
                 self.headers.push(self.facts.jumps.len() - 1);
                 if word.code != LOP_FORGPREP {
                     self.prepared.push(pc);
