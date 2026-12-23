@@ -236,6 +236,13 @@ pub(in crate::engine) struct Reach {
     pub parts: bool,
 }
 
+/// The lines of an expression by itself, and with all below it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Placed {
+    pub own: Lines,
+    pub reach: Reach,
+}
+
 impl Reach {
     pub const NONE: Self = Self { first: u32::MAX, last: 0, asks: false, parts: false };
 
@@ -315,9 +322,7 @@ pub(in crate::engine) struct Tree {
     pub native: bool,
     pub exprs: Vec<Expr>,
     /// Beside [`Self::exprs`]; empty where the chunk has no lines.
-    pub expr_lines: Vec<Lines>,
-    /// Beside [`Self::expr_lines`].
-    pub reach: Vec<Reach>,
+    pub expr_lines: Vec<Placed>,
     pub args: Vec<Id>,
     pub items: Vec<Item>,
     /// (call, argument, line) of the arguments that start a line of their own,
@@ -354,7 +359,7 @@ impl Tree {
             };
         }
         emptied!(
-            exprs, expr_lines, reach, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
+            exprs, expr_lines, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
             functions, vectors, fractions
         )
     }
@@ -363,28 +368,42 @@ impl Tree {
     /// lines.
     pub fn begin(&mut self, lined: bool) {
         if lined {
-            self.expr_lines.push(Lines::default());
-            self.reach.push(Reach::NONE);
+            self.expr_lines.push(Placed { own: Lines::default(), reach: Reach::NONE });
         }
         self.exprs.push(Expr::Nil);
     }
 
     /// Adds an expression, behind those it is made of.
-    #[inline]
     pub fn push(&mut self, expr: Expr, lines: Lines) -> Id {
+        self.add(expr, lines, |tree| tree.reach_of(expr, lines))
+    }
+
+    /// Adds one that is made of no others: a name or a literal, which has no
+    /// line.
+    #[inline(always)]
+    pub fn leaf(&mut self, expr: Expr) -> Id {
+        self.add(expr, Lines::default(), |_| Reach::NONE)
+    }
+
+    /// Adds one that is made of `inner` alone.
+    #[inline(always)]
+    pub fn around(&mut self, expr: Expr, lines: Lines, inner: Id) -> Id {
+        self.add(expr, lines, |tree| Reach::of(lines).with(tree.expr_lines[inner.index()].reach))
+    }
+
+    #[inline(always)]
+    fn add(&mut self, expr: Expr, lines: Lines, reach: impl FnOnce(&Self) -> Reach) -> Id {
         if !self.expr_lines.is_empty() {
-            let reach = self.reach_of(expr, lines);
-            self.expr_lines.push(lines);
-            self.reach.push(reach);
+            let reach = reach(self);
+            self.expr_lines.push(Placed { own: lines, reach });
         }
         self.exprs.push(expr);
         Id(self.exprs.len() as u32 - 1)
     }
 
-    #[inline(always)]
     fn reach_of(&self, expr: Expr, lines: Lines) -> Reach {
         let mut all = Reach::of(lines);
-        let mut add = |id: Id| all = all.with(self.reach[id.index()]);
+        let mut add = |id: Id| all = all.with(self.expr_lines[id.index()].reach);
         match expr {
             Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
             | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) => {}
@@ -423,26 +442,25 @@ impl Tree {
     /// An argument of the call that was added last starts on this line.
     pub fn part(&mut self, argument: u32, line: u32) {
         self.parts.push((Id(self.exprs.len() as u32 - 1), argument, line));
-        let reach = self.reach.last_mut().expect("the call");
+        let reach = &mut self.expr_lines.last_mut().expect("the call").reach;
         *reach = Reach { asks: true, parts: true, ..reach.with(Reach::of(Lines::at(line))) };
     }
 
-    /// Finds [`Self::reach`] anew, for trees whose lines are filled in later.
+    /// Finds the reach of all anew, for trees whose lines are filled in later.
     #[cfg(test)]
     pub fn reached(&mut self) {
-        self.reach.clear();
         for at in 0..self.expr_lines.len() {
-            let mut all = self.reach_of(self.exprs[at], self.expr_lines[at]);
+            let mut all = self.reach_of(self.exprs[at], self.expr_lines[at].own);
             for part in self.parts.iter().filter(|part| part.0.index() == at) {
                 all = Reach { asks: true, parts: true, ..all.with(Reach::of(Lines::at(part.2))) };
             }
-            self.reach.push(all);
+            self.expr_lines[at].reach = all;
         }
     }
 
     /// The lines of an expression and all it holds.
     pub fn reach(&self, id: Id) -> Lines {
-        self.reach.get(id.index()).map_or(Lines::default(), |reach| reach.lines())
+        self.expr_lines.get(id.index()).map_or(Lines::default(), |lines| lines.reach.lines())
     }
 
     /// The bytes of a name: a string of the chunk, or a text of the tree.
@@ -466,7 +484,7 @@ impl Tree {
     }
 
     pub fn lines_of(&self, id: Id) -> Lines {
-        self.expr_lines.get(id.index()).copied().unwrap_or_default()
+        self.expr_lines.get(id.index()).map_or(Lines::default(), |lines| lines.own)
     }
 
     pub fn lines_at(&self, statement: usize) -> Lines {

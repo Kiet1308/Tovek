@@ -37,7 +37,7 @@ impl Builder<'_, '_> {
             let item = &mut self.tree.items[items.start as usize + at];
             let Key::Name(name) = item.key else { unreachable!("all are names") };
             item.key = Key::Value(Id(self.tree.exprs.len() as u32));
-            self.push(Expr::String(name), Lines::default());
+            self.tree.leaf(Expr::String(name));
         }
         items
     }
@@ -103,7 +103,7 @@ impl Builder<'_, '_> {
     fn field(&mut self, table: OpId, key: usize, value: Option<&Constant>) {
         let name = self.name(table, key);
         let value = if value.is_some() { self.constant(table, value) } else { Expr::Number(0.0) };
-        let value = self.push(value, Lines::default());
+        let value = self.tree.leaf(value);
         self.tree.items.push(Item { key: Key::Name(name), value, line: 0 });
     }
 
@@ -114,7 +114,7 @@ impl Builder<'_, '_> {
             LOP_SETTABLEKS => Key::Name(self.name(store, value::key_of(Word::from(ir.word(store))))),
             LOP_SETTABLEN => {
                 let index = f64::from(Word::from(ir.word(store)).c) + 1.0;
-                Key::Value(self.push(Expr::Number(index), Lines::default()))
+                Key::Value(self.tree.leaf(Expr::Number(index)))
             }
             _ => {
                 let key = self.read(store, 1);
@@ -148,7 +148,7 @@ impl Builder<'_, '_> {
                 break;
             }
             while listed < first {
-                let value = self.push(Expr::Nil, Lines::default());
+                let value = self.tree.leaf(Expr::Nil);
                 self.tree.items.push(Item { key: Key::Next, value, line: 0 });
                 listed += 1;
             }
@@ -203,7 +203,7 @@ impl Builder<'_, '_> {
         for at in items.range() {
             let Item { key: Key::Name(name), value, line } = self.tree.items[at] else { unreachable!("all are names") };
             let base = self.local(module);
-            let target = self.push(Expr::Field { base, name }, Lines::default());
+            let target = self.tree.around(Expr::Field { base, name }, Lines::default(), base);
             let (targets, values) = (self.list(&[target]), self.list(&[value]));
             self.draft(Stmt::Assign { targets, values }, Lines::at(line), 1, false);
         }

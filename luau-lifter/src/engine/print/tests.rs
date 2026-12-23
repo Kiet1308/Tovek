@@ -64,13 +64,13 @@ impl Build {
     pub fn add(&self, expr: Expr) -> Id {
         let tree = &mut self.0.borrow_mut().tree;
         tree.exprs.push(expr);
-        tree.expr_lines.push(Lines::default());
+        tree.expr_lines.push(Placed { own: Lines::default(), reach: Reach::NONE });
         Id(tree.exprs.len() as u32 - 1)
     }
 
     /// The value again, now from a line of the source.
     pub fn on(&self, line: u32, id: Id) -> Id {
-        self.0.borrow_mut().tree.expr_lines[id.index()] = Lines::at(line);
+        self.0.borrow_mut().tree.expr_lines[id.index()].own = Lines::at(line);
         id
     }
 
@@ -266,7 +266,7 @@ impl Build {
         }
         tree.functions[0].body = body;
         // As a chunk without line information comes.
-        let known = tree.expr_lines.iter().chain(&tree.stmt_lines).any(|lines| lines.known());
+        let known = tree.expr_lines.iter().map(|lines| lines.own).chain(tree.stmt_lines.iter().copied()).any(Lines::known);
         if !known && tree.arms.iter().all(|arm| arm.line == 0) {
             tree.expr_lines.clear();
             tree.stmt_lines.clear();

@@ -25,7 +25,7 @@ impl<'a> Source<'a> {
     /// `ends`: storage for them.
     pub fn new(tree: &'a Tree, mut ends: Vec<Cell<u32>>) -> Self {
         ends.clear();
-        ends.resize(tree.reach.len(), Cell::new(0));
+        ends.resize(tree.expr_lines.len(), Cell::new(0));
         Self { tree, ends }
     }
 
@@ -38,8 +38,12 @@ impl<'a> Source<'a> {
         self.tree.reach(id)
     }
 
+    fn reach(&self, id: Id) -> Reach {
+        self.tree.expr_lines[id.index()].reach
+    }
+
     fn of_all(&self, values: List) -> Reach {
-        self.tree.list(values).iter().fold(Reach::NONE, |all, id| all.with(self.tree.reach[id.index()]))
+        self.tree.list(values).iter().fold(Reach::NONE, |all, &id| all.with(self.reach(id)))
     }
 
     // ---- statements
@@ -87,8 +91,8 @@ impl<'a> Source<'a> {
         let lines = match tree.stmts[statement] {
             Stmt::Declare { values, .. } | Stmt::Return(values) => self.of_all(values),
             Stmt::Assign { targets, values } => self.of_all(targets).with(self.of_all(values)),
-            Stmt::Compound { target, value, .. } => tree.reach[target.index()].with(tree.reach[value.index()]),
-            Stmt::Call(call) => tree.reach[call.index()],
+            Stmt::Compound { target, value, .. } => self.reach(target).with(self.reach(value)),
+            Stmt::Call(call) => self.reach(call),
             _ => Reach::NONE,
         };
         lines.with(Reach::of(tree.lines_at(statement))).lines()
@@ -222,7 +226,7 @@ impl<'a> Source<'a> {
                 0 => start,
                 line => line,
             };
-            if !self.tree.reach[id.index()].asks {
+            if !self.reach(id).asks {
                 return end.max(start).max(self.of(id).last);
             }
             match self.ends[id.index()].get() {
@@ -308,7 +312,7 @@ impl<'a> Source<'a> {
     /// The lines of the arguments of a call that start one.
     pub fn parts(&self, call: Id) -> &'a [(Id, u32, u32)] {
         let parts = &self.tree.parts;
-        if self.tree.reach.get(call.index()).is_none_or(|reach| !reach.parts) {
+        if self.tree.expr_lines.get(call.index()).is_none_or(|lines| !lines.reach.parts) {
             return &[];
         }
         let start = parts.partition_point(|part| part.0 < call);
